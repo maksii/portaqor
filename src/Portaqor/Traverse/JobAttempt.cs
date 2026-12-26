@@ -101,7 +101,7 @@ internal sealed partial class JobAttempt : IDisposable
             _ = _stop.CancelAsync();
         }
 
-        if (!isAsked) _ = AbandonLaterAsync();
+        if (!isAsked) _ = AbandonLaterAsync(reason);
     }
 
     /// <summary>The time of a shutdown is over: the handler is left alone, and the job is given back.</summary>
@@ -214,9 +214,11 @@ internal sealed partial class JobAttempt : IDisposable
         }
     }
 
-    private async Task AbandonLaterAsync()
+    private async Task AbandonLaterAsync(StopReason reason)
     {
         await Task.Delay(_services.Times.Grace, _services.Time);
+        // The gate is closed already. Let the bounded wait commit finish so its audit outcome is not discarded as lost.
+        if (reason is StopReason.Lost or StopReason.Lease) await _run.PendingWaits;
         Abandon();
     }
 

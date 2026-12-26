@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Npgsql;
 using Portaqor.Calls;
+using Portaqor.IntegrationTests.Storage;
 using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Traverse;
@@ -354,6 +355,78 @@ public sealed class ContextTests(PostgresFixture postgres)
         await Task.Delay(300, JobLab.Token);
         Assert.Equal(["JobSuspendedException", "JobSuspendedException"], after);
         Assert.Equal("waiting", await lab.StateAsync(job));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_renewal_during_a_wait_distinguishes_suspension_from_a_lost_lease(bool committed)
+    {
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource<JobContext>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+            p.Job<Note, Answer>("wait").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("go").RequireAudit().Handle(async (c, _, token) =>
+            {
+                using var registration = token.Register(() => stopped.TrySetResult(c));
+                ended.SetResult(await Record.ExceptionAsync(() => c.WaitForAsync<Note>("go", TimeSpan.FromMinutes(1), token)));
+                return new Answer("ignored");
+            }));
+        using var release = new ManualResetEventSlim();
+        await using var proxy = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer =>
+            {
+                if (committed && answer.IndexOf("waiting"u8) >= 0 && blocked.TrySetResult()) release.Wait(JobLab.Token);
+            },
+        };
+        // In the other case, stop the request before the fence and lose its answer after another worker takes the job.
+        if (!committed) proxy.CutAnswerTo(request =>
+        {
+            if (!request.Contains("UPDATE portaqor.job_input", StringComparison.Ordinal)) return false;
+            blocked.SetResult();
+            release.Wait(JobLab.Token);
+            return true;
+        });
+        Guid job;
+        JobContext context;
+        JobInstance worker;
+        try
+        {
+            worker = await lab.StartAsync(new JobInstanceOptions
+            {
+                Port = proxy.Port,
+                Times = JobLab.Short with { Lease = TimeSpan.FromMinutes(1), StopAfter = TimeSpan.FromSeconds(40) },
+            });
+            job = await worker.StartJobAsync("wait", new Note(""), Ada);
+            await blocked.Task.WaitAsync(TimeSpan.FromSeconds(5), JobLab.Token);
+            if (!committed) await lab.ExecuteAsync("UPDATE portaqor.job SET worker_id = gen_random_uuid() WHERE id = $1", job);
+            Assert.Equal(committed ? "waiting" : "running", await lab.StateAsync(job));
+            // Renewal found no lease. Even before the answer arrives the context must already be closed.
+            context = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), JobLab.Token);
+            // The worker's grace period ends before PostgreSQL's acknowledgement arrives.
+            await Task.Delay(JobLab.Short.Grace * 2, JobLab.Token);
+            Assert.Throws<JobLostException>(() => context.Originator);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var expected = committed ? typeof(JobSuspendedException) : typeof(JobLostException);
+        Assert.IsType(expected, await ended.Task.WaitAsync(TimeSpan.FromSeconds(5), JobLab.Token));
+        await worker.StopAsync();
+        Assert.Throws(expected, () => context.Originator);
+        var calls = 0;
+        await Assert.ThrowsAsync(expected, () => context.StepAsync("late", (_, _) => Task.FromResult(++calls), CancellationToken.None));
+        await Assert.ThrowsAsync(expected, () => context.ReportAsync(new JobProgress(80), CancellationToken.None));
+        await Assert.ThrowsAsync(expected, () => context.WaitForAsync<Note>("go", TimeSpan.FromMinutes(1), CancellationToken.None));
+        await Assert.ThrowsAsync(expected, () => context.Jobs.StartAsync("wait", new Note("late"), CancellationToken.None));
+        Assert.Equal(0, calls);
+        Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job_step"));
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
+        Assert.Equal(committed ? ["started", "waiting"] : ["started"], await lab.TimelineAsync(job));
+        Assert.Equal(committed ? ["waiting"] : ["-"], await lab.ListAsync("SELECT outcome FROM portaqor.audit_entry WHERE job_id = $1", job));
     }
 
     [Fact]

@@ -34,25 +34,6 @@ internal sealed record EndedJob(
           FROM j
         """;
 
-    /// <summary>
-    /// After a lost answer: the job, when this attempt ended it as cancelled, else nothing. The statements that were read may not have said so.
-    /// </summary>
-    public static async Task ReadCancelledAsync(NpgsqlConnection connection, JobLease lease, List<EndedJob> jobs, CancellationToken cancellationToken)
-    {
-        // A sweep that was faster writes another kind of entry, and writes the audit of the end itself.
-        await using var command = new NpgsqlCommand(
-            $"""
-             SELECT {Columns} FROM portaqor.job
-              WHERE id = $1 AND state = 'cancelled'
-                AND EXISTS (SELECT 1 FROM portaqor.job_timeline t WHERE t.job_id = $1 AND t.attempt = $2 AND t.kind = 'cancelled')
-             """, connection)
-        {
-            Parameters = { DbValue.Of(lease.JobId), DbValue.Of(lease.Attempt) },
-        };
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        await ReadInto(jobs)(reader, cancellationToken);
-    }
-
     /// <summary>For <see cref="UnitOfWork.Add"/>, which may read twice.</summary>
     public static Func<DbDataReader, CancellationToken, Task> ReadInto(List<EndedJob> jobs) => async (reader, cancellationToken) =>
     {
