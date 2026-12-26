@@ -27,22 +27,15 @@ dotnet pack "$REPO/src/Portaqor.Admin/Portaqor.Admin.csproj" -c Release -o "$WOR
 (cd "$REPO/src/client" && npm ci && npm run build)
 ```
 
-In the same terminal, install [Paqvilo Mirage](https://github.com/maksii/paqvilo).
-
-```bash
-git clone -c core.longpaths=true --branch 1.0.0 https://github.com/maksii/paqvilo "$WORK/paqvilo"
-git -C "$WORK/paqvilo" checkout 8f178231149f92b64f9d4d53ec61e74dfda6bc56
-(cd "$WORK/paqvilo" && npm ci --omit=dev --ignore-scripts --force)
-```
-
 ## 2. Start the simulator
 
-**Terminal 2 (simulator).** Run these commands from the Portaqor repository. This disposable PostgreSQL container
-allows passwordless access on loopback. Use it only on a trusted development machine.
+**Terminal 2 (simulator).** Run these commands from the repository root to install and start [Paqvilo Mirage](paqvilo.md).
+The disposable PostgreSQL container allows passwordless access on loopback. Use it only on a trusted development machine.
 
 ```bash
+bash eng/install-paqvilo.sh
 docker run -d --name pq-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
-node samples/environment/mirage/start.mjs --paqvilo ../workshop/paqvilo/bin/paqvilo.mjs
+node samples/environment/mirage/start.mjs --paqvilo .portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs
 ```
 
 Wait for `{"ready":true,...}` and leave the simulator running. Use `127.0.0.1` throughout.
@@ -493,7 +486,7 @@ reads the first page of cases and follows each of those records.
 In terminal 2, stop the simulator with Ctrl+C and restart it with your page. It reads the HTML at startup.
 
 ```bash
-node samples/environment/mirage/start.mjs --paqvilo ../workshop/paqvilo/bin/paqvilo.mjs --page ../workshop/page.html
+node samples/environment/mirage/start.mjs --paqvilo .portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs --page ../workshop/page.html
 ```
 
 When the simulator is ready, restart the backend in terminal 1 to avoid `503 unavailable`. Open

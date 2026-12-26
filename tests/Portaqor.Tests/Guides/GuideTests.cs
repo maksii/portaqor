@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Portaqor.Release;
 using Portaqor.Sigil;
 using Portaqor.TestKit;
 
@@ -31,39 +33,51 @@ public sealed partial class GuideTests
         Assert.Contains("dotnet ServiceDesk.dll check", start, StringComparison.Ordinal);
     }
 
-    private static readonly string[] Folders = ["docs", "samples", "deploy", "eng"];
-
     [Fact]
-    public void Every_clone_of_the_simulator_allows_long_paths()
+    public void No_guide_requires_a_checkout_or_build_of_Paqvilo()
     {
-        var documents = Folders.SelectMany(folder => Directory.GetFiles(Repository.PathOf(folder), "*.md", SearchOption.AllDirectories))
-            .Append(Repository.PathOf("README.md")).Append(Repository.PathOf("CONTRIBUTING.md"));
-        var clones = documents.SelectMany(path => File.ReadLines(path)
-            .Where(line => line.Contains("git clone", StringComparison.Ordinal) && line.Contains("/paqvilo", StringComparison.Ordinal))
-            .Select(line => (Document: Path.GetFileName(path), Line: line))).ToList();
+        var documents = Repo.Files(Repository.Root).Where(path => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+            .Append(".github/actions/setup/action.yml");
+        var obsolete = new Regex(@"(?:\bgit (?:clone|-C) |\bdocker build|repository: ).*paqvilo|\.portaqor/paqvilo|pq-paqvilo:",
+            RegexOptions.IgnoreCase, TimeSpan.FromSeconds(5));
+        Assert.Empty(documents.SelectMany(path => File.ReadLines(Repository.PathOf(path))
+            .Where(line => obsolete.IsMatch(line)).Select(line => $"{path}: {line}")));
 
-        Assert.True(clones.Count >= 3, "The clone commands were not found.");
-        // Without it Git on Windows cannot write the longest files of the simulator, and the checkout fails.
-        Assert.All(clones, clone => Assert.True(clone.Line.Contains("core.longpaths=true", StringComparison.Ordinal), $"{clone.Document}: {clone.Line}"));
+        var sample = File.ReadAllLines(Path.Combine(Folder, "try.md"));
+        Assert.Contains("docker compose -f deploy/compose.yml up -d --wait", sample);
+        Assert.DoesNotContain(sample, line => line.Contains("install-paqvilo", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void The_guides_use_the_same_commit_of_Paqvilo_as_the_build_server()
+    public void The_guides_use_the_locked_release_of_Paqvilo()
     {
-        static string Pin(string file) => Regex.Match(File.ReadAllText(file),
-            @"repository: maksii/paqvilo\s+ref: (\S+)", RegexOptions.None, TimeSpan.FromSeconds(5)).Groups[1].Value;
+        static JsonNode Read(string file) => JsonNode.Parse(File.ReadAllText(Repository.PathOf("eng", "paqvilo", file)))!;
+        var version = Read("package.json")["devDependencies"]!["paqvilo"]!.GetValue<string>();
+        var packages = Read("package-lock.json")["packages"]!;
+        var locked = packages["node_modules/paqvilo"]!;
+        Assert.Matches(@"^\d+\.\d+\.\d+$", version);
+        Assert.Equal(version, packages[""]!["devDependencies"]!["paqvilo"]!.GetValue<string>());
+        Assert.True(locked["dev"]!.GetValue<bool>());
+        Assert.Equal("bin/paqvilo.mjs", locked["bin"]!["paqvilo"]!.GetValue<string>());
+        Assert.Equal(version, locked["version"]!.GetValue<string>());
+        Assert.Equal($"https://registry.npmjs.org/paqvilo/-/paqvilo-{version}.tgz", locked["resolved"]!.GetValue<string>());
+        Assert.Matches(@"^sha512-[A-Za-z0-9+/]{86}==$", locked["integrity"]!.GetValue<string>());
+        Assert.Contains($"paqvilo@{version}", File.ReadAllText(Path.Combine(Folder, "paqvilo.md")), StringComparison.Ordinal);
+    }
 
-        var commit = Pin(Repository.PathOf(".github", "actions", "setup", "action.yml"));
-        Assert.Matches("^[0-9a-f]{40}$", commit);
-        Assert.Equal(commit, Pin(Path.Combine(Folder, "paqvilo.md")));
+    [Fact]
+    public void The_examples_start_the_installed_CLI_from_their_working_directories()
+    {
+        const string cli = ".portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs";
+        const string start = $"node samples/environment/mirage/start.mjs --paqvilo {cli}";
+        var tutorial = File.ReadAllLines(Path.Combine(Folder, "tutorial.md"));
+        Assert.Contains(start, tutorial);
+        Assert.Contains($"{start} --page ../workshop/page.html", tutorial);
 
-        foreach (var guide in Tries)
-        {
-            var lines = File.ReadAllLines(Path.Combine(Folder, guide));
-            var clone = Assert.Single(lines, line => line.StartsWith("git clone ", StringComparison.Ordinal) && line.Contains("/paqvilo", StringComparison.Ordinal));
-            Assert.Contains("--branch 1.0.0 https://github.com/maksii/paqvilo ", clone, StringComparison.Ordinal);
-            Assert.Contains($"git -C {clone.Split(' ')[^1]} checkout {commit}", lines);
-        }
+        var guide = File.ReadAllLines(Path.Combine(Folder, "paqvilo.md"));
+        Assert.Contains($"node mirage/start.mjs --paqvilo ../../{cli}", guide);
+        Assert.Contains($"export SAMPLE_PAQVILO=\"$PWD/{cli}\"", guide);
+        Assert.Contains(guide, line => line.TrimStart().StartsWith($"{start} ", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -92,13 +106,12 @@ public sealed partial class GuideTests
         Assert.NotEmpty(asked);
         Assert.Equal(asked, Asked("docs", "guides", "paqvilo.md"));
         Assert.Equal(asked, Asked("CONTRIBUTING.md"));
+        Assert.Equal(asked, Asked("eng", "README.md"));
 
-        // The simulator is a separate program. What it asks for can be read where there is a copy of it.
-        var paqvilo = Environment.GetEnvironmentVariable("PORTAQOR_PAQVILO");
-        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null && string.IsNullOrEmpty(paqvilo); folder = folder.Parent)
-            if (Path.Combine(folder.FullName, ".portaqor", "paqvilo", "bin", "paqvilo.mjs") is var copy && File.Exists(copy)) paqvilo = copy;
-        Assert.SkipWhen(string.IsNullOrEmpty(paqvilo), "There is no copy of Paqvilo.");
-        Assert.Equal(asked, Regex.Match(File.ReadAllText(paqvilo!), @"MINIMUM_NODE = '([\d.]+)'", RegexOptions.None, TimeSpan.FromSeconds(5)).Groups[1].Value);
+        var folder = Copies.FindPaqvilo(Repository.Root);
+        if (folder is null) Requirement.Missing("Install Paqvilo with bash eng/install-paqvilo.sh.");
+        var cli = File.ReadAllText(Path.Combine(folder, "bin", "paqvilo.mjs"));
+        Assert.Equal(asked, Regex.Match(cli, @"MINIMUM_NODE = '([\d.]+)'", RegexOptions.None, TimeSpan.FromSeconds(5)).Groups[1].Value);
     }
 
     [Fact]

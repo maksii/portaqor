@@ -10,8 +10,16 @@ Logs are in `artifacts/checks`, packages in `artifacts/packages` and `artifacts/
 
 ## What you need
 
-Docker, Node 26, the .NET SDK of `global.json`, Git, OpenSSL and the image `pq-paqvilo:1.0.0-local`
-([build it](../docs/guides/paqvilo.md#start)). On Windows, use Git Bash.
+Use Docker with Compose, Node.js 26.13.1 or later in the 26.x line, the .NET SDK of `global.json`, Git and OpenSSL.
+On Windows, use Git Bash.
+
+The full suite runs [Paqvilo Mirage](../docs/guides/paqvilo.md#get-it) both as a separate Node.js process and in Docker.
+From the repository root, install the CLI and pull the image before running the checks.
+
+```bash
+bash eng/install-paqvilo.sh
+docker compose -f samples/environment/compose.mirage.yml pull mirage
+```
 
 The checks look for these programs in the folder of `PORTAQOR_TOOLS`, in `.portaqor/tools/bin` above the repository, then on `PATH`. A missing one
 shows as `NOT CHECKED`.
@@ -39,13 +47,10 @@ The system Bash and OpenSSL work. From the repository root, build and test the c
 `/bin/bash eng/check.sh client-build build client-unit`.
 
 For the full checks, start Docker Desktop with Linux containers and Docker Engine 28 or later.
-The [offline system](../deploy/README.md#the-complete-system) uses an isolated bridge. Follow [Get it](../docs/guides/paqvilo.md#get-it)
-to clone the pinned Paqvilo into `.portaqor/paqvilo`. The tests use it both as a separate Node process and in Docker.
-From the repository root, install its dependencies and prepare the test tools once.
+The [offline system](../deploy/README.md#the-complete-system) uses an isolated bridge. Run the
+[Paqvilo setup commands](#what-you-need) above, then prepare the test tools from the repository root.
 
 ```bash
-(cd .portaqor/paqvilo && npm ci --omit=dev --ignore-scripts --force)
-docker build -t pq-paqvilo:1.0.0-local --build-arg VARIANT=slim .portaqor/paqvilo
 /bin/bash eng/install-tools.sh .portaqor/tools/bin
 docker pull registry:2
 ```
@@ -80,7 +85,7 @@ Logs for each step are in `artifacts/checks/logs`.
 | `vulnerabilities` | A dependency has a known vulnerability |
 | `private` | A file holds a private name, something copied from Paqvilo, or an internal number or paper |
 | `bicep`, `compose` | A template or Compose file is invalid or has a warning |
-| `paqvilo` | The install command of the [guide](../docs/guides/paqvilo.md#start) fails |
+| `paqvilo` | The [CLI installer](../docs/guides/paqvilo.md#get-it) fails |
 | `site` | The [website](../site/README.md) does not build |
 | `packages` | Two builds of a package differ, or its contents list, symbols or SourceLink are missing |
 | `sign` | Signing or verifying a package fails |

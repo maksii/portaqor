@@ -20,9 +20,8 @@ your site’s public keys to identify the signed-in contact. It checks the opera
 
 ## Look up a price in an ERP
 
-[Run the sample service desk](docs/guides/try.md) with Docker Compose, Git and Bash (Git Bash on Windows).
-The sample includes a simulated ERP. [Paqvilo Mirage](docs/guides/paqvilo.md) simulates Power Pages and Dataverse
-locally, so you can try the call without a Microsoft account.
+[Run the sample service desk](docs/guides/try.md) with Docker Compose. It pulls [Paqvilo Mirage](docs/guides/paqvilo.md)
+to simulate Power Pages and Dataverse. The sample includes a simulated ERP. You don't need a Microsoft account.
 
 Open `http://127.0.0.1:8101/orders`, sign in as `ada` and run this in the browser console on that page.
 

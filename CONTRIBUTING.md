@@ -18,8 +18,8 @@ From the repository root, build the solution and the browser client and run the 
 bash eng/check.sh client-build build client-unit
 ```
 
-For the full suite, [build the Paqvilo Mirage image](docs/guides/paqvilo.md) and
-[install the remaining tools](eng/README.md#what-you-need). Then run the checks from the repository root.
+For the full suite, [install the Paqvilo CLI, pull its image and prepare the test tools](eng/README.md#what-you-need).
+Then run the checks from the repository root.
 
 On macOS, follow the [Mac setup](eng/README.md#macos) for the full checks. For a first build and the client unit tests
 you can run `/bin/bash eng/check.sh client-build build client-unit` without Docker.

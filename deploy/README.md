@@ -16,7 +16,7 @@ have their own pages.
 
 ## The complete system
 
-Build the Mirage image once, as [Local testing with Paqvilo](../docs/guides/paqvilo.md#start) says. Then, in this folder:
+Run this in the `deploy` folder. Compose pulls the [Paqvilo Mirage](../docs/guides/paqvilo.md#start) image automatically.
 
 ```bash
 docker compose up -d --wait

@@ -62,8 +62,8 @@ requires a topic, so the sample follows a signed-in page scope or reuses a visib
 The [public page](../../samples/environment/pages/sample-status.js) listens for progress and notices on the same subscription
 only during the report. A reconnect can replay missed notices. The sample replaces the banner and ignores expired notices.
 
-To run the [browser tests](../../tests/browser/notifications.spec.mjs) from the repository root after [building the simulator image](try.md#start),
-use Node.js 24 or later and the .NET 11 SDK.
+Run the [browser tests](../../tests/browser/notifications.spec.mjs) from the repository root with Docker Compose,
+Node.js 24 or later and the .NET 11 SDK. Compose pulls the simulator image.
 
 ```bash
 npm ci --prefix src/client

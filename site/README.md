@@ -8,7 +8,7 @@ npm ci --ignore-scripts
 npm run dev      # preview, rebuilt when a Markdown file changes
 npm run build    # into ../artifacts/site
 npm test
-npm run sync     # writes the version and the simulator commit into the files that carry them
+npm run sync     # updates the Portaqor and Paqvilo versions
 ```
 
 The build fails on a broken link, a document of `docs/` without a page, anything loaded from another server, a file that needs `sync` and a
