@@ -30,6 +30,22 @@ public sealed class ReleaseCheckTests : IDisposable
     }
 
     [Fact]
+    public void The_npm_entry_point_in_bin_is_checked_for_copies()
+    {
+        const string package = "repo/.portaqor/simulator/node_modules/paqvilo";
+        var code = $"console.log('{new string('x', 120)}');";
+        Write($"{package}/bin/paqvilo.mjs", code);
+        Write("repo/tests/cli.mjs", code);
+
+        var directory = Path.GetFullPath(Folder(package));
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PORTAQOR_PAQVILO")))
+            Assert.Equal(directory, Copies.FindPaqvilo(Folder("repo/tests")));
+        var found = Assert.Single(Copies.Find(Folder("repo"), ["tests/cli.mjs"], directory));
+        Assert.Equal("tests/cli.mjs", found.File);
+        Assert.Contains("whole file", found.What, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_repository_holds_no_private_name()
     {
         var names = PrivateNames.Load(Repository.Root);

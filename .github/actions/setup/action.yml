@@ -16,19 +16,11 @@ runs:
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 26
-    # Mirage, the simulator of the tests, is a separate AGPL program. It is used and never copied into the repository.
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        # Pin a commit of branch 1.0.0. Update the guides with it.
-        repository: maksii/paqvilo
-        ref: 8f178231149f92b64f9d4d53ec61e74dfda6bc56
-        path: .portaqor/paqvilo
-        persist-credentials: false
-    # --force: Paqvilo names the one Node.js and npm of its developers, which setup-node does not give; the lock file still decides what is installed.
+    # Mirage runs as a separate AGPL program, either as a Node process or in Docker.
     - shell: bash
       run: |
-        (cd .portaqor/paqvilo && npm ci --omit=dev --ignore-scripts --force)
-        docker build --tag pq-paqvilo:1.0.0-local --build-arg VARIANT=slim .portaqor/paqvilo
+        bash eng/install-paqvilo.sh
+        docker pull ghcr.io/maksii/paqvilo:1.0.0-slim@sha256:c976b3bbbc3f3be931ab68ac93a09b44506073412be7fe343fe0ad494fe4c7ef
     # The frozen preview that the upgrade tests start from is not published, so the build server has none.
     - shell: bash
       run: echo "PORTAQOR_BASELINE=none" >> "$GITHUB_ENV"

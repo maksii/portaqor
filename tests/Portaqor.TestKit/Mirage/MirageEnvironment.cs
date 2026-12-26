@@ -72,9 +72,9 @@ public sealed class MirageEnvironment : IAsyncDisposable
         }
     }
 
-    /// <summary>Path of Paqvilo: from <c>PORTAQOR_PAQVILO</c>, or the copy that the guide of the sample environment makes.</summary>
+    /// <summary>Path of Paqvilo from <c>PORTAQOR_PAQVILO</c> or the package installed by <c>eng/install-paqvilo.sh</c>.</summary>
     internal static string? FindPaqvilo() => Environment.GetEnvironmentVariable("PORTAQOR_PAQVILO") is { Length: > 0 } path
-        ? File.Exists(path) ? path : null : Repository.FindAbove(".portaqor/paqvilo/bin/paqvilo.mjs");
+        ? File.Exists(path) ? path : null : Repository.FindAbove(".portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs");
 
     /// <summary>Starts an environment on free ports and waits until it is ready.</summary>
     /// <param name="paqvilo">Path of <c>paqvilo.mjs</c>.</param>

@@ -1,0 +1,7 @@
+{
+  "name": "portaqor-simulator",
+  "private": true,
+  "devDependencies": {
+    "paqvilo": "1.0.0"
+  }
+}
