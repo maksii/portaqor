@@ -67,6 +67,15 @@ test('both forms reach the 101st account on demand and keep the choice across se
   await page.getByLabel('File', { exact: true }).setInputFiles(orderNumberFile());
   await page.getByLabel('Only check the file').check();
   await choose();
+  const submitted = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/jobs/orders.import'));
   await page.getByRole('button', { name: 'Check the file' }).click();
+  const response = await submitted;
+  const request = response.request();
+  const form = await new Response(request.postDataBuffer(), { headers: { 'content-type': request.headers()['content-type'] } }).formData();
+  expect(JSON.parse(await form.get('input').text())).toEqual({ accountId: last.accountid, dryRun: true });
   await expect(page.locator('#import-message')).toContainText('Checking the file');
+  const { id } = await response.json();
+  const check = page.locator(`#jobs li[data-job="${id}"]`);
+  await expect(check.locator('.state')).toHaveText('Finished', { timeout: 60_000 });
+  await expect(check.locator('.result')).toHaveText('0 imported, 0 not imported.');
 });
