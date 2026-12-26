@@ -331,7 +331,7 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
             _handled.Enqueue((change, context.EventId, context.Originator));
             await _handler(context, change, token);
         });
-        caller.DataverseEvent("cases", "smp_case").Handle((context, change, token) => _handler(context, change, token));
+        caller.DataverseTableEvent("cases", "smp_case").Handle((context, change, token) => _handler(context, change, token));
         caller.DataverseEvent("everything", ignoreOwnChanges: false).Handle((_, _, _) => Task.CompletedTask);
     }, new() { ["Portaqor:Callers:dataverse:KeyHashes"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}" },
         services: services, sites: [new ProductSite("customers", _dataverse, _dataverse.Site("customers", DataModel.Standard), _portal)], runsJobs: true);

@@ -48,7 +48,7 @@ abstract class Portaqor.CallBuilder<TSelf, TInput> : RuleBuilder<TSelf>
 sealed class Portaqor.CallerBuilder
     CallerBuilder OnSites(String[] sites)
     EventBuilder<DataverseChange> DataverseEvent(String name, Boolean ignoreOwnChanges = True)
-    EventBuilder<DataverseChange> DataverseEvent(String name, String table, Boolean ignoreOwnChanges = True)
+    EventBuilder<DataverseChange> DataverseTableEvent(String name, String table, Boolean ignoreOwnChanges = True)
     EventBuilder<TEvent> DataverseAction<TEvent>(String name, String message, Boolean ignoreOwnChanges = True)
     EventBuilder<TEvent> Event<TEvent>(String name)
 sealed class Portaqor.CallerSignIn

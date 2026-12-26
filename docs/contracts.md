@@ -892,8 +892,8 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
   ID, and a sender that signs each retry anew starts the handler again.
 - A signed message counts once for a caller, even when sent to two events.
 - Signatures with a time are refused after 5 minutes.
-- `DataverseEvent("order.changed", "smp_order")` accepts row webhooks for one table. Omit the table to receive
-  changes across tables. `DataverseChange` holds column names. Read the row to get current values.
+- `DataverseTableEvent("order.changed", "smp_order")` accepts row webhooks for one table. Use
+  `DataverseEvent("order.changed")` to receive changes across tables. `DataverseChange` holds column names. Read the row to get current values.
 - `DataverseAction<T>("review", "smp_RequestReview")` receives an [unbound action](guides/integrations.md#custom-apis-and-plug-ins).
   Only keys matching JSON property names of `T` in `InputParameters` are projected. The event ID combines the
   organization, operation (or request), step and exact message name. A new execution has its own ID.

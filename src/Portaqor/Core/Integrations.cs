@@ -108,7 +108,7 @@ public sealed class CallerBuilder
         RowEvent(name, null, ignoreOwnChanges);
 
     /// <summary>A Dataverse webhook limited to changes of a single table, checked before the event is stored.</summary>
-    public EventBuilder<DataverseChange> DataverseEvent(string name, string table, bool ignoreOwnChanges = true)
+    public EventBuilder<DataverseChange> DataverseTableEvent(string name, string table, bool ignoreOwnChanges = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(table);
         return RowEvent(name, table, ignoreOwnChanges);

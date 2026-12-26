@@ -4,7 +4,7 @@ Choose the entry point by the message the sender can deliver.
 
 | Sender | Registration | Sample |
 | --- | --- | --- |
-| Dataverse row webhook | `DataverseEvent` | [Refresh an open case](../../samples/Sample.Host/Integration/Background.cs) |
+| Dataverse row webhook | `DataverseTableEvent` | [Refresh an open case](../../samples/Sample.Host/Integration/Background.cs) |
 | Unbound Dataverse custom API | `DataverseAction<T>` | [Queue an order review](#custom-apis-and-plug-ins) |
 | Plug-in or HTTP client | `Event<T>` | [Send the same request directly](#custom-apis-and-plug-ins) |
 | Power Automate | `Event<T>` | [Add a note](#power-automate) |
@@ -46,7 +46,7 @@ A new payment needs a new ID. Workers can repeat interrupted steps, so make exte
 
 ## Dataverse webhooks
 
-1. Register a caller with `CallerSignIn.ApiKey("x-api-key")`. Use `DataverseEvent("case-changed", "smp_case")` to
+1. Register a caller with `CallerSignIn.ApiKey("x-api-key")`. Use `DataverseTableEvent("case-changed", "smp_case")` to
    refuse a webhook sent to the wrong table.
 2. In the
    [Plug-in Registration Tool](https://learn.microsoft.com/power-apps/developer/data-platform/register-web-hook), register
@@ -89,7 +89,7 @@ the input parameters. The receiver then returns `400`. Keep requests small and c
 
 ### Record-bound custom API
 
-For a row notification from an API bound to a single case, register `DataverseEvent("cases", "smp_case")`.
+For a row notification from an API bound to a single case, register `DataverseTableEvent("cases", "smp_case")`.
 In the handler, check `change.Message == "smp_ReviewCase"` before acting on `change.Row.Id`. Other messages
 on the same table can reach this handler. The row notification carries no parameter values. Use a direct plug-in
 when you need a typed payload. `DataverseAction<T>` accepts unbound messages only.

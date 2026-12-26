@@ -35,9 +35,9 @@ public static class Background
     private static void Dataverse(PortaqorBuilder p, SampleEnvironment environment)
     {
         var dataverse = p.Caller($"dataverse{environment.Suffix}", CallerSignIn.ApiKey("x-portaqor-key")).OnSites(environment.Sites);
-        dataverse.DataverseEvent("case-changed", "smp_case").Handle((context, change, cancellationToken) => context.Live.ChangedAsync("case", change.Row.Id, cancellationToken));
-        dataverse.DataverseEvent("order-changed", "smp_order").Handle((context, change, cancellationToken) => context.Live.ChangedAsync("order", change.Row.Id, cancellationToken));
-        dataverse.DataverseEvent("comment-changed", "smp_comment").Handle(async (context, change, cancellationToken) =>
+        dataverse.DataverseTableEvent("case-changed", "smp_case").Handle((context, change, cancellationToken) => context.Live.ChangedAsync("case", change.Row.Id, cancellationToken));
+        dataverse.DataverseTableEvent("order-changed", "smp_order").Handle((context, change, cancellationToken) => context.Live.ChangedAsync("order", change.Row.Id, cancellationToken));
+        dataverse.DataverseTableEvent("comment-changed", "smp_comment").Handle(async (context, change, cancellationToken) =>
         {
             var comment = await context.AsApplication("find the case of a comment").ReadAsync("smp_comment", change.Row.Id, ["smp_caseid"], cancellationToken);
             if (comment?.Get<Guid?>("smp_caseid") is { } id) await context.Live.SendAsync("case", id, new CommentAdded(null), cancellationToken);

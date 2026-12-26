@@ -420,6 +420,20 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_default_literal_still_selects_the_boolean_argument_of_dataverse_event()
+    {
+        var registrations = TestModel.Valid(p =>
+            p.Caller("rows", CallerSignIn.ApiKey("x-key")).DataverseEvent("event", default).Handle((_, _, _) => Task.CompletedTask),
+            null, ("Portaqor:Callers:rows:KeyHashes:0", "sha256:" + new string('a', 64)));
+
+        var definition = registrations.Callers["rows"].Events["event"];
+        Assert.False(definition.IgnoresOwnChanges);
+        Assert.Null(definition.Table);
+        // Existing integrations can still find this method by name alone.
+        Assert.NotNull(typeof(CallerBuilder).GetMethod(nameof(CallerBuilder.DataverseEvent)));
+    }
+
+    [Fact]
     public void A_dataverse_action_names_one_message_and_its_inputs_and_owns_the_event_id()
     {
         (string, string?)[] settings = [("Portaqor:Callers:actions:KeyHashes:0", "sha256:" + new string('a', 64))];
