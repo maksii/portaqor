@@ -28,33 +28,37 @@ internal static class ScheduleSql
         """;
 
     /// <summary>
-    /// $1 environment, $2 site, $3 name, $4 hash, $5 due time that was read, $6 newest due time, $7 next, $8 start, $9 job, $10 skipped due times, $11 type,
+    /// $1 environment, $2 site, $3 name, $4 hash, $5 due time that was read, $6 newest due time, $7 next, $8 deadline (null for RunOnce), $9 job, $10 earlier due times, $11 type,
     /// $12 version, $13 max failures, $14 reference, $15 context, $16 input, $17 record table, $18 record. Each due time runs once: the update succeeds only
     /// while the old due time still stands, and the primary key of <c>schedule_run</c> holds even when the clock hour repeats.
     /// </summary>
     public const string Run = """
-        WITH moved AS (
+        WITH timing AS MATERIALIZED (
+            SELECT $8::timestamptz IS NULL OR clock_timestamp() <= $8 AS on_time
+        ), moved AS (
             UPDATE portaqor.schedule s
                SET next_due_at = $7,
-                   last_job_id = CASE WHEN $8 AND NOT EXISTS (
+                   last_job_id = CASE WHEN timing.on_time AND NOT EXISTS (
                                            SELECT 1 FROM portaqor.job j WHERE j.id = s.last_job_id AND j.finished_at IS NULL)
                                       AND NOT EXISTS (
                                            SELECT 1 FROM portaqor.schedule_run r WHERE r.environment = $1 AND r.site = $2 AND r.name = $3 AND r.due_at = $6)
                                       THEN $9 ELSE s.last_job_id END
+              FROM timing
              WHERE s.environment = $1 AND s.site = $2 AND s.name = $3 AND s.definition_hash = $4 AND s.next_due_at = $5
-         RETURNING last_job_id IS NOT DISTINCT FROM $9 AS start
+         RETURNING last_job_id IS NOT DISTINCT FROM $9 AS start, timing.on_time
         ), run AS (
             INSERT INTO portaqor.schedule_run (environment, site, name, due_at, outcome, job_id, skipped)
-            SELECT $1, $2, $3, $6, CASE WHEN start THEN 'started' WHEN $8 THEN 'overlap' ELSE 'missed' END,
-                   CASE WHEN start THEN $9::uuid END, $10
+            SELECT $1, $2, $3, $6, CASE WHEN start THEN 'started' WHEN on_time THEN 'overlap' ELSE 'missed' END,
+                   CASE WHEN start THEN $9::uuid END, CASE WHEN on_time THEN $10 ELSE $10 + 1 END
               FROM moved
             ON CONFLICT (environment, site, name, due_at) DO NOTHING
-         RETURNING outcome
+         RETURNING outcome, skipped
+        ), queued AS (
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, max_failures,
+                reference, context, input, record_table, record_id)
+            SELECT $9, $1, $2, $11, $12, 'schedule', $3, $13, $14, $15, $16, $17, $18 FROM run WHERE outcome = 'started'
         )
-        INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, max_failures,
-            reference, context, input, record_table, record_id)
-        SELECT $9, $1, $2, $11, $12, 'schedule', $3, $13, $14, $15, $16, $17, $18 FROM run WHERE outcome = 'started'
-        RETURNING id
+        SELECT outcome, skipped FROM run
         """;
 
     /// <summary>$1 job. A retry of a scheduled job takes the same lock as an automatic or manual run.</summary>

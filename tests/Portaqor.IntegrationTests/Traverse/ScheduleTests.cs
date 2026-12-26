@@ -1,5 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+using Npgsql;
 using Portaqor.Calls;
 using Portaqor.TestKit;
 using Portaqor.Traverse;
@@ -116,6 +118,55 @@ public sealed class ScheduleTests(PostgresFixture postgres)
             await lab.ExecuteAsync("UPDATE fake.clock SET value = $1", clock);
             await Eventually.PassesAsync(async () => Assert.Equal((long)minute, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run")));
         }
+    }
+
+    [Theory]
+    [InlineData(Missed.Skip, "12:20:00", "started 2", 1)]
+    [InlineData(Missed.Skip, "12:20:01", "missed 3", 0)]
+    [InlineData(Missed.RunOnce, "12:20:01", "started 2", 1)]
+    public async Task The_grace_period_is_checked_after_waiting_for_the_schedule_lock(Missed missed, string released, string expected, int jobs)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Report(p);
+            var schedule = p.Schedule("hourly", "0 * * * *", "UTC").Starts("report", new Note("")).OnSites("customers").MissedRuns(missed);
+            if (missed == Missed.Skip) schedule.StartWithin(TimeSpan.FromMinutes(20));
+        });
+        await AddClockAsync(lab, "2027-05-05T09:30Z");
+        var clock = new FakeTimeProvider();
+        // The runner knows the 10:00 occurrence and can reach 12:00 without registering again.
+        await lab.StartAsync(new JobInstanceOptions
+        {
+            Times = Fast with { RegisterSchedulesEvery = TimeSpan.FromHours(4) },
+            SearchPath = "fake,pg_catalog",
+            Time = clock,
+            // Inspect the queue before a worker can claim the job.
+            Services = services => services.Remove(services.Single(service => service.ImplementationType == typeof(JobEngine))),
+        });
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = '2027-05-05T10:00Z'")));
+        await using var connection = await lab.Source.OpenConnectionAsync(JobLab.Token);
+        await using var transaction = await connection.BeginTransactionAsync(JobLab.Token);
+        await using (var hold = new NpgsqlCommand("SELECT 1 FROM portaqor.schedule FOR NO KEY UPDATE", connection, transaction))
+            await hold.ExecuteScalarAsync(JobLab.Token);
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T12:00Z'");
+        clock.Advance(TimeSpan.FromMinutes(150));
+        await Eventually.TrueAsync(async () =>
+        {
+            // The first poll timer may have been created just after the clock advanced.
+            clock.Advance(Fast.PollEvery);
+            return await lab.ScalarAsync<bool>("""
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))
+                """, connection.ProcessID);
+        });
+        // Only the database clock advances while the scheduler is blocked.
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = $1::text::timestamptz", $"2027-05-05T{released}Z");
+        await transaction.CommitAsync(JobLab.Token);
+
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = '2027-05-05T13:00Z'")));
+        Assert.Equal([expected], await lab.ListAsync("SELECT outcome, skipped FROM portaqor.schedule_run"));
+        Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
+        Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'queued' AND context->'schedule'->>'skipped' = '2'"));
+        Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(last_job_id) FROM portaqor.schedule"));
     }
 
     [Fact]

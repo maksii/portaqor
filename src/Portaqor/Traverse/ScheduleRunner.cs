@@ -103,19 +103,29 @@ internal sealed partial class ScheduleRunner(
     private async Task RunAsync(ScheduleDefinition schedule, DateTimeOffset due, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var plan = ScheduleTimes.Of(schedule, due, now);
+        // The estimate chooses the occurrence. The database makes the final decision after waiting for the lock.
+        var earlier = plan.IsStarted ? plan.Skipped : plan.Skipped - 1;
+        DateTimeOffset? deadline = schedule.Missed is Missed.RunOnce || schedule.Grace >= DateTimeOffset.MaxValue - plan.Due
+            ? null : plan.Due + schedule.Grace;
         var site = schedule.Sites[0];
         var job = Guid.CreateVersion7();
         var isStarted = false;
+        var skipped = plan.Skipped;
         NpgsqlParameter[] name = [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(schedule.Name)];
         var work = units.Begin();
         work.Add(WorkPhase.Write, ScheduleSql.Lock, name);
         work.Add(
             WorkPhase.Write, ScheduleSql.Run,
             [
-                .. name, DbValue.Bytes(_hashes[schedule.Name]), DbValue.Of(due), DbValue.Of(plan.Due), DbValue.Of(plan.Next), DbValue.Of(plan.IsStarted),
-                DbValue.Of(job), DbValue.Of(plan.Skipped), .. control.JobOf(schedule, new ScheduleRun(plan.Due, plan.Skipped)),
+                .. name, DbValue.Bytes(_hashes[schedule.Name]), DbValue.Of(due), DbValue.Of(plan.Due), DbValue.Of(plan.Next), DbValue.Of(deadline),
+                DbValue.Of(job), DbValue.Of(earlier), .. control.JobOf(schedule, new ScheduleRun(plan.Due, earlier)),
             ],
-            async (reader, token) => isStarted = await reader.ReadAsync(token));
+            async (reader, token) =>
+            {
+                var decided = await reader.ReadAsync(token);
+                isStarted = decided && reader.GetString(0) == "started";
+                skipped = decided ? reader.GetInt32(1) : plan.Skipped;
+            });
         // Sent again after a lost answer it changes nothing, because the due time that was read does not stand any more.
         work.VerifyWith(static (_, _) => Task.FromResult(false));
         work.Ring(Hints.Job);
@@ -124,8 +134,8 @@ internal sealed partial class ScheduleRunner(
         if (plan.Next is { } next) _due[schedule.Name] = next;
         else _due.Remove(schedule.Name);
         var originator = $"schedule:{schedule.Name}";
-        if (isStarted) LogStarted(logger, schedule.Name, plan.Due, schedule.JobType, job, plan.Skipped, site.Environment.Name, site.Name, originator);
-        else LogNotStarted(logger, schedule.Name, plan.Due, plan.Skipped, site.Environment.Name, site.Name, originator);
+        if (isStarted) LogStarted(logger, schedule.Name, plan.Due, schedule.JobType, job, skipped, site.Environment.Name, site.Name, originator);
+        else LogNotStarted(logger, schedule.Name, plan.Due, skipped, site.Environment.Name, site.Name, originator);
     }
 
     /// <summary>Changes with everything that decides when and what runs.</summary>
