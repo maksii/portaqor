@@ -484,6 +484,86 @@ test('too many streams of one user: the page asks instead', async () => {
   assert.deepEqual(log, ['polling', 'ready']);
 });
 
+// Start with an open stream so 'connecting' tells us the client has received Retry-After.
+async function pauseReconnect(status: number, seconds = 1) {
+  const client = connect();
+  const first = record(client);
+  await until(() => first.log.includes('ready'));
+  const attempts: number[] = [];
+  fake.onOpen = () => {
+    attempts.push(performance.now());
+    if (attempts.length > 1) return undefined as never;
+    return problem(status, status === 503 ? 'unavailable' : 'limited', {}, { 'Retry-After': String(seconds) });
+  };
+  const next = record(client, { scopes: other });
+  await until(() => first.log.includes('connecting'));
+  return { client, first, next, attempts };
+}
+
+for (const status of [503, 429]) {
+  test(`Retry-After on ${status} survives a change of ${status === 503 ? 'visibility' : 'topics'}`, async () => {
+    times.poll = 100;
+    const { client, next, attempts } = await pauseReconnect(status);
+    if (status === 503) {
+      show('hidden');
+      show('visible');
+    } else {
+      record(client, { messages: true });
+    }
+    await until(() => next.log.includes('ready'));
+    assert.ok(attempts[1]! - attempts[0]! >= 990, 'the server asked for one second');
+    const retry = fake.callsTo('events')[2]!;
+    assert.equal(retry.headers['accept'], status === 503 ? 'text/event-stream' : 'application/json');
+    assert.deepEqual(retry.json, { jobs: [], scopes: [...scopes, ...other], after: '1' });
+  });
+}
+
+test('replacing the last subscription keeps the pause but starts a fresh visit', async () => {
+  const { client, first, next, attempts } = await pauseReconnect(503);
+  first.close();
+  next.close();
+  await wait(20);
+  const replacement = record(client, { messages: true });
+  await until(() => replacement.log.includes('ready'));
+  assert.ok(attempts[1]! - attempts[0]! >= 990);
+  assert.equal(fake.lastStream.call.json.after, null);
+  assert.equal(attempts.length, 2);
+});
+
+test('a server pause leaves other clients free and close stops the wait', async () => {
+  const { client, first, next, attempts } = await pauseReconnect(503, 5);
+  show('hidden');
+  show('visible');
+  const independent = record(connect(), { messages: true });
+  await until(() => independent.log.includes('ready'));
+  client.close();
+  assert.equal(first.log.at(-1), 'end closed');
+  assert.equal(next.log.at(-1), 'end closed');
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(fake.lastStream.call.json, { jobs: [], scopes: [], after: null });
+});
+
+test('a late refusal from a canceled connection cannot pause its replacement', async () => {
+  let reply = () => {};
+  const held = new Promise<void>(resolve => (reply = resolve));
+  fake.onOpen = async () => {
+    fake.onOpen = undefined;
+    await held;
+    return problem(503, 'unavailable', {}, { 'Retry-After': '5' });
+  };
+  const client = connect();
+  const first = record(client);
+  await until(() => fake.callsTo('events').length === 1);
+  first.close();
+  const next = record(client, { scopes: other });
+  reply();
+  await until(() => next.log.includes('ready'));
+  fake.lastStream.drop();
+  await until(() => fake.streams.length === 2);
+  assert.equal(fake.callsTo('events').length, 3);
+  assert.deepEqual(first.log, []);
+});
+
 test('a server that is away for a moment is found again, one that refuses is not asked again', async () => {
   let opened = 0;
   fake.onOpen = () => {
