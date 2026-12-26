@@ -242,6 +242,51 @@ test('a failed refresh after sending a comment is separate from the successful s
   await expect(dialog).not.toContainText('TEST-READ');
 });
 
+test('a reply during refresh leaves the sent comment confirmed even if the next read fails @every-browser', async ({ open }) => {
+  const page = await open('ada', '/cases', { viewport: { width: 320, height: 568 } });
+  const ada = await openCase(page, 'C-1002');
+  const bram = await openCase(await open('bram'), 'C-1002');
+  await expect(ada.locator('#comments li').first()).toBeVisible();
+  const first = Promise.withResolvers(), latest = Promise.withResolvers();
+  let reads = 0, replying = false;
+  await page.route('**/operations/case.comments', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const gate = replying ? latest : first;
+    reads++;
+    const response = await route.fetch();
+    await gate.promise;
+    if (gate === first) return route.fulfill({ response });
+    await route.fulfill({ response, status: 500, json: { code: 'failed', reference: 'TEST-LIVE' } });
+  });
+
+  const comment = `Question ${unique()}`;
+  const send = ada.getByRole('button', { name: 'Send' });
+  await ada.getByLabel('Comment', { exact: true }).fill(comment);
+  await send.press('Enter');
+  await expect(ada.getByLabel('Comment', { exact: true })).toHaveValue('');
+  await expect(bram.locator('#comments')).toContainText(comment);
+  await expect.poll(() => reads).toBeGreaterThan(0);
+
+  // Keep the newer read pending when the now stale answer arrives.
+  const before = reads;
+  replying = true;
+  await bram.getByLabel('Comment', { exact: true }).fill(`Reply ${unique()}`);
+  await bram.getByRole('button', { name: 'Send' }).click();
+  await expect.poll(() => reads).toBeGreaterThan(before);
+  const stale = page.waitForResponse(response => response.url().endsWith('/operations/case.comments') && response.request().method() === 'POST');
+  first.resolve();
+  await (await stale).finished();
+  await expect(send).not.toHaveAttribute('aria-disabled');
+  await expect(ada.locator('#comment-message')).toHaveText('Comment sent.');
+  latest.resolve();
+  await expect(ada.locator('#comments-read')).toContainText('TEST-LIVE');
+  await expect(ada.locator('#comments')).not.toContainText(comment);
+  await expect(ada.locator('#comment-message')).toHaveText('Comment sent.');
+  await expect(ada.locator('#comment-message')).toBeInViewport({ ratio: 1 });
+  await expect(ada.locator('#comments-read')).toBeInViewport({ ratio: 1 });
+  await expect(send).toBeFocused();
+});
+
 test('two people talk about a case and see each other at once @every-browser', async ({ open }) => {
   const ada = await openCase(await open('ada'), 'C-1002');
   const bram = await openCase(await open('bram'), 'C-1002');

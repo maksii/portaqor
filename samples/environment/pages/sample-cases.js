@@ -331,7 +331,13 @@ async function readComments() {
     const entries = items.map((row) => create('li', { className: row.mine ? 'mine' : '' },
       create('strong', {}, row.author || 'Case update'), create('span', {}, row.smp_text)));
     if (renew(list, entries)) list.scrollTop = list.scrollHeight;
-  } catch (error) { if (current()) readFailed('comments', error); }
+  } catch (error) {
+    if (!current()) return;
+    readFailed('comments', error);
+  }
+  // The list or a refresh error can push the confirmation below a short dialog.
+  const message = element('comment-message');
+  if (message.textContent && document.activeElement === commentForm.querySelector('button')) message.scrollIntoView({ block: 'nearest' });
 }
 const commentForm = element('comment-form');
 commentForm.addEventListener('submit', (event) => {
@@ -342,8 +348,9 @@ commentForm.addEventListener('submit', (event) => {
     if (gone()) return;
     // The next comment may be typed already.
     if (commentForm.elements.text.value === text) commentForm.reset();
-    await readComments();
-    if (!gone() && element('comments-read').textContent) return 'Comment sent.';
+    // A live update can supersede this read. The write already succeeded either way.
+    readComments();
+    return 'Comment sent.';
   });
 });
 
