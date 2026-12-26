@@ -1,26 +1,33 @@
 # Build your first service
 
-You build a service on a simulated portal: a list and an update of cases, an access rule of your own, a job, a webhook and a
-page that follows changes. You need no Microsoft account. For a real site, see [Set it up from zero](installation.md).
+Build a small .NET backend for a simulated Power Pages site. First, list and update cases as two contacts with
+different permissions. Then add a job, a Dataverse webhook and a page that refreshes after each edit.
 
-The commands are for a POSIX shell; on Windows use Git Bash.
+You don't need a Microsoft account. To use a real site, [connect Power Pages to your backend](installation.md).
 
 ## 1. Get the tools
 
 Install the [.NET SDK 11](https://dotnet.microsoft.com/download), Git, [Docker](https://docs.docker.com/get-started/get-docker/)
 and [Node.js](https://nodejs.org) 26.13.1 or later in the 26.x line.
 
-Below, `<portaqor>` is your copy of the repository. Build the packages into an empty folder of your own:
+To get a fresh checkout, run `git clone https://github.com/maksii/portaqor`. If you ran the [Docker sample](try.md#stop-the-sample),
+stop it first to free its ports. Open three Bash terminals in the repository root (Git Bash on Windows).
+You'll use curl to test the API.
+
+**Terminal 1 (backend).** Create an empty `workshop` folder next to the repository. Build the local packages and browser
+client. Keep this terminal open for step 3 so that `WORK`, `REPO` and `VERSION` stay set.
 
 ```bash
-mkdir workshop && cd workshop
-export WORK=$PWD
-export VERSION=1.1.0-rc.2-dev.g$(git -C <portaqor> rev-parse --short HEAD)
-dotnet pack <portaqor>/src/Portaqor/Portaqor.csproj -c Release -o "$WORK/packages" -p:Version=$VERSION
-dotnet pack <portaqor>/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o "$WORK/packages" -p:Version=$VERSION
+export REPO="$PWD"
+mkdir ../workshop && cd ../workshop &&
+export WORK="$PWD" &&
+export VERSION=1.1.0-rc.2-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
+dotnet pack "$REPO/src/Portaqor/Portaqor.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
+dotnet pack "$REPO/src/Portaqor.Admin/Portaqor.Admin.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
+(cd "$REPO/src/client" && npm ci && npm run build)
 ```
 
-Get the simulator, [Paqvilo Mirage](https://github.com/maksii/paqvilo):
+In the same terminal, install [Paqvilo Mirage](https://github.com/maksii/paqvilo).
 
 ```bash
 git clone -c core.longpaths=true --branch 1.0.0 https://github.com/maksii/paqvilo "$WORK/paqvilo"
@@ -30,26 +37,27 @@ git -C "$WORK/paqvilo" checkout 8f178231149f92b64f9d4d53ec61e74dfda6bc56
 
 ## 2. Start the simulator
 
-In a terminal of its own, start PostgreSQL and the simulator, and leave them running. `<workshop>` is the folder of step 1:
+**Terminal 2 (simulator).** Run these commands from the Portaqor repository. This disposable PostgreSQL container
+allows passwordless access on loopback. Use it only on a trusted development machine.
 
 ```bash
 docker run -d --name pq-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
-node <portaqor>/samples/environment/mirage/start.mjs --paqvilo <workshop>/paqvilo/bin/paqvilo.mjs
+node samples/environment/mirage/start.mjs --paqvilo ../workshop/paqvilo/bin/paqvilo.mjs
 ```
 
-It is ready at the line `{"ready":true,...}`. You use these names ([more](paqvilo.md#people)). Always use `127.0.0.1`, not
-`localhost`.
+Wait for `{"ready":true,...}` and leave the simulator running. Use `127.0.0.1` throughout.
+The [sample contacts](paqvilo.md#people) have different rights.
 
-| Name | What for |
+| Address or contact | Role in this example |
 | --- | --- |
-| Portal `customers`, at `http://127.0.0.1:8101` | The portal of this tutorial |
-| `ada` | A case manager. The portal gives her the cases of her account |
-| `petra` | A partner. The portal gives her no case, but the table `smp_access` makes her administrator of a group |
-| Dataverse at `http://127.0.0.1:8110` | Where the cases are |
+| Portal `customers`, at `http://127.0.0.1:8101` | The simulated Power Pages site |
+| `ada` | Case manager with access to cases for her account |
+| `petra` | Partner with a group grant in `smp_access` and no portal permission for cases |
+| Dataverse at `http://127.0.0.1:8110` | Stores the sample cases |
 
 ## 3. An operation
 
-Make a web application with the two packages:
+**Terminal 1.** Create an ASP.NET Core project. Install Portaqor from the local packages and Azure.Identity from NuGet.
 
 ```bash
 cd "$WORK"
@@ -61,7 +69,8 @@ dotnet add package Portaqor --version $VERSION
 dotnet add package Azure.Identity
 ```
 
-Replace `Program.cs`. The simulator answers in place of Azure:
+Replace `ServiceDesk/Program.cs`. The backend uses different identities for page requests and jobs.
+The simulator supplies both tokens.
 
 <!-- example: file Program.cs -->
 ```csharp
@@ -91,8 +100,8 @@ app.MapPortaqor();
 return await app.RunPortaqorAsync(args);
 ```
 
-Add `CaseModule.cs` with two operations and a scope that pages can follow. `Rule.Baseline()` allows what the web roles and
-table permissions of the portal allow.
+Add `CaseModule.cs` alongside `Program.cs`. Both operations use `Rule.Baseline()` to apply portal web roles and table
+permissions. The `case` scope lets pages follow changes to individual cases.
 
 <!-- example: file CaseModule.cs -->
 ```csharp
@@ -143,7 +152,7 @@ public sealed record CaseRow(
     [property: JsonPropertyName("smp_title")] string Title);
 ```
 
-Replace `appsettings.json` with the settings of the simulator:
+Replace `appsettings.json` with the simulator settings.
 
 <!-- example: settings appsettings -->
 ```json
@@ -169,13 +178,13 @@ Replace `appsettings.json` with the settings of the simulator:
 }
 ```
 
-Write the public keys of the portals, which check their tokens:
+Save the public keys so Portaqor can verify each site's tokens.
 
 ```bash
-node <portaqor>/samples/environment/tools.mjs keys keys
+node "$REPO/samples/environment/tools.mjs" keys keys
 ```
 
-Create the database and start the service:
+Create the schema and start the service. Keep the identity settings below local to this terminal.
 
 ```bash
 export DOTNET_ENVIRONMENT=Development
@@ -185,39 +194,44 @@ dotnet run --no-launch-profile -- upgrade
 dotnet run --no-launch-profile
 ```
 
-At `Now listening on`, call it from a second terminal. These functions stand in for a page and its
-[client](../../src/client/README.md):
+**Terminal 3 (requests).** Wait for `Now listening on` in terminal 1. Then run these commands from the repository root.
+The simulator's `/token` helper signs in as a sample contact. On a real site the [browser client](implicit-grant.md)
+gets the ID token from Power Pages.
 
 ```bash
 token() { curl -s -X POST http://127.0.0.1:8105/token -H 'X-Sample: 1' -d "[\"$1\",\"customers\"]" | tr -d '"'; }
 call() {  # call <address> <who> <JSON> [extra headers]
-  curl -s "http://127.0.0.1:8100/v1/customers/$1" -H "Authorization: Bearer $(token "$2")" \
+  curl -sS "http://127.0.0.1:8100/v1/customers/$1" -H "Authorization: Bearer $(token "$2")" \
     -H 'Origin: http://127.0.0.1:8101' -H 'Portaqor-Client: 1.0.0' -H 'Content-Type: application/json' "${@:4}" -d "$3"
   echo
 }
 call operations/case.list ada '{}'
 ```
 
-You see the cases C-1001, C-1002 and C-1007. `petra` gets an empty list:
+Ada sees C-1001, C-1002 and C-1007. Make the same call as Petra and check that `items` is empty.
 
 ```bash
 call operations/case.list petra '{}'
 ```
 
-Change the title of the first case, with its `id`. A change needs an `Idempotency-Key` of 16 to 128 letters, digits, `-` or
-`_`, new for each new change:
+Change the title of the first case. Each new change needs its own `Idempotency-Key` of 16 to 128 letters, digits,
+hyphens or underscores. Reuse a key only when retrying the same request.
 
 ```bash
-CASE=<the id of C-1001>
+CASE=$(call operations/case.list ada '{}' | node -p "JSON.parse(require('fs').readFileSync(0)).items[0].id")
 call operations/case.update ada "{\"caseId\":\"$CASE\",\"title\":\"Pump leaks\"}" -H 'Idempotency-Key: tutorial-update-0001'
 ```
 
-The answer is `{}`. When `petra` tries the same, it is `denied`.
+Ada's update succeeds. To check the write permission, try the same case as Petra. Expect `denied`.
+
+```bash
+call operations/case.update petra "{\"caseId\":\"$CASE\",\"title\":\"Mine\"}" -H 'Idempotency-Key: tutorial-update-0002'
+```
 
 ## 4. An access path
 
-`petra` manages a group of companies, which your tables say and no table permission does. An access path leads from the
-contact over the access table and its accounts to the cases. Add `DeskModule.cs`:
+Petra manages a group of companies. The portal has no table permission for this relationship, but `smp_access`
+records her role on an account. Add `DeskModule.cs` to expose a second list that follows this relationship.
 
 <!-- example: file DeskModule.cs -->
 ```csharp
@@ -239,14 +253,15 @@ public sealed class DeskModule : IPortaqorModule
 }
 ```
 
-Register it in `Program.cs`, inside `AddPortaqor`:
+Register the module inside `AddPortaqor` in `Program.cs`, after `p.Add<CaseModule>();`.
 
 <!-- example: in-program -->
 ```csharp
     p.Add<DeskModule>();
 ```
 
-Add the path inside `Portaqor` in `appsettings.json`. The roles 192350001 and 192350002 are "Branch manager" and "Admin":
+Merge `AccessPaths` into the existing `Portaqor` object in `appsettings.json`. The path starts at Petra's contact,
+follows a current Branch manager (192350001) or Admin (192350002) grant, then includes child accounts and their cases.
 
 <!-- example: settings appsettings -->
 ```json
@@ -276,13 +291,14 @@ Add the path inside `Portaqor` in `appsettings.json`. The roles 192350001 and 19
 }
 ```
 
-Restart the service with `dotnet run --no-launch-profile`, then:
+In terminal 1, stop the service with Ctrl+C and run `dotnet run --no-launch-profile` again.
+After each edit below, restart the same way. In terminal 3, request the new list.
 
 ```bash
 call operations/desk.list petra '{}'
 ```
 
-`petra` now sees the cases of her group and the accounts below. In `Development` the service says why:
+Petra should see C-1001 and C-1004, but not C-1006. In `Development`, ask Portaqor why.
 
 ```bash
 call explain/desk.list petra '{}'
@@ -292,7 +308,7 @@ To combine both rules, use `Rule.Any(Rule.Baseline(), Rule.Path("branch"))`.
 
 ## 5. A job
 
-A [job](jobs.md) does work that goes on without the page, at least once. Add `ReportModule.cs`:
+Add `ReportModule.cs` to count the cases Ada can read. This [job](jobs.md) keeps running if Ada closes the page.
 
 <!-- example: file ReportModule.cs -->
 ```csharp
@@ -325,26 +341,28 @@ public sealed record CaseReport(int Cases);
 public sealed record NumberRow([property: JsonPropertyName("smp_number")] string Number);
 ```
 
+Register it inside `AddPortaqor` in `Program.cs`.
+
 <!-- example: in-program -->
 ```csharp
     p.Add<ReportModule>();
 ```
 
-Restart the service, start the job and read its state:
+Restart the service in terminal 1. In terminal 3, start the job and use the returned ID to read its state.
 
 ```bash
-call jobs/case.report ada '{}' -H 'Idempotency-Key: tutorial-report-0001'
-JOB=<the id>
+JOB=$(call jobs/case.report ada '{}' -H 'Idempotency-Key: tutorial-report-0001' | node -p "JSON.parse(require('fs').readFileSync(0)).id")
 curl -s "http://127.0.0.1:8100/v1/customers/jobs/$JOB" -H "Authorization: Bearer $(token ada)" \
   -H 'Origin: http://127.0.0.1:8101' -H 'Portaqor-Client: 1.0.0'
 ```
 
-The `state` is `succeeded` and the `result` is `{"cases":3}`. A handler can run again after a failure, so put each effect into
-a step.
+If `state` is `queued` or `running`, repeat just the `curl` command. Expect `succeeded` and a `result` of `{"cases":3}`.
+Jobs run at least once. Isolate each side effect in a named step and make it safe to retry.
 
 ## 6. A webhook and a message
 
-Staff change cases in Dataverse. A webhook tells your service, which tells open pages. Add `ChangesModule.cs`:
+When staff change a case directly in Dataverse, a webhook can notify your service. Add `ChangesModule.cs` to
+forward a change event and a message to readers of the case.
 
 <!-- example: file ChangesModule.cs -->
 ```csharp
@@ -369,12 +387,15 @@ public sealed class ChangesModule : IPortaqorModule
 public sealed record Notice(string Text);
 ```
 
+Register it inside `AddPortaqor` in `Program.cs`.
+
 <!-- example: in-program -->
 ```csharp
     p.Add<ChangesModule>();
 ```
 
-Add the hash of the key that Dataverse sends, inside `Portaqor` (`printf %s <key> | openssl dgst -sha256` makes it):
+Merge `Callers` into `Portaqor` in `appsettings.json`. This hash matches the simulator's test key.
+For a real [Dataverse webhook](integrations.md#dataverse-webhooks), hash your own key with `printf %s "$KEY" | openssl dgst -sha256`.
 
 <!-- example: settings appsettings -->
 ```json
@@ -387,22 +408,23 @@ Add the hash of the key that Dataverse sends, inside `Portaqor` (`printf %s <key
 }
 ```
 
-Restart the service and register the webhook for Create, Update and Delete of a case. In a real environment, register it
-with the Plug-in Registration Tool as **asynchronous**.
+Restart the service. In terminal 3, register the webhook for Create, Update and Delete of a case.
+In a real environment, use the Plug-in Registration Tool and choose **asynchronous**.
 
 ```bash
-node <portaqor>/samples/environment/tools.mjs webhook http://127.0.0.1:8100/v1/hooks/dataverse/case-changed smp_case
+node samples/environment/tools.mjs webhook http://127.0.0.1:8100/v1/hooks/dataverse/case-changed smp_case
 ```
 
-Follow the case in a third terminal, after you define `token` and `CASE` there:
+Keep using terminal 3. Open the event stream in the background so you can send the next request from the same shell.
 
 ```bash
-curl -N "http://127.0.0.1:8100/v1/customers/events" -H "Authorization: Bearer $(token ada)" \
+curl -sSN "http://127.0.0.1:8100/v1/customers/events" -H "Authorization: Bearer $(token ada)" \
   -H 'Origin: http://127.0.0.1:8101' -H 'Portaqor-Client: 1.0.0' -H 'Content-Type: application/json' \
-  -d "{\"scopes\":[{\"name\":\"case\",\"key\":\"$CASE\"}]}"
+  -d "{\"scopes\":[{\"name\":\"case\",\"key\":\"$CASE\"}]}" &
+stream=$!
 ```
 
-At `event: ready`, change the case as a user of Dataverse would:
+Wait for `event: ready`, then change the case as a Dataverse user.
 
 ```bash
 ACCESS=$(curl -s "http://127.0.0.1:8110/metadata/identity/oauth2/token?api-version=2018-02-01&resource=http://127.0.0.1:8110&client_id=a9900000-0000-4000-8000-000000000005" \
@@ -411,12 +433,13 @@ curl -s -X PATCH "http://127.0.0.1:8110/api/data/v9.2/smp_cases($CASE)" -H "Auth
   -H 'Content-Type: application/json' -d '{"smp_title":"Changed by staff"}'
 ```
 
-Within seconds the stream shows `event: changed` and `event: message`. Changes that your own service makes are not announced
-twice.
+Look for `event: changed` and `event: message`. Stop the background stream with `kill "$stream"`.
+Changes that your own service makes are not announced twice.
 
 ## 7. A page in the portal
 
-A page uses the [browser client](../../src/client/README.md). Save this as `page.html` in the folder of step 1:
+Save this as `workshop/page.html`, alongside the `ServiceDesk` folder. The [browser client](../../src/client/README.md)
+reads the first page of cases and follows each of those records.
 
 <!-- example: none -->
 ```html
@@ -467,18 +490,21 @@ A page uses the [browser client](../../src/client/README.md). Save this as `page
 </script>
 ```
 
-Build the client, stop the simulator with Ctrl+C and start it again with your page:
+In terminal 2, stop the simulator with Ctrl+C and restart it with your page. It reads the HTML at startup.
 
 ```bash
-(cd <portaqor>/src/client && npm ci && npm run build)
-node <portaqor>/samples/environment/mirage/start.mjs --paqvilo <workshop>/paqvilo/bin/paqvilo.mjs --page <workshop>/page.html
+node samples/environment/mirage/start.mjs --paqvilo ../workshop/paqvilo/bin/paqvilo.mjs --page ../workshop/page.html
 ```
 
-The simulator reads the page at its start. Restart the service too, or every call is 503 `unavailable`. Open
-`http://127.0.0.1:8101/my-page` and sign in as `ada`. Change a title with `call operations/case.update`: the open page shows
-it.
+When the simulator is ready, restart the backend in terminal 1 to avoid `503 unavailable`. Open
+<http://127.0.0.1:8101/my-page> and sign in as `ada`. In terminal 3, change the title again with a fresh key.
 
-On a real site the page is a web page, the client a web file and `url` the address of your service.
+```bash
+call operations/case.update ada "{\"caseId\":\"$CASE\",\"title\":\"Pump repaired\"}" -H 'Idempotency-Key: tutorial-update-0003'
+```
+
+Look for **Pump repaired** on the open page. On a real site, [upload the client as a web file](installation.md#10-the-client-and-a-page-on-the-portal)
+and point `url` at your HTTPS backend.
 
 ## When something fails
 
@@ -492,6 +518,8 @@ On a real site the page is a web page, the client a web file and `url` the addre
 | 503 `unavailable` | PostgreSQL or Dataverse does not answer. After a new start of the simulator, restart the service |
 | `failed` | An error in your handler. The log has the reference number |
 
-See [Troubleshooting](troubleshooting.md) for more. To finish, stop both programs and run `docker rm -f pq-postgres`.
+See [Troubleshooting](troubleshooting.md) for more. To finish, stop the backend and simulator with Ctrl+C.
+Run `docker rm -f -v pq-postgres` only when you're ready to delete the tutorial database and its anonymous volume.
 
-Next: [Permissions](permissions.md), [Set it up from zero](installation.md) and the [reference](../contracts.md).
+[Explore permission rules](permissions.md), [connect Power Pages to your backend](installation.md) or
+[browse the API reference](../contracts.md).

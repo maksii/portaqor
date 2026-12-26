@@ -1,17 +1,25 @@
-# Set it up from zero
+# Connect Power Pages to your .NET backend
 
-From an empty tenant to your backend's first signed-in call. Use a development environment. No site yet? Start a
-[trial](https://learn.microsoft.com/power-pages/getting-started/trial-signup) or a
-[developer site](https://learn.microsoft.com/power-pages/getting-started/developer-sites).
+<a id="set-it-up-from-zero"></a>
 
-Replace these invented names:
+Call `me.get` from a development site to display the signed-in contact's ID and the site name.
+This first operation needs no business table.
+
+Power Pages signs an ID token for the page using the [OAuth 2.0 implicit grant flow](implicit-grant.md).
+Your backend verifies the token and checks access. It uses separate Microsoft Entra identities to call Dataverse.
+
+If you don't have a site, create a [trial](https://learn.microsoft.com/power-pages/getting-started/trial-signup)
+or a [developer site](https://learn.microsoft.com/power-pages/getting-started/developer-sites).
+To stay local, use the [simulator tutorial](tutorial.md).
+
+Replace the examples below with your values.
 
 | Placeholder | Meaning | Example |
 | --- | --- | --- |
 | Portal address | Your Power Pages site | `portal.example.com` |
 | Backend address | Where your backend answers | `api.example.com` |
-| Site name | The name of the portal in Portaqor's settings and addresses | `customers` |
-| Client ID of the portal | A name that you choose for your backend | `portaqor` |
+| Site name | The site name in the API path and client settings | `customers` |
+| Client ID of the portal | A name you register in Power Pages for this API | `portaqor` |
 
 ## What you need
 
@@ -21,97 +29,107 @@ Replace these invented names:
 | Dataverse | The environment of the portal, and its System Administrator role |
 | Microsoft Entra ID | The right to register applications |
 | PostgreSQL | Version 16 or later, and a user who can make roles and databases |
-| Hosting | Anything that runs a .NET 11 web application and that the browsers of your users reach with HTTPS |
-| Tools | [.NET SDK 11](https://dotnet.microsoft.com/download) and OpenSSL. To verify a release: [cosign](https://docs.sigstore.dev/cosign/system_config/installation/). To build from source: Git and [Node.js](https://nodejs.org) 24 or later |
+| Hosting | A .NET 11 host with an HTTPS address accessible to your users |
+| Tools | [.NET 11 SDK](https://dotnet.microsoft.com/download), Bash, OpenSSL, curl and tar. Use [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify release downloads |
+| Dataverse solution and source builds | A [Portaqor checkout](https://github.com/maksii/portaqor), Git and [Node.js](https://nodejs.org) 24 or later |
+
+For Azure Container Apps or a single Docker host, [check which steps to replace](#variants) before you start.
+Use a private folder outside the repository for certificates. The OpenSSL commands write unencrypted private keys.
+In Git Bash on Windows, run `export MSYS_NO_PATHCONV=1` before using `-subj`.
 
 ## 1. The signing certificate of the portal
 
-Give each portal its own certificate. Microsoft
-[asks for](https://learn.microsoft.com/power-pages/admin/manage-custom-certificates#add-new-certificate)
-one of a certificate authority with all intermediates, 2048 bits or more, SHA-2, *server authentication* and a
-TripleDES-encrypted PFX with a password. It cannot be that of a custom domain. A self-signed one is enough for a test.
+Use a separate RSA certificate of at least 2048 bits for each portal. Microsoft's [certificate requirements](https://learn.microsoft.com/en-us/power-pages/admin/manage-custom-certificates#add-new-certificate)
+include a trusted certificate authority, all intermediates, SHA-2 and the *server authentication* extended key usage.
+Keep the custom domain's TLS certificate separate.
 
-**Make it.** For a certificate authority:
+**Request a certificate.** Generate a key and a signing request. Send only `portal.csr` to your certificate authority.
 
 ```bash
 openssl req -new -newkey rsa:2048 -nodes -keyout portal.key -out portal.csr \
   -subj "/CN=portal.example.com" -addext "extendedKeyUsage=serverAuth"
 ```
 
-Save the answer as `portal.crt` and the intermediates as `chain.pem`. Self-signed instead:
+Save the issued certificate as `portal.crt` and the intermediates as `chain.pem`.
+
+**Local test only.** To try the export steps with a self-signed certificate, use this command instead.
+Power Pages may reject it. Use a trusted certificate for the site.
 
 ```bash
 openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes -keyout portal.key -out portal.crt \
   -subj "/CN=portal.example.com" -addext "extendedKeyUsage=serverAuth"
 ```
 
-On Windows Git Bash, run `export MSYS_NO_PATHCONV=1` first.
-
-**Make the PFX** with a long password (no `-certfile` for self-signed):
+**Export the PFX.** Choose a long password. Power Pages requires TripleDES encryption for this file.
+For the self-signed test, omit `-certfile chain.pem`.
 
 ```bash
 openssl pkcs12 -export -inkey portal.key -in portal.crt -certfile chain.pem -out portal.pfx \
   -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
 ```
 
-**Take the public part:**
+**Export the public certificate for your backend.**
 
 ```bash
 openssl x509 -in portal.crt -out customers.pem
 ```
 
 > [!WARNING]
-> Whoever has the private key can sign in as any contact. Never give it to Portaqor. Delete `portal.key` or store it safely.
+> Anyone with the signing key can impersonate any contact. Protect `portal.pfx` and `portal.key` and delete unneeded
+> copies. Give Portaqor only `customers.pem`.
 
-Note the end date (`openssl x509 -in portal.crt -noout -enddate`) for the [replacement](certificate-replacement.md).
+Record the expiry date with `openssl x509 -in portal.crt -noout -enddate` and plan the [replacement](certificate-replacement.md).
 
-**Upload it.** In the [Power Platform admin center](https://admin.powerplatform.microsoft.com): **Manage**, **Power Pages**,
-**Your sites**, your site, **Security**, **Custom Certificates**, **New**, **Upload a certificate**, `portal.pfx` under
-**File**, its **Password**, **OK**.
+**Upload the PFX.** In the [Power Platform admin center](https://admin.powerplatform.microsoft.com), go to **Manage** >
+**Power Pages** > **Your sites** and choose your site. Under **Security** > **Custom Certificates**, choose
+**New**, select `portal.pfx` under **File**, enter the password and select **OK**.
 
-Or with the [Power Platform CLI](https://learn.microsoft.com/power-platform/developer/cli/reference/power-pages) and the
-**Site ID**:
+Alternatively, use the [Power Platform CLI preview](https://learn.microsoft.com/en-us/power-platform/developer/cli/reference/power-pages#pac-power-pages-upload-certificate)
+with your **Site ID**. The password passes through a process argument, so prefer the admin center on shared machines.
 
 ```bash
-pac power-pages upload-certificate --id <Site ID> --cert-type MANAGED --file portal.pfx --password <password>
-pac power-pages get-certificates-by-portal --id <Site ID> --cert-type MANAGED
+read -r -p 'Site ID: ' SITE_ID
+read -r -s -p 'PFX password: ' PFX_PASSWORD
+pac power-pages upload-certificate --id "$SITE_ID" --cert-type MANAGED --file portal.pfx --password "$PFX_PASSWORD"
+unset PFX_PASSWORD
+pac power-pages get-certificates-by-portal --id "$SITE_ID" --cert-type MANAGED
 ```
 
-*You should see* its **thumbprint**. Copy it.
-
-A site takes two certificates (a third gets `HTTP 400`) and no AES-256 PFX, the default of OpenSSL 3. A removed certificate
-may be refused later.
+Copy the uploaded certificate's **thumbprint** for step 2. A site accepts two certificates. Uploading a third
+can return `HTTP 400`. A removed certificate may be refused later. OpenSSL 3 defaults to AES-256, which Power Pages
+rejects for PFX uploads.
 
 ## 2. The portal
 
-In the **Portal Management** app (**Power Pages Management** for the enhanced data model), open **Website**, **Site
-Settings**, and make these records with **New** and **Save**
-([Microsoft](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow)):
+Open **Portal Management** (**Power Pages Management** for the enhanced data model). Go to **Website** >
+**Site Settings** and select your website on each record. Create or edit the first two
+[OAuth 2.0 implicit grant settings](https://learn.microsoft.com/en-us/power-pages/security/oauth-implicit-grant-flow)
+and save. Leave the last two settings at their defaults.
 
 | Name | Value |
 | --- | --- |
-| `CustomCertificates/ImplicitGrantflow` | The thumbprint of step 1. Uploading alone changes nothing |
-| `ImplicitGrantFlow/RegisteredClientId` | `portaqor`. Up to 36 letters, digits and hyphens; several are separated with `;` |
-| `ImplicitGrantFlow/TokenExpirationTime` | Leave it out |
-| `Connector/ImplicitGrantFlowEnabled` | On by default. Leave it on |
+| `CustomCertificates/ImplicitGrantflow` | Paste the thumbprint from step 1 to select the signing certificate |
+| `ImplicitGrantFlow/RegisteredClientId` | Add `portaqor`. Preserve existing IDs, separated by `;`. Each ID allows up to 36 letters, digits and hyphens |
+| `ImplicitGrantFlow/TokenExpirationTime` | Leave unset for 15 minutes |
+| `Connector/ImplicitGrantFlowEnabled` | Enabled by default. If set to `False`, enable it for this flow |
 
-Keep the token lifetime at its default, 15 minutes: a copied token works until it ends.
+A copied token can be reused during its lifetime. Keep the default expiry.
 
-**Check the published key.** Compare the two keys:
+**Check the published key.** Compare the portal's public key with the one you exported.
 
 ```bash
 curl -s https://portal.example.com/_services/auth/publickey
 openssl x509 -in customers.pem -pubkey -noout
 ```
 
-A **private** site redirects `curl` to the sign-in; use a signed-in browser. *You should see* the same key, after some
-minutes at most; otherwise check the thumbprint.
+For a private site, open the public key URL in a signed-in browser. The portal redirects unauthenticated requests to
+sign-in. Allow a few minutes for changes to take effect. If the keys differ, check the thumbprint before proceeding.
 
-**Note these values** for step 7:
+Record these values for [step 7](#7-settings).
 
 | Setting of Portaqor | Where it comes from |
 | --- | --- |
-| `WebsiteId` | ID of the website record: open it under **Websites** and take `id=` from the address bar. The admin center shows it as **Website Record** |
+| `WebsiteId` | Open the website under **Websites** and copy the `id=` value, also shown as **Website Record** in the admin center. Use this value even if the Site ID used for upload differs |
 | `Issuer` | The address of the site without `https://`. With a custom domain, give both host names as a list |
 | `Origin` | The address of the pages, such as `https://portal.example.com`, without a slash at the end |
 | `ClientId` | `portaqor` |
@@ -119,65 +137,69 @@ minutes at most; otherwise check the thumbprint.
 
 ## 3. Microsoft Entra
 
-Pages and jobs sign in with separate identities, so jobs do not use up the limits of pages. Azure can use managed identities
-([Variants](#variants)); elsewhere use certificates.
+Use separate application identities for page requests and jobs so they have independent per-user request limits.
+[Azure Container Apps](#variants) can use managed identities. For certificate sign-in, stay in your private certificate folder.
 
-**Make the certificates:**
+**Generate certificates.** Omit `admin` if you plan to skip the staff page.
 
 ```bash
-for name in pages jobs; do
+for name in pages jobs admin; do
   openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes -keyout $name.key -out $name.crt -subj "/CN=portaqor-$name"
   cat $name.crt $name.key > $name.pem
 done
 ```
 
-**Register.** In the [Microsoft Entra admin center](https://entra.microsoft.com), **Entra ID**, **App registrations**, **New
-registration**, three times ([Microsoft's guide](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)):
+**Register each app.** In the [Microsoft Entra admin center](https://entra.microsoft.com), open **Entra ID** >
+**App registrations** > [**New registration**](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app).
 
 | Registration | Supported account types | Redirect URI | Certificate |
 | --- | --- | --- | --- |
 | Portaqor pages | Single tenant | None | `pages.crt` |
 | Portaqor jobs | Single tenant | None | `jobs.crt` |
-| Portaqor staff (for [step 12](#12-the-staff-page)) | Single tenant | Platform **Web**: `https://api.example.com/admin/signin-oidc` | `admin.crt`, made as above |
+| Portaqor staff (for [step 12](#12-the-staff-page)) | Single tenant | Platform **Web**: `https://api.example.com/admin/signin-oidc` | `admin.crt` |
 
-Upload each `.crt` (never `.pem`) under **Certificates & secrets**, **Certificates**. Add no API permissions. Note each
+Upload only the `.crt` files under **Certificates & secrets** > **Certificates**. Add no API permissions. Record each
 **Application (client) ID** and the **Directory (tenant) ID**.
 
 ## 4. Dataverse
 
-1. **Import Portaqor's solution**, which holds the roles. Pack it from a copy of the repository:
+1. **Pack the security roles.** From the root of a Portaqor checkout matching your release, run the following command.
 
    ```bash
-   cd deploy/dataverse-solution && node pack.mjs out/Portaqor.zip
+   (cd deploy/dataverse-solution && node pack.mjs out/Portaqor.zip)
    ```
 
-   In [Power Apps](https://make.powerapps.com): **Solutions**, **Import solution**, **Browse**, **Next**, **Import**. *You
-   should see* the roles `Portaqor Service`, `Portaqor Act For Contacts`, `Portaqor Admin` and `Portaqor Viewer`. If the import
-   names a missing privilege, pack with an option of [the solution](../../deploy/dataverse-solution/README.md#pack-and-import).
-2. **Add the application users.** In the admin center: **Manage**, **Environments**, your environment, **Settings**,
-   **Users + permissions**, **Application users**, **New app user**. **Add an app** `Portaqor pages`, the **Business unit**,
-   the pencil at **Security roles**, **Portaqor Service**, **Save**, confirm, **Create**. Repeat for `Portaqor jobs`
-   ([Microsoft](https://learn.microsoft.com/power-platform/admin/manage-application-users#create-an-application-user)).
-   Give nobody `Portaqor Act For Contacts` without `"ActAs": "PortalUser"`: its holder can act as any contact.
-3. **Make a role for your tables** with the read, create, write, delete, append and append to rights that your operations and
-   jobs use, and give it to both users. Do not use System Administrator: the service refuses it outside `Development`.
-4. **Prepare tables.** [Catch-up](integrations.md#catch-up) needs change tracking, which cannot be switched off again.
-   [Files](files.md) need notes enabled.
+2. **Import the ZIP.** In [Power Apps](https://make.powerapps.com), choose the portal's environment, then
+   **Solutions** > **Import solution** > **Browse**. Select `deploy/dataverse-solution/out/Portaqor.zip`, then
+   **Next** > **Import**. Check for `Portaqor Service`, `Portaqor Act For Contacts`, `Portaqor Admin` and `Portaqor Viewer`.
+   If a privilege is missing, [repack for your data model](../../deploy/dataverse-solution/README.md#pack-and-import).
+3. **Create two [application users](https://learn.microsoft.com/en-us/power-platform/admin/manage-application-users#create-an-application-user).**
+   In the Power Platform admin center, open **Manage** > **Environments**, choose the environment, then open
+   **Settings** > **Users + permissions** > **Application users**. Select **New app user** > **Add an app**.
+   Choose `Portaqor pages`, set the business unit and assign **Portaqor Service** under **Security roles**.
+   Save and create the user. Repeat for `Portaqor jobs`.
+4. **Grant access to business tables when you add operations.** Give the application users a role with only the
+   Read, Create, Write, Delete, Append and Append To privileges they need. Portaqor refuses System Administrators
+   outside `Development`. Grant `Portaqor Act For Contacts` only for `"ActAs": "PortalUser"`.
+   Its holder can act as any contact.
 
-Note the **Environment URL** (`https://example.crm.dynamics.com`).
+Record the **Environment URL** (`https://example.crm.dynamics.com`). For [files](files.md), enable notes on the table.
+[Catch-up](integrations.md#catch-up) needs change tracking. Once enabled, it can't be turned off.
 
 ## 5. PostgreSQL
 
-1. **Make two roles and the database.** `portaqor_owner` owns the schema `portaqor` and runs `upgrade`. The service signs in
-   as `portaqor_service`, which owns nothing:
+1. **Create two login roles and the database.** Run these commands in `psql`. The schema owner runs `upgrade`.
+   The service connects as `portaqor_service` and owns nothing.
 
    ```sql
-   CREATE ROLE portaqor_owner LOGIN PASSWORD 'a long random password';
-   CREATE ROLE portaqor_service LOGIN PASSWORD 'another one';
+   CREATE ROLE portaqor_owner LOGIN;
+   CREATE ROLE portaqor_service LOGIN;
    CREATE DATABASE portaqor OWNER portaqor_owner;
    ```
 
-   If the role does not own the database, `GRANT CREATE ON DATABASE portaqor TO portaqor_owner;`.
+   Run [`\password portaqor_owner` and `\password portaqor_service`](https://www.postgresql.org/docs/current/app-psql.html)
+   separately in `psql`. Choose distinct random passwords. If another role owns the database, run
+   `GRANT CREATE ON DATABASE portaqor TO portaqor_owner;`.
 2. **Keep values out of the server log.** Set `log_parameter_max_length = 0` and `log_parameter_max_length_on_error = 0`, also
    for `auto_explain` and `pgaudit`. On your own server, as a superuser:
 
@@ -193,9 +215,13 @@ Behind a transaction pooler, set `Portaqor:Database:DirectConnectionString` to a
 
 ## 6. Your host
 
-Put the packages and browser client of a GitHub release into `release` in your service folder.
+Start in an empty service folder outside the checkout. Choose one of the following ways to populate `release`.
+Keep the same terminal open so `version` stays set.
 
-**The first way: download a release, and verify it.**
+### Download a release
+
+Use the GitHub CLI or download every [release file](https://github.com/maksii/portaqor/releases) into `release`
+and skip the `gh` command. Verify the signature and checksums before using the files.
 
 ```bash
 version=1.1.0-rc.2
@@ -208,10 +234,13 @@ sha256sum -c SHA256SUMS          # on macOS: shasum -a 256 -c SHA256SUMS
 cd ..
 ```
 
-*You should see* `Verified OK` and `OK` for each file, or do not use them
-([other ways to verify](../../eng/README.md#verify-what-you-download)).
+Continue only if cosign reports `Verified OK` and every checksum reports `OK`.
+See [other verification methods](../../eng/README.md#verify-what-you-download).
 
-**The second way: build from source.** In the folder of your service:
+### Build from source
+
+This creates packages with a development version tied to the Git commit. If you're modifying the source,
+commit your changes before packing so NuGet picks up the new version.
 
 ```bash
 git clone https://github.com/maksii/portaqor &&
@@ -222,9 +251,9 @@ dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o rele
 (cd portaqor/src/client && npm ci && npm run build && npm pack --pack-destination ../../../release)
 ```
 
-Commit changes to `portaqor` before packing.
+### Create the ASP.NET Core project
 
-**Make the project**, with this `nuget.config` beside `release`:
+Save this as `nuget.config` alongside `release`. It directs requests for Portaqor packages to your local files.
 
 <!-- example: none -->
 ```xml
@@ -244,12 +273,12 @@ Commit changes to `portaqor` before packing.
 ```bash
 dotnet new web -o ServiceDesk
 cd ServiceDesk
-dotnet add package Portaqor --version $version       # set by the way above; set it again in a new shell
+dotnet add package Portaqor --version $version
 dotnet add package Portaqor.Admin --version $version
 dotnet add package Azure.Identity
 ```
 
-Replace `Program.cs`:
+Replace `ServiceDesk/Program.cs`. The token provider chooses the Entra credential for page requests or jobs.
 
 <!-- example: file Program.cs -->
 ```csharp
@@ -283,7 +312,7 @@ app.MapPortaqor();
 return await app.RunPortaqorAsync(args);
 ```
 
-Add `FirstModule.cs`, one operation that needs no table:
+Add `FirstModule.cs` alongside `Program.cs`. The `me.get` operation returns only the caller's contact ID and site.
 
 <!-- example: file FirstModule.cs -->
 ```csharp
@@ -301,13 +330,13 @@ public sealed class FirstModule : IPortaqorModule
 public sealed record Me(Guid ContactId, string Site);
 ```
 
-*You should see* `dotnet build` succeed.
+Run `dotnet build` in `ServiceDesk` and fix any errors before continuing.
 
 ## 7. Settings
 
-The start lists every wrong setting ([reference](../contracts.md#configuration)).
-
-`appsettings.json`:
+Replace `ServiceDesk/appsettings.json`. Use the [portal settings](#2-the-portal) under `Site`, the Entra application
+IDs under `SignIn` and `Admin`, and the environment URL under `Dataverse`. Set the proxy address in step 8.
+Startup reports invalid [settings](../contracts.md#configuration).
 
 <!-- example: settings appsettings -->
 ```json
@@ -340,83 +369,90 @@ The start lists every wrong setting ([reference](../contracts.md#configuration))
 }
 ```
 
-The database connection, as an environment variable:
+On the server, set the protected environment variable `ConnectionStrings__Portaqor` to the service role's connection
+string. For example, use `Host=localhost;Database=portaqor;Username=portaqor_service;Password=...` with the actual
+password from your secret store. Keep the owner connection string separate for [step 9](#9-upgrade-check-and-start).
 
-```bash
-export ConnectionStrings__Portaqor="Host=localhost;Database=portaqor;Username=portaqor_service;Password=another one"
-```
-
-Put `customers.pem`, `pages.pem`, `jobs.pem`, `admin.crt` and `admin.key` into `certificates` in the project, readable only by
-the running account, not in Git. Without a staff page, leave out `p.AddAdmin()` and `Admin`. See
-[Security](security.md) for Data Protection keys.
+Create `ServiceDesk/certificates` and restrict access to the deployment and service accounts. Keep it out of Git.
+Copy only `customers.pem` from step 1 and `pages.pem`, `jobs.pem`, `admin.crt` and `admin.key` from step 3.
+If you're skipping the staff page, omit the admin files, `p.AddAdmin()` and the `Admin` section.
+Review [Data Protection key storage](security.md#data-protection-keys).
 
 ## 8. Proxy and TLS
 
-Example: [nginx](../../deploy/proxy).
+Use the [nginx configuration](../../deploy/proxy) as a starting point.
 
 1. Serve HTTPS with HTTP/2.
-2. Do not buffer streams; allow long streams and uploads.
+2. Disable stream buffering. Allow long-lived connections and uploads.
 3. Do not let the proxy hold [large answers](../contracts.md#large-answers) (`proxy_max_temp_file_size 0;`).
 4. Give each instance 1 GiB of memory or more.
-5. Keep query strings out of the logs: the staff sign-in returns its code there.
-6. Set [`Portaqor:Proxy`](../contracts.md#proxy): `KnownProxies`, `KnownNetworks` or `"None": true`.
+5. Exclude query strings from logs. Staff sign-in returns an authorization code there.
+6. Set [`Portaqor:Proxy`](../contracts.md#proxy) to trust only your `KnownProxies` or `KnownNetworks`. Use `"None": true` only without a proxy.
 7. Serve IPv6 only if the proxy sees client addresses, as in [the single host](../../deploy/README.md).
 
 ## 9. Upgrade, check and start
 
-Run a server from the published application, not with `dotnet run`, which starts in `Development`. Set no
-`ASPNETCORE_ENVIRONMENT` or `DOTNET_ENVIRONMENT`.
+Use the published application with ASP.NET Core Runtime 11. Leave `ASPNETCORE_ENVIRONMENT` and `DOTNET_ENVIRONMENT`
+unset on the server. Avoid `dotnet run` there because the development launch profile can enable `Development`.
 
-1. Publish in the project folder, add the certificates, and copy `app` to the server (ASP.NET Core Runtime 11):
+1. Publish from `ServiceDesk`, then securely copy the resulting `app` folder to the server.
 
    ```bash
    dotnet publish -c Release -o ../app
    cp -r certificates ../app/
    ```
 
-2. In `app` on the server, run `upgrade` as the schema owner, then `check` and the service as the service role:
+2. In `app` on the server, run the migration as the schema owner. Supply the full owner connection string from
+   your secret store for this command only. If `upgrade` prints SQL statements, run them as a superuser in `portaqor`.
 
    ```bash
-   cd ../app                                   # on the server: the folder that you copied
-   ConnectionStrings__Portaqor="Host=localhost;Database=portaqor;Username=portaqor_owner;Password=a long random password" \
-     dotnet ServiceDesk.dll upgrade --service-role portaqor_service
-   dotnet ServiceDesk.dll check
+   read -r -s -p 'Owner connection string: ' OWNER_CONNECTION
+   ConnectionStrings__Portaqor="$OWNER_CONNECTION" dotnet ServiceDesk.dll upgrade --service-role portaqor_service
+   unset OWNER_CONNECTION
+   ```
+
+3. With the service connection from step 7, run `dotnet ServiceDesk.dll check`. Look for `Everything is in order.`
+   and review the listed open and public registrations before starting the server.
+
+4. Start the service. This example assumes the proxy runs on the same machine and `KnownProxies` contains
+   `127.0.0.1` or `::1`. For a remote proxy, bind to an address only the proxy can reach.
+
+   ```bash
    ASPNETCORE_URLS=http://localhost:8080 dotnet ServiceDesk.dll
    ```
 
-With the proxy on the same machine, `KnownProxies` holds `127.0.0.1` or `::1`; otherwise listen on an address that only the
-proxy reaches. Run any statements that `upgrade` prints as a superuser in `portaqor`.
-
-*You should see* `Everything is in order.`; read the listed open and public registrations. The running service answers 200:
+From another terminal, check that the public readiness endpoint returns HTTP 200.
 
 ```bash
 curl -i https://api.example.com/health/ready
 ```
 
-*If not*, see [Troubleshooting](troubleshooting.md#the-service-does-not-start).
+If the check fails, see [startup troubleshooting](troubleshooting.md#the-service-does-not-start).
 
 ## 10. The client and a page on the portal
 
-1. **Take the browser client** out of its package, in your service folder:
+1. **Extract the browser client.** In the service folder containing `release`, run this command.
 
    ```bash
    tar -xzf release/portaqor-client-1.1.0-rc.2.tgz package/dist/portaqor-client-1.1.0-rc.2.js
    ```
 
-2. **Upload it as a [web file](https://learn.microsoft.com/power-pages/configure/web-files):** **Content**, **Web Files**,
-   **New**, with **Name** and **Partial Url** `portaqor-client-1.1.0-rc.2.js`, your **Website**, your home page as **Parent Page**
-   and **Publishing State** *Published*. **Save**, then **File Content**, **Choose File**. (Standard data model: a note
-   attachment of the record.) Dataverse blocks `.js` attachments by default; if `js` is in **Blocked Attachments**
-   (**Settings**, **Product**, **Privacy + Security**), remove it for the upload
-   ([Microsoft](https://learn.microsoft.com/power-pages/configure/create-code-sites#allow-javascript-file-uploads)).
+2. **Upload the [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files).** In the management app,
+   open **Content** > **Web Files** > **New**. Set **Name** and **Partial URL** to `portaqor-client-1.1.0-rc.2.js`.
+   Choose the website, its home page as **Parent Page** and *Published* as **Publishing State**. Save, then
+   select the extracted file under **File Content** > **Choose File**. For the standard data model, attach it to a note
+   on the web file record.
 
-   *You should see* the script at `https://portal.example.com/portaqor-client-1.1.0-rc.2.js`, else restart the site.
-3. **Check the content security policy.** If yours has a
-   [`connect-src`](https://learn.microsoft.com/power-pages/security/manage-content-security-policy), add your backend:
-   `connect-src 'self' https://api.example.com;`
-4. **Add a page.** Design studio, **Pages**, **+ Page**, **Other ways to add a page**, a name, **Start from blank**, **Add**.
-5. **Add the code.** In the management app, **Content**, **Web Pages**, open the **content page** (the form says **Content
-   Page**), close the Visual Studio Code offer, paste into **Copy (HTML)** and **Save**:
+   Dataverse blocks `.js` attachments by default. If necessary, [temporarily allow JavaScript uploads](https://learn.microsoft.com/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
+   in **Settings** > **Product** > **Privacy + Security** > **Blocked Attachments**. Restore the block after uploading.
+   Check that `https://portal.example.com/portaqor-client-1.1.0-rc.2.js` serves the script. If necessary, restart the site.
+3. **Check the [content security policy](https://learn.microsoft.com/en-us/power-pages/security/manage-content-security-policy).**
+   Allow your API in `connect-src`, preserving other required sources. For example, `connect-src 'self' https://api.example.com;`.
+4. **Create a page.** In design studio, select **Pages** > **+ Page** > **Other ways to add a page**.
+   Enter a name, select **Start from blank**, then **Add**.
+5. **Add the code.** In the management app, open **Content** > **Web Pages**. Choose the **Content Page** record.
+   Dismiss the Visual Studio Code prompt, paste this into **Copy (HTML)** and save. Use your backend URL, site name
+   and the client ID from step 2.
 
 ```html
 <p id="out" role="status">Asking…</p>
@@ -434,25 +470,28 @@ curl -i https://api.example.com/health/ready
 </script>
 ```
 
-*You should see* the new content after a few minutes: the site caches pages.
+Allow a few minutes for the site's page cache to refresh.
 
 ## 11. The first signed-in call
 
-Sign in on the portal as a contact and open the page.
-
-*You should see* `Signed in to "customers" as contact …`.
+Sign in to Power Pages as a contact and open the new page. Check that `Signed in to "customers" as contact …`
+shows the correct contact ID.
 
 | If you see | Cause and remedy |
 | --- | --- |
-| `sign_in` | The token was not accepted, mostly because of a wrong `Issuer`. The log says `A call was refused before sign-in: Token <why>`; see [the reasons](troubleshooting.md#a-page-gets-sign_in) |
-| `configuration` | The portal gave no token. The message has Microsoft's error ID, such as `PortalSTS0001` for a client ID that is not in `RegisteredClientId` |
-| `network` | The browser cannot reach the backend or blocks the answer: check `url`, the content security policy and `Origin`, [more](troubleshooting.md#a-page-gets-network) |
-| `denied` | The contact is inactive |
-| `unavailable` | PostgreSQL or Dataverse does not answer: `/health/dependencies` |
+| `sign_in` | Confirm the session, then look for `A call was refused before sign-in: Token <why>` in the server log. Check [issuer and signing key](troubleshooting.md#a-page-gets-sign_in) |
+| `configuration` | Power Pages refused the token request. For `PortalSTS0001` check [client ID registration](#2-the-portal) |
+| `network` | Check [the backend URL, content security policy and origin](troubleshooting.md#a-page-gets-network) |
+| `denied` | Check whether the contact is active |
+| `unavailable` | Check PostgreSQL and Dataverse at `/health/dependencies` |
 
-**Then give it data:** add a **Table permission** (design studio, **Security**) with a **Web role**, register a list
-operation with `Rule.Baseline()`, and give your [step 4](#4-dataverse) role rights on the table. See
-[Permissions](permissions.md).
+Choose where to get your business data.
+
+- **An external API.** [Call an ERP from the backend](implicit-grant.md#call-an-external-service) with the verified
+  contact ID and a server-side API key.
+- **Dataverse.** Add a table permission for a web role in **Security** in design studio. Grant the
+  [application users](#4-dataverse) access to the table and register a [list operation](tutorial.md#3-an-operation)
+  with [`Rule.Baseline()`](permissions.md).
 
 ## 12. The staff page
 
@@ -462,19 +501,19 @@ The [staff page](operations.md#the-staff-page) is at `https://api.example.com/ad
    **Manage security roles**).
 2. Sign in and **Accept** the requested permissions.
 
-*You should see* the portal's health.
+Check the portal's health on the Overview page.
 
 ## 13. Before you go live
 
-- [ ] A certificate of a certificate authority per portal, its end date in your calendar.
-- [ ] No portal private key on the backend.
-- [ ] Two or more instances, [health probes](operations.md#health) and alerts.
-- [ ] Backups of PostgreSQL, and [a restore tried](backup-and-restore.md).
-- [ ] [Security](security.md) and [personal data](personal-data.md) read, [load](../performance.md) measured.
+- [ ] Each portal has its own CA-issued signing certificate and a renewal reminder.
+- [ ] Only the public part of the portal certificate is on the backend.
+- [ ] At least two instances are running with [health probes](operations.md#health) and alerts.
+- [ ] You've [restored a PostgreSQL backup](backup-and-restore.md) in a test environment.
+- [ ] You've reviewed [security](security.md) and [personal data](personal-data.md) and [measured load](../performance.md).
 
 ## Variants
 
-**Azure Container Apps.** Use the [Bicep templates](../../deploy/azure/README.md), and do steps 1, 2, 4, 10 and 11 here.
+**Azure Container Apps.** Follow the [Bicep deployment guide](../../deploy/azure/README.md) and steps 1, 2, 4, 10 and 11 here.
 
 **One host outside Azure.** The [Compose file](../../deploy/README.md#one-host-outside-azure) replaces steps 5, 7, 8 and 9. Add
 this `Dockerfile` to your service folder:
@@ -515,17 +554,18 @@ dotnet publish ServiceDesk -c Release -o app
 docker build -t portaqor-host .
 ```
 
-Settings go into `deploy/single-host/settings.env`, with `SignIn__` for the sample's `Sample__SignIn__` and no `Method`:
+In `deploy/single-host/settings.env`, replace the sample's `Sample__SignIn__` prefix with `SignIn__` and drop
+`Method`. Replace the example IDs and URL below with your values from step 7.
 
-```bash
-SignIn__TenantId=<tenant id>
-SignIn__Pages__ClientId=<client id of the application for pages>
+```dotenv
+SignIn__TenantId=11111111-1111-1111-1111-111111111111
+SignIn__Pages__ClientId=22222222-2222-2222-2222-222222222222
 SignIn__Pages__CertificateFile=/certificates/pages.pem
-SignIn__Jobs__ClientId=<client id of the application for jobs>
+SignIn__Jobs__ClientId=33333333-3333-3333-3333-333333333333
 SignIn__Jobs__CertificateFile=/certificates/jobs.pem
 Portaqor__Admin__PublicUrl=https://api.example.com
-Portaqor__Admin__TenantId=<tenant id>
-Portaqor__Admin__ClientId=<client id of the staff registration>
+Portaqor__Admin__TenantId=11111111-1111-1111-1111-111111111111
+Portaqor__Admin__ClientId=44444444-4444-4444-4444-444444444444
 Portaqor__Admin__Certificate__File=/certificates/admin.crt
 Portaqor__Admin__Certificate__KeyFile=/certificates/admin.key
 # As in appsettings.json of step 7.
@@ -535,9 +575,9 @@ Logging__LogLevel__Microsoft.AspNetCore=Warning
 Then follow [the steps of the Compose file](../../deploy/README.md#one-host-outside-azure) with
 `PORTAQOR_IMAGE=portaqor-host`.
 
-**Enhanced authorization**, a Microsoft preview. Read
-[how Portaqor decides there](permissions.md#the-permission-model) before you set `"PermissionModel": "Enhanced"`.
+**Enhanced authorization.** If your site already uses Microsoft's preview, review [the permission model](permissions.md#the-permission-model)
+and set `"PermissionModel": "Enhanced"` in Portaqor.
 `"ActAs": "PortalUser"` needs `Portaqor Act For Contacts` on both application users.
 
-**Two portals.** Name each in [`Portaqor:Sites`](../contracts.md#environments-and-sites) instead of `Site`, each with its own
-certificate, client ID, origin and issuer; a second Dataverse environment also needs `Environments`.
+**Two portals.** Replace `Site` with [`Portaqor:Sites`](../contracts.md#environments-and-sites). Give each portal
+its own certificate, client ID, origin and issuer. A second Dataverse environment also needs `Environments`.

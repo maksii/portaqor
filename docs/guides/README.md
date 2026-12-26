@@ -1,23 +1,28 @@
 # Guides
 
-Start with the [tutorial](tutorial.md). It needs no Microsoft account.
+## Start here
 
-| Guide | What you do there |
+- [Try the sample in Docker](try.md). Sign in as two contacts and see a case change in both windows.
+- [Build your first .NET service](tutorial.md). Write a case list, an update and a job against simulated Power Pages
+  and Dataverse. Both local guides work without a Microsoft account.
+- [Connect Power Pages to your .NET backend](installation.md). Configure a development site and make a signed-in call.
+- [Call an external service from Power Pages](implicit-grant.md). Use the OAuth 2.0 implicit grant flow to identify
+  the caller and keep the API key and business rules on your server.
+
+## Build your application
+
+| Guide | What you'll do |
 | --- | --- |
-| [Try it locally](try.md) | Run the sample portal on your computer |
-| [Tutorial](tutorial.md) | Build your first service |
-| [Set it up from zero](installation.md) | Connect a real portal, Dataverse and database |
-| [Permissions](permissions.md) | Decide who may see and change what |
-| [Jobs](jobs.md) | Run work that goes on without the page |
-| [Live updates](live-updates.md) | Tell open pages about changes |
-| [Files](files.md) | Work with attachments and imports |
+| [Permissions](permissions.md) | Restrict rows by portal permissions, a path through your tables or your own policy |
+| [Jobs](jobs.md) | Keep work running after the page closes |
+| [Live updates](live-updates.md) | Refresh a row, follow progress or send a maintenance notice |
+| [Files](files.md) | Handle attachments and imports |
 | [Integrations](integrations.md) | Connect webhooks, Power Automate and other systems |
-| [Operations](operations.md) | Run the service day by day |
-| [Troubleshooting](troubleshooting.md) | Find out why something fails |
-| [Security recommendations](security.md) | Check before you go live |
-| [Certificate replacement](certificate-replacement.md) | Replace a certificate or secret |
-| [Backup and restore](backup-and-restore.md) | Protect and restore the database |
-| [Upgrade](upgrade.md) | Move to a new version |
-| [Personal data](personal-data.md) | Export and erase data about people |
-| [Cost](cost.md) | See what you pay for |
-| [Local testing with Paqvilo](paqvilo.md) | Test against a simulated portal and Dataverse |
+| [Local testing with Paqvilo](paqvilo.md) | Test against simulated portals and Dataverse |
+
+## Run the service
+
+- Before launch, review [costs](cost.md), [security](security.md) and [personal data](personal-data.md).
+- [Monitor the service](operations.md) and [diagnose failures](troubleshooting.md).
+- [Replace a certificate or secret](certificate-replacement.md), [back up and restore PostgreSQL](backup-and-restore.md)
+  or [upgrade Portaqor](upgrade.md).
