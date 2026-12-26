@@ -71,6 +71,10 @@ Update any callers of the sample `case.tag` and `case.delete` operations to send
 [version they read](../contracts.md#editing-and-deleting-a-case). Avoid these calls while mixing old and new
 hosts. Only the new handlers enforce the version check.
 
+Keep sending `{}` to the sample `account.list` operation while mixing hosts. Version 1.0.0 returns only
+the first 100 accounts and rejects the `search` and `page` fields. Enable [account search and paging](../contracts.md#editing-and-deleting-a-case)
+in the case and order forms after updating every host.
+
 ### Incoming events
 
 New [incoming event](../contracts.md#incoming-calls) jobs record the kind of registration in the job

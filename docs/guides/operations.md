@@ -88,7 +88,8 @@ Read the warnings on Overview after every start.
   reference. You can find it by either reference while both jobs are retained.
 
 On **Schedules**, **Run now** adds a run between scheduled times. Check the last job first. The
-confirmation expires if another run starts or the registered schedule changes.
+confirmation expires if the schedule changes, another run starts or someone retries the last job.
+Even after the retry finishes, refresh the page and review the result before confirming a new run.
 
 If another operator acted first, refresh and check the timeline before deciding what to do. Every administrative
 action is audited. A confirmed change and its audit entry are stored together.

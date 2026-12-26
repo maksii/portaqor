@@ -12,11 +12,16 @@ This release candidate adds new APIs and two database migrations. Test the upgra
   with the original workers before replacing them.
 - In the sample, send `@version` from `case.read` as `version` when calling `case.tag` or `case.delete`.
   You can also create a case for an account, change just the description and remove a tag.
+- Search and page through the accounts you can read when creating a case or importing orders.
 - Read the due time and skipped runs in a scheduled job, and set how late it may be queued.
 - Find a job and its audit by ID. Staff can inspect running jobs and retry failed ones.
+- Retrying the last scheduled job invalidates an earlier **Run now** confirmation, even after the retry finishes.
+- Workers now check cancellations received while claiming a job before starting its handler.
 - Opt in with `Resubmittable()` to let staff start a fresh job from a completed or failed contact job without a file.
   The new job can repeat earlier changes.
 - Recheck access before a resubmitted job starts. Reject conflicting record IDs on table-specific Dataverse webhooks.
+- [Run the contributor checks on macOS](eng/README.md#macos). Docker Compose now pulls the
+  [Paqvilo simulator](docs/guides/paqvilo.md#get-it) by digest. The standalone CLI uses the project's npm lockfile.
 
 If the sample host already receives Power Automate notes, [prepare the comment key](deploy/power-automate/README.md#the-sample-comment-key)
 in Dataverse before starting any new worker.
