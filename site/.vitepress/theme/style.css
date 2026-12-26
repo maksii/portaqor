@@ -204,13 +204,37 @@ html.dark .vp-doc img.light-only { display: none; }
 }
 
 .vp-doc th { background: var(--vp-c-bg-soft); }
-.vp-doc th, .vp-doc td { vertical-align: top; }
+.vp-doc th, .vp-doc td {
+  vertical-align: top;
+  overflow-wrap: normal;
+  padding-inline: 10px;
+}
+
+/* Let the browser measure whole words. Long paths and identifiers can still wrap. */
+.vp-doc td code { overflow-wrap: anywhere; }
+
+/* Reserve room for short names and values beside much longer explanations. */
+.vp-doc thead tr:has(> :nth-child(2):last-child) > * { min-width: min(38vw, 12rem); }
+.vp-doc thead tr:has(> :nth-child(3):last-child) > * { min-width: min(26vw, 7rem); }
+.vp-doc thead tr > :first-child:nth-last-child(3) { min-width: min(34vw, 9rem); }
+
+@media (min-width: 641px) {
+  .vp-doc th { min-width: 5.5rem; }
+  /* Size wide columns to their short examples without letting a URL or JSON fragment take over. */
+  .vp-doc td[data-label] code {
+    display: inline-block;
+    max-width: calc(13ch + 1rem);
+    overflow-wrap: break-word;
+  }
+}
 
 /* On a phone keep code and tables within the page. */
 @media (max-width: 640px) {
+  .vp-doc table:has(th:nth-child(3)) { margin-inline: -14px; }
+
   .vp-doc th,
   .vp-doc td {
-    padding: 6px 8px;
+    padding: 6px 4px;
     font-size: 13px;
     line-height: 1.5;
   }
@@ -219,7 +243,35 @@ html.dark .vp-doc img.light-only { display: none; }
   .vp-doc td code {
     padding: 1px 3px;
     white-space: normal;
-    overflow-wrap: anywhere;
+  }
+
+  /* Leave the headers in the accessibility tree. The visible labels repeat them. */
+  .vp-doc table:has(td[data-label]) thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .vp-doc tbody:has(td[data-label]), .vp-doc tr:has(td[data-label]) { display: block; }
+  .vp-doc tr:has(td[data-label]) {
+    margin-block: 12px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 8px;
+  }
+  .vp-doc td[data-label] {
+    display: grid;
+    grid-template-columns: 36% minmax(0, 1fr);
+    column-gap: 10px;
+    padding: 8px 10px;
+    border: 0;
+  }
+  .vp-doc td[data-label] + td { border-top: 1px solid var(--vp-c-divider); }
+  .vp-doc td[data-label]::before {
+    content: attr(data-label) / "";
+    color: var(--vp-c-text-2);
+    font-weight: 600;
   }
 }
 

@@ -59,10 +59,24 @@ export default defineConfig({
       md.renderer.rules.fence = (...args) => fence(...args)
         .replace('<span class="lang">csharp</span>', '<span class="lang">C#</span>')
         .replace('<span class="lang">js</span>', '<span class="lang">JavaScript</span>');
-      // A table whose first column has no name has an empty cell there, which is no header.
-      md.core.ruler.push('empty-table-header', ({ tokens }) => {
+      // On a phone, wide tables show each row with its column labels next to the values.
+      md.core.ruler.push('table-labels', ({ tokens, Token }) => {
+        let labels = [], column = 0;
         tokens.forEach((token, i) => {
-          if (token.type === 'th_open' && tokens[i + 1].content === '') token.tag = tokens[i + 2].tag = 'td';
+          if (token.type === 'table_open') labels = [];
+          if (token.type === 'tr_open') column = 0;
+          if (token.type === 'th_open') {
+            const label = tokens[i + 1].children.map(child => child.content).join('');
+            labels.push(label);
+            // An empty corner cell is not a header.
+            if (!label) token.tag = tokens[i + 2].tag = 'td';
+          }
+          if (token.type === 'td_open' && labels.length > 3) {
+            token.attrSet('data-label', labels[column++]);
+            const value = tokens[i + 1].children;
+            value.unshift(new Token('span_open', 'span', 1));
+            value.push(new Token('span_close', 'span', -1));
+          }
         });
       });
     },

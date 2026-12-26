@@ -16,8 +16,35 @@ const axe = process.env.PORTAQOR_TESTS_AXE;
 async function check(page, label) {
   const layout = await page.evaluate(() => {
     const bar = document.querySelector('.VPNavBar .content-body');
+    // A table can fit the page by breaking even short words across several lines.
+    const tables = [...document.querySelectorAll('main table')];
+    const split = [], missingLabels = [];
+    const range = document.createRange();
+    for (const table of tables) {
+      const headers = table.rows[0].cells;
+      if (headers.length > 3 && innerWidth <= 640) {
+        for (const cell of table.querySelectorAll('tbody td')) {
+          const label = headers[cell.cellIndex].textContent;
+          if (cell.dataset.label !== label || getComputedStyle(cell, '::before').content === 'none') missingLabels.push(label);
+        }
+      }
+      const text = document.createTreeWalker(table, NodeFilter.SHOW_TEXT);
+      for (let node; (node = text.nextNode());) {
+        const code = node.parentElement.closest('code');
+        if (code && node.data.length > 8 && !['/health/live', '/health/ready', 'Authorization', 'order.changed'].includes(node.data)
+          && !(innerWidth > 640 && node.data === '/health/dependencies')) continue;
+        const words = code ? /^\S+$/g : /[A-Za-z]{3,}/g;
+        for (const match of node.data.matchAll(words)) {
+          range.setStart(node, match.index);
+          range.setEnd(node, match.index + match[0].length);
+          if (range.getClientRects().length > 1) split.push(match[0]);
+        }
+      }
+    }
     return {
       overflow: document.documentElement.scrollWidth - innerWidth,
+      wideTable: tables.some(table => table.scrollWidth > table.clientWidth),
+      split, missingLabels,
       clipped: [...bar.children].some(child => {
         const { left, right } = child.getBoundingClientRect();
         return left < -1 || right > innerWidth + 1;
@@ -25,7 +52,7 @@ async function check(page, label) {
       prefetched: document.querySelectorAll('link[rel=prefetch]').length,
     };
   });
-  assert.deepEqual(layout, { overflow: 0, clipped: false, prefetched: 0 }, label);
+  assert.deepEqual(layout, { overflow: 0, wideTable: false, split: [], missingLabels: [], clipped: false, prefetched: 0 }, label);
   if (!axe) return;
   if (!await page.evaluate(() => !!window.axe)) await page.addScriptTag({ path: path.join(axe, 'axe.min.js') });
   const issues = await page.evaluate(async () => (await window.axe.run()).violations.map(v => [v.id, v.nodes.map(n => n.target)]));
