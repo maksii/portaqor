@@ -67,6 +67,50 @@ public sealed class NoticeTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Only_the_senders_authorized_tabs_on_the_same_key_get_the_marker_live_replayed_or_polled()
+    {
+        await using var sending = await World.OpenAsync(_sender, Scopes);
+        await using var tab = await World.OpenAsync(_sender, Scopes, on: Second);
+        await using var other = await World.OpenAsync(_reader, Scopes, on: Second);
+        await using var wrong = await World.OpenAsync(_sender, [new { name = "topic", key = $"other-{_key}" }]);
+        await using var idle = await World.OpenAsync(_sender);
+        await using var elsewhere = await World.OpenAsync(_sender, Scopes, site: "partners");
+        foreach (var page in new[] { sending, tab, other, wrong, idle, elsewhere }) await page.UntilAsync("ready");
+        var before = sending.Position;
+        var visit = Guid.CreateVersion7();
+        await World.Call(_sender).Live.SendToSelfAsync("topic", _key, new Visit(visit), Token);
+        await World.System("customers", "partners").Live.BroadcastAsync(new Maintenance(15), Token);
+
+        var marker = $$$"""message {"type":"visit.started","scope":"topic","key":"{{{_key}}}","data":{"visitId": "{{{visit}}}"}}""";
+        const string Notice = """message {"type":"maintenance","data":{"minutes": 15}}""";
+        await using var ownReplay = await World.OpenAsync(_sender, Scopes, after: before, on: Second);
+        await using var otherReplay = await World.OpenAsync(_reader, Scopes, after: before);
+        foreach (var page in new[] { sending, tab, ownReplay }) await page.ShowsAsync(marker, Notice);
+        foreach (var page in new[] { other, wrong, idle, elsewhere, otherReplay })
+        {
+            await page.ShowsAsync(Notice);
+            AssertPrivate(page.Raw);
+        }
+
+        var own = (await World.AskAsync(_sender, Scopes, after: before, on: Second)).Body;
+        Assert.Equal(["visit.started", "maintenance"], Types(own));
+        Assert.Equal(visit, own.GetProperty("events")[0].GetProperty("data").GetProperty("data").GetProperty("visitId").GetGuid());
+        var reader = (await World.AskAsync(_reader, Scopes, after: before)).Body;
+        Assert.Equal(["maintenance"], Types(reader));
+        AssertPrivate(reader.GetRawText());
+        World.Rules.Refuse(_sender, $"topic/{_key}");
+        await using var refused = await World.OpenAsync(_sender, Scopes, after: before);
+        await refused.ShowsAsync(Notice);
+        Assert.Equal(["maintenance"], Types((await World.AskAsync(_sender, Scopes, after: before)).Body));
+
+        void AssertPrivate(string response)
+        {
+            Assert.DoesNotContain(visit.ToString(), response, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(_sender.ToString(), response, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public async Task Broadcasts_reach_message_only_and_job_streams_within_the_site_once()
     {
         var job = Guid.CreateVersion7();
@@ -117,23 +161,32 @@ public sealed class NoticeTests(PostgresFixture postgres) : IAsyncLifetime
         async Task<JsonElement> PollAsync() => (await World.AskAsync(null, jobs: [job], jobKey: key, after: before, on: Second)).Body;
     }
 
-    [Fact]
-    public async Task Replay_limits_count_only_messages_the_contact_can_receive()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Replay_limits_count_only_messages_the_contact_can_receive(bool selfOnly)
     {
+        var sender = selfOnly ? _reader : _sender;
         var before = (await World.AskAsync(_reader)).Body.GetProperty("position").GetString();
-        var live = World.Call(_sender).Live;
+        var live = World.Call(sender).Live;
         var huge = new string('x', 70_000);
         await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToOthersAsync("topic", _key, new Comment(huge), Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToSelfAsync("topic", _key, new Comment(huge), Token));
         await Assert.ThrowsAsync<InvalidOperationException>(() => live.BroadcastAsync(new PublicNotice(huge), Token));
 
         var message = new Comment(new string('x', 60_000));
-        for (var index = 0; index < 18; index++) await live.SendToOthersAsync("topic", _key, message, Token);
+        for (var index = 0; index < 18; index++)
+        {
+            if (selfOnly) await live.SendToSelfAsync("topic", _key, message, Token);
+            else await live.SendToOthersAsync("topic", _key, message, Token);
+        }
+
         await live.BroadcastAsync(new Maintenance(4), Token);
         await Eventually.PassesAsync(async () =>
         {
-            var self = (await World.AskAsync(_sender, Scopes, after: before)).Body;
-            Assert.Null(self.GetProperty("reset").GetString());
-            Assert.Equal(["maintenance"], Types(self));
+            var excluded = (await World.AskAsync(_sender, Scopes, after: before)).Body;
+            Assert.Null(excluded.GetProperty("reset").GetString());
+            Assert.Equal(["maintenance"], Types(excluded));
         });
 
         // The other reader missed over a megabyte. No partial history, even for the small notice.
@@ -156,16 +209,28 @@ public sealed class NoticeTests(PostgresFixture postgres) : IAsyncLifetime
         await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendAsync("topic", _key, new Maintenance(1), Token));
         await Assert.ThrowsAsync<InvalidOperationException>(() => World.System().Live.SendToOthersAsync("topic", _key, new Comment("system"), Token));
         var visitor = EchoWorld.Call(World.First, new Originator(OriginatorKind.Visitor), "customers");
+        var marker = new Visit(Guid.CreateVersion7());
+        var missing = EchoWorld.Call(World.First, new Originator(OriginatorKind.Contact), "customers");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => missing.Live.SendToSelfAsync("topic", _key, marker, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => World.System().Live.SendToSelfAsync("topic", _key, marker, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => visitor.Live.SendToSelfAsync("topic", _key, marker, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToSelfAsync("topic", _key, new Greeting("contact"), Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToSelfAsync("topic", _key, new Maintenance(1), Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToSelfAsync("case", Guid.CreateVersion7(), marker, Token));
         var denied = await Assert.ThrowsAsync<PortaqorException>(() => visitor.Live.BroadcastAsync(new Maintenance(1), Token));
         Assert.Equal(ErrorCode.Denied, denied.Code);
         World.Rules.Refuse(_sender, $"topic/{_key}");
         var refusal = await Assert.ThrowsAsync<PortaqorException>(() => live.SendToOthersAsync("topic", _key, new Comment("refused"), Token));
         Assert.Equal(ErrorCode.Denied, refusal.Code);
+        var refusedMarker = await Assert.ThrowsAsync<PortaqorException>(() => live.SendToSelfAsync("topic", _key, marker, Token));
+        Assert.Equal(ErrorCode.Denied, refusedMarker.Code);
         World.Rules.IsDown = true;
         try
         {
             var unavailable = await Assert.ThrowsAsync<PortaqorException>(() => World.Call(_reader).Live.SendToOthersAsync("topic", _key, new Comment("unknown"), Token));
             Assert.Equal(ErrorCode.Unavailable, unavailable.Code);
+            var heldMarker = await Assert.ThrowsAsync<PortaqorException>(() => World.Call(_reader).Live.SendToSelfAsync("topic", _key, marker, Token));
+            Assert.Equal(ErrorCode.Unavailable, heldMarker.Code);
         }
         finally
         {

@@ -130,6 +130,47 @@ public sealed class AccessTests(PostgresFixture postgres) : IAsyncLifetime
         Assert.Equal(403, (await _world.AskAsync(_contact, after: before)).Status);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_private_marker_and_other_openings_stay_in_scope_order_under_independent_permission_checks(bool holdContact)
+    {
+        _world.Rules.HoldContact = holdContact;
+        _world.Rules.HoldScopes = !holdContact;
+        await using var page = await _world.OpenAsync(_contact, Scopes);
+        await page.UntilAsync("ready");
+        var before = page.Position;
+        var visit = Guid.CreateVersion7();
+        // Queue a message on the held topic before sending one on the allowed topic.
+        Task GreetAsync() => _world.System().Live.SendToContactAsync(_contact, new Greeting("contact"), Token);
+        if (holdContact) await GreetAsync();
+        await _world.Call(_contact).Live.SendToSelfAsync("topic", _key, new Visit(visit), Token);
+        await _world.Call(Guid.CreateVersion7()).Live.SendToOthersAsync("topic", _key, new Comment("opened"), Token);
+        if (!holdContact) await GreetAsync();
+
+        var marker = $$$"""message {"type":"visit.started","scope":"topic","key":"{{{_key}}}","data":{"visitId": "{{{visit}}}"}}""";
+        var opened = $$$"""message {"type":"comment.added","scope":"topic","key":"{{{_key}}}","data":{"text": "opened", "number": 0}}""";
+        const string GreetingText = """message {"type":"greeting","data":{"text": "contact"}}""";
+        await CheckHeldAsync(page);
+        await using var again = await _world.OpenAsync(_contact, Scopes, after: before);
+        await CheckHeldAsync(again);
+
+        _world.Rules.HoldContact = _world.Rules.HoldScopes = false;
+        foreach (var stream in new[] { page, again })
+        {
+            if (holdContact) await stream.ShowsAsync(marker, opened, GreetingText);
+            else await stream.ShowsAsync(GreetingText, marker, opened);
+        }
+
+        async Task CheckHeldAsync(PageStream stream)
+        {
+            if (holdContact) await stream.ShowsAsync(marker, opened);
+            else await stream.ShowsAsync(GreetingText);
+            Assert.NotNull(before);
+            Assert.Equal(before, stream.Position);
+        }
+    }
+
     [Fact]
     public async Task A_page_never_gets_a_position_behind_an_event_that_is_held()
     {

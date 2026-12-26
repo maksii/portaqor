@@ -18,6 +18,9 @@ public record Comment(string Text, int Number = 0);
 /// <summary>A declared message type must not send what a handler adds to it.</summary>
 public sealed record CommentWithSecret(string Text, string Secret) : Comment(Text);
 
+/// <summary>A private marker on one scope.</summary>
+public sealed record Visit(Guid VisitId);
+
 /// <summary>A message to one contact.</summary>
 public sealed record Greeting(string Text);
 
@@ -154,6 +157,7 @@ internal sealed class EchoWorld : IAsyncDisposable
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
         p.Scope("topic").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn());
         p.Message<Comment>("comment.added", "case", "topic");
+        p.Message<Visit>("visit.started", "topic");
         p.Message<Greeting>("greeting");
         p.Broadcast<Maintenance>("maintenance");
         p.Broadcast<PublicNotice>("notice");
