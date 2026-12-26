@@ -164,15 +164,11 @@ test('the public build catches broken search, social, accessibility and size reg
   ]) assert.match(check(changed).join(), why);
 });
 
-// The step "paqvilo" of eng/check.sh tries the command of the page about Paqvilo, so every other place has to give the same one.
 test('Paqvilo is installed with the same command everywhere', () => {
-  const read = file => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
-  const commands = file => [...read(file).matchAll(/npm ci --omit=dev[^)#\r\n]*/g)].map(found => found[0].trim());
-  const [tried] = commands('docs/guides/paqvilo.md');
-  for (const file of ['.github/actions/setup/action.yml', 'docs/guides/paqvilo.md'])
-    assert.notEqual(commands(file).length, 0, file);
-  for (const file of ['.github/actions/setup/action.yml', 'docs/guides/paqvilo.md', 'docs/guides/tutorial.md']) {
-    for (const command of commands(file)) assert.equal(command, tried, file);
+  const command = 'bash eng/install-paqvilo.sh';
+  for (const file of ['.github/actions/setup/action.yml', 'docs/guides/paqvilo.md', 'docs/guides/tutorial.md', 'eng/README.md']) {
+    const commands = source(file).split('\n').map(line => line.trim()).filter(line => line.includes('install-paqvilo.sh'));
+    assert.deepEqual(commands, file === 'docs/guides/paqvilo.md' ? [command, '- run: ' + command] : [command], file);
   }
 });
 
@@ -221,7 +217,7 @@ test('a tag releases only the version that everything carries and that the chang
   const root = fileURLToPath(new URL('../..', import.meta.url));
   // A number that no release has, so that this works in a release too.
   const version = '9.8.7-rc.6';
-  const files = Object.fromEntries([...marked, '.github/actions/setup/action.yml', 'Directory.Build.props', 'CHANGELOG.md'].map(file => [file, source(file)]));
+  const files = Object.fromEntries([...marked, 'eng/paqvilo/package.json', 'Directory.Build.props', 'CHANGELOG.md'].map(file => [file, source(file)]));
   files['Directory.Build.props'] = files['Directory.Build.props'].replace(/<Version>[^<]+/, `<Version>${version}`);
   const project = { paqvilo: projectOf(root).paqvilo, version, released: true };
   const details = '### Details\nKeep `$(date)` as text.';
@@ -237,6 +233,8 @@ test('a tag releases only the version that everything carries and that the chang
   assert.match(releaseProblems(folder(all), 'v9.8.7').join(), /the tag v9\.8\.7 is not v9\.8\.7-rc\.6/);
   const unwritten = { ...all, 'src/client/package.json': all['src/client/package.json'].replace(`"version": "${version}"`, '"version": "0.0.1"') };
   assert.match(releaseProblems(folder(unwritten), `v${version}`).join(), /src\/client\/package\.json/);
+  const simulator = { ...all, 'eng/paqvilo/package.json': JSON.stringify({ devDependencies: { paqvilo: '9.8.7' } }) };
+  assert.match(releaseProblems(folder(simulator), `v${version}`).join(), /docs\/guides\/paqvilo\.md/);
   const unlogged = { ...all, 'CHANGELOG.md': all['CHANGELOG.md'].replace(`## [${version}]`, '## Unreleased') };
   assert.match(releaseProblems(folder(unlogged), `v${version}`).join(), /CHANGELOG\.md has no heading/);
   // Without a tag, as a run by hand, only the copies count.
@@ -256,18 +254,28 @@ function documents(folder = '') {
 
 const source = file => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
-test('every document that clones the simulator checks out the commit that the build server takes, and sync writes it', () => {
-  const pinned = /repository: maksii\/paqvilo[^]*?ref: ([0-9a-f]{40})/.exec(source('.github/actions/setup/action.yml'))[1];
+test('sync writes the exact npm version of Paqvilo into every document that names it', () => {
   const project = projectOf(fileURLToPath(new URL('../..', import.meta.url)));
-  const clones = documents().filter(file => /git clone .*maksii\/paqvilo/.test(source(file)));
-  assert.ok(clones.length >= 1);
-  const next = 'f'.repeat(40);
-  for (const file of clones) {
-    assert.match(source(file), new RegExp(`git -C \\S*paqvilo\\S* checkout ${pinned}`), file);
-    // One line of the setup action changes the commit, and "npm run sync" does the rest.
+  assert.equal(project.paqvilo, JSON.parse(source('eng/paqvilo/package.json')).devDependencies.paqvilo);
+  assert.match(project.paqvilo, /^\d+\.\d+\.\d+$/);
+  const guides = documents().filter(file => source(file).includes('paqvilo@'));
+  for (const file of ['docs/guides/paqvilo.md', 'samples/environment/README.md']) assert.ok(guides.includes(file), file);
+  for (const file of guides) {
+    const text = source(file);
     assert.ok(marked.includes(file), file);
-    assert.equal(apply(file, source(file), { ...project, paqvilo: next }).includes(pinned), false, file);
+    assert.ok(text.includes('paqvilo@' + project.paqvilo), file);
+    assert.equal(apply(file, text, project), text, file);
+    assert.equal(apply(file, text, { ...project, paqvilo: '9.8.7' }), text.replaceAll('paqvilo@' + project.paqvilo, 'paqvilo@9.8.7'), file);
   }
+});
+
+test('CI pulls the pinned Compose image for the same release as the npm package', () => {
+  const { paqvilo } = projectOf(fileURLToPath(new URL('../..', import.meta.url)));
+  const pull = /^ +docker pull (ghcr\.io\/maksii\/paqvilo:([\d.]+)-slim@sha256:[0-9a-f]{64})$/m.exec(source('.github/actions/setup/action.yml'));
+  assert.ok(pull, 'CI must pull the slim image by digest');
+  assert.equal(pull[2], paqvilo);
+  for (const file of ['samples/environment/compose.mirage.yml', 'deploy/compose.yml', 'deploy/compose.single-host.mirage.yml'])
+    assert.ok(source(file).includes('${SAMPLE_PAQVILO_IMAGE:-' + pull[1] + '}'), file);
 });
 
 // A pasted block goes on after a command that fails, so each one of these two hangs on the one before.
