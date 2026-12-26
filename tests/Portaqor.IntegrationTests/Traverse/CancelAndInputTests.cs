@@ -1,7 +1,9 @@
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.Storage;
 using Portaqor.TestKit;
+using Portaqor.Traverse;
 
 namespace Portaqor.IntegrationTests.Traverse;
 
@@ -89,9 +91,11 @@ public sealed class CancelAndInputTests(PostgresFixture postgres)
     public Task A_cancel_that_was_accepted_ends_a_job_whose_attempt_then_fails(bool loseAnswer) => RunCancelledAsync(throws: true, loseAnswer);
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_cancel_hint_that_overtakes_the_claim_answer_is_checked_before_the_handler_runs(bool cancelled)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_cancel_hint_that_overtakes_the_claim_answer_is_checked_before_the_handler_runs(bool cancelled, bool overflow)
     {
         var calls = 0;
         await using var lab = await JobLab.CreateAsync(postgres, p =>
@@ -118,6 +122,13 @@ public sealed class CancelAndInputTests(PostgresFixture postgres)
             await lab.StartAsync(Unaware(proxy.Port));
             await claimed.Task.WaitAsync(TimeSpan.FromSeconds(10), JobLab.Token);
             Assert.Equal("running", await lab.StateAsync(job));
+            if (overflow)
+            {
+                // Many cancellations on other instances while this answer is stalled. The last hint is lost.
+                for (var i = 0; i < 2048; i++) lab.Signals.Ring(Hints.Cancel + Guid.CreateVersion7().ToString("D"));
+                lab.Signals.IsBroken = true;
+            }
+
             if (cancelled) await api.Call(Ada).Jobs.CancelAsync(job, JobLab.Token);
             else lab.Signals.Ring(Hints.Cancel + job.ToString("D")); // A delayed hint, with no current cancellation.
             Assert.Contains(Hints.Cancel + job.ToString("D"), lab.Signals.Hints);
@@ -130,6 +141,56 @@ public sealed class CancelAndInputTests(PostgresFixture postgres)
         await lab.WaitForAsync(job, cancelled ? "cancelled" : "succeeded", TimeSpan.FromSeconds(5));
         Assert.Equal(cancelled ? 0 : 1, Volatile.Read(ref calls));
         Assert.Equal(cancelled ? ["started", "cancel_requested", "cancelled"] : ["started", "succeeded"], await lab.TimelineAsync(job));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_running_staff_retry_ignores_an_old_cancel_hint_but_honours_a_new_request(bool cancelRetry)
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+            p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn()).Attempts(1).Handle(async (context, _, token) =>
+            {
+                if (context.Attempt == 1)
+                {
+                    first.SetResult();
+                    await fail.Task.WaitAsync(token);
+                    throw new InvalidOperationException("Order submission failed.");
+                }
+
+                retry.SetResult();
+                await finish.Task.WaitAsync(token);
+                return new Answer("done");
+            }));
+        lab.Signals.DeliverInline = true;
+        var worker = await lab.StartAsync(Unaware());
+        var job = await worker.StartJobAsync("order", new Note("chairs"), Ada);
+        await first.Task.WaitAsync(TimeSpan.FromSeconds(5), JobLab.Token);
+        // Wait for the first renewal so that no further renewal tells this attempt about the cancellation.
+        await Eventually.TrueAsync(() => lab.ScalarAsync<bool>("SELECT lease_until > started_at + interval '5 minutes' FROM portaqor.job WHERE id = $1", job));
+        lab.Signals.IsBroken = true;
+        await worker.Call(Ada).Jobs.CancelAsync(job, JobLab.Token);
+        var delayed = Assert.Single(lab.Signals.Hints, hint => hint.StartsWith(Hints.Cancel, StringComparison.Ordinal));
+        fail.SetResult();
+        await lab.WaitForAsync(job, "failed");
+        lab.Signals.IsBroken = false;
+        var work = worker.Units.Begin();
+        worker.Services.GetRequiredService<IJobControl>().Retry(work, job, "staff:1");
+        await work.CommitAsync(JobLab.Token);
+        await retry.Task.WaitAsync(TimeSpan.FromSeconds(5), JobLab.Token);
+        var lease = await lab.ScalarAsync<DateTime>("SELECT lease_until FROM portaqor.job WHERE id = $1", job);
+        lab.Signals.Ring(delayed);
+        // The worker must check the hint before we let the retry finish or request a new cancellation.
+        await Eventually.TrueAsync(() => lab.ScalarAsync<bool>("SELECT finished_at IS NOT NULL OR lease_until > $2 FROM portaqor.job WHERE id = $1", job, lease));
+        Assert.Equal("running", await lab.StateAsync(job));
+        if (cancelRetry) await worker.Call(Ada).Jobs.CancelAsync(job, JobLab.Token);
+        else finish.SetResult();
+        await Eventually.TrueAsync(() => lab.ScalarAsync<bool>("SELECT finished_at IS NOT NULL FROM portaqor.job WHERE id = $1", job), TimeSpan.FromSeconds(5));
+        Assert.Equal(cancelRetry ? "cancelled" : "succeeded", await lab.StateAsync(job));
     }
 
     [Fact]
