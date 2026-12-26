@@ -8,6 +8,8 @@ This release candidate adds new APIs and two database migrations. Test the upgra
 - Send a message to the current contact, to others on the same page or to all connected pages of a site.
 - Follow messages without subscribing to a row or job. The sample portal and staff console now work on smaller screens and with a keyboard.
 - Receive unbound Dataverse Custom API calls through webhooks with typed inputs.
+- Incoming jobs keep the event kind checked at receipt. [Drain version 1 webhook jobs](docs/guides/upgrade.md#incoming-events)
+  with the original workers before replacing them.
 - In the sample, send `@version` from `case.read` as `version` when calling `case.tag` or `case.delete`.
   You can also create a case for an account, change just the description and remove a tag.
 - Read the due time and skipped runs in a scheduled job, and set how late it may be queued.

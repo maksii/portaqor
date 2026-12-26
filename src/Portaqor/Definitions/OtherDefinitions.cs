@@ -70,6 +70,17 @@ internal sealed class EventDefinition
     public required CallHandler Handler { get; init; }
 
     public string JobType => WorkNames.Hook(Caller, Name);
+
+    // Version 1 had no record of which checks the receiver made. Older workers cannot claim these versions.
+    public const int LatestJobVersion = 5;
+
+    public int JobVersion => this switch
+    {
+        { IsDataverse: false } => 2,
+        { Action: not null } => 5,
+        { Table: not null } => 4,
+        _ => 3,
+    };
 }
 
 /// <summary>An outside service.</summary>

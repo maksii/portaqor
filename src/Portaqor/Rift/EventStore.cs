@@ -93,7 +93,7 @@ internal sealed class EventStore(WorkUnits units, IJobStarter jobs)
         {
             Id = job,
             Type = definition.JobType,
-            Version = 1,
+            Version = definition.JobVersion,
             MaxFailures = definition.MaxFailures,
             Sites = caller.Sites,
             Originator = new Originator(OriginatorKind.System, Name: caller.Name),

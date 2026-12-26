@@ -32,6 +32,8 @@ With at least two instances, you can keep serving requests during a rolling upgr
    in Dataverse and wait until it is **Active** before starting any new worker. The worker checks the key when
    it saves a note. A `202` response only confirms that Portaqor stored the event.
 
+   If you receive [incoming events](#incoming-events), check for version 1 jobs and plan how to drain them.
+
 2. Record the current time and time zone for point-in-time recovery, or [make a dump](backup-and-restore.md#back-up).
    Keep the backup until you have verified the upgrade.
 3. Upgrade the database with the new version and the role that owns the schema. The old version keeps serving.
@@ -69,6 +71,38 @@ Update any callers of the sample `case.tag` and `case.delete` operations to send
 [version they read](../contracts.md#editing-and-deleting-a-case). Avoid these calls while mixing old and new
 hosts. Only the new handlers enforce the version check.
 
+### Incoming events
+
+New [incoming event](../contracts.md#incoming-calls) jobs record the kind of registration in the job
+version. Versions 2 through 5 identify ordinary events, Dataverse row events, single-table events and
+unbound actions respectively. A worker denies a job if the kind, table or action has changed. Use a new
+event name for a different registration and keep the old one until its jobs finish.
+
+**Before replacing workers**, run `<old host> work list`. To see the versions and include failed jobs
+you may need to retry, run this read-only query in the Portaqor database.
+
+```sql
+SELECT environment, site, job_type, job_version, state, released, count(*) AS jobs
+FROM portaqor.job
+WHERE starts_with(job_type, 'hook:') AND (finished_at IS NULL OR state = 'failed')
+GROUP BY environment, site, job_type, job_version, state, released
+ORDER BY environment, site, job_type, job_version, state, released;
+```
+
+Version 1 did not record the kind. Pause affected senders or route their traffic exclusively to upgraded
+receivers with unchanged registrations. Keep an original worker running until the query shows no unfinished
+version 1 jobs for those registrations. While paused, only [released groups](backup-and-restore.md#after-a-restore) can run.
+Review failures and external effects before retrying. Check again before stopping the last original worker.
+
+- A new worker leaves version 1 jobs for Dataverse registrations queued. If they are still waiting, bring
+  back a worker with the original code and registrations to finish them.
+- An unchanged ordinary registration can still run version 1 jobs. An ID beginning with three GUIDs
+  separated and followed by `|` could also belong to a Dataverse webhook. The job fails without running
+  the handler. Verify which registration received it, stop the other workers for that queue and use
+  [Retry failed job](operations.md#intervene-in-a-job) with the original worker. If you cannot verify the
+  registration, leave the job stopped. Repeating the HTTP delivery with the same ID returns the original
+  reference while the event key is retained.
+
 ## Going back
 
 Pause new senders and restore the previous pages and client first. Before stopping the new workers, run
@@ -76,6 +110,11 @@ Pause new senders and restore the previous pages and client first. Before stoppi
 started. For example, check both `hook:reviews:order.review` and `order.review`. A worker that does not
 recognize a type or version leaves it queued. Before returning to 1.0.0, let version 2 catch-up jobs
 (`catchup:<name>`) finish or they will wait for a worker that supports version 2.
+
+Stop sending incoming events to the new receivers. If they accepted no new events, you can return to the
+original registrations immediately. Otherwise use the [query above](#incoming-events) and keep a new worker
+until versions 2 through 5 finish. Older workers leave those jobs queued even if released while paused.
+If you have already rolled back, restore a matching new worker to drain them. Keep the stored versions intact.
 
 Pause the sample flow again and drain `hook:flow:case.note`. Reconcile interrupted steps with the comments
 in Dataverse before retrying. The old worker creates a comment without checking the new key, so replaying a

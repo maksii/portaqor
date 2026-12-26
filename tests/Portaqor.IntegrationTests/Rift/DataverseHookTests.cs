@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Calls;
+using Portaqor.Rift;
 using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Traverse;
@@ -411,6 +412,111 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
             Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NOT NULL")));
         Assert.Equal(["new"], handled);
         Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'denied'"));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Queued_events_cannot_change_kind_even_with_the_same_input_and_event_id(bool legacy, bool paused)
+    {
+        var site = new ProductSite("customers", _dataverse, _dataverse.Site("customers", DataModel.Standard), _portal);
+        var handled = new ConcurrentQueue<string>();
+        Task HandleAsync(EventContext _, OrderChanged order, CancellationToken token)
+        {
+            handled.Enqueue(order.Number);
+            return Task.CompletedTask;
+        }
+
+        Task HandleChangeAsync(EventContext _, DataverseChange change, CancellationToken token)
+        {
+            handled.Enqueue(change.Message);
+            return Task.CompletedTask;
+        }
+
+        Task<RiftWorld> StartHostAsync(string? database, bool oldWorker = false) => RiftWorld.StartAsync(postgres, p =>
+        {
+            var caller = p.Caller("dataverse", CallerSignIn.ApiKey("X-Key"));
+            var original = database is null || oldWorker;
+            caller.DataverseEvent(original ? "changed" : "restricted").Handle(HandleChangeAsync);
+            caller.DataverseTableEvent(original ? "restricted" : "changed", "smp_case").Handle(HandleChangeAsync);
+            caller.DataverseAction<OrderChanged>(original ? "review" : "typed", "smp_ReviewCase").Handle(HandleAsync);
+            caller.Event<OrderChanged>(original ? "typed" : "review").EventIdHeader("X-Id").Handle(HandleAsync);
+            caller.Event<OrderChanged>("unchanged").EventIdHeader("X-Id").Handle(HandleAsync);
+        }, new()
+        {
+            ["Portaqor:Callers:dataverse:KeyHashes"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}",
+            ["Portaqor:Paused"] = paused ? "true" : "false",
+        }, sites: [site], database: database, runsJobs: database is not null, services: services =>
+        {
+            if (!oldWorker) return;
+            services.Remove(services.Single(service => service.ImplementationType == typeof(HookWork)));
+            services.AddSingleton<HookWork>();
+            services.AddSingleton<IWorkSource, VersionOneHooks>();
+        });
+
+        string database;
+        string id;
+        await using (var receiver = await StartHostAsync(null))
+        {
+            database = receiver.Product.Database;
+            Register(receiver, "smp_case", "Create");
+            _dataverse.Add("smp_case", new { smp_title = "one" });
+            await _dataverse.WebhooksSentAsync();
+            var body = Assert.Single(_dataverse.WebhookDeliveries).Body;
+            Assert.Equal(HttpStatusCode.Accepted, (await receiver.SendAsync("dataverse", "restricted", body, ("X-Key", Key))).Status);
+            var action = JsonNode.Parse(body)!;
+            action["MessageName"] = "smp_ReviewCase";
+            action["PrimaryEntityName"] = "none";
+            action["PrimaryEntityId"] = Guid.Empty;
+            action["InputParameters"] = new JsonArray(new JsonObject { ["key"] = "number", ["value"] = "old" });
+            Assert.Equal(HttpStatusCode.Accepted, (await receiver.SendAsync("dataverse", "review", action.ToJsonString(), ("X-Key", Key))).Status);
+            id = await receiver.ScalarAsync<string>("SELECT event_id FROM portaqor.incoming_event WHERE event = 'review'");
+            Assert.Equal(HttpStatusCode.Accepted, (await receiver.SendAsync("dataverse", "typed", """{"number":"old"}""", ("X-Key", Key), ("X-Id", id))).Status);
+            Assert.Equal(HttpStatusCode.Accepted, (await receiver.SendAsync("dataverse", "unchanged", """{"number":"ok"}""", ("X-Key", Key), ("X-Id", "order-1"))).Status);
+            if (legacy) await receiver.ExecuteAsync("UPDATE portaqor.job SET job_version = 1");
+            else
+            {
+                Assert.Equal("changed:3,restricted:4,review:5,typed:2,unchanged:2", await receiver.ScalarAsync<string>("""
+                    SELECT string_agg(i.event || ':' || j.job_version, ',' ORDER BY i.event)
+                    FROM portaqor.incoming_event i JOIN portaqor.job j ON j.id = i.job_id
+                    """));
+                Assert.Equal(HttpStatusCode.Accepted, (await receiver.SendAsync("dataverse", "unchanged", """{"number":"control"}""", ("X-Key", Key), ("X-Id", "order-2"))).Status);
+                await receiver.ExecuteAsync("UPDATE portaqor.job SET job_version = 1 WHERE context ->> 'eventId' = 'order-2'");
+            }
+
+            if (paused) await receiver.ExecuteAsync("UPDATE portaqor.job SET released = true");
+        }
+
+        if (!legacy)
+        {
+            // An old instance gets the version 1 control but cannot take any version written by a new instance.
+            await using var old = await StartHostAsync(database, oldWorker: true);
+            await old.WaitForJobsAsync("succeeded", 1);
+            Assert.True(handled.TryDequeue(out var control));
+            Assert.Equal("control", control);
+            Assert.Equal(5L, await old.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'queued' AND attempt = 0"));
+        }
+
+        await using var worker = await StartHostAsync(database);
+        Assert.Equal(HttpStatusCode.Accepted, (await worker.SendAsync("dataverse", "unchanged", """{"number":"new"}""", ("X-Key", Key), ("X-Id", id))).Status);
+        if (paused) await worker.ExecuteAsync("UPDATE portaqor.job SET released = true");
+        await Eventually.PassesAsync(async () =>
+            Assert.Equal(legacy ? 3L : 7L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NOT NULL")));
+        Assert.Equal(["new", "ok"], handled.Order());
+        if (legacy)
+        {
+            Assert.Equal("hook:dataverse:review", await worker.ScalarAsync<string>("SELECT job_type FROM portaqor.job WHERE state = 'failed'"));
+            Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'queued' AND attempt = 0"));
+        }
+        else Assert.Equal(4L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'denied'"));
+    }
+
+    // The same claim SQL as in 1.0, with the version range that its event workers advertised.
+    private sealed class VersionOneHooks(HookWork hooks) : IWorkSource
+    {
+        public IReadOnlyList<WorkType> Types { get; } = [.. hooks.Types.Select(type => type with { OldestVersion = 1, Version = 1 })];
     }
 
     [Fact]
