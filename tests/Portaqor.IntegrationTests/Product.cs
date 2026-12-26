@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -69,6 +70,15 @@ public sealed class Product : IAsyncDisposable
     public IServiceProvider Services => _app.Services;
 
     public CollectedLogs Logs { get; }
+
+    // Tests of slow readers need backpressure before the kernel takes the whole answer. macOS rejects a zero send buffer.
+    internal static void SmallSendBuffer(IServiceCollection services) =>
+        services.Configure<SocketTransportOptions>(options => options.CreateBoundListenSocket = endpoint =>
+        {
+            var socket = SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint);
+            socket.SendBufferSize = OperatingSystem.IsMacOS() ? 4096 : 0;
+            return socket;
+        });
 
     /// <summary>Builds and starts it. When it cannot start, the exception of the host is thrown.</summary>
     public static async Task<Product> StartAsync(PostgresFixture postgres, Action<PortaqorBuilder> register, ProductOptions? options = null)

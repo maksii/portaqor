@@ -10,3 +10,6 @@ services:
 networks:
   default:
     internal: true
+    # Keep the host off the bridge too. Otherwise Docker Desktop can cause ARP requests for the host gateway.
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

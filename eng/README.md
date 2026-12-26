@@ -23,7 +23,7 @@ shows as `NOT CHECKED`.
 | cosign | 3.1.7 | <https://github.com/sigstore/cosign/releases> |
 | bicep | 0.50.24 | <https://github.com/Azure/bicep/releases> |
 
-`bash eng/install-tools.sh <folder>` downloads them and axe-core for Linux x64. Image signing also needs the image `registry:2`.
+`bash eng/install-tools.sh <folder>` downloads them and axe-core for Linux x64 or macOS (Apple silicon and Intel). Image signing also needs the image `registry:2`.
 
 | For | Set up |
 | --- | --- |
@@ -31,6 +31,46 @@ shows as `NOT CHECKED`.
 | Accessibility tests | `PORTAQOR_TESTS_AXE`: a folder with `axe.min.js` of [axe-core](https://github.com/dequelabs/axe-core) 4.14.1 |
 | Upgrade tests | The image and client of `0.9.0-preview.1` in `.portaqor/baseline` or `PORTAQOR_BASELINE`; `none` skips them |
 | Private names | One name per line in `.portaqor/private-names.txt` or the file of `PORTAQOR_PRIVATE_NAMES` |
+
+## macOS
+
+Install Git, the .NET SDK of [global.json](../global.json) and Node.js 26.13.1 or later in the 26.x line for your Mac.
+The system Bash and OpenSSL work. From the repository root, build and test the client and build the .NET projects with
+`/bin/bash eng/check.sh client-build build client-unit`.
+
+For the full checks, start Docker Desktop with Linux containers and Docker Engine 28 or later.
+The [offline system](../deploy/README.md#the-complete-system) uses an isolated bridge. Follow [Get it](../docs/guides/paqvilo.md#get-it)
+to clone the pinned Paqvilo into `.portaqor/paqvilo`. The tests use it both as a separate Node process and in Docker.
+From the repository root, install its dependencies and prepare the test tools once.
+
+```bash
+(cd .portaqor/paqvilo && npm ci --omit=dev --ignore-scripts --force)
+docker build -t pq-paqvilo:1.0.0-local --build-arg VARIANT=slim .portaqor/paqvilo
+/bin/bash eng/install-tools.sh .portaqor/tools/bin
+docker pull registry:2
+```
+
+Chrome and Edge use x64 Linux packages. On Apple silicon this one image needs Docker's amd64 emulation.
+The other browsers run natively. Build the image once to include Chrome and Edge.
+
+```bash
+version=$(node -p "require('./src/client/package.json').devDependencies['@playwright/test']")
+docker build --platform linux/amd64 -t "pq-browser-branded:$version" --build-arg PLAYWRIGHT_VERSION="$version" -f tests/browser/branded.Dockerfile tests/browser
+```
+
+For each shell, set the path to axe-core. If you have neither the unpublished upgrade preview nor a private names list,
+declare that as the public build does. Leave out the corresponding assignment when you have either one.
+
+```bash
+export PORTAQOR_TESTS_AXE="$PWD/.portaqor/tools/bin/axe"
+export PORTAQOR_BASELINE=none
+export PORTAQOR_PRIVATE_NAMES=none
+/bin/bash eng/check.sh
+```
+
+The first run downloads container images. The checks run at most two groups of tests at a time on macOS to limit
+memory use in Docker Desktop. Allow several GB of free Docker disk space for temporary PostgreSQL volumes.
+Logs for each step are in `artifacts/checks/logs`.
 
 ## Steps
 

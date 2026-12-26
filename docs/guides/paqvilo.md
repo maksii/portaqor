@@ -168,7 +168,8 @@ public sealed class CasesTests
         var paqvilo = Environment.GetEnvironmentVariable("SAMPLE_PAQVILO")!;
         var work = Directory.CreateTempSubdirectory("mirage-").FullName;
 
-        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, KillOnParentExit = true };
+        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true };
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) start.KillOnParentExit = true;
         foreach (var argument in new[] { Path.Combine(sample, "mirage", "start.mjs"), "--ports", "auto", "--work", work, "--paqvilo", paqvilo })
             start.ArgumentList.Add(argument);
         using var mirage = Process.Start(start)!;
