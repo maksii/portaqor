@@ -117,7 +117,7 @@ internal sealed class StaffView(PortaqorSettings settings)
         $"""<li><a href="{item.Path}"{Current(item.Path, path)}>{Icon(item.Icon)}{item.Name}</a></li>"""));
 
     private static Html Icon(string drawing) => Html.Of(
-        $"""<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="{drawing}"/></svg>""");
+        $"""<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="{drawing}"/></svg>""");
 
     private static Html Current(string item, string path) =>
         path.Equals(item, StringComparison.OrdinalIgnoreCase) || (item == "/admin/jobs" && path.StartsWith(item + "/", StringComparison.OrdinalIgnoreCase))

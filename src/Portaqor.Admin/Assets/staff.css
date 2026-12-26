@@ -1,27 +1,27 @@
 :root {
   color-scheme: light dark;
-  --page: light-dark(#f6f8f7, #101715);
-  --panel: light-dark(#fff, #18211f);
-  --subtle: light-dark(#eff3f1, #202c29);
-  --line: light-dark(#d5dfda, #36443f);
-  --field: light-dark(#83918b, #768d84);
-  --text: light-dark(#142824, #edf5f0);
-  --soft: light-dark(#50635c, #adc1b8);
-  --accent: light-dark(#00634b, #87e7bf);
-  --hover: light-dark(#004d39, #b3f5d5);
-  --inverse: light-dark(#fff, #0d2821);
+  --page: light-dark(#f4f6fa, #111318);
+  --panel: light-dark(#fff, #1a1d24);
+  --subtle: light-dark(#f4f6fa, #242833);
+  --line: light-dark(#dce1eb, #393f4c);
+  --field: light-dark(#798398, #828da3);
+  --text: light-dark(#14171d, #f4f6fa);
+  --soft: light-dark(#4d5667, #b6bfd0);
+  --accent: light-dark(#1949e8, #92afff);
+  --hover: light-dark(#1034b5, #c1d2ff);
+  --inverse: light-dark(#fff, #111318);
   --good: light-dark(#10603d, #8ce6bd);
   --good-back: light-dark(#def4e8, #173b30);
   --bad: light-dark(#9e2940, #ffb3be);
   --bad-back: light-dark(#fce8eb, #45232d);
-  --warn: light-dark(#794609, #f3cf8e);
-  --warn-back: light-dark(#fff4db, #3c301a);
-  --busy: light-dark(#284f93, #b7ceff);
-  --busy-back: light-dark(#e4edff, #213759);
-  --ink: light-dark(#112d2a, #0b1413);
-  --mint: #88e8bf;
+  --warn: light-dark(#853809, #ffc18f);
+  --warn-back: light-dark(#ffede0, #40271b);
+  --busy: light-dark(#1034b5, #bbcdff);
+  --busy-back: light-dark(#e8eeff, #202f58);
+  --ink: light-dark(#14171d, #0c0e12);
+  --navigation-focus: #b8ccff;
   --radius: .65rem;
-  --shadow: 0 2px 4px rgb(20 45 38 / .035);
+  --shadow: 0 2px 4px rgb(20 23 29 / .035);
   font: 100%/1.5 "Segoe UI", "Helvetica Neue", Arial, sans-serif;
 }
 
@@ -43,19 +43,19 @@ a:hover { color: var(--hover); text-decoration-thickness: 2px; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: .25rem; }
 main:focus { outline: none; }
 .skip { position: absolute; inset: .5rem auto auto .5rem; transform: translateY(-150%); z-index: 1; padding: .6rem 1rem; background: var(--panel); }
-.skip:focus { transform: none; outline-color: var(--mint); }
+.skip:focus { transform: none; outline-color: var(--navigation-focus); }
 
 /* The header and menu use a single column until there is room to put them beside the page. */
 .top {
   background: var(--ink);
-  color: #f8fffa;
+  color: #fff;
   padding: .875rem 1rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0 .75rem;
 }
-.top :focus-visible { outline-color: var(--mint); }
+.top :focus-visible { outline-color: var(--navigation-focus); }
 .top svg, .timezone svg { flex: none; }
 .brand {
   display: inline-flex;
@@ -68,11 +68,11 @@ main:focus { outline: none; }
   text-decoration: none;
 }
 .brand::before { content: ""; width: 2rem; aspect-ratio: 1; background: url("/admin/assets/icon.svg") center / contain no-repeat; }
-.brand:hover { color: var(--mint); }
-.place { color: #adc5be; font-size: .8125rem; }
-.place bdi { color: #f8fffa; margin-inline-start: .25rem; font-weight: 600; }
+.brand:hover { color: var(--navigation-focus); }
+.place { color: #bbc3d2; font-size: .8125rem; }
+.place bdi { color: #fff; margin-inline-start: .25rem; font-weight: 600; }
 #menu-panel { grid-column: 1 / -1; }
-.group { padding: 1.25rem .75rem .5rem; color: #a3bbb3; font-size: .6875rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.group { padding: 1.25rem .75rem .5rem; color: #aeb8cc; font-size: .6875rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
 .top ul { list-style: none; padding: 0; margin: 0; display: grid; gap: .125rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
 .top li a, .top button {
   display: flex;
@@ -80,24 +80,24 @@ main:focus { outline: none; }
   gap: .625rem;
   min-height: 2.75rem;
   padding: .5rem .75rem;
-  color: #e1ede9;
+  color: #e8ebf3;
   border-radius: .45rem;
   text-decoration: none;
 }
-.top li svg { color: #a3c5bb; }
-.top li a:hover, .top button:hover { color: #fff; background: #23443e; }
-.top li a[aria-current] { background: #285246; color: #fff; font-weight: 700; }
-.top li a[aria-current] svg { color: var(--mint); }
-.top li a[aria-current]::after { content: ""; margin-inline-start: auto; height: 1.125rem; border-inline-end: 3px solid var(--mint); border-radius: .125rem; }
-.account { border-top: 1px solid #38504c; padding-top: 1rem; margin-top: 1rem; display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; }
+.top li svg { color: #b9c3d6; }
+.top li a:hover, .top button:hover { color: #fff; background: #292f3c; }
+.top li a[aria-current] { background: #1949e8; color: #fff; font-weight: 700; }
+.top li a[aria-current] svg { color: inherit; }
+.top li a[aria-current]::after { content: ""; margin-inline-start: auto; height: 1.125rem; border-inline-end: 3px solid currentColor; border-radius: .125rem; }
+.account { border-top: 1px solid #393f4c; padding-top: 1rem; margin-top: 1rem; display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; }
 .who { font-weight: 600; }
-.role { display: block; font-size: .8125rem; font-weight: 400; color: #adc5be; }
-.top button { background: transparent; border-color: #708882; box-shadow: none; font-size: .875rem; justify-content: center; }
+.role { display: block; font-size: .8125rem; font-weight: 400; color: #bbc3d2; }
+.top button { background: transparent; border-color: #7a859b; box-shadow: none; font-size: .875rem; justify-content: center; }
 #menu[hidden] { display: none; }
 
 @media (width < 64rem) {
   #menu:not([hidden])[aria-expanded="false"] + #menu-panel { display: none; }
-  #menu[aria-expanded="true"] { color: var(--mint); border-color: currentColor; }
+  #menu[aria-expanded="true"] { color: var(--navigation-focus); border-color: currentColor; }
 }
 
 @media (width >= 64rem) {
@@ -105,7 +105,7 @@ main:focus { outline: none; }
   .console .top { align-self: start; position: sticky; top: 0; height: 100dvh; overflow: auto; display: flex; flex-direction: column; align-items: stretch; padding: 1.5rem .875rem 1rem; }
   .console .identity { padding-inline: .75rem; }
   .console .brand { font-size: 1.5rem; }
-  .console .place { padding-block: .75rem; border-bottom: 1px solid #38504c; }
+  .console .place { padding-block: .75rem; border-bottom: 1px solid #393f4c; }
   #menu { display: none; }
   #menu-panel { flex: 1; display: flex; flex-direction: column; justify-content: space-between; }
   .account { margin-inline: .75rem; }
@@ -131,8 +131,8 @@ p { margin: 0 0 1rem; max-width: 75ch; }
 .result, .note, .notices {
   padding: .875rem 1rem;
   border-radius: var(--radius);
-  background: var(--good-back);
-  color: var(--good);
+  background: var(--busy-back);
+  color: var(--busy);
   max-width: none;
 }
 .result.bad, .note.bad { color: var(--bad); background: var(--bad-back); }
@@ -349,14 +349,14 @@ dd { margin: .125rem 0 0; }
 #now + .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #now + .tiles > div { position: relative; display: flex; flex-direction: column; justify-content: space-between; }
 #now + .tiles a::after { content: ""; position: absolute; inset: 0; }
-#now + .tiles > div:has(a):is(:hover, :focus-within) { background: var(--good-back); }
+#now + .tiles > div:has(a):is(:hover, :focus-within) { background: var(--busy-back); }
 #connections + .tiles { margin-bottom: .5rem; }
 #connections + .tiles > div { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; justify-content: space-between; padding-block: .875rem; }
 #connections + .tiles dd { margin: 0; font-size: 1rem; }
 #connections + .tiles dt { color: var(--text); font-weight: 600; }
 
 dialog { width: min(28rem, calc(100% - 2rem)); padding: 1.5rem; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: .875rem; box-shadow: 0 1rem 4rem rgb(0 0 0 / .22); }
-dialog::backdrop { background: rgb(6 22 18 / .58); }
+dialog::backdrop { background: rgb(12 14 18 / .58); }
 dialog h2 { margin: 0 0 .75rem; }
 dialog .buttons { margin: 1.5rem 0 0; justify-content: end; }
 button:disabled { cursor: not-allowed; opacity: .65; }

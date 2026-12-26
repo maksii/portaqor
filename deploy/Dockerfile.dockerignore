@@ -7,6 +7,7 @@
 !LICENSE
 !deploy/notices.targets
 !deploy/licences
+!docs/images/mark.svg
 !global.json
 !nuget.config
 !src

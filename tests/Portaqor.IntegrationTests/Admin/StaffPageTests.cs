@@ -256,6 +256,7 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
             using var response = await browser.GetAsync($"/admin/assets/{name}");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var text = await response.Content.ReadAsStringAsync(Token);
+            if (name == "icon.svg") Assert.Equal(await File.ReadAllTextAsync(Repository.PathOf("docs", "images", "mark.svg"), Token), text);
             // Nothing is loaded from elsewhere, so the page works offline.
             Assert.DoesNotMatch(@"https?://(?!www\.w3\.org/2000/svg)|@import|innerHTML|eval\(", text);
 

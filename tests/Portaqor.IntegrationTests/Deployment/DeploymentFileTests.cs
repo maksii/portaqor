@@ -114,9 +114,9 @@ public sealed class DeploymentFileTests : IDisposable
             "samples/Sample.Host/.env", "samples/Sample.Host/.env.production", "samples/Sample.Host/keys/pages.pem", "samples/Sample.Host/certificates/tls.crt",
             "samples/Sample.Host/tls.pem", "src/Portaqor/signing.pfx", "src/Portaqor/signing.p12", "src/Portaqor/private.key",
         ];
-        string[] source = ["samples/Sample.Host/appsettings.json", "samples/Sample.Host/Program.cs", "src/Portaqor/Portaqor.csproj"];
+        string[] source = ["samples/Sample.Host/appsettings.json", "samples/Sample.Host/Program.cs", "src/Portaqor/Portaqor.csproj", "docs/images/mark.svg"];
         var context = Path.Combine(_folder, "context");
-        foreach (var file in secrets.Concat(source))
+        foreach (var file in secrets.Concat(source).Append("docs/images/other.svg").Append("docs/index.md"))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(context, file))!);
             File.WriteAllText(Path.Combine(context, file), "invented");

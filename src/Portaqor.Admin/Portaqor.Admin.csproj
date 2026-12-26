@@ -21,6 +21,7 @@
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <EmbeddedResource Include="Assets/**/*" />
+    <EmbeddedResource Include="../../docs/images/mark.svg" LogicalName="Portaqor.Admin.Assets.icon.svg" />
     <InternalsVisibleTo Include="Portaqor.IntegrationTests" />
     <InternalsVisibleTo Include="Portaqor.Tests" />
   </ItemGroup>
