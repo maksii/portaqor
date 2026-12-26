@@ -1,4 +1,5 @@
 // Every page of the sample in light and dark and on a narrow screen. The screenshots in artifacts/browser/shots are for people.
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { caseId } from '../../samples/environment/mirage/model.mjs';
 import { backend, choose, expect, openCase, orderNumberFile, portals, scan, startImport, test } from './pw.mjs';
@@ -6,8 +7,29 @@ import { highContrast, reflow, scanWidths, skipNavigation, tab, widths } from '.
 
 const shots = path.join(import.meta.dirname, '../../artifacts/browser/shots');
 
+async function checkMark(page) {
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/mark.svg');
+  const logo = page.locator('header .site img');
+  await expect(logo).toHaveAttribute('src', '/mark.svg');
+  await expect(logo).toBeVisible();
+  await logo.evaluate(image => image.decode());
+}
+
+test('each portal serves the same mark as the public site', async ({ open }) => {
+  const original = readFileSync(new URL('../../docs/images/mark.svg', import.meta.url));
+  for (const portal of Object.keys(portals)) {
+    const page = await open(null, '/', { portal });
+    await checkMark(page);
+    const response = await page.request.get(new URL('/mark.svg', page.url()).href);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toMatch(/^image\/svg\+xml\b/);
+    expect(await response.body()).toEqual(original);
+  }
+});
+
 /** No page scrolls sideways, and the accessibility scan finds nothing, whatever the colours and the width. */
 async function look(page, name) {
+  await checkMark(page);
   const route = new URL(page.url()).pathname.replace(/\/$/, '');
   if (['/cases', '/orders', '/status', '/case-notes'].includes(route)) {
     const active = page.locator('nav [aria-current]');

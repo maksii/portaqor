@@ -1,47 +1,47 @@
 /* The same spacing and colours apply to the Liquid pages and to the client-rendered records. */
 :root {
   color-scheme: light;
-  --canvas: #f7f8f4;
+  --canvas: #f4f6fa;
   --surface: #fff;
-  --subtle: #eff3ee;
-  --line: #d8e1da;
-  --edge: #798d83;
-  --ink: #142f27;
-  --muted: #52665e;
-  --accent: #006a4e;
-  --hover: #004d38;
+  --subtle: #f4f6fa;
+  --line: #dce1eb;
+  --edge: #818b9c;
+  --ink: #14171d;
+  --muted: #4d5667;
+  --accent: #1949e8;
+  --hover: #1034b5;
   --on-accent: #fff;
-  --tint: #e2f5eb;
+  --tint: #e8eeff;
   --danger: #a42d28;
   --warning: #764309;
   --notice: #fff1cf;
-  --focus: #075ace;
+  --focus: #1949e8;
   --pad: clamp(1rem, 3vw, 1.75rem);
   --gutter: clamp(1rem, 5vw, 3.5rem);
   background: var(--canvas);
   color: var(--ink);
   accent-color: var(--accent);
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  --sans: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   font: 100%/1.5 var(--sans);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --canvas: #101917;
-    --surface: #192622;
-    --subtle: #21332d;
-    --line: #354c43;
-    --edge: #7c958b;
-    --ink: #f2f7f2;
-    --muted: #b6c9c0;
-    --accent: #77e2b9;
-    --hover: #a2f2d3;
-    --on-accent: #0e3227;
-    --tint: #164234;
+    --canvas: #111318;
+    --surface: #1b1e25;
+    --subtle: #242933;
+    --line: #373f50;
+    --edge: #768299;
+    --ink: #f7f8fb;
+    --muted: #bdc7da;
+    --accent: #92afff;
+    --hover: #c8d6ff;
+    --on-accent: #101c3a;
+    --tint: #23365e;
     --danger: #ffaba5;
     --warning: #ffda99;
     --notice: #422e14;
-    --focus: #9ec5ff;
+    --focus: #a7bfff;
   }
 }
 *, ::before, ::after { box-sizing: border-box; }
@@ -61,25 +61,31 @@ body { overflow-wrap: anywhere; }
 ul, ol { list-style: none; padding: 0; }
 a { color: var(--accent); text-underline-offset: .2em; }
 a:hover { color: var(--hover); text-decoration-thickness: 2px; }
-h1, .site, #case-heading { font-family: Georgia, "Times New Roman", serif; }
+main svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
 h1, h2, h3 { line-height: 1.18; letter-spacing: -.025em; text-wrap: pretty; }
-h1 { font-size: clamp(2.1rem, 5vw, 3rem); }
-h2 { font-size: 1.35rem; }
+h1 { font-size: clamp(1.875rem, 4vw, 2.5rem); letter-spacing: -.045em; }
+h2 { font-size: 1.3125rem; }
 h3 { font-size: 1.15rem; }
 .muted { color: var(--muted); font-size: .9375rem; }
 
 /* Masthead and page frame */
-header { background: #0d372d; color: #f7fff9; --focus: #ffda83; }
+header { background: var(--surface); border-bottom: 1px solid var(--line); }
 main, .masthead {
   width: min(66rem, 100% - 2 * var(--gutter));
   margin-inline: auto;
 }
 .masthead, nav, .site, #visitor, .heading, .actions { display: flex; align-items: center; }
-.masthead { min-height: 5rem; gap: clamp(1.5rem, 5vw, 4.5rem); }
-header a { color: inherit; }
-header a:hover { color: #a1f6ce; }
-.site { font-size: 1.35rem; font-weight: 700; line-height: 1.15; letter-spacing: -.015em; gap: .6rem; text-decoration: none; }
-.site svg { flex: none; color: #8ee3b8; }
+.masthead { min-height: 4.5rem; gap: clamp(1.5rem, 4vw, 3.5rem); }
+.site {
+  gap: .625rem;
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -.045em;
+  color: var(--ink);
+  text-decoration: none;
+}
+.site img { flex: none; }
 nav { align-self: stretch; gap: clamp(1.25rem, 3vw, 2rem); }
 nav a {
   display: flex;
@@ -90,27 +96,25 @@ nav a {
   border-bottom: 3px solid transparent;
   font-weight: 600;
   text-decoration: none;
-  color: #d4e7dd;
+  color: var(--muted);
 }
-nav a[aria-current] { color: #fff; border-color: #8ee3b8; }
+nav a[aria-current] { color: var(--accent); border-color: currentColor; }
 nav a:focus-visible { outline-offset: -3px; }
-#visitor { margin-left: auto; gap: 1.25rem; color: #d4e7dd; font-size: .9375rem; }
+#visitor { margin-left: auto; gap: 1.25rem; color: var(--muted); font-size: .9375rem; }
 /* A sign-in panel already explains the session state and provides its own link. */
 body:has(#signed-out:not([hidden])) #visitor { display: none; }
-#visitor a { flex: none; color: white; padding-block: .6rem; }
-#visitor a:hover { color: #a1f6ce; }
+#visitor a { flex: none; font-weight: 600; padding-block: .6rem; }
 @media (max-width: 60rem) {
   .masthead { flex-wrap: wrap; padding-top: .75rem; gap: .5rem 1rem; }
-  nav { order: 1; width: 100%; border-top: 1px solid #3c6155; }
+  nav { order: 1; width: 100%; border-top: 1px solid var(--line); }
 }
 @media (max-width: 33rem) {
-  .site { font-size: 1.25rem; }
-  .site svg { width: 1.5rem; height: 2rem; }
+  .site { font-size: 1.375rem; }
   nav { justify-content: space-between; gap: .5rem; font-size: .9375rem; }
   #visitor { margin-left: 0; flex: 1 0 100%; justify-content: space-between; font-size: .875rem; }
   #visitor a { padding-block: .35rem; }
 }
-main { padding-block: clamp(1.5rem, 5vw, 3.5rem) 4rem; }
+main { padding-block: clamp(1.5rem, 4vw, 3rem) 4rem; }
 main.narrow, main:has(#signed-out:not([hidden])), main:has(.orders > #import-form[hidden]) { max-width: 40rem; }
 main > :not(dialog) + :not(dialog) { margin-top: 1.5rem; }
 .heading, .actions { flex-wrap: wrap; gap: .75rem; }
@@ -120,8 +124,8 @@ main > :not(dialog) + :not(dialog) { margin-top: 1.5rem; }
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line);
-  border-radius: .875rem;
-  box-shadow: 0 2px 5px #0a312408;
+  border-radius: .75rem;
+  box-shadow: 0 2px 5px #14171d0a;
 }
 .directory { padding: 0; }
 .directory li + li { border-top: 1px solid var(--line); }
@@ -136,16 +140,12 @@ main > :not(dialog) + :not(dialog) { margin-top: 1.5rem; }
 .directory svg {
   position: absolute;
   left: var(--pad);
-  top: calc(var(--pad) + 2px);
+  top: calc(var(--pad) + 3px);
   color: var(--accent);
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linejoin: round;
-  stroke-linecap: round;
 }
-.directory strong { display: block; color: var(--accent); margin-bottom: .25rem; font-size: 1.25rem; }
+.directory strong { display: block; color: var(--ink); margin-bottom: .25rem; font-size: 1.25rem; letter-spacing: -.025em; }
 .directory a:hover { background: var(--subtle); }
+.directory a:hover strong { color: var(--hover); }
 .directory a::after {
   content: "";
   position: absolute;
@@ -334,9 +334,9 @@ dialog {
   max-height: calc(100dvh - 2rem);
   overscroll-behavior: contain;
   scroll-padding-bottom: .75rem;
-  box-shadow: 0 1rem 5rem #00150f42;
+  box-shadow: 0 1rem 5rem #070d2042;
 }
-dialog::backdrop { background: rgb(5 25 21 / 64%); }
+dialog::backdrop { background: rgb(10 15 27 / 62%); }
 dialog[open], #case-form, #import-form, #status-form, .orders, #signed-out:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -345,7 +345,7 @@ dialog[open], #case-form, #import-form, #status-form, .orders, #signed-out:not([
 }
 dialog[open] { gap: var(--pad); }
 dialog > *, .orders > * { min-width: 0; }
-#case-heading { font-size: 1.875rem; }
+#case-heading { font-size: 1.6rem; letter-spacing: -.035em; }
 #close { padding: .5rem; min-width: 2.875rem; }
 #close svg { width: 1.25rem; height: 1.25rem; }
 #case-notes { margin-top: .25rem; }

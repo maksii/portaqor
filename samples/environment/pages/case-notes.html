@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/sample.css">
   </head>
   <body>
@@ -38,7 +39,7 @@
         <section id="signed-out" class="panel">
           <h2>You are signed out</h2>
           <p class="muted">Sign in to view the files attached to this case.</p>
-          <a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+          <a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
         </section>
       {% endif %}
     </main>

@@ -188,8 +188,11 @@ function siteRecords(portal, settings = {}, client = null, own = null) {
     records.push({ kind: 'webpage', id: root, name, content: { ...content, isroot: true } });
     records.push({ kind: 'webpage', id: id(0x321 + 2 * i), name, language: true, content: { ...content, isroot: false, rootwebpageid: root } });
   }
-  for (const [i, [name, text]] of [...webFiles.map((name) => [name, source(name)]), ...(client ? [[CLIENT, client]] : [])].entries())
-    records.push({ kind: 'webfile', id: id(0x330 + i), name, text, mimetype: name.endsWith('.css') ? 'text/css' : 'text/javascript',
+  const files = webFiles.map((name) => [name, source(name), name.endsWith('.css') ? 'text/css' : 'text/javascript']);
+  if (client) files.push([CLIENT, client, 'text/javascript']);
+  files.push(['mark.svg', source('mark.svg'), 'image/svg+xml']);
+  for (const [i, [name, text, mimetype]] of files.entries())
+    records.push({ kind: 'webfile', id: id(0x330 + i), name, text, mimetype,
       content: { partialurl: name, parentpageid: home, publishingstateid: id(3), hiddenfromsitemap: true } });
   const enabled = [...new Set(portal.permissions.map((entry) => entry.table))];
   Object.entries({
