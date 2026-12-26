@@ -72,7 +72,13 @@ The control measures its own capacity and uses the supplied value for the normal
 (3,539 and 15,168 calls/s here). This optional setting is recorded for comparison and requires
 `callers=0`. The standard `final` runs still derive both rates from each target's own capacity.
 
-### Stream recovery
+### Stream opening and recovery
+
+`open.seconds` measures how long it takes to open all requested streams together. The lab allows the
+planned ramp time plus three minutes. A timeout records `-1` and fails the run through `open.timeouts`,
+even if the streams connect later. With `cycles=2` or more, each repeat has its own measurements,
+starting with `cycle2.open.seconds` and `cycle2.open.timeouts`. The intentional load above the stream
+limit in the stress test is separate.
 
 The `streams-15000` scenario stops one instance while sending contact messages. In Docker, the lab
 waits 30 seconds by default, starts the instance and then measures recovery. Azure restarts the instance

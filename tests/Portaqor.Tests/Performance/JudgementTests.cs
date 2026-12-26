@@ -127,6 +127,33 @@ public sealed class JudgementTests
     }
 
     [Theory]
+    [InlineData(0, 5, 10)]
+    [InlineData(-1, 5, 10, "open.timeouts")]
+    [InlineData(5, -1, 10, "cycle2.open.timeouts")]
+    [InlineData(5, 10, -1, "cycle3.open.timeouts")]
+    public void Every_stream_opening_must_finish_even_if_all_streams_are_ready_later(double first, double second, double third, string? missed = null)
+    {
+        var report = new Report();
+        StreamScenarios.RecordOpening(report, 1, first);
+        StreamScenarios.RecordOpening(report, 2, second);
+        StreamScenarios.RecordOpening(report, 3, third);
+        var ready = new Metric("streams.ready", 5000, "streams", Better.Higher, Target: 5000);
+        report.Add(ready);
+        var current = Run() with { Metrics = report.Metrics };
+        var earlier = current with { Metrics = [new Metric("open.seconds", 5, "s", Better.None), ready] };
+        var (verdict, findings) = Judgement.Judge(current, earlier);
+
+        Assert.Equal(missed is null ? Verdict.Pass : Verdict.Fail, verdict);
+        Assert.Equal(verdict, Judgement.Judge(current, null).Verdict);
+        if (missed is not null) Assert.StartsWith($"MISSED  {missed}", Assert.Single(findings), StringComparison.Ordinal);
+        var measured = report.Metrics.ToDictionary(metric => metric.Name, StringComparer.Ordinal);
+        Assert.Equal(first, measured["open.seconds"].Value);
+        Assert.Equal(second, measured["cycle2.open.seconds"].Value);
+        Assert.Equal(third, measured["cycle3.open.seconds"].Value);
+        Assert.Equal(3, measured.Values.Count(metric => metric.Name.EndsWith(".timeouts", StringComparison.Ordinal) && metric.Target == 0));
+    }
+
+    [Theory]
     [InlineData(-1, false)]
     [InlineData(0, true)]
     [InlineData(85, true)]

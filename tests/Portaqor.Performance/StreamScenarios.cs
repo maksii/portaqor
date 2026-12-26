@@ -105,6 +105,15 @@ internal static class StreamScenarios
                 }
             }
 
+            async Task OpenAsync(int cycle)
+            {
+                await pages.OpenAsync(streams, ramp);
+                Say($"opening {streams} streams at {ramp} a second");
+                var seconds = await ConnectedAsync(streams, opening + TimeSpan.FromMinutes(3));
+                RecordOpening(report, cycle, seconds);
+                Say(seconds < 0 ? "stream opening timed out" : $"open after {seconds} s");
+            }
+
             // Until no event is on its way any more, or none has arrived for 15 seconds.
             async Task DrainAsync()
             {
@@ -150,11 +159,7 @@ internal static class StreamScenarios
             }
 
             await MemoryAsync("before", collect: true);
-            await pages.OpenAsync(streams, ramp);
-            Say($"opening {streams} streams at {ramp} a second");
-            var openSeconds = await ConnectedAsync(streams, opening + TimeSpan.FromMinutes(3));
-            Say($"open after {openSeconds} s");
-            report.Add(new Metric("open.seconds", openSeconds, "s", Better.None));
+            await OpenAsync(1);
             var opened = await containers.DataverseAsync(HttpMethod.Get, "stats");
             report.Add(new Metric("dataverse.open", opened!["requests"]!.GetValue<double>(), "requests", Better.None));
 
@@ -250,8 +255,7 @@ internal static class StreamScenarios
             for (var cycle = 2; cycle <= settings.Number("cycles"); cycle++)
             {
                 await PostAsync($"window?name=cycle{cycle}");
-                await pages.OpenAsync(streams, ramp);
-                await ConnectedAsync(streams, opening + TimeSpan.FromMinutes(3));
+                await OpenAsync(cycle);
                 await EventsAsync(events);
                 await Task.Delay(TimeSpan.FromSeconds(10));
                 await EventsAsync(0);
@@ -273,6 +277,13 @@ internal static class StreamScenarios
         }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
         Judge(report, result, settings, streams, Memory);
+    }
+
+    internal static void RecordOpening(Report report, int cycle, double seconds)
+    {
+        var name = cycle == 1 ? "open" : $"cycle{cycle}.open";
+        report.Add(new Metric($"{name}.seconds", seconds, "s", Better.None));
+        report.Add(new Metric($"{name}.timeouts", seconds < 0 ? 1 : 0, "timeouts", Better.Lower, Target: 0));
     }
 
     internal static void RecordRecovery(Report report, double back, JsonNode lost)
