@@ -33,6 +33,10 @@ public interface ILive
     Task SendToOthersAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         throw new NotSupportedException("This implementation cannot exclude the sending contact.");
 
+    /// <summary>Sends a scoped message only to the sending contact's pages following this key.</summary>
+    Task SendToSelfAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot restrict a scoped message to its sender.");
+
     /// <summary>Sends a registered broadcast to every authorized stream on the sites of this call, including visitor job streams.</summary>
     Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         throw new NotSupportedException("This implementation cannot broadcast.");

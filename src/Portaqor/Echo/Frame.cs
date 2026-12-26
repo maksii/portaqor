@@ -81,7 +81,7 @@ internal sealed class Frame : StreamItem
                 json.WriteEndObject();
             }
 
-            var name = stored.Kind == EventKinds.Others ? EventKinds.Message : stored.Kind;
+            var name = stored.Kind is EventKinds.Others or EventKinds.Self ? EventKinds.Message : stored.Kind;
             return new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position);
         }
         catch (Exception exception)
@@ -118,6 +118,7 @@ internal sealed class Frame : StreamItem
                 json.WriteString("name", stored.Subject);
                 WriteScope(json, topic);
                 return true;
+            case EventKinds.Self:
             case EventKinds.Others:
             case EventKinds.Message:
                 json.WriteString("type", stored.Subject);

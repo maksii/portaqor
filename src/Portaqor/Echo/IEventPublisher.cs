@@ -31,6 +31,7 @@ internal enum PageEventKind
     State,
     Message,
     Others,
+    Self,
 }
 
 /// <summary>

@@ -75,6 +75,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                 SELECT * FROM portaqor.event x
                  WHERE x.topic = t.topic AND (x.tx, x.seq) > ($2, $3) AND (x.tx, x.seq) <= ($4, $5)
                    AND (x.kind <> 'others' OR x.contact_id <> $8)
+                   AND (x.kind <> 'self' OR x.contact_id = $8)
                  ORDER BY x.tx, x.seq LIMIT $6 + 1) e
              ORDER BY e.tx, e.seq
              LIMIT $6 + 1) missed

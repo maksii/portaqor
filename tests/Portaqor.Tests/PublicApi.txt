@@ -195,6 +195,7 @@ interface Portaqor.ILive
     abstract Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken)
     virtual Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken)
     virtual Task SendToOthersAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
+    virtual Task SendToSelfAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
 interface Portaqor.INewRecords
     abstract Task<BulkResult> CreateManyAsync(IReadOnlyList<Object> rows, CancellationToken cancellationToken)
     abstract Task<Guid> CreateAsync(Object values, CancellationToken cancellationToken)

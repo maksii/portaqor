@@ -195,8 +195,9 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
                 _state = _state! with { Position = stored.Position };
                 mark = _state.Mark;
                 if (!_topics.TryGetValue(stored.Topic, out var followers)) continue;
-                receivers = stored.Kind == EventKinds.Others
-                    ? [.. followers.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact && contact != sender)]
+                receivers = stored.Kind is EventKinds.Others or EventKinds.Self
+                    ? [.. followers.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact
+                        && (stored.Kind == EventKinds.Self ? contact == sender : contact != sender))]
                     : [.. followers];
             }
 

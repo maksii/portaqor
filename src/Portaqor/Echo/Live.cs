@@ -18,15 +18,16 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
     public Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         SendScopedAsync(scope, key, message, PageEventKind.Message, cancellationToken);
 
-    public Task SendToOthersAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class
-    {
-        if (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: not null })
-            throw new InvalidOperationException("Only a contact can send a message to the other contacts in a scope.");
-        return SendScopedAsync(scope, key, message, PageEventKind.Others, cancellationToken);
-    }
+    public Task SendToOthersAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        SendScopedAsync(scope, key, message, PageEventKind.Others, cancellationToken);
+
+    public Task SendToSelfAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        SendScopedAsync(scope, key, message, PageEventKind.Self, cancellationToken);
 
     private async Task SendScopedAsync<TMessage>(string scope, ScopeKey key, TMessage message, PageEventKind kind, CancellationToken cancellationToken) where TMessage : class
     {
+        if (kind is PageEventKind.Others or PageEventKind.Self && call.Originator is not { Kind: OriginatorKind.Contact, ContactId: not null })
+            throw new InvalidOperationException("Only a contact can restrict a scoped message by sender.");
         ArgumentNullException.ThrowIfNull(message);
         call.Effects.ThrowIfReadOnly("message");
         var definition = scopes.Find(scope);
@@ -77,7 +78,7 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
     {
         var isShared = scope.SharedWith.Count > 0;
         var sites = scopes.Sites(scope);
-        return call.SaveAsync(kind is PageEventKind.Message or PageEventKind.Others ? "message" : "live update", Add, cancellationToken);
+        return call.SaveAsync(kind is PageEventKind.Message or PageEventKind.Others or PageEventKind.Self ? "message" : "live update", Add, cancellationToken);
 
         void Add(UnitOfWork work)
         {
