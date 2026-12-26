@@ -41,6 +41,12 @@ With the default `window=same`, the first 60 seconds of the load warm the instan
 `cold.status.*` splits that count by status, with `0` for transport failures and `other` for unlisted statuses.
 `cold.refused.without.pause` counts the subset of 429 and 503 responses missing `Retry-After`.
 
+Compare `cold.started` and `measured.started` with `cold.expected` and `measured.expected`. The `dropped` target
+counts a shortfall in the measured window after an allowance of two calls. Starts near the boundary can move
+between windows. Across both windows compare `total.expected` and `total.started` with `k6.iterations`, `k6.http.requests`
+and `k6.dropped.iterations`. The last counts scheduled iterations that k6 could not start. A missing k6
+counter is omitted.
+
 `dataverse.one.contact` and `dataverse.several.contacts` count batches reading contact facts across both windows.
 `journal.503` counts 503s stored by the host across both windows. `journal.503.dataverse.queue.full` counts the
 subset with the Dataverse queue limit message. The journal writes asynchronously and can lose entries under load.

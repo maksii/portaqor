@@ -6,6 +6,47 @@ namespace Portaqor.Tests.Performance;
 
 public sealed class ThroughputTests
 {
+    [Theory]
+    [InlineData(120007, 359994, 480001, 0)]
+    [InlineData(120000, 359994, 479994, 6)]
+    public void The_same_measured_shortfall_can_have_different_k6_drop_counts(int cold, int measured, int iterations, int skipped)
+    {
+        var metrics = JsonNode.Parse($$"""
+            {
+              "cold": {"values":{"count": {{cold}} } },
+              "measured": {"values":{"count": {{measured}} } },
+              "iterations": {"values":{"count": {{iterations}} } },
+              "http_reqs": {"values":{"count": {{iterations}} } },
+              "dropped_iterations": {"values":{"count": {{skipped}} } }
+            }
+            """)!;
+        var report = new Report();
+        CallScenarios.ThroughputWindows(report, metrics, 2000, 60, 180);
+
+        var values = report.Metrics.ToDictionary(metric => metric.Name, StringComparer.Ordinal);
+        Assert.Equal(4, values["dropped"].Value);
+        Assert.True(values["dropped"].MissesTarget);
+        Assert.Equal(0, values["cold.not.sent"].Value);
+        Assert.Equal(120000, values["cold.expected"].Value);
+        Assert.Equal(cold, values["cold.started"].Value);
+        Assert.Equal(360000, values["measured.expected"].Value);
+        Assert.Equal(measured, values["measured.started"].Value);
+        Assert.Equal(480000, values["total.expected"].Value);
+        Assert.Equal(cold + measured, values["total.started"].Value);
+        Assert.Equal(iterations, values["k6.iterations"].Value);
+        Assert.Equal(iterations, values["k6.http.requests"].Value);
+        Assert.Equal(skipped, values["k6.dropped.iterations"].Value);
+        Assert.All(report.Metrics.Where(metric => metric.Name is not ("calls" or "failed" or "dropped")), metric => Assert.Equal(Better.None, metric.Better));
+    }
+
+    [Fact]
+    public void An_absent_k6_counter_does_not_claim_zero_drops()
+    {
+        var report = new Report();
+        CallScenarios.ThroughputWindows(report, new JsonObject(), 2000, 60, 180);
+        Assert.DoesNotContain(report.Metrics, metric => metric.Name.StartsWith("k6.", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Cold_statuses_are_separate_from_measured_errors_and_whole_run_counts()
     {

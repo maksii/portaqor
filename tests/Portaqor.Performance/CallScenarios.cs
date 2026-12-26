@@ -159,16 +159,7 @@ internal static class CallScenarios
         {
             var rate = double.Parse(settings["rate"], CultureInfo.InvariantCulture);
             var seconds = settings.Time("duration").TotalSeconds;
-            var sent = Value(metrics, "measured", "count");
-            report.Add(new Metric("calls", Math.Round(sent / seconds, 3), "1/s", Better.Higher, Target: 0.99 * rate));
-            report.Add(new Metric("failed", Value(metrics, "refused", "count") + Value(metrics, "errors", "count"), "calls", Better.Lower, Target: 0));
-            // What the rate asks for in the window less what was started in it. One call at each end can fall on either side.
-            report.Add(new Metric("dropped", Math.Max(0, Math.Round(rate * seconds) - sent - 2), "calls", Better.Lower, Target: 0));
-            // How an instance that just started behaves, without a promise.
-            report.Add(new Metric("cold.not.sent", Math.Max(0, Math.Round(rate * warm) - Value(metrics, "cold", "count")), "calls", Better.None));
-            report.Add(new Metric("cold.failed", Value(metrics, "cold_failed", "count"), "calls", Better.None));
-            report.Add(new Metric("cold.p95", Value(metrics, "cold_ok", "p(95)"), "ms", Better.None));
-            report.Add(new Metric("cold.max", Value(metrics, "cold_ok", "max"), "ms", Better.None));
+            ThroughputWindows(report, metrics, rate, warm, seconds);
             // The journal of this run covers both windows. Read counts only, after measurement, without transferring any request details.
             var journal = await containers.SqlAsync("""
                 SELECT count(*), count(*) FILTER (WHERE reason = 'Too many requests wait for Dataverse.')
@@ -186,6 +177,37 @@ internal static class CallScenarios
                  })
             report.Add(new Metric(name, Value(metrics, metric, value), "ms", Better.None));
         report.Add(new Metric("callers.most", Value(metrics, "vus_max", "value"), "calls", Better.None));
+    }
+
+    internal static void ThroughputWindows(Report report, JsonNode metrics, double rate, double warm, double seconds)
+    {
+        var cold = Value(metrics, "cold", "count");
+        var sent = Value(metrics, "measured", "count");
+        report.Add(new Metric("calls", Math.Round(sent / seconds, 3), "1/s", Better.Higher, Target: 0.99 * rate));
+        report.Add(new Metric("failed", Value(metrics, "refused", "count") + Value(metrics, "errors", "count"), "calls", Better.Lower, Target: 0));
+        // What the rate asks for in the window less what was started in it. One call at each end can fall on either side.
+        report.Add(new Metric("dropped", Math.Max(0, Math.Round(rate * seconds) - sent - 2), "calls", Better.Lower, Target: 0));
+        // How an instance that just started behaves, without a promise.
+        report.Add(new Metric("cold.not.sent", Math.Max(0, Math.Round(rate * warm) - cold), "calls", Better.None));
+        report.Add(new Metric("cold.failed", Value(metrics, "cold_failed", "count"), "calls", Better.None));
+        report.Add(new Metric("cold.p95", Value(metrics, "cold_ok", "p(95)"), "ms", Better.None));
+        report.Add(new Metric("cold.max", Value(metrics, "cold_ok", "max"), "ms", Better.None));
+
+        // Starts can fall on the other side of the boundary. Preserve both counts and the generator's totals.
+        report.Add(new Metric("cold.expected", Math.Round(rate * warm), "calls", Better.None));
+        report.Add(new Metric("cold.started", cold, "calls", Better.None));
+        report.Add(new Metric("measured.expected", Math.Round(rate * seconds), "calls", Better.None));
+        report.Add(new Metric("measured.started", sent, "calls", Better.None));
+        report.Add(new Metric("total.expected", Math.Round(rate * (warm + seconds)), "calls", Better.None));
+        report.Add(new Metric("total.started", cold + sent, "calls", Better.None));
+        Counter("iterations", "k6.iterations");
+        Counter("dropped_iterations", "k6.dropped.iterations");
+        Counter("http_reqs", "k6.http.requests");
+
+        void Counter(string key, string name)
+        {
+            if (metrics[key]?["values"]?["count"] is { } count) report.Add(new Metric(name, count.GetValue<double>(), "calls", Better.None));
+        }
     }
 
     internal static void ThroughputDetails(Report report, JsonNode metrics, JsonNode stats, string journal)
