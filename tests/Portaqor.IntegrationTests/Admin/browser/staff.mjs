@@ -62,6 +62,14 @@ const checks = {
         for (const width of widths) {
           await page.emulateMedia({ colorScheme });
           await page.setViewportSize({ width, height: 900 });
+          if (name === 'reference-request' || name === 'problems') {
+            const lines = await page.getByText('Authorization:', { exact: true }).evaluate(label => {
+              const range = document.createRange();
+              range.selectNodeContents(label);
+              return range.getClientRects().length;
+            });
+            assert.equal(lines, 1, `Authorization should fit on one line in ${name} at ${width} px.`);
+          }
           if (name === 'activity' || name === 'contact-filter') {
             const id = name === 'activity' ? page.getByLabel('Job ID') : page.getByLabel('Contact ID');
             await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
