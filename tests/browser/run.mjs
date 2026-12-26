@@ -1,7 +1,8 @@
 // Browser tests of the sample pages: the complete system of deploy/compose.yml, with the browsers in its network, so that 127.0.0.1
 // means the portals for them as it does for a person at the machine.
 //   node tests/browser/run.mjs [arguments of "playwright test", such as --grep polling]
-// It needs Docker, the image pq-paqvilo:1.0.0-local and "npm ci" in src/client. SAMPLE_PORTS picks the first digits of the ports,
+// Compose pulls Paqvilo on first use. Set SAMPLE_PAQVILO_IMAGE to use a local image.
+// It needs Docker and "npm ci" in src/client. SAMPLE_PORTS picks the first digits of the ports,
 // PORTAQOR_TESTS_FIRST_PORTS says where the search for free ones begins, so that two runs that start together take different ones,
 // PORTAQOR_PACKAGES a folder with the NuGet packages of the lock files, PORTAQOR_TESTS_AXE a folder with axe.min.js for the
 // accessibility scan, and PORTAQOR_TESTS_KEEP=1 leaves the system running after the tests.

@@ -123,7 +123,7 @@ services:
   # Prepares what the hosts need from Mirage: the public keys of the portals, the certificate authority of its sign-in, and the webhooks of the
   # sample in its Dataverse. It runs again when Mirage restarts, which makes new keys and forgets the webhooks.
   setup:
-    image: ${SAMPLE_PAQVILO_IMAGE:-pq-paqvilo:1.0.0-local}
+    image: ${SAMPLE_PAQVILO_IMAGE:-ghcr.io/maksii/paqvilo:1.0.0-slim@sha256:c976b3bbbc3f3be931ab68ac93a09b44506073412be7fe343fe0ad494fe4c7ef}
     network_mode: "service:net"
     # As root, which owns the new volume. The entry point of the image relays ports and is not wanted here.
     user: "0"

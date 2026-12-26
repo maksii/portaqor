@@ -12,6 +12,23 @@ public sealed class DeploymentFileTests : IDisposable
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("local/paqvilo:offline")]
+    public void The_simulator_and_its_helpers_use_the_same_release_or_local_image(string image)
+    {
+        var expected = image.Length == 0 ? ComposeTests.ReleasedMirage : image;
+        Check(["../samples/environment/compose.mirage.yml"], ["net", "mirage"]);
+        Check(["compose.yml"], ["net", "mirage", "setup"]);
+        Check(["compose.single-host.yml", "compose.single-host.mirage.yml"], ["net", "mirage", "register"]);
+
+        void Check(string[] files, string[] names)
+        {
+            var services = Config(files, ("POSTGRES_PASSWORD", "a"), ("PORTAQOR_SERVICE_PASSWORD", "b"), ("SAMPLE_PAQVILO_IMAGE", image))["services"]!;
+            foreach (var name in names) Assert.Equal(expected, (string?)services[name]!["image"]);
+        }
+    }
+
     /// <summary>The password of the superuser must not be readable from the settings of the host.</summary>
     [Theory]
     [InlineData("compose.single-host.yml", "host")]

@@ -24,6 +24,6 @@
     { "image": "edoburu/pgbouncer", "licence": "ISC", "note": "PgBouncer, a connection pool in front of PostgreSQL." },
     { "image": "mcr.microsoft.com/dotnet/aspire-dashboard", "licence": "MIT", "note": "Shows the telemetry of the offline system." },
     { "image": "node", "licence": "MIT", "note": "Runs the simulated environment and browser tools." },
-    { "image": "pq-paqvilo", "licence": "AGPL-3.0", "tool": true, "note": "The simulator of Power Pages and Dataverse. A separate program for development and tests; never shipped." }
+    { "image": "ghcr.io/maksii/paqvilo", "licence": "AGPL-3.0-only", "tool": true, "note": "The simulator of Power Pages and Dataverse. A separate program for development and tests; never shipped." }
   ]
 }

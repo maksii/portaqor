@@ -6,7 +6,7 @@ services:
   # Owns the network and the published ports. Mirage and the application join it, so 127.0.0.1 means the same for both
   # and either one can restart without cutting the other's network.
   net:
-    image: ${SAMPLE_PAQVILO_IMAGE:-pq-paqvilo:1.0.0-local}
+    image: &paqvilo ${SAMPLE_PAQVILO_IMAGE:-ghcr.io/maksii/paqvilo:1.0.0-slim@sha256:c976b3bbbc3f3be931ab68ac93a09b44506073412be7fe343fe0ad494fe4c7ef}
     entrypoint: [sleep, infinity]
     init: true
     # The image's own check asks Mirage, which does not run here. It is replaced and not disabled: for a service without any check
@@ -28,7 +28,7 @@ services:
       - "127.0.0.1:${SAMPLE_PORTS:-81}30:${SAMPLE_PORTS:-81}30" # Dataverse of "second"
 
   mirage:
-    image: ${SAMPLE_PAQVILO_IMAGE:-pq-paqvilo:1.0.0-local}
+    image: *paqvilo
     command: [node, /sample/mirage/start.mjs]
     network_mode: "service:net"
     depends_on: { net: { condition: service_started } }
