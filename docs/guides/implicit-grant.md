@@ -59,8 +59,13 @@ signed-in contact. For `configuration`, check the site settings. For `sign_in`, 
 
 ## Call an external service
 
-Suppose your ERP accepts `GET orders/{contactId}/summary` and returns `{"openOrders":3}`.
-Only members of the **Order Desk** web role on the `customers` site may see their own count.
+This example adds `orders.summary` to your own backend. It assumes your ERP accepts
+`GET orders/{contactId}/summary` and returns `{"openOrders":3}`. For the Docker sample,
+[look up an order price](integrations.md#read-an-order-price) instead.
+
+**Assign the web role.** On the `customers` site, create **Order Desk** or use an existing web role
+and put its name in `Rule.Roles` below. [Assign the role to one test contact](permissions.md#the-permission-model).
+Leave a second active contact without the role to test a denial.
 
 **Register the operation.** In [`FirstModule.cs`](installation.md#6-your-host), change `Register` to a method
 with a `{ ... }` body. Keep the `me.get` registration inside it and add the following service and operation.

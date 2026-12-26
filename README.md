@@ -38,15 +38,16 @@ console.log(price.amount);
 ```
 
 Ada sees `501` for order **SO-1001**. Open the same page in a private window, sign in as `petra` and run the
-same call. The backend rejects it with `403 denied`.
+same call. The backend rejects it with `403 denied`. If the response includes a `reference`,
+[find the denied request on the staff page](docs/guides/integrations.md#find-the-denied-request).
 
 The page sends an order ID to a named operation. The [C# code](samples/Sample.Host/Integration/Erp.cs)
 checks the portal’s table permissions and asks the ERP whether it can share prices for that account.
 The handler reads the order number from Dataverse and requests the price from the ERP.
 You configure the [service URL and API key](docs/contracts.md#services) on the server.
 
-If your business data lives entirely in another system, you can [authorize the call by web role](docs/guides/permissions.md)
-without a Dataverse business table. Portaqor still uses Dataverse to check the contact and roles.
+If all your business data lives in the ERP, [authorize the call by web role](docs/guides/implicit-grant.md#call-an-external-service).
+Portaqor still checks the contact and roles in Dataverse. You don't need a Dataverse business table.
 
 ## Build your backend
 

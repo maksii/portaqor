@@ -29,7 +29,7 @@ credentials stay on the server.
 
 ## Count open orders
 
-A customer wants to see their open order count from your ERP. The page calls a named operation.
+Add `orders.summary` to your own backend to show a customer their open order count.
 The [browser client](../src/client/README.md#call-an-operation) adds the portal token.
 
 ```js
@@ -39,6 +39,8 @@ const { openOrders } =
 
 Portaqor checks the **Order Desk** web role on the `customers` site. Your handler gets the contact ID from the verified identity.
 The server selects the ERP address and adds the API key. The page receives only the count.
+
+In the Docker sample, [look up a price in a simulated ERP](guides/integrations.md#read-an-order-price) with `order.price`.
 
 [Connect an external service](guides/implicit-grant.md#call-an-external-service)
 
@@ -79,7 +81,7 @@ public sealed record OrderSummary(int OpenOrders);
 - **[Background jobs](guides/jobs.md)** Run an import after the user closes the page.
 - **[Live updates](guides/live-updates.md)** Refresh an open case when someone edits it.
 - **[Files](guides/files.md)** Upload and download Dataverse attachments.
-- **[Integrations](guides/integrations.md)** Connect a webhook or a Power Automate flow.
+- **[Integrations](guides/integrations.md)** Call an ERP, receive a webhook or run a Power Automate flow.
 - **[Staff page](guides/operations.md)** Find a failed request by its reference number.
 
 [Build your first service](guides/tutorial.md) · [All guides](guides/README.md) · [How it works](architecture.md) · [Configuration](contracts.md#configuration) · [Troubleshooting](guides/troubleshooting.md)

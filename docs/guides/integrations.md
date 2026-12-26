@@ -1,8 +1,8 @@
 # Integrations
 
-A Power Pages page can use your .NET backend to call an external HTTP API. For example, a customer
-can see an order price without receiving the ERP system's API key. You choose the operation, decide
-who can run it and return only the fields the page needs.
+Your .NET backend can call an external API for a signed-in Power Pages user. For example, a customer
+can see an order price while the ERP key stays on the server. You decide who can run the operation
+and which fields the page receives.
 
 - [Call an API from a page](#call-an-external-api-from-power-pages) for a result the user needs now.
 - [Receive an event](#incoming-calls) from another system and process it in a worker.
@@ -36,6 +36,14 @@ For a decision that also depends on a Dataverse row, try the order price example
    on the server. Keep the browser's bearer token private.
 4. Repeat just the `portaqor.run` call with the ID ending in `0003` for SO-1003. That order belongs
    to another account. The call rejects with `denied` and HTTP 403.
+
+### Find the denied request
+
+1. In the Network panel, open the 403 response for `order.price`. If it contains a `reference`,
+   copy just that value. The browser client exposes it as `error.reference`.
+2. Open the [sample staff page](try.md#look-around) at `http://127.0.0.1:8100/admin` as **Viktor Viewer**.
+3. Under [**Find a reference**](operations.md#logs-and-the-reference-number), enter the number and choose **Find**.
+   Look for `order.price` under **Requests**. If the entry hasn't appeared yet, refresh after a few seconds.
 
 ### How the backend authorizes the price
 

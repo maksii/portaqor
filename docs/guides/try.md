@@ -24,7 +24,7 @@ Use `127.0.0.1` throughout. The portal and backend expect that exact address.
 | Open | What you see |
 | --- | --- |
 | [Cases][local-cases] | A case list with live updates, a dialog with a form, files and comments |
-| [Orders][local-orders] | An import with live progress. `bram` approves it |
+| [Orders][local-orders] | [Look up a price in the simulated ERP](integrations.md#read-an-order-price) from the browser console, or start an import for `bram` to approve |
 | [Case status][local-status] | A public page |
 | [Staff page][local-staff] | Expect a certificate warning at simulator sign-in. Accept it only for this local sample |
 | [Telemetry dashboard][local-dashboard] | Traces, metrics and logs |
