@@ -216,8 +216,9 @@ public enum OrderStatus { Open = 1, Shipped = 2, Closed = 3 }
 | A plug-in crashes with a status below 500 | `failed` |
 | Dataverse answers above 500, or 500 with another number | `failed` or `unavailable` |
 
-The text of a plug-in can hold personal data, so it is not logged or stored. Read it in
-`PortaqorException.PlugInMessage`, or switch on [detailed logging](guides/operations.md).
+A plug-in message can contain personal data. Read it in `PortaqorException.PlugInMessage` or turn on
+[detailed logging](guides/operations.md) to see the redacted message in the host logs. Portaqor keeps the message
+out of page responses and the staff journal.
 
 ### Context
 

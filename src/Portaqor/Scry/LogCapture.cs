@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Portaqor.Tether;
 
 namespace Portaqor.Scry;
 
@@ -39,7 +40,7 @@ internal sealed class LogCapture(JournalQueue queue, TimeProvider time) : ILogge
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (!IsEnabled(logLevel) || capture.FindScope() is not { } scope) return;
+            if (!IsEnabled(logLevel) || DataverseClient.IsErrorText(category, eventId) || capture.FindScope() is not { } scope) return;
             var message = formatter(state, exception);
             if (message.Length > LongestMessage) message = message[..LongestMessage];
             var entry = new LogEntry(scope.Origin, capture._time.GetTimestamp(), logLevel, category, eventId.Id, message, exception);

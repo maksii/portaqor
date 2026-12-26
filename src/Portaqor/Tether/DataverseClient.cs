@@ -366,6 +366,9 @@ internal sealed partial class DataverseClient : IDisposable
     [LoggerMessage(Level = LogLevel.Information, Message = "Query for {Table} of the environment {Environment} ({Purpose}): {Query}")]
     private static partial void LogQuery(ILogger logger, string environment, DataversePurpose purpose, string table, string query);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Dataverse {Environment} refused a request for {Table} ({Purpose}, {ErrorNumber}): {Text}")]
+    /// <summary>The detailed text may contain personal data. Only the host's logs may receive it.</summary>
+    internal static bool IsErrorText(string category, EventId eventId) => eventId.Name == nameof(LogText) && category == typeof(DataverseClient).FullName;
+
+    [LoggerMessage(EventName = nameof(LogText), Level = LogLevel.Information, Message = "Dataverse {Environment} refused a request for {Table} ({Purpose}, {ErrorNumber}): {Text}")]
     private static partial void LogText(ILogger logger, string environment, DataversePurpose purpose, string table, string? errorNumber, string text);
 }

@@ -31,8 +31,9 @@ For more detail about one contact, operation or job, switch on detailed logging,
 <your host> log detail end <id>
 ```
 
-It logs the input fields that a registration names with `Logs`, and Dataverse error texts. Use it to see what a plug-in
-said when a call answers `invalid`.
+Detailed logging includes the input fields a registration names with `Logs`. To see what a plug-in said when a call
+answers `invalid`, look up the reference in the host logs. Even after secret redaction, Dataverse error messages
+can contain personal data. Portaqor keeps them out of the staff journal. Restrict access to the host logs.
 
 ## The staff page
 
