@@ -1,5 +1,6 @@
 // Each way the site step is meant to fail, tried once with a small repository of its own.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import { slug } from '../lib/markdown.mjs';
 import { checkOutput } from '../lib/output.mjs';
 import { prepare } from '../lib/prepare.mjs';
 import { apply, marked, projectOf, releaseNotes, releaseProblems } from '../lib/status.mjs';
-import { pages } from '../pages.mjs';
+import { pages, pageUrl, website } from '../pages.mjs';
 
 const folders = [];
 after(() => folders.forEach(folder => rmSync(folder, { recursive: true, force: true })));
@@ -121,6 +122,46 @@ test('the built site: a page outside the menu, without a title or without a desc
   const problems = checkOutput({ dist, base: '/base/', routes: ['index', 'gone'] });
   assert.deepEqual(problems, ['gone.html: the page of the menu was not built', 'extra.html: the page has no place in the menu',
     'extra.html: the page has no title', 'extra.html: the page has no description']);
+});
+
+test('published URLs use the project path, directory indexes and the actual HTML filenames', () => {
+  assert.equal(pageUrl('index'), 'https://maksii.github.io/portaqor/');
+  assert.equal(pageUrl('guides/index'), 'https://maksii.github.io/portaqor/guides/');
+  assert.equal(pageUrl('guides/implicit-grant'), 'https://maksii.github.io/portaqor/guides/implicit-grant.html');
+  assert.equal(new Set(pages.map(page => pageUrl(page.route))).size, pages.length);
+});
+
+test('the public build catches broken search, social, accessibility and size regressions', () => {
+  const title = '<main><h1>Title</h1></main>';
+  const url = website.href;
+  const html = built(title, [
+    '<link rel="canonical" href="' + url + '">',
+    '<meta property="og:url" content="' + url + '">',
+    '<meta property="og:title" content="T"><meta property="og:description" content="About">',
+    '<meta property="og:image" content="' + url + 'social.png"><meta property="og:image:alt" content="Card">',
+    '<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">',
+    '<meta name="twitter:card" content="summary_large_image">',
+  ].join(''));
+  const files = {
+    'index.html': html, '404.html': built('', '<meta name="robots" content="noindex">'),
+    'sitemap.xml': '<urlset><url><loc>' + url + '</loc></url></urlset>',
+    'social.png': readFileSync(new URL('../social.png', import.meta.url)),
+  };
+  const check = changed => checkOutput({ dist: folder({ ...files, ...changed }), website, routes: ['index'] });
+  assert.deepEqual(check({}), []);
+  for (const [changed, why] of [
+    [{ 'index.html': html.replace(url, 'https://example.com/') }, /canonical/],
+    [{ 'index.html': html.replace('</head>', '<meta name="robots" content="noindex"></head>') }, /noindex/],
+    [{ 'index.html': html.replace('About', 'Other') }, /og:description/],
+    [{ 'index.html': html.replace('social.png', 'absent.png') }, /og:image/],
+    [{ 'social.png': 'broken' }, /social.png/],
+    [{ '404.html': built('') }, /404.*noindex/],
+    [{ 'sitemap.xml': files['sitemap.xml'].replace(url, url + '404.html') }, /sitemap/],
+    [{ 'index.html': html.replace(title, '') }, /h1/],
+    [{ 'index.html': html.replace('</h1>', '</h1><h3>Skipped</h3>') }, /heading level/],
+    [{ 'index.html': html.replace(title, '<img src="social.png">') }, /alt/],
+    [{ 'index.html': html.replace(title, title + '<script src="/portaqor/large.js"></script>'), 'large.js': randomBytes(200_000) }, /gzip/],
+  ]) assert.match(check(changed).join(), why);
 });
 
 // The step "paqvilo" of eng/check.sh tries the command of the page about Paqvilo, so every other place has to give the same one.

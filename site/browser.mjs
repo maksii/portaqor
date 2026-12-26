@@ -1,0 +1,87 @@
+// Optional check of the production files. Reuse the Playwright version of the browser client.
+import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tab } from '../tests/browser/reflow.mjs';
+import { pages, pageUrl, website } from './pages.mjs';
+
+const { chromium } = createRequire(new URL('../src/client/package.json', import.meta.url))('playwright');
+const dist = fileURLToPath(new URL('../artifacts/site', import.meta.url));
+const files = new Set(readdirSync(dist, { recursive: true }).map(name => name.replaceAll('\\', '/')));
+const local = 'https://site.example.test' + website.pathname;
+const axe = process.env.PORTAQOR_TESTS_AXE;
+
+async function check(page, label) {
+  const layout = await page.evaluate(() => {
+    const bar = document.querySelector('.VPNavBar .content-body');
+    return {
+      overflow: document.documentElement.scrollWidth - innerWidth,
+      clipped: [...bar.children].some(child => {
+        const { left, right } = child.getBoundingClientRect();
+        return left < -1 || right > innerWidth + 1;
+      }),
+      prefetched: document.querySelectorAll('link[rel=prefetch]').length,
+    };
+  });
+  assert.deepEqual(layout, { overflow: 0, clipped: false, prefetched: 0 }, label);
+  if (!axe) return;
+  if (!await page.evaluate(() => !!window.axe)) await page.addScriptTag({ path: path.join(axe, 'axe.min.js') });
+  const issues = await page.evaluate(async () => (await window.axe.run()).violations.map(v => [v.id, v.nodes.map(n => n.target)]));
+  assert.deepEqual(issues, [], label);
+}
+
+async function search(page, label) {
+  await tab(page, page.locator('a[href="#VPContent"]'));
+  await page.keyboard.press('Enter');
+  await page.locator('#VPContent:focus').waitFor();
+  await page.keyboard.press('Control+k');
+  const field = page.getByRole('dialog').getByRole('combobox');
+  await field.fill('implicit grant');
+  const selected = page.getByRole('option', { selected: true });
+  await selected.waitFor();
+  const url = pageUrl('guides/implicit-grant');
+  assert.equal((await selected.getAttribute('href')).split('#')[0], new URL(url).pathname, label);
+  await check(page, label + ' search results');
+  await page.keyboard.press('Enter');
+  await page.waitForURL(local + 'guides/implicit-grant.html#*');
+  await field.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => !!document.getElementById(decodeURIComponent(location.hash.slice(1))));
+  assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'), url, label);
+  assert.equal(await page.locator('meta[property="og:url"]').getAttribute('content'), url, label);
+  assert.doesNotMatch(await page.locator('meta[name=robots]').getAttribute('content'), /noindex|none/i, label);
+}
+
+const browser = await chromium.launch();
+try {
+  const errors = [];
+  let checked = 0;
+  for (const [width, colorScheme] of [[320, 'light'], [1440, 'dark'], [768, 'light'], [820, 'dark'], [320, 'dark'], [1440, 'light']]) {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' });
+    page.setDefaultTimeout(8000);
+    page.on('pageerror', error => errors.push(error.message));
+    // Serve only the generated files. Even an accidental third-party request cannot leave the browser.
+    await page.route('**/*', route => {
+      const url = route.request().url();
+      const file = decodeURIComponent(url.slice(local.length)).replace(/(^|\/)$/, '$1index.html');
+      if (url.startsWith(local) && files.has(file)) return route.fulfill({ path: path.join(dist, file) });
+      errors.push('Unexpected request ' + url);
+      return route.abort();
+    });
+    for (const { route } of pages) {
+      if ((width === 768 || width === 820) && !['index', 'guides/implicit-grant'].includes(route)) continue;
+      const label = `${route} at ${width}px in ${colorScheme} mode`;
+      const response = await page.goto(pageUrl(route).replace(website.href, local));
+      assert.equal(response.status(), 200, label);
+      await check(page, label);
+      if (route === 'index') await search(page, label);
+      assert.deepEqual(errors, [], label);
+      checked++;
+    }
+    await page.close();
+  }
+  console.log(`site: ${checked} page checks and 6 keyboard searches passed ${axe ? 'with axe' : 'without axe'}`);
+} finally {
+  await browser.close();
+}

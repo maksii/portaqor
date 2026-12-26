@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitepress';
 import { notices } from '../lib/notices.mjs';
-import { repository, sections } from '../pages.mjs';
+import { pageUrl, repository, sections, website } from '../pages.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const modules = new Set();
@@ -14,10 +14,37 @@ const top = (text, route) => ({ text, link: href(find(route)) });
 
 export default defineConfig({
   title: 'Portaqor',
-  description: '.NET backend library for Power Pages.',
+  description: find('index').description,
   lang: 'en-US',
-  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: '/portaqor/mark.svg' }]],
-  base: '/portaqor/',
+  base: website.pathname,
+  // A visible sidebar can otherwise download most of the manual before the reader opens a second page.
+  router: { prefetchLinks: false },
+  head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${website.pathname}mark.svg` }],
+    ['meta', { name: 'theme-color', content: '#1949E8' }],
+    ['link', { rel: 'sitemap', type: 'application/xml', href: `${website.pathname}sitemap.xml` }],
+    // The built-in 404 has no Markdown. Each real page overrides this directive.
+    ['meta', { name: 'robots', content: 'noindex' }],
+    ['meta', { property: 'og:site_name', content: 'Portaqor' }],
+    ['meta', { property: 'og:image', content: new URL('social.png', website).href }],
+    ['meta', { property: 'og:image:width', content: '1200' }],
+    ['meta', { property: 'og:image:height', content: '630' }],
+    ['meta', { property: 'og:image:alt', content: 'Portaqor connects Microsoft Power Pages to your own .NET backend and the services you choose.' }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+  ],
+  // Front matter updates both the pre-rendered HTML and the head after client-side navigation.
+  transformPageData({ relativePath, frontmatter, title, description }) {
+    const route = relativePath.replace(/\.md$/, '');
+    const url = pageUrl(route);
+    frontmatter.head = [
+      ['meta', { name: 'robots', content: 'max-image-preview:large' }],
+      ['link', { rel: 'canonical', href: url }],
+      ['meta', { property: 'og:url', content: url }],
+      ['meta', { property: 'og:type', content: route === 'index' ? 'website' : 'article' }],
+      ['meta', { property: 'og:title', content: title }],
+      ['meta', { property: 'og:description', content: description }],
+    ];
+  },
   srcDir: '.pages',
   outDir: process.env.SITE_OUT ?? '../artifacts/site',
   // Every address is checked by lib/prepare.mjs and lib/output.mjs; this build checks its own once more.
@@ -40,6 +67,25 @@ export default defineConfig({
     resolve: { alias: [{ find: /^@docsearch\/css$/, replacement: fileURLToPath(new URL('./no-docsearch.css', import.meta.url)) }] },
     build: { chunkSizeWarningLimit: 1500 },
     plugins: [{
+      // VitePress 1.6 marks the entire search dialog as a button containing other buttons.
+      // Give the listbox controls to the search field and preserve the existing focus trap.
+      name: 'portaqor-search-dialog',
+      enforce: 'pre',
+      transform(source, id) {
+        if (!id.endsWith('/VPLocalSearchBox.vue')) return;
+        const code = source
+          .replace(/role="button"\s+:aria-owns=[^>]+?aria-haspopup="listbox"/, 'role="dialog" aria-modal="true"')
+          .replace('ref="searchInput"', 'ref="searchInput" role="combobox" :aria-expanded="results.length > 0"')
+          // Make the link itself the selectable option.
+          .replace(/(:id="'localsearch-item-'[^>]+?role="option")\s*>\s*<a\b/, 'role="presentation"><a $1 tabindex="-1"')
+          .replace(/:aria-label="\[\.\.\.p\.titles,[^"]+"/, '')
+          .replace('class="title-icon"', 'class="title-icon" aria-hidden="true"')
+          .replaceAll('<kbd :aria-label=', '<kbd role="img" :aria-label=');
+        if (!code.includes('role="dialog"') || !code.includes('role="combobox"') || !code.includes('role="presentation"><a'))
+          throw new Error('Review the local search dialog after updating VitePress.');
+        return code;
+      },
+    }, {
       name: 'portaqor-notices',
       generateBundle(_, bundle) {
         for (const chunk of Object.values(bundle)) for (const id of chunk.moduleIds ?? []) modules.add(id);

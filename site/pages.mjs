@@ -2,6 +2,9 @@
 // of a file from one heading to before another. Titles and descriptions are what browsers and search engines show.
 
 export const repository = 'https://github.com/maksii/portaqor';
+export const website = new URL('https://maksii.github.io/portaqor/');
+
+export const pageUrl = route => new URL(`${route}.html`.replace(/(^|\/)index\.html$/, '$1'), website).href;
 
 const page = (route, source, menu, title, description, part = {}) => ({ route, source, menu, title, description, ...part });
 
@@ -9,63 +12,86 @@ export const sections = [
   {
     text: 'Start',
     pages: [
-      page('index', 'docs/README.md', 'Home', '.NET backend library for Power Pages',
-        'Portaqor is a .NET library for the backend of a Power Pages site: permissions, jobs, live updates and files.',
+      page('index', 'docs/README.md', 'Home', 'Securely call any service from Microsoft Power Pages',
+        'Use your own .NET backend to verify the caller, check permissions and call external APIs. Keep service credentials off the page.',
         { front: ['pageClass: landing', 'sidebar: false', 'aside: false', 'prev: false', 'next: false', 'outline: false'] }),
-      page('try', 'docs/guides/try.md', 'Try it', 'Try it locally', 'Run the sample portal on your computer, without a Microsoft account.'),
-      page('setup', 'docs/guides/installation.md', 'Set it up', 'Set it up from zero', 'From an empty tenant to the first signed-in call on your portal.'),
-      page('tutorial', 'docs/guides/tutorial.md', 'Tutorial', 'Build your first service', 'Build a service with an operation, a job and a page.'),
-      page('architecture', 'docs/architecture.md', 'How it works', 'How it works', 'The parts of Portaqor and the path of a call.'),
+      page('try', 'docs/guides/try.md', 'Try it locally', 'Run the sample portal with Docker',
+        'Explore a service desk with two users, live updates and file imports. Run the portal and simulated Dataverse locally without a Microsoft account.'),
+      page('tutorial', 'docs/guides/tutorial.md', 'Build your first service', 'Build a .NET service for Power Pages',
+        'Build a case list, write an access rule and add a background job and a webhook. Test the service on a simulated portal.'),
+      page('setup', 'docs/guides/installation.md', 'Connect your portal', 'Connect Power Pages to your .NET backend',
+        'Configure the signing certificate, site settings, Dataverse application user and PostgreSQL. Make your first signed-in API call from a portal page.'),
+      page('architecture', 'docs/architecture.md', 'How it works', 'How a Power Pages request reaches Dataverse',
+        'Follow a call from the browser through token verification, row authorization and your .NET handler. See what Portaqor stores in PostgreSQL.'),
     ],
   },
   {
     text: 'Guides',
     pages: [
-      page('guides/index', 'docs/guides/README.md', 'All guides', 'Guides', 'Every guide of Portaqor and what you do there.'),
-      page('guides/permissions', 'docs/guides/permissions.md', 'Permissions', 'Permissions', 'Decide who may see and change what.'),
-      page('guides/jobs', 'docs/guides/jobs.md', 'Jobs', 'Jobs', 'Run work that goes on after the page is closed.'),
-      page('guides/live-updates', 'docs/guides/live-updates.md', 'Live updates', 'Live updates', 'Tell open pages about changes.'),
-      page('guides/files', 'docs/guides/files.md', 'Files', 'Files', 'Work with attachments of Dataverse and imported files.'),
-      page('guides/integrations', 'docs/guides/integrations.md', 'Integrations', 'Integrations', 'Connect webhooks, Power Automate and other systems.'),
-      page('guides/operations', 'docs/guides/operations.md', 'Operations', 'Operations', 'Health, logs, the staff page, metrics and load.'),
+      page('guides/index', 'docs/guides/README.md', 'All guides', 'Developer guides for Power Pages backends',
+        'Find setup instructions, examples of .NET operations, jobs and webhooks, and procedures for running and maintaining your service.'),
+      page('guides/implicit-grant', 'docs/guides/implicit-grant.md', 'OAuth implicit grant', 'Power Pages OAuth 2.0 implicit grant flow',
+        'Call your own .NET API from Microsoft Power Pages with the OAuth 2.0 implicit grant flow. Verify the portal ID token and authorize the contact separately.'),
+      page('guides/permissions', 'docs/guides/permissions.md', 'Permissions', 'Power Pages roles and table permissions',
+        'Control which operations a contact can call and which Dataverse rows they can read or change. Diagnose denied requests.'),
+      page('guides/jobs', 'docs/guides/jobs.md', 'Jobs', 'Background jobs in .NET',
+        'Queue work from a portal page, report progress and skip completed steps on retry.'),
+      page('guides/live-updates', 'docs/guides/live-updates.md', 'Live updates', 'Live updates on Power Pages',
+        'Notify open pages when a row changes and let each contact read the updated data with their own permissions.'),
+      page('guides/files', 'docs/guides/files.md', 'Files', 'Dataverse attachments and file imports',
+        'Upload and download files on portal records, restrict access to private notes and pass a file to a background job.'),
+      page('guides/integrations', 'docs/guides/integrations.md', 'Integrations', 'Dataverse webhooks and Power Automate',
+        'Connect a Dataverse event, plug-in, cloud flow or external system to a registered handler in your backend.'),
+      page('guides/operations', 'docs/guides/operations.md', 'Operations', 'Monitor and operate your backend',
+        'Check service health, trace a failed call in the staff page and monitor logs, metrics and load.'),
       page('guides/certificates', 'docs/guides/certificate-replacement.md', 'Certificate replacement', 'Certificate and secret replacement',
-        'Replace a certificate or secret without failing calls.'),
-      page('guides/backup', 'docs/guides/backup-and-restore.md', 'Backup and restore', 'Backup and restore', 'Back up the database and restore it.'),
-      page('guides/personal-data', 'docs/guides/personal-data.md', 'Personal data', 'Personal data', 'What is stored about people, and how to export and erase it.'),
-      page('guides/cost', 'docs/guides/cost.md', 'Cost', 'Cost', 'What you pay for when you run Portaqor.'),
+        'Rotate a portal signing key, an application certificate or a shared secret. Check the new credential before removing the old one.'),
+      page('guides/backup', 'docs/guides/backup-and-restore.md', 'Backup and restore', 'Back up and restore PostgreSQL',
+        'Restore Portaqor data, check for work already completed in Dataverse and resume background jobs safely.'),
+      page('guides/personal-data', 'docs/guides/personal-data.md', 'Personal data', 'Export and erase contact data',
+        'Find records by Dataverse contact ID and use the backend commands to export or erase personal data across sites.'),
+      page('guides/cost', 'docs/guides/cost.md', 'Cost', 'Estimate the cost of running a backend',
+        'Use traffic and peak demand to estimate hosting costs and plan for Dataverse capacity.'),
     ],
   },
   {
     text: 'Deploy',
     pages: [
-      page('deploy/containers', 'deploy/README.md', 'Containers', 'Run Portaqor in containers', 'The container image and the Compose files.'),
-      page('deploy/azure', 'deploy/azure/README.md', 'Azure Container Apps', 'Deploy to Azure', 'Bicep templates for Azure Container Apps.'),
-      page('deploy/solution', 'deploy/dataverse-solution/README.md', 'Dataverse solution', 'Dataverse solution', 'Import the security roles of Portaqor.'),
-      page('deploy/power-automate', 'deploy/power-automate/README.md', 'Power Automate', 'Power Automate connector', 'Call your service from cloud flows.'),
+      page('deploy/containers', 'deploy/README.md', 'Containers', 'Run Portaqor in containers',
+        'Run a .NET host and PostgreSQL with Docker Compose. Choose a container image and configure your deployment.'),
+      page('deploy/azure', 'deploy/azure/README.md', 'Azure Container Apps', 'Deploy to Azure Container Apps',
+        'Deploy the sample host with Bicep, Azure Database for PostgreSQL, Key Vault, managed identities and Application Insights.'),
+      page('deploy/solution', 'deploy/dataverse-solution/README.md', 'Dataverse solution', 'Dataverse solution and security roles',
+        'Import the Portaqor security roles into Dataverse and assign the roles your application users need.'),
+      page('deploy/power-automate', 'deploy/power-automate/README.md', 'Power Automate', 'Power Automate custom connector',
+        'Import the connector and send events from a Power Automate cloud flow to a registered backend handler.'),
     ],
   },
   {
     text: 'Reference',
     pages: [
-      page('configuration', 'docs/contracts.md', 'Configuration', 'Configuration', 'Every setting with its default, the commands and the health addresses.',
+      page('configuration', 'docs/contracts.md', 'Configuration', 'Backend configuration reference', 'Look up settings and defaults, command-line options and health endpoints.',
         { from: 'Configuration', to: 'HTTP API' }),
-      page('reference/dotnet', 'docs/contracts.md', '.NET', '.NET reference', 'What a host registers: operations, rules, jobs, live updates and other systems.',
+      page('reference/dotnet', 'docs/contracts.md', '.NET', '.NET API reference', 'Register operations, authorization rules, background jobs, live updates and integrations in your .NET host.',
         { to: 'Configuration' }),
-      page('reference/http', 'docs/contracts.md', 'HTTP API', 'HTTP API', 'Addresses, headers, errors, the live stream and versions.', { from: 'HTTP API' }),
-      page('reference/client', 'src/client/README.md', 'Browser client', 'Browser client', 'The script for portal pages: calls, jobs, live updates and errors.'),
+      page('reference/http', 'docs/contracts.md', 'HTTP API', 'HTTP API reference', 'Look up endpoints, request headers, error codes, live events and version handling.', { from: 'HTTP API' }),
+      page('reference/client', 'src/client/README.md', 'Browser client', 'JavaScript client for Power Pages', 'Call backend operations, track jobs, subscribe to live updates and handle errors in a portal page.'),
     ],
   },
   {
     text: 'Security',
     pages: [
-      page('security/recommendations', 'docs/guides/security.md', 'Before you go live', 'Security', 'What to do at the portal, the backend and the database.'),
-      page('security/reporting', 'SECURITY.md', 'Report a vulnerability', 'Security policy', 'How to report a suspected vulnerability privately.'),
+      page('security/recommendations', 'docs/guides/security.md', 'Before you go live', 'Security checklist for deployment',
+        'Review portal, backend and database settings before you make your service available to users.'),
+      page('security/reporting', 'SECURITY.md', 'Report a vulnerability', 'Report a security vulnerability',
+        'Report a suspected vulnerability privately through GitHub and find out which details to include.'),
     ],
   },
   {
     text: 'Performance',
     pages: [
-      page('performance', 'docs/performance.md', 'Performance', 'Performance', 'The minimum that you can expect from one instance.'),
+      page('performance', 'docs/performance.md', 'Performance', 'Backend performance measurements',
+        'See throughput, latency and concurrent live connections measured on Azure with a simulated Dataverse.'),
     ],
   },
   {
@@ -78,10 +104,13 @@ export const sections = [
   {
     text: 'Help',
     pages: [
-      page('troubleshooting', 'docs/guides/troubleshooting.md', 'Troubleshooting', 'Troubleshooting', 'What a symptom or error code means and what to do.'),
-      page('upgrade', 'docs/guides/upgrade.md', 'Upgrade', 'Upgrade', 'Move to a new version without downtime, and go back.'),
-      page('changelog', 'CHANGELOG.md', 'Change log', 'Change log', 'What each version contains.'),
-      page('contributing', 'CONTRIBUTING.md', 'Contributing', 'Contributing', 'Build, test and change Portaqor.'),
+      page('troubleshooting', 'docs/guides/troubleshooting.md', 'Troubleshooting', 'Troubleshoot backend and portal errors',
+        'Look up an error code, trace a request by reference number and check whether a timed-out save completed.'),
+      page('upgrade', 'docs/guides/upgrade.md', 'Upgrade', 'Upgrade or roll back your deployment',
+        'Plan a rolling upgrade across multiple instances, verify the new version and return to an earlier release if needed.'),
+      page('changelog', 'CHANGELOG.md', 'Change log', 'Release history', 'Review changes by version before upgrading your .NET host or browser client.'),
+      page('contributing', 'CONTRIBUTING.md', 'Contributing', 'Contribute to Portaqor',
+        'Set up a development environment, run checks locally and prepare a pull request.'),
     ],
   },
 ];
