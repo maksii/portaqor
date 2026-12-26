@@ -144,6 +144,8 @@ internal sealed class CheckedRecord : IRecord
         var current = await CurrentAsync(cancellationToken);
         var row = await _access.CheckDeleteAsync(_call, _rules, current, cancellationToken);
         CheckVersion(current, row);
+        // If Dataverse refuses a stale version, the next explicit read must fetch the row again.
+        Volatile.Write(ref _isFresh, 0);
         await _access.ReportingAsync(_call, Table, Id, null, () => _connection.DeleteAsync(_call, row, cancellationToken));
         _call.MarkDeleted(Table, Id);
         _isStale = true;

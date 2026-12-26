@@ -30,6 +30,9 @@ internal enum PermissionScope
 
 internal sealed record WebRole(Guid Id, string Name, bool IsActive, bool IsForSignedIn, bool IsForAnonymous)
 {
+    /// <summary>An unreadable role grants nothing, but its name still counts when checking for duplicates.</summary>
+    public bool IsUnreadable { get; init; }
+
     /// <summary>The security role that Power Pages generated for it on a portal with enhanced authorization. Null: it gives nothing there.</summary>
     public Guid? SecurityRole { get; init; }
 }
@@ -129,7 +132,7 @@ internal sealed class SiteModel
     /// <summary>The roles that count for a contact: assigned directly and active, or for everybody who is signed in.</summary>
     public FrozenSet<Guid> RolesOf(IReadOnlyCollection<Guid> assigned) =>
         assigned.Count == 0 ? SignedInRoles
-            : assigned.Where(id => Roles.TryGetValue(id, out var role) && role.IsActive && (role.IsForSignedIn || !role.IsForAnonymous)).Concat(SignedInRoles).ToFrozenSet();
+            : assigned.Where(id => Roles.TryGetValue(id, out var role) && role.IsActive && !role.IsUnreadable && (role.IsForSignedIn || !role.IsForAnonymous)).Concat(SignedInRoles).ToFrozenSet();
 
     public IReadOnlyList<string> NamesOf(IReadOnlyCollection<Guid> roles) => [.. roles.Select(id => Roles[id].Name).Order(StringComparer.Ordinal)];
 

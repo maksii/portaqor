@@ -44,6 +44,8 @@ internal sealed partial record DataverseProblem(
     /// <summary>A row with this ID or key exists. The last one comes from the bulk messages.</summary>
     private static readonly FrozenSet<string> Duplicates = Set("80040237", "80060892", "80040333", "80073002");
 
+    public static bool IsDuplicate(string? errorNumber) => errorNumber is not null && Duplicates.Contains(errorNumber);
+
     /// <summary>Overload and short faults, whatever the status is.</summary>
     private static readonly FrozenSet<string> Passing = Set(
         "80072321", "80072322", "80072326", "80048544", "80048644", "80048744", "80048745", "80050544",
@@ -86,7 +88,7 @@ internal sealed partial record DataverseProblem(
         // Only an answer of Dataverse itself proves that nothing was done. A gateway knows only that it got none.
         var itself = number is not null;
         if (number == QueryError) return new(ErrorCode.Failed, true, false, status, number, text);
-        if (number is not null && Duplicates.Contains(number)) return new(ErrorCode.Conflict, true, false, status, number, text);
+        if (IsDuplicate(number)) return new(ErrorCode.Conflict, true, false, status, number, text);
         if (number is not null && Passing.Contains(number))
             return new(ErrorCode.Unavailable, (int)status is < 500 or 503, true, status, number, text);
         // Never an answer with the rights of the application instead.

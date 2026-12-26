@@ -131,6 +131,41 @@ public sealed class AdviceTests(PostgresFixture postgres)
         Assert.Empty(evaluator.Asked);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_unreadable_active_role_is_not_a_missing_right(bool baseline)
+    {
+        var evaluator = new Evaluator();
+        evaluator.Gives(AccessAnswer.Allow());
+        await using var world = await AccessWorld.StartAsync(portals: [new PortalPlan("customers", DataModel.Enhanced)],
+            services: services => services.AddSingleton(evaluator));
+        var role = world.Site.Role("Agent");
+        world.Site.Permission("cases", "smp_case", Scope.Global, Rights.Read, [role]);
+        var contact = world.Contact(null, null, role);
+        var row = world.Dataverse.Add("smp_case", new { smp_title = "case" });
+        var rule = Rule.Advised<Evaluator>(baseline ? Rule.Baseline() : Rule.Roles("Agent"));
+        world.Dataverse.Update("powerpagecomponent", role, new { content = """{"authenticatedusersrole":"unknown"}""" });
+        Assert.False(await world.MayAsync(Privilege.Read, contact, row, rule));
+        Assert.Empty(evaluator.Asked);
+
+        // An unrelated role can still be checked, and a known inactive role grants nothing.
+        var unrelated = Rule.Advised<Evaluator>(Rule.Roles("Reviewer"));
+        Assert.True(await world.MayAsync(Privilege.Read, contact, row, unrelated));
+        Assert.Equal(AdviceOutcome.InsufficientRights, Assert.Single(evaluator.Asked).Advice!.Outcome);
+        evaluator.Asked.Clear();
+        world.Dataverse.Update("powerpagecomponent", role, new { statecode = 1 });
+        world.Get<AccessFacts>().ClearAll();
+        Assert.True(await world.MayAsync(Privilege.Read, contact, row, rule));
+        Assert.Equal(AdviceOutcome.InsufficientRights, Assert.Single(evaluator.Asked).Advice!.Outcome);
+        evaluator.Asked.Clear();
+
+        world.Dataverse.Update("powerpagecomponent", role, new { statecode = 0, content = """{"authenticatedusersrole":false}""" });
+        world.Get<AccessFacts>().ClearAll();
+        Assert.True(await world.MayAsync(Privilege.Read, contact, row, rule));
+        Assert.Equal(AdviceOutcome.Allowed, Assert.Single(evaluator.Asked).Advice!.Outcome);
+    }
+
     [Fact]
     public async Task A_write_rechecks_the_new_values_and_cannot_silently_move_a_row_outside_the_filter()
     {

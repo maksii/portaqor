@@ -105,8 +105,9 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
         {
             using var answer = await client.SendAsync(sender, request, cancellationToken);
         }
-        catch (PortaqorException exception) when (exception is { Code: ErrorCode.Conflict, InnerException: DataverseException })
+        catch (PortaqorException exception) when (exception.InnerException is DataverseException cause && DataverseProblem.IsDuplicate(cause.Code))
         {
+            // The link already exists. Other precondition failures still have to reach the caller.
         }
     }
 

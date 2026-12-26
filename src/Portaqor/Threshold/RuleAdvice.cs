@@ -13,6 +13,7 @@ internal sealed partial class RuleReader
         if (rule is RolesRule roles)
         {
             if (roles.Names.Any(name => site.RepeatedNames.Contains(name.Trim().ToUpperInvariant()))) return (null, "A web role name is ambiguous.");
+            if (site.Roles.Values.Any(role => role.IsActive && role.IsUnreadable && roles.Names.Contains(role.Name))) return (null, "A web role cannot be checked.");
             var role = await AskAsync(rule, Privilege.None, question, cancellationToken);
             return (new RuleAdvice(label, role.IsNothing ? AdviceOutcome.InsufficientRights : AdviceOutcome.Allowed, Privilege.None, role.Reason), null);
         }
@@ -69,6 +70,8 @@ internal sealed partial class RuleReader
             if ((permission.Fault ?? SiteModelReader.Chain(site, permission)) is { } problem) return problem;
             for (var current = permission; ; current = site.Permissions[current.Parent!.Value])
             {
+                if (current.Roles.Any(id => site.Roles.GetValueOrDefault(id) is { IsActive: true, IsUnreadable: true }))
+                    return "A web role of a table permission cannot be checked.";
                 if (current.Scope is PermissionScope.Custom && (site.Site.Model is not Configuration.PermissionModel.Enhanced || current.QueryColumns is null || current.QueryJoins))
                     return "A Custom table permission cannot be checked.";
                 if (current.Scope is PermissionScope.Contact or PermissionScope.Account or PermissionScope.Parent &&
