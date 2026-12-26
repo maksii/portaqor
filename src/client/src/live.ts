@@ -68,7 +68,6 @@ export class Live {
   #open = false;
   #position: string | null = null;
   #heard: Moment = now();
-  #behind: ReturnType<typeof setInterval> | undefined;
 
   constructor(host: LiveHost) {
     this.#host = host;
@@ -222,7 +221,6 @@ export class Live {
       } finally {
         this.#carried = undefined;
         this.#open = false;
-        clearInterval(this.#behind);
       }
       if (broken) {
         this.#setMode('connecting');
@@ -245,6 +243,7 @@ export class Live {
     const first = this.#position === null;
     const watch = new AbortController();
     let resetEarly = false;
+    let behind: ReturnType<typeof setInterval> | undefined;
     let timer = setTimeout(() => watch.abort(new Lost('held')), times.ready);
     const both = AbortSignal.any([signal, watch.signal]);
     try {
@@ -269,10 +268,12 @@ export class Live {
             return data['reason'];
           }
           if (event.event === 'ready') {
-            clearInterval(this.#behind);
-            const opening = !this.#open;
+            // A ready after a delay asks the page to read again. A replay checkpoint only moves the position.
+            const readAgain = behind !== undefined || (!this.#open && first);
+            clearInterval(behind);
+            behind = undefined;
             this.#opened(asked, data['refused'], 'live');
-            this.#announce(resetEarly, opening && first);
+            this.#announce(resetEarly, readAgain);
             resetEarly = false;
           } else if (event.event === 'reset') {
             if (data['reason'] === 'position') {
@@ -284,8 +285,8 @@ export class Live {
             } else {
               this.#announce(true, false);
               if (data['reason'] === 'delayed') {
-                clearInterval(this.#behind);
-                this.#behind = setInterval(() => this.#announce(true, false), times.poll);
+                clearInterval(behind);
+                behind = setInterval(() => this.#announce(true, false), times.poll);
               }
             }
           } else {
@@ -310,6 +311,7 @@ export class Live {
       throw error instanceof Lost || error instanceof PortaqorError ? error : new Lost('closed');
     } finally {
       clearTimeout(timer);
+      clearInterval(behind);
       // Closes the connection, so that it does not count against the user's limit.
       watch.abort();
     }
@@ -393,9 +395,9 @@ export class Live {
    * Tells the pages to read their state: new ones always, the others after a gap. A new one whose topics the request
    * does not carry waits for `#join`: started now, it would count as followed and would never get an event.
    */
-  #announce(reset: boolean, first: boolean): void {
+  #announce(reset: boolean, readAgain: boolean): void {
     for (const follower of [...this.#followers]) {
-      if (follower.ready ? first && !reset : this.#carries(follower)) {
+      if (follower.ready ? readAgain && !reset : this.#carries(follower)) {
         this.#start(follower);
       } else if (follower.ready && reset) {
         tell(follower, 'onReset');

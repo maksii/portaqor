@@ -225,11 +225,27 @@ test('while the server is behind, the page reads again and again until ready', a
   fake.lastStream.send('reset', { reason: 'delayed' });
   await until(() => log.filter(line => line === 'reset').length >= 4);
   fake.lastStream.send('ready', { refused: [] }, '2');
-  fake.lastStream.send('changed', { scope: 'case', key: ada }, '3');
+  fake.lastStream.send('ready', { refused: [] }, '3');
+  fake.lastStream.send('changed', { scope: 'case', key: ada }, '4');
   await until(() => log.at(-1) === `changed case ${ada}`);
   const resets = log.length;
   await wait(100);
   assert.equal(log.length, resets);
+  assert.deepEqual(log.slice(-3), ['reset', 'ready', `changed case ${ada}`]);
+  assert.equal(log.filter(line => line === 'ready').length, 2);
+});
+
+test('a checkpoint moves the position without asking for another read, even after a delayed stream closes', async () => {
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  fake.lastStream.send('ready', { refused: [] }, '2');
+  fake.lastStream.send('reset', { reason: 'delayed' });
+  await until(() => log.includes('reset'));
+  fake.lastStream.drop();
+  await until(() => fake.streams.length === 2);
+  assert.equal(fake.lastStream.call.json.after, '2');
+  fake.lastStream.send('changed', { scope: 'case', key: ada }, '3');
+  await until(() => log.at(-1) === `changed case ${ada}`);
   assert.equal(log.filter(line => line === 'ready').length, 1);
 });
 
