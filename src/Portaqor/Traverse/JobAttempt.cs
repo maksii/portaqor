@@ -78,26 +78,30 @@ internal sealed partial class JobAttempt : IDisposable
     /// <param name="refusal">For <see cref="StopReason.Denied"/>: for the timeline.</param>
     public void Stop(StopReason reason, string? refusal = null)
     {
+        // A shutdown and a cancellation only ask: the handler may still store what it has done.
+        var isAsked = reason is StopReason.Cancelled or StopReason.Shutdown;
         lock (_lock)
         {
             if (_isOver) return;
             if (_reason is StopReason.None) (_reason, _refusal) = (reason, refusal);
+            // From now on nothing leaves for other systems, also when the handler ignores its token. First this and then the token: a handler that
+            // hears of the stop at once could still store a step.
+            if (!isAsked)
+            {
+                Close(reason switch
+                {
+                    StopReason.TimeLimit => new OperationCanceledException("The time limit of the attempt is over."),
+                    StopReason.Denied => new PortaqorException(ErrorCode.Denied, "The access of the originator has ended."),
+                    StopReason.AccessUnknown => new PortaqorException(ErrorCode.Unavailable, "It is not known whether the originator still has access."),
+                    _ => new JobLostException(),
+                });
+            }
+
             // Not Cancel: it would run code of the handler on the thread of the caller.
             _ = _stop.CancelAsync();
         }
 
-        if (reason is not (StopReason.Cancelled or StopReason.Shutdown))
-        {
-            // From now on nothing leaves for other systems, also when the handler ignores its token.
-            Close(reason switch
-            {
-                StopReason.TimeLimit => new OperationCanceledException("The time limit of the attempt is over."),
-                StopReason.Denied => new PortaqorException(ErrorCode.Denied, "The access of the originator has ended."),
-                StopReason.AccessUnknown => new PortaqorException(ErrorCode.Unavailable, "It is not known whether the originator still has access."),
-                _ => new JobLostException(),
-            });
-            _ = AbandonLaterAsync();
-        }
+        if (!isAsked) _ = AbandonLaterAsync();
     }
 
     /// <summary>The time of a shutdown is over: the handler is left alone, and the job is given back.</summary>

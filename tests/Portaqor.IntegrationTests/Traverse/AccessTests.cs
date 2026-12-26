@@ -208,6 +208,47 @@ public sealed class AccessTests(PostgresFixture postgres)
         Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job_step"));
     }
 
+    /// <summary>A handler that sees the stop at once could store a step when it was told before its context was closed.</summary>
+    [Fact]
+    public async Task Nothing_leaves_a_job_from_the_moment_it_hears_that_access_has_ended()
+    {
+        // One job each, because a contact has only a share of the workers. A site has one too, so there are more workers than jobs.
+        Guid[] contacts = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+        var after = new ConcurrentQueue<string>();
+        var running = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("spin").WithoutRecord("test").Allow(Rule.Roles("Buyer")).Handle((c, _, cancellationToken) =>
+        {
+            // No faster way to notice it. On a thread of its own, so that the threads of the engine stay free.
+            return Task.Factory.StartNew(() =>
+            {
+                // Once before, so that it is compiled and quick when it counts.
+                c.PartlySucceeded([]);
+                Interlocked.Increment(ref running);
+                while (!cancellationToken.IsCancellationRequested) Thread.SpinWait(1);
+                try
+                {
+                    c.PartlySucceeded([]);
+                    after.Enqueue("open");
+                }
+                catch (PortaqorException exception)
+                {
+                    after.Enqueue(exception.Code.ToString());
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                return new Answer("");
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }));
+        foreach (var contact in contacts) lab.Access.Roles(contact, "customers", "Buyer");
+        var instance = await lab.StartAsync(new JobInstanceOptions { Workers = 8 });
+        var jobs = new List<Guid>();
+        foreach (var contact in contacts) jobs.Add(await instance.StartJobAsync("spin", new Note(""), contact));
+        await Eventually.TrueAsync(() => Volatile.Read(ref running) == contacts.Length);
+        foreach (var contact in contacts) lab.Access.Roles(contact, "customers");
+        foreach (var job in jobs) await lab.WaitForAsync(job, "denied", TimeSpan.FromSeconds(10));
+        Assert.Equal(Enumerable.Repeat("Denied", contacts.Length), after);
+    }
+
     [Fact]
     public async Task Access_is_checked_before_every_attempt_and_every_resume()
     {
