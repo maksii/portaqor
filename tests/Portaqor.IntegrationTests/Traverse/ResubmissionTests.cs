@@ -111,6 +111,7 @@ public sealed class ResubmissionTests(PostgresFixture postgres)
         lab.Access.Inactive[Contact] = true;
         await api.StartAsync();
         await lab.WaitForAsync(child, "denied");
+        Assert.Equal(TimeSpan.Zero, lab.Access.Asked.Last().MaxAge);
     }
 
     [Fact]

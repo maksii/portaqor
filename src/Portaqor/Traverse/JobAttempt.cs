@@ -266,7 +266,8 @@ internal sealed partial class JobAttempt : IDisposable
         if (!definition.Sites.Contains(_site)) throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} is not registered on {_site.Name}.");
         var input = definition.ReadStored(_job.Version, _job.Input, call.Services);
         call.Input = input;
-        call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, fresh: false, cancellationToken));
+        // A replacement must not reuse the decision cached before staff queued it.
+        call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, fresh: _job.IsResubmission, cancellationToken));
         if (_job.FileId is { } file) call.File = await _services.Files.OpenAsync(call, file, cancellationToken);
         if (call.IsDetailed && definition.Logs is { } fields && call.Logger.IsEnabled(LogLevel.Information))
         {
