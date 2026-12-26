@@ -32,7 +32,7 @@ public sealed class ColdContactTests
         await Eventually.TrueAsync(() => source.Queued == keys.Length);
         await Eventually.TrueAsync(() => !source.Sizes.IsEmpty);
         Assert.Equal([1], source.Sizes);
-        await UntilAsync(time, () => source.Sizes.Count >= 2);
+        await UntilAsync(time, () => source.Sizes.Sum() == keys.Length);
         source.Held.SetResult();
         var answers = await Task.WhenAll(requests).WaitAsync(Soon, Token);
         for (var i = 0; i < keys.Length; i++)
@@ -220,13 +220,24 @@ public sealed class ColdContactTests
 
         public bool Fails { get; set; }
 
+        // Each cache miss runs in its own execution context. Count it only when the worker yields after
+        // joining the batch. Advancing the fake clock inside HasQueue could race a worker still entering it.
+        private readonly AsyncLocal<Action?> _onYield = new(change =>
+        {
+            if (change.ThreadContextChanged) change.PreviousValue?.Invoke();
+        });
+
         private int _queued;
 
         public int Queued => Volatile.Read(ref _queued);
 
         public bool HasQueue(EnvironmentRuntime environment, DataversePurpose purpose)
         {
-            Interlocked.Increment(ref _queued);
+            var counted = 0;
+            _onYield.Value = () =>
+            {
+                if (Interlocked.Exchange(ref counted, 1) == 0) Interlocked.Increment(ref _queued);
+            };
             return Waiting;
         }
 
