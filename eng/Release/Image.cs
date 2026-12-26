@@ -161,7 +161,7 @@ public static partial class Image
         }
         finally
         {
-            Repo.Run("docker", ["rm", "--force", container], root);
+            Repo.Run("docker", ["rm", "--force", "--volumes", container], root);
             File.Delete(archive);
         }
     }
@@ -294,7 +294,7 @@ public static partial class Image
         }
         finally
         {
-            Repo.Run("docker", ["rm", "--force", container], root);
+            Repo.Run("docker", ["rm", "--force", "--volumes", container], root);
             Repo.Run("docker", ["image", "rm", target], root);
             Directory.Delete(work, recursive: true);
         }
