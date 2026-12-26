@@ -49,8 +49,8 @@ internal static class StoredWorld
         VALUES ('{{{Queued}}}', 'main', 'customers', 'old.type', 1, 'system', 'erp', 'queued', now() - interval '1 minute', 'QVEV-ED01', '{"text":"{{{Payload}}}"}');
         INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, state, attempt, created_at, started_at, finished_at, reference, input, result)
         VALUES ('{{{Succeeded}}}', 'main', 'customers', 'import', 1, 'contact', '{{{Contact}}}', 'succeeded', 1, now() - interval '3 days', now() - interval '3 days', now() - interval '3 days' + interval '42 seconds', 'D0NE-0001', '{"text":"{{{Payload}}}"}', '{"rows":"{{{Payload}}}"}');
-        INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, state, failures, max_failures, created_at, finished_at, reference, input)
-        VALUES ('{{{Sending}}}', 'main', 'customers', 'webhook:erp', 1, 'system', 'webhook', 'failed', 10, 10, now() - interval '4 days', now() - interval '1 day', 'WEBH-0001', '{"id":"{{{Payload}}}"}');
+        INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, state, attempt, failures, max_failures, created_at, started_at, finished_at, reference, input)
+        VALUES ('{{{Sending}}}', 'main', 'customers', 'webhook:erp', 1, 'system', 'webhook', 'failed', 10, 10, 10, now() - interval '4 days', now() - interval '4 days', now() - interval '1 day', 'WEBH-0001', '{"id":"{{{Payload}}}"}');
         INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, state, created_at, finished_at, reference)
         VALUES ('{{{Received}}}', 'main', 'customers', 'hook:erp:order', 1, 'system', 'erp', 'succeeded', now() - interval '6 hours', now() - interval '6 hours', 'H00K-0001'),
                ('{{{LastRun}}}', 'main', 'customers', 'import', 1, 'schedule', 'nightly', 'succeeded', now() - interval '9 hours', now() - interval '9 hours', 'N1GH-0001');
@@ -87,6 +87,6 @@ internal static class StoredWorld
         INSERT INTO portaqor.shared_state (environment, site, name, scope_key, entry_key, owner, value, expires_at) VALUES ('main', 'customers', 'presence', 'case/1', 'a', 'system:erp', '{"text":"{{{Payload}}}"}', now() + interval '1 hour');
         INSERT INTO portaqor.log_switch (id, environment, kind, value, created_by, expires_at) VALUES ('{{{Id(50)}}}', NULL, 'operation', 'case.update', 'command', now() + interval '40 minutes');
         INSERT INTO portaqor.instance (id, name, version, roles, job_slots, health, started_at, seen_at)
-        VALUES ('{{{Id(90)}}}', 'worker-1', '0.9.0', '{worker}', 8, '{"dataverse":{"available":0,"dataverse.main.jobs.limit":52,"dataverse.main.jobs.running":7,"dataverse.main.jobs.remaining_requests":5312},"postgresql":{"available":1}}', now() - interval '3 days', now());
+        VALUES ('{{{Id(90)}}}', 'worker-1', '0.9.0', '{Worker}', 8, '{"dataverse":{"available":0,"dataverse.main.jobs.limit":52,"dataverse.main.jobs.running":7,"dataverse.main.jobs.remaining_requests":5312},"postgresql":{"available":1}}', now() - interval '3 days', now());
         """;
 }

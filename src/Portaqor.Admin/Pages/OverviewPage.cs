@@ -48,7 +48,7 @@ internal sealed class OverviewPage(
                 new("Name", row => Html.Of($"""{row.Text("name")}{Html.If(row.Id("id") == instance.Id, () => Html.Of($""" <span class="source">serving this page</span>"""))}""")),
                 new("State", row => row.Is("alive") ? Html.Of($"""<span class="state good">Running</span>""") : row.Time("stopped_at") is not null ? Html.Of($"""<span class="state quiet">Stopped</span>""") : Html.Of($"""<span class="state bad">Lost</span>""")),
                 new("Version", row => Version(row.Text("version")!)),
-                new("Tasks", row => Html.Of($"{string.Join(", ", row.Texts("roles"))}")),
+                new("Tasks", row => Html.Of($"{string.Join(", ", row.Texts("roles").Select(role => role == "Api" ? "API" : role))}")),
                 new("Jobs", row => Html.Of($"{row.Number("running")!.Value} of {row.Number("job_slots")!.Value}"), "number"),
                 new("Connections and limits", row => Html.If(row.Is("alive"), () => Usage(row.Json("health"))), "wide health"),
                 new("Started", row => Parts.Time(row.Time("started_at"))),

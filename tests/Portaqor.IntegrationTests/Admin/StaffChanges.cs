@@ -8,7 +8,7 @@ namespace Portaqor.IntegrationTests.Admin;
 /// <summary>Every change that staff can make, on something in <see cref="StoredWorld"/> where it is possible.</summary>
 internal static class StaffChanges
 {
-    private const string NotAllowed = "Only a Portaqor administrator can change something.";
+    private const string NotAllowed = "Only a Portaqor administrator can make changes.";
 
     public static object CancelQueued { get; } = new { state = "queued", attempt = 0 };
 

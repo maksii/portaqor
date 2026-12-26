@@ -38,9 +38,11 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
             {Html.If(request.CanChange && canResubmit, () => Html.Of($"""<p class="hint">Resubmitting repeats every step, including completed ones. Check for duplicate changes first.</p>"""))}
             {Html.If(failedJob && job.Id("file_id") is not null, () => Html.Of($"""<p class="note warn">The temporary file expired when the job ended. Ask the user to upload the file again to start a new job.</p>"""))}
             {Html.If(failedJob && expiredVisitor, () => Html.Of($"""<p class="note warn">The visitor key expired. Ask the visitor to start a new job.</p>"""))}
-            {Html.If(failedJob && webhook, () => Html.Of($"""<p class="note warn">Check the delivery under <a href="/admin/webhooks">Webhooks</a>. An administrator can use Send again while the message is still stored.</p>"""))}
+            {Html.If(failedJob && webhook, () => sending.Count > 0
+                ? Html.Of($"""<p class="note warn"><a href="#sending">Review this delivery</a>. {(request.CanChange ? "Before using Send again, check whether the receiver already processed the message." : "Check with the receiver before asking an administrator to resend the message.")}</p>""")
+                : Html.Of($"""<p class="note warn">This job no longer has a linked delivery. Check <a href="/admin/webhooks">Webhooks</a> for a later attempt.</p>"""))}
             {Html.If(running && job.Time("lease_until") < observed, () => Html.Of($"""<p class="note warn">The worker lease has expired. Check <a href="/admin#instances">Instances</a> and refresh this job to see whether another worker took over.</p>"""))}
-            {Html.If(settings.Paused && job.Text("state") == "queued" && !job.Is("released"), () => Html.Of($"""<p class="note warn">Portaqor was started paused after a restore. This job waits until somebody releases it with the command <span class="code">work release</span>.</p>"""))}
+            {Html.If(settings.Paused && job.Text("state") == "queued" && !job.Is("released"), () => Html.Of($"""<p class="note warn">Jobs are paused after a restore. To resume processing, run <span class="code">work release</span>.</p>"""))}
             {Parts.Sections(("about", "Details", true), ("timeline", "Timeline", true), ("steps", "Steps", steps.Count > 0),
                 ("inputs", "Inputs", inputs.Count > 0), ("sending", "Webhook", sending.Count > 0), ("log", "Log", true))}
             <section aria-labelledby="about"><h2 id="about">About this job</h2>
@@ -148,7 +150,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
             "Retry failed job", $"/admin/api/jobs/{id:D}/retry", $"Retry {job.Text("job_type")} ({job.Text("reference")}) with its original input? The job keeps its ID and skips finished steps. Check for changes outside those steps before retrying.", "Confirm retry", "primary", job: job))}
         {Html.If(canResubmit, () => Parts.Button(
             "Resubmit as new job", $"/admin/api/jobs/{id:D}/resubmit",
-            $"Start a new {job.Text("job_type")} job from {job.Text("reference")} for the original contact? Every step runs again with the original input. This can duplicate changes. The new job needs fresh answers.", "Confirm resubmission", "danger", job: job))}
+            $"Start a new {job.Text("job_type")} job from {job.Text("reference")} for the original contact? Every step runs again with the original input. This can duplicate changes. Previous responses are not carried over.", "Confirm resubmission", "danger", job: job))}
         {Html.If(!isFinished || canRetry, () => Html.Of($"""<a class="button" href="{Parts.Link("/admin/logging", ("kind", "job"), ("value", id.ToString("D")))}">Detailed logging</a>"""))}
         """);
 }

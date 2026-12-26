@@ -49,7 +49,16 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         if (expired) await site.Source.ExecuteAsync("DELETE FROM portaqor.job WHERE id = $1", StoredWorld.Sending);
         var browser = await site.SignInAsync(StaffSite.Ana);
 
+        var pathToJob = $"/admin/jobs/{StoredWorld.Sending}";
+        if (!expired) Assert.Contains("href=\"#sending\">Review this delivery", (await browser.OpenAsync(pathToJob)).Text, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/deliveries/{StoredWorld.Delivery}/send")).Status);
+        if (!expired)
+        {
+            var previous = (await browser.OpenAsync(pathToJob)).Text;
+            Assert.DoesNotContain("#sending", previous, StringComparison.Ordinal);
+            Assert.DoesNotContain("Send again", previous, StringComparison.Ordinal);
+            Assert.Contains("href=\"/admin/webhooks\"", previous, StringComparison.Ordinal);
+        }
         var job = await site.Source.ScalarAsync<Guid>("SELECT job_id FROM portaqor.webhook_delivery WHERE id = $1", StoredWorld.Delivery);
         Assert.NotEqual(StoredWorld.Sending, job);
         var reference = await site.Source.ScalarAsync<string>("SELECT reference FROM portaqor.job WHERE id = $1", job);

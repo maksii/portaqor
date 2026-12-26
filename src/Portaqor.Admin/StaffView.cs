@@ -84,9 +84,9 @@ internal sealed class StaffView(PortaqorSettings settings)
         <h1>{content.Title}</h1>
         {Html.If(staff is not null, () => Html.Of($"""<span class="timezone">{Icon("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2")}<span id="zone">UTC</span></span>"""))}
         </div>
+        {Html.If(staff is not null, () => Html.Of($"""<noscript><p class="note warn">Times are in UTC. You can view and filter records. {(staff is { Role: StaffRole.Admin, IsConfirmed: true } ? "Enable JavaScript to make changes or sign out." : "Enable JavaScript to sign out.")}</p></noscript>"""))}
         {content.Body}
         {Html.If(staff is not null, () => Html.Of($"""
-        <noscript><p class="note warn">Without JavaScript you can look at everything, but not change anything. Times are in UTC.</p></noscript>
         <dialog id="confirm" aria-labelledby="confirm-title confirm-text">
         <h2 id="confirm-title">Confirm action</h2>
         <p id="confirm-text"></p>
@@ -138,7 +138,7 @@ internal static class StaffMessages
     public static PageContent SignInUnavailable { get; } = new(
         "Not available right now",
         Html.Of($"""
-            <p>Nobody new can sign in until Portaqor can reach both Dataverse and the database to verify staff roles.</p>
+            <p>Staff sign-in is temporarily unavailable. Portaqor needs access to Dataverse to check your role and to the database to start a session.</p>
             <p class="buttons"><a class="button" href="/admin">Try again</a></p>
             """),
         StatusCodes.Status503ServiceUnavailable);
@@ -150,10 +150,19 @@ internal static class StaffMessages
             <p class="buttons"><a class="button" href="/admin">Sign in again</a> <a class="button" href="/admin/sign-in?another">Use another account</a></p>
             """));
 
-    public static PageContent Unavailable { get; } = Away(default);
+    public const string StartingMessage = "Portaqor is still starting. Try again in a moment.";
+
+    public static PageContent Starting { get; } = Away(StartingMessage);
+
+    private const string OfflineMessage = "Portaqor could not reach the database or Dataverse. Try again in a moment.";
+
+    public static PageContent Unavailable { get; } = Away(OfflineMessage);
 
     /// <summary>The same for somebody with a session, who must be able to end it.</summary>
-    public static PageContent UnavailableSignedIn { get; } = Away(Html.Of($""" <button type="button" disabled data-post="/admin/api/sign-out">Sign out</button>"""));
+    public static PageContent UnavailableSignedIn { get; } = Away(OfflineMessage, Html.Of($"""
+        <button type="button" disabled data-post="/admin/api/sign-out">Sign out</button>
+        <noscript>Enable JavaScript to sign out.</noscript>
+        """));
 
     public static PageContent NotFound { get; } = new(
         "Not found",
@@ -163,10 +172,10 @@ internal static class StaffMessages
             """),
         StatusCodes.Status404NotFound);
 
-    private static PageContent Away(Html more) => new(
+    private static PageContent Away(string message, Html more = default) => new(
         "Not available right now",
         Html.Of($"""
-            <p>Portaqor cannot load this page because the database or Dataverse does not answer. Stored jobs are retained.</p>
+            <p>{message}</p>
             <p class="buttons"><a class="button" href="">Try again</a>{more}</p>
             """),
         StatusCodes.Status503ServiceUnavailable);
@@ -181,9 +190,9 @@ internal static class StaffMessages
         StatusCodes.Status400BadRequest);
 
     public static PageContent Failed(string reference) => new(
-        "Something went wrong",
+        "Page unavailable",
         Html.Of($"""
-            <p>Portaqor could not load the page. Your administrator can check the service log for reference <strong class="code">{reference}</strong>.</p>
+            <p>Portaqor could not load this page. If the problem continues, give your administrator reference <strong class="code">{reference}</strong>.</p>
             <p class="buttons"><a class="button" href="">Try again</a> <a class="button" href="/admin">Back to overview</a></p>
             """),
         StatusCodes.Status500InternalServerError);

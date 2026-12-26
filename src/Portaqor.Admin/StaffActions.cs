@@ -91,9 +91,9 @@ internal sealed partial class StaffActions(
 
         // The role first: a viewer learns nothing from the other answers.
         if (staff.Role is not StaffRole.Admin)
-            return await RefuseAsync(StatusCodes.Status403Forbidden, "Only a Portaqor administrator can change something.", AuditOutcome.Denied);
+            return await RefuseAsync(StatusCodes.Status403Forbidden, "Only a Portaqor administrator can make changes.", AuditOutcome.Denied);
         if (!staff.IsConfirmed)
-            return await RefuseAsync(StatusCodes.Status503ServiceUnavailable, "Not now: Dataverse does not answer, so your role cannot be confirmed. Nothing was changed.", AuditOutcome.Denied);
+            return await RefuseAsync(StatusCodes.Status503ServiceUnavailable, "Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed.", AuditOutcome.Denied);
         if (wrong is not null) return await RefuseAsync(StatusCodes.Status400BadRequest, wrong, AuditOutcome.Failed, field);
         if (change is null) return await RefuseAsync(StatusCodes.Status404NotFound, "Nothing was changed. This item no longer exists.", AuditOutcome.Failed);
 

@@ -211,9 +211,28 @@ const checks = {
     await page.getByLabel('Contact ID').press('Enter');
     await page.waitForURL(url => url.searchParams.get('contact') === world.contact && url.hash === '#all');
     assert.match(await rows(page, 'Messages to other systems').nth(1).innerText(), /503/);
+    await page.getByRole('link', { name: 'order.changed' }).click();
+    await page.getByRole('link', { name: 'Review this delivery' }).press('Enter');
+    assert.equal(new URL(page.url()).hash, '#sending');
+    assert.match(await rows(page, 'Messages to other systems').nth(1).innerText(), /Attempt 10/);
+    assert.equal(await page.getByRole('button', { name: 'Send again' }).count(), 0);
+    assert.doesNotMatch(await page.locator('.note.warn').innerText(), /Send again/);
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Incoming events' }).click();
     assert.match(await page.getByRole('main').innerText(), /evt-1/);
     assert.deepEqual(problems, []);
+
+    // A viewer without scripts can still search, and knows why sign-out is disabled.
+    const plain = await open({ javaScriptEnabled: false, viewport: { width: 320, height: 740 } });
+    await plain.visit('/admin/jobs');
+    assert.ok(await plain.page.getByRole('button', { name: 'Sign out' }).isDisabled());
+    const notice = await plain.page.getByRole('main').locator('.note.warn').innerText();
+    assert.match(notice, /Enable JavaScript to sign out/);
+    assert.doesNotMatch(notice, /make changes/);
+    await plain.page.getByLabel('Job ID').fill(world.failed);
+    await plain.page.getByRole('button', { name: 'Show results' }).click();
+    assert.equal(await rows(plain.page, 'Jobs').count(), 2);
+    assert.match(await rows(plain.page, 'Jobs').nth(1).innerText(), /FA1K-ED01/);
+    assert.deepEqual(plain.problems, []);
   },
 
   /** The HTTP loopback sample cannot carry secure staff cookies in WebKit. This host and identity provider use HTTPS. */

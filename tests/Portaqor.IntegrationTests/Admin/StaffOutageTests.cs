@@ -24,7 +24,7 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(6));
         var (status, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
-        Assert.StartsWith("Not now: Dataverse does not answer", message, StringComparison.Ordinal);
+        Assert.Equal("Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed.", message);
         Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
         Assert.Equal("denied", (await site.Source.AuditAsync("job.retry")).Outcome);
 
@@ -44,7 +44,7 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         var other = site.Browser();
         (look, _, text) = await other.OpenAsync("/admin");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, look);
-        Assert.Contains("Nobody new can sign in", text, StringComparison.Ordinal);
+        Assert.Contains("Staff sign-in is temporarily unavailable.", text, StringComparison.Ordinal);
         Assert.Null(other.Session);
 
         // The session is still there when Dataverse is back. Another instance does not wait for the pause of this one.
@@ -96,13 +96,13 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
 
         var (status, _, text) = await browser.OpenAsync("/admin/jobs");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
-        Assert.Contains("the database or Dataverse does not answer", text, StringComparison.Ordinal);
+        Assert.Contains("Portaqor could not reach the database or Dataverse.", text, StringComparison.Ordinal);
         var (refused, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, refused);
         Assert.Contains("Nothing was changed", message, StringComparison.Ordinal);
         (status, _, text) = await site.Browser().OpenAsync("/admin/sign-in");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
-        Assert.Contains("Nobody new can sign in", text, StringComparison.Ordinal);
+        Assert.Contains("Staff sign-in is temporarily unavailable.", text, StringComparison.Ordinal);
 
         database.IsAway = false;
         Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued)).Status);
@@ -117,6 +117,8 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         var (status, address, text) = await browser.OpenAsync("/admin/jobs");
         Assert.Equal((HttpStatusCode.ServiceUnavailable, "/admin/jobs"), (status, address.AbsolutePath));
         Assert.Contains("Not available right now", text, StringComparison.Ordinal);
+        Assert.Contains("Portaqor is still starting. Try again in a moment.", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Dataverse", text, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await browser.OpenAsync("/admin/sign-in")).Status);
         Assert.Equal((HttpStatusCode.ServiceUnavailable, "Portaqor is still starting. Try again in a moment."), await browser.PostAsync("/admin/api/sign-out"));
         // The page that says so has its style.

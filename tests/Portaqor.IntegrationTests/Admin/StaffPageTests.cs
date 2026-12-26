@@ -37,6 +37,7 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
             Assert.Contains("frame-ancestors 'none'; require-trusted-types-for 'script'", policy, StringComparison.Ordinal);
             Assert.DoesNotContain("unsafe", policy, StringComparison.Ordinal);
             Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
+            Assert.Equal("noindex, nofollow", response.Headers.GetValues("X-Robots-Tag").Single());
             Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
         }
 
@@ -45,7 +46,7 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
     }
 
     [Theory]
-    [InlineData("/admin", "worker-1", "5,312", "Unavailable", "1,234")]
+    [InlineData("/admin", "worker-1", "5,312", "Unavailable", "1,234", ">API<", ">Worker<")]
     [InlineData("/admin/jobs", "old.type", "FA1K-ED01", "erp", "65%")]
     [InlineData("/admin/jobs/01900000-0000-7000-8000-000000000001", "Row 12 is broken", "load", "approval", "The import stopped at row 12", "https://telemetry.example.test/trace/0af7651916cd43dd8448eb211c80319c?ref=FA1K-ED01")]
     [InlineData("/admin/schedules", "nightly", "0 2 * * *", "Europe/Berlin")]
@@ -94,6 +95,8 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
         await using var site = await StaffSite.StartAsync(postgres);
         await StoredWorld.AddAsync(site.Source);
         var browser = site.Browser();
+        using var signedOut = await browser.GetAsync("/admin/signed-out");
+        Assert.Equal("noindex, nofollow", signedOut.Headers.GetValues("X-Robots-Tag").Single());
         foreach (var session in new[] { null, "", "x", new string('A', 43), Convert.ToBase64String(new byte[64]) })
         {
             if (session is not null) browser.Session = session;
