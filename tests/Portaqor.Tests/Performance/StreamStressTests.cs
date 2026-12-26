@@ -7,6 +7,29 @@ namespace Portaqor.Tests.Performance;
 public sealed class StreamStressTests
 {
     [Fact]
+    public void Delayed_resets_and_attempts_in_excluded_windows_are_visible_without_changing_the_old_count()
+    {
+        var report = new Report();
+        var recovery = JsonNode.Parse("""
+            {"name":"recovery-news","resetsPosition":0,"resetsDelayed":5000,"refused":0,"failures":0,"unauthorized":0,"publishFailed":0}
+            """)!;
+        var lost = JsonNode.Parse("""
+            {"name":"lost","resetsPosition":2,"resetsDelayed":3,"refused":5,"failures":6,"unauthorized":1,"publishFailed":7}
+            """)!;
+        StreamScenarios.RecordStreamTotals(report, [recovery, lost]);
+        var metrics = report.Metrics.ToDictionary(metric => metric.Name, StringComparer.Ordinal);
+        Assert.Equal(new Metric("total.resets", 2, "resets", Better.Lower, Slack: 1), metrics["total.resets"]);
+        Assert.Equal(5003, metrics["total.resets.delayed"].Value);
+        Assert.Equal(5000, metrics["recovery-news.resets.delayed"].Value);
+        Assert.Equal(5005, metrics["all.resets"].Value);
+        Assert.Equal(5, metrics["all.refused"].Value);
+        Assert.Equal(6, metrics["all.failures"].Value);
+        Assert.Equal(1, metrics["all.unauthorized"].Value);
+        Assert.Equal(7, metrics["all.publishFailed"].Value);
+        Assert.All(report.Metrics.Where(m => m.Name != "total.resets"), m => Assert.Equal(Better.None, m.Better));
+    }
+
+    [Fact]
     public void Only_explicit_immediate_recovery_changes_the_settings_of_the_comparison()
     {
         var scenario = StreamScenarios.All.Single(scenario => scenario.Name == "streams-stress");

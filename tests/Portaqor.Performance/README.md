@@ -101,6 +101,14 @@ broken connections. A single stream can make several attempts.
 `total.missing` includes this phase. It compares the expected deliveries from successful calls with
 receipts counted once per stream and message ID. The normal latency target applies outside this phase.
 
+Across all phases, `total.resets` retains its original meaning of position resets. `total.resets.delayed`
+counts reset frames caused by delivery delays. `all.resets` sums both. Nonzero delay counts also appear
+by phase, for example `recovery-news.resets.delayed`. The phase is when the client received the frame.
+
+`all.refused`, `all.failures` and `all.publishFailed` include instance loss, excess streams and closure.
+`all.unauthorized` counts HTTP 401 responses already included in stream failures. These diagnostics
+leave the ordinary-load targets and comparisons unchanged.
+
 ### Stream stress
 
 `streams-stress` returns to normal contact traffic after the last contact and fan-out steps.

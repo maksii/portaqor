@@ -332,6 +332,26 @@ internal static class StreamScenarios
         if (observed) report.Add(new Metric($"{name}.elapsed", (first - droppedAt) / 1000d, "s", Better.Lower, Target: 60, Slack: 10));
     }
 
+    internal static void RecordStreamTotals(Report report, IReadOnlyList<JsonNode> windows)
+    {
+        // The original comparison covers position resets only. Keep diagnostics across every phase separate from the ordinary-load gates.
+        long Sum(string key) => windows.Sum(window => window[key]!.GetValue<long>());
+        var positions = Sum("resetsPosition");
+        var delayed = Sum("resetsDelayed");
+        report.Add(new Metric("total.resets", positions, "resets", Better.Lower, Slack: 1));
+        report.Add(new Metric("total.resets.delayed", delayed, "resets", Better.None));
+        report.Add(new Metric("all.resets", positions + delayed, "resets", Better.None));
+        report.Add(new Metric("all.refused", Sum("refused"), "answers", Better.None));
+        report.Add(new Metric("all.failures", Sum("failures"), "attempts", Better.None));
+        report.Add(new Metric("all.unauthorized", Sum("unauthorized"), "answers", Better.None));
+        report.Add(new Metric("all.publishFailed", Sum("publishFailed"), "calls", Better.None));
+        foreach (var window in windows)
+        {
+            var count = window["resetsDelayed"]!.GetValue<long>();
+            if (count > 0) report.Add(new Metric($"{window["name"]}.resets.delayed", count, "resets", Better.None));
+        }
+    }
+
     private static void Judge(Report report, JsonNode result, Settings settings, int streams, Func<string, string, double> memory)
     {
         var windows = result["windows"]!.AsObject().Select(entry => entry.Value!).ToList();
@@ -347,7 +367,7 @@ internal static class StreamScenarios
         report.Add(new Metric("total.publishFailed", Total(Ordinary, "publishFailed"), "events", Better.Lower, Target: 0));
         report.Add(new Metric("total.missing", windows.Where(window => Name(window) is not ("extra" or "extra-events")).Sum(window => Math.Max(0, Of(window, "expected") - Of(window, "received"))),
             "events", Better.Lower, Target: 0));
-        report.Add(new Metric("total.resets", Total(_ => true, "resetsPosition"), "resets", Better.Lower, Slack: 1));
+        RecordStreamTotals(report, windows);
 
         // Zero publications would otherwise pass the missing-event check. Check the actual audience independently of the generator's estimate.
         if (bool.TryParse(settings.Instance.GetValueOrDefault("Perf__Broadcast"), out var broadcast) && broadcast && settings.Time("fanout") > TimeSpan.Zero)
