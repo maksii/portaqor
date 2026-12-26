@@ -28,6 +28,15 @@ const open = async options => {
 
 const rows = (page, table) => page.getByRole('table', { name: table }).getByRole('row');
 
+// WebKit can return from the submit click while the previous list is still on screen.
+const filterByJob = async (page, id) => {
+  await page.getByLabel('Job ID').fill(id);
+  await page.getByRole('button', { name: 'Show results', exact: true }).click();
+  await page.waitForURL(url => url.pathname === '/admin/jobs' && url.searchParams.get('job') === id);
+  assert.equal(await rows(page, 'Jobs').count(), 2);
+  assert.equal(await page.getByRole('link', { name: 'import' }).getAttribute('href'), `/admin/jobs/${id}`);
+};
+
 const checks = {
   /** Every page in both colours, wide and narrow. The screenshots are for people. */
   async look() {
@@ -181,9 +190,7 @@ const checks = {
     assert.match(await page.getByRole('main').innerText(), /Worker lease until/);
     assert.equal(await page.getByRole('button', { name: 'Cancel job' }).count(), 0);
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Jobs' }).click();
-    await page.getByLabel('Job ID').fill(world.failed);
-    await page.getByRole('button', { name: 'Show' }).click();
-    assert.equal(await rows(page, 'Jobs').count(), 2);
+    await filterByJob(page, world.failed);
     assert.match(await rows(page, 'Jobs').nth(1).innerText(), /FA1K-ED01/);
     await page.getByRole('link', { name: 'Clear' }).click();
     assert.match(await page.getByRole('main').innerText(), /Row 12|Reading rows/);
@@ -229,9 +236,7 @@ const checks = {
     const notice = await plain.page.getByRole('main').locator('.note.warn').innerText();
     assert.match(notice, /Enable JavaScript to sign out/);
     assert.doesNotMatch(notice, /make changes/);
-    await plain.page.getByLabel('Job ID').fill(world.failed);
-    await plain.page.getByRole('button', { name: 'Show results' }).click();
-    assert.equal(await rows(plain.page, 'Jobs').count(), 2);
+    await filterByJob(plain.page, world.failed);
     assert.match(await rows(plain.page, 'Jobs').nth(1).innerText(), /FA1K-ED01/);
     assert.deepEqual(plain.problems, []);
   },
@@ -240,8 +245,7 @@ const checks = {
   async webkit() {
     const { page, problems, visit } = await open({ viewport: { width: 390, height: 844 } });
     await visit('/admin/jobs');
-    await page.getByLabel('Job ID').fill(world.succeeded);
-    await page.getByRole('button', { name: 'Show' }).click();
+    await filterByJob(page, world.succeeded);
     await page.getByRole('link', { name: 'import' }).click();
     await page.getByRole('button', { name: 'Resubmit as new job' }).click();
     await page.getByRole('dialog', { name: /duplicate changes/ }).getByRole('button', { name: 'Confirm' }).click();
