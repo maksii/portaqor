@@ -66,6 +66,9 @@ internal sealed partial record DataverseProblem(
     private bool IsRefusal => ErrorNumber is not null && Status is { } status
         && (((int)status is >= 400 and <= 500 && Aborted.Contains(ErrorNumber)) || (status is HttpStatusCode.InternalServerError && ErrorNumber == Crashed));
 
+    /// <summary>Only numbers can be printed. A malformed code can repeat values just like the message.</summary>
+    public string? DiagnosticNumber => ErrorNumber is { } number && Number().IsMatch(number) ? number : null;
+
     /// <summary>What the header <c>Retry-After</c> asked for.</summary>
     public TimeSpan? RetryAfter { get; init; }
 
@@ -112,7 +115,7 @@ internal sealed partial record DataverseProblem(
     {
         var what = $"{request.Effect ?? "question"} ({request.Table})";
         var message = Status is null ? $"Dataverse did not answer: {what}."
-            : $"Dataverse answered {(int)Status}{(ErrorNumber is { Length: > 0 } ? $" {ErrorNumber}" : "")}: {what}."
+            : $"Dataverse answered {(int)Status}{(DiagnosticNumber is { } number ? $" {number}" : "")}: {what}."
                 + (MissingPrivilege is { } privilege ? $" The user lacks {privilege}." : "")
                 + (IsActingRefused(ErrorNumber) ? $" {ActingRefused}" : "")
                 + (IsRefusal ? " A plug-in or workflow refused it. To see what it said, switch on detailed logging for the contact or the operation and repeat." : "");
@@ -140,6 +143,9 @@ internal sealed partial record DataverseProblem(
     }
 
     private static FrozenSet<string> Set(params string[] numbers) => numbers.Select(number => $"0x{number}").ToFrozenSet(StringComparer.Ordinal);
+
+    [GeneratedRegex(@"\A(?:0x[0-9a-f]{8}|-?[0-9]{1,10})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Number();
 
     [GeneratedRegex(@"\bprv[A-Za-z0-9_]{1,120}\b", RegexOptions.CultureInvariant)]
     private static partial Regex Privilege();

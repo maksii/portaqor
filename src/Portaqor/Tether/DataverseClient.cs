@@ -173,7 +173,7 @@ internal sealed partial class DataverseClient : IDisposable
                 var isPause = problem.RetryAfter is not null || problem.Status is HttpStatusCode.TooManyRequests;
                 if (isPause)
                 {
-                    LogPause(_logger, sender.Environment.Name, sender.Purpose, wait.TotalSeconds, problem.ErrorNumber);
+                    LogPause(_logger, sender.Environment.Name, sender.Purpose, wait.TotalSeconds, problem.DiagnosticNumber);
                     // The error of too many requests at once: Microsoft asks to send fewer.
                     if (problem.ErrorNumber == "0x80072326") budget.Narrow();
                     budget.PauseFor(wait);
@@ -203,7 +203,7 @@ internal sealed partial class DataverseClient : IDisposable
     {
         if (!_logger.IsEnabled(LogLevel.Information) || problem.Text is not { } text) return;
         var redacted = _redactor.Redact(text);
-        LogText(_logger, sender.Environment.Name, sender.Purpose, table, problem.ErrorNumber, redacted);
+        LogText(_logger, sender.Environment.Name, sender.Purpose, table, problem.DiagnosticNumber, redacted);
     }
 
     public void Dispose()

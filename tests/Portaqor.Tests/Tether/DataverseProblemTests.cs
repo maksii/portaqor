@@ -85,6 +85,18 @@ public sealed class DataverseProblemTests
         Assert.Equal(keeps, exception.Message.Contains("detailed logging", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("0x80044A02", "0x80044a02")]
+    [InlineData("-2147220975", "-2147220975")]
+    [InlineData("0x80044a02 private", null)]
+    [InlineData("private", null)]
+    public void Only_error_numbers_reach_diagnostics(string code, string? expected)
+    {
+        var problem = Read(400, code)!;
+        Assert.Equal(expected, problem.DiagnosticNumber);
+        Assert.DoesNotContain("private", problem.ToException(Request.Get("accounts", "account"), false).ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Numbers_are_read_in_every_form()
     {
