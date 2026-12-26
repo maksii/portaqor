@@ -13,7 +13,7 @@ test('the page takes the file types that the sample names, and a workbook is imp
   const [first, second] = [orderNumber(), orderNumber()];
   const file = workbook([['Number', 'Total'], [first, 5], [second, 6.25]]);
   const checked = await start(ada, 'orders.xlsx', file, { dryRun: true });
-  await expect(checked.locator('.result')).toHaveText('0 imported, 1 not imported.', { timeout: 60_000 });
+  await expect(checked.locator('.result')).toHaveText('3 rows checked. 1 invalid or duplicate row. No orders added.', { timeout: 60_000 });
   expect(await ordersWith([first, second])).toEqual([]);
 
   const job = await start(ada, 'orders.xlsx', file);

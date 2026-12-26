@@ -52,6 +52,6 @@ public sealed record OrderImport(Guid AccountId, bool DryRun);
 
 public sealed record Approval(bool Accepted, [StringLength(500)] string? Comment = null);
 
-public sealed record ImportResult(int Imported, int Rejected);
+public sealed record ImportResult(int Imported, int Rejected, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RowsChecked = null);
 
 public sealed record OrderNumber([property: JsonPropertyName("smp_number")] string Number);

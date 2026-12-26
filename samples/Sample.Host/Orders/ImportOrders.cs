@@ -20,7 +20,7 @@ public sealed class ImportOrders(ErpLink erp) : IHandler<CreateJobContext, Order
         // The same number twice in one file cannot become two orders.
         var orders = lines.Select(OrderLine.From).OfType<OrderLine>().DistinctBy(order => order.Number).ToList();
         var rejected = lines.Count - orders.Count;
-        if (input.DryRun) return new ImportResult(0, rejected);
+        if (input.DryRun) return new ImportResult(0, rejected, RowsChecked: lines.Count);
 
         await ApprovalAsync(context, cancellationToken);
         foreach (var (number, batch) in orders.Chunk(BatchSize).Index())

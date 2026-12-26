@@ -73,9 +73,13 @@ test('both forms reach the 101st account on demand and keep the choice across se
   const request = response.request();
   const form = await new Response(request.postDataBuffer(), { headers: { 'content-type': request.headers()['content-type'] } }).formData();
   expect(JSON.parse(await form.get('input').text())).toEqual({ accountId: last.accountid, dryRun: true });
-  await expect(page.locator('#import-message')).toContainText('Checking the file');
+  await expect(page.locator('#import-message')).toHaveText('File check started. No orders will be added.');
   const { id } = await response.json();
   const check = page.locator(`#jobs li[data-job="${id}"]`);
   await expect(check.locator('.state')).toHaveText('Finished', { timeout: 60_000 });
-  await expect(check.locator('.result')).toHaveText('0 imported, 0 not imported.');
+  const result = '1 row checked. 0 invalid or duplicate rows. No orders added.';
+  await expect(check.locator('.result')).toHaveText(result);
+  await page.reload();
+  await expect(check.locator('.job-number')).toHaveText(/^File check #[A-F0-9]{8}$/);
+  await expect(check.locator('.result')).toHaveText(result);
 });

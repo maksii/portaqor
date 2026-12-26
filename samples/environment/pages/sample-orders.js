@@ -16,9 +16,9 @@ function show(job, own, known, check = false) {
   const item = element('job').content.firstElementChild.cloneNode(true);
   const part = (name) => item.querySelector(`.${name}`), progress = item.querySelector('progress');
   item.dataset.job = job.id;
-  // The history does not say whether the file was checked only.
-  const label = known ? 'Run' : check ? 'File check' : 'Import';
-  part('job-number').textContent = `${label} #${job.id.slice(-8).toUpperCase()}`;
+  // The list does not include the input. A completed file check identifies itself in the result.
+  const number = `#${job.id.slice(-8).toUpperCase()}`;
+  part('job-number').textContent = `${known ? 'Run' : check ? 'File check' : 'Import'} ${number}`;
   element('jobs-message').textContent = '';
   item.tabIndex = -1;
   const link = part('approver').querySelector('a');
@@ -64,7 +64,14 @@ function show(job, own, known, check = false) {
   const followed = known && isFinal(known.state) ? Promise.resolve(known) : job.finished(update);
   followed.then((end) => {
     update(end);
-    if (end.result) part('result').textContent = `${end.result.imported} imported, ${end.result.rejected} not imported.`;
+    if (end.result) {
+      const { imported, rejected, rowsChecked } = end.result;
+      if (rowsChecked != null) {
+        part('job-number').textContent = `File check ${number}`;
+        const rows = count => count === 1 ? 'row' : 'rows';
+        part('result').textContent = `${rowsChecked} ${rows(rowsChecked)} checked. ${rejected} invalid or duplicate ${rows(rejected)}. No orders added.`;
+      } else part('result').textContent = `${imported} imported, ${rejected} not imported.`;
+    }
     if (end.state === 'failed')
       part('message').textContent = [end.message, end.reference && `Reference: ${end.reference}`].filter(Boolean).join(' ');
   }, (error) => {
@@ -86,7 +93,7 @@ form.addEventListener('submit', (event) => {
     if (element('app').hidden) return;
     show(job, true, undefined, check);
     if (file.files[0] === selected) file.value = '';
-    if (check) return 'Checking the file for invalid or duplicate rows. No orders will be added.';
+    if (check) return 'File check started. No orders will be added.';
     return 'The import has started. You may close this page.';
   });
 });
