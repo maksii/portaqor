@@ -74,12 +74,15 @@ The control measures its own capacity and uses the supplied value for the normal
 
 ### Stream recovery
 
-The `streams-15000` scenario stops one instance for 30 seconds while sending contact messages.
-After restart the lab waits up to four minutes for all streams to be open together.
-`lost.back` records seconds until recovery or `-1` on timeout. A timeout fails the run through `lost.timeouts`.
+The `streams-15000` scenario stops one instance while sending contact messages. In Docker, the lab
+waits 30 seconds by default, starts the instance and then measures recovery. Azure restarts the instance
+automatically, so some streams may already have reconnected by the time the lab finishes the same wait.
+`lost.back` measures seconds from that point until all streams are open together. After four minutes it
+records `-1` and the run fails through `lost.timeouts`.
 
 Three counts cover the entire loss and recovery phase. They have no targets.
-`lost.publishFailed` counts calls without a successful response. One call can address several contacts.
+`lost.publishFailed` counts publication calls without a successful response. One call can address several
+contacts. If the response was lost, the messages may still have reached them.
 `lost.refused` counts 429 and 503 responses to stream requests. `lost.failures` counts stream errors, including
 broken connections. A single stream can make several attempts.
 
