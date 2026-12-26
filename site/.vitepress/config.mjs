@@ -54,6 +54,11 @@ export default defineConfig({
     // The default colors of code do not have enough contrast.
     theme: { light: 'github-light-high-contrast', dark: 'github-dark-high-contrast' },
     config(md) {
+      // Keep standard fence names in Markdown for GitHub and the compiled documentation examples.
+      const fence = md.renderer.rules.fence;
+      md.renderer.rules.fence = (...args) => fence(...args)
+        .replace('<span class="lang">csharp</span>', '<span class="lang">C#</span>')
+        .replace('<span class="lang">js</span>', '<span class="lang">JavaScript</span>');
       // A table whose first column has no name has an empty cell there, which is no header.
       md.core.ruler.push('empty-table-header', ({ tokens }) => {
         tokens.forEach((token, i) => {
@@ -100,8 +105,16 @@ export default defineConfig({
   themeConfig: {
     logo: { src: '/mark.svg', alt: '' },
     nav: [
-      top('Try it', 'try'), top('Set it up', 'setup'), top('Guides', 'guides/index'), top('Reference', 'configuration'),
-      top('Security', 'security/recommendations'), top('Performance', 'performance'), { text: 'GitHub', link: repository },
+      { text: 'Get started', items: [
+        top('Try it locally', 'try'), top('Build your first service', 'tutorial'),
+        top('Connect your portal', 'setup'), top('How it works', 'architecture'),
+      ] },
+      top('Guides', 'guides/index'),
+      { text: 'Reference', items: [
+        top('Configuration', 'configuration'), top('.NET', 'reference/dotnet'),
+        top('HTTP API', 'reference/http'), top('Browser client', 'reference/client'), top('Performance', 'performance'),
+      ] },
+      top('Security', 'security/recommendations'), { text: 'GitHub', link: repository },
     ],
     sidebar: sections.map(section => ({ text: section.text, items: section.pages.map(page => ({ text: page.menu, link: href(page) })) })),
     outline: [2, 3],

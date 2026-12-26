@@ -1,208 +1,218 @@
-/* A small design of its own on the default theme: one teal and one amber of the mark, system fonts, and the parts of the home page. */
-:root {
-  --vp-font-family-base: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --vp-font-family-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+@import './landing.css';
 
-  --vp-c-brand-1: #0a5f58;
-  --vp-c-brand-2: #0b6b63;
-  --vp-c-brand-3: #0b6b63;
-  --vp-c-brand-soft: rgb(11 107 99 / 12%);
-  --accent: #f2a93b;
-  --on-brand: #ffffff;
-  --card: #f3f8f7;
-  --line: #d5e5e2;
+:root {
+  --vp-font-family-base: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --vp-font-family-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+  --vp-c-brand-1: #1949E8;
+  --vp-c-brand-2: #1034B5;
+  --vp-c-brand-3: #1949E8;
+  --vp-c-brand-soft: #E8EEFF;
+  --vp-c-bg-alt: #F4F6FA;
+  --vp-c-bg-soft: #EEF2F9;
+  --vp-c-text-1: #14171D;
+  --vp-c-text-2: #343E50;
+  --vp-c-text-3: #4D5667;
+  --vp-c-divider: #DCE1EB;
+  --vp-c-gutter: var(--vp-c-divider);
+  --vp-c-border: #8690A3;
+  --vp-nav-logo-height: 32px;
+  --vp-nav-bg-color: var(--ink);
+  --vp-code-color: var(--vp-c-brand-1);
+  --vp-code-bg: var(--vp-c-bg-soft);
+  --vp-code-block-bg: var(--vp-c-bg-alt);
+  --on-brand: #fff;
+  --blue-on-dark: #92AFFF;
+  --ink: #14171D;
 }
 
 .dark {
-  --vp-c-bg: #101716;
-  --vp-c-bg-alt: #0b100f;
-  --vp-c-bg-soft: #17211f;
-  --vp-c-bg-elv: #17211f;
-  --vp-c-brand-1: #7bdccf;
-  --vp-c-brand-2: #6fd6c8;
-  --vp-c-brand-3: #6fd6c8;
-  --vp-c-brand-soft: rgb(111 214 200 / 14%);
-  --on-brand: #06201d;
-  --card: #17211f;
-  --line: #2a3b38;
+  --vp-c-bg: #111318;
+  --vp-c-bg-alt: #0B0C10;
+  --vp-c-bg-soft: #242732;
+  --vp-c-bg-elv: #1C2028;
+  --vp-c-brand-1: #92AFFF;
+  --vp-c-brand-2: #BCCDFF;
+  --vp-c-brand-3: #92AFFF;
+  --vp-c-brand-soft: #202E56;
+  --vp-c-text-1: #F6F7FB;
+  --vp-c-text-2: #CBD2DE;
+  --vp-c-text-3: #B4BDCD;
+  --vp-c-divider: #363C49;
+  --vp-c-border: #818CA2;
+  --on-brand: #111318;
 }
+
+body :focus-visible {
+  outline: 3px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+
+/* Match the staff header. Keep the menus, flyouts and search dialog on the reader's selected theme. */
+.VPNavBar {
+  background: var(--ink) !important;
+}
+
+.VPNavBar .VPNavBarTitle .title,
+.VPNavBar .VPNavBarMenuLink,
+.VPNavBar .VPFlyout > .button,
+.VPNavBar .VPNavBarHamburger,
+.VPNavBar .DocSearch-Button {
+  --vp-c-text-1: #FFFFFF;
+  --vp-c-text-2: #D9DEEB;
+  --vp-c-brand-1: var(--blue-on-dark);
+  --vp-c-brand-2: var(--blue-on-dark);
+  --vp-c-bg-alt: #2A303E;
+  --vp-c-divider: transparent;
+}
+
+.VPNavBar .VPNavBarTitle .title {
+  font-weight: 700;
+  font-size: 24px;
+  letter-spacing: -.045em;
+}
+
+.VPNavBar .VPNavBarTitle .logo {
+  width: var(--vp-nav-logo-height);
+  margin-right: 10px;
+}
+
+.VPNavBar .VPFlyout:hover > .button .text { color: var(--blue-on-dark); }
+.VPNavBar .divider .divider-line { background: transparent; }
+
+.VPNavBar .DocSearch-Button:focus-visible,
+.VPNavBar .VPSwitch:focus-visible {
+  outline: 3px solid var(--blue-on-dark);
+  outline-offset: 2px;
+}
+
+/* Don't announce the platform's modifier key twice. */
+.DocSearch-Button-Keys { display: none !important; }
+
+@media (min-width: 1100px) {
+  .VPNavBar .DocSearch-Button { min-width: 176px; }
+  .landing .VPNavBar .wrapper { padding-inline: 5vw; }
+  .landing .VPNavBar .wrapper > .container { max-width: var(--measure); }
+}
+
+@media (max-width: 1099px) {
+  .VPNavBar .VPNavBarTitle .title { font-size: 22px; }
+  .VPNavBar .VPNavBarMenuLink,
+  .VPNavBar .VPFlyout > .button { padding-inline: 8px; }
+  .VPNavBar .VPNavBarSearch { padding-left: 14px; }
+}
+
+/* Documentation */
+.VPSidebar .level-0 > .item .text,
+.VPDocAsideOutline .outline-title {
+  color: var(--vp-c-text-3);
+  font-size: 12px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.VPSidebar .level-1 .link {
+  margin: 1px -10px;
+  padding-inline: 10px;
+  border-radius: 6px;
+}
+
+.VPSidebar .level-1 .link:hover,
+.VPSidebar .level-1.is-active .link {
+  background: var(--vp-c-brand-soft);
+}
+
+.VPSidebar .level-1.is-active .link .text,
+.VPDocAsideOutline .outline-link.active {
+  font-weight: 650;
+  color: var(--vp-c-brand-1);
+}
+
+.VPDocAsideOutline .outline-link {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  padding-block: 6px;
+}
+
+.vp-doc { overflow-wrap: anywhere; }
 
 .vp-doc h1,
 .vp-doc h2 {
-  letter-spacing: -0.015em;
+  letter-spacing: -.035em;
+  line-height: 1.18;
+  font-weight: 700;
+  text-wrap: balance;
 }
+
+.vp-doc h1 { font-size: clamp(2rem, 3vw, 2.6rem); }
+
+.vp-doc h1 + p {
+  font-size: 1.125rem;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc img[src*="request-pipeline."] { width: min(100%, 420px); }
 
 .vp-doc img {
   max-width: 100%;
+  margin-inline: auto;
 }
 
 html:not(.dark) .vp-doc img.dark-only,
-html.dark .vp-doc img.light-only {
-  display: none;
-}
+html.dark .vp-doc img.light-only { display: none; }
 
 .notices {
   margin-top: 16px;
-  font-size: 12px;
+  color: var(--vp-c-text-3);
+  font-size: 13px;
 }
 
-/* The keys beside the search button are not part of its name, which screen readers say. */
-.DocSearch-Button-Keys {
-  display: none !important;
+.notices a { text-decoration: underline; text-underline-offset: 3px; }
+
+/* Keep long commands readable and the copy button clear of the code, including on touch screens. */
+.vp-doc div[class*='language-'] {
+  border: 1px solid var(--vp-c-divider);
+  padding-top: 44px;
 }
 
-.vp-doc [class*='language-'] > span.lang {
+.vp-doc [class*='language-'] pre { padding: 12px 0 16px; }
+
+.vp-doc [class*='language-'] code {
+  padding-inline: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.vp-doc [class*='language-'] > button.copy {
+  top: 2px;
+  right: 4px;
+  opacity: 1;
+  border-color: transparent;
+  background-color: transparent;
+}
+
+.vp-doc div[class*='language-'] > button.copy + span.lang {
+  opacity: 1;
+  inset: 0 0 auto;
+  padding-left: 18px;
+  line-height: 44px;
+  border-bottom: 1px solid var(--vp-c-divider);
   color: var(--vp-c-text-2);
+  letter-spacing: .04em;
+  text-transform: uppercase;
 }
 
-/* ---- the home page ---- */
+.vp-doc th { background: var(--vp-c-bg-soft); }
+.vp-doc th, .vp-doc td { vertical-align: top; }
 
-@media (min-width: 960px) {
-  .landing .VPDoc .container,
-  .landing .VPDoc .content,
-  .landing .VPDoc .content-container {
-    max-width: 960px !important;
-  }
-}
-
-.landing .header-anchor {
-  display: none;
-}
-
-.landing .vp-doc h2 {
-  margin-top: 56px;
-  font-size: 28px;
-  line-height: 36px;
-}
-
-.home-hero {
-  padding: 24px 0 8px;
-  text-align: center;
-}
-
-.home-hero::before {
-  content: "";
-  display: block;
-  width: 72px;
-  height: 72px;
-  margin: 0 auto 20px;
-  background: url("/mark.svg") center / contain no-repeat;
-}
-
-.landing .vp-doc .home-hero h1 {
-  max-width: 17em;
-  margin: 0 auto;
-  font-size: clamp(32px, 6.4vw, 52px);
-  line-height: 1.12;
-  letter-spacing: -0.025em;
-  text-wrap: balance;
-}
-
-.home-hero h1::after {
-  content: "";
-  display: block;
-  width: 64px;
-  height: 5px;
-  margin: 20px auto 0;
-  border-radius: 3px;
-  background: var(--accent);
-}
-
-.landing .vp-doc .home-hero p {
-  max-width: 34em;
-  margin: 20px auto 0;
-  font-size: 19px;
-  line-height: 1.55;
-  color: var(--vp-c-text-2);
-  text-wrap: balance;
-}
-
-.landing .vp-doc .home-hero p:nth-of-type(2) {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 28px;
-}
-
-.landing .vp-doc .home-hero p:nth-of-type(2) a {
-  padding: 10px 22px;
-  border: 2px solid var(--vp-c-brand-3);
-  border-radius: 999px;
-  font-size: 16px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.landing .vp-doc .home-hero p:nth-of-type(2) a:first-child {
-  background: var(--vp-c-brand-3);
-  color: var(--on-brand);
-}
-
-.landing .vp-doc .home-hero p:nth-of-type(3) {
-  font-size: 14px;
-}
-
-.landing .vp-doc .home-cards ul,
-.landing .vp-doc .home-steps ol {
-  display: grid;
-  gap: 14px;
-  margin: 20px 0;
-  padding: 0;
-  list-style: none;
-}
-
-.landing .vp-doc .home-cards ul {
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-}
-
-.landing .vp-doc .home-steps ol {
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  counter-reset: step;
-}
-
-.landing .vp-doc .home-cards li,
-.landing .vp-doc .home-steps li {
-  margin: 0;
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--card);
-  font-size: 15px;
-  line-height: 1.6;
-}
-
-.landing .vp-doc .home-cards strong {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 17px;
-}
-
-.landing .vp-doc .home-steps li {
-  counter-increment: step;
-}
-
-.landing .vp-doc .home-steps li::before {
-  content: counter(step);
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  margin-bottom: 10px;
-  border-radius: 50%;
-  background: var(--vp-c-brand-3);
-  color: var(--on-brand);
-  font-weight: 700;
-}
-
-/* On a phone a table keeps to the width of the page: smaller cells, and long names of code break. */
+/* On a phone keep code and tables within the page. */
 @media (max-width: 640px) {
   .vp-doc th,
   .vp-doc td {
     padding: 6px 8px;
     font-size: 13px;
     line-height: 1.5;
-    vertical-align: top;
   }
 
   .vp-doc th code,
@@ -211,4 +221,9 @@ html.dark .vp-doc img.light-only {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+}
+
+@media (forced-colors: active) {
+  .VPSidebar .level-1.is-active .link { outline: 1px solid LinkText; }
+  .VPNavBarHamburger .container span { background: ButtonText; }
 }
