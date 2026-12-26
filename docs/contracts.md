@@ -1,14 +1,25 @@
 # API and extension contract
 
-What you register in .NET, what a page calls over HTTP, and every setting. Pages use the
-[browser client](../src/client/README.md).
+Use this reference to connect a page, a .NET handler and the settings that control it.
 
-The examples use invented tables with the prefix `smp_`. Lines that start with `p.` belong in the `Register` method of a
-module, with the types beside it.
+| Task | Start here |
+| --- | --- |
+| Register a backend | [Host](#host), [operations](#operations), [input validation](#input-and-result) |
+| Decide who can access data | [Rules](#rules), [rows and values](#rows-and-values), [public operations](#public-operations) |
+| Run background work | [Jobs](#jobs), [waiting for input](#waiting-for-input), [schedules](#schedules) |
+| Work with attachments or open pages | [Files](#files), [live updates](#live-updates) |
+| Connect another system | [Incoming events](#incoming-calls), [catch-up](#catch-up), [outgoing calls](#outgoing-calls), [webhooks](#outgoing-webhooks) |
+| Run the service | [Configuration](#configuration), [commands and health](#commands-and-health) |
+| Call the API | [Browser client](../src/client/README.md), [HTTP API](#http-api), [errors](#errors) |
+
+The examples use invented tables with the prefix `smp_`. Put registrations starting with `p.` inside your
+module's `Register` method and declare the supporting types outside it.
 
 ## Host
 
-A complete `Program.cs`:
+This `Program.cs` uses separate managed identities for pages and jobs. Configure the client IDs in
+`Identities:Pages` and `Identities:Jobs`, then supply the [site and database settings](#configuration).
+The [installation guide](guides/installation.md) covers the rest of the deployment.
 
 ```csharp
 using Azure.Core;
@@ -39,17 +50,22 @@ return await app.RunPortaqorAsync(args);
 
 | Call | Meaning |
 | --- | --- |
-| `AddPortaqor` | Once. All registrations are made in it, directly or in modules |
-| `DataverseToken` | Required, once. Asked for a token for each environment and purpose. The token is kept until shortly before it ends |
-| `Add<TModule>()` | Runs `Register` of an `IPortaqorModule` with a constructor without parameters |
+| `AddPortaqor` | Call once. Register handlers here or in modules |
+| `DataverseToken` | Required once. Supplies a token for each environment and purpose. Portaqor caches it until shortly before expiry |
+| `Add<TModule>()` | Calls `Register` on an `IPortaqorModule` with a parameterless constructor |
 | `Services` | The services of the host, for your own classes |
 | `AddAdmin()` | Adds the staff page at `/admin`, from the package `Portaqor.Admin`. Needs the settings [`Admin`](#staff-page) |
-| `MapPortaqor` | Adds all addresses of the [HTTP API](#http-api) and the health checks |
+| `MapPortaqor` | Maps the [HTTP API](#http-api) and health endpoints |
 | `RunPortaqorAsync` | Runs a [command](#commands-and-health), or serves until shutdown |
 
-`Purpose` is `Pages` or `Jobs`. With two application users, a large job does not use up the limits of the pages.
+`Purpose` is `Pages` or `Jobs`. Separate application users keep large jobs from consuming the pages'
+per-user request limits.
 
-A module groups what belongs together:
+### Register a module
+
+This module updates a case, checks the account lookup and tells other authorized pages to refresh.
+The `UpdateCase` input includes `accountId`, which can be null. The [sample host](#editing-and-deleting-a-case)
+has its own `case.update` contract with a description instead.
 
 ```csharp
 using System.ComponentModel.DataAnnotations;
@@ -90,13 +106,14 @@ public sealed record CaseRow(
     [property: JsonPropertyName("@version")] string Version);
 ```
 
-What you do not register does not exist. The start checks all registrations and settings and lists every mistake. Names of
-operations, jobs, sites and all other registrations have 1 to 63 lower-case letters, digits, `.` or `-`, and start with a
-letter or digit.
+Only registered endpoints are available. Startup validates registrations and settings together. Use 1 to 63
+characters for operation, job, site and other registration names. Start with a lowercase letter or digit.
+The remaining characters may also include `.` and `-`.
 
 ### Verify a portal identity
 
-If your own ASP.NET Core endpoint decides access itself, inject `IPortalIdentityVerifier` from `AddPortaqor`. Choose the
+To verify a [Power Pages ID token](guides/implicit-grant.md) in your own ASP.NET Core endpoint,
+inject `IPortalIdentityVerifier` from `AddPortaqor`. Choose the
 site in server code. For example, add this after `app.MapPortaqor();` to let only the contact in your application's
 `PreviewContact` setting try a new feature.
 
@@ -124,8 +141,9 @@ operations that need your policy and the usual checks.
 
 ## Operations
 
-A page calls an operation and gets its result in the answer. The first step after `p.Operation<TInput, TResult>(name)`
-says what it is about:
+An operation returns its result in the HTTP response. For work that can outlast the request, use a
+[job](#jobs). After `p.Operation<TInput, TResult>(name)`, choose the target that determines which data
+the handler can use.
 
 | First step | Handler gets | Checked |
 | --- | --- | --- |
@@ -135,7 +153,7 @@ says what it is about:
 | `OnCreate(table)` | `context.NewRecords` | Every new row |
 | `WithoutRecord(reason)` | None of these | Only the rule about the caller. The reason is for reviewers |
 
-The other methods come in any order. `Handle` ends the registration.
+Call `Allow` and the other options in any order. Finish with `Handle`.
 
 | Method | Meaning |
 | --- | --- |
@@ -145,10 +163,10 @@ The other methods come in any order. `Handle` ends the registration.
 | `Writes(columns)` | Columns that the handler can write |
 | `Lookup(column, table, id, rule)` | A lookup that the handler can write. The linked row is checked too. With `id` only this row or null can be written |
 | `Links(relationship, table, id, rule)` | The same for a many-to-many relationship, used with `LinkAsync` and `UnlinkAsync` |
-| `ChangesAccess(columns)` | Needed when a written column or relationship decides about access |
+| `ChangesAccess(columns)` | Required when a column or relationship you change affects access |
 | `DeletesChildRows()` | Needed when deleting the row also deletes other rows |
 | `ExpectsVersion(input => version)` | The call is a `conflict` when the row has changed since the page read this version. Null or empty skips the check. Use an input field marked `[Required]` to require a version |
-| `ReadOnly()` | The handler changes nothing. The call needs no idempotency key, and for contacts it works without PostgreSQL |
+| `ReadOnly()` | The handler changes nothing and needs no idempotency key. Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
 | `OnSites(sites)` | Only on these sites. Default: all |
 | `Limits(bodyKb, perMinute)` | Default: 1024 KB without a file, and 60 calls a minute for each contact on each instance |
@@ -158,25 +176,28 @@ The other methods come in any order. `Handle` ends the registration.
 | `Logs(input => fields)` | Fields of the input for detailed logs. Without it, none |
 | `Public(limits, reference)`, `BotCheck<T>(answer)` | See [public operations](#public-operations) |
 
-`Lookup` and `Links` need Append To on the changed row, and Append on the row that it links to and on the one it linked
-to before. Their rule is the one of the operation, unless you name another.
+`Lookup` and `Links` require Append To on the changed row and Append on both the new and previous linked
+rows. They inherit the operation's rule unless you specify another. See the [additional requirements for
+Enhanced sites](guides/permissions.md#table-permission-rights).
 
-A handler is a lambda, or a class with its own services in the constructor: `Handle<THandler>()` with
-`IHandler<TContext, TInput, TResult>`. Handlers, rules and bot checks come from dependency injection and need no
-registration.
+Pass a lambda to `Handle` or use `Handle<THandler>()` with a class implementing
+`IHandler<TContext, TInput, TResult>`. Handlers, rules and bot checks can take services through their
+constructors. Portaqor registers those classes with dependency injection for you.
 
 ### Input and result
 
-Both are JSON with camelCase names. Enums are texts.
+Inputs and results use camelCase JSON properties. Enums serialize as strings.
 
-- Constructor parameters without a default value are required. Unknown, repeated and wrong fields are refused, and so is
-  null where the type does not allow it.
-- Data annotations and `IValidatableObject` are checked, also in nested types. An empty GUID and the character U+0000
-  are refused.
-- `object`, `JsonElement`, `JsonNode` and extension data stop the start: declare every field.
+- Constructor parameters without a default are required. A nullable parameter can accept an explicit
+  `null` and still require the field to be present. Give it a default if the caller may omit it.
+- Page requests reject unknown, repeated or mistyped fields, nulls for non-nullable fields, empty GUIDs and U+0000.
+  Incoming event bodies and stored input ignore unknown fields. The other checks still apply.
+- Data annotations and `IValidatableObject` checks also apply to nested types.
+- Declare every field. Using `object`, `JsonElement`, `JsonNode` or extension data prevents startup.
 - `None` as input or result is `{}`. `OutgoingFile` as result sends a file, always as a download.
 
-A handler refuses a call with an exception. Only the message of `InvalidField` reaches the page:
+Throw an exception to reject a request. Use `InvalidField` for a message the page can show beside a field.
+Keep internal details out of that message. Other exception messages stay on the server.
 
 ```csharp
 p.Operation<ShipOrder, None>("order.ship")
@@ -238,8 +259,9 @@ Every handler of an operation, job or event has these members:
 | `AsApplication(reason)` | Dataverse with all rights of the application user and **without a permission check**. Each use is logged |
 | `AddAuditNote(text)` | Adds a line to the audit. Use no names or other personal data |
 
-What an operation starts or sends with `Jobs`, `Live`, `State` and `Webhooks` is stored with its result, and not at all
-when it fails. `State.TrySetAsync` acts at once.
+Portaqor commits changes from `Jobs`, `Live`, `State` and `Webhooks` with the operation result. They are
+discarded if the operation fails. One exception is `State.TrySetAsync`, which takes effect immediately.
+Dataverse and external service calls are [outside that transaction](architecture.md).
 
 `Information` holds only declared fields, checked for length and pattern. GUIDs in a value become `{id}` unless you set
 `mayContainIds: true`. `StampOriginator` fills columns on every write of the table, over what the handler passes: a lookup
@@ -255,8 +277,9 @@ For unit tests, derive from the context classes and `AccessQuestion`: their memb
 
 ## Rules
 
-Everything that you register needs a rule. A rule about rows decides which rows are allowed. A rule about the caller
-says yes or no.
+Choose a row rule to restrict which records a caller can access. A caller rule decides who may invoke
+the handler. **A caller rule alone leaves every row open to anyone who passes it.** For example,
+`Rule.All(Rule.Roles("Manager"), Rule.Baseline())` requires both the role and the portal's table permissions.
 
 | Rule | About | Allows |
 | --- | --- | --- |
@@ -271,13 +294,16 @@ says yes or no.
 | `Rule.All(rules)` | Both | What every part allows |
 | `Rule.Any(rules)` | Both | What at least one part allows |
 
-- There is no "not". A check that fails denies.
-- **A rule about the caller alone opens every row of the table.** Combine it:
-  `Rule.All(Rule.Roles("Manager"), Rule.Baseline())`. `check` lists such registrations.
+- Rules cannot be negated. A check that cannot be evaluated denies access.
+- Run [`check`](#commands-and-health) to find registrations that grant access to every row.
 - On an `Enhanced` site the contact's Dataverse user must be allowed too
   ([how](guides/permissions.md#the-permission-model)).
 
 ### Custom rules
+
+Implement `IAccessEvaluator` when the decision depends on application logic. Here the contracts service
+must confirm that this contact can read this contract. Register the [service](#outgoing-calls) and its
+[connection settings](#services) in the host.
 
 ```csharp
 p.Operation<ReadContract, ContractView>("contract.read")
@@ -347,8 +373,9 @@ A named row can require an extra ID lookup for each right. Writes check the prop
 
 ## Rows and values
 
-A handler reaches only rows that passed the rule and only declared columns. Anything else throws, and the page gets
-`failed`.
+The checked APIs restrict the handler to authorized rows and declared columns. Access outside that scope
+throws and the page gets `failed`. **`AsApplication` bypasses the caller's permissions** and logs the reason
+you supply. Use it only when your code enforces the necessary restrictions.
 
 | Class | Members |
 | --- | --- |
@@ -367,7 +394,7 @@ the row and another for the page.
 | `customer.name` | A column of a joined table, by the alias in the query |
 | `@version` | The version of the row, for `ExpectsVersion` |
 
-Properties that are no columns need `[JsonIgnore]`. `Row` takes whatever was read: `row.Get<string>("smp_title")`.
+Mark non-column properties with `[JsonIgnore]`. With `Row`, read values by name using `row.Get<string>("smp_title")`.
 
 **Writing.** Give an object or a dictionary with the columns to change. A null clears a column. Values: text, yes/no,
 numbers, `Guid`, `RowReference`, `DateTimeOffset`, `DateOnly`, enums, and `int[]` for several choices. A date-and-time
@@ -439,7 +466,9 @@ public sealed record CaseListRow(
     [property: JsonPropertyName("customer.name")] string? Customer);
 ```
 
-The result is your filter **and** the permission filter. A contact whose permissions reach no row gets an empty page.
+The result includes only rows matching both your query and the permission filter. If the contact cannot
+access any matching row, the page is empty. The joined account name is visible to every caller who can
+read the case because `ReadsFrom` does not check the account's row permissions.
 
 - A page has 50 rows by default and at most 500. `NextToken` lasts 24 hours and works for the same caller and query.
 - `FetchQuery.Parse` takes only an interpolated text, and a value can only be the value of a condition. There is also a
@@ -500,14 +529,15 @@ p.Files("case.files", "smp_case")
 - `Can` takes `List`, `Download`, `Upload`, `Replace`, `Delete` or `All`.
 - Lists have 50 files a page, newest first. [Which notes are files](architecture.md#files).
 - Only the uploader can replace or delete a file.
-- A file operation [tells no page](guides/files.md) about the change.
+- To refresh other pages after a file change, [send an explicit notice](guides/files.md#tell-other-pages).
 - The extension must be accepted and, for common types, the first bytes must fit. Dataverse's limits also apply.
 - An `IFileScanner` in the host's services scans every upload. A refused file is `wrong_type`.
 - [Job](#jobs) files wait in PostgreSQL, or in your `ITemporaryFileStore`.
 
 ## Public operations
 
-An operation or job is open to visitors who are not signed in only when it says so:
+Use `Public` to let a signed-out visitor call an operation or start a job. The example requires a bot check
+and lets the visitor read a case only when a number and postcode identify exactly one row.
 
 ```csharp
 p.Operation<StatusQuestion, StatusAnswer>("case.status")
@@ -571,7 +601,14 @@ public sealed class Captcha : IBotCheck
 
 ## Jobs
 
-A job is work that continues without the page. It is stored in PostgreSQL and runs at least once.
+A [job](guides/jobs.md) runs independently of the page. PostgreSQL stores the job and its completed steps.
+Workers can repeat an interrupted step, so make each change safe to repeat.
+
+### Import a file in batches
+
+This example reads one name per line. It assumes `smp_externalid` is a unique key and that a conflict
+means an earlier attempt already created that row. If other constraints can cause conflicts, verify
+the existing row before counting a conflict as success.
 
 ```csharp
 p.Job<None, ImportResult>("case.import")
@@ -619,8 +656,10 @@ public sealed class ImportRows : IHandler<CreateJobContext, None, ImportResult>
 }
 ```
 
-A job takes the first steps and most methods of [operations](#operations). `ReadOnly` and `ExpectsVersion` are only for
-operations, and a job cannot return a file. These methods are only for jobs:
+### Register a job
+
+Choose a target and rule as for [operations](#operations). Jobs support most operation options except
+`ReadOnly` and `ExpectsVersion`. A job cannot return a file. The following options apply only to jobs.
 
 | Method | Meaning |
 | --- | --- |
@@ -642,12 +681,17 @@ handler.
 
 - **A handler can run several times**, after an error, a restart or a wait. `StepAsync` returns the saved result of a
   finished step, so put every effect into a step.
-- A step name is unique within the job. Its result has at most 64 KB as JSON.
+- Use a unique name for each step in the job. Its JSON result can be up to 64 KB.
+- Within a step, Portaqor saves queued jobs, live events, shared state changes and webhooks with the step
+  result. Outside a step, these changes take effect immediately and can repeat on the next attempt.
+  `State.TrySetAsync` always takes effect immediately.
 - An interrupted step runs again. Give `step.IdempotencyKey` to the other system, or store it in a key column.
 - `ReportAsync` stores progress at most once a second: percent, a text, and up to 4 KB of data.
 - `PartlySucceeded(failures)` ends the job as `partly_succeeded`.
 - `context.File` is the job's file, deleted when the job ends.
 - Access is checked before every attempt and every 30 seconds. A public job's rule runs only at the start.
+  If a contact started it, the contact must remain active. If the job targets a row, the original row
+  must still exist. A changed registration or input conversion cannot redirect the job to another row.
 
 ### Waiting for input
 
@@ -677,8 +721,10 @@ public sealed record CloseCase(Guid CaseId, [StringLength(200)] string Reason);
 public sealed record Approval(bool Accepted);
 ```
 
-`WaitForAsync` ends the attempt and frees the worker. When the input arrives, the handler starts from the top and this
-line returns it, with `From` for the sender. Call it outside steps. After the deadline the job fails.
+Call `WaitForAsync` outside a step. If no answer is available, it ends the attempt and frees the worker.
+When the answer arrives, the handler starts from the top. The wait returns the answer in `Value` and the
+sender in `From`. Portaqor keeps early answers. Each wait consumes one answer, so a second wait for the
+same name requires a second answer. If the deadline passes, the job fails.
 
 ### How an attempt ends
 
@@ -687,7 +733,7 @@ line returns it, with `From` for the sender. Call it outside steps. After the de
 | Returns | `succeeded` or `partly_succeeded` |
 | Throws `PermanentJobException` | `failed` at once. The page sees the message |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once |
-| Meets an outage (`Unavailable`), or the service shuts down | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
+| Loses a dependency (`Unavailable`) or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes, then `failed` |
 
 ### Versions of a job
@@ -704,7 +750,8 @@ a new name when its result changes.
 | `waiting` for input | `queued` when the input arrives, `failed` after the deadline, or `cancelled` |
 | `succeeded`, `partly_succeeded`, `failed`, `cancelled`, `denied` | Final. Staff can retry a `failed` job unless they have already submitted a replacement |
 
-A cancelled job gets no further attempt, but a running handler that goes on can still finish it. The state as JSON, without empty members:
+Cancellation prevents another attempt. A running handler can still finish after a cancellation request.
+Here is the state of an import with one rejected row. Empty members are omitted.
 
 ```json
 {
@@ -722,14 +769,18 @@ A cancelled job gets no further attempt, but a running handler that goes on can 
 
 | Member | Content |
 | --- | --- |
-| `version` | Grows with every change |
+| `version` | Increases on each state change. This is separate from the registered input version |
 | `percent`, `step`, `data` | The last progress |
 | `result`, `failures` | After success |
 | `waitingFor`, `deadline` | Name of the input, and until when, in state `waiting` |
-| `code` | Why a finished job has no success: an [error code](#errors), `time_limit`, `worker_lost`, `input_deadline` or `discarded_after_restore` |
+| `code` | Reason the job did not succeed. Possible values include an [error code](#errors), `time_limit`, `worker_lost`, `input_deadline` or `discarded_after_restore` |
 | `message` | The text of `PermanentJobException` |
 
 ### Schedules
+
+Use `p.Schedule` to queue a registered job on a five-field cron schedule. This example runs at 03:00
+in Berlin and removes drafts older than 90 days. It uses the jobs application user's permissions across
+all drafts. Choose a deletion policy appropriate for your application.
 
 ```csharp
 p.Job<Cleanup, None>("draft.cleanup")
@@ -765,11 +816,26 @@ public sealed record Cleanup([Range(1, 3650)] int Days);
 - `MissedRuns(Missed.RunOnce)` queues the newest occurrence however late it is. Omit `StartWithin` in this case.
 - Unfinished runs prevent another run, including a manual start or a staff retry of a previous failure.
 - With several environments, use `OnSites` with sites of one environment. The job runs once for the group and belongs to its first site.
-- `context.Schedule` gives the [original due time and skipped count](guides/jobs.md#schedule-a-job) on every attempt.
+- PostgreSQL checks the time after locking the schedule. A run that is already too late at that point
+  counts as missed even if a worker noticed it earlier.
+
+`context.Schedule` is a `ScheduleRun` for jobs started directly by a schedule. It can be null for older stored
+jobs and is null for other jobs, including child jobs. Each retry sees the [same values](guides/jobs.md#schedule-a-job).
+
+| Member | Meaning |
+| --- | --- |
+| `DueAt` | Scheduled instant in UTC, or null for **Run now** |
+| `Skipped` | Earlier occurrences skipped when queuing this run |
+| `IsManual` | True when staff chose **Run now** |
 
 ## Live updates
 
-Pages follow scopes, such as one row, and hear about changes.
+A scope identifies what a page can follow. A key selects one item in that scope. For example, a page
+can follow the `order` scope with an order ID. The server checks each subscriber's access.
+
+Use `ChangedAsync` to tell pages to reread a record, a message to send a small payload or shared state
+for temporary values such as the name of a field someone is editing. See the
+[browser callbacks](../src/client/README.md#live-updates) and [stream format](#live-stream).
 
 ```csharp
 p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline());
@@ -855,7 +921,9 @@ a reset or a later visit, read the current maintenance plan from an operation on
 
 ### Incoming calls
 
-A system calls `POST /v1/hooks/{caller}/{event}`. It can send all events of its caller registration and nothing else.
+An external system posts to `/v1/hooks/{caller}/{event}`. A credential authorizes all events registered
+for that caller. Use a separate caller for each system. See [integration examples](guides/integrations.md)
+and [caller settings](#callers).
 
 ```csharp
 var erp = p.Caller("erp", CallerSignIn.ApiKey("x-api-key")).OnSites("customers");
@@ -905,8 +973,9 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 - **The answer is 202 with `{ "reference": "…" }`.** A stored event runs like a job, with 5 attempts of
   one hour by default. A duplicate gets the original reference. A suppressed Dataverse change gets a new
   reference without storing an event or starting a job.
-- **Event ID.** Name it with `EventId` or `EventIdHeader`. A repeated ID is ignored for 30 days. Standard Webhooks and
-  Dataverse webhooks need neither.
+- **Event ID.** Select it with `EventId` or `EventIdHeader`. Portaqor recognizes a repeated ID for
+  [30 days by default](#database-limits-and-retention). Standard Webhooks and Dataverse webhooks provide
+  their own IDs.
 - **With `HmacSha256`, an ID header counts only when `SignedPrefix` holds its value.** Otherwise the signed content is the
   ID, and a sender that signs each retry anew starts the handler again.
 - A signed message counts once for a caller, even when sent to two events.
@@ -916,7 +985,7 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 - `DataverseAction<T>("review", "smp_RequestReview")` receives an [unbound action](guides/integrations.md#custom-apis-and-plug-ins).
   Only keys matching JSON property names of `T` in `InputParameters` are projected. The event ID combines the
   organization, operation (or request), step and exact message name. A new execution has its own ID.
-- Both Dataverse registrations require an API key and check the organization against the caller's environment.
+- All three Dataverse registrations require an API key and check the organization against the caller's environment.
   Direct changes by the application users are ignored unless `ignoreOwnChanges: false`. With `ActAs: PortalUser`
   some can still arrive.
 
@@ -931,8 +1000,10 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 
 ### Catch-up
 
-Events can get lost. A catch-up reads what has changed in a table since its last run, including deletions. The table
-needs change tracking.
+A catch-up uses Dataverse change tracking to [recover missed changes](guides/integrations.md#catch-up).
+Enabling change tracking on the table is permanent. Register the columns to read, a five-field cron
+expression and a handler. `Every` defaults to UTC and accepts an IANA time zone as its second argument.
+With several environments, use `OnSites` to select sites in one environment.
 
 ```csharp
 p.CatchUp("order-changes", "smp_order")
@@ -945,11 +1016,29 @@ p.CatchUp("order-changes", "smp_order")
     });
 ```
 
-The handler runs once for each page of changes, and `IsLast` marks the last one. The position is saved when the handler
-returns, so a page can arrive twice. `FullRead` is true on the first
-run and when Dataverse has lost the position: all rows then arrive as changed, and deletions are not named.
+The handler receives a `ChangeSet` for each page. A normal incremental run with no changes can finish
+without calling it. An empty table still produces a final page during a full read.
+
+| Member | Incremental read | Full read |
+| --- | --- | --- |
+| `FullRead` | `false` | `true` on every page, even when resuming |
+| `Changed` | Created and updated rows together | All current rows, one page at a time |
+| `Deleted` | IDs of deleted rows | Empty. Compare against the complete set of current rows to find deletions |
+| `IsLast` | True on the last page | True on the last page |
+
+The first run reads the whole table. Portaqor starts another full read if the saved position expires or
+the Dataverse organization changes. It saves the position after the handler returns, so an interrupted
+page can arrive again. Step names apply to one page. [Version 2 jobs](guides/upgrade.md) keep the saved
+steps for full and incremental reads separate.
 
 ### Outgoing calls
+
+Use `p.Service` to register an HTTP API. Set its [base address and credentials](#services) on the server.
+An [operation](guides/integrations.md#call-an-external-api-from-power-pages) can call it directly and return
+a typed result to a Power Pages page. Use [`WithoutRecord`](guides/implicit-grant.md#call-an-external-service)
+when the decision needs no business row. Choose a rule for the caller in either case.
+
+This job sends the order in a saved step. The receiving service needs to recognize the same `Idempotency-Key` on a retry.
 
 ```csharp
 p.Service("erp", ServiceSignIn.ClientCredentials());
@@ -980,7 +1069,9 @@ public sealed record OrderNumber(string Smp_Number);
 
 - Sign-ins: `ApiKey(header)`, `ClientCredentials()`, `ManagedIdentity()`, `Handler<T>()` with your `DelegatingHandler`,
   or `None()`. Addresses and secrets are [settings](#services).
-- Use relative addresses, and do not dispose the client. Redirects are not followed.
+- Use relative addresses under the configured base URL. Keep destinations, methods and authentication
+  headers in server code. Portaqor checks the destination and does not follow redirects.
+- Reuse the client provided by `context.Service(name)`. Do not dispose it.
 - GET, HEAD and calls with `Idempotency-Key` are repeated twice after a lost connection, a timeout, 408, 429 or 5xx.
 - A service that stays unreachable gives `unavailable`, and a job tries again later.
 - In a `ReadOnly` operation the handler can only use GET and HEAD.
@@ -1000,8 +1091,20 @@ times in a row over at least an hour is paused until staff resume it.
 
 ## Configuration
 
-Settings come from any source of .NET configuration, in the section `Portaqor`. One portal on one Dataverse needs only
-this:
+Portaqor reads .NET configuration from the `Portaqor` section. Set the PostgreSQL connection separately
+under `ConnectionStrings:Portaqor`. Use [`check`](#commands-and-health) to validate settings before serving requests.
+
+| Configure | Settings |
+| --- | --- |
+| One or more portals | [Environments and sites](#environments-and-sites), [access paths](#access-paths), [staff page](#staff-page) |
+| Storage and capacity | [Database, limits and retention](#database-limits-and-retention), [workers, streams and files](#workers-live-updates-and-files) |
+| Public access | [Proxy](#proxy) |
+| External systems | [Services](#services) for outgoing requests, [callers](#callers) for incoming events, [webhook endpoints](#webhook-endpoints) for deliveries |
+
+### One portal
+
+For one site and one Dataverse environment, use `Site` and `Dataverse`. Replace the example values
+with the ones from [your portal](guides/installation.md#2-the-portal).
 
 ```json
 {
@@ -1028,14 +1131,15 @@ ConnectionStrings__Portaqor=Host=…
 Portaqor__Services__erp__ClientSecret=…
 ```
 
-- **An unknown or misspelled setting stops the start**, and so does a service or caller that is configured but not
-  registered.
-- Times are written as `hh:mm:ss` or `d.hh:mm:ss`. A list can be a single text.
-- Secrets are read again when the configuration changes. Every other change needs a restart.
+- Unknown or misspelled settings prevent startup. So does configuring an unregistered service or caller.
+- Use `hh:mm:ss` or `d.hh:mm:ss` for durations. A single string can stand in for a list of one item.
+- Portaqor rereads secrets when configuration reloads. Restart after other changes or when your source
+  cannot reload, as with environment variables. See [credential rotation](guides/certificate-replacement.md).
 
 ### Environments and sites
 
-Several portals or environments use named lists in place of `Dataverse` and `Site`:
+For multiple portals or environments, replace `Dataverse` and `Site` with named entries under
+`Environments` and `Sites`. Each site's `Environment` must match an environment name.
 
 ```json
 {
@@ -1070,21 +1174,21 @@ Several portals or environments use named lists in place of `Dataverse` and `Sit
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `Dataverse:Url`, `Environments:{name}:Url` | Required | Address of the environment, https and without a path |
+| `Dataverse:Url`, `Environments:{name}:Url` | Required | HTTPS address of the environment without a path |
 | `Dataverse:Name` | `main` | Name of the only environment |
-| `Environments:{name}:Primary` | `false` | True on exactly one of several. Staff roles are read there |
-| `Site:Name` | Required | Name in the addresses of the API. Not `hooks`. In `Sites` the key is the name |
+| `Environments:{name}:Primary` | `false` | Set to `true` for exactly one of several environments. Portaqor reads staff roles there |
+| `Site:Name` | Required | Name in the API path. The name `hooks` is reserved. In `Sites` the key is the name |
 | `Environment` | The only one | Required with several environments |
 | `WebsiteId` | Required | ID of the website record |
 | `PermissionModel` | Required | `Standard` or `Enhanced`. A value that does not match the portal [blocks the baseline](architecture.md#authorization) |
 | `ActAs` | `Application` | Who asks Dataverse for a contact: the application users, or, with `PortalUser` and only on `Enhanced`, the contact's user. See [enhanced sites](guides/permissions.md#the-permission-model) |
 | `Issuer` | Required | Host name that the portal writes into its tokens, without `https://` |
-| `Origin` | Required | Address of the pages, without a slash at the end. Https, or http on this machine |
+| `Origin` | Required | Page origin without a trailing slash. Use HTTPS except for local HTTP development |
 | `ClientId` | Required | Client ID for Portaqor in the portal: 1 to 36 letters, digits or hyphens |
 | `PublicKeys` | Required | PEM files with the public key or certificate of the portal, relative to the application. `ExpiresOn` gives the date for a bare key |
 
-Two sites cannot have the same issuer or origin, or the same website ID in one environment. The data model of the site is
-detected.
+Give every site its own issuer and origin. Within an environment, each website ID must also be unique.
+Portaqor detects the site's data model. See [matching the portal, page and API settings](guides/implicit-grant.md).
 
 ### Database, limits and retention
 
@@ -1108,22 +1212,22 @@ detected.
 | `Retention:Deliveries` | `30.00:00:00` | Deliveries of webhooks. One that is still being tried stays |
 | `Retention:EventKeys` | `30.00:00:00` | How long a repeated event is recognized |
 | `Retention:RequestKeys` | `1.00:00:00` | How long a repeated call gets the first result |
-| `Retention:StreamEvents` | `00:10:00` | How long a page can continue its live updates |
+| `Retention:StreamEvents` | `00:10:00` | How long a page can replay missed live events |
 | `Retention:TemporaryFiles` | `1.00:00:00` | Longest life of a temporary file. Cannot be longer |
 | `Retention:VisitorJobKeys` | `1.00:00:00` | How long a visitor can open a finished job |
-| `Paused` | `false` | After a restore: no job, schedule or webhook runs until staff [release](#commands-and-health) the work |
+| `Paused` | `false` | Pauses automatic schedules. Workers process only [released jobs](guides/backup-and-restore.md#after-a-restore), including webhook deliveries |
 
 ### Proxy
 
-Required when there are public operations or jobs.
+Configure this section if you expose any [public operation or job](#public-operations).
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `Proxy:None` | `false` | True: no proxy is in front, and the address of the connection is the one of the client |
+| `Proxy:None` | `false` | Set to `true` only for direct client connections without a proxy |
 | `Proxy:KnownNetworks`, `Proxy:KnownProxies` | Empty | Networks such as `10.20.0.0/16`, or addresses, whose `X-Forwarded-For` is trusted |
 | `Proxy:ForwardLimit` | 1 | Number of proxies in a row, at most 10 |
 
-With `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` the service does not start.
+Setting `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` prevents startup.
 
 ### Workers, live updates and files
 
@@ -1154,7 +1258,9 @@ more of this work. Limit other jobs with `AtMost`.
 
 ### Services
 
-`Portaqor:Services:{name}`, for each registered service:
+Set `Portaqor:Services:{name}` for each [registered HTTP service](#outgoing-calls).
+For example, `p.Service("erp", ServiceSignIn.ApiKey("x-api-key"))` reads `Portaqor:Services:erp:Url`
+and `Portaqor:Services:erp:Key`. The browser calls your operation and never needs the service key.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -1181,7 +1287,7 @@ more of this work. Limit other jobs with `AtMost`.
 | `BodyKb` | 1024 | Largest body |
 | `PerMinute` | 6000 | Calls for each instance |
 
-All values in `KeyHashes` or `Secrets` are valid at once, so you can replace a credential without an outage. Hash a key
+All configured `KeyHashes` or `Secrets` work at once during [rotation](guides/certificate-replacement.md). Hash a key
 with `printf %s "$KEY" | openssl dgst -sha256`.
 
 Incoming bodies together hold at most 128 MB, and less for senders that are not yet proven. Beyond that the answer is 503.
@@ -1299,31 +1405,43 @@ A condition compares one column of the table:
 
 ## Commands and health
 
-The first argument of the host is a command. Settings of the host may stand before it, as `--key=value` or `--key value`.
-Without a command, or with `serve`, the host serves. The exit code is 0 for success, 1 for an error and 2 for wrong use.
+Run commands through your host, for example `dotnet ServiceDesk.dll check`. Put host settings before
+the command as `--key=value` or `--key value`. With no command or with `serve`, the host serves requests.
+Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 
 | Command | Effect |
 | --- | --- |
 | `upgrade [--service-role NAME]` | Creates or updates Portaqor's tables in a database that exists, and gives the named PostgreSQL role the rights that the service needs |
 | `check` | Checks settings, registrations, database and Dataverse, and lists open or public registrations |
-| `contact export ID [--dataverse-environment NAME]` | Writes everything that is stored about a contact as JSON |
+| `contact export ID [--dataverse-environment NAME]` | Exports [contact data](guides/personal-data.md) as JSON, including temporary file metadata |
 | `contact erase ID [--dataverse-environment NAME]` | Cancels the jobs of a contact and erases the stored data |
 | `work list` | Lists unfinished work after a restore |
 | `work release --site NAME --type TYPE` | Lets this work run while `Paused` is set |
-| `work discard --site NAME --type TYPE --before TIME` | Ends what this group had before the time, without running it |
+| `work discard --site NAME --type TYPE --before TIME` | Cancels unreleased, unfinished jobs created before the [restore cutoff](guides/backup-and-restore.md#after-a-restore) |
 | `log detail contact\|operation\|job VALUE [--hours N] [--dataverse-environment NAME]` | Detailed logs for one hour, or up to 24 |
 | `log detail end ID` | Ends them early |
 
-A command refuses `--environment` after its name, because the .NET host reads that as its own environment. Run `upgrade`
-before a new version: the service does not start with a database that does not fit.
+Select Dataverse with `--dataverse-environment`. Commands reject `--environment` after the command name
+because the .NET host interprets it as its runtime environment. Run [`upgrade`](guides/upgrade.md)
+before starting a new version. An incompatible database prevents startup.
+
+### Health endpoints
+
+Use [separate probes](guides/operations.md#health) for restarts, traffic and dependency monitoring.
 
 | Address | Answer |
 | --- | --- |
 | `/health/live` | 200 while the process runs |
-| `/health/ready` | 200 after the start and the checks of every environment, or 90 seconds after the start when some environment does not answer; 503 before |
-| `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse is unavailable when either application user does not get an answer to `WhoAmI`; throttling is an answer. For monitoring, not for restarts |
+| `/health/ready` | 503 until startup checks complete. If a Dataverse environment is unreachable, the host can report 200 after 90 seconds |
+| `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse counts as unavailable if either application user gets no response to `WhoAmI`. A throttling response still counts as a response. Use only for monitoring |
 
 ## HTTP API
+
+Portal pages normally use the [browser client](../src/client/README.md). If you make requests directly,
+use the configured site name in the path. See [idempotency keys](#repeated-requests) before retrying a write,
+[errors](#errors) for response codes and [live stream](#live-stream) for event delivery.
+
+### Endpoints
 
 | Call | Purpose |
 | --- | --- |
@@ -1336,7 +1454,10 @@ before a new version: the service does not start with a database that does not f
 | `POST /v1/{site}/events` | Opens the [live stream](#live-stream) |
 | `POST /v1/hooks/{caller}/{event}` | [Incoming call](#incoming-calls) of a system |
 
-A complete call to the sample host:
+### Request headers and body
+
+This example uses the [sample host's `case.update` input](#editing-and-deleting-a-case). The page first
+reads the case and copies its `@version` into `version`.
 
 ```http
 POST /v1/customers/operations/case.update HTTP/1.1
@@ -1361,31 +1482,39 @@ Content-Type: application/json
 | Request | Rule |
 | --- | --- |
 | Body | `application/json` in UTF-8. With a file, `multipart/form-data`: the part `input` first, as `application/json`, then `file` |
-| Time | The JSON has to arrive within `Limits:Duration`, else 503 |
-| Memory | All JSON bodies being read hold at most 64 MB, with smaller shares for one caller and for visitors. Beyond them 429 or 503 |
+| Time | JSON must arrive within `Limits:Duration` or the request returns 503 |
+| Memory | The server reads up to 64 MB of JSON bodies concurrently. Individual callers and visitors have smaller shares. Exceeding a limit returns 429 or 503 |
 | Visitors | On `events` and `cancel` at most 4 KB |
 | Address | A query string is refused |
-| Origin | Only the addresses in `Origin`, without cookies. A wrong origin or unknown site is 403 |
+| Origin | Use an origin configured for the site. Same-origin requests may omit `Origin`. Send no cookies. An incorrect origin or unknown site returns 403 |
 | Unknown names | 401 without a token, 403 with one |
 | Answers | `Cache-Control: no-store`. A page can read `Retry-After` and `Content-Disposition` |
 
 ### Repeated requests
 
-With an idempotency key the work is done once, however often the call is sent. A key counts for one site, contact and
-operation, for 24 hours. A repeated call must have the same fields and the same file.
+#### When to reuse an idempotency key
+
+Generate one `Idempotency-Key` for each intended change. If the connection drops, retry the **same request**
+with the same key, fields and file. A write can finish after the page disconnects. A fresh key would let
+the handler run again.
+
+Portaqor tracks a key per site, contact and operation for [24 hours by default](#database-limits-and-retention).
+For public visitors the random key itself distinguishes requests.
+
+#### What a retry returns
 
 | The first call | The repeated call gets |
 | --- | --- |
 | Succeeded | The same result |
 | Succeeded, but the result is larger than 64 KB, was a file, or the row is deleted | Status 200 with the code `already_done` |
-| Failed before anything could have changed | Its own run: the key is free again |
+| Failed before anything could have changed | A new attempt with the same key |
 | Still runs | `in_progress` |
 | Failed or stopped after something could have changed | `outcome_unknown`. Nothing is repeated |
 | Had other content | `key_reused` |
 
 - For a contact, permission is checked before the stored result is given. For a visitor the rule and the bot check do
   not run again.
-- An operation that is not `ReadOnly` goes on when the page disconnects.
+- On `outcome_unknown`, check the current record and original reference before deciding whether another write is safe.
 - `already_done` has the members of an error: `type`, `title` (`OK`), `status`, `code` and `reference`.
 
 ### Errors
@@ -1406,20 +1535,21 @@ Errors have the [problem format](https://www.rfc-editor.org/rfc/rfc9457.html), w
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| 400 | `invalid` | The input or a header does not fit, `errors` then has the messages for each field. Or a plug-in of Dataverse refused the change |
+| 400 | `invalid` | Invalid input or header. Check `errors` for field messages. A Dataverse plug-in refusal can also return this code |
 | 401 | `sign_in` | The token is missing, expired or not accepted |
 | 403 | `denied` | Not allowed, **or the row does not exist** |
 | 409 | `conflict` | The row has changed meanwhile, or the job has ended |
 | 409 | `in_progress` | The same request is still running |
-| 409 | `outcome_unknown` | The work may be done or not. Read the current state |
+| 409 | `outcome_unknown` | The change may have succeeded. Read the current state before deciding whether to try again |
 | 413 | `too_large` | Body or file too large |
 | 415 | `wrong_type` | Content type or file type not accepted |
 | 422 | `key_reused` | The idempotency key was used with other content |
 | 429 | `limited` | Too many calls. `Retry-After` says when to try again |
 | 500 | `failed` | Something went wrong in the handler |
-| 503 | `unavailable` | Dataverse, PostgreSQL or a service cannot answer, or Dataverse gets more calls than it takes. With `Retry-After` the same request can be sent again |
+| 503 | `unavailable` | A dependency is unavailable or Dataverse is overloaded. When `Retry-After` is present, wait and resend the same request |
 
-The page gets no text of an exception or of Dataverse. Staff find it with the reference.
+Pages receive validation messages you expose with `InvalidField`. Other exception messages and Dataverse
+details stay out of the response. Staff can [trace the reference](guides/operations.md#logs-and-the-reference-number).
 
 An instance with no memory for another connection answers it with `503` and `Retry-After`, without CORS headers, and
 closes it. The request has not run.
@@ -1436,7 +1566,8 @@ closes it. The request has not run.
 }
 ```
 
-The `id` of an event is its position. `after` is the last one that the page has seen; without it the stream starts now.
+Keep the most recent event `id` as the stream position. Supply it as `after` on reconnection.
+Without a position, the stream starts at the reader's current position.
 A signed-in page can send empty job and scope lists to follow only contact messages and site broadcasts.
 A visitor follows exactly one job, with its key, and no scope. An allowed visitor job also receives site broadcasts.
 The answer is a stream of [server-sent
@@ -1444,7 +1575,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 
 | Event | Data | Meaning |
 | --- | --- | --- |
-| `ready` | `refused` | From now on every change arrives. Read the current state. `refused` has the places of topics that are not allowed, jobs first |
+| `ready` | `refused` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes |
 | `reset` | `reason`: `position` or `delayed` | Events may be missing. Read the current state |
 | `job` | `id`, `state`, `version`, `percent`, `step` | A job has changed. Ignore an older `version` |
 | `changed` | `scope`, `key` | The row has changed. Read it |
@@ -1452,9 +1583,16 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | `message` | `type`, `scope`, `key`, `data` | A registered message. Contact messages and site broadcasts omit `scope` and `key` |
 | `end` | `reason`: `time`, `permission` or `restart` | The stream ends. Open the next one with the last position |
 
-A comment `: alive` comes every 15 seconds. Events can arrive twice and are kept for 10 minutes; with an older `after`
-the stream starts with `reset`. Access is checked again
-about every 30 seconds. With `Accept: application/json` the answer comes at once, for proxies that hold streams back:
+The server sends an `: alive` comment every 15 seconds and rechecks access about every 30 seconds.
+Events can arrive twice. The default [retention period](#database-limits-and-retention) is 10 minutes.
+
+- A `position` reset means the server cannot replay the requested history. Reread the current state
+  and continue from the new position.
+- A `delayed` reset means older events can still arrive. Reread while delayed and once more when the
+  stream catches up. The browser client calls `onReset` while delayed and `onReady` after recovery.
+  A later `ready` that only advances the replay position does not trigger another refresh.
+
+If a proxy buffers the stream, send `Accept: application/json` for an immediate response.
 
 ```json
 {
@@ -1469,8 +1607,8 @@ about every 30 seconds. With `Accept: application/json` the answer comes at once
 
 ## Large answers
 
-An answer stays in memory until the caller has taken it, so every answer is bounded, also those of your own endpoints.
-Give an instance at least 1 GiB.
+Responses stay in memory until the client reads them. These limits also apply to endpoints you add to the
+host. Give each instance at least 1 GiB of memory.
 
 | Limit | What happens |
 | --- | --- |

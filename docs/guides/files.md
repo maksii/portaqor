@@ -1,32 +1,40 @@
 # Files
 
-Pages list, upload and download the notes of a row, and jobs take an uploaded file. Attachments stay in Dataverse.
+Choose where the file belongs before you register an upload.
+
+| Purpose | Registration | Storage |
+| --- | --- | --- |
+| Attach a document to a row | [`p.Files`](#attachments-of-a-row) | The document stays in a Dataverse note |
+| Process an upload, such as a CSV import | [`AcceptsFile`](#files-for-jobs) on a job | Temporary storage until the job ends or the file expires |
 
 ## Attachments of a row
 
-Register [`p.Files`](../contracts.md#files), then set up:
+1. Enable notes on the table and grant the Dataverse application users access to `annotation` in their role.
+2. In Power Pages, grant [permissions for each action](permissions.md#table-permission-rights) on the row
+   and its notes. For an upload on a Standard site, grant Read and Append on the row and Create and Append To
+   on the note. Enhanced sites require both Append and Append To on **both** records in addition to Read
+   on the row and Create on the note.
+3. Register [`p.Files`](../contracts.md#files). Choose which actions, extensions and file sizes to allow.
+   The example registers `case.files`, which gives the page operations such as `case.files.list` and
+   `case.files.upload`.
 
-1. Enable notes on the table.
-2. In Power Pages, add a table permission for notes with the rights that
-   [each file action needs](permissions.md#table-permission-rights). Append and Append To on both the note and the row are
-   right on every site; with standard authorization an upload needs only Append To on the note and Append on the row.
-3. Give the application users rights on notes (`annotation`) in your role.
-
-Contacts see only notes that start with the marker of the site setting `KnowledgeManagement/NotesFilter`, `*WEB*` by
-default. Portaqor adds it to uploads, and refuses all file actions when it cannot read the setting.
+Contacts can see only notes whose text starts with the marker in `KnowledgeManagement/NotesFilter`
+(`*WEB*` by default). Portaqor adds the marker on upload. If it cannot read the setting, it refuses all
+file actions.
 
 - A note marked `*PRIVATE*` is visible to its creator only.
-- Only the creator replaces or deletes a file. The creator is a tag in the note's subject, so whoever can edit subjects in
+- Only the creator can replace or delete a file. The creator is a tag in the note's subject, so whoever can edit subjects in
   the portal can change it.
-- Files that the portal keeps in Azure Blob Storage are not offered.
+- The file list excludes attachments stored in Azure Blob Storage.
 - Never show the content of a download inside your page.
 
-Dataverse takes 5 MB by default, which is 3.75 MB of a file. An administrator can raise the maximum file size for
-attachments to 128 MB.
+Dataverse applies its size limit to the Base64-encoded attachment. The default 5 MB limit fits about
+3.75 MB of file data. An administrator can raise the attachment limit to 128 MB.
 
 ## Tell other pages
 
-A file operation tells no page about the change. Add an operation that does, and call it after each change:
+File operations do not send live updates. To refresh other tabs, register a separate operation and call
+it after a successful upload, replacement or deletion.
 
 ```csharp
 p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
@@ -43,12 +51,21 @@ p.Operation<FilesChanged, None>("case.announce-files")
 public sealed record FilesChanged(Guid RecordId);
 ```
 
-The [browser client](../../src/client/README.md#files-of-a-record) has the page.
+The [browser example](../../src/client/README.md#files-of-a-record) calls `case.announce-files` after upload.
+If that call fails, the upload has still succeeded. Refresh the list before offering another upload.
 
 ## Files for jobs
 
-A job with `AcceptsFile` keeps the upload in PostgreSQL, or in your `ITemporaryFileStore`, at most 25 MB by default. The
-file is deleted when the job ends, and after 24 hours at the latest. After a database crash or failover, upload it again.
+Declare `AcceptsFile` on the job and read `context.File` in the handler. The [CSV example](../contracts.md#jobs)
+imports rows in batches and saves a step for each batch.
 
-Portaqor scans and unpacks nothing. Register an `IFileScanner` and set `Files:RequireScanner` to scan every upload, and
-limit the unpacked size of a ZIP or Office file that your code opens. See the [size limits](../contracts.md#workers-live-updates-and-files).
+By default Portaqor stores up to 25 MB per temporary file in unlogged PostgreSQL tables. A database crash
+or failover loses those uploads. Start a new job with a fresh upload. You can supply an `ITemporaryFileStore`
+instead. Portaqor deletes temporary files when the job ends or after 24 hours, whichever comes first.
+
+## Check uploads
+
+Portaqor checks extensions and, for common types, the first bytes. To scan every upload, register an
+`IFileScanner` and set `Files:RequireScanner` to `true` so the host refuses to start without it. Portaqor
+does no malware scanning on its own. If your code opens ZIP or Office files, limit the unpacked size too.
+See [file limits and scan timeout](../contracts.md#workers-live-updates-and-files).

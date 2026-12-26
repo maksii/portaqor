@@ -1,9 +1,13 @@
 # Jobs
 
-A job runs work that continues without the page, such as an import or a long approval. It is stored in PostgreSQL in the
-same transaction as the request that starts it.
+Use a job when work needs to continue after the user closes the page. A worker can process an import in batches,
+wait for a manager's approval or generate a report on a schedule. Portaqor saves the job in PostgreSQL in the
+same transaction as the result of the request that started it.
 
-Register it:
+## Start a job from a page
+
+Register a handler and call `.StartableByPages()`. This example checks that the contact can write to the case
+and saves the reason for closing it in a named step.
 
 ```csharp
 p.Job<CloseCase, None>("case.close")
@@ -21,19 +25,25 @@ p.Job<CloseCase, None>("case.close")
 public sealed record CloseCase(Guid CaseId, [StringLength(200)] string Reason);
 ```
 
-Start it from the page with the [browser client](../../src/client/README.md#jobs):
+On the page, pass the case ID and reason to the [browser client](../../src/client/README.md#jobs).
+Use a status element to show progress.
 
 ```js
+const progress = document.getElementById('job-status');
 const job = await portaqor.startJob('case.close', { caseId, reason });
-const end = await job.finished(state => { status.textContent = state.step ?? state.state; });
+const end = await job.finished(state => { progress.textContent = state.step ?? state.state; });
+progress.textContent = end.message ?? end.state;
 ```
 
-A handler starts one with `context.Jobs.StartAsync`, and a [schedule](../contracts.md#schedules) with `p.Schedule`. All
-options are in the [reference](../contracts.md#jobs).
+Starting the job gives the page a handle. `finished` reports progress and waits for a [final state](../contracts.md#job-states).
+Save `job.id` to reopen it later with `portaqor.job(id)`. A .NET handler can also start a job with
+[`context.Jobs.StartAsync`](../contracts.md#jobs).
 
 ## Schedule a job
 
-This report can start up to 20 minutes late on a weekday. A retry always uses the same reporting date.
+Queue a report at 08:00 on weekdays in Berlin. Use the scheduled time to choose the reporting date so a
+retry after midnight still covers the right day. The scheduler has 20 minutes to **queue** this job.
+It can start running later if all workers are busy.
 
 ```csharp
 p.Job<None, ReportDate>("daily.report")
@@ -55,27 +65,46 @@ p.Schedule("weekday-report", "0 8 * * MON-FRI", "Europe/Berlin")
 public sealed record ReportDate(DateOnly Day);
 ```
 
-When the clocks jump forward, a skipped daily time moves to the first valid instant. A repeated daily time runs once.
-Intervals such as every half hour can run through both hours. `DueAt` is UTC. `Skipped` counts earlier occurrences
-left out after downtime. To run once even after a longer outage, replace `StartWithin` with `MissedRuns(Missed.RunOnce)`.
+### Missed runs
 
-**Run now** starts a separate job without changing the next due time. It has `IsManual` set and no `DueAt`.
-The example rejects that case because it needs a date. Other jobs, including child jobs and jobs stored by older
-versions, can have a null `Schedule`. During an upgrade only the active definition can start a manual run.
+Suppose the service stops before Monday's report and comes back on Tuesday. PostgreSQL checks the time
+after it locks the schedule. If no earlier run is still active, the result depends on when that check happens.
 
-The first site in `OnSites` owns the schedule. Keep it first across deployments. Moving it creates a different
-schedule, so stop the old workers and finish outstanding runs before changing ownership. A new job definition
-with the same cron and time zone keeps its next due time.
+| Time in Berlin | What happens with this schedule |
+| --- | --- |
+| Tuesday 08:15 | Portaqor queues Tuesday's report. `Skipped` is 1 for Monday. |
+| Tuesday 08:21 | Both reports are skipped. The next run is Wednesday at 08:00. |
+
+The default window is five minutes. To queue the **latest** report even after a longer outage, replace
+`StartWithin` with `MissedRuns(Missed.RunOnce)`. Neither option queues a separate job for each missed day.
+If a previous run is unfinished, the scheduler skips the overlapping occurrence.
+
+`DueAt` is in UTC. When clocks move forward past a daily run, the scheduler uses the first valid instant.
+A repeated daily time runs once. An interval such as every half hour can run through both hours.
+
+### Manual runs and deployments
+
+On the [staff page](operations.md#intervene-in-a-job), **Run now** adds a separate run without changing
+the next due time. It sets `IsManual` and leaves `DueAt` null, so the report above rejects it. Child jobs,
+unscheduled jobs and jobs stored by older versions can have a null `Schedule`.
+
+During an upgrade, only the active definition can start a manual run. A new definition with the same cron
+expression and time zone keeps the next due time. The first site in [`OnSites`](../contracts.md#schedules)
+owns the schedule. Keep it first across deployments. Changing the owner creates a different schedule, so stop the
+old workers and finish outstanding runs before switching.
 
 ## Write a safe handler
 
-A job runs at least once. When an instance stops, the handler starts again from the top.
+Workers can run your handler more than once. After a restart, retry or wait, execution begins at the top.
 
-- Put each effect into a step with `context.StepAsync`. A finished step is not run again.
-- A step can still run twice. Give other systems its `IdempotencyKey`, and change rows by key.
-- Pass the cancellation token on. Cancelling works through it.
+- Give each change a stable name in `context.StepAsync`. A finished step returns its saved result.
+- Plan for a crash between a successful external change and saving the step. The next attempt repeats that
+  step. Pass `step.IdempotencyKey` to the receiving system or use a unique key on the row.
+- Pass the cancellation token to each call so a running job can stop when asked.
 - Report progress with `context.ReportAsync`.
-- Throw `PermanentJobException` when trying again cannot help. The page sees its message.
+- Throw `PermanentJobException` when another attempt cannot help. The page sees its message.
+
+See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays and failures.
 
 ## Waiting, files and visitors
 
@@ -83,17 +112,17 @@ A job runs at least once. When an instance stops, the handler starts again from 
 | --- | --- |
 | An approval or another answer | [`context.WaitForAsync`](../contracts.md#waiting-for-input), outside steps. The page calls `job.sendInput` |
 | An uploaded file | `AcceptsFile`, see [Files](files.md#files-for-jobs) |
-| Others than the starter to watch, cancel or answer | `Watch`, `Cancel` and `Input` with a rule |
-| Changed input of a job that is already stored | A higher version and [`FromVersion`](../contracts.md#versions-of-a-job) |
+| Let another user watch, cancel or answer | `Watch`, `Cancel` and `Input` with a rule |
+| Read older jobs after changing the input type | A higher version and [`FromVersion`](../contracts.md#versions-of-a-job) |
 
 ## Retry or submit again
 
-**Retry failed job** continues a failed job with its saved steps. Use it after fixing the cause of a failure.
+| Staff action | When to use it | What carries over |
+| --- | --- | --- |
+| **Retry failed job** | You fixed the cause of a failure | Same job ID, input and saved steps |
+| **Resubmit as new job** | You can safely repeat all the work, such as rebuilding a report | Same input and contact, new ID and step keys. Previous answers stay with the original job |
 
-**Resubmit as new job** creates a new job. Choose this only when the work is safe to repeat from the beginning, such as
-rebuilding a report. Add `.Resubmittable()` before `.Handle(...)` to offer this action to staff. Every step gets a
-new idempotency key. Previous answers to waits stay with the original job.
-
+Add `.Resubmittable()` before `.Handle(...)` to offer the second action to staff.
 Only a signed-in contact's successful or failed job qualifies. Its site, input version and target row must still
 match the registration. Portaqor validates the input and checks the contact's current access before queuing and
 again at execution. Public jobs and jobs with files cannot opt in. The original and replacement have separate
@@ -105,10 +134,12 @@ host from requeuing an original that already has a replacement.
 
 ## Jobs of visitors
 
-A visitor's job has a random key, and only this key opens it, until a day after it ends.
+A signed-out visitor needs the [job key](../contracts.md#http-api) to open the job. By default the key expires
+one day after the job ends. Keep it out of URLs and logs.
 
-A public job with `OnList` gets no rows after its start: `context.List` returns nothing, without an error. Use `OnRecord`,
-or read with `context.AsApplication` and filter the rows yourself.
+The public rule runs only when the job starts. After that, `context.List` on a public `OnList` job returns
+no rows and raises no error. Use `OnRecord` or filter every row yourself if you use `context.AsApplication`,
+which bypasses the contact's permissions.
 
 ## Limits
 
@@ -120,6 +151,6 @@ or read with `context.AsApplication` and filter the rows yourself.
 | Attempts | 5 |
 | Time of one attempt | 1 hour |
 
-Change them with the [`Workers` settings](../contracts.md#workers-live-updates-and-files) and on the registration. An
+Adjust these limits in the [`Workers` settings](../contracts.md#workers-live-updates-and-files) and the job registration. An
 outage of Dataverse or another system does not use up attempts. Staff manage jobs on the
 [staff page](operations.md#the-staff-page).

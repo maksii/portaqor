@@ -1,38 +1,44 @@
 # Operations
 
-Watch the service, find a failed call and decide how many instances to run.
+For a failed call, start with the [reference number](#logs-and-the-reference-number).
+For a stuck job, check its [timeline](#follow-a-job) before retrying it.
+For an outage, check [dependencies](#health) and [what still works](#when-something-is-down).
 
 ## Health
 
 | Address | Use it for |
 | --- | --- |
-| `/health/live` | Restarting a stuck process |
-| `/health/ready` | Sending traffic. 200 after the startup checks, or 90 seconds after the start when a Dataverse does not answer |
-| `/health/dependencies` | Monitoring Dataverse, PostgreSQL and the staff sign-in certificate. Do not restart on it |
+| `/health/live` | Restart a process that stops responding |
+| `/health/ready` | Route traffic when it returns 200. Normally this follows startup checks. If a Dataverse environment does not respond, the host can become ready after 90 seconds |
+| `/health/dependencies` | Monitor Dataverse, PostgreSQL and the staff sign-in certificate. Never use this check to trigger restarts |
 
-A full database disk does not show here, so watch its free space.
+A ready instance can still have a dependency outage. Monitor [dependency health](../contracts.md#commands-and-health)
+separately and alert on low database disk space. The health checks cannot detect a full disk.
 
 ## Logs and the reference number
 
-Every error that a page shows has a reference, such as `7KQ2-M4XD`. The same reference is in the log, the job, the audit
-and the staff page.
+When the backend returns an error, copy the reference (for example, `7KQ2-M4XD`) into **Find a reference** on
+the staff page. Use it to find related jobs, audit entries and log messages. A browser error such as
+[`network`](troubleshooting.md#a-page-gets-network) can occur before the request reaches Portaqor.
 
-The reference, environment and site are in the log scope. Switch scopes on for each logger: `IncludeScopes` for
-OpenTelemetry, and for the console:
+Enable log scopes to capture the reference, environment and site. Set `IncludeScopes` for OpenTelemetry.
+For the console, use these settings.
 
 ```json
 { "Logging": { "Console": { "FormatterName": "simple", "FormatterOptions": { "IncludeScopes": true } } } }
 ```
 
-For more detail about one contact, operation or job, switch on detailed logging, here or on the staff page:
+You can enable detailed logging for one contact, operation or job on the staff page or with the
+[host commands](../contracts.md#commands-and-health). In this example, use the ID returned by the first
+command to stop logging before the two hours expire.
 
 ```bash
 <your host> log detail contact <contact id> --hours 2
 <your host> log detail end <id>
 ```
 
-Detailed logging includes the input fields a registration names with `Logs`. To see what a plug-in said when a call
-answers `invalid`, look up the reference in the host logs. Even after secret redaction, Dataverse error messages
+Detailed logging includes the input fields declared with `Logs`. For a Dataverse plug-in refusal
+(`invalid`), look up the reference in the host logs. Even after secret redaction, Dataverse error messages
 can contain personal data. Portaqor keeps them out of the staff journal. Restrict access to the host logs.
 
 ## The staff page
@@ -44,20 +50,20 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 | Overview | Warnings, queue, connections, instances, refused calls |
 | Jobs | Filter by job ID, state, type, contact or reference. Open a job for its worker, progress, steps, log and audit |
 | Schedules | Next and last runs. An Admin can run one now |
-| Problems, Reference | Denied and failed calls, and everything with one reference |
+| Problems, Find a reference | Denied and failed calls, and everything with one reference |
 | Audit | Who did what |
 | Incoming events, Webhooks | What arrived and was sent. An Admin can resume a receiver or send again |
 | Temporary data | Temporary files and events for pages |
 | Detailed logging | Switch it on and off |
 
-Both roles can inspect jobs. Only a confirmed `Portaqor Admin` can make changes.
+Both staff roles can inspect jobs. Only a confirmed `Portaqor Admin` can make changes.
 Read the warnings on Overview after every start.
 
 ### Follow a job
 
-1. Select **Running jobs**, **Queued jobs** or **Jobs waiting for input** on Overview. If you have an ID,
+1. Select **Running jobs**, **Queued jobs** or **Awaiting input** on Overview. If you have an ID,
    enter it on Jobs. The reference can cover several jobs from the same call.
-2. Open the job type. Check the current step, timing, worker and timeline. **Refresh** shows a new snapshot.
+2. Select the job type to open its details. Check the current step, timing, worker and timeline. **Refresh** shows a new snapshot.
    Times use the browser's time zone. Point at a time for UTC.
 3. Open **Job audit** to see who acted on this job across references. The timeline shows attempts, failures
    and saved steps. The job page shows the sizes of inputs and results without revealing their contents.
@@ -69,8 +75,10 @@ Read the warnings on Overview after every start.
 - **Retry failed job** queues a failed job with the same ID, original contact and input. It resets the failure
   count and skips saved steps. Check for changes made outside saved steps before retrying. An administrator
   can enable detailed logging for this job before the next attempt. Ask for a new upload if the job used
-  a temporary file. For a webhook, use **Send again** under **Webhooks**. A visitor whose key expired
-  must start a new job. A scheduled job can be retried only when its schedule has no active run.
+  a temporary file. A visitor whose key expired must start a new job. Retry a scheduled job only when its
+  schedule has no active run.
+- **Review this delivery** opens the failed webhook delivery. Check whether the receiver already processed
+  the message before using **Send again** under **Webhooks**. A lost reply can look like a failed delivery.
 - **Resubmit as new job** creates a new ID for the original contact and starts at the first step.
   Check for duplicate effects first. No saved steps, answers or results are transferred. This option
   requires an opted-in job such as the sample `case.checklist`, the current job version and an eligible
@@ -96,28 +104,31 @@ Add an OpenTelemetry exporter for the source and meter `Portaqor`, as
 
 | Alert on | Meaning |
 | --- | --- |
-| `portaqor.jobs.oldest_ready` | Jobs wait: too few workers, or Dataverse is slow |
-| `portaqor.jobs.lost_workers` | Instances die or freeze |
-| `portaqor.jobs.unknown` | No instance can run a job |
-| `portaqor.webhooks.paused` | A receiver fails |
+| `portaqor.jobs.oldest_ready` | Check for busy workers or slow Dataverse requests |
+| `portaqor.jobs.lost_workers` | Workers stop renewing their leases |
+| `portaqor.jobs.unknown` | No instance recognizes a queued job type or version |
+| `portaqor.webhooks.paused` | Repeated failures have paused a webhook receiver |
 | `portaqor.database.oldest_transaction` | A long transaction holds back events and clean-up |
 | `portaqor.dataverse.request.duration` | Dataverse is slow |
 | `portaqor.connections.refused` | An instance is full |
 
 ## Instances
 
-Run at least two when an outage matters. They share PostgreSQL and need no sticky sessions. The jobs of a lost instance
-continue on another within about 90 seconds, if it has a free worker. `Workers:Roles` splits page instances from job
-instances. Restart instances one after another after a change of settings or portal keys.
+Run at least two instances if the service must survive losing one. They share PostgreSQL and need no sticky
+sessions. If another instance has a free worker, it can take over jobs within about 90 seconds.
+Use [`Workers:Roles`](../contracts.md#workers-live-updates-and-files) to separate API and worker instances.
+After changing settings or portal keys, restart one instance at a time.
 
 ## Under load
 
-An instance that Dataverse cannot keep up with answers 503 with `Retry-After`. Run more instances before the processor is
-full.
+Add instances before the CPU saturates. If Dataverse cannot keep up, Portaqor returns 503 with
+`Retry-After`. Check the [Dataverse limits](../performance.md) before adding more workers.
 
-An instance holds one connection for each 96 KB of its memory and serves half of them, live streams included: 4,096 at
-1 GB. Set `Portaqor:Live:StreamsPerInstance` (default 5,000) below that, with room for calls. Give health checks 10 seconds
-and several failures before a restart.
+By default the connection limit is one per 96 KiB available to the .NET runtime, with a minimum of 1,024.
+Half serve requests, including live streams. For example, if the runtime can use 768 MiB of a 1 GiB
+container, 4,096 connections can serve requests. Reserve room for calls by setting
+`Portaqor:Live:StreamsPerInstance` below that number (default 5,000). Allow 10 seconds for health
+checks and several consecutive failures before restarting an instance.
 
 ## When something is down
 
@@ -125,8 +136,8 @@ and several failures before a restart.
 | --- | --- |
 | Dataverse | Calls that need it answer 503. Incoming events are stored, jobs wait |
 | PostgreSQL | Signed-in reads without required audit work. Everything else answers 503 |
-| A system that you call | Calls that need it answer 503, jobs wait |
+| An external service | Calls that need it answer 503, jobs wait |
 | A webhook receiver | Retried for three days, then failed. A receiver that keeps failing is paused |
 | One instance | Jobs continue on another, pages reconnect |
 
-The [commands](../contracts.md#commands-and-health) of your host are listed in the reference.
+See [host commands and health responses](../contracts.md#commands-and-health) and [troubleshooting](troubleshooting.md).

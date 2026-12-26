@@ -1,6 +1,9 @@
 # Upgrade
 
-Install a later version without downtime, with two or more instances. Read the [change log](../../CHANGELOG.md) first.
+With at least two instances, you can keep serving requests during a rolling upgrade. Read the
+[change log](../../CHANGELOG.md) and [rollback steps](#going-back) before you start. Check [compatibility](#check-compatibility) before deploying new handlers or pages.
+
+## Upgrade in stages
 
 1. Get the new packages as in [installation](installation.md#6-your-host), build your host and test it.
    Keep the old packages and page files for rollback. Download each release into an empty folder before
@@ -29,14 +32,19 @@ Install a later version without downtime, with two or more instances. Read the [
    in Dataverse and wait until it is **Active** before starting any new worker. The worker checks the key when
    it saves a note. A `202` response only confirms that Portaqor stored the event.
 
-2. Note the time for point-in-time recovery, or [make a dump](backup-and-restore.md#back-up).
+2. Record the current time and time zone for point-in-time recovery, or [make a dump](backup-and-restore.md#back-up).
+   Keep the backup until you have verified the upgrade.
 3. Upgrade the database with the new version and the role that owns the schema. The old version keeps serving.
 
    ```bash
    <new host> upgrade --service-role portaqor_service
    ```
 
-4. Replace the instances one after another. Send traffic to a new one only when its `/health/ready` answers 200.
+4. Run `<new host> check`, then replace one instance at a time. Send traffic to a new one only when
+   `/health/ready` returns 200. Verify a signed-in operation and check Overview for warnings. Confirm
+   that workers recognize the queued job types and versions. Readiness alone cannot tell you whether
+   every Dataverse environment is available.
+
    Route staff traffic to updated hosts before using [job and schedule controls](operations.md#intervene-in-a-job).
    Refresh open staff pages. Older hosts can retry a scheduled job while another run is active.
 5. Once all instances have been replaced, resume the sample flow if you paused it. Staff can now
@@ -45,8 +53,10 @@ Install a later version without downtime, with two or more instances. Read the [
    build puts the script in `portaqor/src/client/dist`. Include the commit in the URL if the version number
    has stayed the same. Keep the old URL working while cached pages can still request it.
 
+## Check compatibility
+
 New workers resume version 1 [catch-up jobs](integrations.md#catch-up) from their saved steps. New catch-ups
-use version 2 with separate checkpoints for full and incremental reads. When your own job's input changes,
+use version 2 with separate saved steps for full and incremental reads. When your own job's input changes,
 raise its [version](../contracts.md#versions-of-a-job). `check` warns about renamed settings.
 On Azure, follow [the Azure steps](../../deploy/azure/README.md#deploy).
 
