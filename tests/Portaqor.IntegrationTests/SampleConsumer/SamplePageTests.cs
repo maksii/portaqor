@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Portaqor.IntegrationTests.Admin;
 using Portaqor.TestKit;
@@ -9,6 +10,41 @@ namespace Portaqor.IntegrationTests.SampleConsumer;
 [Collection(MirageGroup.Name)]
 public sealed class SamplePageTests(PostgresFixture postgres, MirageFixture mirage)
 {
+    [Fact]
+    public async Task Account_pages_keep_name_ties_and_apply_the_contact_and_search_to_every_request()
+    {
+        await using var host = await SampleHost.StartAsync(postgres, await mirage.EnvironmentAsync());
+        using var setup = host.Mirage.Client("setup");
+        var ids = Enumerable.Range(0, 101).Select(_ => Guid.NewGuid()).ToArray();
+        var targets = ids.Select(id => new Dictionary<string, object>
+        {
+            ["@odata.type"] = "Microsoft.Dynamics.CRM.account", ["accountid"] = id, ["name"] = "Branch",
+            ["primarycontactid@odata.bind"] = $"/contacts({host.Mirage.Main.Contacts["ada"]})",
+        });
+        using var seeded = await setup.PostAsJsonAsync(new Uri("accounts/Microsoft.Dynamics.CRM.CreateMultiple", UriKind.Relative),
+            new Dictionary<string, object> { ["Targets"] = targets }, TestContext.Current.CancellationToken);
+        Assert.True(seeded.IsSuccessStatusCode, await seeded.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+
+        Task<SampleHost.Answer> ListAsync(object input, string contact = "ada") => host.RunAsync(contact, "customers", "account.list", input);
+        var first = await ListAsync(new { });
+        Assert.Equal("200", first.Outcome);
+        var items = first.Json.GetProperty("items").EnumerateArray();
+        Assert.Equal(100, items.Count());
+        var page = first.Json.GetProperty("nextToken").GetString();
+        Assert.False(string.IsNullOrEmpty(page));
+        var second = await ListAsync(new { page });
+        Assert.Equal("200", second.Outcome);
+        var rest = second.Json.GetProperty("items").EnumerateArray();
+        Assert.Equal(["Branch", "Fernhollow North", "Fernhollow North Depot"], rest.Select(row => row.GetProperty("name").GetString()));
+        Assert.Equal(ids.Order(), items.Append(rest.First()).Select(row => row.GetProperty("accountid").GetGuid()).Order());
+        Assert.Equal("400 invalid", (await ListAsync(new { search = "North", page })).Outcome);
+        Assert.Equal("400 invalid", (await ListAsync(new { page }, "greta")).Outcome);
+        Assert.Empty((await ListAsync(new { search = "South" })).Json.GetProperty("items").EnumerateArray());
+        Assert.Equal("Fernhollow North Depot", Assert.Single((await ListAsync(new { search = "Depot" })).Json
+            .GetProperty("items").EnumerateArray()).GetProperty("name").GetString());
+        Assert.Equal("400 invalid", (await ListAsync(new { search = new string('x', 51) })).Outcome);
+    }
+
     [Fact]
     public async Task A_manager_can_edit_link_and_delete_an_account_case_only_with_the_reviewed_version()
     {

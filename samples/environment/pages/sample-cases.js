@@ -1,6 +1,6 @@
 // Case list with live updates, and one case in a dialog: form, files and comments.
 import { saveFile } from '/portaqor-client.js';
-import { create, element, explain, followPage, once, portaqor, renew, signedIn, submit, usePreviewRow } from '/sample.js';
+import { accountOptions, create, element, explain, followPage, once, portaqor, renew, signedIn, submit, usePreviewRow } from '/sample.js';
 
 const dialog = element('case'), form = element('case-form'), search = element('search');
 
@@ -133,6 +133,8 @@ async function open(id) {
   if (id) element('case-notes').querySelector('a').href = `/case-notes?id=${encodeURIComponent(id)}`;
   element('delete-case').hidden = true;
   element('case-account').hidden = true;
+  element('account-pages').hidden = true;
+  element('account-pages').replaceChildren();
   form.elements.account.replaceChildren();
   if (!dialog.open) dialog.showModal();
   dialog.scrollTop = 0;
@@ -161,11 +163,10 @@ function readFailed(part, error) {
 async function readAccounts() {
   const current = question('accounts');
   try {
-    const { items } = await portaqor.run('account.list', {});
-    if (!current() || !items.length) return;
+    const accounts = await portaqor.run('account.list', {});
+    if (!current() || !accounts.items.length) return;
     // Read access alone does not grant permission to create a case under an account.
-    form.elements.account.replaceChildren(create('option', { value: '' }, 'Personal case'),
-      ...items.map((row) => create('option', { value: row.accountid }, row.name)));
+    accountOptions(form.elements.account, accounts, current);
     element('case-account').hidden = false;
   } catch (error) {
     if (current() && error.code !== 'denied') show('case-message', error);

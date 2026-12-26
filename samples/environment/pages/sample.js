@@ -151,6 +151,76 @@ export function renew(list, entries, otherwise) {
   return true;
 }
 
+/** A page of readable accounts. The form keeps the selected ID even when the next search does not include it. */
+export function accountOptions(select, first, current) {
+  function show(items) {
+    const selected = select.selectedOptions[0];
+    const options = [];
+    if (!select.required) options.push(create('option', { value: '' }, 'Personal case'));
+    if (selected?.value && !items.some(row => row.accountid === selected.value)) options.push(selected);
+    // Names can repeat across pages. Lengthen short references only if two IDs share the same ending.
+    const ids = items.map(row => row.accountid);
+    if (options.includes(selected)) ids.push(selected.value);
+    let length = 8;
+    while (length < 36 && new Set(ids.map(id => id.slice(-length))).size < ids.length) length += 4;
+    const names = new Map();
+    for (const { name } of items) names.set(name?.trim(), (names.get(name?.trim()) ?? 0) + 1);
+    for (const { name, accountid } of items) {
+      const label = name?.trim();
+      const distinguish = first.nextToken || !label || names.get(label) > 1 || label === 'Personal case';
+      const text = distinguish ? `${label || 'Unnamed account'} · ${accountid.slice(-length)}` : label;
+      options.push(create('option', { value: accountid }, text));
+    }
+    select.replaceChildren(...options);
+    if (selected?.value) select.value = selected.value;
+  }
+  show(first.items);
+  if (!first.nextToken) return;
+
+  const tools = element('account-pages');
+  const input = create('input', { type: 'search', maxLength: 50, ariaLabel: 'Find an account', placeholder: 'Account name' });
+  const status = create('span', { role: 'status', className: 'muted' }, 'Page 1');
+  const button = (text, onclick) => create('button', { type: 'button', className: 'secondary', onclick }, text);
+  let search = '', next = first.nextToken, pages = [undefined], request = 0;
+  const find = () => load(input.value.trim(), [undefined]);
+  const clear = button('Clear', () => { input.value = ''; find(); });
+  const previous = button('Previous', () => load(search, pages.slice(0, -1)));
+  const more = button('Next', () => load(search, [...pages, next]));
+  previous.ariaLabel = 'Previous accounts';
+  more.ariaLabel = 'Next accounts';
+  previous.hidden = clear.hidden = true;
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    find();
+  });
+  tools.replaceChildren(create('div', { className: 'actions' }, input, button('Find', find), clear),
+    create('div', { className: 'actions' }, previous, more, status));
+  tools.hidden = false;
+
+  async function load(term, tokens) {
+    if (select.disabled) return;
+    const mine = ++request;
+    status.textContent = 'Loading accounts…';
+    try {
+      const answer = await portaqor.run('account.list', { search: term, page: tokens.at(-1) });
+      if (!current() || mine !== request) return;
+      show(answer.items);
+      search = term;
+      pages = tokens;
+      next = answer.nextToken;
+      const focused = document.activeElement;
+      previous.hidden = pages.length === 1;
+      more.hidden = !next;
+      clear.hidden = !search;
+      status.textContent = answer.items.length ? `Page ${pages.length}${search ? ` for “${search}”` : ''}` : 'No matching accounts.';
+      if (tools.contains(focused) && (focused.hidden || answer.items.length)) select.focus();
+    } catch (error) {
+      if (current() && mine === request) status.textContent = explain(error);
+    }
+  }
+}
+
 /** Runs the work of a button, and nothing on a second click meanwhile: after the first answer that would be new work. */
 export async function once(button, work) {
   // Not `disabled`: a disabled button loses the keyboard focus.

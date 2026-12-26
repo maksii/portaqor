@@ -422,6 +422,10 @@ The [sample module](../samples/Sample.Host/Cases/CaseModule.cs) registers each o
 | `case.tag`, `case.untag` | `caseId`, `version`, `tagId`. The handler names the relationship |
 | `case.delete` | `caseId`, `version`. The handler declares `DeletesChildRows()` because Dataverse also deletes related rows such as comments |
 
+For an account case or an order import, [`account.list`](../samples/Sample.Host/Orders/OrderModule.cs) returns up to
+100 readable accounts. Send an optional `search` of up to 50 characters to match part of the name. Keep the same
+search and send `nextToken` as `page` for the next results. Each write checks permission on the selected account.
+
 Use `@version` from `case.read` as `version`. On `conflict`, read the case again and let the person review the new
 values before saving or deleting. Updates and deletions also send the version with the write. For a tag or untag,
 Portaqor checks the case version before calling the handler. The link request itself carries no case version, so it

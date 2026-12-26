@@ -1,7 +1,7 @@
 // Starts an import of orders and shows its progress. A reload finds the imports that still run. Somebody who approves an
 // import of another person opens /orders?job=<id>.
 import { isFinal } from '/portaqor-client.js';
-import { create, element, explain, followPage, once, portaqor, signedIn, submit } from '/sample.js';
+import { accountOptions, create, element, explain, followPage, once, portaqor, signedIn, submit } from '/sample.js';
 
 const TEXTS = {
   queued: 'Waiting to start', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Finished',
@@ -102,9 +102,9 @@ async function start() {
     ]);
     if (element('app').hidden) return;
     if (accounts) {
-      form.elements.account.replaceChildren(...accounts.items.map((row) => create('option', { value: row.accountid }, row.name)));
-      if (!accounts.items.length) {
-        form.elements.account.append(create('option', { value: '' }, 'No accounts available'));
+      if (accounts.items.length) accountOptions(form.elements.account, accounts, () => !element('app').hidden);
+      else {
+        form.elements.account.replaceChildren(create('option', { value: '' }, 'No accounts available'));
         for (const control of form.elements) control.disabled = true;
         element('import-message').textContent ||= 'You need access to an account to import orders.';
       }

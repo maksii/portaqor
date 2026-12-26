@@ -239,6 +239,11 @@ header p[data-maintenance][role=status]:not(:empty) {
   text-align: center;
 }
 
+#account-pages { display: grid; gap: .625rem; }
+#account-pages .actions { gap: .5rem; }
+#account-pages button { padding-inline: .875rem; }
+#account-pages input { flex: 1 1 9rem; margin: 0; }
+
 /* Cases */
 .cases { padding: 0; overflow: clip; }
 #search, #announce, #file-form, #comment-form {
