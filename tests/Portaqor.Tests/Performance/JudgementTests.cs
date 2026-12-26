@@ -1,3 +1,4 @@
+using Portaqor.Performance;
 using Portaqor.Performance.Lab;
 using Portaqor.TestKit;
 
@@ -99,6 +100,56 @@ public sealed class JudgementTests
     [InlineData(5, 8, 20, true)]
     public void Disturbed_is_more_than_a_third_of_the_cores_outside_the_containers(double outside, double lab, int cores, bool disturbed) =>
         Assert.Equal(disturbed, MachineLoad.IsDisturbed(outside, lab, cores));
+
+    [Fact]
+    public void A_bare_control_measures_the_busy_server_separately_from_the_idle_product()
+    {
+        var report = new Report();
+        report.RecordLoad("over.", new MachineLoad(1, 2, 0, false, 60, new Dictionary<string, ContainerUse>
+        {
+            ["host-1"] = new(0.01, 0.02, 80),
+            ["bare"] = new(0.49, 0.51, 350),
+            ["postgres"] = new(0.03, 0.05, 90),
+        }));
+
+        var measured = report.Metrics.ToDictionary(metric => metric.Name, StringComparer.Ordinal);
+        Assert.Equal(0.01, measured["over.host.cpu"].Value);
+        Assert.Equal(80, measured["over.host.memory.max"].Value);
+        Assert.Equal(0.03, measured["over.postgres.cpu"].Value);
+        Assert.Equal(0.49, measured["over.bare.cpu"].Value);
+        Assert.Equal(350, measured["over.bare.memory.max"].Value);
+
+        var current = Run() with { Metrics = report.Metrics };
+        var earlier = current with { Metrics = [.. report.Metrics.Where(metric => !metric.Name.StartsWith("over.bare.", StringComparison.Ordinal))] };
+        Assert.Equal(Verdict.Pass, Judgement.Judge(current, earlier).Verdict);
+        Assert.Equal(Verdict.Fail, Judgement.Judge(earlier, current).Verdict);
+    }
+
+    [Fact]
+    public void A_disturbed_phase_with_less_outside_work_survives_the_round_trip()
+    {
+        var report = new Report();
+        var calibration = new MachineLoad(2, 3, 1, false, 10, new Dictionary<string, ContainerUse> { ["k6"] = new(1, 2, 100) });
+        var overload = new MachineLoad(1, 4, 0, true, 60, new Dictionary<string, ContainerUse> { ["k6"] = new(18, 19, 6000) });
+        report.RecordLoad("capacity.", calibration);
+        report.RecordLoad("over.", overload);
+        var file = Path.Combine(Directory.CreateTempSubdirectory("portaqor-perf-").FullName, "result.json");
+        try
+        {
+            (Run() with { Load = report.Load, LoadByPhase = report.LoadByPhase }).Write(file);
+            var result = Result.Read(file);
+            Assert.True(result.Load!.Disturbed);
+            Assert.Equal(2, result.Load.OutsideCoresMean);
+            Assert.False(result.LoadByPhase!["capacity"].Disturbed);
+            Assert.True(result.LoadByPhase["over"].Disturbed);
+            Assert.Equal(60, result.LoadByPhase["over"].Samples);
+            Assert.Equal(overload.Containers["k6"], result.LoadByPhase["over"].Containers["k6"]);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+        }
+    }
 
     [Fact]
     public void A_stored_result_reads_back_as_it_was()

@@ -9,10 +9,40 @@ namespace Portaqor.Performance;
 internal sealed class Report
 {
     private readonly List<Metric> _metrics = [];
+    private readonly Dictionary<string, MachineLoad> _loadByPhase = new(StringComparer.Ordinal);
 
     public IReadOnlyList<Metric> Metrics => _metrics;
 
+    public MachineLoad? Load { get; private set; }
+
+    public IReadOnlyDictionary<string, MachineLoad> LoadByPhase => _loadByPhase;
+
     public void Add(Metric metric) => _metrics.Add(metric);
+
+    public void RecordLoad(string prefix, MachineLoad machine)
+    {
+        // Keep each phase intact. The run summary takes the highest outside mean and any disturbance, which can come from different phases.
+        if (prefix.Length > 0) _loadByPhase.Add(prefix.TrimEnd('.'), machine);
+        Load = Load is null || machine.OutsideCoresMean > Load.OutsideCoresMean
+            ? machine with { Disturbed = machine.Disturbed || (Load?.Disturbed ?? false) }
+            : Load with { Disturbed = Load.Disturbed || machine.Disturbed };
+
+        var hosts = machine.Containers.Where(entry => entry.Key.StartsWith("host-", StringComparison.Ordinal)).Select(entry => entry.Value).ToList();
+        if (hosts.Count > 0)
+        {
+            Add(new Metric($"{prefix}host.cpu", Math.Round(hosts.Sum(use => use.CpuMean), 2), "cores", Better.Lower, Slack: 0.2));
+            Add(new Metric($"{prefix}host.memory.max", hosts.Max(use => use.MemoryMaxMb), "MB", Better.Lower, Slack: 100));
+        }
+
+        // The control runs beside the idle product. Keep the product measurements comparable with earlier runs.
+        if (machine.Containers.TryGetValue("bare", out var bare))
+        {
+            Add(new Metric($"{prefix}bare.cpu", bare.CpuMean, "cores", Better.Lower, Slack: 0.2));
+            Add(new Metric($"{prefix}bare.memory.max", bare.MemoryMaxMb, "MB", Better.Lower, Slack: 100));
+        }
+
+        if (machine.Containers.TryGetValue("postgres", out var postgres)) Add(new Metric($"{prefix}postgres.cpu", postgres.CpuMean, "cores", Better.Lower, Slack: 0.2));
+    }
 }
 
 /// <param name="Name">As on the command line.</param>

@@ -68,6 +68,10 @@ internal sealed record Result
 
     public MachineLoad? Load { get; init; }
 
+    /// <summary>Local sampler results for each named measurement, before combining disturbance flags.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, MachineLoad>? LoadByPhase { get; init; }
+
     public Flush? Flush { get; init; }
 
     public required IReadOnlyList<Metric> Metrics { get; init; }

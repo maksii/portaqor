@@ -95,6 +95,10 @@ scenario is missed.
 
 Accept results only from a fixed, quiet machine. `accept` refuses a run disturbed by other programs, one of uncommitted code and one with `slow=`.
 
+For local runs with named phases, check `loadByPhase` in the JSON or the phase table in the final report. The `load` summary uses the phase
+with the highest mean outside CPU use and flags disturbance in any phase. With `overload target=bare`, use `over.bare.cpu` and
+`over.bare.memory.max` for the server under load. The `over.host.*` values still describe the idle Portaqor instance.
+
 ## The same lab on Azure
 
 See [azure](azure/README.md).
