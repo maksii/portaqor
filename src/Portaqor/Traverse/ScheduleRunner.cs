@@ -85,8 +85,9 @@ internal sealed partial class ScheduleRunner(
             DbValue.Of(open.Select(schedule => schedule.Name)), DbValue.Bytes(open.Select(schedule => _hashes[schedule.Name])),
             DbValue.Of(open.Select(schedule => schedule.Cron)), DbValue.Of(open.Select(schedule => schedule.TimeZone.Id)),
             DbValue.Of(open.Select(schedule => ScheduleTimes.NextAfter(schedule, now))),
-            // A changed schedule must not lose the time that passes while it takes over.
-            DbValue.Of(open.Select(schedule => ScheduleTimes.NextAfter(schedule, now - ScheduleTimes.OnTime))),
+            // A new clock rule can take over a time in the five-minute handover window.
+            // With the same rule the database preserves the pending time, even when only the grace period changed.
+            DbValue.Of(open.Select(schedule => ScheduleTimes.NextAfter(schedule, now - ScheduleDefinition.DefaultGrace))),
         ];
         var mine = await database.QueryAsync(
             ScheduleSql.Register, parameters, reader => (Name: reader.GetString(0), Due: reader.IsDBNull(1) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(1)), limit.Token);
@@ -112,7 +113,7 @@ internal sealed partial class ScheduleRunner(
             WorkPhase.Write, ScheduleSql.Run,
             [
                 .. name, DbValue.Bytes(_hashes[schedule.Name]), DbValue.Of(due), DbValue.Of(plan.Due), DbValue.Of(plan.Next), DbValue.Of(plan.IsStarted),
-                DbValue.Of(job), DbValue.Of(plan.Skipped), .. control.JobOf(schedule),
+                DbValue.Of(job), DbValue.Of(plan.Skipped), .. control.JobOf(schedule, new ScheduleRun(plan.Due, plan.Skipped)),
             ],
             async (reader, token) => isStarted = await reader.ReadAsync(token));
         // Sent again after a lost answer it changes nothing, because the due time that was read does not stand any more.
@@ -128,9 +129,14 @@ internal sealed partial class ScheduleRunner(
     }
 
     /// <summary>Changes with everything that decides when and what runs.</summary>
-    private static byte[] Hash(ScheduleDefinition schedule) => KeyHash.Of(
-        Encoding.UTF8.GetBytes(schedule.Cron), Encoding.UTF8.GetBytes(schedule.TimeZone.Id), Encoding.UTF8.GetBytes(schedule.JobType), BitConverter.GetBytes(schedule.JobVersion),
-        BitConverter.GetBytes(schedule.MaxFailures), schedule.Input ?? [], [(byte)schedule.Missed], Encoding.UTF8.GetBytes(string.Join('/', schedule.Sites.Select(site => site.Name))));
+    internal static byte[] Hash(ScheduleDefinition schedule)
+    {
+        // Preserve the original hash for existing schedules during a rolling upgrade.
+        var original = KeyHash.Of(
+            Encoding.UTF8.GetBytes(schedule.Cron), Encoding.UTF8.GetBytes(schedule.TimeZone.Id), Encoding.UTF8.GetBytes(schedule.JobType), BitConverter.GetBytes(schedule.JobVersion),
+            BitConverter.GetBytes(schedule.MaxFailures), schedule.Input ?? [], [(byte)schedule.Missed], Encoding.UTF8.GetBytes(string.Join('/', schedule.Sites.Select(site => site.Name))));
+        return schedule.Grace == ScheduleDefinition.DefaultGrace ? original : KeyHash.Of(original, BitConverter.GetBytes(schedule.Grace.Ticks));
+    }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "The schedule {Schedule} started job {Type} {JobId} for {Due:u}. {Skipped} due times before it were missed. {Environment}/{Site}, {Originator}.")]
     private static partial void LogStarted(

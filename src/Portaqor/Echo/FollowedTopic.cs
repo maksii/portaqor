@@ -20,8 +20,8 @@ internal sealed class FollowedTopic(Question question)
 {
     public Question Question { get; } = question;
 
-    /// <summary>From <see cref="Topics"/>. Null until the first permission, because only then the site of a job is known.</summary>
-    public string? Address { get; set; }
+    /// <summary>Addresses from the grant, including site broadcasts where applicable. Empty until the first permission.</summary>
+    public string[] Addresses { get; set; } = [];
 
     /// <summary>
     /// The events after this position wait, because nobody knows whether they are allowed. Null while they are delivered.

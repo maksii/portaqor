@@ -33,6 +33,13 @@ Each operation, job, file action and live scope has a [rule](contracts.md#rules)
 | Access path | Joins from the contact to the row, from your [configuration](contracts.md#access-paths) |
 | Custom | Your .NET code |
 
+You can combine rules. With `Rule.All`, every rule must allow the row. With `Rule.Advised`, your code sees the result
+of a permission, role or access path check. It can keep the rule's row filters, deny access or make its own decision.
+An unsupported check denies access before your code runs.
+
+In your own route, inject `IPortalIdentityVerifier` to verify the portal token. This checks identity only.
+Your route decides who may proceed. It must check the contact's status itself if the decision requires it.
+
 The configuration names the permission model of each portal, `Standard` or `Enhanced`. If the site record in Dataverse
 says otherwise, baseline operations of that portal are refused.
 
@@ -47,13 +54,29 @@ On a site with enhanced authorization a row must also pass the record filters of
 
 A job is a row in PostgreSQL, created in the same transaction as the call that started it. If the worker is lost, another one
 takes its job over after about a minute. A job runs at least once: your handler saves named steps, and a new attempt skips
-the finished ones. Access is checked before every attempt and every 30 seconds. Schedules and incoming events run on the same engine.
+the finished ones. Access is checked before every attempt and every 30 seconds.
+
+Workers use PostgreSQL to queue a [scheduled job](contracts.md#schedules) at most once per due time.
+The job can tell when it was due, how many runs were skipped and whether staff started it manually.
+
+[Incoming events](guides/integrations.md) use the same workers. A plug-in, Power Automate or another service calls a
+registered endpoint. Dataverse can also send a webhook for a row change or an unbound Custom API. A `202` response
+acknowledges receipt.
+
+Staff can find a job and its audit by job ID. Retrying a failed job keeps its finished steps. If you allow
+resubmission, Portaqor checks the original contact's access again and creates a linked job with a new ID.
+It runs from the beginning, so every change can happen again.
 
 ## Live updates
 
-Each browser tab holds one streaming response open. Events say that a row or job has changed, without the data; the page
-reads the data with an operation. Every event has a position, so a page that reconnects gets what it missed, or `reset`.
-Access is checked again about every 30 seconds. Production needs HTTP/2.
+Each browser tab holds one streaming response open. When a row changes, the page reads it again with its own rights.
+A page can also tell other contacts following the same scope that someone opened it. This skips every tab of the sender.
+
+A maintenance notice goes to every authorized stream on the selected sites, including visitors following a job.
+Use only public information in these messages.
+
+Every event has a position, so a page that reconnects gets what it missed, or `reset`. Access is checked again about
+every 30 seconds. Production needs HTTP/2.
 
 ## Files
 

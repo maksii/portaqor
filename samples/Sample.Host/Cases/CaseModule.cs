@@ -34,6 +34,12 @@ public sealed class CaseModule : IPortaqorModule
                 new { smp_number = $"W-{context.Reference}", smp_title = input.Title, smp_description = input.Description, smp_contactid = context.Originator.ContactId },
                 cancellationToken)));
 
+        // A separate operation for an account case. The account must pass the parent check.
+        p.Operation<NewAccountCase, Created>("case.create-for-account").OnCreate("smp_case").Under("smp_accountid", "account", input => input.AccountId)
+            .Allow(Rule.Baseline()).Writes("smp_number", "smp_title", "smp_description")
+            .Handle(async (context, input, cancellationToken) => new Created(await context.NewRecords.CreateAsync(
+                new { smp_number = $"W-{context.Reference}", smp_title = input.Title, smp_description = input.Description }, cancellationToken)));
+
         // The version that the page read protects the change of somebody else: an old one gives "conflict".
         p.Operation<CaseChange, None>("case.update").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Allow(Rule.Baseline())
             .Writes("smp_title", "smp_description").ExpectsVersion(input => input.Version)
@@ -45,16 +51,36 @@ public sealed class CaseModule : IPortaqorModule
                 return None.Value;
             });
 
-        p.Operation<CaseTag, None>("case.tag").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Allow(Rule.Baseline()).Links("smp_case_smp_tag", "smp_tag")
+        // A partial edit. Only the description is writable. An explicit null clears it.
+        p.Operation<DescriptionChange, CaseDescriptionView>("case.describe").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Allow(Rule.Baseline())
+            .Reads("smp_description").Writes("smp_description").ExpectsVersion(input => input.Version)
+            .Handle(async (context, input, cancellationToken) =>
+            {
+                await context.Record.UpdateAsync(new { smp_description = input.Description }, cancellationToken);
+                await context.Live.ChangedAsync("case", input.CaseId, cancellationToken);
+                await context.Webhooks.SendAsync(new CaseChanged(input.CaseId), cancellationToken);
+                return await context.Record.ReadAsync<CaseDescriptionView>(cancellationToken);
+            });
+
+        p.Operation<CaseTag, None>("case.tag").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Allow(Rule.Baseline())
+            .Links("smp_case_smp_tag", "smp_tag").ExpectsVersion(input => input.Version)
             .Handle(async (context, input, cancellationToken) =>
             {
                 await context.Record.LinkAsync("smp_case_smp_tag", input.TagId, cancellationToken);
                 return None.Value;
             });
 
+        p.Operation<CaseTag, None>("case.untag").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Allow(Rule.Baseline())
+            .Links("smp_case_smp_tag", "smp_tag").ExpectsVersion(input => input.Version)
+            .Handle(async (context, input, cancellationToken) =>
+            {
+                await context.Record.UnlinkAsync("smp_case_smp_tag", input.TagId, cancellationToken);
+                return None.Value;
+            });
+
         // A job with many short steps, to show how a page follows one for long: each step waits, then reports.
         p.Job<Checklist, ChecklistDone>("case.checklist").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline())
-            .StartableByPages().Handle(async (context, input, cancellationToken) =>
+            .StartableByPages().Resubmittable().Handle(async (context, input, cancellationToken) =>
             {
                 for (var number = 1; number <= input.Checks; number++)
                 {
@@ -68,7 +94,8 @@ public sealed class CaseModule : IPortaqorModule
                 return new ChecklistDone(input.Checks);
             });
 
-        p.Operation<CaseKey, None>("case.delete").OnRecord("smp_case", input => input.CaseId, Privilege.Delete).Allow(Rule.Baseline()).DeletesChildRows()
+        p.Operation<CaseDeletion, None>("case.delete").OnRecord("smp_case", input => input.CaseId, Privilege.Delete).Allow(Rule.Baseline())
+            .ExpectsVersion(input => input.Version).DeletesChildRows()
             .Handle(async (context, input, cancellationToken) =>
             {
                 await context.Record.DeleteAsync(cancellationToken);
@@ -95,11 +122,21 @@ public sealed record CaseDetail(
 
 public sealed record NewCase([StringLength(100, MinimumLength = 1)] string Title, [StringLength(4000)] string Description);
 
+public sealed record NewAccountCase(Guid AccountId, [StringLength(100, MinimumLength = 1)] string Title, [StringLength(4000)] string Description);
+
 public sealed record Created(Guid Id);
 
-public sealed record CaseChange(Guid CaseId, [StringLength(100, MinimumLength = 1)] string Title, [StringLength(4000)] string Description, string Version);
+public sealed record CaseChange(Guid CaseId, [StringLength(100, MinimumLength = 1)] string Title, [StringLength(4000)] string Description, [Required] string Version);
 
-public sealed record CaseTag(Guid CaseId, Guid TagId);
+public sealed record DescriptionChange(Guid CaseId, [StringLength(4000)] string? Description, [Required] string Version);
+
+public sealed record CaseDescriptionView(
+    [property: JsonPropertyName("smp_description")] string? Description,
+    [property: JsonPropertyName("@version")] string Version);
+
+public sealed record CaseTag(Guid CaseId, Guid TagId, [Required] string Version);
+
+public sealed record CaseDeletion(Guid CaseId, [Required] string Version);
 
 public sealed record CaseChanged(Guid CaseId);
 

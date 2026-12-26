@@ -31,6 +31,53 @@ async function hold(page, text) {
   };
 }
 
+test('an account case can be created, edited and deleted after confirmation', async ({ open }) => {
+  const page = await open('ada');
+  const name = `Valve ${unique()}`;
+  await page.getByRole('button', { name: 'New case' }).click();
+  const dialog = page.getByRole('dialog');
+  const remove = dialog.getByRole('button', { name: 'Delete case' });
+  await expect(remove).toBeHidden();
+  await dialog.getByLabel('Share with account').selectOption({ label: 'Fernhollow North' });
+  await dialog.getByLabel('Title', { exact: true }).fill(name);
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.locator('#case-heading')).toHaveText(/^Case W-/);
+  const number = (await dialog.locator('#case-heading').innerText()).slice('Case '.length);
+  const lookup = () => rows(`smp_cases?$select=smp_title,smp_description&$filter=smp_number eq '${number}'`);
+  await expect(dialog.getByLabel('Title', { exact: true })).toHaveValue(name);
+
+  const viewer = await open('bram');
+  const other = await openCase(viewer, number);
+  viewer.once('dialog', (prompt) => prompt.accept());
+  await other.getByRole('button', { name: 'Delete case' }).click();
+  await expect(other.locator('#case-message')).toHaveText('You may not do this, or it does not exist.');
+  const second = await open('ada');
+  const stale = await openCase(second, number);
+  await stale.getByLabel('Description').fill('Unsaved');
+  await dialog.getByLabel('Description').fill('Updated');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.locator('#case-message')).toHaveText('Saved.');
+  await expect(other.getByLabel('Description')).toHaveValue('Updated');
+  await expect(stale.locator('#case-message')).toHaveText('Somebody else has changed this case. Your changes are not saved.');
+  second.once('dialog', (prompt) => prompt.accept());
+  await stale.getByRole('button', { name: 'Delete case' }).click();
+  await expect(stale.locator('#case-message')).toHaveText('Somebody else has changed this. Close it and open it again.');
+  await expect(stale.getByLabel('Description')).toHaveValue('Unsaved');
+  await stale.getByRole('button', { name: 'Close' }).click();
+  page.once('dialog', (prompt) => prompt.dismiss());
+  await remove.click();
+  await expect(dialog).toBeVisible();
+  expect(await lookup()).toMatchObject([{ smp_title: name, smp_description: 'Updated' }]);
+
+  page.once('dialog', (prompt) => prompt.accept());
+  await remove.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#cases tr').filter({ hasText: number })).toHaveCount(0);
+  await expect(other).toBeHidden();
+  await expect(viewer.locator('#cases tr').filter({ hasText: number })).toHaveCount(0);
+  expect(await lookup()).toHaveLength(0);
+});
+
 test('a double click does the work once @every-browser', async ({ open }) => {
   const page = await open('ada');
   const title = `Double click ${unique()}`;

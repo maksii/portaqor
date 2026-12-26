@@ -29,6 +29,14 @@ public interface ILive
     /// <summary>Sends a registered message to the pages that follow a scope.</summary>
     Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class;
 
+    /// <summary>Sends a scoped message to the other contacts following this key. Excludes every tab of the sending contact.</summary>
+    Task SendToOthersAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot exclude the sending contact.");
+
+    /// <summary>Sends a registered broadcast to every authorized stream on the sites of this call, including visitor job streams.</summary>
+    Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot broadcast.");
+
     /// <summary>Sends a registered message to all open pages of one contact.</summary>
     Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken) where TMessage : class;
 }

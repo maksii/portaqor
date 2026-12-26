@@ -146,19 +146,7 @@ public static class ServiceDesk
             .Input<Approval>("approval", Rule.Roles("Order Approver")).Watch(Rule.Any(Rule.Owner(), Rule.Roles("Order Approver"))).StartableByPages()
             .Handle<ImportOrders>();
 
-        p.Job<None, Closed>("orders.close").WithoutRecord("Closes the shipped orders of all customers.").Allow(Rule.Systems())
-            .Handle(async (context, _, cancel) =>
-            {
-                var orders = context.AsApplication("close shipped orders");
-                var closed = 0;
-                await foreach (var order in orders.QueryAllAsync<Row>(FetchQuery.From("smp_order").Where("smp_status", Comparison.Equal, OrderStatus.Shipped), cancel))
-                {
-                    await orders.UpdateAsync("smp_order", order.Id, new { smp_status = OrderStatus.Closed }, cancel);
-                    closed++;
-                }
-
-                return new Closed(closed);
-            });
+        Sample.Orders.CloseOrders.Register(p);
     }
 
     private static void AddSystems(PortaqorBuilder p, string[] sites)
@@ -313,7 +301,5 @@ public sealed record OrderImport(Guid AccountId, bool DryRun);
 public sealed record Approval(bool Accepted, [StringLength(500)] string? Comment = null);
 
 public sealed record ImportResult(int Imported, int Rejected);
-
-public sealed record Closed(int Orders);
 
 public sealed record OrderShipped([StringLength(20, MinimumLength = 1)] string Number, DateTimeOffset On);

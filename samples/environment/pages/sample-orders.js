@@ -1,7 +1,7 @@
 // Starts an import of orders and shows its progress. A reload finds the imports that still run. Somebody who approves an
 // import of another person opens /orders?job=<id>.
 import { isFinal } from '/portaqor-client.js';
-import { create, element, explain, once, portaqor, signedIn, submit } from '/sample.js';
+import { create, element, explain, followPage, once, portaqor, signedIn, submit } from '/sample.js';
 
 const TEXTS = {
   queued: 'Waiting to start', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Finished',
@@ -80,4 +80,7 @@ async function start() {
     if (asked && !own.has(asked)) show(portaqor.job(asked), false);
   } catch (error) { element('import-message').textContent = explain(error); }
 }
-if (signedIn) start();
+if (signedIn) {
+  followPage({ name: 'page', key: 'orders' }, 'orders.opened', {});
+  start();
+}

@@ -106,7 +106,7 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
     }
 
     /// <summary>What is wrong with the chain of a permission, whoever asks. Null when nothing is.</summary>
-    private static string? Chain(SiteModel model, TablePermission leaf)
+    internal static string? Chain(SiteModel model, TablePermission leaf)
     {
         var seen = new HashSet<Guid>();
         for (var current = leaf; ;)

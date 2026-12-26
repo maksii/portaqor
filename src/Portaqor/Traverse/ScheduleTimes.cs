@@ -9,9 +9,6 @@ namespace Portaqor.Traverse;
 /// <param name="Skipped">Due times without a job.</param>
 internal readonly record struct ScheduleTimes(DateTimeOffset Due, DateTimeOffset? Next, bool IsStarted, int Skipped)
 {
-    /// <summary>A due time that is only a little late counts as on time, so a restart at three does not cancel the nightly job.</summary>
-    public static readonly TimeSpan OnTime = TimeSpan.FromMinutes(5);
-
     /// <remarks><c>due</c>: The oldest due time that nobody has handled, not after <c>now</c>.</remarks>
     public static ScheduleTimes Of(ScheduleDefinition schedule, DateTimeOffset due, DateTimeOffset now)
     {
@@ -25,7 +22,7 @@ internal readonly record struct ScheduleTimes(DateTimeOffset Due, DateTimeOffset
             before++;
         }
 
-        var isStarted = now - due <= OnTime || schedule.Missed is Missed.RunOnce;
+        var isStarted = now - due <= schedule.Grace || schedule.Missed is Missed.RunOnce;
         return new ScheduleTimes(due, next, isStarted, isStarted ? before : before + 1);
     }
 

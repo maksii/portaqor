@@ -7,12 +7,11 @@ using Sample.Orders;
 namespace Sample.Integration;
 
 /// <summary>
-/// The ERP system, in both directions: Portaqor calls it as a named service, and it calls Portaqor as a caller with its own signature. It also decides
-/// one operation by itself. Registered only when <c>Portaqor:Services:erp</c> is configured.
+/// Each direction has its own settings. An ERP system that sends shipment events need not provide a price service.
 /// </summary>
 public static class Erp
 {
-    public static void Register(PortaqorBuilder p, SampleTargets targets)
+    public static void RegisterService(PortaqorBuilder p)
     {
         p.Service("erp", ServiceSignIn.ApiKey("x-api-key"));
 
@@ -24,9 +23,11 @@ public static class Erp
                 var order = await context.Record.ReadAsync<OrderNumber>(cancellationToken);
                 return (await context.Service("erp").GetFromJsonAsync<Price>($"prices/{Uri.EscapeDataString(order.Number)}", cancellationToken))!;
             });
+    }
 
-        if (!targets.ErpCalls) return;
-        p.Caller("erp", CallerSignIn.StandardWebhooks()).OnSites(targets.PrimarySites).Event<OrderShipped>("order.shipped")
+    public static void RegisterCaller(PortaqorBuilder p, string[] sites)
+    {
+        p.Caller("erp", CallerSignIn.StandardWebhooks()).OnSites(sites).Event<OrderShipped>("order.shipped")
             .Handle(async (context, input, cancellationToken) =>
             {
                 var id = await context.StepAsync("save", (_, stop) => context.AsApplication("order shipped by the ERP system")
@@ -36,9 +37,6 @@ public static class Erp
             });
     }
 }
-
-/// <summary>Whether the ERP system calls, and the portals of the first organization.</summary>
-public sealed record SampleTargets(bool ErpCalls, string[] PrimarySites);
 
 /// <summary>
 /// Asks the ERP system whether it releases the prices of the account of an order. A custom rule can use any system. Anything but a clear yes denies, as

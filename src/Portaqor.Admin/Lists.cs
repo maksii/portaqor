@@ -41,11 +41,22 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
 
     public ListRequest Contact()
     {
-        var text = request.Query("contact");
-        var isId = Guid.TryParse(text, out var id);
-        Input("contact", "Contact ID", [], text is null || isId ? null : "Enter the whole ID, for example 0c000000-0000-4000-8000-000000000001.");
-        Filter = Filter with { Contact = isId ? id : null };
+        Filter = Filter with { Contact = Identifier("contact", "Contact ID") };
         return this;
+    }
+
+    public ListRequest Job()
+    {
+        Filter = Filter with { Job = Identifier("job", "Job ID") };
+        return this;
+    }
+
+    private Guid? Identifier(string field, string label)
+    {
+        var text = request.Query(field);
+        var isId = Guid.TryParse(text, out var id);
+        Input(field, label, [], text is null || isId ? null : "Enter the whole ID, for example 0c000000-0000-4000-8000-000000000001.");
+        return isId ? id : null;
     }
 
     public ListRequest Reference()

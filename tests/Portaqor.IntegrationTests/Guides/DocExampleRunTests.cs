@@ -122,6 +122,42 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
     }
 
     [Fact]
+    public async Task The_preview_endpoint_uses_its_own_policy_and_grants_no_access_to_registered_operations()
+    {
+        var settings = await SettingsAsync();
+        var reviewer = Guid.NewGuid(); // Known to the application only.
+        settings["PreviewContact"] = reviewer.ToString("D");
+        const string Names = "settings-1,settings-3,settings-4";
+        await DocExampleHost.RunAsync("Contracts", Names, settings, "upgrade");
+        await using var host = await DocExampleHost.StartAsync("Contracts", Names, settings, [], ready: "/health/ready");
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = host.Url };
+        client.DefaultRequestHeaders.Add("Origin", settings["Portaqor:Site:Origin"]);
+        client.DefaultRequestHeaders.Add("Portaqor-Client", "1.0.0");
+        var valid = _portal.Token(reviewer);
+        var denied = _portal.Token(_ada);
+        await using var other = new FakePortal(issuer: _portal.Issuer);
+        var refused = other.Token(reviewer);
+
+        await PreviewAsync(refused, HttpStatusCode.Unauthorized);
+        await PreviewAsync(denied, HttpStatusCode.Forbidden);
+        await PreviewAsync(valid, HttpStatusCode.NoContent);
+        await PostAsync(client, "operations/case.list", new { title = "Pump" }, expected: HttpStatusCode.Forbidden);
+
+        foreach (var token in new[] { valid, denied, refused })
+            foreach (var part in token.Split('.').Skip(1))
+                Assert.DoesNotContain(host.Output, line => line.Contains(part, StringComparison.Ordinal));
+
+        async Task PreviewAsync(string token, HttpStatusCode status)
+        {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await client.GetAsync("/preview", Token);
+            Assert.Equal(status, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.Empty(await response.Content.ReadAsByteArrayAsync(Token));
+        }
+    }
+
+    [Fact]
     public async Task The_file_bulk_job_schedule_and_catch_up_examples_run()
     {
         var settings = await SettingsAsync();

@@ -27,7 +27,7 @@ internal static class HostRole
         builder.AddPortaqor(p =>
         {
             p.DataverseToken((request, cancellationToken) => TokenAsync(identity, request, cancellationToken));
-            Register(p, slow);
+            Register(p, slow, builder.Configuration.GetValue<bool>("Perf:Broadcast"));
             if (builder.Configuration.GetValue<bool>("Perf:Endurance")) Endurance.EnduranceHost.Register(p);
             JobWork.Register(p, starts);
         });
@@ -57,7 +57,7 @@ internal static class HostRole
         return new DataverseToken(answer.RootElement.GetProperty("access_token").GetString()!, DateTimeOffset.UtcNow.AddMinutes(55));
     }
 
-    private static void Register(PortaqorBuilder p, TimeSpan slow)
+    private static void Register(PortaqorBuilder p, TimeSpan slow, bool broadcast)
     {
         // "slow" makes the product side slower on purpose, to see that the comparison notices it.
         Task SlowAsync(CancellationToken cancellationToken) => slow > TimeSpan.Zero ? Task.Delay(slow, cancellationToken) : Task.CompletedTask;
@@ -102,14 +102,20 @@ internal static class HostRole
 
         // For the streams: a topic that every page follows, and one operation that sends to many pages at once.
         p.Scope("news").WithoutRecord("load").Allow(Rule.SignedIn());
-        p.Message<News>("news", "news");
+        if (broadcast) p.Broadcast<News>("news");
+        else p.Message<News>("news", "news");
         p.Message<Direct>("direct");
         p.Operation<BroadcastInput, None>("broadcast").WithoutRecord("load").Allow(Rule.SignedIn()).Handle(async (context, input, cancellationToken) =>
         {
             foreach (var contact in input.Contacts)
                 await context.Live.SendToContactAsync(contact, new Direct(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Guid.NewGuid(), input.Window), cancellationToken);
             if (input.News)
-                await context.Live.SendAsync("news", "all", new News(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Guid.NewGuid(), input.Window), cancellationToken);
+            {
+                var news = new News(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Guid.NewGuid(), input.Window);
+                if (broadcast) await context.Live.BroadcastAsync(news, cancellationToken);
+                else await context.Live.SendAsync("news", "all", news, cancellationToken);
+            }
+
             return None.Value;
         });
 

@@ -25,9 +25,9 @@ builder.AddPortaqor(p =>
     // Where a call came from. The pages send it, the log keeps it, and no rule uses it.
     p.AdditionalInformation("page", maxLength: 200, pattern: "/[a-z0-9/-]*");
     p.Add<CaseModule>().Add<ConversationModule>().Add<PublicStatusModule>().Add<OrderModule>();
+    p.Add<Notifications>();
 
-    var primary = environments.FirstOrDefault(environment => environment.Primary)?.Sites ?? [];
-    if (erp) Erp.Register(p, new SampleTargets(Has("Portaqor:Callers:erp"), primary));
+    if (erp) Erp.RegisterService(p);
     Background.Register(p, environments, caller => Has($"Portaqor:Callers:{caller}"));
 
     if (Has($"Portaqor:Sites:{DeskModule.Site}") && Has($"Portaqor:AccessPaths:{DeskModule.ReadPath}")) DeskModule.Register(p);

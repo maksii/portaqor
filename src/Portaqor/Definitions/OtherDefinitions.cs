@@ -25,8 +25,8 @@ internal sealed class ScopeDefinition
 }
 
 /// <summary>A message for pages.</summary>
-/// <remarks><c>Scopes</c>: Empty: only to one contact.</remarks>
-internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes);
+/// <remarks><c>Scopes</c>: Empty for broadcasts and for messages to one contact.</remarks>
+internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast);
 
 /// <summary>Temporary shared state.</summary>
 internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition Scope, TimeSpan ExpiresAfter);
@@ -36,6 +36,8 @@ internal sealed record StateDefinition(string Name, OutputContract Content, Scop
 internal sealed record CallerDefinition(
     string Name, CallerSignIn SignIn, CallerSettings Settings, IReadOnlyList<SiteRuntime> Sites, FrozenDictionary<string, EventDefinition> Events);
 
+internal sealed record DataverseActionDefinition(string Message, FrozenSet<string> Parameters);
+
 /// <summary>An incoming event. It runs as the job <see cref="JobType"/>.</summary>
 internal sealed class EventDefinition
 {
@@ -43,7 +45,7 @@ internal sealed class EventDefinition
 
     public required string Caller { get; init; }
 
-    /// <summary>The body, read leniently. For a Dataverse webhook what Rift makes of the body: <see cref="DataverseChange"/>.</summary>
+    /// <summary>The body, read leniently. For Dataverse webhooks, a row change or the declared action parameters.</summary>
     public required InputContract Input { get; init; }
 
     /// <summary>Null when the ID comes from a header or from Rift itself.</summary>
@@ -52,6 +54,10 @@ internal sealed class EventDefinition
     public required string? IdHeader { get; init; }
 
     public required bool IsDataverse { get; init; }
+
+    public string? Table { get; init; }
+
+    public DataverseActionDefinition? Action { get; init; }
 
     public required bool IgnoresOwnChanges { get; init; }
 
@@ -89,7 +95,12 @@ internal sealed record ScheduleDefinition(
     int MaxFailures,
     byte[]? Input,
     Missed Missed,
-    IReadOnlyList<SiteRuntime> Sites);
+    IReadOnlyList<SiteRuntime> Sites)
+{
+    public static readonly TimeSpan DefaultGrace = TimeSpan.FromMinutes(5);
+
+    public TimeSpan Grace { get; init; } = DefaultGrace;
+}
 
 /// <summary>A job that reads the changes of a table. It runs as <see cref="JobType"/>, started by the schedule of the same name.</summary>
 internal sealed record CatchUpDefinition(

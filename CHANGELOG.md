@@ -1,5 +1,21 @@
 # Change log
 
+## [Unreleased]
+
+- Verify portal identity in your own routes. Custom rules can use the result of a portal permission, role or access path check.
+- Notify other contacts on the same page or send a public notice to all connected pages of a site.
+- Receive unbound Dataverse Custom API calls through webhooks with typed inputs.
+- In the sample, send `@version` from `case.read` as `version` when calling `case.tag` or `case.delete`.
+  You can also create a case for an account, change just the description and remove a tag.
+- Read the due time and skipped runs in a scheduled job, and set how late it may be queued.
+- Find a job and its audit by ID. Staff can inspect running jobs and retry failed ones.
+- Opt in with `Resubmittable()` to let staff start a fresh job from a completed or failed contact job without a file.
+  The new job can repeat earlier changes.
+
+[Upgrade the database](docs/guides/upgrade.md) before replacing the instances. Migration 0004 indexes job history.
+Migration 0005 links each new submission to its source. Enable resubmission and the new notifications after all
+instances have been replaced.
+
 ## [1.0.0]
 
 The first release.

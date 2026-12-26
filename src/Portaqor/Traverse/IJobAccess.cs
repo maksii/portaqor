@@ -66,6 +66,9 @@ internal interface IJobControl
     /// <summary>Starts a failed job again with the original originator and input. Every other state is a conflict.</summary>
     void Retry(UnitOfWork work, Guid jobId, string by);
 
+    /// <summary>Checks the original contact and starts a separate job with fresh steps and a new reference.</summary>
+    Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken);
+
     /// <summary>
     /// Runs a schedule now. An unknown name throws <see cref="ErrorCode.Invalid"/>, and an unfinished job of the same schedule is a conflict.
     /// Returns the ID of the job, which exists after the commit.

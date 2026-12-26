@@ -107,8 +107,12 @@ internal static class Parts
     /// <summary>
     /// A button that changes something. The script asks first and then posts, so without the script nothing can be changed by following a link.
     /// </summary>
-    public static Html Button(string text, string address, string question, string style = "", string? label = null) => Html.Of(
-        $"""<button type="button" class="{style}" data-post="{address}" data-question="{question}" aria-label="{label ?? text}">{text}</button>""");
+    public static Html Button(string text, string address, string question, string style = "", string? label = null, AdminRow? job = null, string? schedule = null) => Html.Of(
+        $"""<button type="button" class="{style}" data-post="{address}"{JobSnapshot(job)}{Html.If(schedule is not null, () => Html.Of($""" data-schedule="{schedule}" """))} data-question="{question}" aria-label="{label ?? text}">{text}</button>""");
+
+    // Numeric attributes use plain digits, even when a revision or attempt reaches the thousands.
+    private static Html JobSnapshot(AdminRow? job) => job is null ? default : Html.Of(
+        $""" data-state="{job.Text("state")}" data-revision="{job.Number("revision")?.ToString(CultureInfo.InvariantCulture)}" data-attempt="{job.Number("attempt")?.ToString(CultureInfo.InvariantCulture)}" """);
 
     /// <summary>The notes of an audit entry, or whatever else a part of Portaqor wrote about an event. Everything is shown as text.</summary>
     public static Html Notes(JsonElement? detail) => detail is not { } json || json.ValueKind is JsonValueKind.Null ? None : json.ValueKind switch

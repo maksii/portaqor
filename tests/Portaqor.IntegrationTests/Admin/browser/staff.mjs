@@ -1,11 +1,11 @@
-// Runs one check of StaffBrowserTests in Chromium: node staff.mjs <check> <world as JSON>. A failed assertion ends the process with an error.
+// Runs one check of StaffBrowserTests in Chromium or WebKit: node staff.mjs <check> <world as JSON>. A failed assertion ends the process with an error.
 import assert from 'node:assert/strict';
 import { access } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const [check, json] = process.argv.slice(2);
 const world = JSON.parse(json);
-const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP * host.docker.internal'] });
+const browser = check === 'webkit' ? await webkit.launch() : await chromium.launch({ args: ['--host-resolver-rules=MAP * host.docker.internal'] });
 
 /** A browser of one person. It collects everything that must never happen. */
 const open = async options => {
@@ -36,6 +36,7 @@ const checks = {
     const wrong = [];
     const pages = {
       ...world.pages,
+      succeeded: `/admin/jobs/${world.succeeded}`, running: `/admin/jobs/${world.running}`, activity: `/admin/audit?job=${world.failed}`,
       question: `/admin/jobs/${world.queued}`, wrong: '/admin/jobs?contact=x', empty: '/admin/jobs?type=nothing', unknown: '/admin/nothing', 'signed-out': '/admin/signed-out',
     };
     // Only the scan needs a script that the policy of the page refuses.
@@ -100,7 +101,19 @@ const checks = {
     await visit('/admin');
     const text = await page.getByRole('main').innerText();
     for (const part of ['PostgreSQL', 'Dataverse', 'worker-1', 'main, jobs: ', 'Remaining requests 5,312', 'Paused receivers']) assert.ok(text.includes(part), part);
+    await page.getByRole('link', { name: 'Running jobs' }).click();
+    assert.equal(await rows(page, 'Jobs').count(), 2);
+    assert.match(await rows(page, 'Jobs').nth(1).innerText(), /First started/);
+    await page.getByRole('link', { name: 'import' }).click();
+    assert.match(await page.getByRole('main').innerText(), /worker-1/);
+    assert.match(await page.getByRole('main').innerText(), /Worker lease until/);
+    assert.equal(await page.getByRole('button', { name: 'Cancel job' }).count(), 0);
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Jobs' }).click();
+    await page.getByLabel('Job ID').fill(world.failed);
+    await page.getByRole('button', { name: 'Show' }).click();
+    assert.equal(await rows(page, 'Jobs').count(), 2);
+    assert.match(await rows(page, 'Jobs').nth(1).innerText(), /FA1K-ED01/);
+    await page.getByRole('link', { name: 'Clear' }).click();
     assert.match(await page.getByRole('main').innerText(), /Row 12|Reading rows/);
     await page.getByLabel('State').selectOption('failed');
     await page.getByRole('button', { name: 'Show' }).click();
@@ -122,6 +135,23 @@ const checks = {
     assert.match(await rows(page, 'Messages to other systems').nth(1).innerText(), /503/);
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Incoming events' }).click();
     assert.match(await page.getByRole('main').innerText(), /evt-1/);
+    assert.deepEqual(problems, []);
+  },
+
+  /** The HTTP loopback sample cannot carry secure staff cookies in WebKit. This host and identity provider use HTTPS. */
+  async webkit() {
+    const { page, problems, visit } = await open({ viewport: { width: 390, height: 844 } });
+    await visit('/admin/jobs');
+    await page.getByLabel('Job ID').fill(world.succeeded);
+    await page.getByRole('button', { name: 'Show' }).click();
+    await page.getByRole('link', { name: 'import' }).click();
+    await page.getByRole('button', { name: 'Resubmit as new job' }).click();
+    await page.getByRole('dialog', { name: /duplicate changes/ }).getByRole('button', { name: 'Confirm' }).click();
+    await page.getByRole('status').filter({ hasText: 'A new job was queued' }).waitFor();
+    assert.match(await page.getByRole('main').innerText(), /Queued/);
+    assert.ok(await page.getByRole('link', { name: world.succeeded }).isVisible());
+    await page.getByRole('link', { name: 'Job audit' }).click();
+    assert.match(await rows(page, 'Audit entries').nth(1).innerText(), /staff job.resubmit/);
     assert.deepEqual(problems, []);
   },
 
@@ -163,7 +193,34 @@ const checks = {
     await page.getByRole('status').filter({ hasText: 'The job is cancelled.' }).waitFor();
     assert.equal(await cancel.count(), 0);
     await visit(`/admin/jobs/${world.failed}`);
-    await does('Start again', 'The job starts again');
+    await does('Retry failed job', 'The job is queued again');
+    assert.match(await page.getByRole('main').innerText(), /Queued/);
+    assert.equal(await page.getByRole('button', { name: 'Retry failed job' }).count(), 0);
+    assert.match(await rows(page, 'What happened, the newest first').nth(1).innerText(), /Retried/);
+    assert.match(await rows(page, /Finished steps/).nth(1).innerText(), /load/);
+    await page.getByRole('link', { name: 'Job audit' }).click();
+    assert.equal(await page.getByLabel('Job ID').inputValue(), world.failed);
+    assert.match(await rows(page, 'Audit entries').nth(1).innerText(), /staff job.retry/);
+    assert.equal(await rows(page, 'Audit entries').count(), 3);
+    await visit(`/admin/jobs/${world.succeeded}`);
+    const fresh = page.getByRole('button', { name: 'Resubmit as new job' });
+    assert.equal(await page.getByRole('button', { name: 'Retry failed job' }).count(), 0);
+    await fresh.press('Enter');
+    await page.getByRole('dialog', { name: /duplicate changes/ }).getByRole('button', { name: 'Go back' }).press('Enter');
+    assert.equal(changes.length, 2);
+    await does('Resubmit as new job', 'A new job was queued from the beginning.');
+    const child = new URL(page.url()).pathname;
+    assert.match(child, /^\/admin\/jobs\/[0-9a-f-]{36}$/);
+    assert.notEqual(child, `/admin/jobs/${world.succeeded}`);
+    assert.match(await page.getByRole('main').innerText(), /Queued/);
+    assert.ok(!(await page.content()).includes(world.payload));
+    await page.getByRole('link', { name: world.succeeded }).click();
+    assert.equal(await fresh.count(), 0);
+    await page.getByRole('link', { name: child.split('/').at(-1) }).click();
+    await page.getByRole('link', { name: 'Job audit' }).click();
+    const resubmission = await rows(page, 'Audit entries').nth(1).innerText();
+    assert.match(resubmission, /staff job.resubmit/);
+    assert.ok(resubmission.includes(world.succeeded));
     await visit('/admin/schedules');
     await does('Run now: nightly', 'The schedule nightly runs now.');
     assert.match(page.url(), /\/admin\/jobs\/[0-9a-f-]{36}$/);
@@ -182,8 +239,16 @@ const checks = {
     await visit(`/admin/jobs/${world.running}`);
     const second = await page.context().newPage();
     await second.goto(page.url());
-    await does('Cancel job', 'The job is cancelled.');
-    assert.equal(changes.length, 8);
+    await does('Cancel job', 'Cancellation requested.');
+    assert.match(await page.getByRole('main').innerText(), /Cancellation requested by/);
+    assert.equal(await cancel.count(), 0);
+    await second.getByRole('button', { name: 'Cancel job' }).click();
+    await second.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click();
+    await second.getByRole('status').filter({ hasText: 'Nothing was changed.' }).waitFor();
+    await second.getByRole('link', { name: 'Refresh' }).click();
+    assert.equal(await second.getByRole('button', { name: 'Cancel job' }).count(), 0);
+    await second.close();
+    assert.equal(changes.length, 9);
 
     await page.getByRole('button', { name: 'Sign out' }).press('Enter');
     await page.getByRole('heading', { name: 'Signed out' }).waitFor();

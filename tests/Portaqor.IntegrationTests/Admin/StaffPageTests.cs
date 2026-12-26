@@ -31,6 +31,7 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
             Assert.DoesNotMatch(InlineCode(), text);
             markup += Regex.Count(text, Regex.Escape("&lt;img src=x onerror=alert(1)&gt;"));
 
+            Assert.Equal("require-corp", response.Headers.GetValues("Cross-Origin-Embedder-Policy").Single());
             var policy = response.Headers.GetValues("Content-Security-Policy").Single();
             Assert.Contains("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'", policy, StringComparison.Ordinal);
             Assert.Contains("frame-ancestors 'none'; require-trusted-types-for 'script'", policy, StringComparison.Ordinal);
@@ -138,6 +139,9 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
         await CountsAsync("?type=import", 40);
         await CountsAsync($"?contact={StoredWorld.Contact}&state=failed&type=import", 4);
         await CountsAsync("?reference=aaaa+0042", 1);
+        await CountsAsync($"?job={StoredWorld.Id(42)}", 1);
+        await CountsAsync($"?job={StoredWorld.Id(42)}&state=failed", 0);
+        await CountsAsync("?job=bad", 0);
         await CountsAsync("?state=failed&environment=other", 24);
         await CountsAsync("?state=unknown", 0);
         // A mistyped filter must not show the rows of everybody.
@@ -149,6 +153,28 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
             var text = (await browser.OpenAsync($"/admin/jobs{query}")).Text;
             Assert.True(JobLink().Count(text) == count, $"{query}: {JobLink().Count(text)} in place of {count}");
         }
+    }
+
+    [Fact]
+    public async Task A_job_has_its_own_audit_across_references_and_shows_a_lost_lease()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET lease_until = now() - interval '1 minute' WHERE id = $1", StoredWorld.Running);
+        await site.Source.ExecuteAsync("UPDATE portaqor.audit_entry SET job_id = $1 WHERE job_id IS NULL", StoredWorld.Failed);
+        var browser = await site.SignInAsync(StaffSite.Vik);
+
+        var audit = (await browser.OpenAsync($"/admin/audit?job={StoredWorld.Failed}")).Text;
+        Assert.Contains("AVD1-T001", audit, StringComparison.Ordinal);
+        Assert.Contains("FA1K-ED01", audit, StringComparison.Ordinal);
+        foreach (var filter in new[] { "job=bad", $"job={StoredWorld.Running}" })
+            Assert.Contains("No entries match.", (await browser.OpenAsync($"/admin/audit?{filter}")).Text, StringComparison.Ordinal);
+
+        var job = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Running}")).Text;
+        Assert.Contains("worker-1", job, StringComparison.Ordinal);
+        Assert.Contains("lease has expired", job, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/admin/audit?job={StoredWorld.Running}\"", job, StringComparison.Ordinal);
+        Assert.DoesNotContain("Cancel job", job, StringComparison.Ordinal);
     }
 
     [Fact]

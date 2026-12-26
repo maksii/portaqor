@@ -14,12 +14,12 @@ internal sealed class AttemptAccess(IAccessControl access, ITableCatalog tables,
 {
     /// <summary>The decision that starts an attempt.</summary>
     /// <remarks><c>record</c>: The row that was stored when the job was started.</remarks>
-    public async Task<Decision> DecideAsync(CallState call, JobDefinition job, object input, RowReference? record, CancellationToken cancellationToken)
+    public async Task<Decision> DecideAsync(CallState call, JobDefinition job, object input, RowReference? record, bool fresh, CancellationToken cancellationToken)
     {
         // A converter or a changed registration may read another ID out of the same input. Nobody has checked that one.
         if (job.RecordId is { } id && record != new RowReference(job.Data.Table!, id(input))) return Refused(job, "the input names another row than the job was started for");
         if (job.Public is not null) return await DecidePublicAsync(call, job, record, cancellationToken);
-        return Same(job, record, await access.DecideAsync(AccessRequest.For(call, job, input) with { MaxAge = MaxAge(job) }, cancellationToken));
+        return Same(job, record, await access.DecideAsync(AccessRequest.For(call, job, input) with { MaxAge = fresh ? TimeSpan.Zero : MaxAge(job) }, cancellationToken));
     }
 
     /// <summary>The same question for a job that runs. Its answer replaces the decision of the call.</summary>

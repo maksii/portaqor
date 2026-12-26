@@ -3,6 +3,7 @@ sealed class Portaqor.AccessAnswer
     static AccessAnswer AllowAll()
     static AccessAnswer AllowOnly(IReadOnlyCollection<Guid> recordIds)
     static AccessAnswer Deny(String reason)
+    static AccessAnswer FollowRule()
 class Portaqor.AccessQuestion
     new()
     virtual Guid? RecordId { get; }
@@ -10,13 +11,19 @@ class Portaqor.AccessQuestion
     virtual IDataverse AsApplication(String reason)
     virtual IPAddress? ClientAddress { get; }
     virtual IReadOnlyDictionary<String, Object?>? Changes { get; }
+    virtual IReadOnlyList<String> WebRoles { get; }
     virtual Object? Input { get; }
     virtual Originator Originator { get; }
     virtual Privilege Privilege { get; }
     virtual RowReference? Parent { get; }
+    virtual RuleAdvice? Advice { get; }
     virtual SiteInfo Site { get; }
     virtual String? ScopeKey { get; }
     virtual String? Table { get; }
+enum Portaqor.AdviceOutcome
+    Allowed = 2
+    Conditional = 1
+    InsufficientRights = 0
 sealed class Portaqor.AuthorizationInfo : IEquatable<AuthorizationInfo>
     IReadOnlyList<String> Roles { get; init; }
     String Rule { get; init; }
@@ -41,6 +48,8 @@ abstract class Portaqor.CallBuilder<TSelf, TInput> : RuleBuilder<TSelf>
 sealed class Portaqor.CallerBuilder
     CallerBuilder OnSites(String[] sites)
     EventBuilder<DataverseChange> DataverseEvent(String name, Boolean ignoreOwnChanges = True)
+    EventBuilder<DataverseChange> DataverseEvent(String name, String table, Boolean ignoreOwnChanges = True)
+    EventBuilder<TEvent> DataverseAction<TEvent>(String name, String message, Boolean ignoreOwnChanges = True)
     EventBuilder<TEvent> Event<TEvent>(String name)
 sealed class Portaqor.CallerSignIn
     static CallerSignIn ApiKey(String header)
@@ -184,9 +193,13 @@ interface Portaqor.ILive
     abstract Task ChangedAsync(String scope, ScopeKey key, CancellationToken cancellationToken)
     abstract Task SendAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
     abstract Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken)
+    virtual Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken)
+    virtual Task SendToOthersAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
 interface Portaqor.INewRecords
     abstract Task<BulkResult> CreateManyAsync(IReadOnlyList<Object> rows, CancellationToken cancellationToken)
     abstract Task<Guid> CreateAsync(Object values, CancellationToken cancellationToken)
+interface Portaqor.IPortalIdentityVerifier
+    abstract ValueTask<PortalIdentity?> VerifyAsync(String site, HttpRequest request)
 interface Portaqor.IPortaqorModule
     abstract Void Register(PortaqorBuilder p)
 interface Portaqor.IRecord
@@ -227,6 +240,7 @@ sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBui
     JobBuilder<TContext, TInput, TResult?> Cancel(Rule rule)
     JobBuilder<TContext, TInput, TResult?> FromVersion(Int32 version, Func<JsonNode, JsonNode> convert)
     JobBuilder<TContext, TInput, TResult?> Input<TValue>(String name, Rule? rule = null)
+    JobBuilder<TContext, TInput, TResult?> Resubmittable()
     JobBuilder<TContext, TInput, TResult?> SharedWith(String[] sites)
     JobBuilder<TContext, TInput, TResult?> StartableByPages()
     JobBuilder<TContext, TInput, TResult?> Watch(Rule rule)
@@ -235,6 +249,7 @@ sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBui
 class Portaqor.JobContext : WorkContext
     new()
     virtual IncomingFile File { get; }
+    virtual ScheduleRun? Schedule { get; }
     virtual Task ReportAsync(JobProgress progress, CancellationToken cancellationToken)
     virtual Task<JobInput<TValue>> WaitForAsync<TValue>(String input, TimeSpan deadline, CancellationToken cancellationToken)
     virtual Void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures)
@@ -302,6 +317,10 @@ sealed class Portaqor.Page<T> : IEquatable<Page<T>>
     new(IReadOnlyList<T?> Items, String? NextToken)
 sealed class Portaqor.PermanentJobException : Exception, ISerializable
     new(String message, Exception? innerException = null)
+sealed class Portaqor.PortalIdentity
+    DateTimeOffset ExpiresAt { get; }
+    Guid ContactId { get; }
+    SiteInfo Site { get; }
 sealed class Portaqor.PortaqorBuilder
     CallerBuilder Caller(String name, CallerSignIn signIn)
     CatchUpBuilder CatchUp(String name, String table)
@@ -311,6 +330,7 @@ sealed class Portaqor.PortaqorBuilder
     OperationStart<TInput, TResult?> Operation<TInput, TResult>(String name)
     PortaqorBuilder Add<TModule>()
     PortaqorBuilder AdditionalInformation(String name, Int32 maxLength, String? pattern = null, Boolean mayContainIds = False)
+    PortaqorBuilder Broadcast<TMessage>(String name)
     PortaqorBuilder DataverseToken(Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
     PortaqorBuilder Message<TMessage>(String name, String[] scopes)
     PortaqorBuilder Service(String name, ServiceSignIn signIn)
@@ -378,6 +398,7 @@ sealed class Portaqor.RowUpdate : IEquatable<RowUpdate>
     Object Values { get; init; }
     new(Guid Id, Object Values)
 abstract class Portaqor.Rule
+    static Rule Advised<TEvaluator>(Rule rule, String[] decidesBy)
     static Rule All(Rule[] rules)
     static Rule Any(Rule[] rules)
     static Rule Baseline()
@@ -387,6 +408,12 @@ abstract class Portaqor.Rule
     static Rule Roles(String[] names)
     static Rule SignedIn()
     static Rule Systems()
+sealed class Portaqor.RuleAdvice : IEquatable<RuleAdvice>
+    AdviceOutcome Outcome { get; init; }
+    Privilege MissingPrivilege { get; init; }
+    String Rule { get; init; }
+    String? Reason { get; init; }
+    new(String Rule, AdviceOutcome Outcome, Privilege MissingPrivilege, String? Reason)
 abstract class Portaqor.RuleBuilder<TSelf>
     TSelf Allow(Rule rule)
     TSelf Limits(Int32? bodyKb = null, Int32? perMinute = null)
@@ -397,7 +424,13 @@ abstract class Portaqor.RuleBuilder<TSelf>
 sealed class Portaqor.ScheduleBuilder
     ScheduleBuilder MissedRuns(Missed missed)
     ScheduleBuilder OnSites(String[] sites)
+    ScheduleBuilder StartWithin(TimeSpan grace)
     ScheduleBuilder Starts<TInput>(String job, TInput input)
+sealed class Portaqor.ScheduleRun : IEquatable<ScheduleRun>
+    Boolean IsManual { get; }
+    DateTimeOffset? DueAt { get; init; }
+    Int32 Skipped { get; init; }
+    new(DateTimeOffset? DueAt, Int32 Skipped)
 sealed class Portaqor.ScopeBuilder
     ScopeBuilder Allow(Rule rule)
     ScopeBuilder OnRecord(String table)

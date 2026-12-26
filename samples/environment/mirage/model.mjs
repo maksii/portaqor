@@ -94,9 +94,11 @@ export const tables = {
     name: 'smp_Name',
     columns: {
       smp_Text: memo,
+      smp_FlowKey: text(64),
       smp_CaseId: lookup('smp_case', 'smp_case_smp_comment', { cascadeDelete: true }),
       smp_ContactId: lookup('contact', 'smp_contact_smp_comment'),
     },
+    keys: { smp_CommentFlowKey: ['smp_flowkey'] },
   },
   // Each location lies inside another one: the table behind the permission chain of eleven levels.
   smp_Location: {
@@ -145,7 +147,7 @@ export const portalColumns = (table) => {
   if (table === 'annotation') return ['annotationid', 'subject', 'notetext', 'objectid', 'objecttypecode', 'isdocument', 'objectid_smp_case'];
   if (table === 'account') return ['accountid', 'name', 'parentaccountid', 'primarycontactid', 'statecode'];
   if (table === 'contact') return ['contactid', 'fullname', 'firstname', 'lastname', 'emailaddress1', 'parentcustomerid', 'statecode'];
-  const names = Object.keys(custom.columns).filter((name) => name !== 'smp_InternalNote');
+  const names = Object.keys(custom.columns).filter((name) => name !== 'smp_InternalNote' && name !== 'smp_FlowKey');
   // A page binds a lookup by its navigation property, and the portal compares that name with its letter case. Reading it
   // takes the name in lower case, so a lookup is listed in both.
   return [...[`${table}id`, custom.name, ...names, 'statecode', 'statuscode', 'smp_case_smp_tag'].map((name) => name.toLowerCase()),
@@ -245,8 +247,8 @@ export const accounts = [
 // roles: portal -> explicitly assigned web roles. Everyone signed in also has "Authenticated Users".
 // mapped: the contact has visited the portal with enhanced authorization, so its Dataverse user exists from the start.
 export const contacts = [
-  { key: 'ada', n: 1, first: 'Ada', last: 'Lindqvist', account: 2, roles: { customers: ['Case Manager', 'Order Desk'] },
-    note: 'Manages the cases of Fernhollow North, follows the parent chain to its work orders and imports its orders.' },
+  { key: 'ada', n: 1, first: 'Ada', last: 'Lindqvist', account: 2, roles: { customers: ['Case Manager', 'Order Desk', 'Notice Publisher'] },
+    note: 'Manages the cases of Fernhollow North, follows the parent chain to its work orders, imports its orders and announces maintenance.' },
   { key: 'bram', n: 2, first: 'Bram', last: 'Okafor', account: 2, roles: { customers: ['Case Reader', 'Order Approver'] },
     note: 'Reads the cases of Fernhollow North, changes only his own, and approves imports of orders.' },
   { key: 'cleo', n: 3, first: 'Cleo', last: 'Marchetti', account: 4, roles: {},
@@ -520,7 +522,7 @@ export const portals = {
   customers: {
     prefix: 'c1000000', name: 'Fernhollow Customers', dataModel: 'standard', authorization: 0,
     roles: ['Case Manager', 'Case Reader', 'Case Auditor', 'Coordinator', 'Auditor', { name: 'Legacy Reader', inactive: true },
-      'Order Desk', 'Order Approver', 'Follower'],
+      'Order Desk', 'Order Approver', 'Follower', 'Notice Publisher'],
     permissions: [
       ...shared,
       permission('Account cases read', 'smp_case', 'Account', 'R', ['Case Reader', 'Case Manager'],

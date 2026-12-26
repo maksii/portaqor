@@ -19,10 +19,10 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
 
         // Within five minutes nobody asks Dataverse.
         await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(4));
-        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel")).Status);
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued)).Status);
 
         await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(6));
-        var (status, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry");
+        var (status, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
         Assert.StartsWith("Not now: Dataverse does not answer", message, StringComparison.Ordinal);
         Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
@@ -52,7 +52,7 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         await using var second = await site.Product.StartAnotherAsync();
         var later = site.Browser(second);
         later.Session = browser.Session;
-        Assert.Equal(HttpStatusCode.OK, (await later.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry")).Status);
+        Assert.Equal(HttpStatusCode.OK, (await later.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 })).Status);
     }
 
     /// <summary>Ending a session needs the database only. Somebody who leaves a shared computer must be able to, whatever else is away.</summary>
@@ -97,7 +97,7 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         var (status, _, text) = await browser.OpenAsync("/admin/jobs");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
         Assert.Contains("the database or Dataverse does not answer", text, StringComparison.Ordinal);
-        var (refused, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel");
+        var (refused, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, refused);
         Assert.Contains("Nothing was changed", message, StringComparison.Ordinal);
         (status, _, text) = await site.Browser().OpenAsync("/admin/sign-in");
@@ -105,7 +105,7 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         Assert.Contains("Nobody new can sign in", text, StringComparison.Ordinal);
 
         database.IsAway = false;
-        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel")).Status);
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued)).Status);
     }
 
     [Fact]
@@ -134,7 +134,7 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         site.Dataverse.Link("systemuserroles_association", user, site.Dataverse.Role("Portaqor Viewer").Id);
 
         await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(5.1));
-        Assert.Equal(HttpStatusCode.Forbidden, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel")).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued)).Status);
         Assert.Equal("viewer", await site.Source.ScalarAsync<string>("SELECT role FROM portaqor.staff_session"));
 
         site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Viewer").Id);

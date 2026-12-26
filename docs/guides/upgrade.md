@@ -26,6 +26,11 @@ Install a later version without downtime, with two or more instances. Read the [
 Stored jobs still run. When a job's input changes, raise its [version](../contracts.md#versions-of-a-job). `check` warns
 about renamed settings. On Azure, follow [the Azure steps](../../deploy/azure/README.md#deploy).
 
+Before enabling handlers that call `SendToOthersAsync` or `BroadcastAsync`, upgrade every API instance and register
+the same [message types](../contracts.md#live-updates) on each. Older instances skip these events. Both arrive
+through the existing `onMessage` callback. Update the browser client before using `follow({ messages: true }, …)`
+or passing `onMessage` to `job.finished`.
+
 ## Going back
 
 Deploy the previous version the same way. If you uploaded a newer browser client, put the old file back first. If the

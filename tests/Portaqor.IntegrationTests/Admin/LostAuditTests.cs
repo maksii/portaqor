@@ -17,7 +17,7 @@ public sealed class LostAuditTests(PostgresFixture postgres)
         await using var cut = new CutConnection(database.Port);
         database.Port = cut.Port;
         await using var site = await StaffSite.StartAsync(postgres, database: database.ConnectionString);
-        await StoredWorld.AddAsync(site.Source);
+        await StoredWorld.AddAsync(site.Source, site.Product.Services);
         var browser = await site.SignInAsync(StaffSite.Ana);
 
         foreach (var (address, body, name) in StaffChanges.All)

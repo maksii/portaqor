@@ -13,6 +13,15 @@ What Portaqor checks, what you do before you go live, and what it cannot protect
 
 Jobs, live updates and files have rules of their own.
 
+## Your own endpoints
+
+[Verifying a portal identity](../contracts.md#verify-a-portal-identity) tells you who holds a signed token for the site
+you chose. A disabled contact can still have a valid token. The verifier never checks contact status, roles or permissions.
+
+On your own route, deny access unless your policy allows the action and the specific data. Check contact status when
+required. Set up CORS and preflight for the portal origin, request limits, validation and audit on that route. Keep the
+token out of URLs and logs. Registered Portaqor operations still run their own checks.
+
 ## Before you go live
 
 ### Portal

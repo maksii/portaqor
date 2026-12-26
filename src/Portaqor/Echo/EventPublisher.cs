@@ -38,16 +38,18 @@ internal sealed class EventPublisher : IEventPublisher
         PageEventKind.Changed => EventKinds.Changed,
         PageEventKind.State => EventKinds.State,
         PageEventKind.Message => EventKinds.Message,
+        PageEventKind.Others => EventKinds.Others,
         // Their events need the version of the job, so the statements that change a job write them.
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "The statements for jobs write their own events."),
     };
 }
 
-/// <summary>The kinds in the table <c>event</c>. They are also the names of the events that a page gets.</summary>
+/// <summary>The kinds in the table <c>event</c>. Others is delivered as message after the sender is excluded.</summary>
 internal static class EventKinds
 {
     public const string Job = "job";
     public const string Changed = "changed";
     public const string State = "state";
     public const string Message = "message";
+    public const string Others = "others";
 }

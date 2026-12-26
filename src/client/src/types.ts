@@ -88,6 +88,8 @@ export interface Scope {
 
 /** What a page wants to follow. */
 export interface Topics {
+  /** Keep receiving contact messages and site broadcasts even without jobs or scopes. Signed-in pages only. */
+  messages?: boolean | undefined;
   /** Jobs, as IDs or as {@link Job}. A visitor's job must be a {@link Job} with its key, and followed alone. */
   jobs?: readonly (string | Job)[] | undefined;
   /** Scopes, at most 50 topics for a whole page together with the jobs, unless the server is set otherwise. */
@@ -112,7 +114,7 @@ export interface StateChange extends Change {
 export interface Message<TData = unknown> {
   /** Registered name of the message type. */
   type: string;
-  /** Name of the scope, unless the message was sent to one contact. */
+  /** Name of the scope, absent for contact messages and site broadcasts. */
   scope?: string;
   /** Key of the scope. */
   key?: string;

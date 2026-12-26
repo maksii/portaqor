@@ -10,6 +10,13 @@ namespace Portaqor.Traverse;
 internal sealed record StoredContext(
     IReadOnlyDictionary<string, string> Information, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EventId = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScheduleRun? Schedule { get; init; }
+
+    /// <summary>A child inherits the originator but does not count as its own schedule occurrence.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ScheduleChild { get; init; }
+
     public static StoredContext Empty { get; } = new(new Dictionary<string, string>());
 
     public byte[] Write() => NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(this, PortaqorJson.Plain));

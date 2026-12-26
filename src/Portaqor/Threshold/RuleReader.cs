@@ -5,14 +5,15 @@ using static Portaqor.Threshold.RuleAnswer;
 namespace Portaqor.Threshold;
 
 /// <summary>Translates a rule into the rows that it allows to a caller.</summary>
-internal sealed class RuleReader(AccessFacts facts, BaselineCompiler baseline, RecordFilters filters, EvaluatorRunner evaluators, ITableCatalog catalog, TimeProvider time)
+internal sealed partial class RuleReader(
+    AccessFacts facts, BaselineCompiler baseline, RecordFilters filters, EvaluatorRunner evaluators, ITableCatalog catalog, TimeProvider time,
+    QueryPlanner planner, IApplicationConnection application)
 {
     /// <summary>
     /// Stands for Append on the parent of a new row, written as a predicate about the new row. Never leaves this class. An access path is asked for
     /// Create instead, because that already means "below an allowed parent".
     /// </summary>
     private const Privilege ParentAppend = (Privilege)int.MinValue;
-
 
     private static readonly Privilege[] Each = [Privilege.Read, Privilege.Create, Privilege.Write, Privilege.Delete, Privilege.Append, Privilege.AppendTo];
 
@@ -59,14 +60,15 @@ internal sealed class RuleReader(AccessFacts facts, BaselineCompiler baseline, R
         if (question.Caller.Refusal is { } refusal) return Refuse(refusal);
         if (question.Table is null) return await AskAsync(question.Rule, Privilege.None, question, cancellationToken);
         if (question.Privileges is Privilege.None) return Refuse("No privilege is named for the row.");
+        if ((question.Privileges & ~DataRules.KnownPrivileges) != 0) return Refuse("An unknown privilege is named for the row.");
         var rows = new List<RowPredicate>(4);
         foreach (var privilege in Each)
         {
             if (!question.Privileges.HasFlag(privilege)) continue;
             var answer = await AskAsync(question.Rule, privilege, question, cancellationToken);
-            if (answer.IsNothing) return answer;
-            // Another part of the rule still allows some rows, and nobody could see that the list is too short.
+            // Another branch may allow only a subset, even an empty one. Never return that as a complete list.
             if (question is { Kind: TargetKind.List, Evaluations.Overflow: { } overflow } && answer.Where is not RowPredicate.EveryRow) return Refuse(overflow);
+            if (answer.IsNothing) return answer;
             rows.Add(answer.Where);
         }
 
@@ -87,7 +89,7 @@ internal sealed class RuleReader(AccessFacts facts, BaselineCompiler baseline, R
         {
             BaselineRule => BaselineAsync(privilege, question, cancellationToken),
             PathRule path => PathAsync(path, privilege is ParentAppend ? Privilege.Create : question.ForPath(privilege), question, cancellationToken),
-            CustomRule custom => CustomAsync(custom, question, cancellationToken),
+            CustomRule custom => CustomAsync(custom, privilege, question, cancellationToken),
             RolesRule roles => new(caller.Model is { } model && roles.Names.Any(name => model.HasRole(caller.Roles, name)) ? Yes : Refuse($"The caller has none of the web roles {string.Join(", ", roles.Names)}.")),
             SignedInRule => new(caller.ContactId is not null ? Yes : Refuse("Nobody is signed in.")),
             SystemsRule => new(caller.IsSystem ? Yes : Refuse("The caller is neither a system nor a schedule.")),
@@ -244,7 +246,7 @@ internal sealed class RuleReader(AccessFacts facts, BaselineCompiler baseline, R
         var (path, problems) = await facts.PathAsync(caller.Environment, rule.Name, cancellationToken);
         if (path is null) return Refuse($"The access path '{rule.Name}' cannot be used: {string.Join(' ', problems)}");
         if (path.Target.Name != table) return Refuse($"The access path '{path.Name}' leads to '{path.Target.Name}' and not to '{table}'.");
-        if (!path.Allows.HasFlag(privilege)) return Refuse($"The access path '{path.Name}' does not allow {privilege}.");
+        if (!path.Allows.HasFlag(privilege)) return NoRight($"The access path '{path.Name}' does not allow {privilege}.");
 
         var rows = RowPredicate.Equal(path.Levels[0].Link.Up.PrimaryKey, contactId);
         var first = path.LevelsReadFirst();
@@ -305,16 +307,30 @@ internal sealed class RuleReader(AccessFacts facts, BaselineCompiler baseline, R
         return RowPredicate.AnyOf(itself, RowPredicate.In(level.Hierarchy!, [.. parents.Select(parent => (object)parent)]));
     }
 
-    private async ValueTask<RuleAnswer> CustomAsync(CustomRule rule, RuleQuestion question, CancellationToken cancellationToken)
+    private async ValueTask<RuleAnswer> CustomAsync(CustomRule rule, Privilege privilege, RuleQuestion question, CancellationToken cancellationToken)
     {
-        string? key = null;
-        if (question.Table is { } table)
+        if (!question.Evaluations.TryGet(rule, out var answer))
         {
-            key = (await catalog.FindAsync(question.Caller.Environment, table, cancellationToken))?.PrimaryKey;
-            if (key is null) return Refuse($"The table '{table}' does not exist.");
+            string? key = null;
+            if (question.Table is { } table)
+            {
+                key = (await catalog.FindAsync(question.Caller.Environment, table, cancellationToken))?.PrimaryKey;
+                if (key is null) return Refuse($"The table '{table}' does not exist.");
+            }
+
+            RuleAdvice? advice = null;
+            if (rule.Advice is { } check)
+            {
+                (advice, var fault) = await AdviceAsync(check, question, key, cancellationToken);
+                if (advice is null) return Refuse(fault!);
+            }
+
+            answer = await evaluators.AskAsync(rule, question, key, advice, cancellationToken);
         }
 
-        return await evaluators.AskAsync(rule, question, key, cancellationToken);
+        // Advice used the stored filters. When the consumer follows it, reapply the original rule in this branch,
+        // including the mapped user's permissions. The outcome alone would lose the row filter.
+        return answer.FollowRule ? await AskAsync(rule.Advice!, privilege, question, cancellationToken) : answer;
     }
 }
 

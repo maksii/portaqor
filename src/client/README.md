@@ -132,7 +132,7 @@ The job continues on the server when the page closes.
 | --- | --- |
 | `id`, `key` | The key exists only for a visitor's job |
 | `state()` | Current [state](../../docs/contracts.md#job-states), progress, data and result |
-| `finished(onState, { signal })` | Follows the job and returns its final state, also when it failed |
+| `finished(onState, { signal, onMessage })` | Follows the job and returns its final state, also when it failed. Optional `onMessage` receives messages on that stream |
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |
 | `cancel()` | Asks the job to stop |
 
@@ -170,7 +170,11 @@ opens only this job. To follow it after a reload, keep `job.id` and `job.key`, f
 </script>
 ```
 
-`follow` takes `jobs` and `scopes`, at least one and at most 50 per page, and returns a subscription with `close()`.
+`follow` takes up to 50 jobs and scopes per page and returns a subscription with `close()`.
+A signed-in page with no jobs or scopes can use `portaqor.follow({ messages: true }, { onMessage })` for contact
+messages and public notices. With `messages: true` the subscription continues even if all requested topics are refused.
+Each subscription receives site broadcasts, including a visitor following a job with its key. Handle each notice
+in one place on the page. On reconnect a notice can arrive again.
 
 | Handler | Called when |
 | --- | --- |
@@ -178,7 +182,7 @@ opens only this job. To follow it after a reload, keep `job.id` and `job.key`, f
 | `onReset()` | Changes may have been missed. Read again |
 | `onChanged({ scope, key })` | The record has changed. Read it |
 | `onState({ name, scope, key })` | Shared state has changed, for example who is typing. Read it |
-| `onMessage({ type, scope, key, data })` | The server has sent a message. It can arrive twice |
+| `onMessage({ type, scope, key, data })` | The server has sent a message. Contact messages and site broadcasts omit `scope` and `key` |
 | `onJob(state)` | At the start and after every change of a job |
 | `onMode(mode)` | `live`, `polling` (every 5 seconds), `connecting` or `paused` |
 | `onRefused(topics)` | Not allowed, or it does not exist. The other topics continue |

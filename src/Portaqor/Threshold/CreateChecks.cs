@@ -166,7 +166,7 @@ internal sealed class CreateChecks(
             }
 
             // The table permissions and access paths have looked at the parent. A rule about the caller alone has not.
-            var exists = Parent is { } above && !data.Rule.Contains<BaselineRule>() && !data.Rule.Contains<PathRule>()
+            var exists = Parent is { } above && (_asksEachRow || (!data.Rule.Contains<BaselineRule>() && !data.Rule.Contains<PathRule>()))
                 && await catalog.FindAsync(caller.Environment, above.Table, cancellationToken) is { } up ? new RowQuestion(up.Name, up.PrimaryKey, above.Id, RowPredicate.Everything) : null;
             var refusal = ways.Count > 0 ? null : allowed.Count > 0 ? secured : answer.Refused.Reason;
             return new NewRow(table, values, unset, ways, exists, candidates, refusal, evaluations);

@@ -21,7 +21,7 @@ public sealed class DataverseMessageTests
         var message = Read(Body());
 
         Assert.Equal((Organization, 1, Person), (message.OrganizationId, message.Depth, message.InitiatingUserId));
-        Assert.Equal(("Update", new RowReference("smp_case", Row), new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero)), (message.Change.Message, message.Change.Row, message.Change.OccurredAt));
+        Assert.Equal(("Update", new RowReference("smp_case", Row), new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero)), (message.Change!.Message, message.Change.Row, message.Change.OccurredAt));
         Assert.Equal(["smp_title", "modifiedonbehalfby"], message.Change.Columns);
         Assert.Equal($"{Organization:D}|{Operation:D}|{Step:D}|Update|{Row:D}", message.EventId);
     }
@@ -46,7 +46,7 @@ public sealed class DataverseMessageTests
     [InlineData("/Date(1798020000000+0200)/", 1798020000000)]
     [InlineData("/Date(1798020000000-0500)/", 1798020000000)]
     public void A_date_is_read_in_its_old_form(string text, long expected) =>
-        Assert.Equal(expected, Read(Body(body => body["OperationCreatedOn"] = text)).Change.OccurredAt.ToUnixTimeMilliseconds());
+        Assert.Equal(expected, Read(Body(body => body["OperationCreatedOn"] = text)).Change!.OccurredAt.ToUnixTimeMilliseconds());
 
     [Theory]
     [InlineData("2026-12-22T10:00:00Z")]
@@ -83,7 +83,7 @@ public sealed class DataverseMessageTests
             body["InputParameters"] = new JsonArray(new JsonObject { ["key"] = "Target", ["value"] = new JsonObject { ["LogicalName"] = "contact", ["Id"] = other } });
         }));
 
-        Assert.Equal(new RowReference("contact", other), message.Change.Row);
+        Assert.Equal(new RowReference("contact", other), message.Change!.Row);
         Assert.Empty(message.Change.Columns);
     }
 
@@ -112,7 +112,12 @@ public sealed class DataverseMessageTests
         IsInvalid(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(Body()).Replace("\"Depth\":1", "\"Depth\":1,\"Depth\":2", StringComparison.Ordinal)));
     }
 
-    private static DataverseMessage Read(byte[] body) => DataverseMessage.Read(body);
+    private static DataverseMessage Read(byte[] body)
+    {
+        var message = DataverseMessage.Read(body);
+        Assert.NotNull(message.Change);
+        return message;
+    }
 
     private static void IsInvalid(byte[] body) => Assert.Equal(ErrorCode.Invalid, Assert.Throws<PortaqorException>(() => Read(body)).Code);
 

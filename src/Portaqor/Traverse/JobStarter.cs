@@ -43,6 +43,7 @@ internal sealed class JobStarter(IDatabase database, PortaqorSettings settings) 
         var isPublic = originator.Kind is OriginatorKind.Visitor;
         if (isPublic && start.VisitorKeyHash is null) throw new InvalidOperationException("A visitor needs a key to start a job, or nobody could follow it.");
         if (start.CheckLimit) AddLimit(work, site, originator);
+        var context = new StoredContext(start.Information, start.EventId) { ScheduleChild = originator.Kind == OriginatorKind.Schedule };
         List<NpgsqlParameter> parameters =
         [
             DbValue.Of(start.Id), DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(start.Type), DbValue.Of(start.Version),
@@ -50,7 +51,7 @@ internal sealed class JobStarter(IDatabase database, PortaqorSettings settings) 
             DbValue.Of(isPublic), DbValue.Bytes(isPublic ? start.VisitorKeyHash : null),
             DbValue.Of(start.Delay), DbValue.Of(start.MaxFailures), DbValue.Of(start.Reference), DbValue.Of(start.TraceId),
             DbValue.Of(start.Record?.Table), DbValue.Of(start.Record?.Id), DbValue.Of(start.FileId),
-            DbValue.Json(new StoredContext(start.Information, start.EventId).Write()), DbValue.Json(start.Input),
+            DbValue.Json(context.Write()), DbValue.Json(start.Input),
         ];
         if (start.EventKeyHash is { } key) parameters.Add(DbValue.Bytes(key));
         work.Add(WorkPhase.Write, start.EventKeyHash is null ? Insert : InsertForEvent, parameters);

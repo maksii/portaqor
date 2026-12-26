@@ -1,6 +1,6 @@
 // Case list with live updates, and one case in a dialog: form, files and comments.
 import { saveFile } from '/portaqor-client.js';
-import { create, element, explain, once, portaqor, renew, signedIn, submit } from '/sample.js';
+import { create, element, explain, followPage, once, portaqor, renew, signedIn, submit } from '/sample.js';
 
 const dialog = element('case'), form = element('case-form'), search = element('search');
 
@@ -10,7 +10,7 @@ const asked = {};
 /** Ask before a question of the kind; what it returns says later whether the answer is still the newest of the case that is shown. */
 function question(kind) {
   const mine = (asked[kind] = (asked[kind] ?? 0) + 1), at = opened;
-  return () => mine === asked[kind] && at === opened;
+  return () => dialog.open && mine === asked[kind] && at === opened;
 }
 
 // ---------------------------------------------------------------- list
@@ -58,7 +58,15 @@ async function showList() {
   await readList();
   listUpdates?.close();
   const scopes = shown.slice(0, 49).map((row) => ({ name: 'case', key: row.smp_caseid }));
-  if (scopes.length) listUpdates = portaqor.follow({ scopes }, { onReady: readList, onChanged: readList, onReset: readList });
+  if (!scopes.length) return;
+  // One reconnect can refuse many scopes at once. Read the list once for the whole answer.
+  let queued = false;
+  const refresh = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; readList(); });
+  };
+  listUpdates = portaqor.follow({ scopes }, { onReady: refresh, onChanged: refresh, onReset: refresh, onRefused: refresh });
 }
 
 search.addEventListener('submit', (event) => { event.preventDefault(); shown = []; pages = 1; showList(); });
@@ -71,6 +79,8 @@ let caseId, version, updates, edited;
 const lock = (locked) => { form.elements.title.readOnly = form.elements.description.readOnly = locked; };
 
 async function open(id) {
+  updates?.close();
+  updates = undefined;
   opened++;
   caseId = id;
   form.reset();
@@ -83,14 +93,43 @@ async function open(id) {
   element('case-heading').textContent = id ? 'Case' : 'New case';
   element('case-notes').hidden = !id;
   if (id) element('case-notes').querySelector('a').href = `/case-notes?id=${encodeURIComponent(id)}`;
+  element('delete-case').hidden = true;
+  element('case-account').hidden = true;
+  form.elements.account.replaceChildren();
   if (!dialog.open) dialog.showModal();
-  if (!id) return;
+  if (!id) return readAccounts();
   const read = () => Promise.all([readCase(), readFiles(), readComments()]);
-  updates = portaqor.follow({ scopes: [{ name: 'case', key: id }] },
-    { onReady: read, onReset: read, onChanged: read, onMessage: readComments, onRefused: () => show('case-message', { code: 'denied' }) });
+  updates = followPage({ name: 'case', key: id }, 'case.opened', { caseId: id }, {
+    onReady: read, onReset: read, onChanged: read,
+    onMessage: ({ type }) => { if (type === 'comment') readComments(); },
+    onRefused: unavailable,
+  });
 }
 
 const show = (name, error) => { element(name).textContent = explain(error); };
+
+async function readAccounts() {
+  const current = question('accounts');
+  try {
+    const { items } = await portaqor.run('account.list', {});
+    if (!current() || !items.length) return;
+    // Read access alone does not grant permission to create a case under an account.
+    form.elements.account.replaceChildren(create('option', { value: '' }, 'Personal case'),
+      ...items.map((row) => create('option', { value: row.accountid }, row.name)));
+    element('case-account').hidden = false;
+  } catch (error) {
+    if (current() && error.code !== 'denied') show('case-message', error);
+  }
+}
+
+// The case has disappeared or this contact has lost access. Other tabs can still have its editor open.
+function unavailable() {
+  updates?.close();
+  form.reset();
+  for (const name of ['files', 'comments']) element(name).replaceChildren();
+  dialog.close();
+  readList();
+}
 
 async function readCase() {
   const current = question('case');
@@ -104,9 +143,14 @@ async function readCase() {
     }
     if (version === undefined) lock(false);
     version = row['@version'];
+    element('delete-case').hidden = !version;
     form.elements.title.value = row.smp_title ?? '';
     form.elements.description.value = row.smp_description ?? '';
-  } catch (error) { if (current()) show('case-message', error); }
+  } catch (error) {
+    if (!current()) return;
+    if (error.code === 'denied') unavailable();
+    else show('case-message', error);
+  }
 }
 
 /**
@@ -115,13 +159,8 @@ async function readCase() {
  */
 function inDialog(target, message, busy, work) {
   let at = opened;
-  return submit(target, element(message), busy, async () => {
-    const gone = () => at !== opened;
-    try {
-      const said = await work(gone, () => { at = opened; });
-      return gone() ? '' : said;
-    } catch (error) { if (!gone()) throw error; }
-  });
+  const current = () => dialog.open && at === opened;
+  return submit(target, element(message), busy, () => work(() => !current(), () => { at = opened; }), current);
 }
 
 form.addEventListener('input', () => { edited = true; });
@@ -142,7 +181,10 @@ form.addEventListener('submit', (event) => {
         if (!gone()) lock(false);
       }
     } else {
-      const { id } = await portaqor.run('case.create', { title, description });
+      const accountId = form.elements.account.value;
+      const { id } = accountId
+        ? await portaqor.run('case.create-for-account', { accountId, title, description })
+        : await portaqor.run('case.create', { title, description });
       if (!gone()) {
         open(id);
         stay();
@@ -152,10 +194,27 @@ form.addEventListener('submit', (event) => {
     return 'Saved.';
   });
 });
+element('delete-case').addEventListener('click', () => {
+  if (!caseId || !version || form.querySelector('[aria-disabled="true"]')) return;
+  if (!window.confirm(`Delete ${element('case-heading').textContent} and its related records? This cannot be undone.`)) return;
+  inDialog(form, 'case-message', 'Deleting…', async (gone) => {
+    lock(true);
+    try {
+      await portaqor.run('case.delete', { caseId, version });
+      if (!gone()) dialog.close();
+      await showList();
+    } finally {
+      if (!gone()) lock(false);
+    }
+  });
+});
 element('close').addEventListener('click', () => dialog.close());
 dialog.addEventListener('close', () => {
+  // The event is queued. A new visit may already have replaced the one that closed.
+  if (dialog.open) return;
   opened++;
   updates?.close();
+  updates = undefined;
   // The browser gives the focus back to the button that opened the dialog, unless the list was built again meanwhile.
   // Then the focus is nowhere: on the body, or still inside the closed dialog until the browser notices.
   const focused = document.activeElement;
@@ -227,4 +286,12 @@ commentForm.addEventListener('submit', (event) => {
 });
 
 element('new').addEventListener('click', () => open());
+const announce = element('announce');
+announce?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  submit(announce, element('sent'), 'Sending…', async () => {
+    await portaqor.run('maintenance.announce', { minutes: announce.elements.minutes.valueAsNumber });
+    return 'Notice sent.';
+  });
+});
 if (signedIn) showList();

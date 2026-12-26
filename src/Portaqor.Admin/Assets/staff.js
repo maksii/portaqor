@@ -72,7 +72,10 @@ document.addEventListener('click', event => {
 dialog?.addEventListener('click', event => {
   if (!(event.target instanceof HTMLButtonElement)) return;
   dialog.close();
-  if (event.target.value === 'yes') send(asked.dataset.post, {}, asked);
+  if (event.target.value === 'yes') {
+    const { post, state, attempt, revision, schedule } = asked.dataset;
+    send(post, revision === undefined ? { schedule } : { state, attempt: Number(attempt), revision: Number(revision) }, asked);
+  }
 });
 document.addEventListener('submit', event => {
   const address = event.target.dataset.post;

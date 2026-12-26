@@ -59,6 +59,28 @@ test('a page is told when to read, and then gets every kind of event', async () 
   ]);
 });
 
+test('a signed-in page can follow messages alone, even after another topic is refused', async () => {
+  const client = connect();
+  assert.throws(() => client.follow({}, {}), { code: 'invalid' });
+  assert.throws(() => connect({ clientId: undefined }).follow({ messages: true }, {}), { code: 'invalid' });
+  const { log, close } = record(client, { messages: true });
+  await until(() => log.includes('ready'));
+  assert.deepEqual(fake.lastStream.call.json, { jobs: [], scopes: [], after: null });
+  fake.lastStream.send('message', { type: 'maintenance', data: { minutes: 5 } }, '7');
+  await until(() => log.length >= 3);
+  assert.equal(log.at(-1), 'message {"type":"maintenance","data":{"minutes":5}}');
+  fake.onStream = stream => stream.send('ready', { refused: [0] }, '8');
+  const mixed = record(client, { scopes, messages: true });
+  await until(() => mixed.log.includes('ready'));
+  assert.ok(mixed.log.includes(`refused ${JSON.stringify(scopes)}`));
+  assert.equal(fake.lastStream.call.json.after, '7');
+  close();
+  fake.lastStream.send('message', { type: 'maintenance', data: { minutes: 3 } }, '9');
+  await until(() => mixed.log.at(-1) === 'message {"type":"maintenance","data":{"minutes":3}}');
+  mixed.close();
+  await until(() => fake.lastStream.closed);
+});
+
 test('characters cut in the middle and other line breaks arrive whole', async () => {
   const { log } = record(connect());
   await until(() => log.includes('ready'));
@@ -200,6 +222,22 @@ test('a job can be followed to its end with one call', async () => {
   fake.lastStream.send('job', { id: started.id, state: 'succeeded', version: 4 }, '4');
   assert.deepEqual((await finished).result, { rows: 3 });
   assert.deepEqual(seen, ['queued ', 'waiting approval', 'running ', 'succeeded ']);
+  await until(() => fake.lastStream.closed);
+});
+
+test('a visitor receives broadcasts on the stream that follows a job to its end', async () => {
+  const visitor = connect({ clientId: undefined });
+  const started = await visitor.startJob('case.report');
+  const messages: string[] = [];
+  const finished = started.finished(undefined, { onMessage: message => messages.push(message.type) });
+  await until(() => fake.streams.length === 1);
+  fake.lastStream.send('message', { type: 'maintenance', data: {} }, '2');
+  await until(() => messages.length > 0);
+  fake.jobs.set(started.id, { id: started.id, state: 'succeeded', version: 2 });
+  fake.lastStream.send('job', { id: started.id, state: 'succeeded', version: 2 }, '3');
+  assert.equal((await finished).state, 'succeeded');
+  assert.deepEqual(messages, ['maintenance']);
+  assert.equal(fake.streams.length, 1);
   await until(() => fake.lastStream.closed);
 });
 

@@ -2,7 +2,7 @@ import type { Client } from './client.ts';
 import { PortaqorError } from './errors.ts';
 import type { CallLimits, Read, Request } from './transport.ts';
 import { readRecord } from './transport.ts';
-import type { CallOptions, JobState, JobStateName, WorkOptions } from './types.ts';
+import type { CallOptions, FollowHandlers, JobState, JobStateName, WorkOptions } from './types.ts';
 
 /** How a job sends its calls. */
 export type JobCall = <T>(request: Request, limits: CallLimits, read: Read<T>) => Promise<T>;
@@ -55,11 +55,12 @@ export class Job<TResult = unknown> {
 
   /**
    * Follows the job until it ends and returns its final state, also when the job failed or was cancelled.
+   * Use onMessage for site broadcasts and contact messages while the job is followed.
    * Rejects only when the page cannot follow the job any longer.
    */
   finished(
     onState?: (state: JobState<TResult>) => void,
-    options: { signal?: AbortSignal | undefined } = {},
+    options: { signal?: AbortSignal | undefined; onMessage?: FollowHandlers['onMessage'] } = {},
   ): Promise<JobState<TResult>> {
     const { signal } = options;
     return new Promise<JobState<TResult>>((resolve, reject) => {
@@ -67,6 +68,7 @@ export class Job<TResult = unknown> {
       const subscription = this.#client.follow(
         { jobs: [this] },
         {
+          ...(options.onMessage && { onMessage: options.onMessage }),
           onJob: state => {
             const current = state as JobState<TResult>;
             if (isFinal(current.state)) {

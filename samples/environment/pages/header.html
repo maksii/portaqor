@@ -7,4 +7,5 @@
     {% if user %}Signed in as {{ user.fullname | escape }}. <a href="/Account/Login/LogOff?returnUrl=/status">Sign out</a>
     {% else %}Not signed in.{% endif %}
   </p>
+  <p role="status" data-maintenance data-private></p>
 </header>

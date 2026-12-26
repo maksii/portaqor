@@ -33,6 +33,15 @@ dotnet run -c Release --project tests/Portaqor.Performance -- compare <result.js
 
 `final` takes `only=calls,save` to pick runs and `rehearsal=true` for short times.
 
+### Site broadcasts
+
+By default the fanout phase sends to the `news` scope. Set `env.Perf__Broadcast=true` to send the same messages with
+`BroadcastAsync` and keep the delivery and delay checks. Use `follow=none` to run without any explicit subscriptions.
+
+```bash
+dotnet run -c Release --project tests/Portaqor.Performance -- run streams instances=2 follow=none env.Perf__Broadcast=true
+```
+
 ## Pass or fail
 
 `run` fails when a value is more than 20% worse than in `accepted/<scenario>.json` (`margin=0.2`), when a value is missing, or when a target of the

@@ -55,16 +55,17 @@ internal sealed record StaffResult(string Message, Guid? JobId = null);
 /// </summary>
 internal sealed partial class StaffActions(
     AdminQueries queries, IJobControl jobs, IDeliveryControl deliveries, ILogSwitches switches, IAuditTrail audit, WorkUnits units, SiteRegistry sites,
-    Registrations registrations, IEnumerable<IWorkSource> work, TimeProvider time, ILogger<StaffActions> logger)
+    Registrations registrations, PortaqorSettings settings, IEnumerable<IWorkSource> work, TimeProvider time, ILogger<StaffActions> logger)
 {
     private const int LargestBody = 4096;
     private static readonly TimeSpan BodyTime = TimeSpan.FromSeconds(10);
 
     public IReadOnlyList<StaffAction> All =>
     [
-        new("/api/jobs/{id:guid}/cancel", "job.cancel", FindCancelAsync, "Nothing was changed: this job has already ended."),
-        new("/api/jobs/{id:guid}/retry", "job.retry", FindRetryAsync, "Nothing was changed: only a failed job can be started again, and this one is not failed now."),
-        new("/api/schedules/{name}/run", "schedule.run", FindScheduleAsync, "Nothing was started: the last job of this schedule has not ended yet."),
+        new("/api/jobs/{id:guid}/cancel", "job.cancel", FindCancelAsync, "Nothing was changed. The job changed state or someone already requested cancellation. Refresh to see its status."),
+        new("/api/jobs/{id:guid}/retry", "job.retry", FindRetryAsync, "Nothing was changed. Refresh the job and check whether it can still be retried. A scheduled job must wait for any active run to finish."),
+        new("/api/jobs/{id:guid}/resubmit", "job.resubmit", FindResubmitAsync, "Nothing was started. Refresh the job to check eligibility and whether another administrator already resubmitted it."),
+        new("/api/schedules/{name}/run", "schedule.run", FindScheduleAsync, "Nothing was started. A run is still active or the schedule has changed. Refresh the schedule before trying again."),
         new("/api/deliveries/{id:guid}/send", "webhook.send_again", FindDeliveryAsync, "Nothing was changed: this message is still being sent, or its receiver or site is not in the configuration any more."),
         new("/api/endpoints/{site}/{name}/resume", "webhook.resume", FindEndpointAsync, "Nothing was changed: this receiver is not paused."),
         new("/api/logging", "log.detail", FindNewSwitchAsync, "Nothing was changed."),
@@ -112,6 +113,18 @@ internal sealed partial class StaffActions(
         {
             return await RefuseAsync(StatusCodes.Status400BadRequest, "Nothing was changed: the request is not valid.", AuditOutcome.Failed);
         }
+        catch (PortaqorException exception) when (exception.Code == ErrorCode.Denied)
+        {
+            return await RefuseAsync(StatusCodes.Status403Forbidden, "Nothing was started. The original contact no longer has access.", AuditOutcome.Denied);
+        }
+        catch (PortaqorException exception) when (exception.Code == ErrorCode.Limited)
+        {
+            return await RefuseAsync(StatusCodes.Status429TooManyRequests, "Nothing was started. The contact has too many unfinished jobs. Wait for one to finish.", AuditOutcome.Failed);
+        }
+        catch (PortaqorException exception) when (exception.Code == ErrorCode.Unavailable)
+        {
+            return await RefuseAsync(StatusCodes.Status503ServiceUnavailable, "Nothing was changed. A dependency is unavailable. Try again later.", AuditOutcome.Failed);
+        }
         catch (CommitUnknownException)
         {
             LogUnknown(logger, staff.ObjectId, action.Name, (change.Environment ?? sites.Primary).Name, change.Site ?? "-", staff.By);
@@ -145,26 +158,55 @@ internal sealed partial class StaffActions(
         };
     }
 
-    private async Task<StaffChange?> FindCancelAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => await JobAsync(http, (unit, id, by) =>
+    private Task<StaffChange?> FindCancelAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, (unit, id, by, _) =>
     {
+        var attempt = JobNumber(body, "attempt");
+        var state = Field(body, "state");
+        if (state is not ("queued" or "running" or "waiting")) throw Wrong("state", "Refresh this job before you try again.");
+        // Progress changes the revision. Only a new attempt, state or cancellation invalidates the question.
+        unit.Add(WorkPhase.JobRow,
+            """
+            SELECT portaqor.require((SELECT true FROM portaqor.job
+                                      WHERE id = $1 AND state = $2 AND attempt = $3 AND cancel_requested_at IS NULL
+                                        FOR NO KEY UPDATE), 'PQ004')
+            """,
+            [DbValue.Of(id), DbValue.Of(state), DbValue.Of(attempt)]);
         jobs.Cancel(unit, id, by);
-        return "The job is cancelled. One that runs right now stops at its next step.";
+        return Task.FromResult(new StaffResult(state == "running" ? "Cancellation requested. The running job may still finish." : "The job is cancelled."));
     }, cancellationToken);
 
-    private async Task<StaffChange?> FindRetryAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => await JobAsync(http, (unit, id, by) =>
+    private Task<StaffChange?> FindRetryAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, (unit, id, by, _) =>
     {
+        var revision = JobNumber(body, "revision");
+        // A second failure is a different decision, even if the state reads "failed" again.
+        // Ended jobs lose their file. A webhook must go through the delivery lock and keep its message ID.
+        unit.Add(WorkPhase.JobRow,
+            """
+            SELECT portaqor.require((SELECT true FROM portaqor.job
+                                      WHERE id = $1 AND revision = $2 AND file_id IS NULL AND NOT starts_with(job_type, 'webhook:')
+                                        AND (NOT is_public OR finished_at >= clock_timestamp() - $3)
+                                        FOR NO KEY UPDATE), 'PQ004')
+            """,
+            [DbValue.Of(id), DbValue.Of(revision), DbValue.Of(settings.Retention.VisitorJobKeys)]);
         jobs.Retry(unit, id, by);
-        return "The job starts again with its original input.";
+        return Task.FromResult(new StaffResult("The job is queued again with its original input."));
     }, cancellationToken);
 
-    private async Task<StaffChange?> JobAsync(HttpContext http, Func<UnitOfWork, Guid, string, string> run, CancellationToken cancellationToken)
+    private Task<StaffChange?> FindResubmitAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, async (unit, id, by, token) =>
+    {
+        var child = await jobs.ResubmitAsync(unit, id, JobNumber(body, "revision"), by, token);
+        return new StaffResult("A new job was queued from the beginning.", child);
+    }, cancellationToken, $"Original job {RouteId(http):D}");
+
+    private async Task<StaffChange?> JobAsync(
+        HttpContext http, Func<UnitOfWork, Guid, string, CancellationToken, Task<StaffResult>> run, CancellationToken cancellationToken, string? note = null)
     {
         var id = RouteId(http);
         return await queries.FindJobAsync(id, cancellationToken) is { } job && sites.FindEnvironment(job.Text("environment")!) is { } environment
             ? new StaffChange
             {
                 Environment = environment, Site = job.Text("site"), JobId = id, Reference = job.Text("reference")!,
-                RunAsync = (unit, by, _) => Task.FromResult(new StaffResult(run(unit, id, by))),
+                Note = note, RunAsync = (unit, by, token) => run(unit, id, by, token),
             }
             : null;
     }
@@ -174,7 +216,19 @@ internal sealed partial class StaffActions(
             ? new StaffChange
             {
                 Environment = schedule.Sites[0].Environment, Site = schedule.Sites[0].Name, Note = $"Schedule {schedule.Name}",
-                RunAsync = (unit, _, _) => Task.FromResult(new StaffResult($"The schedule {schedule.Name} runs now.", jobs.RunSchedule(unit, schedule.Name))),
+                RunAsync = (unit, _, _) =>
+                {
+                    // Even a run that has already ended invalidates the old confirmation.
+                    var site = schedule.Sites[0];
+                    unit.Add(WorkPhase.Write,
+                        $"""
+                        SELECT portaqor.require((SELECT true FROM portaqor.schedule s
+                                                  WHERE s.environment = $1 AND s.site = $2 AND s.name = $3
+                                                    AND {AdminQueries.ScheduleSnapshot} = $4 FOR NO KEY UPDATE), 'PQ004')
+                        """,
+                        [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(schedule.Name), DbValue.Of(Field(body, "schedule") ?? "")]);
+                    return Task.FromResult(new StaffResult($"The schedule {schedule.Name} runs now.", jobs.RunSchedule(unit, schedule.Name)));
+                },
             }
             : null);
 
@@ -296,6 +350,10 @@ internal sealed partial class StaffActions(
 
     private static string? Field(JsonElement body, string name) =>
         body.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.String && value.GetString()!.Trim() is { Length: > 0 and <= 200 } text ? text : null;
+
+    private static int JobNumber(JsonElement body, string name) =>
+        body.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)
+            ? number : throw Wrong(name, "Refresh this job before you try again.");
 
     private static Guid RouteId(HttpContext http) => Guid.Parse((string)http.Request.RouteValues["id"]!);
 

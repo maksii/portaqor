@@ -18,6 +18,7 @@ Every registration needs a rule, otherwise the service does not start. If the ru
 | Portal permissions | `Rule.Baseline()` | Rows that web roles and table permissions give |
 | Access path | `Rule.Path(name)` | Rows reached from the contact through your tables |
 | Your code | `Rule.Custom<T>()` | What your class answers |
+| Your code with a permission check | `Rule.Advised<T>(rule)` | Your class sees the result and decides |
 | Caller | `Rule.Roles(...)`, `Rule.SignedIn()`, `Rule.Systems()` | Contacts with a web role, any contact, systems and schedules |
 
 Combine rules with `Rule.All` and `Rule.Any`. A caller rule alone opens **every row** of the table, so combine it with a row
@@ -93,7 +94,51 @@ public sealed record CloseCase(Guid CaseId);
 public sealed record CaseClosed;
 ```
 
-See the [reference](../contracts.md#rules) for every rule and [custom rules](../contracts.md#custom-rules).
+### When your application decides
+
+For a Portaqor operation, choose `Rule.Custom<T>()` to make your own decision after token and active-contact checks.
+For your own .NET endpoint, you can [verify a portal identity](../contracts.md#verify-a-portal-identity) and implement all
+authorization there. A valid token alone grants no access.
+
+Use `Rule.Advised<T>(rule)` when you want to see the permission check first. For example, a customer normally reads contracts
+through portal permissions. A separate delegation service can also grant that customer access to one specific contract.
+
+```csharp
+p.Operation<ReadContract, ContractView>("contract.delegated")
+    .OnRecord("smp_contract", input => input.ContractId, Privilege.Read)
+    .Allow(Rule.Advised<DelegatedRead>(Rule.Baseline()))
+    .Reads("smp_number")
+    .ReadOnly()
+    .Handle((context, _, cancel) => context.Record.ReadAsync<ContractView>(cancel));
+
+public sealed record Delegation(bool MayRead);
+
+public sealed class DelegatedRead : IAccessEvaluator
+{
+    public async Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancel)
+    {
+        if (question.Originator.ContactId is not { } contact || question.RecordId is not { } contract
+            || question.Table != "smp_contract" || question.Privilege != Privilege.Read)
+            return AccessAnswer.Deny("Only a single contract read is supported.");
+
+        if (question.Advice is not { Outcome: AdviceOutcome.InsufficientRights, MissingPrivilege: Privilege.Read })
+            return AccessAnswer.FollowRule();
+
+        var grant = await question.Service("contracts").GetFromJsonAsync<Delegation>(
+            $"delegations/{question.Site.Name}/{contact}/{contract}", cancel);
+        return grant?.MayRead == true ? AccessAnswer.AllowOnly(contract) : AccessAnswer.Deny("No delegation.");
+    }
+}
+```
+
+Configure the named `contracts` service for your environment. It must check the site, contact and contract together.
+The page receives the usual `denied` response if both checks refuse. A missing row and a row outside the filter look
+the same. Portaqor still checks that the row exists and limits the handler to declared columns.
+
+Use `FollowRule()` to keep the rule's row filter, including when it gives an empty list. Returning `AllowOnly` instead
+makes your code responsible for those IDs. To require both grants, use `Rule.All` with the two rules.
+
+See the [reference](../contracts.md#rules) for every rule and [optional rule checks](../contracts.md#optional-rule-checks).
 
 ## Access paths
 

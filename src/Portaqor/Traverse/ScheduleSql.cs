@@ -16,7 +16,7 @@ internal static class ScheduleSql
          ORDER BY 1, 2, 3
         ON CONFLICT (environment, site, name) DO UPDATE
            SET definition_seen_at = now(), definition_hash = excluded.definition_hash, cron = excluded.cron, time_zone = excluded.time_zone,
-               next_due_at = CASE WHEN s.definition_hash = excluded.definition_hash THEN s.next_due_at
+               next_due_at = CASE WHEN s.cron = excluded.cron AND s.time_zone = excluded.time_zone THEN s.next_due_at
                                   ELSE ($8::timestamptz[])[array_position($3::text[], excluded.name)] END
          WHERE s.definition_hash = excluded.definition_hash OR s.definition_seen_at < now() - interval '2 minutes'
         RETURNING name, next_due_at
@@ -38,6 +38,8 @@ internal static class ScheduleSql
                SET next_due_at = $7,
                    last_job_id = CASE WHEN $8 AND NOT EXISTS (
                                            SELECT 1 FROM portaqor.job j WHERE j.id = s.last_job_id AND j.finished_at IS NULL)
+                                      AND NOT EXISTS (
+                                           SELECT 1 FROM portaqor.schedule_run r WHERE r.environment = $1 AND r.site = $2 AND r.name = $3 AND r.due_at = $6)
                                       THEN $9 ELSE s.last_job_id END
              WHERE s.environment = $1 AND s.site = $2 AND s.name = $3 AND s.definition_hash = $4 AND s.next_due_at = $5
          RETURNING last_job_id IS NOT DISTINCT FROM $9 AS start
@@ -55,11 +57,36 @@ internal static class ScheduleSql
         RETURNING id
         """;
 
-    /// <summary>$1 environment, $2 site, $3 name. The schedule must exist and its last job must have ended.</summary>
+    /// <summary>$1 job. A retry of a scheduled job takes the same lock as an automatic or manual run.</summary>
+    public const string LockForRetry = """
+        SELECT 1 FROM portaqor.schedule s JOIN portaqor.job j
+          ON s.environment = j.environment AND s.site = j.site AND s.name = j.originator_name
+         WHERE j.id = $1 AND j.originator_kind = 'schedule' FOR NO KEY UPDATE OF s
+        """;
+
+    /// <summary>
+    /// $1 job. Only a direct run takes the schedule back. A child job can have the same originator.
+    /// Treat older jobs as direct runs. Their history can expire before the job itself.
+    /// </summary>
+    public const string Retry = """
+        WITH direct AS (
+            SELECT j.environment, j.site, j.originator_name AS name FROM portaqor.job j
+             WHERE j.id = $1 AND j.originator_kind = 'schedule'
+               AND j.context->>'scheduleChild' IS DISTINCT FROM 'true'
+        ), claimed AS (
+            UPDATE portaqor.schedule s SET last_job_id = $1 FROM direct d
+             WHERE s.environment = d.environment AND s.site = d.site AND s.name = d.name
+               AND NOT EXISTS (SELECT 1 FROM portaqor.job j WHERE j.id = s.last_job_id AND j.finished_at IS NULL)
+         RETURNING 1
+        )
+        SELECT portaqor.require(NOT EXISTS (SELECT 1 FROM direct) OR EXISTS (SELECT 1 FROM claimed), 'PQ004')
+        """;
+
+    /// <summary>$1 environment, $2 site, $3 name, $4 hash. Only the active definition may run, once the last job ends.</summary>
     public const string ManualGuard = """
         SELECT portaqor.require(EXISTS (
             SELECT 1 FROM portaqor.schedule s
-             WHERE s.environment = $1 AND s.site = $2 AND s.name = $3
+             WHERE s.environment = $1 AND s.site = $2 AND s.name = $3 AND s.definition_hash = $4
                AND NOT EXISTS (SELECT 1 FROM portaqor.job j WHERE j.id = s.last_job_id AND j.finished_at IS NULL)), 'PQ004')
         """;
 

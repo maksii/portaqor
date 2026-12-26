@@ -111,6 +111,26 @@ public sealed class AccessTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Broadcasts_wait_for_contact_eligibility_and_stop_on_revocation()
+    {
+        await using var page = await _world.OpenAsync(_contact);
+        await page.UntilAsync("ready");
+        var before = page.Position;
+        _world.Rules.IsDown = true;
+        await WaitAsync(35);
+        await _world.System().Live.BroadcastAsync(new Maintenance(10), Token);
+        await WaitAsync(15);
+        Assert.Single(page.Events);
+        Assert.Equal(503, (await _world.AskAsync(_contact, after: before)).Status);
+        _world.Rules.IsDown = false;
+        await page.ShowsAsync("""message {"type":"maintenance","data":{"minutes": 10}}""");
+        _world.Rules.Refuse(_contact);
+        await page.UntilAsync("end");
+        Assert.Equal("""end {"reason":"permission"}""", page.Events[^1].ToString());
+        Assert.Equal(403, (await _world.AskAsync(_contact, after: before)).Status);
+    }
+
+    [Fact]
     public async Task A_page_never_gets_a_position_behind_an_event_that_is_held()
     {
         object[] scopes = [.. Scopes, new { name = "topic", key = "clear" }];

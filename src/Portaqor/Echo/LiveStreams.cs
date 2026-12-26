@@ -187,17 +187,20 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
     {
         foreach (var stored in events)
         {
-            LiveStream[]? receivers;
+            LiveStream[] receivers;
             string mark;
             lock (_lock)
             {
                 // Whoever follows the topic from now on gets this event from the database, or sees its effect in the current state.
                 _state = _state! with { Position = stored.Position };
                 mark = _state.Mark;
-                receivers = _topics.TryGetValue(stored.Topic, out var followers) ? [.. followers] : null;
+                if (!_topics.TryGetValue(stored.Topic, out var followers)) continue;
+                receivers = stored.Kind == EventKinds.Others
+                    ? [.. followers.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact && contact != sender)]
+                    : [.. followers];
             }
 
-            if (receivers is null) continue;
+            if (receivers.Length == 0) continue;
             // The followers of a topic are all of one portal.
             LiveMetrics.Delay.Record(stored.Age.TotalSeconds, LiveMetrics.TagsOf(receivers[0].Receiver.Site));
             if (Frame.Of(stored, mark, logger, redactor) is { } frame) await SendAsync(receivers, frame, cancellationToken);
@@ -322,7 +325,7 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             switch (answer.Answer)
             {
                 case ScopeAnswer.Allowed when topic.HeldFrom is not null:
-                    topic.Address = answer.Address;
+                    topic.Addresses = answer.Addresses;
                     (allowed ??= []).Add(topic);
                     break;
                 case ScopeAnswer.Allowed:
@@ -345,7 +348,7 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
 
         var from = allowed.Min(topic => topic.HeldFrom!.Value);
         foreach (var topic in allowed) Follow(stream, topic);
-        Send(stream, CatchUpOf(stream, [.. allowed.Select(topic => topic.Address!)], from, isFirst));
+        Send(stream, CatchUpOf(stream, [.. allowed.SelectMany(topic => topic.Addresses)], from, isFirst));
     }
 
     private void Hold(Receiver receiver)
@@ -382,15 +385,22 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
     private void Follow(LiveStream stream, FollowedTopic topic)
     {
         topic.HeldFrom = null;
-        if (!_topics.TryGetValue(topic.Address!, out var followers)) _topics.Add(topic.Address!, followers = new List<LiveStream>(1));
-        followers.Add(stream);
+        foreach (var address in topic.Addresses)
+        {
+            if (!_topics.TryGetValue(address, out var followers)) _topics.Add(address, followers = new List<LiveStream>(1));
+            followers.Add(stream);
+        }
     }
 
     private void Unfollow(LiveStream stream, FollowedTopic topic)
     {
-        if (topic.Address is null || topic.HeldFrom is not null || !_topics.TryGetValue(topic.Address, out var followers)) return;
-        followers.Remove(stream);
-        if (followers.Count == 0) _topics.Remove(topic.Address);
+        if (topic.HeldFrom is not null) return;
+        foreach (var address in topic.Addresses)
+        {
+            if (!_topics.TryGetValue(address, out var followers)) continue;
+            followers.Remove(stream);
+            if (followers.Count == 0) _topics.Remove(address);
+        }
     }
 
     private static bool IsOpen(IReadOnlyDictionary<Question, TopicAnswer> answers) => answers.Values.Any(answer => answer.Answer is ScopeAnswer.Unknown);

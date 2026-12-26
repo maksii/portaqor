@@ -134,7 +134,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
             if (request.RouteValues["event"] is not string @event || caller?.Events.GetValueOrDefault(@event) is not { } definition)
                 throw new CallerRefusedException("The credential is right, and the event is not registered for this caller.");
             _paces[caller.Name].Count();
-            var received = definition.IsDataverse ? await ReadChangeAsync(caller, definition, body, cancellationToken) : ReadEvent(definition, request, body, proof);
+            var received = definition.IsDataverse ? await ReadDataverseAsync(caller, definition, body, request.HttpContext.RequestServices, cancellationToken) : ReadEvent(definition, request, body, proof);
             if (received is null)
             {
                 LogOwnChange(_logger, caller.Name, definition.Name, reference);
@@ -175,16 +175,18 @@ internal sealed partial class HookEndpoints : IEndpointModule
     }
 
     /// <summary>Null for a change that Portaqor made itself.</summary>
-    private async Task<IncomingEvent?> ReadChangeAsync(CallerDefinition caller, EventDefinition definition, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+    private async Task<IncomingEvent?> ReadDataverseAsync(CallerDefinition caller, EventDefinition definition, ReadOnlyMemory<byte> body, IServiceProvider services, CancellationToken cancellationToken)
     {
-        var message = DataverseMessage.Read(body);
+        var message = DataverseMessage.Read(body, definition.Action);
+        if (definition.Table is { } table && message.Change?.Row.Table != table)
+            throw new PortaqorException(ErrorCode.Invalid, "The Dataverse change is for another table.");
         var own = await _dataverse.WhoAmIAsync(caller.Sites[0].Environment, cancellationToken);
         // A copy of the environment sends to this address as well, with the same key.
         if (message.OrganizationId != own.OrganizationId)
             throw new HookRefusedException(RefusalReason.Caller, new PortaqorException(ErrorCode.Denied, "The event comes from another Dataverse organization."));
         if (definition.IgnoresOwnChanges && message.IsOwn(own)) return null;
-        var change = message.Change;
-        return new IncomingEvent(definition, message.EventId, definition.Input.Write(change), change.Row is { Table: "contact", Id: var contact } ? contact : null);
+        var input = message.Change ?? definition.Input.ReadLenient(message.Parameters, services);
+        return new IncomingEvent(definition, message.EventId, definition.Input.Write(input), message.Change?.Row is { Table: "contact", Id: var contact } ? contact : null);
     }
 
     private static async Task AnswerAsync(HttpContext http, string reference, PortaqorException exception)

@@ -28,16 +28,32 @@
           <tbody id="cases" data-private></tbody>
         </table>
         <button id="more" hidden>Show more</button>
+        {% if user.roles contains 'Notice Publisher' %}
+          <details>
+            <summary>Planned maintenance</summary>
+            <form id="announce">
+              <label>Minutes until maintenance <input name="minutes" type="number" min="1" max="1440" value="15" required></label>
+              <button>Notify everyone connected to this site</button>
+              <p role="status" id="sent"></p>
+            </form>
+          </details>
+        {% endif %}
       </div>
       <dialog id="case" aria-labelledby="case-heading">
         <h2 id="case-heading" data-private></h2>
+        <p role="status" data-maintenance data-private></p>
+        <p role="status" id="opened" data-private></p>
         <p id="case-notes" hidden><a>Notes of this case on the portal</a></p>
         <form id="case-form">
+          <label id="case-account" hidden>Share with account
+            <select name="account" data-private></select>
+          </label>
           <label>Title <input name="title" required maxlength="100"></label>
           <label>Description <textarea name="description" rows="4" maxlength="4000"></textarea></label>
           <p id="case-message" role="status"></p>
           <button>Save</button>
           <button type="button" id="close">Close</button>
+          <button type="button" id="delete-case" hidden>Delete case</button>
         </form>
         <section id="files-section" aria-labelledby="files-heading">
           <h3 id="files-heading" tabindex="-1">Files</h3>

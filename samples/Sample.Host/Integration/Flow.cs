@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Cryptography;
+using System.Text;
 using Portaqor;
 using Sample.Cases;
 using Sample.Hosting;
@@ -18,10 +20,19 @@ public static class Flow
             .EventIdHeader("x-event-id")
             .Handle(async (context, note, cancellationToken) =>
             {
-                await context.StepAsync("save", (_, stop) => context.AsApplication("note of a cloud flow on a case").CreateAsync(
-                    "smp_comment", new { smp_name = context.Reference, smp_text = note.Text, smp_caseid = new RowReference("smp_case", note.CaseId) }, stop),
-                    cancellationToken);
-                await context.Live.SendAsync("case", note.CaseId, new CommentAdded(null), cancellationToken);
+                // One delivery covers all the caller's sites. Keep its key stable across retries and changes in site order.
+                // Dataverse compares text keys without regard to case, while event IDs are case-sensitive.
+                var source = $"{context.Site.Environment}/{context.Originator.Name}/case.note/{note.CaseId:D}/{context.EventId}";
+                var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
+                await context.StepAsync("save", (_, stop) => context.AsApplication("note of a cloud flow on a case").UpsertAsync(
+                    "smp_comment", ["smp_flowkey"], new
+                    {
+                        smp_flowkey = key,
+                        smp_name = context.Reference,
+                        smp_text = note.Text,
+                        smp_caseid = new RowReference("smp_case", note.CaseId),
+                    }, stop), cancellationToken);
+                await context.StepAsync("notify", (_, stop) => context.Live.SendAsync("case", note.CaseId, new CommentAdded(null), stop), cancellationToken);
             });
     }
 }

@@ -9,11 +9,17 @@ using Portaqor.Traverse;
 namespace Portaqor.Echo;
 
 /// <summary>The answer about one topic, with its address when it is allowed.</summary>
-internal readonly record struct TopicAnswer(ScopeAnswer Answer, string? Address);
+internal readonly record struct TopicAnswer(ScopeAnswer Answer, string? Address, string? Broadcast = null)
+{
+    // A broadcast follows exactly the same grant, hold, replay and revocation as the underlying permission.
+    public string[] Addresses => Broadcast is null ? [Address!] : [Address!, Broadcast];
+}
 
 /// <summary>Asks who may follow what, for the opening of a stream, for a question without a stream, and every 30 seconds. Singleton.</summary>
-internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, IRedactor redactor, ILogger<TopicQuestions> logger)
+internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Registrations registrations, IRedactor redactor, ILogger<TopicQuestions> logger)
 {
+    private readonly bool _broadcasts = registrations.Messages.Values.Any(message => message.IsBroadcast);
+
     /// <summary>Together with the time between two checks this is the promise that access ends within 60 seconds.</summary>
     private static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
 
@@ -67,7 +73,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, IRe
     {
         var answers = await jobs.DecideManyAsync(call, [.. questions.Select(question => question.Job)], MaxAge, cancellationToken);
         return questions.Zip(answers, (question, answer) => answer is (ScopeAnswer.Allowed, { } site)
-            ? new TopicAnswer(ScopeAnswer.Allowed, Topics.Job(site, question.Job))
+            ? new TopicAnswer(ScopeAnswer.Allowed, Topics.Job(site, question.Job), call.IsPublic && _broadcasts ? Topics.Broadcast(call.Site) : null)
             : new TopicAnswer(answer.Answer is ScopeAnswer.Unknown ? ScopeAnswer.Unknown : ScopeAnswer.Refused, null));
     }
 
@@ -80,7 +86,8 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, IRe
     private async Task<IEnumerable<TopicAnswer>> AskContactAsync(CallState call, CancellationToken cancellationToken)
     {
         var decision = await access.DecideAsync(new AccessRequest { Call = call, Rules = SignedIn, MaxAge = MaxAge }, cancellationToken);
-        return [new TopicAnswer(decision.IsAllowed ? ScopeAnswer.Allowed : ScopeAnswer.Refused, Topics.Contact(call.Site, call.Originator.ContactId!.Value))];
+        return [new TopicAnswer(decision.IsAllowed ? ScopeAnswer.Allowed : ScopeAnswer.Refused, Topics.Contact(call.Site, call.Originator.ContactId!.Value),
+            _broadcasts ? Topics.Broadcast(call.Site) : null)];
     }
 
     private static string AddressOf(SiteRuntime site, Question question) =>

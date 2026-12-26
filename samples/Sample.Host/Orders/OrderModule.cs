@@ -25,20 +25,7 @@ public sealed class OrderModule : IPortaqorModule
             .Input<Approval>("approval", approver).Watch(Rule.Any(Rule.Owner(), approver)).StartableByPages()
             .Handle<ImportOrders>();
 
-        p.Job<None, Closed>("orders.close").WithoutRecord("Closes the shipped orders of all customers.").Allow(Rule.Systems())
-            .Handle(async (context, _, cancellationToken) =>
-            {
-                var orders = context.AsApplication("close shipped orders");
-                var closed = 0;
-                var shipped = FetchQuery.From("smp_order").Where("smp_status", Comparison.Equal, OrderStatus.Shipped);
-                await foreach (var order in orders.QueryAllAsync<Row>(shipped, cancellationToken))
-                {
-                    await orders.UpdateAsync("smp_order", order.Id, new { smp_status = OrderStatus.Closed }, cancellationToken);
-                    closed++;
-                }
-
-                return new Closed(closed);
-            });
+        CloseOrders.Register(p);
     }
 }
 
@@ -53,9 +40,6 @@ public sealed class ImportingAccount : IAccessEvaluator
     }
 }
 
-/// <summary>Values of the choice in Dataverse.</summary>
-public enum OrderStatus { Open = 192350000, Shipped = 192350001, Closed = 192350002 }
-
 public sealed record AccountLine([property: JsonPropertyName("accountid")] Guid Id, [property: JsonPropertyName("name")] string? Name);
 
 public sealed record OrderImport(Guid AccountId, bool DryRun);
@@ -63,7 +47,5 @@ public sealed record OrderImport(Guid AccountId, bool DryRun);
 public sealed record Approval(bool Accepted, [StringLength(500)] string? Comment = null);
 
 public sealed record ImportResult(int Imported, int Rejected);
-
-public sealed record Closed(int Orders);
 
 public sealed record OrderNumber([property: JsonPropertyName("smp_number")] string Number);

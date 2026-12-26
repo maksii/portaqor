@@ -34,6 +34,7 @@ class Lost {
 
 interface Follower {
   handlers: FollowHandlers;
+  messages: boolean;
   /** Followed jobs with the newest state the page has seen. */
   jobs: Map<string, JobState | undefined>;
   /** Jobs that are being read now. True when another read was asked for meanwhile. */
@@ -80,9 +81,10 @@ export class Live {
     );
   }
 
-  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers): Subscription {
+  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean): Subscription {
     const follower: Follower = {
       handlers,
+      messages,
       jobs: new Map(jobs.map(id => [id, undefined])),
       reading: new Map(),
       scopes: new Map(scopes.map(scope => [scopeId(scope), scope])),
@@ -367,7 +369,7 @@ export class Live {
       const followed = 'job' in topic ? follower.jobs.delete(topic.job) : follower.scopes.delete(scopeId(topic));
       if (followed) {
         tell(follower, 'onRefused', [topic]);
-        if (follower.jobs.size + follower.scopes.size === 0) {
+        if (!follower.messages && follower.jobs.size + follower.scopes.size === 0) {
           this.#remove(follower);
         }
       }

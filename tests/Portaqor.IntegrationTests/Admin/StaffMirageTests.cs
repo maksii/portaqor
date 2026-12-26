@@ -114,7 +114,8 @@ public sealed class StaffMirageTests(PostgresFixture postgres, MirageFixture mir
     {
         var environment = await mirage.EnvironmentAsync();
         await using var site = await MirageStaffSite.StartAsync(postgres, environment);
-        await StoredWorld.AddAsync(site.Source);
+        await StoredWorld.AddAsync(site.Source, site.Services);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET contact_id = $1 WHERE id = $2", environment.Main.Contacts["ada"], StoredWorld.Succeeded);
 
         await StaffChanges.RefusedToViewerAsync(site.Services, site.Source, await site.SignInAsync("viewer"), environment.Main.Staff["viewer"]);
 

@@ -1,4 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Portaqor.Definitions;
+using Portaqor.Traverse;
 
 namespace Portaqor.IntegrationTests.Admin;
 
@@ -20,7 +23,15 @@ internal static class StoredWorld
     /// <summary>In this order the later ones are newer.</summary>
     public static Guid Id(int number) => new($"01900000-0000-7000-8000-{number:D12}");
 
-    public static async Task AddAsync(NpgsqlDataSource source) => await source.ExecuteAsync(Sql);
+    public static async Task AddAsync(NpgsqlDataSource source, IServiceProvider? services = null)
+    {
+        await source.ExecuteAsync(Sql);
+        if (services is not null)
+        {
+            var schedule = services.GetRequiredService<Registrations>().Schedules["nightly"];
+            await source.ExecuteAsync("UPDATE portaqor.schedule SET definition_hash = $1 WHERE name = 'nightly'", ScheduleRunner.Hash(schedule));
+        }
+    }
 
     // Only constants of this class.
     private static readonly string Sql =

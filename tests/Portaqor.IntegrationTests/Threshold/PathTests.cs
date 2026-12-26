@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Portaqor.Definitions;
 using Portaqor.TestKit;
@@ -176,7 +177,10 @@ public sealed class PathTests
     [Fact]
     public async Task Too_many_allowed_rows_refuse_a_list_and_never_shorten_it()
     {
-        await using var world = await AccessWorld.StartAsync(settings: Settings("regions", "read", "smp_access via smp_contactid", "smp_region via smp_regionid+", "smp_case via smp_regionid"));
+        var evaluator = new Evaluator();
+        evaluator.Gives(AccessAnswer.AllowAll());
+        await using var world = await AccessWorld.StartAsync(settings: Settings("regions", "read", "smp_access via smp_contactid", "smp_region via smp_regionid+", "smp_case via smp_regionid"),
+            services: services => services.AddSingleton(evaluator));
         var d = world.Dataverse;
         var (ada, ben) = (world.Contact(), world.Contact());
         var role = world.Site.Role("Agent");
@@ -198,6 +202,10 @@ public sealed class PathTests
         // Next to another rule the list would only look complete.
         Assert.Null(await world.ListAsync(ada, Rule.Any(Regions, Rule.Baseline())));
         Assert.True(await world.MayAsync(Privilege.Read, ada, row, Rule.Any(Regions, Rule.Baseline())));
+        var advised = Rule.Advised<Evaluator>(Regions);
+        Assert.Null(await world.ListAsync(ada, Rule.Any(advised, Rule.Baseline())));
+        Assert.True(await world.MayAsync(Privilege.Read, ada, row, Rule.Any(advised, Rule.Baseline())));
+        Assert.Equal(21, (await world.ListAsync(ada, Rule.Any(advised, Rule.SignedIn())))!.Count);
         // Fewer fit, and then all of them are there.
         Assert.Equal(9, (await world.ListAsync(ben, Regions))!.Count);
 
@@ -213,6 +221,10 @@ public sealed class PathTests
         refused = await world.DecideAsync(Ask.Rules(Regions, Privilege.Read, target: TargetKind.List), cleo);
         Assert.False(refused.IsAllowed);
         Assert.Contains("900", refused.Reason, StringComparison.Ordinal);
+        // A baseline giving no rows cannot prove that the union is empty.
+        Assert.Null(await world.ListAsync(cleo, Rule.Any(Regions, Rule.Baseline())));
+        Assert.Null(await world.ListAsync(cleo, Rule.Any(Rule.Baseline(), advised)));
+        Assert.Empty(evaluator.Asked);
     }
 
     /// <summary>Without a hierarchy the grants stay in the query of the list, so their number does not matter.</summary>

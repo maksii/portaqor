@@ -33,6 +33,7 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         ["baseline"] = Rule.Baseline(),
         ["path"] = Rule.Path(Path),
         ["custom"] = Rule.Custom<Evaluator>(),
+        ["advised"] = Rule.Advised<Evaluator>(Rule.Baseline()),
         ["signedIn"] = Rule.SignedIn(),
         ["roles"] = Rule.Roles("Agent"),
         ["allBaselinePath"] = Rule.All(Rule.Baseline(), Rule.Path(Path)),
@@ -101,6 +102,7 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         // The evaluator of the consumer: a contact has the rows that are his.
         _evaluator.Answer = (question, _) =>
         {
+            if (question.Advice is not null) return Task.FromResult(AccessAnswer.FollowRule());
             var contact = question.Originator.ContactId;
             var own = _owners.Where(row => row.Value == contact).Select(row => row.Key).ToArray();
             var created = question.Changes?.GetValueOrDefault("smp_contactid") is RowReference owner;

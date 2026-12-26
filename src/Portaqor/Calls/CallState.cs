@@ -370,6 +370,8 @@ internal sealed record CallStart
 
     public string? EventId { get; init; }
 
+    public ScheduleRun? Schedule { get; init; }
+
     /// <summary>To continue a measurement that began with the request.</summary>
     public CallTimings? Timings { get; init; }
 }

@@ -13,7 +13,7 @@ internal sealed class JobsPage(AdminQueries queries, SiteRegistry sites, IEnumer
     public override async Task<PageContent?> ShowAsync(PageRequest request, CancellationToken cancellationToken)
     {
         var list = new ListRequest(request, "/admin/jobs", "state", "type").Sites(sites).Kind("State", States)
-            .Name("Type", work.SelectMany(source => source.Types).Select(type => type.Name).Order(StringComparer.Ordinal)).Contact().Reference();
+            .Name("Type", work.SelectMany(source => source.Types).Select(type => type.Name).Order(StringComparer.Ordinal)).Contact().Reference().Job();
         var jobs = list.IsWrong ? new ListPage([], false) : await queries.JobsAsync(list.Filter, cancellationToken);
         return new PageContent("Jobs", Html.Of($"{list.Form()}{Table(jobs.Rows, sites, "/admin/jobs")}{list.Pages(jobs, "id")}"));
     }
@@ -25,11 +25,19 @@ internal sealed class JobsPage(AdminQueries queries, SiteRegistry sites, IEnumer
         new("Type", row => Parts.Named(Parts.Job(row.Id("id"), Parts.Text(row.Text("job_type"))), row, sites)),
         new("State", row => Progress(row)),
         new("Created", row => Parts.Time(row.Time("created_at"))),
-        new("Ended", row => Parts.Time(row.Time("finished_at"))),
+        new("Timing", Timing),
         new("Started by", row => Parts.Originator(row, contacts)),
         new("Failures", row => Html.Of($"{row.Number("failures")!.Value} of {row.Number("max_failures")!.Value}"), "number"),
         new("Error", row => Parts.Code(row.Text("error_code"))),
         new("Reference", row => Parts.Reference(row.Text("reference"))));
+
+    private static Html Timing(AdminRow row) => row.Text("state") switch
+    {
+        "running" => Html.Of($"First started {Parts.Time(row.Time("started_at"))}"),
+        "waiting" => Html.Of($"Waiting for {row.Text("wait_name")} until {Parts.Time(row.Time("wait_deadline"))}"),
+        "queued" => Html.Of($"Eligible from {Parts.Time(row.Time("run_after"))}"),
+        _ => Html.Of($"Ended {Parts.Time(row.Time("finished_at"))}"),
+    };
 
     /// <summary>State, and for an unfinished job how far it is.</summary>
     internal static Html Progress(AdminRow row) => Html.Of(

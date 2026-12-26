@@ -16,7 +16,62 @@ export function create(name, properties = {}, ...content) {
 
 export const signedIn = element('visitor').dataset.signedIn === 'true';
 
+let expiry, maintenanceAt;
+/** All connected pages can read this public notice. A modal dialog makes the header inaccessible, so it has a copy. */
+export function maintenance({ type, data }) {
+  if (type !== 'maintenance') return;
+  const start = new Date(data.startsAt);
+  const remaining = start.getTime() - Date.now();
+  if (!(remaining > 0) || maintenanceAt === start.getTime()) return;
+  maintenanceAt = start.getTime();
+  const show = (text) => {
+    for (const notice of document.querySelectorAll('[data-maintenance]')) notice.textContent = text;
+  };
+  show(`Planned maintenance starts at ${start.toLocaleString()}. Please save your work.`);
+  clearTimeout(expiry);
+  expiry = setTimeout(() => show(''), remaining);
+}
+
+// Even a page with no cases or jobs can receive notices. A visitor follows only their report (sample-status.js).
+if (clientId && signedIn) portaqor.follow({ messages: true }, { onMessage: maintenance });
+
+/** One opening per visit, even if the shared stream reconnects. Ignore replay from before this visit. */
+export function followPage(scope, operation, input, handlers = {}) {
+  const notice = element('opened');
+  const visitId = crypto.randomUUID();
+  let sent = false, closed = false, started = false;
+  const current = () => !closed && !notice.closest('dialog:not([open])');
+  const subscription = portaqor.follow({ scopes: [scope] }, {
+    ...handlers,
+    onReady() {
+      if (!current()) return;
+      handlers.onReady?.();
+      if (sent) return;
+      sent = true;
+      portaqor.run(operation, { ...input, visitId }).catch(() => {
+        if (current() && !started) notice.textContent = 'Page opening notices are unavailable.';
+      });
+    },
+    onReset() {
+      // The marker may have fallen outside the replay window. Resume from here without announcing a second visit.
+      if (sent) started = true;
+      handlers.onReset?.();
+    },
+    onMessage(message) {
+      if (!current()) return;
+      if (message.type === 'visit.started') {
+        if (message.data.visitId === visitId) started = true;
+        return;
+      }
+      if (message.type !== 'page.opened') return handlers.onMessage?.(message);
+      if (started) notice.textContent = 'Someone else opened this page.';
+    },
+  });
+  return { close() { closed = true; subscription.close(); notice.textContent = ''; } };
+}
+
 portaqor.addEventListener('signedout', () => {
+  clearTimeout(expiry);
   // The next person at this browser must not find what was shown to this one, also not in hidden parts of the page.
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   for (const node of document.querySelectorAll('[data-private]')) node.replaceChildren();
@@ -69,10 +124,12 @@ export async function once(button, work) {
 }
 
 /** Runs the work of a form: one message, and no second click meanwhile. */
-export function submit(form, message, busy, work) {
+export function submit(form, message, busy, work, current = () => true) {
   return once(form.querySelector('button:not([type])'), async () => {
     message.textContent = busy;
-    try { message.textContent = (await work()) ?? ''; }
-    catch (error) { message.textContent = explain(error); }
+    try {
+      const result = await work();
+      if (current()) message.textContent = result ?? '';
+    } catch (error) { if (current()) message.textContent = explain(error); }
   });
 }

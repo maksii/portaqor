@@ -81,7 +81,8 @@ internal sealed class Frame : StreamItem
                 json.WriteEndObject();
             }
 
-            return new Frame(stored.Position.ToText(mark), stored.Kind, data.WrittenSpan, stored.Position);
+            var name = stored.Kind == EventKinds.Others ? EventKinds.Message : stored.Kind;
+            return new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position);
         }
         catch (Exception exception)
         {
@@ -117,6 +118,7 @@ internal sealed class Frame : StreamItem
                 json.WriteString("name", stored.Subject);
                 WriteScope(json, topic);
                 return true;
+            case EventKinds.Others:
             case EventKinds.Message:
                 json.WriteString("type", stored.Subject);
                 if (topic[2] == "scope") WriteScope(json, topic);

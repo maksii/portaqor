@@ -10,6 +10,76 @@ namespace Portaqor.IntegrationTests.SampleConsumer;
 public sealed class SamplePageTests(PostgresFixture postgres, MirageFixture mirage)
 {
     [Fact]
+    public async Task A_manager_can_edit_link_and_delete_an_account_case_only_with_the_reviewed_version()
+    {
+        await using var host = await SampleHost.StartAsync(postgres, await mirage.EnvironmentAsync());
+        Task<SampleHost.Answer> RunAsync(string operation, object input, string contact = "ada") => host.RunAsync(contact, "customers", operation, input);
+        var accounts = (await RunAsync("account.list", new { })).Json.GetProperty("items").EnumerateArray();
+        var accountId = Assert.Single(accounts, item => item.GetProperty("name").GetString() == "Fernhollow North").GetProperty("accountid").GetGuid();
+        var other = Assert.Single(await host.RowsAsync("accounts?$select=accountid&$filter=name eq 'Fernhollow South'")).GetProperty("accountid").GetGuid();
+        var input = new { accountId, title = "Loose valve", description = "Near inlet" };
+        Assert.Equal("403 denied", (await RunAsync("case.create-for-account", input, "bram")).Outcome);
+        Assert.Equal("403 denied", (await RunAsync("case.create-for-account", input with { accountId = Guid.NewGuid() })).Outcome);
+        Assert.Equal("403 denied", (await RunAsync("case.create-for-account", input with { accountId = other })).Outcome);
+        var created = await RunAsync("case.create-for-account", input);
+        Assert.True(created.Status == HttpStatusCode.OK, created.Text);
+        var caseId = created.Json.GetProperty("id").GetGuid();
+        var row = Assert.Single(await host.RowsAsync($"smp_cases?$select=_smp_accountid_value,_smp_requestedbyid_value&$filter=smp_title eq '{input.title}'"));
+        Assert.Equal(accountId, row.GetProperty("_smp_accountid_value").GetGuid());
+        Assert.Equal(host.Mirage.Main.Contacts["ada"], row.GetProperty("_smp_requestedbyid_value").GetGuid());
+        Assert.Equal("200", (await RunAsync("case.read", new { id = caseId }, "bram")).Outcome);
+        async Task<JsonElement> ReadAsync() => (await RunAsync("case.read", new { id = caseId })).Json;
+        async Task<string> VersionAsync() => (await ReadAsync()).GetProperty("@version").GetString()!;
+
+        var original = await ReadAsync();
+        var version = original.GetProperty("@version").GetString()!;
+        Assert.Equal("400 invalid", (await RunAsync("case.update", new { caseId, title = "Unreviewed", description = "", version = "" })).Outcome);
+        Assert.Equal("400 invalid", (await RunAsync("case.delete", new { caseId })).Outcome);
+        Assert.Equal("400 invalid", (await RunAsync("case.delete", new { caseId, version = " " })).Outcome);
+        Assert.Equal("403 denied", (await RunAsync("case.delete", new { caseId, version }, "bram")).Outcome);
+        Assert.Equal("403 denied", (await RunAsync("case.delete", new { caseId, version }, "cleo")).Outcome);
+        Assert.Equal(version, await VersionAsync());
+
+        Assert.Equal("400 invalid", (await RunAsync("case.describe", new { caseId, version })).Outcome);
+        Assert.Equal("400 invalid", (await RunAsync("case.describe", new { caseId, version, description = new string('X', 4001) })).Outcome);
+        Assert.Equal("403 denied", (await RunAsync("case.describe", new { caseId, version, description = "Drip near inlet" }, "cleo")).Outcome);
+        var changed = await RunAsync("case.describe", new { caseId, version, description = "Drip near inlet" });
+        Assert.True(changed.Status == HttpStatusCode.OK, changed.Text);
+        Assert.Equal("Drip near inlet", changed.Json.GetProperty("smp_description").GetString());
+        Assert.NotEqual(version, changed.Json.GetProperty("@version").GetString());
+        Assert.Equal("409 conflict", (await RunAsync("case.delete", new { caseId, version })).Outcome);
+        var cleared = await RunAsync("case.describe", new { caseId, version = changed.Json.GetProperty("@version").GetString(), description = (string?)null });
+        Assert.Equal("200", cleared.Outcome);
+        Assert.Equal(JsonValueKind.Null, cleared.Json.GetProperty("smp_description").ValueKind);
+        var current = await ReadAsync();
+        Assert.Equal(original.GetProperty("smp_title").GetString(), current.GetProperty("smp_title").GetString());
+        Assert.Equal(JsonValueKind.Null, current.GetProperty("smp_description").ValueKind);
+        Assert.False(current.TryGetProperty("smp_internalnote", out _));
+
+        var tagId = Assert.Single(await host.RowsAsync("smp_tags?$filter=smp_name eq 'Warranty'&$select=smp_tagid")).GetProperty("smp_tagid").GetGuid();
+        var links = Assert.Single(await host.RowsAsync("EntityDefinitions?$select=EntitySetName&$filter=LogicalName eq 'smp_case_smp_tag'")).GetProperty("EntitySetName").GetString();
+        Task<List<JsonElement>> TagsAsync() => host.RowsAsync($"{links}?$filter=smp_caseid eq {caseId}&$select=smp_tagid");
+        Assert.Equal("409 conflict", (await RunAsync("case.tag", new { caseId, tagId, version })).Outcome);
+        Assert.Empty(await TagsAsync());
+        Assert.Equal("200", (await RunAsync("case.tag", new { caseId, tagId, version = await VersionAsync() })).Outcome);
+        Assert.Equal(tagId, Assert.Single(await TagsAsync()).GetProperty("smp_tagid").GetGuid());
+        Assert.Equal("403 denied", (await RunAsync("case.untag", new { caseId, tagId, version = await VersionAsync() }, "cleo")).Outcome);
+        Assert.Equal("200", (await RunAsync("case.untag", new { caseId, tagId, version = await VersionAsync() })).Outcome);
+        Assert.Empty(await TagsAsync());
+
+        Assert.Equal("200", (await RunAsync("case.comment", new { caseId, text = "Replace seal" })).Outcome);
+        var comments = $"smp_comments?$select=smp_commentid&$filter=_smp_caseid_value eq {caseId}";
+        Assert.Single(await host.RowsAsync(comments));
+        var deletion = new { caseId, version = await VersionAsync() };
+        Assert.Equal("200", (await RunAsync("case.delete", deletion)).Outcome);
+        Assert.Equal("403 denied", (await RunAsync("case.read", new { id = caseId })).Outcome);
+        Assert.Equal("403 denied", (await RunAsync("case.delete", deletion)).Outcome);
+        Assert.Equal("403 denied", (await RunAsync("case.read", new { id = caseId }, "bram")).Outcome);
+        Assert.Empty(await host.RowsAsync(comments));
+        Assert.Empty(await host.RowsAsync($"smp_cases?$select=smp_caseid&$filter=smp_caseid eq {caseId}"));
+    }
+
+    [Fact]
     public async Task The_case_pages_work_for_contacts_of_every_portal_and_for_visitors()
     {
         await using var host = await SampleHost.StartAsync(postgres, await mirage.EnvironmentAsync());

@@ -72,7 +72,7 @@ public sealed class RuleTests : IAsyncLifetime
 
     [Fact]
     public void There_is_no_negation_in_the_public_API() =>
-        Assert.Equal(["All", "Any", "Baseline", "Custom", "Owner", "Path", "Roles", "SignedIn", "Systems"], typeof(Rule).GetMethods().Where(method => method.IsStatic).Select(method => method.Name).Order());
+        Assert.Equal(["Advised", "All", "Any", "Baseline", "Custom", "Owner", "Path", "Roles", "SignedIn", "Systems"], typeof(Rule).GetMethods().Where(method => method.IsStatic).Select(method => method.Name).Order());
 
     [Fact]
     public async Task An_evaluator_works_alone_and_combined()
@@ -262,6 +262,8 @@ public sealed class RuleTests : IAsyncLifetime
         Assert.False(await _world.MayAsync(Privilege.Read, _ada, Guid.Empty, Rule.SignedIn()));
         Assert.False((await _world.DecideAsync(Ask.Rules(Rule.SignedIn(), Privilege.Read), _ada)).IsAllowed);
         Assert.False(await _world.MayAsync(Privilege.None, _ada, _mine, Rule.SignedIn()));
+        Assert.False(await _world.MayAsync((Privilege)64, _ada, _mine, Rule.SignedIn()));
+        Assert.False(await _world.MayAsync(Privilege.Read | (Privilege)64, _ada, _mine, Rule.Baseline()));
         Assert.False(await _world.MayAsync(Privilege.Read, _ada, _mine, Rule.SignedIn(), "smp_missing"));
     }
 }

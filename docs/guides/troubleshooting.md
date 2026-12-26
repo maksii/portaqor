@@ -58,12 +58,21 @@ The [reference](../contracts.md#errors) has every code.
 
 ## Jobs do not run
 
+[Find the job](operations.md#follow-a-job) by ID or reference. Compare its timing with the queue and worker
+slots on Overview. A deferral delays the next attempt without consuming a failure.
+
 | Symptom | Cause | What to do |
 | --- | --- | --- |
+| Future next attempt | A delay or retry is pending | Check the timeline and wait until the indicated time |
+| Expired worker lease | The worker has not renewed it | Check Instances and refresh the job to see whether a worker took over |
+| `waiting` | The job needs input | Check the input name and deadline. Send the answer from the application |
 | Long `queued` | Workers busy, or a [limit](../contracts.md#workers-live-updates-and-files) reached | Add workers; check `Workers:Roles` |
 | `queued` after a restore | The service is paused | [Release the work](backup-and-restore.md#after-a-restore) |
 | Unknown job | No instance has this type or version | Deploy the version that does |
 | `failed`, `time_limit` or `worker_lost` | The handler is too slow or the instance died | Read the job's timeline |
+
+A failed job that used a temporary file needs a fresh upload. For a failed webhook, check the receiver
+under Webhooks and use **Send again**. The message keeps its ID so the receiver can recognize it.
 
 ## No live updates
 

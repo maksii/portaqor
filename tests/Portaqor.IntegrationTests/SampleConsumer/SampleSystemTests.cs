@@ -76,6 +76,25 @@ public sealed class SampleSystemTests(PostgresFixture postgres, MirageFixture mi
     }
 
     [Fact]
+    public async Task A_shipper_can_send_shipments_without_providing_a_price_service()
+    {
+        await using var host = await SampleHost.StartAsync(postgres, await mirage.EnvironmentAsync(), new Dictionary<string, string?>
+        {
+            ["Portaqor:Services:erp:Url"] = null,
+            ["Portaqor:Services:erp:AllowedNetworks:0"] = null,
+            ["Portaqor:Services:erp:Key"] = null,
+            ["Sample:FakeErp:Enabled"] = "false",
+            ["Portaqor:WebhookEndpoints:erp:Url"] = null,
+            ["Portaqor:WebhookEndpoints:erp:AllowedNetworks:0"] = null,
+            ["Portaqor:WebhookEndpoints:erp:Types:0"] = null,
+            ["Portaqor:WebhookEndpoints:erp:Secrets:0"] = null,
+        });
+
+        await SendShippedAsync(host, "SO-1001", "delivery-1");
+        await Eventually.TrueAsync(async () => await ShippedAsync(host, "SO-1001"), TimeSpan.FromSeconds(60), "the shipment");
+    }
+
+    [Fact]
     public async Task The_webhooks_of_both_organizations_reach_their_callers()
     {
         var environment = await mirage.EnvironmentAsync();
@@ -135,6 +154,62 @@ public sealed class SampleSystemTests(PostgresFixture postgres, MirageFixture mi
         await Eventually.TrueAsync(async () => (await HandledAsync(host.Database)).Contains("flow case.note succeeded"), TimeSpan.FromSeconds(60), "the note");
         var note = Assert.Single(await host.RowsAsync($"smp_comments?$filter=_smp_caseid_value eq {id:D} and smp_text eq 'From a flow'&$select=smp_text"));
         Assert.Equal("From a flow", note.GetProperty("smp_text").GetString());
+    }
+
+    [Fact]
+    public async Task A_flow_retry_after_dataverse_wrote_but_the_checkpoint_failed_updates_the_same_comment()
+    {
+        var hash = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(SampleHost.WebhookKey)))}";
+        await using var host = await SampleHost.StartAsync(postgres, await mirage.EnvironmentAsync(), new Dictionary<string, string?> { ["Portaqor:Callers:flow:KeyHashes:0"] = hash });
+        var id = Assert.Single(await host.RowsAsync("smp_cases?$filter=smp_number eq 'C-1001'&$select=smp_caseid")).GetProperty("smp_caseid").GetGuid();
+        await using var connection = new NpgsqlConnection(host.Database);
+        await connection.OpenAsync(Token);
+
+        // Dataverse has committed by the time the worker records "save". The sequence survives the rollback of that first checkpoint.
+        await using (var fault = new NpgsqlCommand("""
+            CREATE SEQUENCE public.saves;
+            CREATE FUNCTION public.interrupt_once() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('public.saves') = 1 THEN RAISE EXCEPTION 'lost checkpoint'; END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER interrupt_once BEFORE INSERT ON portaqor.job_step
+            FOR EACH ROW WHEN (NEW.name = 'save') EXECUTE FUNCTION public.interrupt_once();
+            """, connection))
+            await fault.ExecuteNonQueryAsync(Token);
+
+        const string first = "ticket/001?note=A";
+        Assert.Equal(HttpStatusCode.Accepted, await SendNoteAsync(host, id, first));
+        const string attempts = """
+            SELECT s.attempt::text FROM portaqor.job_step s JOIN portaqor.job j ON j.id = s.job_id
+            WHERE j.job_type = 'hook:flow:case.note' AND j.state = 'succeeded' AND s.name = 'save'
+            """;
+        await Eventually.TrueAsync(async () => (await NamesAsync(connection, attempts)).Contains("2"), TimeSpan.FromSeconds(60), "the second attempt to save its step");
+
+        var rows = $"smp_comments?$filter=_smp_caseid_value eq {id:D} and smp_text eq 'From a flow'&$select=smp_commentid";
+        var original = Assert.Single(await host.RowsAsync(rows)).GetProperty("smp_commentid").GetGuid();
+        var notified = await NamesAsync(connection, """
+            SELECT environment || '/' || site || '/' || count(*) FROM portaqor.event WHERE subject = 'comment' GROUP BY environment, site
+            """);
+        Assert.Equal(["main/customers/1", "main/partners/1", "main/suppliers/1"], notified.Order(StringComparer.Ordinal));
+        var view = await host.RunAsync("ada", "customers", "case.comments", new { caseId = id });
+        Assert.Equal("200", view.Outcome);
+        Assert.DoesNotContain("smp_flowkey", view.Text, StringComparison.OrdinalIgnoreCase);
+
+        // After event key retention the same event can start a new job. A different source ID still creates its own note.
+        await using (var expire = new NpgsqlCommand("DELETE FROM portaqor.incoming_event WHERE caller = 'flow'", connection))
+            Assert.Equal(1, await expire.ExecuteNonQueryAsync(Token));
+        Assert.Equal(HttpStatusCode.Accepted, await SendNoteAsync(host, id, first));
+        Assert.Equal(HttpStatusCode.Accepted, await SendNoteAsync(host, id, "ticket/001?note=a"));
+        await Eventually.TrueAsync(async () => (await NamesAsync(connection, """
+            SELECT id::text FROM portaqor.job WHERE job_type = 'hook:flow:case.note' AND state = 'succeeded'
+            """)).Count == 3, TimeSpan.FromSeconds(60), "both new jobs");
+
+        var comments = await host.RowsAsync(rows + ",smp_flowkey");
+        Assert.Equal(2, comments.Count);
+        Assert.Contains(original, comments.Select(comment => comment.GetProperty("smp_commentid").GetGuid()));
+        Assert.Equal(2, comments.Select(comment => comment.GetProperty("smp_flowkey").GetString()).Distinct().Count());
+        Assert.All(comments, comment => Assert.Matches("^[0-9a-f]{64}$", comment.GetProperty("smp_flowkey").GetString()));
     }
 
     private static async Task<HttpStatusCode> SendNoteAsync(SampleHost host, Guid caseId, string eventId)

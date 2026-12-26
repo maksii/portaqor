@@ -15,7 +15,7 @@ internal sealed record StoredJob
         state, revision, percent, step, progress, result, item_failures, wait_name, wait_deadline, error_code, reference,
         finished_at IS NOT NULL AS finished, coalesce(finished_at < now() - $1, false) AS key_ended,
         CASE WHEN state = 'failed' THEN
-            (SELECT t.detail->>'message' FROM portaqor.job_timeline t WHERE t.job_id = job.id ORDER BY t.seq DESC LIMIT 1) END AS message
+            (SELECT t.detail->>'message' FROM portaqor.job_timeline t WHERE t.job_id = job.id AND t.kind <> 'resubmitted' ORDER BY t.seq DESC LIMIT 1) END AS message
         """;
 
     /// <summary>$2 job IDs, $3 environment.</summary>

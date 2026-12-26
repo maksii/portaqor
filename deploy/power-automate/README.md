@@ -49,3 +49,21 @@ Portaqor__Callers__flow__ClientIds__0 = <application ID of the flow's app regist
 With version 1 access tokens, the issuer is `https://sts.windows.net/<tenant>/`.
 
 A `202` answer means stored. The action retries after 408, 429 and server errors.
+Repeat the same ID to recover a lost answer. For 30 days by default, the response contains the original reference.
+
+## The sample comment key
+
+The [sample flow](../../samples/Sample.Host/Integration/Flow.cs) uses `UpsertAsync` to recover when the worker stops
+after Dataverse writes a note and before PostgreSQL saves the step. The [simulator](../../samples/environment/mirage/model.mjs)
+includes the key. For your own Dataverse environment, prepare the sample table before enabling the caller.
+
+1. Add an optional single-line text column `smp_FlowKey` (64 characters) on `smp_comment`. Leave it null on ordinary
+   comments. Keep it out of portal forms and the portal Web API field list.
+2. Create the [alternate key](https://learn.microsoft.com/power-apps/maker/data-platform/define-alternate-keys-reference-records)
+   `smp_CommentFlowKey` on `smp_flowkey` alone. Wait for **Active**. The jobs application user needs read, create
+   and write access to comments and permission to link each comment to its case.
+3. Send a new `x-event-id` per note and reuse it across retries. Use an opaque ID without personal data.
+   The worker hashes the environment, caller, event name, case ID and event ID into a single key across the caller's
+   sites. After the event ID expires in PostgreSQL, a replay still updates the same row in Dataverse.
+
+Comments made before this column existed have no key. Reconcile any outstanding deliveries before replaying them.

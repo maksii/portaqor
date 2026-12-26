@@ -16,6 +16,7 @@
         <p><a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in</a> to continue.</p>
       </section>
       <div id="app"{% unless user %} hidden{% endunless %}>
+        <p role="status" id="opened" data-private></p>
         <form id="import-form">
           <label>Account <select name="account" required data-private></select></label>
           <label>File <input name="file" type="file" accept=".csv,.xlsx" required></label>

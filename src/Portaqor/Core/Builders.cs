@@ -350,6 +350,16 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         return this;
     }
 
+    /// <summary>
+    /// Allows staff to start a new job from a failed or successful contact job. Every side effect can happen again.
+    /// Only for non-public jobs without files. The current rule must still allow the original contact.
+    /// </summary>
+    public JobBuilder<TContext, TInput, TResult> Resubmittable()
+    {
+        Draft.Resubmittable = true;
+        return this;
+    }
+
     /// <summary>Who sees status, progress and result. Default <see cref="Rule.Owner"/>. A row rule is checked with Read.</summary>
     public JobBuilder<TContext, TInput, TResult> Watch(Rule rule)
     {
@@ -604,6 +614,16 @@ public sealed class ScheduleBuilder
     {
         _draft.Once(nameof(Starts)).Job = job;
         _draft.Input = input;
+        return this;
+    }
+
+    /// <summary>
+    /// How late the scheduler may queue the newest occurrence. Default five minutes. Use with <see cref="Missed.Skip"/>.
+    /// Worker capacity can delay actual execution further.
+    /// </summary>
+    public ScheduleBuilder StartWithin(TimeSpan grace)
+    {
+        _draft.Once(nameof(StartWithin)).Grace = grace;
         return this;
     }
 

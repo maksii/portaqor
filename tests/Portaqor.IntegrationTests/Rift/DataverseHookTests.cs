@@ -165,6 +165,55 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
     }
 
     [Fact]
+    public async Task A_webhook_for_one_table_refuses_other_tables_before_queuing_work()
+    {
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Create");
+        _dataverse.Add("smp_case", new { smp_title = "one" });
+        await _dataverse.WebhooksSentAsync();
+        var body = JsonNode.Parse(Assert.Single(_dataverse.WebhookDeliveries).Body)!;
+        var valid = body.ToJsonString();
+        body["PrimaryEntityName"] = "smp_order";
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await world.SendAsync("dataverse", "cases", body.ToJsonString(), ("X-Key", Key))).Status);
+        Assert.Equal((1, 1), await world.CountAsync());
+        Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("dataverse", "cases", valid, ("X-Key", Key))).Status);
+        await world.WaitForJobsAsync("succeeded", 2);
+    }
+
+    [Fact]
+    public async Task A_record_bound_custom_api_can_notify_about_its_row_without_exposing_its_inputs()
+    {
+        var notified = new ConcurrentQueue<RowReference>();
+        _handler = (_, change, _) =>
+        {
+            if (change.Message == "smp_ReviewCase") notified.Enqueue(change.Row);
+            return Task.CompletedTask;
+        };
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Create");
+        var row = _dataverse.Add("smp_case", new { smp_title = "one" });
+        await _dataverse.WebhooksSentAsync();
+        var body = JsonNode.Parse(Assert.Single(_dataverse.WebhookDeliveries).Body)!;
+        body["MessageName"] = "smp_ReviewCase";
+        body["OperationId"] = Guid.NewGuid();
+        body["InputParameters"] = new JsonArray(
+            new JsonObject { ["key"] = "Target", ["value"] = new JsonObject { ["Id"] = row, ["LogicalName"] = "smp_case" } },
+            new JsonObject { ["key"] = "Reason", ["value"] = "private-bound-input" });
+
+        Task<Answer> SendAsync() => world.SendAsync("dataverse", "cases", body.ToJsonString(), ("X-Key", Key));
+        var response = await SendAsync();
+        Assert.Equal(HttpStatusCode.Accepted, response.Status);
+        Assert.Equal(response.Reference, (await SendAsync()).Reference);
+        body["MessageName"] = "smp_AnotherAction";
+        body["OperationId"] = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Accepted, (await SendAsync()).Status);
+        await world.WaitForJobsAsync("succeeded", 3);
+        Assert.Equal(new RowReference("smp_case", row), Assert.Single(notified));
+        Assert.DoesNotContain("private-bound-input", await world.DumpAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task An_event_of_another_organization_is_refused()
     {
         await using var world = await StartAsync();
@@ -282,6 +331,7 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
             _handled.Enqueue((change, context.EventId, context.Originator));
             await _handler(context, change, token);
         });
+        caller.DataverseEvent("cases", "smp_case").Handle((context, change, token) => _handler(context, change, token));
         caller.DataverseEvent("everything", ignoreOwnChanges: false).Handle((_, _, _) => Task.CompletedTask);
     }, new() { ["Portaqor:Callers:dataverse:KeyHashes"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}" },
         services: services, sites: [new ProductSite("customers", _dataverse, _dataverse.Site("customers", DataModel.Standard), _portal)], runsJobs: true);

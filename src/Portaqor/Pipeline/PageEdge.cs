@@ -1,7 +1,4 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Text;
-using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Portaqor.Calls;
@@ -31,15 +28,11 @@ internal sealed partial class PageEdge(
     TimeProvider time,
     ILogger<PageEdge> logger) : IPageEdge
 {
-    private const string Bearer = "Bearer ";
-    private const int MaxInformation = 2048;
-
     /// <summary>All unknown names count together, or a page could fill the memory of the limiter with invented ones.</summary>
     private const string UnknownName = "unknown";
 
     private static readonly TimeSpan CheckPause = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan FullPause = TimeSpan.FromSeconds(1);
-    private static readonly IReadOnlyDictionary<string, string> NoInformation = new Dictionary<string, string>();
 
     private readonly CallLimiter<(SiteRuntime Site, Guid Contact, string Name)> _contacts = new(time);
 
@@ -93,13 +86,12 @@ internal sealed partial class PageEdge(
         var request = visit.Http.Request;
         var headers = visit.Http.Response.Headers;
         var site = visit.Site = request.RouteValues["site"] is string name ? sites.Find(name) : null;
-        var origins = request.Headers.Origin;
         var isPreflight = HttpMethods.IsOptions(request.Method);
-        var isListed = site is not null && origins.Count == 1 && site.HasOrigin(origins[0]!);
-        if (isListed)
+        var allowed = PageHeaders.AllowsOrigin(request, site, out var listed);
+        if (listed is not null)
         {
             // Before the first refusal: without these headers the page cannot read it.
-            PageHeaders.Share(headers, origins[0]!);
+            PageHeaders.Share(headers, listed);
             if (isPreflight) PageHeaders.AllowCalls(headers);
         }
 
@@ -107,20 +99,18 @@ internal sealed partial class PageEdge(
         if (request.QueryString.HasValue) return new(RefusalReason.QueryString, PageError.Invalid("$", "Send nothing in the query string."));
         if (isPreflight) return null;
         if (site is null) return new(RefusalReason.UnknownSite, new(ErrorCode.Denied));
-        // Without an origin only a page of this very address, or a program, which can send any header anyway and needs a token.
-        if (isListed || (origins.Count == 0 && (request.Headers["Sec-Fetch-Site"] is not { Count: > 0 } from || from == "same-origin"))) return null;
-        return new(RefusalReason.Origin, new(ErrorCode.Denied));
+        return allowed ? null : new(RefusalReason.Origin, new(ErrorCode.Denied));
     }
 
     /// <summary>What every call must have, whoever sends it.</summary>
     private Refusal? CheckHeaders(Visit visit)
     {
         var request = visit.Http.Request;
-        if (request.Headers[PageHeaders.Client] is not [{ } version] || !ClientVersions.IsSupported(version))
+        if (!PageHeaders.HasSupportedClient(request))
             return new(RefusalReason.ClientHeader, PageError.Invalid(PageHeaders.Client, "The client file of the page is missing or too old for this service, or too new."), PageHeaders.Client);
         if (!startup.IsChecked(visit.Site!.Environment)) return new(RefusalReason.NotReady, new(ErrorCode.Unavailable, RetryAfter: CheckPause));
-        if (HttpMethods.IsPost(request.Method) && !PageBody.IsKnownType(request)) return new(RefusalReason.ContentType, new(ErrorCode.WrongType));
-        if (!TryReadInformation(request, out var information))
+        if (!PageHeaders.HasKnownType(request)) return new(RefusalReason.ContentType, new(ErrorCode.WrongType));
+        if (!PageHeaders.TryReadInformation(request, registrations, out var information))
             return new(RefusalReason.ClientHeader, PageError.Invalid(PageHeaders.Information, "This is no object of declared fields with allowed values."), PageHeaders.Information);
         visit.Information = information;
         return null;
@@ -137,8 +127,8 @@ internal sealed partial class PageEdge(
         {
             // Two proofs, perhaps of two people.
             if (jobKey.Count > 0) return new(RefusalReason.Token, PageError.Invalid(PageHeaders.JobKey, "Send the token or the key of a job, not both."), "token and job key");
-            if (authorization is not [{ } value] || !value.StartsWith(Bearer, StringComparison.OrdinalIgnoreCase)) return SignIn("other form of sign-in");
-            var result = await tokens.VerifyAsync(site, value[Bearer.Length..], cancellationToken);
+            if (PageHeaders.ReadBearer(authorization) is not { } token) return SignIn("other form of sign-in");
+            var result = await tokens.VerifyAsync(site, token, cancellationToken);
             if (result is not TokenResult.Accepted accepted) return SignIn(((TokenResult.Refused)result).Reason.ToString());
             Accept(visit, new Originator(OriginatorKind.Contact, accepted.ContactId), null, accepted.ExpiresAt);
             return null;
@@ -298,40 +288,6 @@ internal sealed partial class PageEdge(
         visit.IsInside = false;
     }
 
-    /// <summary>Reads <c>Portaqor-Info</c>: an object of texts. Every field must be declared and is checked by its declaration.</summary>
-    private bool TryReadInformation(HttpRequest request, [NotNullWhen(true)] out IReadOnlyDictionary<string, string>? information)
-    {
-        information = NoInformation;
-        var header = request.Headers[PageHeaders.Information];
-        if (header.Count == 0) return true;
-        information = null;
-        if (header is not [{ Length: <= MaxInformation } text] || !Ascii.IsValid(text)) return false;
-        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
-        try
-        {
-            var reader = new Utf8JsonReader(Encoding.ASCII.GetBytes(text));
-            if (!reader.Read() || reader.TokenType is not JsonTokenType.StartObject) return false;
-            while (reader.Read() && reader.TokenType is JsonTokenType.PropertyName)
-            {
-                var name = reader.GetString()!;
-                if (!reader.Read() || reader.TokenType is not JsonTokenType.String || !registrations.Information.TryGetValue(name, out var field)
-                    || field.Accept(reader.GetString()!) is not { } value || !fields.TryAdd(name, value))
-                    return false;
-            }
-
-            // Also reads what follows the object, which must be nothing.
-            if (reader.Read()) return false;
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
-        {
-            // Not JSON, or a text with half a character.
-            return false;
-        }
-
-        information = fields;
-        return true;
-    }
-
     [LoggerMessage(Level = LogLevel.Error, Message = "A page call failed before it began. Reference {Reference}, {Environment}/{Site}, originator {Originator}.")]
     private static partial void LogFailed(ILogger logger, string reference, string environment, string site, string originator, Exception exception);
 
@@ -348,7 +304,7 @@ internal sealed partial class PageEdge(
 
         public SiteRuntime? Site { get; set; }
 
-        public IReadOnlyDictionary<string, string> Information { get; set; } = NoInformation;
+        public IReadOnlyDictionary<string, string> Information { get; set; } = PageHeaders.NoInformation;
 
         public CallDefinition? Definition { get; set; }
 

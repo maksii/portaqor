@@ -110,6 +110,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public int? Attempts { get; set; }
 
+    public bool Resubmittable { get; set; }
+
     public int? AtMost { get; set; }
 
     public List<(int Version, Func<JsonNode, JsonNode> Convert)> Converters { get; } = [];
@@ -169,6 +171,8 @@ internal sealed class ScheduleDraft(string name, string cron, string timeZone) :
 
     public Missed Missed { get; set; }
 
+    public TimeSpan? Grace { get; set; }
+
     public string[]? Sites { get; set; }
 }
 
@@ -196,6 +200,10 @@ internal sealed class EventDraft(CallerDraft caller, string name, Type type) : D
     public Type Type { get; } = type;
 
     public bool IsDataverse { get; init; }
+
+    public string? Table { get; init; }
+
+    public string? ActionMessage { get; init; }
 
     public bool IgnoresOwnChanges { get; init; }
 

@@ -290,6 +290,15 @@ internal static class StreamScenarios
             "events", Better.Lower, Target: 0));
         report.Add(new Metric("total.resets", Total(_ => true, "resetsPosition"), "resets", Better.Lower, Slack: 1));
 
+        // Zero publications would otherwise pass the missing-event check. Check the actual audience independently of the generator's estimate.
+        if (bool.TryParse(settings.Instance.GetValueOrDefault("Perf__Broadcast"), out var broadcast) && broadcast && settings.Time("fanout") > TimeSpan.Zero)
+        {
+            var sent = Total(window => Name(window) == "news", "news");
+            var received = Total(window => Name(window) == "news", "received");
+            report.Add(new Metric("broadcast.published", sent, "messages", Better.Higher, Target: 1));
+            report.Add(new Metric("broadcast.deliveryDifference", Math.Abs(sent * streams - received), "events", Better.Lower, Target: 0));
+        }
+
         var normal = windows.FirstOrDefault(window => Name(window) == "events");
         foreach (var window in windows.Where(window => Of(window, "expected") > 0))
         {

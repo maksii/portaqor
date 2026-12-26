@@ -763,6 +763,20 @@ public class EnhancedTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_unreadable_filter_cannot_be_treated_as_a_missing_right()
+    {
+        Own();
+        _site.SetPrivilege(_role, Rights.Read, "smp_case", "RecordFilter", Guid.CreateVersion7());
+        _evaluator.Gives(AccessAnswer.Allow());
+        var rule = Rule.Advised<Evaluator>(Rule.Baseline());
+        Assert.False(await MayAsync(Privilege.Read, _mine, rule));
+        _d.Add("smp_access", new { smp_contactid = _ada, smp_accountid = _south });
+        Assert.Null(await ListAsync(Rule.Any(rule, Rule.Path("granted"))));
+        Assert.Null(await ListAsync(Rule.Any(Rule.Path("granted"), rule)));
+        Assert.Empty(_evaluator.Asked);
+    }
+
+    [Fact]
     public async Task A_filter_that_the_portal_replaces_counts_within_a_minute()
     {
         Own();

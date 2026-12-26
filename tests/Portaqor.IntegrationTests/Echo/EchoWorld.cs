@@ -21,6 +21,12 @@ public sealed record CommentWithSecret(string Text, string Secret) : Comment(Tex
 /// <summary>A message to one contact.</summary>
 public sealed record Greeting(string Text);
 
+/// <summary>Public notice for site streams.</summary>
+public sealed record Maintenance(int Minutes);
+
+/// <summary>Public notice with a variable length.</summary>
+public sealed record PublicNotice(string Text);
+
 /// <summary>Shared state of the tests.</summary>
 public sealed record Presence(string Status);
 
@@ -149,6 +155,8 @@ internal sealed class EchoWorld : IAsyncDisposable
         p.Scope("topic").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn());
         p.Message<Comment>("comment.added", "case", "topic");
         p.Message<Greeting>("greeting");
+        p.Broadcast<Maintenance>("maintenance");
+        p.Broadcast<PublicNotice>("notice");
         p.State<Presence>("presence", "topic", TimeSpan.FromSeconds(30));
         p.State<Greeting>("brief", "topic", TimeSpan.FromSeconds(1));
         if (oneSite) return;

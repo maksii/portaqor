@@ -18,7 +18,7 @@ internal sealed class PathRule(string name) : Rule
 
 /// <summary>Resolves the evaluator from the services of the call, so that it can have scoped services of the consumer.</summary>
 internal sealed class CustomRule(
-    Type evaluator, IReadOnlyList<string> decidesBy, Action<IServiceCollection> register, Func<IServiceProvider, IAccessEvaluator> create) : Rule
+    Type evaluator, IReadOnlyList<string> decidesBy, Action<IServiceCollection> register, Func<IServiceProvider, IAccessEvaluator> create, Rule? advice) : Rule
 {
     public Type Evaluator { get; } = evaluator;
 
@@ -28,7 +28,11 @@ internal sealed class CustomRule(
 
     public Func<IServiceProvider, IAccessEvaluator> Create { get; } = create;
 
-    public override string ToString() => $"custom({Evaluator.Name})";
+    public Rule? Advice { get; } = advice;
+
+    internal override IEnumerable<Rule> SelfAndParts() => Advice is null ? [this] : [this, Advice];
+
+    public override string ToString() => Advice is null ? $"custom({Evaluator.Name})" : $"advised({Evaluator.Name}, {Advice})";
 }
 
 internal sealed class RolesRule(IReadOnlyList<string> names) : Rule
@@ -77,6 +81,7 @@ internal enum AccessAnswerKind
     Allow,
     AllowOnly,
     AllowAll,
+    FollowRule,
 }
 
 /// <summary>What an evaluator is asked about.</summary>

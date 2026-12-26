@@ -81,7 +81,7 @@ public sealed class CaseModule : IPortaqorModule
 }
 
 public sealed record UpdateCase(
-    Guid CaseId, [StringLength(200, MinimumLength = 1)] string Title, Guid? AccountId = null, string? Version = null);
+    Guid CaseId, [StringLength(200, MinimumLength = 1)] string Title, [Required] string Version, Guid? AccountId);
 
 public sealed record CaseView(string Title, string Version);
 
@@ -93,6 +93,34 @@ public sealed record CaseRow(
 What you do not register does not exist. The start checks all registrations and settings and lists every mistake. Names of
 operations, jobs, sites and all other registrations have 1 to 63 lower-case letters, digits, `.` or `-`, and start with a
 letter or digit.
+
+### Verify a portal identity
+
+If your own ASP.NET Core endpoint decides access itself, inject `IPortalIdentityVerifier` from `AddPortaqor`. Choose the
+site in server code. For example, add this after `app.MapPortaqor();` to let only the contact in your application's
+`PreviewContact` setting try a new feature.
+
+<!-- example: endpoints -->
+```csharp
+app.MapGet("/preview", async (HttpContext http, IPortalIdentityVerifier verifier) =>
+{
+    http.Response.Headers.CacheControl = "no-store";
+    var identity = await verifier.VerifyAsync("customers", http.Request);
+    if (identity is null) return Results.Unauthorized();
+    if (!Guid.TryParse(app.Configuration["PreviewContact"], out var allowed) || identity.ContactId != allowed)
+        return Results.StatusCode(403);
+    return Results.NoContent();
+});
+```
+
+Send the same page [headers](#http-api), including `Portaqor-Client` and a single bearer token. The verifier checks the
+origin, headers and token against that site's pinned keys. An unknown site, a query string, a preflight, a job key or a
+failed check gives `null`. Success gives `Site` (name, environment and website ID), `ContactId` and `ExpiresAt` from the token.
+The verifier leaves the body and `HttpContext.User` alone.
+
+Verification itself makes no Dataverse or database call. The host still needs its usual settings and startup checks.
+[Secure your endpoint](guides/security.md#your-own-endpoints) separately. Use [custom rules](#custom-rules) for registered
+operations that need your policy and the usual checks.
 
 ## Operations
 
@@ -119,7 +147,7 @@ The other methods come in any order. `Handle` ends the registration.
 | `Links(relationship, table, id, rule)` | The same for a many-to-many relationship, used with `LinkAsync` and `UnlinkAsync` |
 | `ChangesAccess(columns)` | Needed when a written column or relationship decides about access |
 | `DeletesChildRows()` | Needed when deleting the row also deletes other rows |
-| `ExpectsVersion(input => version)` | The call is a `conflict` when the row has changed since the page read this version. Null checks nothing |
+| `ExpectsVersion(input => version)` | The call is a `conflict` when the row has changed since the page read this version. Null or empty skips the check. Use an input field marked `[Required]` to require a version |
 | `ReadOnly()` | The handler changes nothing. The call needs no idempotency key, and for contacts it works without PostgreSQL |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
 | `OnSites(sites)` | Only on these sites. Default: all |
@@ -234,6 +262,7 @@ says yes or no.
 | `Rule.Baseline()` | Rows | What the web roles and table permissions of the portal allow |
 | `Rule.Path(name)` | Rows | Rows that a configured [access path](#access-paths) reaches from the contact |
 | `Rule.Custom<T>(decidesBy)` | Rows or caller | What your own code allows |
+| `Rule.Advised<T>(rule, decidesBy)` | Rows or caller | Your decision after an [optional rule check](#optional-rule-checks) |
 | `Rule.Roles(names)` | Caller | A contact with one of these web roles on this site |
 | `Rule.SignedIn()` | Caller | Every signed-in, active contact |
 | `Rule.Systems()` | Caller | Registered systems and schedules |
@@ -285,6 +314,36 @@ public sealed class ContractSystem : IAccessEvaluator
 - A rule can be asked again, for a running job or a followed row.
 - When Dataverse or a service is not reachable, the page gets `unavailable`.
 
+### Optional rule checks
+
+`Rule.Advised<T>(Rule.Baseline())` gives an `IAccessEvaluator` the result of a portal permission check. You can also
+check one `Rule.Path(name)` or `Rule.Roles(names)`. Combine the resulting rule with others using `All` or `Any`.
+Only an active contact reaches this evaluator. Jobs and live subscriptions check the contact again when they reauthorize.
+
+`AccessQuestion` gives you the contact in `Originator.ContactId`, the site, the requested privileges and the target.
+`WebRoles` lists role names for context. Use `Rule.Roles` to check a name because duplicate names are ambiguous.
+`Advice` is null in ordinary custom rules. In an advised rule, `Advice.Rule` identifies the check and `Advice.Outcome`
+reports its result.
+
+| Outcome | Meaning |
+| --- | --- |
+| `Allowed` | The checked rule allows the request. A role check alone says nothing about individual rows. |
+| `InsufficientRights` | The rule refuses the caller or finds no matching row. `MissingPrivilege` names the first requested right that failed or `None` for a role check. `Reason` is for server code only. |
+| `Conditional` | A filter applies to a list, a row to find or values to write. The check gives no guarantee that any row passes. |
+
+Return `AccessAnswer.FollowRule()` to enforce the original rule with its filters, or `Deny(reason)` to refuse.
+Other valid [custom answers](#custom-rules) give **independent access**, including when the check found insufficient
+rights. For a list, `AllowAll()` grants every row. Use `Rule.All` for a mandatory restriction. Role-only checks can
+open every row when followed.
+
+The evaluator decides only its own rule. On an `Enhanced` site a baseline check still protects secured columns
+and requires portal checks on linked rows. A write that fails its extra Read check reports `Write` as the requested
+privilege. A missing mapped user or a missing or unreadable generated grant blocks the baseline check.
+
+Unsupported checks and ambiguous role names fail closed. A service outage cannot become an override.
+A named row can require an extra ID lookup for each right. Writes check the proposed values again. See the
+[delegated read example](guides/permissions.md#when-your-application-decides).
+
 ## Rows and values
 
 A handler reaches only rows that passed the rule and only declared columns. Anything else throws, and the page gets
@@ -318,6 +377,26 @@ An update is checked before and after the change. A change by somebody else in b
 The contact's sign-in columns are not read or written, also not by `AsApplication`. Its `ExecuteAsync` and `GetTokenAsync`
 are limited only by the application user's security roles. Tables with web roles, permissions, invitations and site
 settings cannot be registered or joined. `systemuser` and `team` can only be joined, for the name.
+
+### Editing and deleting a case
+
+The [sample module](../samples/Sample.Host/Cases/CaseModule.cs) registers each operation separately.
+[Try it locally](guides/try.md#edit-an-account-case) with two signed-in contacts.
+
+| Operation | What the page sends |
+| --- | --- |
+| `case.create` | `title`, `description`. The handler takes the contact from the request identity |
+| `case.create-for-account` | `title`, `description`, `accountId`. `Under` checks the account and fills its lookup |
+| `case.list` | Optional `search` and `page`. Use the previous answer's `nextToken` as `page` |
+| `case.read` | `id` from the create result or `smp_caseid` from the list |
+| `case.update` | `caseId`, `version`, `title`, `description` |
+| `case.describe` | `caseId`, `version`, `description`. Send null to clear it. The title stays the same |
+| `case.tag`, `case.untag` | `caseId`, `version`, `tagId`. The handler names the relationship |
+| `case.delete` | `caseId`, `version`. The handler declares `DeletesChildRows()` because Dataverse also deletes related rows such as comments |
+
+Use `@version` from `case.read` as `version`. On `conflict`, read the case again and let the person review the new
+values before saving or deleting. The version belongs to the case, so it cannot detect changes to a link alone.
+Missing and inaccessible cases both return `denied`.
 
 ### Lists
 
@@ -543,6 +622,7 @@ operations, and a job cannot return a file. These methods are only for jobs:
 | Method | Meaning |
 | --- | --- |
 | `StartableByPages()` | Pages can start it. Without this, only handlers and schedules can |
+| `Resubmittable()` | Staff can [start a fresh job](guides/jobs.md#retry-or-submit-again) for the original contact. Cannot be combined with `Public` or `AcceptsFile` |
 | `Watch(rule)`, `Cancel(rule)` | Who can see and who can cancel it. Default: `Rule.Owner()` |
 | `Input<T>(name, rule)` | An input that the job can wait for. Default rule: `Rule.Owner()` |
 | `Attempts(count)` | Attempts before it fails. Default: 5 |
@@ -619,7 +699,7 @@ a new name when its result changes.
 | `queued` | `running`, `cancelled` |
 | `running` | `waiting`, `queued` for another attempt, or a final state |
 | `waiting` for input | `queued` when the input arrives, `failed` after the deadline, or `cancelled` |
-| `succeeded`, `partly_succeeded`, `failed`, `cancelled`, `denied` | Final. Staff can start a `failed` job again |
+| `succeeded`, `partly_succeeded`, `failed`, `cancelled`, `denied` | Final. Staff can retry a `failed` job unless they have already submitted a replacement |
 
 A cancelled job gets no further attempt, but a running handler that goes on can still finish it. The state as JSON, without empty members:
 
@@ -675,11 +755,14 @@ p.Schedule("nightly-cleanup", "0 3 * * *", "Europe/Berlin")
 public sealed record Cleanup([Range(1, 3650)] int Days);
 ```
 
-- Five cron fields and an IANA time zone. Each due time runs once over all instances.
-- The job's start rule must accept `Rule.Systems()`, and it cannot need a file.
-- `MissedRuns`: `Skip` (default) forgets missed times, `RunOnce` makes up with one run.
-- A run is left out while the previous one is not finished.
-- With several environments `OnSites` is required, with sites of one environment.
+- Use five cron fields and an IANA time zone. The first run is after registration. At most one instance queues each occurrence.
+- The job's start rule must accept `Rule.Systems()`. A schedule cannot supply a file.
+- With `Missed.Skip` (default), the scheduler queues the newest occurrence up to five minutes late. Set a positive
+  `StartWithin(TimeSpan)` to change this window. A busy queue can delay execution further.
+- `MissedRuns(Missed.RunOnce)` queues the newest occurrence however late it is. Omit `StartWithin` in this case.
+- Unfinished runs prevent another run, including a manual start or a staff retry of a previous failure.
+- With several environments, use `OnSites` with sites of one environment. The job runs once for the group and belongs to its first site.
+- `context.Schedule` gives the [original due time and skipped count](guides/jobs.md#schedule-a-job) on every attempt.
 
 ## Live updates
 
@@ -714,18 +797,41 @@ public sealed record Editing(Guid? Contact);
 | `Scope(name).WithoutRecord(reason)` | Your own keys: 1 to 64 letters, digits, `_` or `-`. A custom rule finds the key in `ScopeKey` |
 | `OnSites`, `SharedWith` | Where the scope exists, and other sites of the environment that also get its events |
 | `Message<T>(name, scopes)` | A message for these scopes. Without a scope it can go only to one contact. Each type once |
+| `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
 | `State<T>(name, scope, expiresAfter)` | Shared values that end by themselves after 1 second to 1 day |
 
 | In a handler | Effect |
 | --- | --- |
 | `Live.ChangedAsync(scope, key)` | Tells pages to read the row again. Usual after every save |
 | `Live.SendAsync(scope, key, message)` | Sends a message to the pages that follow the scope |
+| `Live.SendToOthersAsync(scope, key, message)` | As `SendAsync`, excluding every tab of the sending contact. Requires a contact |
+| `Live.BroadcastAsync(message)` | Sends a registered broadcast to all current streams of the sites of this call. Visitors cannot send |
 | `Live.SendToContactAsync(contactId, message)` | Sends a message to all open pages of one contact |
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
 | `State.TrySetAsync` | Sets an entry unless somebody else holds it. It informs people and does not protect data |
 
 A handler that runs for a contact reaches only keys that the scope's rule allows them. A message or value has at most
 64 KB, and messages can arrive twice.
+
+### Page opens and site notices
+
+To notify the other viewers of an order, follow the `order` scope with its row ID. Register a message with
+`p.Message<PageOpened>("page.opened", "order")`. Once per page open, call a write operation that requires Read on
+the same order. In its handler use `await context.Live.SendToOthersAsync("order", input.OrderId, new PageOpened(), cancel)`.
+An empty message is enough. The server excludes the sender by contact ID on every instance, including during replay.
+It sends no contact ID to the page. Reconnecting or refreshing the data should not call the operation again.
+
+For planned maintenance, use a separate type registered with `p.Broadcast<Maintenance>("maintenance")`. Send it
+with `await context.Live.BroadcastAsync(new Maintenance(startsAt), cancel)` from an operation restricted to staff,
+a schedule or an authorized incoming event. Use an absolute time and only public information. A broadcast has the
+same permission as the stream's signed-in contact or the visitor's one authorized job. Losing that permission also
+stops broadcasts. A site gets a single event regardless of how many tabs or API instances serve it.
+
+The [browser client](../src/client/README.md#live-updates) calls `onMessage` on each subscription for site notices.
+Use one handler per page and update the same banner if the message repeats. A stream with no position starts at
+the reader's current position. An event still in flight can arrive after the page opens. Reconnecting and polling
+with a position recover missed messages within the [stream limits](#live-stream). For a banner that must survive
+a reset or a later visit, read the current maintenance plan from an operation on `onReady` and `onReset`.
 
 ## Other systems
 
@@ -786,8 +892,14 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
   ID, and a sender that signs each retry anew starts the handler again.
 - A signed message counts once for a caller, even when sent to two events.
 - Signatures with a time are refused after 5 minutes.
-- `DataverseEvent` receives a Dataverse webhook. `DataverseChange` holds no values: read the row. Your own changes are
-  ignored unless `ignoreOwnChanges: false`. With `ActAs: PortalUser` some can still arrive.
+- `DataverseEvent("order.changed", "smp_order")` accepts row webhooks for one table. Omit the table to receive
+  changes across tables. `DataverseChange` holds column names. Read the row to get current values.
+- `DataverseAction<T>("review", "smp_RequestReview")` receives an [unbound action](guides/integrations.md#custom-apis-and-plug-ins).
+  Only keys matching JSON property names of `T` in `InputParameters` are projected. The event ID combines the
+  organization, operation (or request), step and exact message name. A new execution has its own ID.
+- Both Dataverse registrations require an API key and check the organization against the caller's environment.
+  Direct changes by the application users are ignored unless `ignoreOwnChanges: false`. With `ActAs: PortalUser`
+  some can still arrive.
 
 | Status | Meaning for the caller |
 | --- | --- |
@@ -1205,7 +1317,7 @@ before a new version: the service does not start with a database that does not f
 | `POST /v1/{site}/events` | Opens the [live stream](#live-stream) |
 | `POST /v1/hooks/{caller}/{event}` | [Incoming call](#incoming-calls) of a system |
 
-A complete call:
+A complete call to the sample host:
 
 ```http
 POST /v1/customers/operations/case.update HTTP/1.1
@@ -1216,7 +1328,7 @@ Portaqor-Client: 1.0.0
 Idempotency-Key: 5f0d8c1e-2b7a-4c93-a6e1-9d3b7f2c8a40
 Content-Type: application/json
 
-{ "caseId": "0197a3c2-5b1e-7c44-9d3a-2f6b8e0c1a57", "title": "Broken pump" }
+{ "caseId": "0197a3c2-5b1e-7c44-9d3a-2f6b8e0c1a57", "title": "Broken pump", "description": "No water", "version": "W/\"123\"" }
 ```
 
 | Header | Needed | Content |
@@ -1306,7 +1418,9 @@ closes it. The request has not run.
 ```
 
 The `id` of an event is its position. `after` is the last one that the page has seen; without it the stream starts now.
-A visitor follows exactly one job, with its key, and no scope. The answer is a stream of [server-sent
+A signed-in page can send empty job and scope lists to follow only contact messages and site broadcasts.
+A visitor follows exactly one job, with its key, and no scope. An allowed visitor job also receives site broadcasts.
+The answer is a stream of [server-sent
 events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 
 | Event | Data | Meaning |
@@ -1316,7 +1430,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | `job` | `id`, `state`, `version`, `percent`, `step` | A job has changed. Ignore an older `version` |
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
-| `message` | `type`, `scope`, `key`, `data` | A registered message. Without `scope` and `key` it was sent to the contact |
+| `message` | `type`, `scope`, `key`, `data` | A registered message. Contact messages and site broadcasts omit `scope` and `key` |
 | `end` | `reason`: `time`, `permission` or `restart` | The stream ends. Open the next one with the last position |
 
 A comment `: alive` comes every 15 seconds. Events can arrive twice and are kept for 10 minutes; with an older `after`

@@ -6,12 +6,12 @@ Version <!--version-->1.0.0<!--/-->. [Documentation website](https://maksii.gith
 
 ## What you get
 
-- [Operations](docs/guides/tutorial.md): your pages call typed .NET handlers by name.
-- [Permissions](docs/guides/permissions.md): the portal's web roles and table permissions are checked.
-- [Jobs](docs/guides/jobs.md): long work goes on after the page is closed.
-- [Live updates](docs/guides/live-updates.md): open pages see changes without loading again.
-- [Files](docs/guides/files.md) and [integrations](docs/guides/integrations.md): attachments, imports and webhooks.
-- [Staff page](docs/guides/operations.md): jobs, problems, warnings and the audit.
+- Call typed [operations](docs/guides/tutorial.md) to create, read, update and delete Dataverse rows.
+- Use [portal permissions, your own rules or both](docs/guides/permissions.md).
+- Start [jobs](docs/guides/jobs.md) from a page, a schedule or an incoming event. Work continues when the page closes.
+- Send [live updates](docs/guides/live-updates.md) to others on the same page or a maintenance notice to the whole site.
+- Attach [files](docs/guides/files.md) and [connect](docs/guides/integrations.md) Dataverse, Power Automate and other services.
+- Track running jobs, investigate failures and retry work on the [staff page](docs/guides/operations.md).
 
 ## Start
 

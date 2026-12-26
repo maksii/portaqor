@@ -41,7 +41,7 @@ said when a call answers `invalid`.
 | Page | What it shows and does |
 | --- | --- |
 | Overview | Warnings, queue, connections, instances, refused calls |
-| Jobs | State, steps, errors and log. An Admin can cancel or retry |
+| Jobs | Filter by job ID, state, type, contact or reference. Open a job for its worker, progress, steps, log and audit |
 | Schedules | Next and last runs. An Admin can run one now |
 | Problems, Reference | Denied and failed calls, and everything with one reference |
 | Audit | Who did what |
@@ -49,7 +49,44 @@ said when a call answers `invalid`.
 | Temporary data | Temporary files and events for pages |
 | Detailed logging | Switch it on and off |
 
-`Portaqor Viewer` changes nothing. Read the warnings on Overview after every start.
+Both roles can inspect jobs. Only a confirmed `Portaqor Admin` can make changes.
+Read the warnings on Overview after every start.
+
+### Follow a job
+
+1. Select **Running jobs**, **Queued jobs** or **Jobs waiting for input** on Overview. If you have an ID,
+   enter it on Jobs. The reference can cover several jobs from the same call.
+2. Open the job type. Check the current step, timing, worker and timeline. **Refresh** shows a new snapshot.
+   Times use the browser's time zone. Point at a time for UTC.
+3. Open **Job audit** to see who acted on this job across references. The timeline shows attempts, failures
+   and saved steps. The job page shows the sizes of inputs and results without revealing their contents.
+
+### Intervene in a job
+
+- **Cancel job** ends queued and waiting jobs immediately. A running job gets a cancellation request and
+  may still finish. Refresh to check the outcome. Cancellation cannot undo completed changes.
+- **Retry failed job** queues a failed job with the same ID, original contact and input. It resets the failure
+  count and skips saved steps. Check for changes made outside saved steps before retrying. An administrator
+  can enable detailed logging for this job before the next attempt. Ask for a new upload if the job used
+  a temporary file. For a webhook, use **Send again** under **Webhooks**. A visitor whose key expired
+  must start a new job. A scheduled job can be retried only when its schedule has no active run.
+- **Resubmit as new job** creates a new ID for the original contact and starts at the first step.
+  Check for duplicate effects first. No saved steps, answers or results are transferred. This option
+  requires an opted-in job such as the sample `case.checklist`, the current job version and an eligible
+  successful or failed run. The service checks access again. A job can have only one direct resubmission.
+  Follow **Original job** or **Resubmitted as** between the two pages. Both job audits show the single
+  resubmission entry, which names the administrator and links to the new job. It uses the original
+  reference. You can find it by either reference while both jobs are retained.
+
+On **Schedules**, **Run now** adds a run between scheduled times. Check the last job first. The
+confirmation expires if another run starts or the registered schedule changes.
+
+If another operator acted first, refresh and check the timeline before deciding what to do. Every administrative
+action is audited. A confirmed change and its audit entry are stored together.
+
+During an upgrade, route staff traffic to hosts running the new version before using these controls.
+Older staff pages may still offer actions that the new version would refuse. After a rollback, keep
+those older controls closed until you have checked which jobs were resubmitted.
 
 ## Metrics and alerts
 

@@ -221,7 +221,7 @@ internal static class JobSql
 
     /// <summary>$1 job.</summary>
     public const string RetryGuard =
-        "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND state = 'failed' FOR NO KEY UPDATE), 'PQ004')";
+        "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND state = 'failed' AND resubmitted_as IS NULL FOR NO KEY UPDATE), 'PQ004')";
 
     /// <summary>$1 job, $2 who. Finished steps stay, so the job goes on after the last one.</summary>
     public const string Retry = $"""

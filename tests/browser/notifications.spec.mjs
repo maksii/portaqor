@@ -1,0 +1,249 @@
+import path from 'node:path';
+import { caseId } from '../../samples/environment/mirage/model.mjs';
+import { askStatus, backend, calls, expect, openCase, portals, scan, test } from './pw.mjs';
+
+// Join the sample's own connection. Wait for readiness and keep only public message fields for assertions.
+async function listen(page, scopes = []) {
+  return page.evaluate(async (scopes) => {
+    const { portaqor } = await import('/sample.js');
+    window.received = [];
+    return new Promise((resolve, reject) => {
+      portaqor.follow({ messages: true, scopes }, {
+        onReady: () => resolve('ready'), onRefused: () => resolve('refused'), onEnd: reject,
+        onMessage: (message) => window.received.push(message),
+      });
+    });
+  }, scopes);
+}
+const messages = (page, name) => page.evaluate((type) => window.received.filter((message) => message.type === type), name);
+const run = (page, operation, input) => page.evaluate(async ({ operation, input }) => {
+  const { portaqor } = await import('/sample.js');
+  try { return await portaqor.run(operation, input); }
+  catch (error) { return error.code; }
+}, { operation, input });
+
+// The data and the notice travel separately. Wait for both before opening the next window.
+async function visit(page, number) {
+  const announced = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/operations/case.opened'));
+  const dialog = await openCase(page, number);
+  expect((await announced).status()).toBe(200);
+  return dialog;
+}
+const opened = 'Someone else opened this page.';
+const maintenance = /^Planned maintenance starts at .+\. Please save your work\.$/;
+const shot = (page, name) => page.screenshot({ path: path.join(import.meta.dirname, '../../artifacts/browser/shots', `${name}.png`) });
+
+test('a delayed opening response cannot block a later visitor on the live stream', async ({ open }) => {
+  const ada = await open('ada');
+  const bram = await open('bram');
+  const held = Promise.withResolvers(), committed = Promise.withResolvers();
+  await ada.route(`${backend}/**/operations/case.opened`, async (route) => {
+    const response = await route.fetch();
+    committed.resolve(response.status());
+    await held.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    const dialog = await openCase(ada, 'C-1001');
+    expect(await committed.promise).toBe(200);
+    await visit(bram, 'C-1001');
+    await expect(dialog.locator('#opened')).toHaveText(opened);
+    await expect(bram.locator('#opened')).toBeEmpty();
+  } finally {
+    held.resolve();
+  }
+});
+
+test('simultaneous orders visits use stream order, regardless of the response clocks', async ({ open }) => {
+  const ada = await open('ada'), bram = await open('bram');
+  const both = Promise.withResolvers();
+  let arrived = 0;
+  async function visitOrders(page) {
+    await page.route(`${backend}/**/operations/orders.opened`, async (route) => {
+      if (++arrived === 2) both.resolve();
+      await both.promise;
+      const response = await route.fetch();
+      // An old page compared the time in this response to the incoming event. Both clocks appear far ahead.
+      await route.fulfill({ response, json: { ...await response.json(), at: Number.MAX_SAFE_INTEGER } });
+    });
+    const answer = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/operations/orders.opened'));
+    await page.goto(portals.customers + '/orders');
+    expect((await answer).status()).toBe(200);
+  }
+  await Promise.all([visitOrders(ada), visitOrders(bram)]);
+  // This later event on both streams tells us that both opening transactions have passed.
+  await run(ada, 'maintenance.announce', { minutes: 15 });
+  for (const page of [ada, bram]) await expect(page.locator('[data-maintenance]')).toHaveText(maintenance);
+  const notices = await Promise.all([ada, bram].map((page) => page.locator('#opened').textContent()));
+  expect(notices.sort()).toEqual(['', opened]);
+  expect(arrived).toBe(2);
+});
+
+test('a queued close cannot cancel the new visit or leave the previous subscription active', async ({ open }) => {
+  const ada = await open('ada');
+  const bram = await open('bram');
+  await visit(ada, 'C-1001');
+  const requests = calls(ada);
+  // A native close event is queued. Make the next selection before the browser dispatches it.
+  await ada.evaluate((id) => {
+    document.getElementById('close').click();
+    document.querySelector(`button[data-key="${id}"]`).click();
+  }, caseId(2));
+  await expect(ada.locator('#case-heading')).toHaveText('Case C-1002');
+  await visit(bram, 'C-1001');
+  await bram.getByRole('button', { name: 'Close' }).click();
+  await expect(ada.locator('#opened')).toBeEmpty();
+  await visit(bram, 'C-1002');
+  await expect(ada.locator('#opened')).toHaveText(opened);
+  expect(requests.filter((r) => r.method === 'POST' && r.url.endsWith('/operations/case.opened'))).toHaveLength(1);
+});
+
+test('another contact opens the same case, with no identity or draft shared @every-browser', async ({ open }) => {
+  const ada = await open('ada');
+  const scope = { name: 'case', key: caseId(1) };
+  expect(await listen(ada, [scope])).toBe('ready');
+  const first = await visit(ada, 'C-1001');
+  const draft = first.getByLabel('Title', { exact: true });
+  await draft.fill('Unsaved draft');
+  const second = await open(null, '/cases', { context: ada.context() });
+  await visit(second, 'C-1001');
+  const bram = await open('bram');
+  const other = await visit(bram, 'C-1002');
+  await other.getByRole('button', { name: 'Close' }).click();
+  const cleo = await open('cleo');
+  expect(await listen(cleo, [scope])).toBe('refused');
+  expect(await run(cleo, 'case.opened', { caseId: scope.key, visitId: crypto.randomUUID() })).toBe('denied');
+  await expect(first.locator('#opened')).toBeEmpty();
+
+  await visit(bram, 'C-1001');
+  for (const page of [ada, second]) await expect(page.locator('#opened')).toHaveText(opened);
+  await expect(bram.locator('#opened')).toBeEmpty();
+  await expect(draft).toHaveValue('Unsaved draft');
+  if (test.info().project.name === 'chromium') await shot(ada, 'case-opened');
+  expect(await messages(ada, 'page.opened')).toEqual([{ type: 'page.opened', scope: 'case', key: scope.key, data: {} }]);
+  // Only Ada's two tabs sent markers back to this contact.
+  expect(await messages(ada, 'visit.started')).toHaveLength(2);
+  expect(await messages(cleo, 'page.opened')).toEqual([]);
+  expect(await messages(cleo, 'visit.started')).toEqual([]);
+
+  await first.getByRole('button', { name: 'Close' }).click();
+  await visit(ada, 'C-1002');
+  await expect(ada.locator('#opened')).toBeEmpty();
+  await expect(bram.locator('#opened')).toBeEmpty();
+});
+
+test('the orders page has its own opening notice without a record or job @every-browser', async ({ open }) => {
+  const ada = await open('ada');
+  const bram = await open('bram');
+  for (const page of [ada, bram]) {
+    const announced = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/operations/orders.opened'));
+    await page.goto(portals.customers + '/orders');
+    expect((await announced).status()).toBe(200);
+  }
+  await expect(ada.locator('#opened')).toHaveText(opened);
+  await expect(bram.locator('#opened')).toBeEmpty();
+  await ada.goto(portals.customers + '/cases');
+  await expect(ada.locator('#opened')).toBeEmpty();
+});
+
+test('maintenance reaches every connected tab on this site, including one without cases or jobs @every-browser', async ({ open }) => {
+  const publisher = await open('ada');
+  const orders = await open('bram', '/orders');
+  const reader = await open(null, '/cases', { context: orders.context() });
+  const dialog = await visit(reader, 'C-1002');
+  const idle = await open('dario');
+  await expect(idle.locator('#list-message')).toHaveText('You have no cases.');
+  const partner = await open('petra', '/cases', { portal: 'partners' });
+  const field = await open('ada2', '/cases', { portal: 'field' });
+  const connected = [publisher, orders, reader, idle];
+  for (const page of [...connected, partner, field]) expect(await listen(page)).toBe('ready');
+  await expect(reader.locator('#announce')).toHaveCount(0);
+  expect(await run(reader, 'maintenance.announce', { minutes: 15 })).toBe('denied');
+  expect(await run(publisher, 'maintenance.announce', { minutes: 0 })).toBe('invalid');
+  await publisher.getByText('Planned maintenance', { exact: true }).click();
+  await publisher.getByRole('button', { name: 'Notify everyone connected to this site' }).click();
+  await expect(publisher.locator('#sent')).toHaveText('Notice sent.');
+  for (const page of connected) {
+    await expect(page.locator('header [data-maintenance]')).toHaveText(maintenance);
+    expect(await messages(page, 'maintenance')).toEqual([{ type: 'maintenance', data: { startsAt: expect.any(String) } }]);
+  }
+  await expect(dialog.getByRole('status').filter({ hasText: maintenance })).toBeVisible();
+  await expect(dialog.locator('#opened')).toBeEmpty();
+  if (test.info().project.name === 'chromium') {
+    await reader.setViewportSize({ width: 360, height: 800 });
+    expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+    await shot(reader, 'maintenance-dialog');
+    await shot(publisher, 'maintenance-publisher');
+    expect(await scan(publisher)).toEqual([]);
+    expect(await scan(reader)).toEqual([]);
+  }
+  const late = await open('cleo');
+  expect(await listen(late)).toBe('ready');
+  // A second broadcast must reach the newcomer too, without stacking banners in the other pages.
+  await run(publisher, 'maintenance.announce', { minutes: 30 });
+  await expect(late.locator('header [data-maintenance]')).toHaveText(maintenance);
+  expect(await messages(late, 'maintenance')).toHaveLength(1);
+  const current = await late.locator('header [data-maintenance]').textContent();
+  for (const page of connected) await expect(page.locator('header [data-maintenance]')).toHaveText(current);
+  for (const page of [partner, field]) {
+    await expect(page.locator('header [data-maintenance]')).toBeEmpty();
+    expect(await messages(page, 'maintenance')).toEqual([]);
+  }
+});
+
+test('a reconnect catches up without announcing another visit', async ({ open }) => {
+  const publisher = await open('ada');
+  expect(await listen(publisher)).toBe('ready');
+  const bram = await open('bram');
+  const requests = calls(bram);
+  const announced = bram.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/operations/orders.opened'));
+  await bram.goto(portals.customers + '/orders');
+  expect((await announced).status()).toBe(200);
+
+  // Following a new topic replaces the stream. Pause the replacement before it reaches the server.
+  const held = Promise.withResolvers(), waiting = Promise.withResolvers();
+  await bram.route(`${backend}/**/events`, async (route) => {
+    waiting.resolve(route.request().postDataJSON().after);
+    await held.promise;
+    await route.continue();
+  });
+  const reconnect = listen(bram, [{ name: 'case', key: caseId(1) }]);
+  try {
+    expect(await waiting.promise).toBeTruthy();
+    await run(publisher, 'maintenance.announce', { minutes: 10 });
+    await expect(publisher.locator('header [data-maintenance]')).toHaveText(maintenance);
+  } finally {
+    held.resolve();
+  }
+  expect(await reconnect).toBe('ready');
+  await expect(bram.locator('header [data-maintenance]')).toHaveText(maintenance);
+  expect(requests.filter((r) => r.method === 'POST' && r.url.endsWith('/operations/orders.opened'))).toHaveLength(1);
+});
+
+test('a visitor hears maintenance only while following a report with its key', async ({ open }) => {
+  const publisher = await open('ada');
+  expect(await listen(publisher)).toBe('ready');
+  const visitor = await open(null, '/status');
+  const held = Promise.withResolvers(), reading = Promise.withResolvers();
+  await visitor.route(`${backend}/**/jobs/*`, async (route) => {
+    if (route.request().method() === 'GET') {
+      reading.resolve();
+      await held.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await askStatus(visitor, 'C-1009', '90109', { button: 'Create a report', path: '/jobs/case.report' });
+    await reading.promise;
+    await run(publisher, 'maintenance.announce', { minutes: 10 });
+    await expect(visitor.locator('[data-maintenance]')).toHaveText(maintenance);
+    await expect(publisher.locator('header [data-maintenance]')).toHaveText(maintenance);
+  } finally {
+    held.resolve();
+  }
+  await expect(visitor.locator('#message')).toHaveText(/^Supplier delivery late: /);
+  const previous = await visitor.locator('[data-maintenance]').textContent();
+  await run(publisher, 'maintenance.announce', { minutes: 30 });
+  await expect(publisher.locator('header [data-maintenance]')).not.toHaveText(previous);
+  await expect(visitor.locator('[data-maintenance]')).toHaveText(previous);
+});
