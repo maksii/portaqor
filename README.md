@@ -4,42 +4,50 @@
 [![Latest stable release](https://img.shields.io/github/v/release/maksii/portaqor?label=stable&labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/releases/latest)
 [![MIT license](https://img.shields.io/github/license/maksii/portaqor?labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/blob/main/LICENSE)
 
-**Add your own .NET backend to Microsoft Power Pages.** Portaqor lets JavaScript on your site call C#
-handlers without asking users to sign in again.
+**Securely call any service from Microsoft Power Pages through your own .NET backend.**
+You write the business logic in C#. Your handler calls an ERP or an internal API directly, without using
+Dataverse as a proxy. Service credentials stay on the server.
 
-The browser client gets an ID token from Power Pages through the
-[OAuth 2.0 implicit grant flow](docs/guides/implicit-grant.md).
-Portaqor validates the token against your site’s public keys to identify the contact. It then checks the operation’s
-access rule before your handler runs.
+Portaqor’s browser client gets an ID token from Power Pages through the
+[OAuth 2.0 implicit grant flow](docs/guides/implicit-grant.md). On the server, Portaqor validates the token with
+your site’s public keys to identify the signed-in contact. It checks the operation’s access rule before your handler runs.
 
-**[Read the documentation](https://maksii.github.io/portaqor/)** · [Try the sample](docs/guides/try.md) ·
-[Build your first service](docs/guides/tutorial.md) · [Connect your site](docs/guides/installation.md)
+**[Read the documentation](https://maksii.github.io/portaqor/)** ·
+[Call an external service](docs/guides/implicit-grant.md#call-an-external-service) ·
+[Try the sample](docs/guides/try.md) · [Connect your site](docs/guides/installation.md)
 
-![The page sends a Power Pages ID token. Portaqor checks identity and permissions in your .NET backend before your handler queries the allowed rows in Dataverse.](.github/request.svg)
+![The page sends a Power Pages ID token. Portaqor checks identity and permissions in your .NET backend. Your handler calls the ERP or internal API using server-side credentials.](.github/request.svg)
 
-## Try a case search
+## Look up a price in an ERP
 
-[Run the sample service desk](docs/guides/try.md) with Docker Compose, Git and a POSIX shell (Git Bash on Windows).
-[Paqvilo Mirage](docs/guides/paqvilo.md) simulates Power Pages and Dataverse locally. You don’t need a Microsoft account.
+[Run the sample service desk](docs/guides/try.md) with Docker Compose, Git and Bash (Git Bash on Windows).
+The sample includes a simulated ERP. [Paqvilo Mirage](docs/guides/paqvilo.md) simulates Power Pages and Dataverse
+locally, so you can try the call without a Microsoft account.
 
-Open `http://127.0.0.1:8101/cases`, sign in as `ada` and run this in the browser console on that page.
+Open `http://127.0.0.1:8101/orders`, sign in as `ada` and run this in the browser console on that page.
 
 ```js
 const { portaqor } =
   await import('/sample.js');
-const result = await portaqor.run(
-  'case.list', { search: 'Pump' }
+const orderId =
+  '04de4000-0000-4000-8000-' +
+  '000000000001';
+const price = await portaqor.run(
+  'order.price', { orderId }
 );
-console.table(result.items);
+console.log(price.amount);
 ```
 
-On a fresh sample, Ada sees **C-1001, Pump does not start**. Open the same page in a private window, sign in as
-`petra` and run the same search. Petra gets an empty list.
+Ada sees `501` for order **SO-1001**. Open the same page in a private window, sign in as `petra` and run the
+same call. The backend rejects it with `403 denied`.
 
-The page sends the search term. The [C# handler](samples/Sample.Host/Cases/CaseModule.cs) defines the query
-and the columns it can read.
-Its `Rule.Baseline()` applies the portal’s web roles and table permissions. You can also
-[write your own access rules](docs/guides/permissions.md) or combine both approaches.
+The page sends an order ID to a named operation. The [C# code](samples/Sample.Host/Integration/Erp.cs)
+checks the portal’s table permissions and asks the ERP whether it can share prices for that account.
+The handler reads the order number from Dataverse and requests the price from the ERP.
+You configure the [service URL and API key](docs/contracts.md#services) on the server.
+
+If your business data lives entirely in another system, you can [authorize the call by web role](docs/guides/permissions.md)
+without a Dataverse business table. Portaqor still uses Dataverse to check the contact and roles.
 
 ## Build your backend
 
