@@ -464,6 +464,8 @@ progress { display: block; width: 100%; margin-top: .625rem; }
 }
 #sign-in { justify-self: start; }
 #status-form .actions { margin-top: .5rem; }
+/* Leave space around a scrolled answer even when its last line ends at a fractional pixel. */
+#status-form #message { scroll-margin-block: .75rem; }
 @media (max-width: 30rem) {
   #status-form button { flex: 1 0 100%; }
 }
