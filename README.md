@@ -1,8 +1,8 @@
 # <img src="docs/images/mark.svg" width="32" height="32" align="absmiddle" alt=""> Portaqor
 
-[![Checks on main](https://github.com/maksii/portaqor/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/maksii/portaqor/actions/workflows/checks.yml?query=branch%3Amain)
-[![Latest stable release](https://img.shields.io/github/v/release/maksii/portaqor?label=stable&color=00634b)](https://github.com/maksii/portaqor/releases/latest)
-[![MIT license](https://img.shields.io/github/license/maksii/portaqor?color=00634b)](https://github.com/maksii/portaqor/blob/main/LICENSE)
+[![Checks on main](https://img.shields.io/github/actions/workflow/status/maksii/portaqor/checks.yml?branch=main&label=checks&labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/actions/workflows/checks.yml?query=branch%3Amain)
+[![Latest stable release](https://img.shields.io/github/v/release/maksii/portaqor?label=stable&labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/releases/latest)
+[![MIT license](https://img.shields.io/github/license/maksii/portaqor?labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/blob/main/LICENSE)
 
 **Add your own .NET backend to Microsoft Power Pages.** Portaqor lets JavaScript on your site call C#
 handlers without asking users to sign in again.
