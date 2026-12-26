@@ -227,7 +227,7 @@ p[role=status]:not(:empty) {
   color: var(--ink);
   background: var(--subtle);
 }
-p:is([data-maintenance], #opened)[role=status]:not(:empty) {
+p:is([data-maintenance], #opened, #case-read, #files-read, #comments-read)[role=status]:not(:empty) {
   background: var(--notice);
   color: var(--warning);
   font-weight: 600;

@@ -106,7 +106,10 @@ element('more').addEventListener('click', () => { pages++; showList(); });
 
 let caseId, version, updates, edited;
 /** While the case is on its way, in either direction, what is typed would be lost. */
-const lock = (locked) => { form.elements.title.readOnly = form.elements.description.readOnly = locked; };
+const lock = (locked) => {
+  form.elements.title.readOnly = form.elements.description.readOnly = locked;
+  form.elements.account.disabled = locked;
+};
 
 async function open(id) {
   updates?.close();
@@ -119,7 +122,7 @@ async function open(id) {
   edited = false;
   version = undefined;
   lock(!!id);
-  for (const name of ['case-message', 'file-message', 'comment-message']) element(name).textContent = '';
+  for (const name of ['case-message', 'file-message', 'comment-message', 'case-read', 'files-read', 'comments-read']) element(name).textContent = '';
   for (const name of ['files', 'comments']) {
     element(name).replaceChildren();
     element(`no-${name}`).hidden = true;
@@ -146,6 +149,14 @@ async function open(id) {
 }
 
 const show = (name, error) => { element(name).textContent = explain(error); };
+
+// A change may succeed even if reading the new state fails. Keep both outcomes until the next read.
+function readFailed(part, error) {
+  if (part !== 'case') element(`no-${part}`).hidden = true;
+  const section = part === 'case' ? 'case details' : part;
+  const reason = error.code === 'failed' && error.reference ? `Reference: ${error.reference}` : explain(error);
+  element(`${part}-read`).textContent = `Could not refresh ${section}. ${reason}`;
+}
 
 async function readAccounts() {
   const current = question('accounts');
@@ -175,6 +186,7 @@ async function readCase() {
   try {
     const row = await portaqor.run('case.read', { id: caseId });
     if (!current()) return;
+    element('case-read').textContent = '';
     element('case-heading').textContent = `Case ${row.smp_number}`;
     if (edited) {
       if (row['@version'] !== version) element('case-message').textContent = 'Someone else updated this case. Your changes are still here, unsaved.';
@@ -188,7 +200,7 @@ async function readCase() {
   } catch (error) {
     if (!current()) return;
     if (error.code === 'denied') unavailable();
-    else show('case-message', error);
+    else readFailed('case', error);
   }
 }
 
@@ -221,9 +233,11 @@ form.addEventListener('submit', (event) => {
       }
     } else {
       const accountId = form.elements.account.value;
-      const { id } = accountId
-        ? await portaqor.run('case.create-for-account', { accountId, title, description })
-        : await portaqor.run('case.create', { title, description });
+      lock(true);
+      const creation = accountId
+        ? portaqor.run('case.create-for-account', { accountId, title, description })
+        : portaqor.run('case.create', { title, description });
+      const { id } = await creation.finally(() => { if (!gone()) lock(false); });
       if (!gone()) {
         open(id);
         stay();
@@ -267,13 +281,14 @@ async function readFiles() {
   try {
     const { items } = await portaqor.run('case.files.list', { recordId: caseId });
     if (!current()) return;
+    element('files-read').textContent = '';
     element('no-files').hidden = items.length !== 0;
     renew(element('files'), items.map((file) => create('li', {},
       withKey(`open ${file.id}`, create('button', { type: 'button', onclick: () => download(file) }, file.name)),
       create('span', { className: 'muted' }, `${file.size.toLocaleString()} bytes`),
       ...(file.mine ? [withKey(`delete ${file.id}`,
         create('button', { type: 'button', className: 'danger', ariaLabel: `Delete ${file.name}`, onclick: (event) => once(event.currentTarget, () => remove(file)) }, 'Delete'))] : []))), element('files-heading'));
-  } catch (error) { if (current()) show('file-message', error); }
+  } catch (error) { if (current()) readFailed('files', error); }
 }
 async function download(file) {
   const at = opened;
@@ -310,12 +325,13 @@ async function readComments() {
   try {
     const { items } = await portaqor.run('case.comments', { caseId });
     if (!current()) return;
+    element('comments-read').textContent = '';
     element('no-comments').hidden = items.length !== 0;
     const list = element('comments');
     const entries = items.map((row) => create('li', { className: row.mine ? 'mine' : '' },
       create('strong', {}, row.author || 'Case update'), create('span', {}, row.smp_text)));
     if (renew(list, entries)) list.scrollTop = list.scrollHeight;
-  } catch (error) { if (current()) show('comment-message', error); }
+  } catch (error) { if (current()) readFailed('comments', error); }
 }
 const commentForm = element('comment-form');
 commentForm.addEventListener('submit', (event) => {
@@ -327,6 +343,7 @@ commentForm.addEventListener('submit', (event) => {
     // The next comment may be typed already.
     if (commentForm.elements.text.value === text) commentForm.reset();
     await readComments();
+    if (!gone() && element('comments-read').textContent) return 'Comment sent.';
   });
 });
 

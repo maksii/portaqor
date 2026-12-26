@@ -123,11 +123,13 @@ const send = async (address, content, form) => {
       body: JSON.stringify(content),
       signal: AbortSignal.timeout(30_000),
     });
-    const answer = await response.json();
     if (response.status === 401) {
-      location.assign(`/admin/sign-in?return=${encodeURIComponent(location.pathname + location.search)}`);
+      // Sign out may already have happened in another tab. Do not start a fresh session.
+      if (address === '/admin/api/sign-out') location.replace('/admin/signed-out');
+      else location.assign(`/admin/sign-in?return=${encodeURIComponent(location.pathname + location.search)}`);
       return;
     }
+    const answer = await response.json();
     if (response.ok) {
       try {
         sessionStorage.setItem(receipt, answer.message);

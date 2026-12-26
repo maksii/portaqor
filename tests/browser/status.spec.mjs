@@ -86,6 +86,33 @@ test('an answer that comes late does not replace the answer to a newer question'
   await expect(page.locator('#message')).toHaveText(status);
 });
 
+test('a visitor without tab storage can still see the report on a phone', async ({ open }) => {
+  const page = await open(null, '/status', { viewport: { width: 320, height: 568 } });
+  await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', {
+    get() { throw new DOMException('Storage disabled', 'SecurityError'); },
+  }));
+  await page.reload();
+  await askStatus(page, 'C-1007', '90107', { button: 'Create a report', path: '/jobs/case.report' });
+  await expect(page.locator('#report-help')).toContainText('Keep this tab open');
+  await expect(page.locator('#message .badge')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('#message')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#report')).toBeFocused();
+  await page.screenshot({ path: test.info().outputPath('report-without-storage-320.png') });
+});
+
+test('an unreadable report key leaves a visitor able to check the status again', async ({ open }) => {
+  const page = await open(null, '/status', { viewport: { width: 320, height: 568 } });
+  await page.evaluate(() => sessionStorage.setItem('report', '{'));
+  await page.reload();
+  await expect(page.locator('#message')).toContainText('could not be reopened');
+  expect(await page.evaluate(() => sessionStorage.getItem('report'))).toBeNull();
+  await askStatus(page, `C-9${unique().slice(0, 4)}`, 'wrong');
+  await expect(page.locator('#message')).toContainText('No matching case.');
+  await expect(page.locator('#message')).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: 'Show the status' })).toBeFocused();
+  await page.screenshot({ path: test.info().outputPath('no-match-320.png') });
+});
+
 test('a report that ends late leaves the key of one that was started meanwhile', async ({ open }, testInfo) => {
   const [number, postcode] = caseOf(testInfo.project.name, [5, 6, 7, 8, 9]);
   const page = await open(null, '/status');

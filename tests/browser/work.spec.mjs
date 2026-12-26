@@ -2,7 +2,7 @@
 import { text } from 'node:stream/consumers';
 import { caseId } from '../../samples/environment/mirage/model.mjs';
 import { rows, unique } from './data.mjs';
-import { backend, expect, openCase, test } from './pw.mjs';
+import { backend, expect, openCase, scan, test } from './pw.mjs';
 
 /**
  * Holds back the calls that the text is in, like a slow connection. `release` lets them go and resolves when the page has had their answers.
@@ -30,6 +30,37 @@ async function hold(page, text) {
     },
   };
 }
+
+test('a new case keeps the submitted values until the reply and allows corrections after refusal', async ({ open }) => {
+  const page = await open('ada');
+  const gate = Promise.withResolvers();
+  await page.route('**/operations/case.create-for-account', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await gate.promise;
+    await route.fulfill({ status: 403, json: { code: 'denied' } });
+  });
+  await page.getByRole('button', { name: 'New case' }).click();
+  const dialog = page.getByRole('dialog');
+  const account = dialog.getByLabel('Share with account');
+  const title = dialog.getByLabel('Title', { exact: true });
+  const description = dialog.getByLabel('Description');
+  const [selected] = await account.selectOption({ label: 'Fernhollow North' });
+  await title.fill('Valve');
+  await description.fill('Dripping');
+  await dialog.getByRole('button', { name: 'Save' }).press('Enter');
+  await expect(dialog.locator('#case-message')).toHaveText('Saving…');
+  expect.soft(await title.isEditable()).toBe(false);
+  expect.soft(await description.isEditable()).toBe(false);
+  expect.soft(await account.isDisabled()).toBe(true);
+  gate.resolve();
+  await expect(dialog.locator('#case-message')).toContainText('permission');
+  await expect(title).toBeEditable();
+  await expect(title).toHaveValue('Valve');
+  await expect(description).toBeEditable();
+  await expect(description).toHaveValue('Dripping');
+  await expect(account).toBeEnabled();
+  await expect(account).toHaveValue(selected);
+});
 
 test('an account case can be created, edited and deleted after confirmation', async ({ open }) => {
   const page = await open('ada');
@@ -177,6 +208,38 @@ test('files are saved by the browser, never shown, and deleted by their owner on
   await dialog.getByRole('button', { name: 'Upload' }).click();
   await expect(dialog.locator('#file-message')).toHaveText('The file is too large.');
   await expect(dialog.locator('#files li').filter({ hasText: id })).toHaveCount(0);
+});
+
+test('a failed refresh after sending a comment is separate from the successful send', async ({ open }) => {
+  const page = await open('ada', '/cases', { viewport: { width: 320, height: 568 } });
+  const dialog = await openCase(page, 'C-1001');
+  await expect(dialog.locator('#comments li').first()).toBeVisible();
+  const read = '**/operations/case.comments';
+  await page.route(read, async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await route.fulfill({ response: await route.fetch(), status: 500, json: { code: 'failed', reference: 'TEST-READ' } });
+  });
+  const comment = `Still waiting ${unique()}`;
+  await dialog.getByLabel('Comment', { exact: true }).fill(comment);
+  const send = dialog.getByRole('button', { name: 'Send' });
+  await send.press('Enter');
+  await expect(send).not.toHaveAttribute('aria-disabled');
+  await expect(dialog.locator('#comment-message')).toHaveText('Comment sent.');
+  await expect(dialog.getByRole('status').filter({ hasText: 'TEST-READ' })).toContainText('comments');
+  await expect(dialog.locator('#comment-message')).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole('status').filter({ hasText: 'TEST-READ' })).toBeInViewport({ ratio: 1 });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await expect(send).toBeFocused();
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await page.screenshot({ path: test.info().outputPath(`comment-refresh-${colorScheme}-320.png`) });
+    expect(await scan(page)).toEqual([]);
+  }
+  await page.unroute(read);
+  await page.keyboard.press('Escape');
+  await openCase(page, 'C-1001');
+  await expect(dialog.locator('#comments li').filter({ hasText: comment })).toHaveCount(1);
+  await expect(dialog).not.toContainText('TEST-READ');
 });
 
 test('two people talk about a case and see each other at once @every-browser', async ({ open }) => {

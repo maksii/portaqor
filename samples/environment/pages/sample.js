@@ -152,11 +152,14 @@ export async function once(button, work) {
 
 /** Runs the work of a form: one message, and no second click meanwhile. */
 export function submit(form, message, busy, work, current = () => true) {
-  return once(form.querySelector('button:not([type])'), async () => {
+  const button = form.querySelector('button:not([type])');
+  return once(button, async () => {
     message.textContent = busy;
     try {
       const result = await work();
       if (current()) message.textContent = result ?? '';
     } catch (error) { if (current()) message.textContent = explain(error); }
+    // A reply below the button can fall outside a short page or dialog. Do not follow people to a different task.
+    if (current() && message.textContent && document.activeElement === button) message.scrollIntoView({ block: 'nearest' });
   });
 }

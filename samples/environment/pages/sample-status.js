@@ -4,10 +4,13 @@ import { create, element, explain, maintenance, once, portaqor } from '/sample.j
 
 const form = element('status-form'), message = element('message');
 const input = () => ({ caseNumber: form.elements.caseNumber.value, postcode: form.elements.postcode.value, captcha: form.elements.captcha.value });
-const show = (row) => {
-  message.replaceChildren(create('strong', {}, row.smp_title || 'Untitled case'), ': ',
-    create('span', { className: 'badge' }, row['statuscode@label'] || 'Unknown'));
+const answer = (...content) => {
+  message.replaceChildren(...content);
+  // On a phone the answer can be below both buttons and the help text. Leave the keyboard focus alone.
+  if (document.activeElement === document.body || form.querySelector('button:focus')) message.scrollIntoView({ block: 'nearest' });
 };
+const show = (row) => answer(create('strong', {}, row.smp_title || 'Untitled case'), ': ',
+  create('span', { className: 'badge' }, row['statuscode@label'] || 'Unknown'));
 const reason = (error) => error.code === 'denied' ? 'No matching case. Check the case number and postcode on your letter.' : explain(error);
 
 // Only the newest question shows: an answer to an earlier one can come later.
@@ -20,11 +23,17 @@ form.addEventListener('submit', async (event) => {
   try {
     const found = await portaqor.run('case.status', input());
     if (mine === questions) show(found);
-  } catch (error) { if (mine === questions) message.textContent = reason(error); }
+  } catch (error) { if (mine === questions) answer(reason(error)); }
 });
 
+// Tab storage is only for resuming after a reload. A browser can refuse either reading or writing.
+function inTab(work) {
+  try { return work(sessionStorage); }
+  catch { element('report-help').textContent = 'Keep this tab open. Your browser cannot resume the report after a reload.'; }
+}
+
 async function follow(job, mine) {
-  const say = (text) => { if (mine === questions) message.textContent = text; };
+  const say = (text) => { if (mine === questions) answer(text); };
   try {
     // The preview's job.finished has no message callback. Use one subscription for progress and public notices.
     const end = await new Promise((resolve, reject) => {
@@ -42,7 +51,9 @@ async function follow(job, mine) {
     else if (mine === questions) show(end.result);
   } catch (error) { say(reason(error)); }
   // A report that was started meanwhile has its own key there.
-  if (sessionStorage.getItem('report')?.includes(job.id)) sessionStorage.removeItem('report');
+  inTab((tab) => {
+    if (tab.getItem('report') === JSON.stringify([job.id, job.key])) tab.removeItem('report');
+  });
 }
 element('report').addEventListener('click', (event) => once(event.currentTarget, async () => {
   if (!form.reportValidity()) return;
@@ -51,9 +62,15 @@ element('report').addEventListener('click', (event) => once(event.currentTarget,
   try {
     const job = await portaqor.startJob('case.report', input());
     // The key opens the job, so it stays in this tab and never goes into an address.
-    sessionStorage.setItem('report', JSON.stringify([job.id, job.key]));
+    inTab((tab) => tab.setItem('report', JSON.stringify([job.id, job.key])));
     await follow(job, mine);
-  } catch (error) { if (mine === questions) message.textContent = reason(error); }
+  } catch (error) { if (mine === questions) answer(reason(error)); }
 }));
-const running = sessionStorage.getItem('report');
-if (running) follow(portaqor.job(...JSON.parse(running)), ++questions);
+const running = inTab((tab) => tab.getItem('report'));
+if (running) {
+  try { follow(portaqor.job(...JSON.parse(running)), ++questions); }
+  catch {
+    inTab((tab) => tab.removeItem('report'));
+    answer('The previous report could not be reopened. Enter the details from your letter to check the status.');
+  }
+}

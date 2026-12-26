@@ -361,8 +361,9 @@ const checks = {
     await second.getByRole('status').filter({ hasText: 'Nothing was changed.' }).waitFor();
     await second.getByRole('link', { name: 'Refresh' }).click();
     assert.equal(await second.getByRole('button', { name: 'Cancel job' }).count(), 0);
-    await second.close();
     assert.equal(changes.length, 10);
+    const stale = await page.context().newPage();
+    await stale.goto(`${world.staff}/admin/logging`);
 
     // Storage may be blocked independently of the session cookie. Staff must still be able to sign out.
     await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', {
@@ -372,6 +373,24 @@ const checks = {
 
     await page.getByRole('button', { name: 'Sign out' }).press('Enter');
     await page.getByRole('heading', { name: 'Signed out' }).waitFor();
+    // Sign out in the stale tab too. Starting sign-in here could silently open a fresh session.
+    const next = second.waitForRequest(request => request.isNavigationRequest());
+    await second.getByRole('button', { name: 'Sign out' }).press('Enter');
+    assert.equal((await next).url(), `${world.staff}/admin/signed-out`);
+    await second.getByRole('heading', { name: 'Signed out' }).waitFor();
+    await second.close();
+    // A change from a stale tab still goes through sign-in, returning to the same page without replaying the action.
+    const stop = stale.getByRole('button', { name: 'Switch off detailed logging for operation case.update' });
+    await stop.press('Enter');
+    const signIn = stale.waitForRequest(request => request.isNavigationRequest());
+    const returned = stale.waitForEvent('framenavigated', frame => frame.url() === `${world.staff}/admin/logging`);
+    await stale.getByRole('dialog').getByRole('button', { name: 'Confirm' }).press('Enter');
+    assert.equal((await signIn).url(), `${world.staff}/admin/sign-in?return=%2Fadmin%2Flogging`);
+    await returned;
+    await stop.waitFor();
+    await stale.getByRole('button', { name: 'Sign out' }).press('Enter');
+    await stale.getByRole('heading', { name: 'Signed out' }).waitFor();
+    await stale.close();
     // The server refuses the unknown operation, and the browser reports every refusal.
     assert.deepEqual(problems.filter(text => !text.includes('status of 400')), []);
   },
