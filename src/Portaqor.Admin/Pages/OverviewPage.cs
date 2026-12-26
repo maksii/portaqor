@@ -50,7 +50,7 @@ internal sealed class OverviewPage(
                 new("Version", row => Version(row.Text("version")!)),
                 new("Tasks", row => Html.Of($"{string.Join(", ", row.Texts("roles"))}")),
                 new("Jobs", row => Html.Of($"{row.Number("running")!.Value} of {row.Number("job_slots")!.Value}"), "number"),
-                new("Connections and limits", row => Html.If(row.Is("alive"), () => Usage(row.Json("health"))), "wide"),
+                new("Connections and limits", row => Html.If(row.Is("alive"), () => Usage(row.Json("health"))), "wide health"),
                 new("Started", row => Parts.Time(row.Time("started_at"))),
                 new("Last seen", row => Parts.Time(row.Time("seen_at"))))}
             </section>
@@ -95,17 +95,23 @@ internal sealed class OverviewPage(
 
     /// <summary>
     /// What Storage wrote for an instance: numbers by dependency, and <c>available</c> as 0 or 1. A name such as <c>dataverse.main.jobs.running</c>
-    /// says to what the number belongs, and numbers of the same thing stand in one line.
+    /// names the dependency, environment, workload and metric. Keep each group together.
     /// </summary>
     private static Html Usage(JsonElement? health) => health is not { ValueKind: JsonValueKind.Object } json ? Parts.None : Html.Join(
         json.EnumerateObject().Where(dependency => dependency.Value.ValueKind is JsonValueKind.Object),
         dependency => Html.Of(
             $"""
-            <div class="fact"><span class="fact-name">{Title(dependency.Name)}:</span> {Html.If(dependency.Value.TryGetProperty("available", out var available), () => Parts.State(available.TryGetInt64(out var yes) && yes == 1 ? "available" : "unavailable"))}</div>
+            <div class="service"><div class="service-state"><strong>{Title(dependency.Name)}</strong> {Html.If(dependency.Value.TryGetProperty("available", out var available), () => Parts.State(available.TryGetInt64(out var yes) && yes == 1 ? "available" : "unavailable"))}</div>
             {Html.Join(
                 dependency.Value.EnumerateObject().Where(number => number.Name != "available" && number.Value.TryGetInt64(out _))
                     .Select(number => (Path: number.Name.Split('.'), Value: number.Value.GetInt64()))
                     .GroupBy(number => string.Join(", ", number.Path.SkipLast(1).SkipWhile(part => part == dependency.Name)), StringComparer.Ordinal),
-                group => Html.Of($"""<div class="fact">{Html.If(group.Key.Length > 0, () => Html.Of($"""<span class="fact-name">{group.Key}:</span> """))}{Html.Join(group, number => Html.Of($"""<span class="pair">{Parts.Words(number.Path[^1])} {number.Value}</span>"""))}</div>"""))}
+                group => Html.Of($"""
+                    <div class="limits">
+                    {Html.If(group.Key.Length > 0, () => Html.Of($"""<strong>{group.Key}</strong>"""))}
+                    {Html.Join(group, number => Html.Of($"""<span class="pair">{Parts.Words(number.Path[^1])} <b>{number.Value}</b></span>"""))}
+                    </div>
+                    """))}
+            </div>
             """));
 }

@@ -22,6 +22,17 @@ for (const time of document.querySelectorAll('time[datetime]')) {
   time.textContent = `${day.format(value).replaceAll(' ', '\u00a0')} ${clock.format(value)}`;
 }
 
+// Preserve native paste, editing and Enter submission. Show the complete ID only when the input clips it.
+for (const preview of document.querySelectorAll('.id-preview')) {
+  const input = preview.previousElementSibling;
+  const update = () => {
+    preview.textContent = input.scrollWidth > input.clientWidth ? input.value : '';
+  };
+  input.addEventListener('input', update);
+  window.addEventListener('pageshow', update);
+  new ResizeObserver(update).observe(input);
+}
+
 document.querySelector('.filters [aria-invalid="true"]')?.focus();
 const logging = document.querySelector('.logging');
 if (logging) {
@@ -35,6 +46,7 @@ if (logging) {
   update();
   kind.addEventListener('change', () => {
     field.value = '';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
     update();
   });
 }

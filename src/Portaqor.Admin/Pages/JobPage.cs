@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
 
@@ -28,7 +29,8 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
         return new PageContent($"Job {job.Text("job_type")}", Html.Of(
             $"""
             <div class="lead">{JobsPage.Progress(job)}{Parts.Site(job, sites)} {Parts.Reference(job.Text("reference"))}</div>
-            <div class="buttons">
+            {Html.If(failedJob, () => Failure(job, timeline, sending))}
+            <div class="buttons job-actions">
             {Html.If(request.CanChange, () => Actions(job, id, isFinished, canRetry, canResubmit))}
             <a class="button" href="/admin/audit?job={id}">Job audit</a>
             <a class="button" href="/admin/jobs/{id}">Refresh</a>
@@ -105,6 +107,25 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 """))}
             <section aria-labelledby="log"><h2 id="log">Log</h2>{Parts.LogEntries(log)}</section>
             """));
+    }
+
+    // Use only the final failure already visible in this timeline. Earlier attempts can fail for different reasons.
+    private static Html Failure(AdminRow job, IReadOnlyList<AdminRow> timeline, IReadOnlyList<AdminRow> deliveries)
+    {
+        var detail = timeline.FirstOrDefault(row => row.Text("kind") == "failed")?.Json("detail");
+        string? Read(string key) => detail is { ValueKind: JsonValueKind.Object } data && data.TryGetProperty(key, out var value)
+            && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()) ? value.GetString() : null;
+        var reason = Read("reason") ?? Read("message") ?? Read("error");
+        if (reason is null && deliveries is [var delivery, ..] && (delivery.Text("last_error") is not null || delivery.Number("last_status") is not null))
+            return Html.Of($"""<p class="note bad"><strong>Last response</strong> {WebhooksPage.Answer(delivery)}</p>""");
+        reason ??= Read("code") ?? job.Text("error_code");
+        if (reason is null or "failed") return Html.Of($"""<p class="note bad">No failure reason was recorded.</p>""");
+        if (reason.Length > 200)
+        {
+            var end = char.IsHighSurrogate(reason[199]) ? 199 : 200;
+            return Html.Of($"""<p class="note bad"><strong>Failure reason</strong> <bdi>{reason[..end]}…</bdi> <a href="#timeline">Full details</a></p>""");
+        }
+        return Html.Of($"""<p class="note bad"><strong>Failure reason</strong> <bdi>{reason}</bdi></p>""");
     }
 
     private bool CanResubmit(AdminRow job) =>

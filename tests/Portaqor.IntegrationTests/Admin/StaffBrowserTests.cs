@@ -149,7 +149,7 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
                 "reference" when page.Contains("DEN1", StringComparison.Ordinal) => "reference-request",
                 var name => name,
             }),
-            StoredWorld.Contact, StoredWorld.Queued, StoredWorld.Failed, StoredWorld.Succeeded, StoredWorld.Running, StoredWorld.Markup, StoredWorld.Payload, StoredWorld.Trace,
+            StoredWorld.Contact, StoredWorld.Queued, StoredWorld.Failed, StoredWorld.Succeeded, StoredWorld.Running, StoredWorld.Sending, StoredWorld.Markup, StoredWorld.Payload, StoredWorld.Trace,
         });
         if (verify is not null) await verify(site);
     }

@@ -139,6 +139,7 @@ internal static class Fields
         return Html.Of(
             $"""
             <div class="field"><label for="f-{name}">{label}</label><input id="f-{name}" name="{name}" value="{current}" autocomplete="off" spellcheck="false" maxlength="200"{Html.If(required, () => Html.Of($" required"))}{Html.If(suggestions.Count > 0, () => Html.Of($" list=\"l-{name}\""))}{Html.If(error is not null, () => Html.Of($" aria-invalid=\"true\" aria-describedby=\"e-{name}\""))}>
+            {Html.If(name is "contact" or "job" or "value", () => Html.Of($"""<bdi class="id-preview code" aria-hidden="true"></bdi>"""))}
             {Html.If(suggestions.Count > 0, () => Suggestions(name, suggestions))}
             {Html.If(error is not null, () => Html.Of($"""<p class="error" id="e-{name}">{error}</p>"""))}</div>
             """);

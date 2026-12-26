@@ -184,6 +184,31 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_failed_job_previews_the_final_reason_and_keeps_the_full_text_in_its_timeline()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var address = $"/admin/jobs/{StoredWorld.Failed}";
+        var longReason = new string('X', 199) + "📦 " + StoredWorld.Markup + " end";
+        await site.Source.ExecuteAsync(
+            "UPDATE portaqor.job_timeline SET detail = jsonb_build_object('message', $1::text) WHERE job_id = $2 AND kind = 'failed'",
+            longReason, StoredWorld.Failed);
+        var page = (await browser.OpenAsync(address)).Text;
+        var parts = page.Split("Retry failed job", 2, StringSplitOptions.None);
+        Assert.Equal(2, parts.Length);
+        Assert.Contains(new string('X', 199) + "…", WebUtility.HtmlDecode(parts[0]), StringComparison.Ordinal);
+        Assert.Contains("href=\"#timeline\"", parts[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("<img", page, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(longReason, WebUtility.HtmlDecode(parts[1]), StringComparison.Ordinal);
+
+        await site.Source.ExecuteAsync("DELETE FROM portaqor.job_timeline WHERE job_id = $1 AND kind = 'failed'", StoredWorld.Failed);
+        page = (await browser.OpenAsync(address)).Text;
+        Assert.Contains("No failure reason was recorded.", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("unavailable", page.Split("Retry failed job", 2, StringSplitOptions.None)[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task The_reason_of_an_error_stays_in_the_log()
     {
         await using var site = await StaffSite.StartAsync(postgres);

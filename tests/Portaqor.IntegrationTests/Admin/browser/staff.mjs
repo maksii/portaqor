@@ -38,10 +38,14 @@ const checks = {
     const pages = {
       ...world.pages,
       succeeded: `/admin/jobs/${world.succeeded}`, running: `/admin/jobs/${world.running}`, activity: `/admin/audit?job=${world.failed}`,
+      'webhook-failure': `/admin/jobs/${world.sending}`, 'contact-filter': '/admin/jobs',
       question: `/admin/jobs/${world.queued}`, wrong: '/admin/jobs?contact=x', empty: '/admin/jobs?type=nothing', unknown: '/admin/nothing', 'signed-out': '/admin/signed-out',
     };
     for (const [name, address] of Object.entries(pages)) {
       await visit(address, name === 'unknown' ? 404 : 200);
+      if (name === 'contact-filter') await page.getByLabel('Contact ID').fill(world.contact);
+      if (name === 'job') assert.match(await page.locator('.note.bad:has(+ .job-actions)').innerText(), /Row 12 is broken/);
+      if (name === 'webhook-failure') assert.match(await page.locator('.note.bad:has(+ .job-actions)').innerText(), /503\s*Service unavailable/);
       if (name === 'question') await page.getByRole('button', { name: 'Cancel job' }).click();
       // Evaluate the scan from the test runner. Leave the staff content security policy in force.
       if (axe) await page.evaluate(`${axe}\n;undefined`);
@@ -49,6 +53,15 @@ const checks = {
         for (const width of widths) {
           await page.emulateMedia({ colorScheme });
           await page.setViewportSize({ width, height: 900 });
+          if (name === 'activity' || name === 'contact-filter') {
+            const id = name === 'activity' ? page.getByLabel('Job ID') : page.getByLabel('Contact ID');
+            await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+            assert.ok(await id.evaluate(input => {
+              const preview = input.nextElementSibling;
+              return input.scrollWidth <= input.clientWidth || (preview.textContent === input.value &&
+                preview.offsetHeight > 0 && preview.scrollWidth <= preview.clientWidth);
+            }), `The complete ID should be readable for ${name} at ${width} px.`);
+          }
           const problem = await page.evaluate(reflow);
           if (problem) wrong.push(`${name} ${colorScheme} ${width}: ${problem}`);
           await page.screenshot({ path: `/shots/${name}-${colorScheme}-${width}.png`, fullPage: true });
@@ -121,10 +134,15 @@ const checks = {
 
     await visit('/admin/audit');
     const all = await rows(page, 'Audit entries').count();
-    await page.getByLabel('Contact ID').fill(world.contact);
+    const contact = page.getByLabel('Contact ID');
+    await contact.fill(world.contact);
+    assert.equal(await page.locator('#f-contact + .id-preview').innerText(), world.contact);
+    await contact.fill('');
+    assert.equal(await page.locator('#f-contact + .id-preview').textContent(), '');
+    await contact.fill(world.contact);
     await page.getByLabel('Operation').fill('operation case.update');
     await page.getByLabel('Reference').fill('AVD1-T001');
-    await page.getByRole('button', { name: 'Show' }).click();
+    await contact.press('Enter');
     await page.waitForURL(/operation=/);
     assert.equal(await rows(page, 'Audit entries').count(), 2);
     assert.match(await rows(page, 'Audit entries').nth(1).innerText(), /Priority raised/);
@@ -147,7 +165,13 @@ const checks = {
     await visit('/admin');
     const text = await page.getByRole('main').innerText();
     assert.equal(await page.locator('#zone').innerText(), 'Asia/Tokyo');
-    for (const part of ['PostgreSQL', 'Dataverse', 'worker-1', 'main, jobs: ', 'Remaining requests 5,312', 'Paused receivers']) assert.ok(text.includes(part), part);
+    for (const part of ['PostgreSQL', 'Dataverse', 'worker-1', 'Paused receivers']) assert.ok(text.includes(part), part);
+    const worker = rows(page, 'Processes of this service').filter({ hasText: 'worker-1' });
+    assert.match(await worker.locator('.service-state').first().innerText(), /Dataverse\s+Unavailable/);
+    const limits = worker.locator('.limits').filter({ hasText: 'main, jobs' });
+    assert.match(await limits.innerText(), /Remaining requests\s*5,312/);
+    assert.match(await limits.innerText(), /Limit\s*52/);
+    assert.match(await limits.innerText(), /Running\s*7/);
     await page.getByRole('link', { name: 'Running jobs' }).click();
     assert.equal(await rows(page, 'Jobs').count(), 2);
     assert.match(await rows(page, 'Jobs').nth(1).innerText(), /First started/);
@@ -179,6 +203,13 @@ const checks = {
     assert.equal(title, `${dateTime.slice(0, 10)} ${dateTime.slice(11, 19)} UTC`);
 
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Webhooks' }).click();
+    const jumps = page.getByRole('navigation', { name: 'On this page' });
+    assert.ok(await jumps.getByRole('link', { name: 'Pending 0' }).isVisible());
+    await jumps.getByRole('link', { name: 'All messages' }).press('Enter');
+    assert.equal(new URL(page.url()).hash, '#all');
+    await page.getByLabel('Contact ID').fill(world.contact);
+    await page.getByLabel('Contact ID').press('Enter');
+    await page.waitForURL(url => url.searchParams.get('contact') === world.contact && url.hash === '#all');
     assert.match(await rows(page, 'Messages to other systems').nth(1).innerText(), /503/);
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Incoming events' }).click();
     assert.match(await page.getByRole('main').innerText(), /evt-1/);
