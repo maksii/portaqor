@@ -41,7 +41,7 @@ public sealed class PostgresServer : IAsyncDisposable
     /// <summary>Starts a server.</summary>
     /// <param name="name">Part of the container name, which becomes <c>pq-{name}-…</c>.</param>
     /// <param name="durable">
-    /// True for crash tests: data on disk and written safely. False keeps the data in memory and switches the safe writing off, which is much faster.
+    /// True for crash tests: data on disk and written safely. False switches safe writing off and uses memory for storage except on macOS.
     /// </param>
     /// <param name="settings">More settings of the server, such as <c>max_connections=50</c>.</param>
     public static Task<PostgresServer> StartAsync(string name = "tests", bool durable = false, params string[] settings) =>
@@ -90,7 +90,8 @@ public sealed class PostgresServer : IAsyncDisposable
         // The images up to version 17 keep the data one folder deeper, and a volume there would cover a mount above it.
         var data = int.Parse(tag.Split('.', '-')[0], CultureInfo.InvariantCulture) >= 18 ? "/var/lib/postgresql" : "/var/lib/postgresql/data";
         if (diskMegabytes is { } size) builder = builder.WithCreateParameterModifier(parameters => (parameters.HostConfig!.Tmpfs ??= new Dictionary<string, string>())[data] = $"size={size}m");
-        else if (!durable) builder = builder.WithTmpfsMount(data);
+        // A large suite exceeds half of Docker Desktop's VM memory, the default tmpfs limit. Use the image's disposable volume on Mac.
+        else if (!durable && !OperatingSystem.IsMacOS()) builder = builder.WithTmpfsMount(data);
         var server = new PostgresServer(builder.Build(), container, password, port);
         try
         {

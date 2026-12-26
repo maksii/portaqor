@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Pipeline;
 using Portaqor.Storage;
@@ -134,8 +133,10 @@ public sealed class CatchUpSizeTests(PostgresFixture postgres)
         await using var world = await StartAsync("00:00:01");
         var contact = Guid.CreateVersion7();
         var position = await PositionAsync(world, contact);
-        await SendAsync(world, contact, 20);
-        await AskAsync(world, contact, position, atLeast: 20);
+        // The loopback buffers on macOS can take several hundred KB even when the page never reads.
+        var events = OperatingSystem.IsMacOS() ? 100 : 20;
+        await SendAsync(world, contact, events);
+        await AskAsync(world, contact, position, atLeast: events);
 
         using var socket = await AskAndNeverReadAsync(world, contact, position, "application/json");
 
@@ -144,18 +145,13 @@ public sealed class CatchUpSizeTests(PostgresFixture postgres)
 
     private static long Held(EchoWorld world) => world.First.Services.GetRequiredService<AnswerRoom>().Held;
 
-    /// <summary>The server has no send buffer of its own, so that an answer that nobody reads stays in the service, whatever the kernel would take.</summary>
+    /// <summary>Keep the send buffer small so an unread answer stays in the service.</summary>
     private Task<EchoWorld> StartAsync(string slowReader, AnswerRoom? room = null) => EchoWorld.StartAsync(
         postgres, new() { ["Portaqor:Live:SlowReader"] = slowReader }, oneSite: true,
         services: all =>
         {
             if (room is not null) all.AddSingleton(room);
-            all.Configure<SocketTransportOptions>(options => options.CreateBoundListenSocket = endpoint =>
-            {
-                var socket = SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint);
-                socket.SendBufferSize = 0;
-                return socket;
-            });
+            Product.SmallSendBuffer(all);
         });
 
     private static async Task<string> PositionAsync(EchoWorld world, Guid contact) =>

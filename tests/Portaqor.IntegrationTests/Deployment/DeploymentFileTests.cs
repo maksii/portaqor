@@ -26,6 +26,19 @@ public sealed class DeploymentFileTests : IDisposable
         Assert.Equal("invented-service", (string)services["postgres"]!["environment"]!["PORTAQOR_SERVICE_PASSWORD"]!);
     }
 
+    // Docker Desktop on macOS can refuse to execute a bind-mounted init script. PostgreSQL reads SQL files directly.
+    [Theory]
+    [InlineData("compose.yml")]
+    [InlineData("compose.single-host.yml")]
+    public void The_service_role_is_created_without_executing_a_file_from_the_host(string file)
+    {
+        var services = Services(file, ("POSTGRES_PASSWORD", "invented-owner"), ("PORTAQOR_SERVICE_PASSWORD", "invented-service"));
+        var files = services["postgres"]!["volumes"]!.AsArray();
+        var script = Assert.Single(files, volume => (string?)volume!["target"] == "/docker-entrypoint-initdb.d/service-role.sql");
+        Assert.True((bool)script!["read_only"]!);
+        Assert.True(File.Exists((string)script["source"]!));
+    }
+
     [Fact]
     public void One_host_does_not_start_without_a_password_for_the_service()
     {

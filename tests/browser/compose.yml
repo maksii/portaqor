@@ -34,6 +34,8 @@ services:
 
   branded:
     <<: *browsers
+    # The Chrome and Edge packages in branded.Dockerfile are both x64.
+    platform: linux/amd64
     profiles: [branded]
     image: ${PORTAQOR_BRANDED_IMAGE:-pq-browser-branded:1.66.1}
     pull_policy: never

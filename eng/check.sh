@@ -8,7 +8,8 @@
 # It needs Docker, Node 26, the .NET SDK of global.json and the image pq-paqvilo:1.0.0-local (docs/guides/paqvilo.md).
 # eng/README.md names the other tools. Logs are in artifacts/checks, packages in artifacts/packages and artifacts/signed.
 set -uo pipefail
-cd "$(dirname "$0")/.." || exit 1
+# Keep one physical path for NuGet, even when the checkout is under a link such as /tmp on macOS.
+cd -P "$(dirname "$0")/.." || exit 1
 strict=; only=
 for argument in "$@"; do
   case $argument in --release) strict=--strict;; -*) echo "Unknown option $argument"; exit 2;; *) only="$only $argument";; esac
@@ -25,7 +26,7 @@ N=Portaqor.IntegrationTests
 wanted() { [ -z "$only" ] || [[ " $only " == *" $1 "* ]]; }
 step() { n=$1; shift; wanted "$n" || return 0
   s=$SECONDS; if "$@" > "$L/$n.log" 2>&1; then r=ok; else r=FAILED; echo "$n" >> "$failed"; fi
-  echo "$r $n $((SECONDS-s))s $(grep -aE 'Total:|^. (pass|fail) [0-9]|^ +[0-9]+ (passed|failed)|Warn(ing|)\(s\)|Error\(s\)|^[a-z]+: (passed|failed)' "$L/$n.log" | tr -s ' ' | tr '\n' ' ')"; }
+  echo "$r $n $((SECONDS-s))s $(grep -aE 'Total:|^. (pass|fail) [0-9]|^ +[0-9]+ (passed|failed)|Warn(ing)?\(s\)|Error\(s\)|^[a-z]+: (passed|failed)' "$L/$n.log" | tr -s ' ' | tr '\n' ' ')"; }
 tests() { n=$1; shift; PORTAQOR_TESTS_NAME=c-$n step "$n" "$@" -maxThreads 4 -xml "$X/$n.xml"; }
 release() { dotnet run --project eng/Release -c Release -- "$@" $strict; }
 program() { echo "tests/$1/bin/Release/net11.0/$1$exe"; }
@@ -45,7 +46,7 @@ compose() { local copy file line name args other count=0
     [ -f "$file" ] || continue
     name=$(basename "$file"); args=()
     line=$(head -20 "$file" | grep -E -- "docker compose .*-f ${name//./\\.}( |$)" | grep -vw build | head -1)
-    for other in $(grep -oE -- '-f [^ ]+' <<< "$line" | cut -d' ' -f2); do args+=(-f "$(dirname "$file")/$other"); done
+    while IFS= read -r other; do args+=(-f "$(dirname "$file")/$other"); done < <(grep -oE -- '-f [^ ]+' <<< "$line" | cut -d' ' -f2)
     [ ${#args[@]} -gt 0 ] || args=(-f "$file")
     if ! POSTGRES_PASSWORD=check PORTAQOR_SERVICE_PASSWORD=check-service PORTAQOR_IMAGE=portaqor-host docker compose "${args[@]}" config --quiet; then echo "$name is not valid"; rm -rf "$copy"; return 1; fi
     echo "$name is valid"; count=$((count+1))
@@ -84,14 +85,17 @@ step paqvilo paqvilo
 
 # The Compose tests build images. They restore from this folder, so that nothing is downloaded from nuget.org a second time.
 locked=$(mktemp -d); if [ -n "$exe" ]; then locked=$(cygpath -m "$locked"); fi
-if dotnet run --project eng/Release -c Release -- locked-packages "$locked" > "$L/locked-packages.log" 2>&1; then export PORTAQOR_PACKAGES=$locked; fi
+if { wanted deploy || wanted pages || wanted pages-slow; } &&
+    dotnet run --project eng/Release -c Release -- locked-packages "$locked" > "$L/locked-packages.log" 2>&1; then export PORTAQOR_PACKAGES=$locked; fi
 
 # Docker Desktop sometimes stands still for up to a minute, and then tests with short limits fail. This says when, so that nobody looks for a fault in the product.
 watch="pq-checks-watch-$$"; watcher=
-stop_watch() { touch "$L/done"; [ -n "$watcher" ] && wait "$watcher"; docker rm --force "$watch" > /dev/null 2>&1; watcher=; }
+stop_watch() { [ -n "$watcher" ] || return 0; touch "$L/done"; wait "$watcher"; docker rm --force "$watch" > /dev/null 2>&1; watcher=; }
 finish() { stop_watch; rm -rf "$locked"; }
 trap finish EXIT
-if docker run -d --rm --name "$watch" -p 127.0.0.1::80 nginx:1.29 > /dev/null; then
+# A named build or unit test should not wait for a diagnostic image to download.
+if { [ -z "$only" ] || docker image inspect nginx:1.29 > /dev/null 2>&1; } &&
+    docker run -d --rm --name "$watch" -p 127.0.0.1::80 nginx:1.29 > /dev/null; then
   port=$(docker port "$watch" 80 | head -1 | sed 's/.*://')
   stalls() { while [ ! -e "$L/done" ]; do a=$SECONDS; curl -s -o /dev/null --max-time 120 "http://127.0.0.1:$port/"; b=$((SECONDS-a)); [ $b -ge 5 ] && echo "$(date +%T) Docker stood still for $b s"; sleep 1; done; }
   stalls > "$L/stalls.txt" & watcher=$!
@@ -109,7 +113,14 @@ if named live-long; then PORTAQOR_TESTS_LIVE_MINUTES=15 tests live-long "$I" -me
 # build server with 16 GB, two run at a time, or the system kills Mirage in the middle of a test. turn waits for a free place.
 most=100
 if [ -r /proc/meminfo ] && [ "$(awk '/^MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)" -lt 24 ]; then most=2; fi
-turn() { while [ "$(jobs -rp | grep -vcx "${watcher:-none}")" -ge $most ]; do wait -n; done; }
+# Docker Desktop has its own memory limit, often much smaller than the Mac's RAM.
+if [ "$(uname -s)" = Darwin ]; then most=2; fi
+turn() {
+  while [ "$(jobs -rp | grep -vcx "${watcher:-none}")" -ge "$most" ]; do
+    # The Bash shipped with macOS predates wait -n.
+    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then wait -n; else sleep 1; fi
+  done
+}
 # Where the places are few, what runs beside a wave ends before the wave starts.
 apart() { [ $most -gt 2 ] || for p in $(jobs -p); do [ "$p" = "$watcher" ] || wait "$p"; done; }
 
@@ -134,7 +145,7 @@ if [ -z "$only" ]; then echo "-- tests, wave 1"; fi
   # A test project that this file does not name yet runs here too.
   for project in tests/*/*.csproj; do
     name=$(basename "$project" .csproj)
-    case $name in Portaqor.Tests|Portaqor.TestKit.Tests|$N) continue;; esac
+    case $name in Portaqor.Tests|Portaqor.TestKit.Tests|"$N") continue;; esac
     if grep -q 'Include="xunit.v3"' "$project"; then turn; tests "$name" "$(program "$name")" & fi
   done
   wait
@@ -144,7 +155,7 @@ if [ -z "$only" ]; then echo "-- tests, wave 2, and release"; fi
 turn; ( step packages release packages; step sign release sign; step image release image ) &
 apart
 (
-  # Each part has a PostgreSQL of its own that keeps every database in memory, 20 MB for each test: the build server has room for 400 in one.
+  # Each part has a PostgreSQL of its own that keeps every database (in memory on Linux), 20 MB for each test: the build server has room for 400 in one.
   turn; tests staff "$I" -namespace $N.Admin -namespace $N.SampleConsumer -namespace $N.Outages -namespace $N.Solution -namespace $N.Guides &
   turn; tests jobs "$I" -namespace $N.Traverse -namespace $N.Storage & turn; tests files "$I" -namespace $N.Files -namespace $N.Logs &
   turn; tests hooks "$I" -class $N.Rift.HookProcessTests & turn; step browser client test:browser &

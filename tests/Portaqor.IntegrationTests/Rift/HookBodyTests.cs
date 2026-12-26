@@ -103,6 +103,9 @@ public sealed class HookBodyTests(PostgresFixture postgres)
         p.Caller("erp", CallerSignIn.ApiKey("X-Key")).Event<OrderChanged>("order.changed").EventId(order => order.EventId).Handle((_, _, _) => Task.CompletedTask);
     }, new()
     {
+        // macOS only assigns 127.0.0.1. Let the loopback connection forward the test senders' addresses there.
+        ["Portaqor:Proxy:None"] = OperatingSystem.IsMacOS() ? null : "true",
+        ["Portaqor:Proxy:KnownProxies:0"] = OperatingSystem.IsMacOS() ? "127.0.0.1" : null,
         ["Portaqor:Callers:standard:Secrets:0"] = Secret,
         ["Portaqor:Callers:erp:KeyHashes:0"] = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key))),
     }, time);
@@ -119,11 +122,12 @@ public sealed class HookBodyTests(PostgresFixture postgres)
     private static string Signed(string id) =>
         $"webhook-id: {id}\r\nwebhook-timestamp: {DateTimeOffset.UtcNow.ToUnixTimeSeconds()}\r\nwebhook-signature: v1,AAAA\r\n";
 
-    /// <summary>Sends the headers and a part of the body from an address of this machine, and leaves the rest.</summary>
+    /// <summary>Sends the headers and a part of the body from one sender, and leaves the rest.</summary>
     private static async Task<Socket> SendAsync(RiftWorld world, string from, int announced, byte[] part, string caller = "standard", string? headers = null)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socket.Bind(new IPEndPoint(IPAddress.Parse(from), 0));
+        if (OperatingSystem.IsMacOS()) headers = $"X-Forwarded-For: {from}\r\n{headers ?? Signed("x")}";
+        else socket.Bind(new IPEndPoint(IPAddress.Parse(from), 0));
         await socket.ConnectAsync(IPAddress.Loopback, world.Product.Url.Port, Token);
         var head = $"POST /v1/hooks/{caller}/order.changed HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {announced}\r\n{headers ?? Signed("x")}\r\n";
         await socket.SendAsync(Encoding.ASCII.GetBytes(head), Token);

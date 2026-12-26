@@ -30,13 +30,23 @@ internal static partial class Machines
     }
 
     /// <summary>Busy and total processor time of the whole machine, containers included, in any unit.</summary>
-    private static (double Busy, double Total) Times()
+    internal static (double Busy, double Total) Times()
     {
         if (OperatingSystem.IsWindows())
         {
             if (!GetSystemTimes(out var idle, out var kernel, out var user)) throw new InvalidOperationException("Windows gave no processor times.");
             // The kernel time contains the idle time.
             return (kernel + user - idle, kernel + user);
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            const int HostCpuLoadInfo = 3;
+            uint count = 4;
+            if (HostStatistics(MacHost.Value, HostCpuLoadInfo, out var ticks, ref count) != 0 || count != 4)
+                throw new InvalidOperationException("macOS gave no processor times.");
+            var busy = (double)ticks.User + ticks.System + ticks.Nice;
+            return (busy, busy + ticks.Idle);
         }
 
         var values = File.ReadLines("/proc/stat").First().Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1)
@@ -48,6 +58,24 @@ internal static partial class Machines
     [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetSystemTimes(out long idle, out long kernel, out long user);
+
+    // Reuse the Mach host port for the lifetime of the sampler process.
+    private static readonly Lazy<uint> MacHost = new(MachHostSelf);
+
+    [LibraryImport("/usr/lib/libSystem.B.dylib", EntryPoint = "mach_host_self")]
+    private static partial uint MachHostSelf();
+
+    [LibraryImport("/usr/lib/libSystem.B.dylib", EntryPoint = "host_statistics")]
+    private static partial int HostStatistics(uint host, int flavor, out CpuTicks ticks, ref uint count);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CpuTicks
+    {
+        public uint User;
+        public uint System;
+        public uint Idle;
+        public uint Nice;
+    }
 
     /// <summary>
     /// Looks at the machine and at all containers, one sample after the other, until it is disposed. The containers of the lab are those whose name
