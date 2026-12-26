@@ -107,6 +107,7 @@ internal static class CallScenarios
     {
         var load = Load(containers, settings, settings["duration"]);
         load[callers > 0 ? "VUS" : "RATE"] = callers > 0 ? Number(callers) : rate;
+        if (prefix is "normal." or "over.") load["OVERLOAD"] = "true";
         if (bases is not null) load["BASES"] = bases;
         if (callers > 0) load["PATIENT"] = settings["patient"];
         JsonNode metrics = null!;
@@ -359,21 +360,8 @@ internal static class CallScenarios
         await stop.CancelAsync();
         // A container that ran out of memory has ended and is not started again here.
         report.Add(new Metric("over.alive", await containers.IsRunningAsync(bases is null ? "host-1" : "bare") ? 1 : 0, "instances", Better.Higher, Target: 1));
-        foreach (var (metrics, name) in new[] { (before, "normal"), (after, "over") })
-        {
-            report.Add(new Metric($"{name}.accepted", Value(metrics, "ok", "count"), "calls", Better.None));
-            report.Add(new Metric($"{name}.accepted.p95", Value(metrics, "ok", "p(95)"), "ms", Better.Lower, Slack: 20));
-            report.Add(new Metric($"{name}.refused", Value(metrics, "refused", "count"), "calls", Better.None));
-            report.Add(new Metric($"{name}.errors", Value(metrics, "errors", "count"), "calls", Better.Lower, Target: name == "over" && callers > 0 ? null : 0));
-            report.Add(new Metric($"{name}.not.sent", Value(metrics, "dropped_iterations", "count"), "calls", Better.None));
-        }
-
-        if (callers > 0)
-        {
-            // Status 0: no answer at all, mostly a connection that was closed.
-            report.Add(new Metric("over.closed", Value(after, "status_0", "count"), "calls", Better.None));
-            report.Add(new Metric("over.refused.without.pause", Value(after, "refused_bare", "count"), "calls", Better.Lower, Target: 0));
-        }
+        OverloadPhase(report, before, "normal", fixedCallers: false);
+        OverloadPhase(report, after, "over", fixedCallers: callers > 0);
 
         if (probes is not null)
         {
@@ -392,6 +380,39 @@ internal static class CallScenarios
         report.Add(new Metric("over.refused.p95", Value(after, "refused", "p(95)"), "ms", Better.Lower, Target: isTimePromised ? 100 : null, Slack: 20));
         // "Keep their p95": at most the margin of the lab above the p95 below capacity.
         report.Add(new Metric("accepted.ratio", Math.Round(Value(after, "ok", "p(95)") / Math.Max(1, Value(before, "ok", "p(95)")), 3), "times", Better.Lower, Target: isTimePromised ? 1.2 : null, Slack: 0.1));
+    }
+
+    internal static void OverloadPhase(Report report, JsonNode metrics, string name, bool fixedCallers)
+    {
+        report.Add(new Metric($"{name}.accepted", Value(metrics, "ok", "count"), "calls", Better.None));
+        report.Add(new Metric($"{name}.accepted.p95", Value(metrics, "ok", "p(95)"), "ms", Better.Lower, Slack: 20));
+        report.Add(new Metric($"{name}.refused", Value(metrics, "refused", "count"), "calls", Better.None));
+        report.Add(new Metric($"{name}.errors", Value(metrics, "errors", "count"), "calls", Better.Lower, Target: fixedCallers ? null : 0));
+        report.Add(new Metric($"{name}.not.sent", Value(metrics, "dropped_iterations", "count"), "calls", Better.None));
+        // The fixed-caller overload allows closed connections but requires a Retry-After on every refusal.
+        report.Add(new Metric($"{name}.closed", Value(metrics, "status_0", "count"), "calls", Better.None));
+        report.Add(new Metric($"{name}.refused.without.pause", Value(metrics, "refused_bare", "count"), "calls",
+            fixedCallers ? Better.Lower : Better.None, Target: fixedCallers ? 0 : null));
+
+        foreach (var key in metrics.AsObject().Select(entry => entry.Key).Order(StringComparer.Ordinal))
+        {
+            var detail = key switch
+            {
+                "status_0" => null, // Already counted in closed.
+                "status_429" or "status_503" => $"refused.{key["status_".Length..]}",
+                _ when key.StartsWith("status_", StringComparison.Ordinal) => $"errors.{key["status_".Length..]}",
+                _ when key.StartsWith("transport_", StringComparison.Ordinal) => $"transport.{key["transport_".Length..]}",
+                _ => null,
+            };
+            if (detail is not null && Value(metrics, key, "count") is > 0 and var count) report.Add(new Metric($"{name}.{detail}", count, "calls", Better.None));
+        }
+
+        report.Add(new Metric($"{name}.iterations", Value(metrics, "iterations", "count"), "iterations", Better.None));
+        report.Add(new Metric($"{name}.http.requests", Value(metrics, "http_reqs", "count"), "requests", Better.None));
+        report.Add(new Metric($"{name}.callers.peak", Value(metrics, "vus", "max"), "callers", Better.None));
+        report.Add(new Metric($"{name}.callers.max", Value(metrics, "vus_max", "max"), "callers", Better.None));
+        foreach (var part in new[] { "blocked", "connecting", "waiting" })
+            report.Add(new Metric($"{name}.{part}.p95", Value(metrics, $"http_req_{part}", "p(95)"), "ms", Better.None));
     }
 
     /// <summary>Asks both health checks every five seconds, each on a new connection and with the time limit of the probes of the templates.</summary>

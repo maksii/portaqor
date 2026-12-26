@@ -46,6 +46,19 @@ With the default `window=same`, the first 60 seconds of the load warm the instan
 subset with the Dataverse queue limit message. The journal writes asynchronously and can lose entries under load.
 These diagnostics do not change the pass criteria.
 
+### Overload
+
+For both `normal` and `over`, `errors` includes calls without an HTTP response (`closed`) and
+unexpected HTTP responses (`errors.<status>` or `errors.other`). The `transport.*` counts break down
+`closed` by [k6 error code](https://grafana.com/docs/k6/latest/javascript-api/error-codes/), with
+`other` for unlisted or absent codes. A call can time out (1050), fail to connect (1210 to 1213)
+or lose a connection to a reset (1220). The separate `refused` count covers 429 and 503 responses.
+`refused.without.pause` counts refusals missing `Retry-After`.
+
+Compare `iterations`, `http.requests` and `not.sent` with the scheduled load. The report includes
+peak active and maximum available callers, plus the [k6 timings](https://grafana.com/docs/k6/latest/using-k6/metrics/reference/)
+for waiting for a connection, establishing it and waiting for the first response byte.
+
 ### Site broadcasts
 
 By default the fanout phase sends to the `news` scope. Set `env.Perf__Broadcast=true` to send the same messages with
