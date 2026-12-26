@@ -101,7 +101,7 @@ internal static class ScheduleSql
             SELECT 1 FROM portaqor.schedule s LEFT JOIN portaqor.job j ON j.id = s.last_job_id
              WHERE s.environment = $1 AND s.site = $2 AND s.name = $3 AND s.definition_hash = $4
                AND (j.id IS NULL OR j.finished_at IS NOT NULL)
-               AND ($5 IS NULL OR {Snapshot} = $5)), 'PQ004')
+               AND ($5::text IS NULL OR {Snapshot} = $5)), 'PQ004')
         """;
 
     /// <summary>$1 environment, $2 site, $3 name, $4 job, $5 type, $6 version, $7 max failures, $8 reference, $9 context, $10 input, $11 record table, $12 record.</summary>
