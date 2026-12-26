@@ -77,7 +77,9 @@ public sealed partial class GuideTests
         var guide = File.ReadAllLines(Path.Combine(Folder, "paqvilo.md"));
         Assert.Contains($"node mirage/start.mjs --paqvilo ../../{cli}", guide);
         Assert.Contains($"export SAMPLE_PAQVILO=\"$PWD/{cli}\"", guide);
-        Assert.Contains(guide, line => line.TrimStart().StartsWith($"{start} ", StringComparison.Ordinal));
+        var ciStart = Assert.Single(guide, line => line.TrimStart().StartsWith($"{start} ", StringComparison.Ordinal));
+        // Mirage reads the client once at startup. A fresh checkout has no dist folder.
+        Assert.Contains("- run: cd src/client && npm ci --ignore-scripts && npm run build", guide.TakeWhile(line => line != ciStart));
     }
 
     [Theory]

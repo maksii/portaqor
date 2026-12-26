@@ -217,6 +217,7 @@ On a Linux GitHub Actions runner, add these steps after checking out Portaqor.
   with:
     node-version: 26
 - run: bash eng/install-paqvilo.sh
+- run: cd src/client && npm ci --ignore-scripts && npm run build
 - run: |
     node samples/environment/mirage/start.mjs --paqvilo .portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs > mirage.log &
     timeout 120 sh -c 'until node samples/environment/mirage/start.mjs --check; do sleep 2; done'
