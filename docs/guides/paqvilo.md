@@ -38,7 +38,10 @@ docker compose -f compose.mirage.yml down -v          # stop, and forget the dat
 node mirage/start.mjs --paqvilo ../../.portaqor/paqvilo/bin/paqvilo.mjs     # stop with Ctrl+C
 ```
 
-It is ready at this line. Then open <http://127.0.0.1:8101/>; always use `127.0.0.1`, not `localhost`.
+When you see the line below, open the [simulated customer portal][local-portal] at `http://127.0.0.1:8101/`.
+Use `127.0.0.1` throughout. The simulator expects that exact address.
+
+[local-portal]: http://127.0.0.1:8101/
 
 ```text
 {"ready":true,"environment":"…/.portaqor/environment/81/environment.json","control":"http://127.0.0.1:8105"}

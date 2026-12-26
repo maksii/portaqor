@@ -21,18 +21,18 @@ docker build -t pq-paqvilo:1.0.0-local --build-arg VARIANT=slim .portaqor/paqvil
 docker compose -f deploy/compose.yml up -d --wait
 ```
 
-Open <http://127.0.0.1:8101/cases> and sign in as `ada`. Look for **C-1001** in the case list.
+Open [Cases][local-cases] at `http://127.0.0.1:8101/cases` and sign in as `ada`. Look for **C-1001** in the case list.
 Use `127.0.0.1` throughout. The portal and backend expect that exact address.
 
 ## Look around
 
 | Open | What you see |
 | --- | --- |
-| <http://127.0.0.1:8101/cases> | A case list with live updates, a dialog with a form, files and comments |
-| <http://127.0.0.1:8101/orders> | An import with live progress. `bram` approves it |
-| <http://127.0.0.1:8101/status> | A public page |
-| <http://127.0.0.1:8100/admin> | The staff page. Expect a certificate warning at simulator sign-in. Accept it only for this local sample |
-| <http://127.0.0.1:8188> | Traces, metrics and logs |
+| [Cases][local-cases] | A case list with live updates, a dialog with a form, files and comments |
+| [Orders][local-orders] | An import with live progress. `bram` approves it |
+| [Case status][local-status] | A public page |
+| [Staff page][local-staff] | Expect a certificate warning at simulator sign-in. Accept it only for this local sample |
+| [Telemetry dashboard][local-dashboard] | Traces, metrics and logs |
 
 Open the staff page in Chrome, Edge or Firefox. WebKit sign-in fails over plain HTTP.
 See [sample contacts and roles](paqvilo.md#people) for each account's permissions.
@@ -49,7 +49,7 @@ See the [operation inputs](../contracts.md#editing-and-deleting-a-case) to use t
 
 ## Notify other pages
 
-1. Open <http://127.0.0.1:8101/orders> as `ada`. Open the same page in a private window as `bram`.
+1. Open [Orders][local-orders] as `ada`. Open the same page in a private window as `bram`.
    Ada sees **Someone else opened this page**. Opening another tab as Ada won't trigger that notice.
 2. Open **Cases** in both windows. Open C-1001 as Ada and type a draft. Open C-1002 as Bram, then close it
    and open C-1001. Only the second visit gives Ada a notice. Her draft stays in place.
@@ -72,3 +72,9 @@ sample volumes**, including the PostgreSQL database, use `docker compose -f depl
 
 [Build your own service locally](tutorial.md), [connect a Power Pages site](installation.md) or
 [run the backend in containers](../../deploy/README.md).
+
+[local-cases]: http://127.0.0.1:8101/cases
+[local-orders]: http://127.0.0.1:8101/orders
+[local-status]: http://127.0.0.1:8101/status
+[local-staff]: http://127.0.0.1:8100/admin
+[local-dashboard]: http://127.0.0.1:8188

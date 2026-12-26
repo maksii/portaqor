@@ -497,7 +497,8 @@ node samples/environment/mirage/start.mjs --paqvilo ../workshop/paqvilo/bin/paqv
 ```
 
 When the simulator is ready, restart the backend in terminal 1 to avoid `503 unavailable`. Open
-<http://127.0.0.1:8101/my-page> and sign in as `ada`. In terminal 3, change the title again with a fresh key.
+[My cases][local-page] at `http://127.0.0.1:8101/my-page` and sign in as `ada`.
+In terminal 3, change the title again with a fresh key.
 
 ```bash
 call operations/case.update ada "{\"caseId\":\"$CASE\",\"title\":\"Pump repaired\"}" -H 'Idempotency-Key: tutorial-update-0003'
@@ -523,3 +524,5 @@ Run `docker rm -f -v pq-postgres` only when you're ready to delete the tutorial 
 
 [Explore permission rules](permissions.md), [connect Power Pages to your backend](installation.md) or
 [browse the API reference](../contracts.md).
+
+[local-page]: http://127.0.0.1:8101/my-page
