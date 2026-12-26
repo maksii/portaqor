@@ -228,6 +228,8 @@ internal static class StreamsRole
             var every = (int)Math.Max(1, Math.Round(1 / share));
             var group = Enumerable.Range(0, _opened).Where(stream => stream % every == 0).Select(stream => stream % Contacts.Count).Distinct().ToArray();
             var token = _events.Token;
+            // A tick already sleeping when the rate changes may still publish as the next window opens.
+            var window = _now;
             _senders.Add(Task.Run(async () =>
             {
                 // Ten calls a second, so that the events are spread and not sent in one burst.
@@ -247,7 +249,7 @@ internal static class StreamsRole
                     {
                         var contacts = new int[Math.Min(100, left)];
                         for (var i = 0; i < contacts.Length; i++) contacts[i] = group[next++ % group.Length];
-                        calls.Add(PublishAsync(contacts, news: false));
+                        calls.Add(PublishAsync(window, contacts, news: false));
                     }
 
                     calls.RemoveAll(call => call.IsCompletedSuccessfully);
@@ -288,13 +290,14 @@ internal static class StreamsRole
             _news = CancellationTokenSource.CreateLinkedTokenSource(_close.Token);
             if (every <= TimeSpan.Zero) return;
             var token = _news.Token;
+            var window = _now;
             _senders.Add(Task.Run(async () =>
             {
                 var clock = Stopwatch.StartNew();
                 var calls = new List<Task>();
                 for (var i = 0; !token.IsCancellationRequested; i++)
                 {
-                    calls.Add(PublishAsync([], news: true, followers));
+                    calls.Add(PublishAsync(window, [], news: true, followers));
                     var due = (every * (i + 1)) - clock.Elapsed;
                     if (due > TimeSpan.Zero) await Task.Delay(due, CancellationToken.None);
                 }
@@ -303,12 +306,12 @@ internal static class StreamsRole
             }));
         }
 
-        private async Task PublishAsync(int[] contacts, bool news, int followers = 0)
+        private async Task PublishAsync(Counted window, int[] contacts, bool news, int followers = 0)
         {
             Interlocked.Increment(ref _sending);
             try
             {
-                await SendAsync(contacts, news, followers);
+                await SendAsync(window, contacts, news, followers);
             }
             finally
             {
@@ -316,9 +319,8 @@ internal static class StreamsRole
             }
         }
 
-        private async Task SendAsync(int[] contacts, bool news, int followers)
+        private async Task SendAsync(Counted window, int[] contacts, bool news, int followers)
         {
-            var window = _now;
             int number;
             lock (_lock) number = _windows.IndexOf(window);
             var turn = Interlocked.Increment(ref _publisher);
@@ -538,7 +540,8 @@ internal static class StreamsRole
             var slices = all.GroupBy(entry => entry.At / 10_000).OrderBy(group => group.Key).Select(group =>
             {
                 var values = group.Select(entry => (double)entry.Delay).Order().ToArray();
-                return new Slice(group.Key * 10_000, values.Length, values[Math.Min(values.Length - 1, (int)(0.95 * values.Length))]);
+                return new Slice(group.Key * 10_000, values.Length, values[Math.Min(values.Length - 1, (int)(0.95 * values.Length))],
+                    group.Min(entry => entry.At), group.Max(entry => entry.At + (long)entry.Delay));
             }).ToList();
             return new Tally(window.Name, window.Published, window.PublishFailed, window.News, window.Expected, all.Length,
                 At(0.5), At(0.95), At(0.99), sorted.Length == 0 ? 0 : sorted[^1], window.Reconnects, window.Refused, window.Failures,
@@ -552,7 +555,7 @@ internal static class StreamsRole
     }
 }
 
-internal sealed record Slice(long From, long Received, double P95);
+internal sealed record Slice(long From, long Received, double P95, long FirstSent, long LastReceived);
 
 /// <summary>What happened to the events that were sent in one period, and to the streams during it.</summary>
 internal sealed record Tally(

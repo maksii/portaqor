@@ -61,6 +61,8 @@ internal static class StreamScenarios
         var events = double.Parse(settings["events"], CultureInfo.InvariantCulture);
         if (events <= 0) events = streams * share;
         var opening = TimeSpan.FromSeconds(streams / ramp);
+        var immediate = settings.All.GetValueOrDefault("immediate") == "true";
+        var stressEnds = new Dictionary<string, long>(StringComparer.Ordinal);
 
         var timeline = new List<(string Time, string What)>();
         void Say(string what)
@@ -143,7 +145,7 @@ internal static class StreamScenarios
                     report.Add(new Metric($"{phase}.calls.{label}", Math.Round(metrics["ok"]?["values"]?[value]?.GetValue<double>() ?? 0, 3), "ms", Better.None));
             }
 
-            async Task PhaseAsync(string name, TimeSpan length, double rate, TimeSpan news)
+            async Task PhaseAsync(string name, TimeSpan length, double rate, TimeSpan news, string? recoveryName = null)
             {
                 if (length <= TimeSpan.Zero) return;
                 await PostAsync($"window?name={name}");
@@ -153,9 +155,17 @@ internal static class StreamScenarios
                 var calls = int.Parse(settings["calls"], CultureInfo.InvariantCulture);
                 if (calls > 0 && name is "events" or "news") await CallsAsync(name, calls, length);
                 else await Task.Delay(length);
+                if (name.StartsWith("stress-", StringComparison.Ordinal))
+                {
+                    // Use the same epoch as event timestamps. Mark the drop before any control requests or waiting for outstanding deliveries.
+                    var stopped = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    stressEnds.Add(name, stopped);
+                    if (recoveryName is not null) stressEnds.Add(recoveryName, stopped);
+                }
+
                 await EventsAsync(0);
                 await NewsAsync(TimeSpan.Zero);
-                await DrainAsync();
+                if (recoveryName is null || !immediate) await DrainAsync();
             }
 
             await MemoryAsync("before", collect: true);
@@ -198,15 +208,18 @@ internal static class StreamScenarios
             {
                 foreach (var part in settings["steps"].Split(';').Select(text => text.Split(':')))
                 {
-                    foreach (var step in part[1].Split(','))
+                    var recoveryName = $"recovery-{part[0]}";
+                    var steps = part[1].Split(',');
+                    for (var i = 0; i < steps.Length; i++)
                     {
+                        var step = steps[i];
                         var isNews = part[0] == "news";
                         await PhaseAsync($"stress-{part[0]}-{step}", settings.Time("step"), isNews ? 0 : double.Parse(step, CultureInfo.InvariantCulture),
-                            isNews ? Settings.Duration(step) : TimeSpan.Zero);
+                            isNews ? Settings.Duration(step) : TimeSpan.Zero, i == steps.Length - 1 ? recoveryName : null);
                     }
 
                     // Back to the normal load between the two kinds of stress, so that each recovery is seen.
-                    await PhaseAsync($"recovery-{part[0]}", settings.Time("recovery"), events, TimeSpan.Zero);
+                    await PhaseAsync(recoveryName, settings.Time("recovery"), events, TimeSpan.Zero);
                 }
 
                 if (settings.Number("extra") > 0)
@@ -249,6 +262,10 @@ internal static class StreamScenarios
             await MemoryAsync("closed", collect: false);
             await MemoryAsync("closed.collected", collect: true);
             result = await pages.ResultAsync();
+            foreach (var (name, stopped) in stressEnds)
+            {
+                if (result["windows"]![name] is { } window) window["stressStoppedAt"] = stopped;
+            }
             if (recovery is { } back) RecordRecovery(report, back, result["windows"]!["lost"]!);
             foreach (var (name, value, unit) in pages.OfEach) report.Add(new Metric(name, value, unit, Better.None));
 
@@ -296,6 +313,25 @@ internal static class StreamScenarios
         report.Add(new Metric("lost.failures", lost["failures"]!.GetValue<long>(), "attempts", Better.None));
     }
 
+    internal static void RecordStressRecovery(Report report, string name, long droppedAt, double normalP95, JsonArray slices, TimeSpan duration)
+    {
+        var limit = Math.Max(normalP95 * 1.2, normalP95 + 50);
+        // The last slice that was slow decides, so that one fast slice in between does not count as recovered.
+        var slow = slices.ToList().FindLastIndex(slice => slice!["p95"]!.GetValue<double>() > limit);
+        if (slices.Count > 0)
+        {
+            // Keep the original count of ten-second slices for comparisons with earlier runs.
+            var seconds = slow == slices.Count - 1 ? duration.TotalSeconds : (slow + 1) * 10;
+            report.Add(new Metric($"{name}.seconds", seconds, "s", Better.Lower, Target: 60, Slack: 10));
+        }
+
+        // Empty intervals are absent from the slices. Count the whole interval from the load drop to the first send in the sustained recovery.
+        var first = slow + 1 < slices.Count ? slices[slow + 1]!["firstSent"]!.GetValue<long>() : -1;
+        var observed = first >= droppedAt && normalP95 >= 0;
+        report.Add(new Metric($"{name}.unobserved", observed ? 0 : 1, "windows", Better.Lower, Target: 0));
+        if (observed) report.Add(new Metric($"{name}.elapsed", (first - droppedAt) / 1000d, "s", Better.Lower, Target: 60, Slack: 10));
+    }
+
     private static void Judge(Report report, JsonNode result, Settings settings, int streams, Func<string, string, double> memory)
     {
         var windows = result["windows"]!.AsObject().Select(entry => entry.Value!).ToList();
@@ -335,19 +371,21 @@ internal static class StreamScenarios
             report.Add(new Metric($"{name}.p95", Of(window, "p95"), "ms", better, Target: promise, Slack: 50));
             report.Add(new Metric($"{name}.p99", Of(window, "p99"), "ms", better, Slack: 100));
             report.Add(new Metric($"{name}.max", Of(window, "max"), "ms", Better.None));
+            if (name.StartsWith("stress-", StringComparison.Ordinal) && window["slices"]!.AsArray() is { Count: > 0 } sent)
+            {
+                var last = sent.Max(slice => slice!["lastReceived"]!.GetValue<long>());
+                var elapsed = last - sent[0]!["firstSent"]!.GetValue<long>();
+                var after = Math.Max(0, last - window["stressStoppedAt"]!.GetValue<long>());
+                report.Add(new Metric($"{name}.drain", after / 1000d, "s", Better.None));
+                if (elapsed > 0) report.Add(new Metric($"{name}.delivered", Math.Round(1000 * Of(window, "received") / elapsed, 1), "events/s", Better.None));
+            }
         }
 
         // Time from the end of the stress until a slice of ten seconds is as fast as the normal load again, with the margin of the lab.
         foreach (var window in windows.Where(window => Name(window).StartsWith("recovery-", StringComparison.Ordinal)))
         {
-            if (normal is null) break;
-            var limit = Math.Max(Of(normal, "p95") * 1.2, Of(normal, "p95") + 50);
-            var slices = window["slices"]!.AsArray().Select(node => (From: node!["from"]!.GetValue<long>(), P95: node["p95"]!.GetValue<double>())).ToList();
-            if (slices.Count == 0) continue;
-            // The last slice that was slow decides, so that one fast slice in between does not count as recovered.
-            var slow = slices.FindLastIndex(slice => slice.P95 > limit);
-            var seconds = slow == slices.Count - 1 ? Settings.Duration(settings["recovery"]).TotalSeconds : (slow + 1) * 10;
-            report.Add(new Metric($"{Name(window)}.seconds", seconds, "s", Better.Lower, Target: 60, Slack: 10));
+            var baseline = normal is null || Of(normal, "received") == 0 ? -1 : Of(normal, "p95");
+            RecordStressRecovery(report, Name(window), window["stressStoppedAt"]!.GetValue<long>(), baseline, window["slices"]!.AsArray(), settings.Time("recovery"));
         }
 
         var open = memory("open", "cgroup") - memory("before", "cgroup");
@@ -454,6 +492,7 @@ internal static class StreamScenarios
                     .Select(group => (JsonNode)new JsonObject
                     {
                         ["from"] = group.Key, ["received"] = group.Sum(slice => slice!["received"]!.GetValue<long>()), ["p95"] = group.Max(slice => slice!["p95"]!.GetValue<double>()),
+                        ["firstSent"] = group.Min(slice => slice!["firstSent"]!.GetValue<long>()), ["lastReceived"] = group.Max(slice => slice!["lastReceived"]!.GetValue<long>()),
                     })]);
                 windows[name] = merged;
                 if (name is "events" or "news")

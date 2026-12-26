@@ -86,12 +86,15 @@ internal sealed class Settings
             if (name.StartsWith("env.", StringComparison.Ordinal)) instance[name["env.".Length..]] = value;
             else if (name == "slow") slow = value;
             else if (name == "productcapacity" && scenario.ContainsKey("target")) values[name] = value;
+            else if (name == "immediate" && scenario.GetValueOrDefault("steps") is { Length: > 0 }) values[name] = bool.Parse(value) ? "true" : "false";
             // pg.NAME is a setting of PostgreSQL, dv.NAME of the fake Dataverse.
             else if (values.ContainsKey(name) || name.StartsWith("pg.", StringComparison.Ordinal) || name.StartsWith("dv.", StringComparison.Ordinal)) values[name] = value;
             else throw new ArgumentException($"There is no setting '{name}'. This scenario has: {string.Join(", ", values.Keys)}, env.NAME and slow.");
         }
 
         if (Duration(values["duration"]) > TimeSpan.FromHours(1)) throw new ArgumentException("No run is longer than one hour.");
+        if (values.GetValueOrDefault("steps") is { Length: > 0 } && (Duration(values["step"]) <= TimeSpan.Zero || Duration(values["recovery"]) <= TimeSpan.Zero))
+            throw new ArgumentException("Stream stress requires positive step and recovery times.");
         if (!values.TryGetValue("productcapacity", out var text)) return new Settings(values, instance, slow);
         if (values["target"] != "bare" || values["mix"] != "ping:1" || values["callers"] != "0")
             throw new ArgumentException("productcapacity requires overload with target=bare, mix=ping:1 and callers=0.");

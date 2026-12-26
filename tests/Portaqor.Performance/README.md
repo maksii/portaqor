@@ -95,6 +95,22 @@ broken connections. A single stream can make several attempts.
 `total.missing` includes this phase. It compares the expected deliveries from successful calls with
 receipts counted once per stream and message ID. The normal latency target applies outside this phase.
 
+### Stream stress
+
+`streams-stress` returns to normal contact traffic after the last contact and fan-out steps.
+`recovery-events.elapsed` and `recovery-news.elapsed` start when the runner stops the corresponding
+stress load. They end at the first send in a ten-second slice whose p95 and every later slice's p95
+are within the larger of 20% or 50 ms above the normal p95. The limit is 60 seconds. Missing recovery
+observations fail through `unobserved`. The original `seconds` measurements still count slices
+from the start of normal traffic and retain their targets.
+
+By default the runner waits for outstanding deliveries before sending normal traffic. That wait counts
+toward `elapsed`. Run `streams-stress immediate=true` to resume normal traffic while earlier messages
+are still arriving. Compare runs with the same setting. Each stress step records `drain`, the seconds
+from stopping that step to its last receipt, and `delivered`, receipts per second from its first send
+to its last receipt. The raw windows in `streams.json` use Unix milliseconds for `stressStoppedAt`,
+`firstSent` and `lastReceived`. Keep the runner, hosts and load generators on synchronized clocks.
+
 ### Site broadcasts
 
 By default the fanout phase sends to the `news` scope. Set `env.Perf__Broadcast=true` to send the same messages with
