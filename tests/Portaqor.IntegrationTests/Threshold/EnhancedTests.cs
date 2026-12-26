@@ -763,6 +763,26 @@ public class EnhancedTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_missing_read_right_cannot_hide_an_unreadable_write_filter_from_advice()
+    {
+        Own(Rights.Write);
+        _site.SetPrivilege(_role, Rights.Write, "smp_case", "RecordFilter", Guid.CreateVersion7());
+        _evaluator.Gives(AccessAnswer.Allow());
+        var rule = Rule.Advised<Evaluator>(Rule.Baseline());
+        var rules = Ask.Rules(rule, Privilege.Read | Privilege.Write, writes: ["smp_title"]);
+        IsDenied(await _world.UpdateAsync(rules, _ada, _mine, new { smp_title = "changed" }, "enhanced"));
+        Assert.Empty(_evaluator.Asked);
+        Assert.Empty(_d.Requests.Writes);
+
+        _site.SetPrivilege(_role, Rights.Write, "smp_case", "RecordFilter", _site.RecordFilterOf(_role, Rights.Write, "smp_case"));
+        Forget();
+        Assert.True((await _world.DecideAsync(rules, _ada, _mine, "enhanced")).IsAllowed);
+        var advice = Assert.Single(_evaluator.Asked).Advice!;
+        Assert.Equal(AdviceOutcome.InsufficientRights, advice.Outcome);
+        Assert.Equal(Privilege.Read, advice.MissingPrivilege);
+    }
+
+    [Fact]
     public async Task An_unreadable_filter_cannot_be_treated_as_a_missing_right()
     {
         Own();

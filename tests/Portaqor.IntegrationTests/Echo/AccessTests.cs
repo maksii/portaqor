@@ -1,4 +1,7 @@
+using System.Buffers.Text;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using Portaqor.Pipeline;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Echo;
@@ -128,6 +131,29 @@ public sealed class AccessTests(PostgresFixture postgres) : IAsyncLifetime
         await page.UntilAsync("end");
         Assert.Equal("""end {"reason":"permission"}""", page.Events[^1].ToString());
         Assert.Equal(403, (await _world.AskAsync(_contact, after: before)).Status);
+    }
+
+    [Fact]
+    public async Task Losing_a_visitor_job_ends_its_open_stream_and_stops_site_notices()
+    {
+        var job = Guid.CreateVersion7();
+        var key = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+        _world.Rules.AddJob(job, "customers", RequestKeys.HashOfVisitor(key));
+        using var client = _world.Client(null);
+        await using var visitor = await PageStream.OpenAsync(client, "customers", new { jobs = new[] { job } }, key);
+        await using var contact = await _world.OpenAsync(_contact);
+        await visitor.UntilAsync("ready");
+        await contact.UntilAsync("ready");
+        await _world.System().Live.BroadcastAsync(new Maintenance(10), Token);
+        const string First = """message {"type":"maintenance","data":{"minutes": 10}}""";
+        await visitor.ShowsAsync(First);
+        await contact.ShowsAsync(First);
+
+        _world.Rules.RemoveJob(job);
+        await visitor.UntilAsync(() => visitor.HasEnded, "the visitor stream to close", TimeSpan.FromSeconds(60.0 / Factor));
+        await _world.System().Live.BroadcastAsync(new Maintenance(5), Token);
+        await contact.ShowsAsync(First, """message {"type":"maintenance","data":{"minutes": 5}}""");
+        await visitor.ShowsAsync(First, """end {"reason":"permission"}""");
     }
 
     [Theory]
