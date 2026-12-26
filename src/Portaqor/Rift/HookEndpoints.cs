@@ -177,9 +177,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
     /// <summary>Null for a change that Portaqor made itself.</summary>
     private async Task<IncomingEvent?> ReadDataverseAsync(CallerDefinition caller, EventDefinition definition, ReadOnlyMemory<byte> body, IServiceProvider services, CancellationToken cancellationToken)
     {
-        var message = DataverseMessage.Read(body, definition.Action);
-        if (definition.Table is { } table && message.Change?.Row.Table != table)
-            throw new PortaqorException(ErrorCode.Invalid, "The Dataverse change is for another table.");
+        var message = DataverseMessage.Read(body, definition);
         var own = await _dataverse.WhoAmIAsync(caller.Sites[0].Environment, cancellationToken);
         // A copy of the environment sends to this address as well, with the same key.
         if (message.OrganizationId != own.OrganizationId)

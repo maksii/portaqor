@@ -182,6 +182,40 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
     }
 
     [Fact]
+    public async Task A_table_webhook_rejects_conflicting_rows_and_missing_step_identity_before_storage()
+    {
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Create");
+        _dataverse.Add("smp_case", new { smp_title = "one" });
+        await _dataverse.WebhooksSentAsync();
+        var valid = JsonNode.Parse(Assert.Single(_dataverse.WebhookDeliveries).Body)!;
+        Task<Answer> SendAsync(JsonNode body) => world.SendAsync("dataverse", "cases", body.ToJsonString(), ("X-Key", Key));
+
+        foreach (var change in new Action<JsonNode>[]
+        {
+            body => (body["PrimaryEntityName"], body["PrimaryEntityId"]) = ("smp_order", Guid.Empty),
+            body => body["InputParameters"]![0]!["value"]!["LogicalName"] = "smp_order",
+            body => body["InputParameters"]![0]!["value"]!["Id"] = Guid.NewGuid(),
+            body => body["OwningExtension"]!["Id"] = Guid.Empty,
+            body => body["InitiatingUserId"] = Guid.Empty,
+            body => body["Depth"] = 0,
+        })
+        {
+            var body = valid.DeepClone();
+            change(body);
+            Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(body)).Status);
+        }
+
+        Assert.Equal((1, 1), await world.CountAsync());
+        // Associate has no primary row, only the target from which the link starts.
+        valid["MessageName"] = "Associate";
+        valid["PrimaryEntityName"] = "none";
+        valid["PrimaryEntityId"] = Guid.Empty;
+        Assert.Equal(HttpStatusCode.Accepted, (await SendAsync(valid)).Status);
+        await world.WaitForJobsAsync("succeeded", 2);
+    }
+
+    [Fact]
     public async Task A_record_bound_custom_api_can_notify_about_its_row_without_exposing_its_inputs()
     {
         var notified = new ConcurrentQueue<RowReference>();

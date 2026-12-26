@@ -27,12 +27,12 @@ internal sealed record DataverseMessage(Guid OrganizationId, string EventId, int
     public bool IsOwn(ApplicationIdentity own) => Depth == 1 && (InitiatingUserId == own.PagesUserId || InitiatingUserId == own.JobsUserId);
 
     /// <summary>Throws <see cref="ErrorCode.Invalid"/>.</summary>
-    public static DataverseMessage Read(ReadOnlyMemory<byte> body, DataverseActionDefinition? action = null)
+    public static DataverseMessage Read(ReadOnlyMemory<byte> body, EventDefinition? definition = null)
     {
         try
         {
             using var document = JsonDocument.Parse(body, Options);
-            return Read(document.RootElement, action);
+            return Read(document.RootElement, definition);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException or ArgumentOutOfRangeException)
         {
@@ -40,7 +40,7 @@ internal sealed record DataverseMessage(Guid OrganizationId, string EventId, int
         }
     }
 
-    private static DataverseMessage Read(JsonElement root, DataverseActionDefinition? action)
+    private static DataverseMessage Read(JsonElement root, EventDefinition? definition)
     {
         var message = Text(root, "MessageName");
         var (organization, step) = (Id(root, "OrganizationId"), Id(root.GetProperty("OwningExtension"), "Id"));
@@ -52,17 +52,31 @@ internal sealed record DataverseMessage(Guid OrganizationId, string EventId, int
         var user = Id(root, "InitiatingUserId");
         var time = Date(Text(root, "OperationCreatedOn"));
         var key = $"{organization:D}|{operation:D}|{step:D}|{message}";
-        if (action is not null)
+        if ((definition?.Action is not null || definition?.Table is not null) && (step == Guid.Empty || user == Guid.Empty || depth < 1))
+            throw Invalid("The event is missing its step, initiating user or depth.");
+        if (definition?.Action is { } action)
         {
             if (message != action.Message || Id(root, "PrimaryEntityId") != Guid.Empty || root.GetProperty("PrimaryEntityName").GetString() is not ("none" or "" or null))
                 throw Invalid("Expected the registered unbound Dataverse action.");
-            if (step == Guid.Empty || user == Guid.Empty || depth < 1) throw Invalid("The action is missing its step, initiating user or depth.");
             return new DataverseMessage(organization, key, depth, user, null, Project(root.GetProperty("InputParameters"), action.Parameters));
         }
 
         // Above 256 KB Dataverse leaves out the parameters. The row is still named.
         var target = Parameter(root, "Target");
         var row = new RowReference(Text(root, "PrimaryEntityName"), Id(root, "PrimaryEntityId"));
+        if (definition?.Table is { } table)
+        {
+            // The target can supply a missing primary row, but cannot override a named table or row.
+            if (row.Table != table && !(row.Table == "none" && row.Id == Guid.Empty))
+                throw Invalid("The Dataverse change is for another table.");
+            if (target is { } entity)
+            {
+                if (Text(entity, "LogicalName") != table) throw Invalid("The Dataverse target is for another table.");
+                if (row.Id != Guid.Empty && Id(entity, "Id") is var id && id != Guid.Empty && id != row.Id)
+                    throw Invalid("The Dataverse target names a different row.");
+            }
+        }
+
         // A link has no primary row, only the one that it starts from.
         if (row.Id == Guid.Empty && target is { } from) row = new RowReference(Text(from, "LogicalName"), Id(from, "Id"));
         if (row.Id == Guid.Empty) throw Invalid($"The event names no row. Register webhooks for single messages, not for {message}Multiple.");
