@@ -105,7 +105,7 @@ public sealed partial class GuideTests
     }
 
     public static TheoryData<string> Documents() =>
-        [.. Directory.EnumerateFiles(Folder, "*.md").Select(file => $"docs/guides/{Path.GetFileName(file)}").Append("SECURITY.md").Append("CHANGELOG.md").Append("CONTRIBUTING.md")];
+        [.. Directory.EnumerateFiles(Folder, "*.md").Select(file => $"docs/guides/{Path.GetFileName(file)}").Append("deploy/power-automate/README.md").Append("SECURITY.md").Append("CHANGELOG.md").Append("CONTRIBUTING.md")];
 
     [Theory]
     [MemberData(nameof(Documents))]

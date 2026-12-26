@@ -72,7 +72,7 @@ public static partial class Packages
         var output = Path.Combine(folder, "out");
         Directory.CreateDirectory(output);
         var (commit, time) = CopySource(root, source, repository, cleanCommit);
-        repository = Repo.Run("git", ["remote", "get-url", "origin"], source).Success().Trim();
+        repository = Repo.Run("git", ["config", "--get", "remote.origin.url"], source).Success().Trim();
         var lists = Path.Combine(folder, "sbom");
         var packages = Licences.NuGetFolder(root);
         var build = new Dictionary<string, string> { ["CI"] = "true" };
@@ -109,7 +109,20 @@ public static partial class Packages
     public static string? CleanCommit(string root)
     {
         var head = Repo.Run("git", ["rev-parse", "--verify", "-q", "HEAD"], root);
-        return head.Code == 0 && Repo.Run("git", ["status", "--porcelain"], root).Success().Length == 0 ? head.Output.Trim() : null;
+        return head.Code == 0 && Repo.Run("git", ["status", "--porcelain", "--untracked-files=normal"], root).Success().Length == 0 ? head.Output.Trim() : null;
+    }
+
+    // Only a public address belongs in the copy used for SourceLink and package metadata.
+    // A developer's remote can include authentication, a query or a local mirror.
+    private static string? PublicRepository(string remote, bool explicitAddress = false)
+    {
+        if (remote.StartsWith("git@github.com:", StringComparison.OrdinalIgnoreCase))
+            remote = "https://github.com/" + remote["git@github.com:".Length..];
+        if (!Uri.TryCreate(remote, UriKind.Absolute, out var uri)) return null;
+        if (uri.Host == "github.com") return "https://github.com" + uri.AbsolutePath;
+        // An explicitly configured mirror takes precedence over the default for other hosts.
+        if (!explicitAddress || uri.IsFile) return null;
+        return new UriBuilder(uri) { UserName = "", Password = "", Query = "", Fragment = "" }.Uri.AbsoluteUri;
     }
 
     /// <summary>
@@ -119,7 +132,8 @@ public static partial class Packages
     public static (string Commit, DateTimeOffset Time) CopySource(string root, string target, string repository, string? cleanCommit)
     {
         var origin = Repo.Run("git", ["remote", "get-url", "origin"], root);
-        if (origin.Code == 0 && origin.Output.Contains("github.com", StringComparison.Ordinal)) repository = origin.Output.Trim();
+        repository = (origin.Code == 0 ? PublicRepository(origin.Output.Trim()) : null) ?? PublicRepository(repository, explicitAddress: true)
+            ?? throw new InvalidOperationException("Supply a repository address with --repository.");
         if (cleanCommit is not null)
         {
             // Git can infer a branch even from a detached worktree. If that branch moves, NuGet would write different repository metadata.

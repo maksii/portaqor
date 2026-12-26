@@ -403,6 +403,43 @@ public sealed class ReleaseCheckTests : IDisposable
         }
     }
 
+    [Fact]
+    public void Packaging_keeps_new_source_even_when_the_developer_hides_untracked_files_in_status()
+    {
+        Git("repo");
+        var root = Folder("repo");
+        Write("repo/source.txt", "first");
+        Commit(root);
+        Repo.Run("git", ["config", "status.showUntrackedFiles", "no"], root).Success();
+        Write("repo/new.txt", "new source");
+
+        var commit = Packages.CleanCommit(root);
+        Assert.Null(commit);
+        Packages.CopySource(root, Folder("copy"), "https://github.com/example/thing.git", commit);
+
+        Assert.Equal("new source", File.ReadAllText(Folder("copy/new.txt")));
+    }
+
+    [Theory]
+    [InlineData("https://example:invented@github.com/example/thing.git?test=unused#part", true, "thing")]
+    [InlineData("git@github.com:example/thing.git", false, "thing")]
+    [InlineData("ssh://git@github.com/example/thing.git", true, "thing")]
+    [InlineData("https://github.com.example.invalid/example/other.git", false, "fallback")]
+    public void Package_sources_keep_only_the_public_repository_address(string remote, bool clean, string repository)
+    {
+        Git("repo");
+        var root = Folder("repo");
+        Write("repo/source.txt", "first");
+        if (clean) Commit(root);
+        Repo.Run("git", ["remote", "add", "origin", remote], root).Success();
+
+        const string fallback = "https://example:invented@github.com/example/fallback.git";
+        Packages.CopySource(root, Folder("copy"), fallback, Packages.CleanCommit(root));
+
+        Assert.Equal($"https://github.com/example/{repository}.git", Repo.Run("git", ["config", "--get", "remote.origin.url"], Folder("copy")).Success().Trim());
+        Assert.Equal(remote, Repo.Run("git", ["config", "--get", "remote.origin.url"], root).Success().Trim());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -9,10 +9,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prefix } from './ports.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
@@ -28,19 +28,7 @@ function fail(message) {
   process.exit(1);
 }
 
-/** The offsets of samples/environment and of tests/browser/compose.yml. */
-const PORTS = [0, 1, 2, 3, 5, 10, 11, 21, 30, 40, 41, 88];
-const isFree = (port) => new Promise((resolve) => {
-  const server = net.createServer().once('error', () => resolve(false)).listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
-});
-async function prefix() {
-  if (process.env.SAMPLE_PORTS) return process.env.SAMPLE_PORTS;
-  for (let candidate = Number(process.env.PORTAQOR_TESTS_FIRST_PORTS ?? 86); candidate < 100; candidate++)
-    if ((await Promise.all(PORTS.map((offset) => isFree(candidate * 100 + offset)))).every(Boolean)) return String(candidate);
-  return fail('No free ports up to 9999.');
-}
-
-const ports = await prefix();
+const ports = await prefix(process.env).catch(error => fail(error.message));
 const project = `pq-browser-${process.pid}`;
 const temporary = [];
 const flowKey = randomBytes(32).toString('hex');

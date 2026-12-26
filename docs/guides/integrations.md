@@ -58,6 +58,10 @@ A new payment needs a new ID. Workers can repeat interrupted steps, so make exte
 The handler gets the row ID and the names of the changed columns: read the row again. Changes that your backend made itself
 are ignored. On a site with `"ActAs": "PortalUser"` such a change can still arrive.
 
+For row and action webhooks, a direct call by the pages or jobs application user at depth 1 gets `202`
+with a fresh reference and no stored event or job. A downstream plug-in change at depth 2 still arrives.
+If you set `ignoreOwnChanges: false` to include direct calls, make sure your handler cannot trigger itself.
+
 Dataverse sends again only after 502, 503 or 504. Add a catch-up for changes that you must not miss.
 
 ## Custom APIs and plug-ins
@@ -108,6 +112,14 @@ Dataverse to [retry transient errors](https://learn.microsoft.com/power-apps/dev
 using the same request ID. The [local tests](../../tests/Portaqor.IntegrationTests/Rift/DataverseActionTests.cs)
 exercise both HTTP formats, concurrent retries, the worker and a simulated action.
 
+### Verify a review
+
+Send a request with a new `RequestId`. In [Jobs](operations.md#follow-a-job), look for
+`hook:reviews:order.review` or `hook:plugin:order.review`, then find `order.review` under the same reference.
+The first job queues the second. Check that the second succeeded and that Dataverse recorded the requested
+review once. If the reply was lost, check the action's record of `RequestId` before retrying. A new execution
+of the native action has a new event ID even when you pass the same `RequestId`.
+
 ## Power Automate
 
 Import the [custom connector](../../deploy/power-automate/README.md). For the [sample flow](../../samples/Sample.Host/Integration/Flow.cs),
@@ -115,6 +127,31 @@ Import the [custom connector](../../deploy/power-automate/README.md). For the [s
 `Portaqor__Callers__flow__KeyHashes__0`. Choose **Send an event**, caller `flow`, event `case.note`,
 and set **Event ID** under advanced options. Send `{"caseId":"<case GUID>","text":"Ready for collection"}`.
 The worker writes a comment and tells authorized pages to refresh.
+
+### Order changes
+
+To try the order example from the [connector definition](../../deploy/power-automate/portaqor.swagger.json)
+in your own backend, register the scope and the caller you use. Choose `flow` for the API key or `flowapp`
+for the HTTP action with an Entra ID token. [Configure that caller](../../deploy/power-automate/README.md).
+
+```csharp
+p.Scope("orders").WithoutRecord("Only the list needs refreshing.")
+    .OnSites("customers").Allow(Rule.Roles("Order Manager"));
+
+p.Caller("flow", CallerSignIn.ApiKey("x-api-key")).OnSites("customers")
+    .Event<FlowOrder>("order.changed").EventId(input => input.EventId)
+    .Handle((context, input, cancel) => context.Live.ChangedAsync("orders", "list", cancel));
+
+p.Caller("flowapp", CallerSignIn.OAuth()).OnSites("customers")
+    .Event<FlowOrder>("order.changed").EventId(input => input.EventId)
+    .Handle((context, input, cancel) => context.Live.ChangedAsync("orders", "list", cancel));
+
+public sealed record FlowOrder([StringLength(100)] string Number, [StringLength(200)] string EventId);
+```
+
+Send `{"number":"A-1","eventId":"flow-run-0001"}`. Here the ID comes from the body. A page following
+scope `orders` and key `list` gets a change notice without the order number. It reads the list again
+with the contact's permissions. Use a web role from your own site in place of `Order Manager`.
 
 ## Catch-up
 

@@ -896,8 +896,9 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 | `StandardWebhooks()` | The [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) headers | `Secrets` |
 | `HmacSha256(read)` | A signature in the format of the caller. Your function finds its parts in the headers. Null or an exception refuses the call | `Secrets` |
 
-- **The answer is 202 with `{ "reference": "…" }`** once the event is stored. It then runs like a job, with 5 attempts of
-  one hour by default.
+- **The answer is 202 with `{ "reference": "…" }`.** A stored event runs like a job, with 5 attempts of
+  one hour by default. A duplicate gets the original reference. A suppressed Dataverse change gets a new
+  reference without storing an event or starting a job.
 - **Event ID.** Name it with `EventId` or `EventIdHeader`. A repeated ID is ignored for 30 days. Standard Webhooks and
   Dataverse webhooks need neither.
 - **With `HmacSha256`, an ID header counts only when `SignedPrefix` holds its value.** Otherwise the signed content is the
@@ -915,7 +916,7 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 
 | Status | Meaning for the caller |
 | --- | --- |
-| 202 | Stored, now or before |
+| 202 | Stored now or before, or ignored as a direct change by the application user |
 | 400 | The body does not fit, the event ID is missing, or the address has a query |
 | 401 | Wrong credential, or unknown caller or event |
 | 403 | A Dataverse webhook of another organization |
