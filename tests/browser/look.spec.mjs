@@ -81,6 +81,50 @@ test('the pages of a signed-in visitor, with a case, an import and the notes', a
   await look(page, 'status');
 });
 
+test('new case and keyboard access to a long conversation', async ({ open }) => {
+  const page = await open('ada');
+  const dialog = page.getByRole('dialog');
+  await page.getByRole('button', { name: 'New case' }).click();
+  await expect(dialog.getByLabel('Share with account')).toBeVisible();
+  await expect(dialog.getByLabel('Title', { exact: true })).toBeFocused();
+  await look(page, 'new-case');
+  await page.keyboard.press('Escape');
+
+  // Add older updates for this reader only. Keep the actual recent messages at the end.
+  await page.route(`${backend}/**/operations/case.comments`, async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const response = await route.fetch();
+    const json = await response.json();
+    const older = Array.from({ length: 6 }, (_, index) => ({ smp_text: `Earlier update ${index + 1}` }));
+    await route.fulfill({ response, json: { ...json, items: [...older, ...json.items] } });
+  });
+  for (const width of [1280, 768, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await openCase(page, 'C-1001');
+    const list = dialog.locator('#comments');
+    await expect(list).toContainText('Earlier update 1');
+    expect(await list.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+    expect(await dialog.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+    await dialog.getByLabel('Comment', { exact: true }).focus();
+    const send = dialog.getByRole('button', { name: 'Send' });
+    await tab(page, send);
+    await page.screenshot({ path: path.join(shots, `conversation-${width}.png`) });
+    const clearance = await send.evaluate(button => {
+      const modal = button.closest('dialog');
+      const frame = modal.getBoundingClientRect(), box = button.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const left = frame.left + modal.clientLeft, top = frame.top + modal.clientTop;
+      return Math.min(box.left - left, box.top - top, top + modal.clientHeight - box.bottom,
+        left + modal.clientWidth - box.right) - ring;
+    });
+    expect(clearance, `Send focus ring at ${width}px`).toBeGreaterThanOrEqual(0);
+    await expect(dialog.locator('#case-heading')).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole('button', { name: 'Close' })).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+  }
+});
+
 test('the service desk links to each service and sign-in returns to the workspace', async ({ open }) => {
   const page = await open(null, '/');
   const directory = page.getByRole('main').getByRole('link');
