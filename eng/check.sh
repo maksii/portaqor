@@ -98,7 +98,7 @@ if docker run -d --rm --name "$watch" -p 127.0.0.1::80 nginx:1.29 > /dev/null; t
 fi
 
 I=$(program $N); R=$(program Portaqor.Tests); K=$(program Portaqor.TestKit.Tests)
-rest=(); for m in EndToEnd Sigil Threshold Tether Vestige Traverse Storage Echo Files Logs Deployment; do rest+=(-namespace- "$N.$m"); done
+rest=(); for m in EndToEnd Sigil Threshold Tether Vestige Traverse Storage Echo Files Logs Deployment Admin SampleConsumer Outages Solution Guides; do rest+=(-namespace- "$N.$m"); done
 
 # Long recordings run only when they are named, each alone. The normal tests have a short form of each.
 named() { [[ " $only " == *" $1 "* ]]; }
@@ -144,6 +144,8 @@ if [ -z "$only" ]; then echo "-- tests, wave 2, and release"; fi
 turn; ( step packages release packages; step sign release sign; step image release image ) &
 apart
 (
+  # Each part has a PostgreSQL of its own that keeps every database in memory, 20 MB for each test: the build server has room for 400 in one.
+  turn; tests staff "$I" -namespace $N.Admin -namespace $N.SampleConsumer -namespace $N.Outages -namespace $N.Solution -namespace $N.Guides &
   turn; tests jobs "$I" -namespace $N.Traverse -namespace $N.Storage & turn; tests files "$I" -namespace $N.Files -namespace $N.Logs &
   turn; tests hooks "$I" -class $N.Rift.HookProcessTests & turn; step browser client test:browser &
   wait

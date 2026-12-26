@@ -293,6 +293,8 @@ public static class PrivateCheck
             Add(names.Find(root, files), report);
             report.Checked.Add($"{files.Count} files searched for {names.Listed.Count + names.Derived.Count} private names from {string.Join(" and ", names.Sources)}");
         }
+        // The build server gets no list. It says so with "none", and the maintainer runs this check with the list before a release.
+        else if (Environment.GetEnvironmentVariable("PORTAQOR_PRIVATE_NAMES") == "none") report.Checked.Add("Declared: there is no list of private names here");
         else report.NotChecked.Add("No list of private names and no private companion folder was found. Set PORTAQOR_PRIVATE_NAMES to a file with one name in each line.");
         return report;
     }

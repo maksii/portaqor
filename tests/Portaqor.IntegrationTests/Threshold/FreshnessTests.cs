@@ -232,7 +232,9 @@ public sealed class FreshnessTests
 
         async Task SettledAsync()
         {
-            // The refresh runs on other threads. It is done when nothing is asked any more.
+            // The refresh runs on other threads, on a busy computer long after its timer. While a contact is due it has not run yet. Then it is done
+            // when nothing is asked any more.
+            await Eventually.TrueAsync(() => world.Get<AccessFacts>().ActiveContacts().All(contact => contact.Left >= TimeSpan.FromSeconds(3.9)));
             for (var (count, same) = (-1, 0); same < 3; same = count == d.Requests.Count ? same + 1 : 0)
             {
                 count = d.Requests.Count;
