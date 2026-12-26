@@ -395,7 +395,9 @@ The [sample module](../samples/Sample.Host/Cases/CaseModule.cs) registers each o
 | `case.delete` | `caseId`, `version`. The handler declares `DeletesChildRows()` because Dataverse also deletes related rows such as comments |
 
 Use `@version` from `case.read` as `version`. On `conflict`, read the case again and let the person review the new
-values before saving or deleting. The version belongs to the case, so it cannot detect changes to a link alone.
+values before saving or deleting. Updates and deletions also send the version with the write. For a tag or untag,
+Portaqor checks the case version before calling the handler. The link request itself carries no case version, so it
+cannot detect a concurrent case edit after that check or a change to the link alone.
 Missing and inaccessible cases both return `denied`.
 
 ### Lists

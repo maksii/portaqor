@@ -289,6 +289,35 @@ public sealed class ContextTests : IAsyncLifetime
         Assert.All(next.Items, row => Assert.Equal(_foreign, row.Id));
     }
 
+    [Theory]
+    [InlineData("update")]
+    [InlineData("delete")]
+    [InlineData("link")]
+    [InlineData("unlink")]
+    public async Task Rechecking_permission_cannot_replace_the_version_seen_by_the_handler(string action)
+    {
+        await _world.DisposeAsync();
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await StartAsync(time);
+        var record = await RecordAsync();
+        Assert.Equal("mine", (await record.ReadAsync<Title>(Token)).Smp_Title);
+        Dataverse.Update("smp_case", _mine, new { smp_title = "newer" });
+        time.Advance(TimeSpan.FromSeconds(31));
+
+        await RefusedAsync(ErrorCode.Conflict, () => action switch
+        {
+            "update" => record.UpdateAsync(new { smp_title = "old edit" }, Token),
+            "delete" => record.DeleteAsync(Token),
+            "link" => record.LinkAsync("smp_case_tag", _tag, Token),
+            "unlink" => record.UnlinkAsync("smp_case_tag", _tag, Token),
+            _ => throw new ArgumentOutOfRangeException(nameof(action)),
+        });
+        Assert.Empty(Dataverse.Requests.Writes);
+        Assert.Equal("newer", (await record.ReadAsync<Title>(Token)).Smp_Title);
+        await record.UpdateAsync(new { smp_title = "reviewed" }, Token);
+        Assert.Equal("reviewed", Dataverse.Find("smp_case", _mine)!["smp_title"]);
+    }
+
     // Long lists -------------------------------------------------------------------------------------------------------
 
     [Fact]
