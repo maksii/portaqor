@@ -4,9 +4,10 @@
 
 # Securely call any service from **Power Pages**
 
-Portaqor verifies the ID token from the Microsoft Power Pages [OAuth 2.0 implicit grant flow](guides/implicit-grant.md)
-to identify the signed-in contact. It checks access to each operation. You write the business logic and keep service
-credentials in your own .NET backend.
+Your own .NET backend calls an ERP or internal API without using Dataverse as a proxy. Portaqor verifies the
+ID token from the Microsoft Power Pages [OAuth 2.0 implicit grant flow](guides/implicit-grant.md)
+to identify the signed-in contact, then checks permissions for each operation. Your business logic and service
+credentials stay on the server.
 
 [Try it locally](guides/try.md) [Connect your portal](guides/installation.md)
 
