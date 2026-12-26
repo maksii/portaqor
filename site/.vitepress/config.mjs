@@ -59,6 +59,12 @@ export default defineConfig({
       md.renderer.rules.fence = (...args) => fence(...args)
         .replace('<span class="lang">csharp</span>', '<span class="lang">C#</span>')
         .replace('<span class="lang">js</span>', '<span class="lang">JavaScript</span>');
+      // Break paths between segments or before a port number, keeping the leading slash and URL scheme intact.
+      const inline = md.renderer.rules.code_inline;
+      md.renderer.rules.code_inline = (tokens, i, ...args) => {
+        const html = inline(tokens, i, ...args);
+        return tokens[i].meta?.tablePath ? html.replace(/(?<=[\w.-])(?:\/(?=[\w.-])|:(?=\d))/g, '$&<wbr>') : html;
+      };
       // On a phone, wide tables show each row with its column labels next to the values.
       md.core.ruler.push('table-labels', ({ tokens, Token }) => {
         let labels = [], column = 0;
@@ -71,9 +77,15 @@ export default defineConfig({
             // An empty corner cell is not a header.
             if (!label) token.tag = tokens[i + 2].tag = 'td';
           }
-          if (token.type === 'td_open' && labels.length > 3) {
-            token.attrSet('data-label', labels[column++]);
+          if (token.type === 'td_open') {
             const value = tokens[i + 1].children;
+            for (const child of value) {
+              if (child.type === 'code_inline' && /^(?:\/|https?:\/\/)/.test(child.content)) {
+                child.meta = { ...child.meta, tablePath: true };
+              }
+            }
+            if (labels.length <= 3) return;
+            token.attrSet('data-label', labels[column++]);
             value.unshift(new Token('span_open', 'span', 1));
             value.push(new Token('span_close', 'span', -1));
           }

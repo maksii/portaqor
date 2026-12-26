@@ -226,6 +226,8 @@ html.dark .vp-doc img.light-only { display: none; }
     max-width: calc(13ch + 1rem);
     overflow-wrap: break-word;
   }
+  /* Keep the example origin on one line before the path wraps. */
+  .vp-doc td[data-label] code:has(wbr) { max-width: calc(24ch + 1rem); }
 }
 
 /* On a phone keep code and tables within the page. */

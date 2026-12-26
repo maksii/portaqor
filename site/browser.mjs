@@ -28,12 +28,20 @@ async function check(page, label) {
           if (cell.dataset.label !== label || getComputedStyle(cell, '::before').content === 'none') missingLabels.push(label);
         }
       }
+      // A path may span text nodes. Short endpoints should still fit on one line.
+      for (const code of table.querySelectorAll('td code')) {
+        const value = code.textContent;
+        if (['/health/live', '/health/ready'].includes(value) || (innerWidth > 640 && value === '/health/dependencies')) {
+          range.selectNodeContents(code);
+          if (new Set([...range.getClientRects()].filter(r => r.width).map(r => r.top)).size > 1) split.push(value);
+        }
+      }
       const text = document.createTreeWalker(table, NodeFilter.SHOW_TEXT);
       for (let node; (node = text.nextNode());) {
         const code = node.parentElement.closest('code');
-        if (code && node.data.length > 8 && !['/health/live', '/health/ready', 'Authorization', 'order.changed'].includes(node.data)
-          && !(innerWidth > 640 && node.data === '/health/dependencies')) continue;
-        const words = code ? /^\S+$/g : /[A-Za-z]{3,}/g;
+        const path = code?.querySelector('wbr');
+        if (code && !path && node.data.length > 8 && !['Authorization', 'order.changed'].includes(node.data)) continue;
+        const words = path ? /[\w.]+/g : code ? /^\S+$/g : /[A-Za-z]{3,}/g;
         for (const match of node.data.matchAll(words)) {
           range.setStart(node, match.index);
           range.setEnd(node, match.index + match[0].length);
