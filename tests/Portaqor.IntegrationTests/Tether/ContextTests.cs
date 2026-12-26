@@ -263,12 +263,10 @@ public sealed class ContextTests : IAsyncLifetime
         await RefusedAsync(ErrorCode.Invalid, () => Next(other: query.OrderBy("smp_title")));
         Assert.DoesNotContain(_north.ToString("D"), token, StringComparison.OrdinalIgnoreCase);
 
-        // Every changed character, and no error gives the first page.
+        // Every changed character, also a last one with bits that mean nothing, and no error gives the first page.
         for (var i = 0; i < token.Length; i++)
         {
             var changed = token[..i] + (token[i] == 'A' ? 'B' : 'A') + token[(i + 1)..];
-            // The last character has bits that mean nothing.
-            if (i == token.Length - 1 && Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlDecode(changed).AsSpan().SequenceEqual(Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlDecode(token))) continue;
             await RefusedAsync(ErrorCode.Invalid, () => Next(changed));
         }
 

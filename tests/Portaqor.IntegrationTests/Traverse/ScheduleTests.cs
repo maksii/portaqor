@@ -156,6 +156,8 @@ public sealed class ScheduleTests(PostgresFixture postgres)
         await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog", Register = Build("30 * * * *", "new") });
         await SetAsync("2027-05-05T10:00:01Z", "2027-05-05T11:00Z");
         Assert.Equal(["old"], await lab.ListAsync("SELECT input->>'text' FROM portaqor.job"));
+        // While it is active, the next run is left out.
+        await Eventually.PassesAsync(async () => Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL")));
         await old.StopAsync();
         // Two minutes after the last sign of the old one the new definition takes over.
         await SetAsync("2027-05-05T10:29Z", "2027-05-05T10:30Z");
