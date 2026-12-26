@@ -129,10 +129,32 @@ public sealed class MirageEnvironment : IAsyncDisposable
             environment.Organizations = description["organizations"].Deserialize<Dictionary<string, MirageOrganization>>(JsonSerializerOptions.Web)!;
             return environment;
         }
-        var lines = environment.Output;
         await environment.DisposeAsync();
-        return lines.Any(line => line.Contains("EADDRINUSE", StringComparison.Ordinal)) ? null
+        var lines = environment.Output;
+        return lines.Any(PortTaken) ? null
             : throw new InvalidOperationException($"Mirage did not become ready:\n{string.Join('\n', lines.TakeLast(30))}");
+    }
+
+    private static bool PortTaken(string line)
+    {
+        if (line.Contains("EADDRINUSE", StringComparison.Ordinal)) return true;
+        // Paqvilo 1.0 reports a busy listener as MIRAGE_FAILED, the same code as other startup failures.
+        if (!line.Contains("MIRAGE_FAILED", StringComparison.Ordinal)) return false;
+        try
+        {
+            if (JsonNode.Parse(line) is not JsonObject root || root["ok"]?.GetValueKind() != JsonValueKind.False
+                || root["error"] is not JsonObject error || error["code"]?.ToString() != "MIRAGE_FAILED"
+                || error["message"] is not JsonValue message || !message.TryGetValue<string>(out var text)) return false;
+
+            const string prefix = "Port ";
+            var end = text.IndexOf(" is already in use.", StringComparison.Ordinal);
+            return end > prefix.Length && text.StartsWith(prefix, StringComparison.Ordinal)
+                && ushort.TryParse(text.AsSpan(prefix.Length, end - prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port != 0;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private void Keep(string? line)
