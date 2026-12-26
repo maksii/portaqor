@@ -45,12 +45,14 @@ test('an account case can be created, edited and deleted after confirmation', as
   const number = (await dialog.locator('#case-heading').innerText()).slice('Case '.length);
   const lookup = () => rows(`smp_cases?$select=smp_title,smp_description&$filter=smp_number eq '${number}'`);
   await expect(dialog.getByLabel('Title', { exact: true })).toHaveValue(name);
+  await expect(dialog.getByText('No files to show.')).toBeVisible();
+  await expect(dialog.getByText('No comments to show.')).toBeVisible();
 
   const viewer = await open('bram');
   const other = await openCase(viewer, number);
   viewer.once('dialog', (prompt) => prompt.accept());
   await other.getByRole('button', { name: 'Delete case' }).click();
-  await expect(other.locator('#case-message')).toHaveText('You may not do this, or it does not exist.');
+  await expect(other.locator('#case-message')).toHaveText('This item is unavailable or you do not have permission to continue.');
   const second = await open('ada');
   const stale = await openCase(second, number);
   await stale.getByLabel('Description').fill('Unsaved');
@@ -58,10 +60,10 @@ test('an account case can be created, edited and deleted after confirmation', as
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog.locator('#case-message')).toHaveText('Saved.');
   await expect(other.getByLabel('Description')).toHaveValue('Updated');
-  await expect(stale.locator('#case-message')).toHaveText('Somebody else has changed this case. Your changes are not saved.');
+  await expect(stale.locator('#case-message')).toHaveText('Someone else updated this case. Your changes are still here, unsaved.');
   second.once('dialog', (prompt) => prompt.accept());
   await stale.getByRole('button', { name: 'Delete case' }).click();
-  await expect(stale.locator('#case-message')).toHaveText('Somebody else has changed this. Close it and open it again.');
+  await expect(stale.locator('#case-message')).toHaveText('Someone else made a change. Copy any unsaved text, then close and reopen this item.');
   await expect(stale.getByLabel('Description')).toHaveValue('Unsaved');
   await stale.getByRole('button', { name: 'Close' }).click();
   page.once('dialog', (prompt) => prompt.dismiss());
@@ -113,10 +115,10 @@ test('the second of two changes of one case is a conflict, not an overwrite @eve
   await expect(a.locator('#case-message')).toHaveText('Saved.');
 
   // The other page hears of the change and keeps what its visitor has typed.
-  await expect(b.locator('#case-message')).toHaveText('Somebody else has changed this case. Your changes are not saved.');
+  await expect(b.locator('#case-message')).toHaveText('Someone else updated this case. Your changes are still here, unsaved.');
   await expect(b.getByLabel('Title', { exact: true })).toHaveValue(`${title} (second)`);
   await b.getByRole('button', { name: 'Save' }).click();
-  await expect(b.locator('#case-message')).toHaveText('Somebody else has changed this. Close it and open it again.');
+  await expect(b.locator('#case-message')).toHaveText('Someone else made a change. Copy any unsaved text, then close and reopen this item.');
   const [row] = await rows(`smp_cases?$select=smp_title&$filter=smp_caseid eq ${caseId(2)}`);
   expect(row.smp_title).toBe(`${title} (first)`);
 
@@ -150,7 +152,20 @@ test('files are saved by the browser, never shown, and deleted by their owner on
   // A note that staff made has no delete button: nobody on the portal owns it.
   await expect(dialog.locator('#files li').filter({ hasText: 'answer.txt' }).getByRole('button')).toHaveCount(1);
   const own = dialog.locator('#files li').filter({ hasText: id });
-  await own.getByRole('button', { name: /^Delete/ }).click();
+  const remove = own.getByRole('button', { name: /^Delete/ });
+  // A multipart upload can store the quote as %22. Confirm exactly the name shown to the visitor.
+  const displayed = await own.getByRole('button').first().textContent();
+  expect(displayed.replace('%22', '"')).toBe(name);
+  let confirmation;
+  page.once('dialog', async (prompt) => {
+    confirmation = prompt.message();
+    await prompt.dismiss();
+  });
+  await remove.click();
+  expect(confirmation).toBe(`Delete “${displayed}” from this case? This cannot be undone.`);
+  await expect(own).toBeVisible();
+  page.once('dialog', (prompt) => prompt.accept());
+  await remove.click();
   await expect(dialog.locator('#file-message')).toHaveText('Deleted.');
   await expect(own).toHaveCount(0);
 
@@ -191,12 +206,12 @@ test('a file added on the page appears in the notes of the case on the portal @e
   await dialog.getByRole('button', { name: 'Upload' }).click();
   await expect(dialog.getByRole('status').filter({ hasText: 'Uploaded.' })).toBeVisible();
 
-  await dialog.getByRole('link', { name: 'Notes of this case on the portal' }).click();
+  await dialog.getByRole('link', { name: 'View case notes' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Notes of case C-1001');
   const note = page.getByRole('link', { name, exact: true });
   await expect(note).toBeVisible();
   // A note of the sample without a date has none, and no separator for it.
-  await expect(page.locator('#notes li').filter({ hasText: 'pump.txt' })).toHaveText(/^\s*pump\.txt,\s+20 bytes\s*$/);
+  await expect(page.locator('#notes li').filter({ hasText: 'pump.txt' })).toHaveText(/^\s*pump\.txt\s+20 bytes\s*$/);
   // The portal shows each visitor what its own rules give: the private note of another contact stays hidden.
   await expect(page.getByRole('link', { name: 'private-bram.txt' })).toHaveCount(0);
   const answer = await page.request.get(new URL(await note.getAttribute('href'), page.url()).href);
@@ -204,7 +219,7 @@ test('a file added on the page appears in the notes of the case on the portal @e
   expect(await answer.text()).toBe(content);
 
   const cleo = await open('cleo', new URL(page.url()).pathname.replace(/\/$/, '') + new URL(page.url()).search);
-  await expect(cleo.getByText('You may not see this case, or it does not exist.')).toBeVisible();
+  await expect(cleo.getByText('This case is unavailable or you do not have permission to view it.')).toBeVisible();
   expect(await cleo.content()).not.toContain(name);
 });
 
@@ -282,4 +297,15 @@ test('a search that answers late does not replace the result of a newer one', as
   await slow.release();
   expect(await page.evaluate(() => window.said.filter(Boolean))).toEqual([]);
   await expect(page.locator('#cases tr').filter({ hasText: 'C-1001' })).toBeVisible();
+});
+
+test('switching cases clears the unsent comment and file selection @every-browser', async ({ open }) => {
+  const page = await open('ada');
+  const first = await openCase(page, 'C-1001');
+  await first.getByLabel('Comment', { exact: true }).fill('Only for the first case');
+  await first.getByLabel('File', { exact: true }).setInputFiles({ name: 'first.txt', mimeType: 'text/plain', buffer: Buffer.from('Private') });
+  await page.keyboard.press('Escape');
+  const next = await openCase(page, 'C-1002');
+  await expect.soft(next.getByLabel('Comment', { exact: true })).toHaveValue('');
+  await expect.soft(next.getByLabel('File', { exact: true })).toHaveValue('');
 });

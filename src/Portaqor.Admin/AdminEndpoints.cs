@@ -187,7 +187,7 @@ internal sealed partial class AdminEndpoints(
     private static Task WriteAsync(HttpContext http, StaffAnswer answer)
     {
         http.Response.StatusCode = answer.Status;
-        return http.Response.WriteAsJsonAsync(new { answer.Message, answer.Next }, JsonSerializerOptions.Web, http.RequestAborted);
+        return http.Response.WriteAsJsonAsync(new { answer.Message, answer.Next, answer.Field }, JsonSerializerOptions.Web, http.RequestAborted);
     }
 
     private static async Task WriteAsync(HttpContext http, StaffAsset asset)
@@ -220,4 +220,5 @@ internal sealed partial class AdminEndpoints(
 /// <param name="Status">HTTP status.</param>
 /// <param name="Message">One or two sentences for the person.</param>
 /// <param name="Next">Page to open afterwards. Null: the same one again.</param>
-internal sealed record StaffAnswer(int Status, string Message, string? Next = null);
+/// <param name="Field">Form field to correct, when the signed-in administrator submitted an invalid value.</param>
+internal sealed record StaffAnswer(int Status, string Message, string? Next = null, string? Field = null);

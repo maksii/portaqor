@@ -207,7 +207,7 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         var (status, message) = await browser.PostAsync($"/admin/api/deliveries/{StoredWorld.Delivery}/send");
 
         Assert.Equal(HttpStatusCode.Conflict, status);
-        Assert.Contains("not in the configuration any more", message, StringComparison.Ordinal);
+        Assert.Contains("the receiver or site is no longer configured", message, StringComparison.Ordinal);
     }
 
     [Fact]

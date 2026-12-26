@@ -15,7 +15,7 @@ internal sealed class JobsPage(AdminQueries queries, SiteRegistry sites, IEnumer
         var list = new ListRequest(request, "/admin/jobs", "state", "type").Sites(sites).Kind("State", States)
             .Name("Type", work.SelectMany(source => source.Types).Select(type => type.Name).Order(StringComparer.Ordinal)).Contact().Reference().Job();
         var jobs = list.IsWrong ? new ListPage([], false) : await queries.JobsAsync(list.Filter, cancellationToken);
-        return new PageContent("Jobs", Html.Of($"{list.Form()}{Table(jobs.Rows, sites, "/admin/jobs")}{list.Pages(jobs, "id")}"));
+        return new PageContent("Jobs", list.Results(() => Html.Of($"{Table(jobs.Rows, sites, "/admin/jobs")}{list.Pages(jobs, "id")}")));
     }
 
     internal static Html Table(IReadOnlyList<AdminRow> rows, SiteRegistry sites, string contacts) => Parts.Table(
@@ -28,7 +28,7 @@ internal sealed class JobsPage(AdminQueries queries, SiteRegistry sites, IEnumer
         new("Timing", Timing),
         new("Started by", row => Parts.Originator(row, contacts)),
         new("Failures", row => Html.Of($"{row.Number("failures")!.Value} of {row.Number("max_failures")!.Value}"), "number"),
-        new("Error", row => Parts.Code(row.Text("error_code"))),
+        new("Error code", row => Parts.Code(row.Text("error_code"))),
         new("Reference", row => Parts.Reference(row.Text("reference"))));
 
     private static Html Timing(AdminRow row) => row.Text("state") switch

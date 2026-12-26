@@ -16,7 +16,7 @@ test('staff find a denied request by its reference, and stop a waiting import th
   await ada.getByLabel('Account').selectOption({ label: 'Fernhollow North Depot' });
   await ada.getByLabel('File', { exact: true }).setInputFiles(orderNumberFile());
   await ada.getByRole('button', { name: 'Start the import' }).click();
-  await expect(ada.locator('#import-message')).toContainText('You may not do this');
+  await expect(ada.locator('#import-message')).toHaveText('This item is unavailable or you do not have permission to continue.');
 
   const waiting = await startImport(ada, 'orders.csv', orderNumberFile().buffer);
   await expect(waiting.locator('.state')).toHaveText('Waiting for approval');

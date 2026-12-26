@@ -66,10 +66,10 @@ internal sealed partial class StaffActions(
         new("/api/jobs/{id:guid}/retry", "job.retry", FindRetryAsync, "Nothing was changed. Refresh the job and check whether it can still be retried. A scheduled job must wait for any active run to finish."),
         new("/api/jobs/{id:guid}/resubmit", "job.resubmit", FindResubmitAsync, "Nothing was started. Refresh the job to check eligibility and whether another administrator already resubmitted it."),
         new("/api/schedules/{name}/run", "schedule.run", FindScheduleAsync, "Nothing was started. A run is still active or the schedule has changed. Refresh the schedule before trying again."),
-        new("/api/deliveries/{id:guid}/send", "webhook.send_again", FindDeliveryAsync, "Nothing was changed: this message is still being sent, or its receiver or site is not in the configuration any more."),
-        new("/api/endpoints/{site}/{name}/resume", "webhook.resume", FindEndpointAsync, "Nothing was changed: this receiver is not paused."),
+        new("/api/deliveries/{id:guid}/send", "webhook.send_again", FindDeliveryAsync, "Nothing was changed. Delivery is still in progress or the receiver or site is no longer configured."),
+        new("/api/endpoints/{site}/{name}/resume", "webhook.resume", FindEndpointAsync, "Nothing was changed. This receiver is already active."),
         new("/api/logging", "log.detail", FindNewSwitchAsync, "Nothing was changed."),
-        new("/api/logging/{id:guid}/end", "log.end", FindOldSwitchAsync, "Nothing was changed: this detailed logging is over."),
+        new("/api/logging/{id:guid}/end", "log.end", FindOldSwitchAsync, "Nothing was changed. This logging session has ended."),
     ];
 
     public async Task<StaffAnswer> RunAsync(HttpContext http, StaffSession staff, StaffAction action)
@@ -77,12 +77,14 @@ internal sealed partial class StaffActions(
         var cancellationToken = http.RequestAborted;
         StaffChange? change = null;
         string? wrong = null;
+        string? field = null;
         try
         {
             change = await action.FindAsync(http, await BodyAsync(http.Request, cancellationToken), cancellationToken);
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Invalid)
         {
+            field = exception.Fields?.Keys.FirstOrDefault();
             wrong = exception.Fields?.Values.First()[0] ?? "The request is not valid.";
         }
 
@@ -91,8 +93,8 @@ internal sealed partial class StaffActions(
             return await RefuseAsync(StatusCodes.Status403Forbidden, "Only a Portaqor administrator can change something.", AuditOutcome.Denied);
         if (!staff.IsConfirmed)
             return await RefuseAsync(StatusCodes.Status503ServiceUnavailable, "Not now: Dataverse does not answer, so your role cannot be confirmed. Nothing was changed.", AuditOutcome.Denied);
-        if (wrong is not null) return await RefuseAsync(StatusCodes.Status400BadRequest, wrong, AuditOutcome.Failed);
-        if (change is null) return await RefuseAsync(StatusCodes.Status404NotFound, "Nothing was changed: this does not exist any more.", AuditOutcome.Failed);
+        if (wrong is not null) return await RefuseAsync(StatusCodes.Status400BadRequest, wrong, AuditOutcome.Failed, field);
+        if (change is null) return await RefuseAsync(StatusCodes.Status404NotFound, "Nothing was changed. This item no longer exists.", AuditOutcome.Failed);
 
         try
         {
@@ -111,7 +113,7 @@ internal sealed partial class StaffActions(
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Invalid)
         {
-            return await RefuseAsync(StatusCodes.Status400BadRequest, "Nothing was changed: the request is not valid.", AuditOutcome.Failed);
+            return await RefuseAsync(StatusCodes.Status400BadRequest, "Nothing was changed. The request is invalid.", AuditOutcome.Failed);
         }
         catch (PortaqorException exception) when (exception.Code == ErrorCode.Denied)
         {
@@ -128,10 +130,10 @@ internal sealed partial class StaffActions(
         catch (CommitUnknownException)
         {
             LogUnknown(logger, staff.ObjectId, action.Name, (change.Environment ?? sites.Primary).Name, change.Site ?? "-", staff.By);
-            return new StaffAnswer(StatusCodes.Status503ServiceUnavailable, "The database went away, so it is not known whether this was done. Look before you try again.");
+            return new StaffAnswer(StatusCodes.Status503ServiceUnavailable, "The database connection failed before we could confirm the change. Check the current status before trying again.");
         }
 
-        async Task<StaffAnswer> RefuseAsync(int status, string message, string outcome)
+        async Task<StaffAnswer> RefuseAsync(int status, string message, string outcome, string? invalidField = null)
         {
             var unit = units.Begin();
             var entry = Entry(null);
@@ -140,7 +142,7 @@ internal sealed partial class StaffActions(
             unit.VerifyWith((connection, token) => IsStoredAsync(connection, entry.Id, token));
             await unit.CommitAsync(cancellationToken);
             LogRefused(logger, staff.ObjectId, action.Name, status, entry.Reference, entry.Environment, entry.Site ?? "-", staff.By);
-            return new StaffAnswer(status, message);
+            return new StaffAnswer(status, message, Field: invalidField);
         }
 
         AuditEntry Entry(Guid? started) => new()
@@ -227,7 +229,7 @@ internal sealed partial class StaffActions(
                                                     AND {AdminQueries.ScheduleSnapshot} = $4 FOR NO KEY UPDATE), 'PQ004')
                         """,
                         [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(schedule.Name), DbValue.Of(Field(body, "schedule") ?? "")]);
-                    return Task.FromResult(new StaffResult($"The schedule {schedule.Name} runs now.", jobs.RunSchedule(unit, schedule.Name)));
+                    return Task.FromResult(new StaffResult($"An extra run of {schedule.Name} is queued.", jobs.RunSchedule(unit, schedule.Name)));
                 },
             }
             : null);
@@ -242,7 +244,7 @@ internal sealed partial class StaffActions(
                 RunAsync = async (unit, _, token) =>
                 {
                     await deliveries.SendAgainAsync(unit, id, token);
-                    return new StaffResult("The message is sent again. It keeps its ID, so the receiver can recognize it.");
+                    return new StaffResult("The message is queued for another delivery with its original ID.");
                 },
             }
             : null;
@@ -258,7 +260,7 @@ internal sealed partial class StaffActions(
                 RunAsync = (unit, by, _) =>
                 {
                     deliveries.Resume(unit, site, name, by);
-                    return Task.FromResult(new StaffResult($"Waiting messages to {name} are sent now."));
+                    return Task.FromResult(new StaffResult($"Deliveries to {name} have resumed. Queued messages can now be sent."));
                 },
             }
             : null);
@@ -313,7 +315,7 @@ internal sealed partial class StaffActions(
             RunAsync = (unit, _, _) =>
             {
                 switches.End(unit, id);
-                return Task.FromResult(new StaffResult("Detailed logging is off."));
+                return Task.FromResult(new StaffResult("This logging session has stopped."));
             },
         };
     }

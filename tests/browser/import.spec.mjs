@@ -1,7 +1,7 @@
 // The import of orders: the file types of the sample, a dry run, a rejected approval and a stopped import.
 import { readFile } from 'node:fs/promises';
 import { orderNumber, ordersWith } from './data.mjs';
-import { calls, expect, startImport as start, test } from './pw.mjs';
+import { backend, calls, expect, portals, startImport as start, test } from './pw.mjs';
 import { workbook } from './xlsx.mjs';
 
 test('the page takes the file types that the sample names, and a workbook is imported', async ({ open }) => {
@@ -18,7 +18,7 @@ test('the page takes the file types that the sample names, and a workbook is imp
 
   const job = await start(ada, 'orders.xlsx', file);
   await expect(job.locator('.state')).toHaveText('Waiting for approval');
-  const link = await job.getByRole('link', { name: 'Link for that person' }).getAttribute('href');
+  const link = await job.getByRole('link', { name: 'Approval link' }).getAttribute('href');
   const bram = await open('bram', link);
   await bram.locator('#jobs li').getByRole('button', { name: 'Approve' }).click();
   await expect(job.locator('.result')).toHaveText('2 imported, 1 not imported.', { timeout: 60_000 });
@@ -30,7 +30,7 @@ test('a rejected import writes nothing and says why @every-browser', async ({ op
   const number = orderNumber();
   const job = await start(ada, 'orders.csv', Buffer.from(`${number};1\n`));
   await expect(job.locator('.state')).toHaveText('Waiting for approval');
-  const bram = await open('bram', await job.getByRole('link', { name: 'Link for that person' }).getAttribute('href'));
+  const bram = await open('bram', await job.getByRole('link', { name: 'Approval link' }).getAttribute('href'));
   const asked = bram.locator(`#jobs li[data-job="${await job.getAttribute('data-job')}"]`);
   await asked.getByRole('button', { name: 'Reject' }).click();
   for (const entry of [job, asked]) {
@@ -69,7 +69,7 @@ test('an import goes on when its page is closed, and another visit finds it', as
   const job = await start(ada, 'orders.csv', Buffer.from(`${number};1\n`));
   await expect(job.locator('.state')).toHaveText('Waiting for approval');
   const id = await job.getAttribute('data-job');
-  const link = await job.getByRole('link', { name: 'Link for that person' }).getAttribute('href');
+  const link = await job.getByRole('link', { name: 'Approval link' }).getAttribute('href');
   const context = ada.context();
   await ada.close();
   const bram = await open('bram', link);
@@ -79,4 +79,38 @@ test('an import goes on when its page is closed, and another visit finds it', as
   // From the list alone, with the result.
   await expect(again.locator(`#jobs li[data-job="${id}"] .result`)).toHaveText('1 imported, 0 not imported.');
   expect(await ordersWith([number])).toHaveLength(1);
+});
+
+test('the approval view identifies the request and offers no unusable import controls', async ({ open }) => {
+  const ada = await open('ada', '/orders');
+  const own = await start(ada, 'orders.csv', Buffer.from(`${orderNumber()};1\n`));
+  await expect(own.locator('.state')).toHaveText('Waiting for approval');
+  const id = await own.getAttribute('data-job');
+  await ada.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => { window.copied = value; } } });
+  });
+  await own.getByRole('button', { name: 'Copy link' }).click();
+  await expect(own.locator('.message')).toHaveText('Approval link copied.');
+  expect(await ada.evaluate(() => window.copied)).toBe(`${portals.customers}/orders?job=${id}`);
+  const bram = await open('bram', `/orders?job=${id}`);
+  const request = bram.locator(`#jobs li[data-job="${id}"]`);
+  await expect(request.getByRole('button', { name: 'Approve' })).toBeVisible();
+  await expect.soft(bram.locator('#import-form')).toBeHidden();
+  await expect.soft(request.getByRole('progressbar')).toBeHidden();
+  await expect.soft(request.getByRole('button', { name: 'Stop' })).toBeHidden();
+  await expect.soft(request).toContainText(id.slice(-8).toUpperCase());
+  await own.getByRole('button', { name: 'Stop' }).click();
+  await expect(request.locator('.state')).toHaveText('Stopped');
+});
+
+test('the order form still works when the import history cannot load', async ({ open }) => {
+  const page = await open('ada');
+  await page.route(`${backend}/**/jobs`, async route => {
+    if (route.request().method() === 'GET') await route.fulfill({ response: await route.fetch(), status: 403, json: { code: 'denied' } });
+    else await route.fallback();
+  });
+  await page.goto(portals.customers + '/orders');
+  await expect(page.locator('#jobs-message')).toHaveText('We could not load your import history. Reload the page to try again.');
+  await expect(page.getByLabel('Account').locator('option').filter({ hasText: /^Fernhollow North$/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Start the import' })).toBeEnabled();
 });

@@ -31,7 +31,7 @@ async function visit(page, number) {
 }
 const opened = 'Someone else opened this page.';
 const maintenance = /^Planned maintenance starts at .+\. Please save your work\.$/;
-const shot = (page, name) => page.screenshot({ path: path.join(import.meta.dirname, '../../artifacts/browser/shots', `${name}.png`) });
+const shot = (page, name) => page.screenshot({ fullPage: true, path: path.join(import.meta.dirname, '../../artifacts/browser/shots', `${name}.png`) });
 
 test('a delayed opening response cannot block a later visitor on the live stream', async ({ open }) => {
   const ada = await open('ada');
@@ -190,7 +190,7 @@ test('maintenance reaches every connected tab on this site, including one withou
   expect(await run(reader, 'maintenance.announce', { minutes: 15 })).toBe('denied');
   expect(await run(publisher, 'maintenance.announce', { minutes: 0 })).toBe('invalid');
   await publisher.getByText('Planned maintenance', { exact: true }).click();
-  await publisher.getByRole('button', { name: 'Notify everyone connected to this site' }).click();
+  await publisher.getByRole('button', { name: 'Send notice' }).click();
   await expect(publisher.locator('#sent')).toHaveText('Notice sent.');
   for (const page of connected) {
     await expect(page.locator('header [data-maintenance]')).toHaveText(maintenance);

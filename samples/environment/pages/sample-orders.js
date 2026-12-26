@@ -5,25 +5,39 @@ import { create, element, explain, followPage, once, portaqor, signedIn, submit 
 
 const TEXTS = {
   queued: 'Waiting to start', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Finished',
-  partly_succeeded: 'Finished, but some orders failed', failed: 'Failed', cancelled: 'Stopped', denied: 'You may not do this any longer',
+  partly_succeeded: 'Finished, but some orders failed', failed: 'Failed', cancelled: 'Stopped', denied: 'Access ended',
 };
 
 /**
  * An own import cannot be approved by the one who started it, so it gets a link for somebody else instead of the buttons.
  * `known` is the state from the list of jobs.
  */
-function show(job, own, known) {
+function show(job, own, known, check = false) {
   const item = element('job').content.firstElementChild.cloneNode(true);
   const part = (name) => item.querySelector(`.${name}`), progress = item.querySelector('progress');
   item.dataset.job = job.id;
+  // The history does not say whether the file was checked only.
+  const label = known ? 'Run' : check ? 'File check' : 'Import';
+  part('job-number').textContent = `${label} #${job.id.slice(-8).toUpperCase()}`;
+  element('jobs-message').textContent = '';
   item.tabIndex = -1;
-  part('approver').querySelector('a').href = `/orders?job=${job.id}`;
+  const link = part('approver').querySelector('a');
+  link.href = `/orders?job=${job.id}`;
+  part('copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(link.href);
+      if (!part('copy').hidden) part('message').textContent = 'Approval link copied.';
+    } catch {
+      if (!part('copy').hidden) part('message').textContent = 'Use the menu on the approval link to copy its address.';
+    }
+  });
   element('jobs').prepend(item);
   // A screen reader hears how a running import goes on. The ones that have ended are only there to be read.
   if (!(known && isFinal(known.state))) part('state').role = 'status';
 
   const act = (work) => (event) => once(event.currentTarget, async () => {
-    try { await work(); part('message').textContent = ''; }
+    part('message').textContent = '';
+    try { await work(); }
     catch (error) { part('message').textContent = explain(error); }
   });
   const answer = (accepted) => act(() => job.sendInput('approval', { accepted, comment: null }));
@@ -36,13 +50,14 @@ function show(job, own, known) {
     item.dataset.state = state.state;
     part('state').textContent = TEXTS[state.state] ?? state.state;
     part('step').textContent = isFinal(state.state) ? '' : state.step ?? '';
-    progress.hidden = isFinal(state.state);
+    progress.hidden = state.state !== 'running';
     if (state.percent !== undefined && state.percent !== null) progress.value = state.percent;
-    part('approve').hidden = part('reject').hidden = own || state.state !== 'waiting';
-    part('approver').hidden = !own || state.state !== 'waiting';
-    part('cancel').hidden = isFinal(state.state);
+    part('review').hidden = part('approve').hidden = part('reject').hidden = own || state.state !== 'waiting';
+    part('approver').hidden = part('copy').hidden = !own || state.state !== 'waiting';
+    part('cancel').hidden = !own || isFinal(state.state);
+    part('actions').hidden = part('approve').hidden && part('cancel').hidden;
     // A button that goes away would take the keyboard focus with it.
-    if (focused.hidden && item.contains(focused)) item.focus();
+    if (item.contains(focused) && focused.closest('[hidden]')) item.focus();
   };
   // An import that has ended changes no more, and the list says all about it. Reading each one again would use up the
   // limit for calls, and then the import that still runs would wait for its turn.
@@ -53,32 +68,59 @@ function show(job, own, known) {
     if (end.state === 'failed')
       part('message').textContent = [end.message, end.reference && `Reference: ${end.reference}`].filter(Boolean).join(' ');
   }, (error) => {
-    progress.hidden = true;
+    progress.hidden = part('actions').hidden = part('approver').hidden = part('review').hidden = true;
     part('message').textContent = explain(error);
   });
 }
 
 const form = element('import-form');
+form.elements.dryRun.addEventListener('change', () => {
+  element('start-label').textContent = form.elements.dryRun.checked ? 'Check the file' : 'Start the import';
+});
 form.addEventListener('submit', (event) => {
   event.preventDefault();
   submit(form, element('import-message'), 'Uploading…', async () => {
     const { account, dryRun, file } = form.elements;
-    show(await portaqor.startJob('orders.import', { accountId: account.value, dryRun: dryRun.checked }, { file: file.files[0] }), true);
-    file.value = '';
+    const selected = file.files[0], check = dryRun.checked;
+    const job = await portaqor.startJob('orders.import', { accountId: account.value, dryRun: check }, { file: selected });
+    if (element('app').hidden) return;
+    show(job, true, undefined, check);
+    if (file.files[0] === selected) file.value = '';
+    if (check) return 'Checking the file for invalid or duplicate rows. No orders will be added.';
     return 'The import has started. You may close this page.';
   });
 });
 
 async function start() {
   try {
-    const [{ items }, jobs] = await Promise.all([portaqor.run('account.list', {}), portaqor.jobs()]);
-    form.elements.account.replaceChildren(...items.map((row) => create('option', { value: row.accountid }, row.name)));
+    const [accounts, jobs] = await Promise.all([
+      form.hidden ? null : portaqor.run('account.list', {}).catch((error) => {
+        element('import-message').textContent = explain(error);
+        return { items: [] };
+      }),
+      portaqor.jobs().catch(() => null),
+    ]);
+    if (element('app').hidden) return;
+    if (accounts) {
+      form.elements.account.replaceChildren(...accounts.items.map((row) => create('option', { value: row.accountid }, row.name)));
+      if (!accounts.items.length) {
+        form.elements.account.append(create('option', { value: '' }, 'No accounts available'));
+        for (const control of form.elements) control.disabled = true;
+        element('import-message').textContent ||= 'You need access to an account to import orders.';
+      }
+    }
+    if (!jobs) {
+      element('jobs-message').textContent = 'We could not load your import history. Reload the page to try again.';
+      return;
+    }
     const own = new Map(jobs.filter((state) => state.type === 'orders.import').map((state) => [state.id, state]));
     const asked = new URLSearchParams(location.search).get('job')?.toLowerCase();
     // The list comes newest first, and each import is put at the top.
     for (const state of [...own.values()].reverse()) show(portaqor.job(state.id), true, state);
     if (asked && !own.has(asked)) show(portaqor.job(asked), false);
-  } catch (error) { element('import-message').textContent = explain(error); }
+    if (!asked && !own.size) element('jobs-message').textContent = form.hidden
+      ? 'Open the approval link from the person who started the import.' : 'No imports yet.';
+  } catch (error) { element('jobs-message').textContent = explain(error); }
 }
 if (signedIn) {
   followPage({ name: 'page', key: 'orders' }, 'orders.opened', {});

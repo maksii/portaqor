@@ -395,7 +395,8 @@ internal sealed partial class JobEngine(
             Environment: reader.GetString(0),
             Site: reader.GetString(1),
             Count: reader.GetInt64(4),
-            Text: $"{reader.GetInt64(4)} jobs {reader.GetString(2)}, version {reader.GetInt32(3)}, of {reader.GetString(0)}/{reader.GetString(1)} wait for an instance that knows them, the oldest since {reader.GetFieldValue<DateTimeOffset>(5):u}."), cancellationToken);
+            Text: $"No active instance supports {reader.GetString(2)} version {reader.GetInt32(3)} on {reader.GetString(0)}/{reader.GetString(1)}. "
+                + $"{reader.GetInt64(4)} {(reader.GetInt64(4) == 1 ? "job is" : "jobs are")} waiting. Oldest job queued at {reader.GetFieldValue<DateTimeOffset>(5):u}."), cancellationToken);
         notices.Set("jobs/unknown", [.. groups.Select(group => group.Text)], null); // Each text names its own.
         // A portal that had such jobs before stays in the list, so that its value goes back to 0.
         foreach (var portal in _unknown.Keys.ToList()) _unknown[portal] = 0;

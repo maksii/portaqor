@@ -1,10 +1,14 @@
 // The public page: one question without sign-in, and a job that only this visitor can open.
 import { isFinal } from '/portaqor-client.js';
-import { element, explain, maintenance, once, portaqor } from '/sample.js';
+import { create, element, explain, maintenance, once, portaqor } from '/sample.js';
 
 const form = element('status-form'), message = element('message');
 const input = () => ({ caseNumber: form.elements.caseNumber.value, postcode: form.elements.postcode.value, captcha: form.elements.captcha.value });
-const show = (row) => { message.textContent = `${row.smp_title}: ${row['statuscode@label']}`; };
+const show = (row) => {
+  message.replaceChildren(create('strong', {}, row.smp_title || 'Untitled case'), ': ',
+    create('span', { className: 'badge' }, row['statuscode@label'] || 'Unknown'));
+};
+const reason = (error) => error.code === 'denied' ? 'No matching case. Check the case number and postcode on your letter.' : explain(error);
 
 // Only the newest question shows: an answer to an earlier one can come later.
 let questions = 0;
@@ -16,7 +20,7 @@ form.addEventListener('submit', async (event) => {
   try {
     const found = await portaqor.run('case.status', input());
     if (mine === questions) show(found);
-  } catch (error) { if (mine === questions) message.textContent = explain(error); }
+  } catch (error) { if (mine === questions) message.textContent = reason(error); }
 });
 
 async function follow(job, mine) {
@@ -36,7 +40,7 @@ async function follow(job, mine) {
     });
     if (end.state !== 'succeeded') say(`The report was not created. Reference: ${end.reference ?? 'none'}`);
     else if (mine === questions) show(end.result);
-  } catch (error) { say(explain(error)); }
+  } catch (error) { say(reason(error)); }
   // A report that was started meanwhile has its own key there.
   if (sessionStorage.getItem('report')?.includes(job.id)) sessionStorage.removeItem('report');
 }
@@ -49,7 +53,7 @@ element('report').addEventListener('click', (event) => once(event.currentTarget,
     // The key opens the job, so it stays in this tab and never goes into an address.
     sessionStorage.setItem('report', JSON.stringify([job.id, job.key]));
     await follow(job, mine);
-  } catch (error) { if (mine === questions) message.textContent = explain(error); }
+  } catch (error) { if (mine === questions) message.textContent = reason(error); }
 }));
 const running = sessionStorage.getItem('report');
 if (running) follow(portaqor.job(...JSON.parse(running)), ++questions);

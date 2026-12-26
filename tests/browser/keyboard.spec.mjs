@@ -36,6 +36,7 @@ test('the keyboard keeps its place through saving, files and changes of others',
     await expect(dialog.locator('#file-message')).toHaveText('Uploaded.');
     await expect(upload).toBeFocused();
 
+    page.once('dialog', (prompt) => prompt.accept());
     await press(dialog.getByRole('button', { name: `Delete ${name}` }));
     await expect(dialog.locator('#files li').filter({ hasText: name })).toHaveCount(0);
     expect(await inBody(), 'focus after a delete').toBe(false);

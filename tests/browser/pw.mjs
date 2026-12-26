@@ -123,7 +123,7 @@ export async function startImport(page, name, buffer, { dryRun = false } = {}) {
   await page.getByLabel('File', { exact: true }).setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
   const jobs = page.locator('#jobs li');
   const before = await jobs.count();
-  await page.getByRole('button', { name: 'Start the import' }).dblclick();
+  await page.getByRole('button', { name: dryRun ? 'Check the file' : 'Start the import' }).dblclick();
   await expect(jobs).toHaveCount(before + 1);
   return page.locator(`#jobs li[data-job="${await jobs.first().getAttribute('data-job')}"]`);
 }

@@ -1,34 +1,108 @@
 'use strict';
-// Shows times in the zone of the reader and sends the changes. Everything else works without it. Text from the server is only ever set as
-// textContent, and the policy of the page refuses anything that would make markup from text.
+// Reading and filtering also work without JavaScript. Set server text only as textContent.
+const menu = document.getElementById('menu');
+if (menu) {
+  menu.hidden = false;
+  menu.addEventListener('click', () => menu.setAttribute('aria-expanded', menu.getAttribute('aria-expanded') !== 'true'));
+  menu.closest('header').addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.offsetWidth && menu.getAttribute('aria-expanded') === 'true') {
+      menu.setAttribute('aria-expanded', 'false');
+      menu.focus();
+    }
+  });
+}
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+const zone = document.getElementById('zone');
+if (zone) zone.textContent = clock.resolvedOptions().timeZone;
 for (const time of document.querySelectorAll('time[datetime]')) {
   const value = new Date(time.dateTime);
   // A narrow column breaks between the two, and not inside the date.
   time.textContent = `${day.format(value).replaceAll(' ', '\u00a0')} ${clock.format(value)}`;
 }
 
+document.querySelector('.filters [aria-invalid="true"]')?.focus();
+const logging = document.querySelector('.logging');
+if (logging) {
+  const kind = logging.elements.kind;
+  const field = logging.elements.value;
+  const update = () => {
+    field.labels[0].textContent = { contact: 'Contact ID', job: 'Job ID or job type', operation: 'Operation name' }[kind.value];
+    if (kind.value === 'contact') field.removeAttribute('list');
+    else field.setAttribute('list', 'l-' + kind.value);
+  };
+  update();
+  kind.addEventListener('change', () => {
+    field.value = '';
+    update();
+  });
+}
+
 const result = document.getElementById('result');
 const show = (text, failed) => {
   result.textContent = text;
   result.classList.toggle('bad', failed);
-  if (failed) result.scrollIntoView({ block: 'nearest' });
+  result.scrollIntoView({ block: 'nearest' });
 };
 
-// The page is read again after a change. What happened is told then, a moment later, or a screen reader would miss it.
-const kept = sessionStorage.getItem('portaqor-staff-result');
-if (kept !== null) {
-  sessionStorage.removeItem('portaqor-staff-result');
-  setTimeout(() => show(kept, false), 100);
+// Announce the result after the new page loads, including when the browser restores a scroll position.
+const receipt = 'portaqor-staff-result';
+try {
+  const kept = sessionStorage.getItem(receipt);
+  if (kept !== null) {
+    sessionStorage.removeItem(receipt);
+    window.addEventListener('load', () => setTimeout(() => {
+      if (!result.textContent) show(kept, false);
+    }, 100));
+  }
+} catch {
+  // Blocking browser storage must not disable actions such as signing out.
 }
 
+const controls = document.querySelectorAll('button[data-post], form[data-post] button[type="submit"]');
 let busy = false;
-const send = async (address, content, control) => {
+const setBusy = value => {
+  busy = value;
+  for (const control of controls) {
+    if (value) control.setAttribute('aria-disabled', 'true');
+    else control.removeAttribute('aria-disabled');
+  }
+};
+
+const showError = (message, field) => {
+  if (!field) {
+    show(message, true);
+    result.tabIndex = -1;
+    result.focus();
+    return;
+  }
+  // Keep the error visible beside the invalid field on long forms.
+  const error = document.createElement('p');
+  error.className = 'error';
+  error.id = 'field-error';
+  error.textContent = message;
+  field.after(error);
+  field.setAttribute('aria-invalid', 'true');
+  field.setAttribute('aria-describedby', error.id);
+  field.focus();
+  result.textContent = message;
+  result.classList.add('bad');
+};
+const clearError = () => {
+  const field = document.querySelector('[aria-describedby="field-error"]');
+  if (!field) return;
+  field.removeAttribute('aria-invalid');
+  field.removeAttribute('aria-describedby');
+  document.getElementById('field-error').remove();
+  result.textContent = '';
+};
+logging?.addEventListener('input', clearError);
+
+const send = async (address, content, form) => {
   if (busy) return;
-  busy = true;
-  control.setAttribute('aria-disabled', 'true');
+  clearError();
+  setBusy(true);
   show('Working…', false);
   try {
     const response = await fetch(address, {
@@ -40,33 +114,41 @@ const send = async (address, content, control) => {
     const answer = await response.json();
     if (response.status === 401) {
       location.assign(`/admin/sign-in?return=${encodeURIComponent(location.pathname + location.search)}`);
-    } else if (response.ok) {
-      sessionStorage.setItem('portaqor-staff-result', answer.message);
+      return;
+    }
+    if (response.ok) {
+      try {
+        sessionStorage.setItem(receipt, answer.message);
+      } catch {
+        // A completed change must still open its destination.
+      }
       if (answer.next) location.assign(answer.next);
       else location.reload();
-    } else {
-      show(answer.message, true);
+      return;
     }
+    showError(answer.message, answer.field && form?.elements.namedItem(answer.field));
   } catch {
-    show('There was no answer. Look whether it was done before you try again.', true);
-  } finally {
-    busy = false;
-    control.removeAttribute('aria-disabled');
+    showError('No response received. Check the current status before trying again.');
   }
+  setBusy(false);
 };
 
-// A dialog tells later that it was closed, when the next question may already be open. So its own button sends the change.
+// A dialog tells later that it was closed, when the next question may already be open. Its own button sends the change.
 const dialog = document.getElementById('confirm');
 let asked = null;
 document.addEventListener('click', event => {
   const button = event.target instanceof Element ? event.target.closest('button[data-post]') : null;
-  if (button === null) return;
+  if (!button || busy) return;
   if (button.dataset.question) {
     asked = button;
+    document.getElementById('confirm-title').textContent = button.textContent;
     document.getElementById('confirm-text').textContent = button.dataset.question;
+    const yes = dialog.querySelector('[value="yes"]');
+    yes.textContent = button.dataset.confirm;
+    yes.classList.toggle('danger', button.classList.contains('danger'));
     dialog.showModal();
   } else {
-    send(button.dataset.post, {}, button);
+    send(button.dataset.post, {});
   }
 });
 dialog?.addEventListener('click', event => {
@@ -74,12 +156,16 @@ dialog?.addEventListener('click', event => {
   dialog.close();
   if (event.target.value === 'yes') {
     const { post, state, attempt, revision, schedule } = asked.dataset;
-    send(post, revision === undefined ? { schedule } : { state, attempt: Number(attempt), revision: Number(revision) }, asked);
+    send(post, revision === undefined ? { schedule } : { state, attempt: Number(attempt), revision: Number(revision) });
   }
 });
 document.addEventListener('submit', event => {
   const address = event.target.dataset.post;
   if (address === undefined) return;
   event.preventDefault();
-  send(address, Object.fromEntries(new FormData(event.target)), event.submitter ?? event.target);
+  send(address, Object.fromEntries(new FormData(event.target)), event.target);
+});
+for (const control of controls) control.disabled = false;
+window.addEventListener('pageshow', event => {
+  if (event.persisted && busy) location.reload();
 });

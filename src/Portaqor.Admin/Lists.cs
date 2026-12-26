@@ -55,7 +55,7 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
     {
         var text = request.Query(field);
         var isId = Guid.TryParse(text, out var id);
-        Input(field, label, [], text is null || isId ? null : "Enter the whole ID, for example 0c000000-0000-4000-8000-000000000001.");
+        Input(field, label, [], text is null || isId ? null : "Enter the whole ID, including all 32 letters and digits.");
         return isId ? id : null;
     }
 
@@ -74,10 +74,13 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
         return this;
     }
 
-    public Html Form() => Html.Of(
+    // An invalid filter has no result set. An empty result would suggest that the search ran.
+    public Html Results(Func<Html> content) => Html.Of($"{Form()}{Html.If(!IsWrong, content)}");
+
+    private Html Form() => Html.Of(
         $"""
         <form class="filters" method="get" action="{path}" aria-label="Filter">{Html.Join(_fields, field => field)}
-        <div class="buttons"><button type="submit" class="primary">Show</button>{Html.If(_used.Values.Any(value => value is not null), () => Html.Of($"""<a class="button" href="{path}">Clear</a>"""))}</div></form>
+        <div class="buttons"><button type="submit" class="primary">Show results</button>{Html.If(_used.Values.Any(value => value is not null), () => Html.Of($"""<a class="button" href="{path}">Clear filters</a>"""))}</div></form>
         """);
 
     /// <param name="list">The rows on this page.</param>
@@ -127,13 +130,16 @@ internal static class Fields
             $"""<option value="{option.Value}"{(option.Value == (current ?? "") ? Html.Of($" selected") : default)}>{option.Text}</option>"""))}</select></div>
         """);
 
-    public static Html Input(string name, string label, string? current, IEnumerable<string> known, string? error = null)
+    public static Html Suggestions(string name, IEnumerable<string> known) => Html.Of(
+        $"""<datalist id="l-{name}">{Html.Join(known, value => Html.Of($"""<option value="{value}"></option>"""))}</datalist>""");
+
+    public static Html Input(string name, string label, string? current, IEnumerable<string> known, string? error = null, bool required = false)
     {
         var suggestions = known.ToList();
         return Html.Of(
             $"""
-            <div class="field"><label for="f-{name}">{label}</label><input id="f-{name}" name="{name}" value="{current}" autocomplete="off" spellcheck="false" maxlength="200"{Html.If(suggestions.Count > 0, () => Html.Of($" list=\"l-{name}\""))}{Html.If(error is not null, () => Html.Of($" aria-invalid=\"true\" aria-describedby=\"e-{name}\""))}>
-            {Html.If(suggestions.Count > 0, () => Html.Of($"""<datalist id="l-{name}">{Html.Join(suggestions, value => Html.Of($"""<option value="{value}"></option>"""))}</datalist>"""))}
+            <div class="field"><label for="f-{name}">{label}</label><input id="f-{name}" name="{name}" value="{current}" autocomplete="off" spellcheck="false" maxlength="200"{Html.If(required, () => Html.Of($" required"))}{Html.If(suggestions.Count > 0, () => Html.Of($" list=\"l-{name}\""))}{Html.If(error is not null, () => Html.Of($" aria-invalid=\"true\" aria-describedby=\"e-{name}\""))}>
+            {Html.If(suggestions.Count > 0, () => Suggestions(name, suggestions))}
             {Html.If(error is not null, () => Html.Of($"""<p class="error" id="e-{name}">{error}</p>"""))}</div>
             """);
     }

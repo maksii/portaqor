@@ -20,7 +20,7 @@ test('a visitor reads a status without a token, and a report that no address or 
   page.on('request', (request) => { if (request.url().includes('/_services/auth/token')) tokens.push(request.url()); });
 
   await askStatus(page, number, 'wrong');
-  await expect(page.locator('#message')).toHaveText(/^You may not do this, or it does not exist\./);
+  await expect(page.locator('#message')).toHaveText('No matching case. Check the case number and postcode on your letter.');
   await askStatus(page, number, postcode);
   await expect(page.locator('#message')).toHaveText(/^.+: .+$/);
   const status = await page.locator('#message').textContent();

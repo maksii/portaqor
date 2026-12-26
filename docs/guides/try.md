@@ -47,7 +47,7 @@ See the [operation inputs](../contracts.md#editing-and-deleting-a-case) to use t
    Ada sees **Someone else opened this page**. Another tab of Ada's own never triggers the notice for her.
 2. Open **Cases** in both windows. Open C-1001 as Ada and type a draft. Open C-1002 as Bram, then close it
    and open C-1001. Only the second visit gives Ada a notice. Her draft stays in place.
-3. Close Ada's dialog. Under **Planned maintenance**, set the minutes and click **Notify everyone connected to this site**.
+3. Close Ada's dialog. Under **Planned maintenance**, set the minutes and click **Send notice**.
    Look for the start time in both windows, even inside Bram's dialog. A fresh tab gets only subsequent announcements.
 
 The [sample backend](../../samples/Sample.Host/Integration/Notifications.cs) chooses a fixed key for Orders and uses the

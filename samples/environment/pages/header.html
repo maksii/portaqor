@@ -1,11 +1,30 @@
 <header>
-  <p class="site">{{ website.name | escape }}</p>
-  <nav aria-label="Main">
-    <a href="/cases">Cases</a> <a href="/orders">Orders</a> <a href="/status">Status of a case</a>
-  </nav>
-  <p id="visitor" data-signed-in="{% if user %}true{% else %}false{% endif %}">
-    {% if user %}Signed in as {{ user.fullname | escape }}. <a href="/Account/Login/LogOff?returnUrl=/status">Sign out</a>
-    {% else %}Not signed in.{% endif %}
-  </p>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="masthead">
+    <a class="site" href="/">
+      <svg aria-hidden="true" width="32" height="40" viewBox="0 0 32 40" fill="currentColor">
+        <path d="M15 37V22C15 9 18 5 23 1c.5 5-1 9-6 13v23z"/>
+        <path d="M15 18C8 17 5 12 5 5c6 2 10 6 10 13Zm0 9C6 26 2 21 2 14c7 2 12 6 13 13Zm0 9C6 35 2 30 1 23c8 2 13 6 14 13Z"/>
+        <path d="M17 24c0-8 5-12 12-14-1 8-5 13-12 14Zm0 10c0-8 6-12 14-14-1 8-6 13-14 14Z"/>
+      </svg>
+      {{ website.name | escape }}
+    </a>
+    <nav aria-label="Main">
+      <a href="/cases"{% if page.title == 'Cases' %} aria-current="page"{% elsif page.title == 'Case notes' %} aria-current="location"{% endif %}>Cases</a>
+      <a href="/orders"{% if page.title == 'Orders' %} aria-current="page"{% endif %}>Orders</a>
+      <a href="/status"{% if page.title == 'Status' %} aria-current="page"{% endif %}>Status of a case</a>
+    </nav>
+    <p id="visitor" data-signed-in="{% if user %}true{% else %}false{% endif %}">
+      {% if user %}
+        <span><span class="sr-only">Signed in as </span>{{ user.fullname | escape }}</span>
+        <a href="/Account/Login/LogOff?returnUrl=/status">Sign out</a>
+      {% else %}
+        Not signed in.
+        {% if page.title == 'Home' or page.title == 'Workspace' or page.title == 'Status' %}
+          <a href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in</a>
+        {% endif %}
+      {% endif %}
+    </p>
+  </div>
   <p role="status" data-maintenance data-private></p>
 </header>

@@ -35,7 +35,7 @@ public sealed class ChromiumFixture : IAsyncLifetime
     internal async Task RunAsync(string check, object world)
     {
         var container = await _container.Value;
-        var result = await container.ExecAsync(["node", "/browser/staff.mjs", check, JsonSerializer.Serialize(world, JsonSerializerOptions.Web)], TestContext.Current.CancellationToken);
+        var result = await container.ExecAsync(["node", "/tests/Portaqor.IntegrationTests/Admin/browser/staff.mjs", check, JsonSerializer.Serialize(world, JsonSerializerOptions.Web)], TestContext.Current.CancellationToken);
         Assert.True(result.ExitCode == 0, $"{result.Stdout}\n{result.Stderr}");
     }
 
@@ -55,7 +55,8 @@ public sealed class ChromiumFixture : IAsyncLifetime
         Directory.CreateDirectory(Shots);
         var builder = new ContainerBuilder($"mcr.microsoft.com/playwright:v{version}-noble").WithName($"pq-admin-browser-{Guid.NewGuid():N}"[..30])
             .WithBindMount(modules, "/node_modules", AccessMode.ReadOnly)
-            .WithBindMount(Repository.PathOf("tests", "Portaqor.IntegrationTests", "Admin", "browser"), "/browser", AccessMode.ReadOnly)
+            .WithBindMount(Repository.PathOf("tests", "Portaqor.IntegrationTests", "Admin", "browser"), "/tests/Portaqor.IntegrationTests/Admin/browser", AccessMode.ReadOnly)
+            .WithBindMount(Repository.PathOf("tests", "browser", "reflow.mjs"), "/tests/browser/reflow.mjs", AccessMode.ReadOnly)
             .WithBindMount(Shots, "/shots")
             .WithExtraHost("host.docker.internal", "host-gateway")
             .WithExtraHost("staff.example.test", "host-gateway")
@@ -73,7 +74,7 @@ public sealed class ChromiumFixture : IAsyncLifetime
 public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture chromium) : IClassFixture<ChromiumFixture>
 {
     [Fact]
-    public Task Every_page_fits_in_light_and_dark_and_from_360_pixels() => RunAsync("look", StaffSite.Ana);
+    public Task Every_page_fits_in_light_and_dark_and_from_320_pixels() => RunAsync("look", StaffSite.Ana);
 
     [Fact]
     public Task Staff_find_a_request_by_its_reference_and_search_the_audit() => RunAsync("find", StaffSite.Vik);

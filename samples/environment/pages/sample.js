@@ -99,6 +99,7 @@ portaqor.addEventListener('signedout', () => {
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   for (const node of document.querySelectorAll('[data-private]')) node.replaceChildren();
   for (const form of document.querySelectorAll('form')) form.reset();
+  element('visitor').dataset.signedIn = 'false';
   element('visitor').textContent = 'Not signed in.';
   element('app').hidden = true;
   element('signed-out').hidden = false;
@@ -110,13 +111,14 @@ portaqor.addEventListener('otheruser', () => location.reload());
 export function explain(error) {
   switch (error.code) {
     case 'invalid': return Object.values(error.fields ?? {}).flat().join(' ') || 'Please check your input.';
-    case 'denied': return 'You may not do this, or it does not exist.';
-    case 'conflict': return 'Somebody else has changed this. Close it and open it again.';
+    case 'denied': return 'This item is unavailable or you do not have permission to continue.';
+    case 'conflict': return 'Someone else made a change. Copy any unsaved text, then close and reopen this item.';
     case 'sign_in': return 'Please sign in again.';
     case 'too_large': return 'The file is too large.';
     case 'limited': return `Too many attempts. Try again in ${error.retryAfter ?? 60} seconds.`;
-    case 'outcome_unknown': return 'It is not certain that this was saved. Please check.';
-    default: return `This did not work (${error.code ?? error.message}). Reference: ${error.reference ?? 'none'}`;
+    case 'outcome_unknown': return 'We could not confirm the save. Check your changes before trying again.';
+    default: return error.reference ? `We could not complete your request. Reference: ${error.reference}`
+      : 'We could not complete your request. Check your connection and try again.';
   }
 }
 

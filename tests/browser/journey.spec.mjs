@@ -49,7 +49,7 @@ test('from the first visit to an import that a second person approves @every-bro
   expect(started.filter((call) => call.method === 'POST' && call.url.endsWith('/jobs/orders.import'))).toHaveLength(1);
   // The one who started it cannot approve it, so the page gives a link for somebody else instead of a button.
   await expect(own.getByRole('button', { name: 'Approve' })).toBeHidden();
-  const link = await own.getByRole('link', { name: 'Link for that person' }).getAttribute('href');
+  const link = await own.getByRole('link', { name: 'Approval link' }).getAttribute('href');
 
   // The approver follows the link while signed out, and comes back to it after the sign-in.
   const bram = await open(null, link);
@@ -89,7 +89,7 @@ test('two portals on one Dataverse, the access table, the public form and a webh
   // A change that staff make in Dataverse reaches the open list: Dataverse tells the backend with a webhook.
   const ada = await open('ada');
   const row = ada.locator('#cases tr').filter({ hasText: 'C-1007' });
-  await expect(row).toContainText('Case without contact');
+  await expect(row).toContainText('Loading bay light flickers');
   const id = caseId(7);
   const [{ smp_title: before }] = await rows(`smp_cases?$select=smp_title&$filter=smp_caseid eq ${id}`);
   try {
@@ -108,7 +108,7 @@ test('a search without a match does not tell a person with cases that there are 
     await ada.getByRole('button', { name: 'Search' }).click();
   };
   await search('no case is called this');
-  await expect(message).toHaveText('No case title contains this.');
+  await expect(message).toHaveText('No matching cases. Try a different title or clear the search.');
   await search('');
   await expect(ada.locator('#cases tr').filter({ hasText: 'C-1001' })).toBeVisible();
   await expect(message).toBeEmpty();

@@ -1,6 +1,7 @@
 // Runs one check of StaffBrowserTests in Chromium or WebKit: node staff.mjs <check> <world as JSON>. A failed assertion ends the process with an error.
 import assert from 'node:assert/strict';
-import { access } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { highContrast, reflow, scanWidths, skipNavigation, tab, widths } from '../../../browser/reflow.mjs';
 import { chromium, webkit } from 'playwright-core';
 
 const [check, json] = process.argv.slice(2);
@@ -32,34 +33,56 @@ const checks = {
   async look() {
     // Without motion: a colour that is still changing into the other theme would be measured for the scan.
     const { page, problems, visit } = await open({ reducedMotion: 'reduce' });
-    const axe = await access('/axe/axe.min.js').then(() => true, () => false);
+    const axe = await readFile('/axe/axe.min.js', 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; });
     const wrong = [];
     const pages = {
       ...world.pages,
       succeeded: `/admin/jobs/${world.succeeded}`, running: `/admin/jobs/${world.running}`, activity: `/admin/audit?job=${world.failed}`,
       question: `/admin/jobs/${world.queued}`, wrong: '/admin/jobs?contact=x', empty: '/admin/jobs?type=nothing', unknown: '/admin/nothing', 'signed-out': '/admin/signed-out',
     };
-    // Only the scan needs a script that the policy of the page refuses.
-    if (axe) await page.context().newCDPSession(page).then(session => session.send('Page.setBypassCSP', { enabled: true }));
     for (const [name, address] of Object.entries(pages)) {
       await visit(address, name === 'unknown' ? 404 : 200);
       if (name === 'question') await page.getByRole('button', { name: 'Cancel job' }).click();
-      if (axe) await page.addScriptTag({ path: '/axe/axe.min.js' });
+      // Evaluate the scan from the test runner. Leave the staff content security policy in force.
+      if (axe) await page.evaluate(`${axe}\n;undefined`);
       for (const colorScheme of ['light', 'dark'])
-        for (const width of [1280, 768, 360]) {
+        for (const width of widths) {
           await page.emulateMedia({ colorScheme });
           await page.setViewportSize({ width, height: 900 });
-          const { overflow, cut } = await page.evaluate(() => ({
-            overflow: Math.max(document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll('.scroll')].map(e => e.scrollWidth - e.clientWidth)),
-            cut: [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && !e.closest('pre')).map(e => e.outerHTML.slice(0, 90)).slice(0, 3),
-          }));
-          if (overflow > 0) wrong.push(`${name} at ${width} px is ${overflow} px too wide: ${cut.join(' ')}`);
+          const problem = await page.evaluate(reflow);
+          if (problem) wrong.push(`${name} ${colorScheme} ${width}: ${problem}`);
           await page.screenshot({ path: `/shots/${name}-${colorScheme}-${width}.png`, fullPage: true });
-          if (!axe) continue;
+          if (name === 'overview' && width === 320) {
+            const menu = page.getByRole('button', { name: 'Menu' });
+            await menu.press('Enter');
+            await page.getByRole('navigation', { name: 'Main' }).waitFor();
+            assert.equal(await page.evaluate(reflow), undefined);
+            await page.screenshot({ path: `/shots/menu-${colorScheme}-${width}.png` });
+            await menu.press('Escape');
+          }
+          if (!axe || !scanWidths.has(width)) continue;
           const { violations } = await page.evaluate(() => globalThis.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] }));
           for (const { id, nodes } of violations) wrong.push(`axe ${name} ${colorScheme} ${width}: ${id} ${nodes.slice(0, 2).map(node => node.html.slice(0, 160) + ' ' + node.failureSummary.replaceAll('\n', ' ')).join(' / ')}`);
         }
     }
+    await visit('/admin/reference');
+    await highContrast(page);
+    await skipNavigation(page);
+    await tab(page, page.getByRole('textbox', { name: 'Reference number' }));
+    await page.screenshot({ path: '/shots/reference-forced-320.png' });
+    await page.emulateMedia({ forcedColors: 'none' });
+    await visit(`/admin/jobs/${world.queued}`);
+    await highContrast(page);
+    const cancel = page.getByRole('button', { name: 'Cancel job' });
+    await cancel.press('Enter');
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    assert.equal(await page.evaluate(reflow), undefined);
+    await tab(page, dialog.getByRole('button', { name: 'Confirm' }));
+    await page.screenshot({ path: '/shots/question-forced-320.png' });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.ok(await cancel.evaluate(element => element.matches(':focus-visible')));
     // The browser reports the unknown address itself.
     assert.deepEqual([...wrong, ...new Set(problems.filter(text => !text.includes('status of 404')))], []);
   },
@@ -67,10 +90,31 @@ const checks = {
   /** From the number that a visitor reads out, and from a contact, to everything about it. */
   async find() {
     const { page, problems, visit } = await open();
-    await visit('/admin/reference');
+    await page.setViewportSize({ width: 360, height: 740 });
+    await visit('/admin');
+    const menu = page.locator('#menu');
+    const main = page.getByRole('navigation', { name: 'Main' });
+    assert.ok(await menu.isVisible());
+    assert.equal(await main.isVisible(), false);
+    await menu.press('Enter');
+    assert.equal(await menu.getAttribute('aria-expanded'), 'true');
+    const find = main.getByRole('link', { name: 'Find a reference' });
+    await find.press('Escape');
+    assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+    assert.ok(await menu.evaluate(e => e === document.activeElement));
+    await menu.press('Space');
+    await find.press('Enter');
+    await page.waitForURL('**/admin/reference');
+    assert.equal(await main.isVisible(), false);
+    await menu.press('Enter');
+    assert.equal(await find.getAttribute('aria-current'), 'page');
+    await menu.press('Escape');
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.getByRole('textbox', { name: 'Reference number' }).fill(' den1ed01');
     await page.keyboard.press('Enter');
     await page.getByRole('heading', { level: 1, name: 'Reference DEN1-ED01' }).waitFor();
+    await page.getByRole('navigation', { name: 'On this page' }).getByRole('link', { name: 'Log' }).click();
+    assert.equal(new URL(page.url()).hash, '#log');
     assert.match(await rows(page, 'Denied and failed requests').nth(1).innerText(), /No permission reaches this record/);
     assert.match(await rows(page, 'Log entries').nth(1).innerText(), /Denied: the case belongs to another account/);
     assert.equal(await page.getByRole('link', { name: 'Open in the telemetry system' }).first().getAttribute('href'), `https://telemetry.example.test/trace/${world.trace}?ref=DEN1-ED01`);
@@ -92,6 +136,8 @@ const checks = {
     const field = page.getByLabel('Contact ID');
     assert.equal(await field.getAttribute('aria-invalid'), 'true');
     assert.match(await page.locator(`#${await field.getAttribute('aria-describedby')}`).innerText(), /Enter the whole ID/);
+    assert.equal(await field.evaluate(e => e === document.activeElement), true);
+    assert.equal(await page.locator('main table, main .empty').count(), 0, 'An invalid filter is not an empty result.');
     assert.deepEqual(problems, []);
   },
 
@@ -100,6 +146,7 @@ const checks = {
     const { page, problems, visit } = await open();
     await visit('/admin');
     const text = await page.getByRole('main').innerText();
+    assert.equal(await page.locator('#zone').innerText(), 'Asia/Tokyo');
     for (const part of ['PostgreSQL', 'Dataverse', 'worker-1', 'main, jobs: ', 'Remaining requests 5,312', 'Paused receivers']) assert.ok(text.includes(part), part);
     await page.getByRole('link', { name: 'Running jobs' }).click();
     assert.equal(await rows(page, 'Jobs').count(), 2);
@@ -161,6 +208,20 @@ const checks = {
     const changes = [];
     page.on('request', request => { if (request.method() !== 'GET') changes.push(new URL(request.url()).pathname); });
     await visit('/admin');
+    const offline = await open({ javaScriptEnabled: false, storageState: await page.context().storageState(), viewport: { width: 360, height: 750 } });
+    await offline.visit('/admin/logging');
+    const logging = offline.page.locator('form[data-post]');
+    assert.equal(await logging.getAttribute('method'), 'post', 'No form values in the URL when scripts are unavailable.');
+    assert.equal(await logging.getByRole('button').isDisabled(), true);
+    assert.ok(await offline.page.getByRole('navigation', { name: 'Main' }).isVisible());
+    await offline.page.getByRole('link', { name: 'Find a reference' }).click();
+    assert.equal(new URL(offline.page.url()).pathname, '/admin/reference');
+    assert.deepEqual(offline.problems, []);
+    await offline.visit('/admin/jobs?contact=partial');
+    assert.equal(await offline.page.getByLabel('Contact ID').getAttribute('aria-invalid'), 'true');
+    assert.equal(await offline.page.locator('main table, main .empty').count(), 0);
+    await offline.context.close();
+
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Skip to content');
     await page.keyboard.press('Enter');
@@ -172,6 +233,8 @@ const checks = {
     await page.keyboard.press('Enter');
     const question = page.getByRole('dialog', { name: /Cancel this job\?/ });
     await question.waitFor();
+    assert.match(await question.innerText(), /QVEV-ED01/);
+    assert.ok(await question.getByRole('button', { name: 'Confirm cancellation' }).isVisible());
     assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Go back');
     await page.keyboard.press('Escape');
     await question.waitFor({ state: 'hidden' });
@@ -222,17 +285,37 @@ const checks = {
     assert.match(resubmission, /staff job.resubmit/);
     assert.ok(resubmission.includes(world.succeeded));
     await visit('/admin/schedules');
-    await does('Run now: nightly', 'The schedule nightly runs now.');
+    await does('Run now: nightly', 'An extra run of nightly is queued.');
     assert.match(page.url(), /\/admin\/jobs\/[0-9a-f-]{36}$/);
     await visit('/admin/webhooks');
-    await does('Resume erp of customers', 'Waiting messages to erp are sent now.');
-    await does('Send again: order.changed to erp', 'The message is sent again.');
+    await page.setViewportSize({ width: 360, height: 640 });
+    await does('Resume erp for customers', 'Deliveries to erp have resumed. Queued messages can now be sent.');
+    await does('Send again: order.changed to erp', 'The message is queued for another delivery with its original ID.');
+
+    assert.ok(await page.getByRole('status').evaluate(e => {
+      const bounds = e.getBoundingClientRect();
+      return bounds.top >= 0 && bounds.bottom <= innerHeight;
+    }), 'A result stays visible after reloading a scrolled page.');
+    await page.setViewportSize({ width: 1280, height: 900 });
 
     await visit('/admin/logging');
-    await page.getByLabel('For one').selectOption('operation');
-    await page.getByLabel('Contact ID, operation, job ID or job type').fill('case.delete');
+    await does('Switch off detailed logging for operation case.update', 'This logging session has stopped.');
+    assert.ok(await page.getByText('Detailed logging is off.').isVisible());
+    const scope = page.getByLabel('Log activity for');
+    await page.getByLabel('Contact ID').fill(world.contact);
+    await scope.selectOption('job');
+    assert.equal(await page.getByLabel('Job ID or job type').inputValue(), '');
+    assert.equal(await page.getByLabel('Job ID or job type').getAttribute('list'), 'l-job');
+    await scope.selectOption('operation');
+    const operation = page.getByLabel('Operation name');
+    assert.equal(await operation.getAttribute('list'), 'l-operation');
+    await operation.fill('case.delete');
     await does('Switch on', 'There is no operation with this name.', false);
-    await page.getByLabel('Contact ID, operation, job ID or job type').fill('case.update');
+    assert.ok(await operation.evaluate(e => e === document.activeElement));
+    assert.equal(await operation.getAttribute('aria-invalid'), 'true');
+    assert.equal(await page.locator('#field-error').innerText(), 'There is no operation with this name.');
+    await operation.fill('case.update');
+    assert.equal(await operation.getAttribute('aria-invalid'), null);
     await does('Switch on', 'Detailed logging is on for 1 hour.', false);
 
     // Two people look at the same job, and the other one was faster.
@@ -248,7 +331,13 @@ const checks = {
     await second.getByRole('link', { name: 'Refresh' }).click();
     assert.equal(await second.getByRole('button', { name: 'Cancel job' }).count(), 0);
     await second.close();
-    assert.equal(changes.length, 9);
+    assert.equal(changes.length, 10);
+
+    // Storage may be blocked independently of the session cookie. Staff must still be able to sign out.
+    await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', {
+      get() { throw new DOMException('Storage disabled', 'SecurityError'); },
+    }));
+    await page.reload();
 
     await page.getByRole('button', { name: 'Sign out' }).press('Enter');
     await page.getByRole('heading', { name: 'Signed out' }).waitFor();
