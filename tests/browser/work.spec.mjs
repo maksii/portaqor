@@ -1,0 +1,238 @@
+// The work of the case pages: a double click, two people who change the same case, files, a talk, and the notes on the portal.
+import { text } from 'node:stream/consumers';
+import { caseId } from '../../samples/environment/mirage/model.mjs';
+import { rows, unique } from './data.mjs';
+import { backend, expect, openCase, test } from './pw.mjs';
+
+/**
+ * Holds back the calls that the text is in, like a slow connection. `release` lets them go and resolves when the page has had their answers.
+ */
+async function hold(page, text) {
+  let open;
+  const gate = new Promise((resolve) => (open = resolve));
+  const held = [];
+  await page.route(`${backend}/**/operations/*`, async (route) => {
+    if (!route.request().postData()?.includes(text)) return route.continue();
+    const answered = Promise.withResolvers();
+    held.push(answered.promise);
+    await gate;
+    const response = await route.fetch();
+    await route.fulfill({ response });
+    answered.resolve();
+  });
+  return {
+    held: () => held.length,
+    release: async () => {
+      open();
+      await Promise.all(held);
+      // The page reads the answer and shows it, or drops it, in the tasks that follow.
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+    },
+  };
+}
+
+test('a double click does the work once @every-browser', async ({ open }) => {
+  const page = await open('ada');
+  const title = `Double click ${unique()}`;
+  await page.getByRole('button', { name: 'New case' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Title', { exact: true }).fill(title);
+  await dialog.getByRole('button', { name: 'Save' }).dblclick();
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(/^Case W-/);
+  expect(await rows(`smp_cases?$select=smp_title&$filter=smp_title eq '${title}'`)).toHaveLength(1);
+
+  const comment = `Once ${unique()}`;
+  await dialog.getByLabel('Comment', { exact: true }).fill(comment);
+  await dialog.getByRole('button', { name: 'Send' }).dblclick();
+  await expect(dialog.locator('#comments li').filter({ hasText: comment })).toHaveCount(1);
+  expect(await rows(`smp_comments?$select=smp_text&$filter=smp_text eq '${comment}'`)).toHaveLength(1);
+
+  const name = `once-${unique()}.txt`;
+  await dialog.getByLabel('File', { exact: true }).setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('once') });
+  await dialog.getByRole('button', { name: 'Upload' }).dblclick();
+  await expect(dialog.getByRole('status').filter({ hasText: 'Uploaded.' })).toBeVisible();
+  await expect(dialog.locator('#files li')).toHaveCount(1);
+});
+
+test('the second of two changes of one case is a conflict, not an overwrite @every-browser', async ({ open }) => {
+  const [first, second] = [await open('ada'), await open('ada')];
+  const a = await openCase(first, 'C-1002');
+  const b = await openCase(second, 'C-1002');
+  await expect(b.getByLabel('Title', { exact: true })).not.toHaveValue('');
+  const title = await a.getByLabel('Title', { exact: true }).inputValue();
+  await b.getByLabel('Title', { exact: true }).fill(`${title} (second)`);
+  await a.getByLabel('Title', { exact: true }).fill(`${title} (first)`);
+  await a.getByRole('button', { name: 'Save' }).click();
+  await expect(a.locator('#case-message')).toHaveText('Saved.');
+
+  // The other page hears of the change and keeps what its visitor has typed.
+  await expect(b.locator('#case-message')).toHaveText('Somebody else has changed this case. Your changes are not saved.');
+  await expect(b.getByLabel('Title', { exact: true })).toHaveValue(`${title} (second)`);
+  await b.getByRole('button', { name: 'Save' }).click();
+  await expect(b.locator('#case-message')).toHaveText('Somebody else has changed this. Close it and open it again.');
+  const [row] = await rows(`smp_cases?$select=smp_title&$filter=smp_caseid eq ${caseId(2)}`);
+  expect(row.smp_title).toBe(`${title} (first)`);
+
+  await b.getByRole('button', { name: 'Close' }).click();
+  await expect((await openCase(second, 'C-1002')).getByLabel('Title', { exact: true })).toHaveValue(`${title} (first)`);
+});
+
+test('files are saved by the browser, never shown, and deleted by their owner only @every-browser', async ({ open }) => {
+  const page = await open('ada');
+  const dialog = await openCase(page, 'C-1001');
+  const id = unique();
+  const name = `quote " and é ${id}.txt`;
+  const content = `<script>window.parent.document.title = 'ran'</script> ${id}`;
+  await dialog.getByLabel('File', { exact: true }).setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(content) });
+  await dialog.getByRole('button', { name: 'Upload' }).click();
+  await expect(dialog.getByRole('status').filter({ hasText: 'Uploaded.' })).toBeVisible();
+
+  const address = page.url();
+  const download = page.waitForEvent('download');
+  const answered = page.waitForResponse((response) => response.url().endsWith('/operations/case.files.download') && response.request().method() === 'POST');
+  await dialog.locator('#files li').filter({ hasText: id }).getByRole('button').first().click();
+  const headers = (await answered).headers();
+  expect(headers['content-disposition']).toMatch(/^attachment;/);
+  expect(headers['x-content-type-options']).toBe('nosniff');
+  const saved = await download;
+  expect(saved.suggestedFilename()).toContain(`é ${id}.txt`);
+  expect(await text(await saved.createReadStream())).toBe(content);
+  expect(page.url()).toBe(address);
+  expect(await page.title()).not.toBe('ran');
+
+  // A note that staff made has no delete button: nobody on the portal owns it.
+  await expect(dialog.locator('#files li').filter({ hasText: 'answer.txt' }).getByRole('button')).toHaveCount(1);
+  const own = dialog.locator('#files li').filter({ hasText: id });
+  await own.getByRole('button', { name: /^Delete/ }).click();
+  await expect(dialog.locator('#file-message')).toHaveText('Deleted.');
+  await expect(own).toHaveCount(0);
+
+  await dialog.getByLabel('File', { exact: true }).setInputFiles({ name: `page-${id}.html`, mimeType: 'text/html', buffer: Buffer.from(content) });
+  await dialog.getByRole('button', { name: 'Upload' }).click();
+  await expect(dialog.locator('#file-message')).not.toHaveText(/Uploading|Uploaded/);
+  await expect(dialog.locator('#file-message')).not.toHaveText('');
+  await dialog.getByLabel('File', { exact: true }).setInputFiles({ name: `large-${id}.txt`, mimeType: 'text/plain', buffer: Buffer.alloc(6 * 1024 * 1024, 'x') });
+  await dialog.getByRole('button', { name: 'Upload' }).click();
+  await expect(dialog.locator('#file-message')).toHaveText('The file is too large.');
+  await expect(dialog.locator('#files li').filter({ hasText: id })).toHaveCount(0);
+});
+
+test('two people talk about a case and see each other at once @every-browser', async ({ open }) => {
+  const ada = await openCase(await open('ada'), 'C-1002');
+  const bram = await openCase(await open('bram'), 'C-1002');
+  const [question, answer] = [`Is the valve fixed? ${unique()}`, `Not yet. ${unique()}`];
+  await expect(ada.locator('#comments li').first()).toBeVisible();
+  await expect(bram.locator('#comments li').first()).toBeVisible();
+
+  await ada.getByLabel('Comment', { exact: true }).fill(question);
+  await ada.getByRole('button', { name: 'Send' }).click();
+  const heard = bram.locator('#comments li').filter({ hasText: question });
+  await expect(heard).toHaveText(new RegExp('^Ada '), { timeout: 10_000 });
+  await expect(heard).not.toHaveClass(/mine/);
+  await expect(ada.locator('#comments li').filter({ hasText: question })).toHaveClass('mine');
+
+  await bram.getByLabel('Comment', { exact: true }).fill(answer);
+  await bram.getByRole('button', { name: 'Send' }).click();
+  await expect(ada.locator('#comments li').filter({ hasText: answer })).toHaveText(new RegExp('^Bram '), { timeout: 10_000 });
+});
+
+test('a file added on the page appears in the notes of the case on the portal @every-browser', async ({ open }) => {
+  const page = await open('ada');
+  const dialog = await openCase(page, 'C-1001');
+  const name = `inspection-${unique()}.txt`, content = `Inspected ${unique()}`;
+  await dialog.getByLabel('File', { exact: true }).setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(content) });
+  await dialog.getByRole('button', { name: 'Upload' }).click();
+  await expect(dialog.getByRole('status').filter({ hasText: 'Uploaded.' })).toBeVisible();
+
+  await dialog.getByRole('link', { name: 'Notes of this case on the portal' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Notes of case C-1001');
+  const note = page.getByRole('link', { name, exact: true });
+  await expect(note).toBeVisible();
+  // A note of the sample without a date has none, and no separator for it.
+  await expect(page.locator('#notes li').filter({ hasText: 'pump.txt' })).toHaveText(/^\s*pump\.txt,\s+20 bytes\s*$/);
+  // The portal shows each visitor what its own rules give: the private note of another contact stays hidden.
+  await expect(page.getByRole('link', { name: 'private-bram.txt' })).toHaveCount(0);
+  const answer = await page.request.get(new URL(await note.getAttribute('href'), page.url()).href);
+  expect(answer.status()).toBe(200);
+  expect(await answer.text()).toBe(content);
+
+  const cleo = await open('cleo', new URL(page.url()).pathname.replace(/\/$/, '') + new URL(page.url()).search);
+  await expect(cleo.getByText('You may not see this case, or it does not exist.')).toBeVisible();
+  expect(await cleo.content()).not.toContain(name);
+});
+
+test('a case that answers late never shows as the case that is open now', async ({ open }) => {
+  const page = await open('ada');
+  const slow = await hold(page, caseId(1));
+  const dialog = page.getByRole('dialog');
+  const row = (number) => page.locator('#cases tr').filter({ hasText: number }).getByRole('button');
+
+  await row('C-1001').click();
+  await expect.poll(slow.held).toBeGreaterThanOrEqual(3);
+  await page.keyboard.press('Escape');
+  await row('C-1002').click();
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Case C-1002');
+  const title = dialog.getByLabel('Title', { exact: true });
+  await expect(title).not.toHaveValue('');
+  const shown = async () => [await title.inputValue(), await dialog.locator('#files').innerText(), await dialog.locator('#comments').innerText()];
+  const before = await shown();
+  await slow.release();
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Case C-1002');
+  expect(await shown()).toEqual(before);
+});
+
+test('a case that answers late does not fill the form of a new case', async ({ open }) => {
+  const page = await open('ada');
+  const slow = await hold(page, caseId(1));
+  const dialog = page.getByRole('dialog');
+  await page.locator('#cases tr').filter({ hasText: 'C-1001' }).getByRole('button').click();
+  await expect.poll(slow.held).toBeGreaterThanOrEqual(3);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'New case' }).click();
+  await slow.release();
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('New case');
+  await expect(dialog.getByLabel('Title', { exact: true })).toHaveValue('');
+  await expect(dialog.locator('#files li, #comments li')).toHaveCount(0);
+});
+
+test('a save that answers late leaves the case that was opened meanwhile as the visitor has it', async ({ open }) => {
+  const page = await open('ada');
+  const dialog = await openCase(page, 'C-1001');
+  const field = dialog.getByLabel('Title', { exact: true });
+  await expect(field).not.toHaveValue('');
+  const slow = await hold(page, `"text":"late `);
+  const comment = `late ${unique()}`;
+  await dialog.getByLabel('Comment', { exact: true }).fill(comment);
+  await dialog.getByRole('button', { name: 'Send' }).click();
+  await expect.poll(slow.held).toBe(1);
+  await page.keyboard.press('Escape');
+  await openCase(page, 'C-1002');
+  await dialog.getByLabel('Comment', { exact: true }).fill('not sent yet');
+  await slow.release();
+  await expect(dialog.getByLabel('Comment', { exact: true })).toHaveValue('not sent yet');
+});
+
+test('a search that answers late does not replace the result of a newer one', async ({ open }) => {
+  const page = await open('ada');
+  const cases = page.locator('#cases tbody tr, #cases tr').filter({ has: page.getByRole('button') });
+  await expect(cases.first()).toBeVisible();
+  const slow = await hold(page, 'no such title');
+  const search = page.locator('#search input[name=search]');
+  await search.fill('no such title');
+  await search.press('Enter');
+  await expect.poll(slow.held).toBe(1);
+  const [{ smp_title }] = await rows(`smp_cases?$select=smp_title&$filter=smp_caseid eq ${caseId(1)}`);
+  await search.fill(smp_title);
+  await search.press('Enter');
+  await expect(page.locator('#cases tr').filter({ hasText: 'C-1001' })).toBeVisible();
+  await expect(page.locator('#cases tr').filter({ hasText: 'C-1002' })).toHaveCount(0);
+  // A read that follows would put the newer result back, so what the list showed at any moment is what counts.
+  await page.evaluate(() => {
+    const message = document.getElementById('list-message');
+    window.said = [message.textContent];
+    new MutationObserver(() => window.said.push(message.textContent)).observe(message, { childList: true });
+  });
+  await slow.release();
+  expect(await page.evaluate(() => window.said.filter(Boolean))).toEqual([]);
+  await expect(page.locator('#cases tr').filter({ hasText: 'C-1001' })).toBeVisible();
+});

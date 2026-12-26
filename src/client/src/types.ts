@@ -1,0 +1,158 @@
+import type { PortaqorError } from './errors.ts';
+import type { Job } from './job.ts';
+
+/** Settings of {@link createClient}. */
+export interface ClientOptions {
+  /** Address of Portaqor, for example `https://api.example.com`. */
+  url: string;
+  /** Name of this portal in Portaqor's configuration. */
+  site: string;
+  /**
+   * Client ID that the portal has registered for Portaqor, in the same letter case as in Portaqor's configuration.
+   * Leave it out on a page for visitors who are not signed in: the client then never asks for a token.
+   */
+  clientId?: string | undefined;
+  /** Additional information that the server has declared, such as page or language. At most 2 KB. */
+  information?: Readonly<Record<string, string>> | undefined;
+}
+
+/** Options of every call. */
+export interface CallOptions {
+  /** Stops waiting for the call. Work that has reached the server may still be done. */
+  signal?: AbortSignal | undefined;
+  /** Seconds without an answer after which the call is sent again. 60 by default, and no limit with a file. */
+  timeout?: number | undefined;
+}
+
+/** Options of a call that can change something. */
+export interface WorkOptions extends CallOptions {
+  /** One file to send with the input. */
+  file?: Blob | undefined;
+  /**
+   * Idempotency key of this piece of work, from {@link newKey}. Only needed to repeat a call after the page was loaded
+   * again; otherwise the client makes and keeps the key.
+   */
+  key?: string | undefined;
+}
+
+/** State of a job. The last five are final. */
+export type JobStateName =
+  | 'queued'
+  | 'running'
+  | 'waiting'
+  | 'succeeded'
+  | 'partly_succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'denied';
+
+/** What a page may know about a job. Members without a value are missing. */
+export interface JobState<TResult = unknown, TData = unknown> {
+  /** ID of the job. */
+  id: string;
+  /** Registered name of the job type. */
+  type?: string;
+  /** Current state. */
+  state: JobStateName;
+  /** Rises with every change. */
+  version: number;
+  /** Progress from 0 to 100. */
+  percent?: number;
+  /** Name of the current step, as text for the user. */
+  step?: string;
+  /** Progress data of the job. Live updates of a running job leave it out: `job.state()` reads it. */
+  data?: TData;
+  /** Result of a finished job. */
+  result?: TResult;
+  /** Items that failed in a job that partly succeeded. */
+  failures?: { index: number; reason: string }[];
+  /** Name of the input that the job waits for. */
+  waitingFor?: string;
+  /** When waiting ends, as an ISO 8601 time. */
+  deadline?: string;
+  /** Why the job failed. */
+  code?: string;
+  /** What the job says about its failure, as text for the user. */
+  message?: string;
+  /** Reference that staff can search for. */
+  reference?: string;
+}
+
+/** Something to follow besides jobs, such as one record. The server decides what a scope means and who may follow it. */
+export interface Scope {
+  /** Registered name of the scope. */
+  name: string;
+  /** Record ID or another key. */
+  key: string;
+}
+
+/** What a page wants to follow. */
+export interface Topics {
+  /** Jobs, as IDs or as {@link Job}. A visitor's job must be a {@link Job} with its key, and followed alone. */
+  jobs?: readonly (string | Job)[] | undefined;
+  /** Scopes, at most 50 topics for a whole page together with the jobs, unless the server is set otherwise. */
+  scopes?: readonly Scope[] | undefined;
+}
+
+/** A change of a followed scope. It never holds the new data: read them with an operation. */
+export interface Change {
+  /** Name of the scope. */
+  scope: string;
+  /** Key of the scope. */
+  key: string;
+}
+
+/** A change of temporary shared state, for example who is typing. Read the state with an operation. */
+export interface StateChange extends Change {
+  /** Registered name of the state. */
+  name: string;
+}
+
+/** A message that the consumer's server code has sent. It can arrive twice. */
+export interface Message<TData = unknown> {
+  /** Registered name of the message type. */
+  type: string;
+  /** Name of the scope, unless the message was sent to one contact. */
+  scope?: string;
+  /** Key of the scope. */
+  key?: string;
+  /** Declared fields of the message. */
+  data: TData;
+}
+
+/** A topic that the server refused. Missing and forbidden look the same. */
+export type RefusedTopic = { job: string } | Scope;
+
+/**
+ * How updates arrive: `live` within a second, `polling` every 5 seconds, `connecting` not at the moment, and `paused`
+ * while the tab is hidden or nobody uses it.
+ */
+export type LiveMode = 'connecting' | 'live' | 'polling' | 'paused';
+
+/** Functions of the page that {@link Client.follow} calls. All are optional. */
+export interface FollowHandlers {
+  /** Every later change will arrive. Read the current state of the scopes now. */
+  onReady?: () => void;
+  /** Changes may have been missed. Read the current state again. Repeats while the server is behind. */
+  onReset?: () => void;
+  /** State of a followed job: once at the start, then after every change, never an older one. */
+  onJob?: (job: JobState) => void;
+  /** Something in a scope has changed. */
+  onChanged?: (change: Change) => void;
+  /** Temporary shared state has changed. */
+  onState?: (change: StateChange) => void;
+  /** A message of the consumer's server code. */
+  onMessage?: (message: Message) => void;
+  /** The way in which updates arrive has changed. */
+  onMode?: (mode: LiveMode) => void;
+  /** These topics are not or no longer allowed. The others are still followed. */
+  onRefused?: (topics: RefusedTopic[]) => void;
+  /** Following has ended for good, for example because the user has signed out. Not called after `close`. */
+  onEnd?: (error: PortaqorError) => void;
+}
+
+/** A running {@link Client.follow}. */
+export interface Subscription {
+  /** Stops it. No handler is called afterwards. */
+  close(): void;
+}

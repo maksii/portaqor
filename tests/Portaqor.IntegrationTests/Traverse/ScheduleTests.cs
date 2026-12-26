@@ -1,0 +1,204 @@
+using System.Globalization;
+using Portaqor.Calls;
+using Portaqor.TestKit;
+using Portaqor.Traverse;
+
+namespace Portaqor.IntegrationTests.Traverse;
+
+public sealed class ScheduleTests(PostgresFixture postgres)
+{
+    private static readonly EngineTimes Fast = JobLab.Short with { RegisterSchedulesEvery = TimeSpan.FromSeconds(0.1), PollEvery = TimeSpan.FromSeconds(0.05) };
+
+    private static void Report(PortaqorBuilder p, Func<Note, Task>? run = null) => p.Job<Note, Answer>("report").WithoutRecord("test").Allow(Rule.Any(Rule.SignedIn(), Rule.Systems())).Handle(async (_, input, _) =>
+    {
+        await (run?.Invoke(input) ?? Task.CompletedTask);
+        return new Answer("");
+    });
+
+    /// <summary>
+    /// A clock of the database that a test sets. PostgreSQL finds these functions first because of the search path, and the product names no schema for them.
+    /// </summary>
+    private static Task<int> AddClockAsync(JobLab lab, string start) => lab.ExecuteAsync($"""
+        CREATE SCHEMA fake;
+        CREATE TABLE fake.clock (value timestamptz NOT NULL);
+        INSERT INTO fake.clock VALUES ('{start}');
+        CREATE FUNCTION fake.clock_timestamp() RETURNS timestamptz LANGUAGE sql STABLE AS 'SELECT value FROM fake.clock';
+        CREATE FUNCTION fake.statement_timestamp() RETURNS timestamptz LANGUAGE sql STABLE AS 'SELECT value FROM fake.clock';
+        CREATE FUNCTION fake.now() RETURNS timestamptz LANGUAGE sql STABLE AS 'SELECT value FROM fake.clock';
+        """);
+
+    [Theory]
+    // Both changes of the clock in Kyiv, and one of the half hours of Lord Howe Island. Times in UTC.
+    [InlineData("Europe/Kyiv", "30 3 * * *", "2027-03-27T23:45", 12, "03-28T01:00", "00:00 00:30 01:00 01:30 02:00 02:30")]
+    [InlineData("Europe/Kyiv", "30 3 * * *", "2027-10-30T23:45", 12, "10-31T00:30", "00:00 00:30 01:00 01:30 02:00 02:30")]
+    [InlineData("Australia/Lord_Howe", "45 1 * * *", "2027-04-03T14:15", 9, "04-03T14:45", "14:30 15:00 15:30 16:00 16:30")]
+    public async Task Two_instances_run_each_due_time_once_through_clock_changes(string zone, string daily, string start, int steps, string expectedDaily, string expectedHalf)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Report(p);
+            p.Schedule("daily", daily, zone).Starts("report", new Note("daily")).OnSites("customers", "partners");
+            p.Schedule("half", "*/30 * * * *", zone).Starts("report", new Note("half")).OnSites("customers");
+        });
+        await AddClockAsync(lab, start + "Z");
+        for (var number = 0; number < 2; number++) await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" });
+        for (var step = 0; step <= steps; step++)
+        {
+            var clock = DateTimeOffset.Parse(start + "Z", CultureInfo.InvariantCulture).AddMinutes(15 * step);
+            await lab.ExecuteAsync("UPDATE fake.clock SET value = $1", clock);
+            await Eventually.PassesAsync(async () => Assert.Equal(2L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at > $1 AND definition_seen_at >= $1", clock)));
+            await Eventually.PassesAsync(async () => Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL")));
+        }
+
+        const string Runs = "SELECT to_char(r.due_at AT TIME ZONE 'UTC', '{0}'), r.outcome, r.skipped, j.input->>'text' FROM portaqor.schedule_run r JOIN portaqor.job j ON j.id = r.job_id WHERE r.name = '{1}' ORDER BY r.due_at";
+        Assert.Equal([$"{expectedDaily} started 0 daily"], await lab.ListAsync(string.Format(CultureInfo.InvariantCulture, Runs, "MM-DD\"T\"HH24:MI", "daily")));
+        Assert.Equal(expectedHalf.Split(' ').Select(time => $"{time} started 0 half"), await lab.ListAsync(string.Format(CultureInfo.InvariantCulture, Runs, "HH24:MI", "half")));
+        Assert.Equal(expectedHalf.Split(' ').Length + 1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
+    }
+
+    [Fact]
+    public async Task An_instance_that_comes_too_late_changes_nothing()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Report(p);
+            p.Schedule("often", "* * * * *", "Etc/UTC").Starts("report", new Note("")).OnSites("customers");
+        });
+        await AddClockAsync(lab, "2027-05-05T10:00:58Z");
+        // Asks for the due time once and then follows its own clock, so it still wants to run what the other one has long finished.
+        await lab.StartAsync(new JobInstanceOptions { Times = Fast with { RegisterSchedulesEvery = TimeSpan.FromMinutes(1) }, SearchPath = "fake,pg_catalog" });
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T10:01:00Z'");
+        await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" });
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'succeeded'")), TimeSpan.FromSeconds(1.5));
+        await Eventually.TrueAsync(() => lab.Logs.Any(line => line.Contains("starts nothing here", StringComparison.Ordinal)));
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule s JOIN portaqor.job j ON j.id = s.last_job_id"));
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run"));
+    }
+
+    [Fact]
+    public async Task A_run_is_left_out_while_the_previous_one_is_active()
+    {
+        var release = new TaskCompletionSource();
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Report(p, _ => release.Task);
+            p.Schedule("often", "* * * * *", "Etc/UTC").Starts("report", new Note("")).OnSites("customers");
+        });
+        await AddClockAsync(lab, "2027-05-05T10:00:30Z");
+        var instance = await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" });
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        await RunMinuteAsync(1);
+        var control = (IJobControl)instance.Services.GetService(typeof(IJobControl))!;
+        await RunMinuteAsync(2);
+        // By hand neither.
+        var work = instance.Units.Begin();
+        control.RunSchedule(work, "often");
+        Assert.Equal(ErrorCode.Conflict, (await Assert.ThrowsAsync<PortaqorException>(() => work.CommitAsync(JobLab.Token))).Code);
+        release.SetResult();
+        await Eventually.PassesAsync(async () => Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL")));
+        await RunMinuteAsync(3);
+        Assert.Equal(["started", "overlap", "started"], await lab.ListAsync("SELECT outcome FROM portaqor.schedule_run ORDER BY due_at"));
+        Assert.Equal(2L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
+
+        await Eventually.PassesAsync(async () => Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL")));
+        work = instance.Units.Begin();
+        var manual = control.RunSchedule(work, "often");
+        await work.CommitAsync(JobLab.Token);
+        await lab.WaitForAsync(manual, "succeeded");
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run WHERE outcome = 'manual' AND job_id = $1", manual));
+        Assert.Equal(ErrorCode.Invalid, Assert.Throws<PortaqorException>(() => control.RunSchedule(instance.Units.Begin(), "unknown")).Code);
+
+        async Task RunMinuteAsync(int minute)
+        {
+            var clock = DateTimeOffset.Parse($"2027-05-05T10:0{minute}:01Z", CultureInfo.InvariantCulture);
+            await lab.ExecuteAsync("UPDATE fake.clock SET value = $1", clock);
+            await Eventually.PassesAsync(async () => Assert.Equal((long)minute, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run")));
+        }
+    }
+
+    [Fact]
+    public async Task Missed_runs_are_made_up_once_and_only_when_asked()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Report(p);
+            p.Schedule("skips", "0 * * * *", "Etc/UTC").Starts("report", new Note("skips")).OnSites("customers");
+            p.Schedule("makes-up", "0 * * * *", "Etc/UTC").Starts("report", new Note("makes-up")).MissedRuns(Missed.RunOnce).OnSites("customers");
+        });
+        await AddClockAsync(lab, "2027-05-05T09:30Z");
+        var options = new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" };
+        var first = await lab.StartAsync(options);
+        await Eventually.PassesAsync(async () => Assert.Equal(2L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = '2027-05-05T10:00Z'")));
+        await first.StopAsync();
+        // Off at 10, 11 and 12.
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T12:30Z'");
+        await lab.StartAsync(options);
+        await Eventually.PassesAsync(async () => Assert.Equal(2L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = '2027-05-05T13:00Z'")));
+        Assert.Equal(["makes-up started 2", "skips missed 3"], await lab.ListAsync("SELECT name, outcome, skipped FROM portaqor.schedule_run ORDER BY name"));
+        Assert.Equal(["makes-up"], await lab.ListAsync("SELECT input->>'text' FROM portaqor.job"));
+    }
+
+    [Fact]
+    public async Task During_an_upgrade_one_definition_counts()
+    {
+        static Action<PortaqorBuilder> Build(string cron, string text) => p =>
+        {
+            Report(p);
+            p.Schedule("often", cron, "Etc/UTC").Starts("report", new Note(text)).OnSites("customers");
+        };
+        await using var lab = await JobLab.CreateAsync(postgres, Build("0 * * * *", "old"));
+        // Less than two minutes before the first due time, or the jump of the clock would make the old one look gone.
+        await AddClockAsync(lab, "2027-05-05T09:58:30Z");
+        var old = await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" });
+        // Its first sign has the real clock, from the default of the column. Beside the one of this test it would look long gone.
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE definition_seen_at = '2027-05-05T09:58:30Z'")));
+        await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog", Register = Build("30 * * * *", "new") });
+        await SetAsync("2027-05-05T10:00:01Z", "2027-05-05T11:00Z");
+        Assert.Equal(["old"], await lab.ListAsync("SELECT input->>'text' FROM portaqor.job"));
+        await old.StopAsync();
+        // Two minutes after the last sign of the old one the new definition takes over.
+        await SetAsync("2027-05-05T10:29Z", "2027-05-05T10:30Z");
+        await SetAsync("2027-05-05T10:30:01Z", "2027-05-05T11:30Z");
+        Assert.Equal(["old", "new"], await lab.ListAsync("SELECT input->>'text' FROM portaqor.job ORDER BY id"));
+
+        async Task SetAsync(string clock, string next)
+        {
+            await lab.ExecuteAsync("UPDATE fake.clock SET value = $1::text::timestamptz", clock);
+            await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = $1::text::timestamptz", next)));
+        }
+    }
+
+    [Fact]
+    public async Task Every_kind_of_originator_appears_in_job_log_and_audit()
+    {
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            p.Job<Note, Answer>("any").WithoutRecord("test").Allow(Rule.Any(Rule.SignedIn(), Rule.Systems())).Handle(Show);
+            p.Job<Note, Answer>("form").WithoutRecord("test").Allow(Rule.Custom<QueueTests.Evaluator>()).StartableByPages().Public(new PublicLimits(64, 30, 10, 10), input => input.Text).Handle(Show);
+            p.Schedule("often", "* * * * *", "Etc/UTC").Starts("any", new Note("schedule")).OnSites("customers", "partners");
+
+            Task<Answer> Show(JobContext c, Note input, CancellationToken cancellationToken)
+            {
+                seen.Enqueue($"{input.Text}: {c.Originator.Kind} {c.Originator.Name} {string.Join(',', c.Sites.Select(site => site.Name))}");
+                return Task.FromResult(new Answer(""));
+            }
+        });
+        await AddClockAsync(lab, "2027-05-05T10:00:30Z");
+        var instance = await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" });
+        var contact = Guid.NewGuid();
+        await instance.StartJobAsync("any", new Note("contact"), contact);
+        await instance.StartJobAsync("any", new Note("system"), instance.Call(originator: new Originator(OriginatorKind.System, Name: "billing")));
+        await instance.StartJobAsync("form", new Note("visitor"), instance.Call(key: new byte[32]));
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T10:01:01Z'");
+        await Eventually.PassesAsync(async () => Assert.Equal(4L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'succeeded'")));
+
+        Assert.Equal(["contact: Contact  customers", "schedule: Schedule often customers,partners", "system: System billing customers", "visitor: Visitor  customers"], seen.Order());
+        string[] expected = [$"contact {contact} -", "schedule - often", "system - billing", "visitor - -"];
+        Assert.Equal(expected, await lab.ListAsync("SELECT originator_kind, contact_id, originator_name FROM portaqor.job ORDER BY 1"));
+        Assert.Equal(expected, await lab.ListAsync("SELECT originator_kind, contact_id, originator_name FROM portaqor.audit_entry ORDER BY 1"));
+        Assert.Equal(["any", "any", "any", "form"], lab.Journal.Select(entry => entry.Work["job ".Length..]).Order());
+    }
+}

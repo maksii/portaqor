@@ -1,0 +1,433 @@
+using System.Net;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Portaqor.Calls;
+using Portaqor.Configuration;
+using Portaqor.Scry;
+using Portaqor.Threshold;
+
+namespace Portaqor.Echo;
+
+/// <summary>What a page that opens a stream, or asks once, can rely on.</summary>
+/// <param name="Mark">Names the history of the positions.</param>
+/// <param name="Position">Every event up to here can be read from the database, and every later one will be delivered.</param>
+/// <param name="IsDelayed">Events are late at the moment.</param>
+internal sealed record EventState(string Mark, EventPosition Position, bool IsDelayed);
+
+/// <summary>
+/// All open streams of this instance: their limits, their topics, and the delivery of events. Singleton, safe for concurrent use. One lock protects
+/// everything, and nothing waits while it is held.
+/// </summary>
+internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites, IRedactor redactor, TimeProvider time, ILogger<LiveStreams> logger)
+{
+    /// <summary>
+    /// A stream is checked this often, so that the check ends before <see cref="MostAge"/>.
+    /// </summary>
+    public static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(28);
+
+    /// <summary>
+    /// A permission counts this long after the question about it. Facts were at most as old then, so access ends within 60 seconds. After it
+    /// events wait for the next answer.
+    /// </summary>
+    public static readonly TimeSpan MostAge = TimeSpan.FromSeconds(30);
+
+    /// <summary>When the last answer was that nobody knows. The events then wait for the next one.</summary>
+    private static readonly TimeSpan CheckAgain = TimeSpan.FromSeconds(10);
+
+    /// <summary>Seconds between two signs of life of one stream.</summary>
+    public const int BeatEvery = 15;
+
+    /// <summary>
+    /// After this many deliveries the reader pauses. Thousands of streams that wake up at once would slow down every other call, and a
+    /// stream gets time to write before its queue is full.
+    /// </summary>
+    private const int Slice = 100;
+
+    private static readonly TimeSpan SlicePause = TimeSpan.FromMilliseconds(5);
+
+    private readonly Lock _lock = new();
+    private readonly HashSet<LiveStream> _streams = [];
+    private readonly Dictionary<(SiteRuntime Site, string Originator), Receiver> _receivers = [];
+    private readonly Dictionary<string, List<LiveStream>> _topics = new(StringComparer.Ordinal);
+    private EventState? _state;
+    private bool _isStopping;
+    private int _beat;
+    private int _delivered;
+
+    private LiveSettings Limits => settings.Live;
+
+    /// <summary>Null until the reader has found its start.</summary>
+    public EventState? State
+    {
+        get
+        {
+            lock (_lock) return _state;
+        }
+    }
+
+    public int Count
+    {
+        get
+        {
+            lock (_lock) return _streams.Count;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Pages
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Takes a place for a stream, before any query. <see cref="ErrorCode.Limited"/> when the caller has too many, and
+    /// <see cref="ErrorCode.Unavailable"/> when the instance has.
+    /// </summary>
+    public LiveStream Open(HttpContext http, CallState call, IReadOnlyList<FollowedTopic> topics, DateTimeOffset? expiresAt)
+    {
+        var visitor = call.IsPublic ? VisitorAddress.Of(call) : null;
+        var lifetime = expiresAt - time.GetUtcNow() is { } rest && rest < Limits.StreamDuration ? rest : Limits.StreamDuration;
+        lock (_lock)
+        {
+            if (_isStopping || _state is null) throw Refuse(ErrorCode.Unavailable, "The instance is starting or stopping.");
+            ThrowIfFull(call.Site, visitor);
+            var key = (call.Site, OriginatorText.Of(call));
+            if (!_receivers.TryGetValue(key, out var receiver)) receiver = new Receiver(call.Site, call.Originator, call.Start.VisitorKeyHash);
+            if (receiver.Streams.Count >= Limits.StreamsPerContact) throw Refuse(ErrorCode.Limited, "The caller has too many open streams.");
+            if (receiver.Streams.SelectMany(stream => stream.Topics).Concat(topics).Select(topic => topic.Question).Where(question => question != Question.AboutContact).Distinct().Count()
+                > Limits.TopicsPerContact)
+                throw Refuse(ErrorCode.Limited, "The caller follows too many topics.");
+
+            var now = time.GetTimestamp();
+            if (receiver.Streams.Count == 0)
+            {
+                _receivers.Add(key, receiver);
+                receiver.AnsweredAt = now;
+                // After a restart all pages come at once. Their checks are spread over the whole time.
+                receiver.CheckAt = now + Ticks(CheckEvery * Random.Shared.NextDouble());
+            }
+
+            var stream = new LiveStream(http, receiver, topics, visitor) { EndsAt = now + Ticks(lifetime), Beat = _streams.Count % BeatEvery };
+            receiver.Streams.Add(stream);
+            _streams.Add(stream);
+            LiveMetrics.Streams.Add(1, LiveMetrics.TagsOf(call.Site));
+            return stream;
+        }
+    }
+
+    /// <summary>
+    /// Starts the delivery with the first answers. The page gets everything after its last position, or everything from now on.
+    /// </summary>
+    /// <param name="stream">From <see cref="Open"/>.</param>
+    /// <param name="answers">One for each topic. Refused topics leave the stream.</param>
+    /// <param name="after">The position as the page sent it.</param>
+    /// <param name="refused">Places in the request of the page.</param>
+    /// <returns>What the page gets at once.</returns>
+    public IReadOnlyList<Frame> Begin(LiveStream stream, IReadOnlyDictionary<Question, TopicAnswer> answers, string? after, IReadOnlyList<int> refused)
+    {
+        lock (_lock)
+        {
+            var (mark, now, isDelayed) = _state!;
+            var isLost = !EventPosition.TryRead(after, mark, out var position) && after is not null;
+            var from = position ?? now;
+            stream.Topics = [.. stream.Topics.Where(topic => answers[topic.Question].Answer is not ScopeAnswer.Refused)];
+            foreach (var topic in stream.Topics) topic.HeldFrom = from;
+            stream.HasBegun = true;
+            Apply(stream, answers, isFirst: true);
+            if (isDelayed) Send(stream, Frame.Delayed);
+            if (stream.Topics.Count == 0) End(stream, Frame.EndOfPermission);
+            if (_isStopping) End(stream, Frame.EndForRestart);
+            // Some rule did not answer in time. It is asked again at once, and the page has its stream already.
+            if (IsOpen(answers)) stream.Receiver.CheckAt = time.GetTimestamp();
+            var ready = Frame.Ready(mark, from, refused);
+            return isLost ? [ready, Frame.Lost(mark, from)] : [ready];
+        }
+    }
+
+    /// <summary>Frees the place at once.</summary>
+    public void Remove(LiveStream stream)
+    {
+        lock (_lock)
+        {
+            if (!_streams.Remove(stream)) return;
+            foreach (var topic in stream.Topics) Unfollow(stream, topic);
+            var receiver = stream.Receiver;
+            receiver.Streams.Remove(stream);
+            if (receiver.Streams.Count == 0) _receivers.Remove((receiver.Site, OriginatorText.Of(receiver.Originator, receiver.VisitorKeyHash)));
+        }
+
+        LiveMetrics.Streams.Add(-1, LiveMetrics.TagsOf(stream.Receiver.Site));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Reader
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The reader has found its start, or a new history after a restore or a failover. Then nobody can tell what the open pages missed.
+    /// </summary>
+    public async Task RestartAsync(string mark, EventPosition position, CancellationToken cancellationToken)
+    {
+        LiveStream[] receivers;
+        lock (_lock)
+        {
+            _state = new EventState(mark, position, _state?.IsDelayed ?? false);
+            receivers = Begun();
+            foreach (var stream in receivers)
+            {
+                if (stream.Topics.All(topic => topic.HeldFrom is null)) continue;
+                foreach (var topic in stream.Topics.Where(topic => topic.HeldFrom is not null)) topic.HeldFrom = position;
+                Send(stream, CatchUpOf(stream, [], position));
+            }
+        }
+
+        await SendAsync(receivers, Frame.Lost(mark, position), cancellationToken);
+    }
+
+    /// <summary>Sends events to the streams that follow their topics, in their order.</summary>
+    public async Task DeliverAsync(IReadOnlyList<StoredEvent> events, CancellationToken cancellationToken)
+    {
+        foreach (var stored in events)
+        {
+            LiveStream[]? receivers;
+            string mark;
+            lock (_lock)
+            {
+                // Whoever follows the topic from now on gets this event from the database, or sees its effect in the current state.
+                _state = _state! with { Position = stored.Position };
+                mark = _state.Mark;
+                receivers = _topics.TryGetValue(stored.Topic, out var followers) ? [.. followers] : null;
+            }
+
+            if (receivers is null) continue;
+            // The followers of a topic are all of one portal.
+            LiveMetrics.Delay.Record(stored.Age.TotalSeconds, LiveMetrics.TagsOf(receivers[0].Receiver.Site));
+            if (Frame.Of(stored, mark, logger, redactor) is { } frame) await SendAsync(receivers, frame, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Events are late, or no longer. While they are, pages ask for their state by themselves; the next <c>ready</c> ends that.
+    /// </summary>
+    public async Task SetDelayedAsync(bool isDelayed, CancellationToken cancellationToken)
+    {
+        LiveStream[] receivers;
+        EventState state;
+        lock (_lock)
+        {
+            if (_state is null || _state.IsDelayed == isDelayed) return;
+            _state = state = _state with { IsDelayed = isDelayed };
+            receivers = Begun();
+        }
+
+        if (isDelayed) EchoLog.Delayed(logger, (int)EventReader.MostDelay.TotalSeconds);
+        else EchoLog.InTime(logger);
+        await SendAsync(receivers, isDelayed ? Frame.Delayed : Frame.Ready(state.Mark, state.Position, []), cancellationToken);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Watch
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Once a second: ends streams whose time is over, sends the signs of life, holds what was not checked in
+    /// time, and returns who must be checked now.
+    /// </summary>
+    public IReadOnlyList<Receiver> Tick()
+    {
+        var due = new List<Receiver>();
+        lock (_lock)
+        {
+            var now = time.GetTimestamp();
+            _beat = (_beat + 1) % BeatEvery;
+            foreach (var stream in _streams)
+            {
+                if (!stream.HasBegun) continue;
+                else if (now >= stream.EndsAt) End(stream, Frame.EndOfTime);
+                else if (stream.Beat == _beat) Send(stream, Frame.Alive);
+            }
+
+            foreach (var receiver in _receivers.Values)
+            {
+                if (time.GetElapsedTime(receiver.AnsweredAt, now) >= MostAge) Hold(receiver);
+                if (receiver.IsChecking || now < receiver.CheckAt) continue;
+                receiver.IsChecking = true;
+                receiver.CheckAt = now + Ticks(CheckEvery);
+                due.Add(receiver);
+            }
+        }
+
+        return due;
+    }
+
+    /// <summary>What the streams of a receiver follow, each topic once.</summary>
+    public IReadOnlyCollection<Question> QuestionsOf(Receiver receiver)
+    {
+        lock (_lock) return receiver.Streams.Where(stream => stream.HasBegun).SelectMany(stream => stream.Topics).Select(topic => topic.Question).ToHashSet();
+    }
+
+    /// <summary>Uses the answers of a check that began at <paramref name="askedAt"/>.</summary>
+    public void Apply(Receiver receiver, IReadOnlyDictionary<Question, TopicAnswer> answers, long askedAt)
+    {
+        lock (_lock)
+        {
+            receiver.IsChecking = false;
+            receiver.AnsweredAt = askedAt;
+            if (IsOpen(answers)) receiver.CheckAt = time.GetTimestamp() + Ticks(CheckAgain);
+            foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun)) Apply(stream, answers, isFirst: false);
+        }
+    }
+
+    /// <summary>The instance stops. Pages open their streams again elsewhere.</summary>
+    public void EndAll()
+    {
+        lock (_lock)
+        {
+            _isStopping = true;
+            foreach (var stream in Begun()) End(stream, Frame.EndForRestart);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Under the lock
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    private void ThrowIfFull(SiteRuntime site, IPAddress? visitor)
+    {
+        var (ofSite, ofVisitors, ofAddress) = (0, 0, 0);
+        foreach (var stream in _streams)
+        {
+            if (stream.Receiver.Site == site) ofSite++;
+            if (stream.Visitor is null) continue;
+            ofVisitors++;
+            if (stream.Visitor.Equals(visitor)) ofAddress++;
+        }
+
+        if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
+        // One busy portal must leave places for the others, as with jobs.
+        if (sites.Sites.Count > 1 && ofSite >= Share(75)) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
+        if (visitor is null) return;
+        if (ofAddress >= Limits.StreamsPerVisitorAddress) throw Refuse(ErrorCode.Limited, "The address of the visitor has too many open streams.");
+        if (ofVisitors >= Share(settings.Limits.PublicCapacityPercent)) throw Refuse(ErrorCode.Unavailable, "Visitors have too many open streams.");
+
+        int Share(int percent) => Math.Max(1, (int)((long)Limits.StreamsPerInstance * percent / 100));
+    }
+
+    private void Apply(LiveStream stream, IReadOnlyDictionary<Question, TopicAnswer> answers, bool isFirst)
+    {
+        List<FollowedTopic>? allowed = null;
+        var isHeldNow = false;
+        foreach (var topic in stream.Topics)
+        {
+            // Without an answer the topic is younger than the question.
+            if (!answers.TryGetValue(topic.Question, out var answer)) continue;
+            switch (answer.Answer)
+            {
+                case ScopeAnswer.Allowed when topic.HeldFrom is not null:
+                    topic.Address = answer.Address;
+                    (allowed ??= []).Add(topic);
+                    break;
+                case ScopeAnswer.Allowed:
+                    break;
+                case ScopeAnswer.Unknown:
+                    isHeldNow |= Hold(stream, topic);
+                    break;
+                default:
+                    // The page opens its stream again and learns which topic was refused.
+                    End(stream, Frame.EndOfPermission);
+                    return;
+            }
+        }
+
+        if (allowed is null)
+        {
+            if (isHeldNow || isFirst) Send(stream, CatchUpOf(stream, [], _state!.Position));
+            return;
+        }
+
+        var from = allowed.Min(topic => topic.HeldFrom!.Value);
+        foreach (var topic in allowed) Follow(stream, topic);
+        Send(stream, CatchUpOf(stream, [.. allowed.Select(topic => topic.Address!)], from, isFirst));
+    }
+
+    private void Hold(Receiver receiver)
+    {
+        foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun))
+        {
+            var isHeldNow = false;
+            foreach (var topic in stream.Topics) isHeldNow |= Hold(stream, topic);
+            if (isHeldNow) Send(stream, CatchUpOf(stream, [], _state!.Position));
+        }
+    }
+
+    /// <summary>
+    /// The topic gets no events for now, and its place among them is kept. Later the page gets everything after it, as when it opens a stream.
+    /// </summary>
+    private bool Hold(LiveStream stream, FollowedTopic topic)
+    {
+        if (topic.HeldFrom is not null) return false;
+        Unfollow(stream, topic);
+        topic.HeldFrom = _state!.Position;
+        return true;
+    }
+
+    private CatchUp CatchUpOf(LiveStream stream, string[] topics, EventPosition from, bool isFirst = false) => new()
+    {
+        Mark = _state!.Mark,
+        Topics = topics,
+        From = from,
+        To = _state.Position,
+        Safe = stream.Topics.Min(topic => topic.HeldFrom),
+        IsFirst = isFirst,
+    };
+
+    private void Follow(LiveStream stream, FollowedTopic topic)
+    {
+        topic.HeldFrom = null;
+        if (!_topics.TryGetValue(topic.Address!, out var followers)) _topics.Add(topic.Address!, followers = new List<LiveStream>(1));
+        followers.Add(stream);
+    }
+
+    private void Unfollow(LiveStream stream, FollowedTopic topic)
+    {
+        if (topic.Address is null || topic.HeldFrom is not null || !_topics.TryGetValue(topic.Address, out var followers)) return;
+        followers.Remove(stream);
+        if (followers.Count == 0) _topics.Remove(topic.Address);
+    }
+
+    private static bool IsOpen(IReadOnlyDictionary<Question, TopicAnswer> answers) => answers.Values.Any(answer => answer.Answer is ScopeAnswer.Unknown);
+
+    private LiveStream[] Begun() => [.. _streams.Where(stream => stream.HasBegun)];
+
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    private async Task SendAsync(LiveStream[] receivers, StreamItem item, CancellationToken cancellationToken)
+    {
+        foreach (var stream in receivers)
+        {
+            Send(stream, item);
+            if (++_delivered % Slice == 0) await Task.Delay(SlicePause, time, cancellationToken);
+        }
+    }
+
+    private void Send(LiveStream stream, StreamItem item)
+    {
+        if (!stream.TryAdd(item)) AbortSlow(stream);
+    }
+
+    private void End(LiveStream stream, Frame reason)
+    {
+        if (!stream.TryEnd(reason)) AbortSlow(stream);
+    }
+
+    private void AbortSlow(LiveStream stream)
+    {
+        if (!stream.TryAbort()) return;
+        var receiver = stream.Receiver;
+        var originator = OriginatorText.Of(receiver.Originator, receiver.VisitorKeyHash);
+        EchoLog.SlowReader(logger, receiver.Site.Environment.Name, receiver.Site.Name, originator);
+        LiveMetrics.SlowReaders.Add(1, LiveMetrics.TagsOf(stream.Receiver.Site));
+    }
+
+    private long Ticks(TimeSpan duration) => (long)(duration.TotalSeconds * time.TimestampFrequency);
+
+    private static PortaqorException Refuse(ErrorCode code, string reason) => new(code, reason) { RetryAfter = TimeSpan.FromSeconds(5) };
+}

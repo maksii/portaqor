@@ -1,0 +1,161 @@
+{
+  "scenario": "jobstress",
+  "time": "2026-12-26T08:18:29.1108816+00:00",
+  "commit": "58bed5f",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "500",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "15s",
+    "duration": "60s",
+    "sites": "1",
+    "pg.track_commit_timestamp": "on",
+    "pg.shared_preload_libraries": "pg_stat_statements",
+    "rate": "100",
+    "peak": "1500",
+    "base": "40s",
+    "ramp": "20s",
+    "hold": "40s",
+    "back": "100s",
+    "env.Perf__RecordStarts": "true",
+    "env.Portaqor__Limits__PerMinute": "100000"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 45678
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 543,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "jobs.accepted",
+      "value": 37059,
+      "unit": "jobs",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "jobs.limited",
+      "value": 52500,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "jobs.refused",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "jobs.lost",
+      "value": 0,
+      "unit": "jobs",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "jobs.twice",
+      "value": 0,
+      "unit": "jobs",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "jobs.capacity",
+      "value": 596.2,
+      "unit": "jobs/s",
+      "better": "higher",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "start.p95.calm",
+      "value": 7.9,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "start.p95.worst",
+      "value": 47963.9,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery.start",
+      "value": 20,
+      "unit": "s",
+      "better": "lower",
+      "target": 60,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery.call",
+      "value": 10,
+      "unit": "s",
+      "better": "lower",
+      "target": 60,
+      "slack": 10,
+      "missesTarget": false
+    }
+  ]
+}

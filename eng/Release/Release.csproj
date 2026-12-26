@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The release checks. eng/check.sh runs them, and tests/Portaqor.Tests proves that each of them can fail. Never shipped. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Portaqor.Release</AssemblyName>
+    <RootNamespace>Portaqor.Release</RootNamespace>
+  </PropertyGroup>
+</Project>

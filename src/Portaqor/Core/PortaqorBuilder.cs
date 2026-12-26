@@ -1,0 +1,269 @@
+using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Definitions;
+
+namespace Portaqor;
+
+/// <summary>A group of registrations, so a large consumer can keep each area in its own class.</summary>
+public interface IPortaqorModule
+{
+    /// <summary>Registers this module's operations, jobs and other items.</summary>
+    void Register(PortaqorBuilder p);
+}
+
+/// <summary>
+/// Everything a consumer registers. What is not registered does not exist. Startup checks all registrations together and
+/// lists every error. Evaluators, handlers and bot checks named here are created by dependency injection for each call and
+/// need no registration of their own.
+/// </summary>
+public sealed class PortaqorBuilder
+{
+    internal PortaqorBuilder(IServiceCollection services) => Services = services;
+
+    // What was registered, in order. RegistrationsBuilder judges it when the configuration is complete.
+    internal List<CallDraft> Calls { get; } = [];
+
+    internal List<ScopeDraft> Scopes { get; } = [];
+
+    internal List<ScheduleDraft> Schedules { get; } = [];
+
+    internal List<CallerDraft> Callers { get; } = [];
+
+    internal List<CatchUpDraft> CatchUps { get; } = [];
+
+    internal List<(string Name, Type Type, string[] Scopes)> Messages { get; } = [];
+
+    internal List<(string Name, Type Type, string Scope, TimeSpan ExpiresAfter)> States { get; } = [];
+
+    internal List<(string Name, ServiceSignIn SignIn)> OutsideServices { get; } = [];
+
+    internal List<(string Type, Type Payload)> Webhooks { get; } = [];
+
+    internal List<(string Name, int MaxLength, string? Pattern, bool MayContainIds)> InformationFields { get; } = [];
+
+    internal List<StampDefinition> Stamps { get; } = [];
+
+    internal List<Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>>> TokenSources { get; } = [];
+
+    /// <summary>Set by the administration package. Its settings are then required.</summary>
+    internal bool HasAdmin { get; set; }
+
+    /// <summary>The host's services, for a module's own classes.</summary>
+    public IServiceCollection Services { get; }
+
+    /// <summary>Registers a module.</summary>
+    public PortaqorBuilder Add<TModule>() where TModule : IPortaqorModule, new()
+    {
+        new TModule().Register(this);
+        return this;
+    }
+
+    /// <summary>
+    /// Required, once. Supplies tokens for Dataverse, for example from a managed identity or a certificate. Portaqor caches
+    /// each token until shortly before it expires.
+    /// </summary>
+    public PortaqorBuilder DataverseToken(
+        Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
+    {
+        ArgumentNullException.ThrowIfNull(getToken);
+        TokenSources.Add(getToken);
+        return this;
+    }
+
+    /// <summary>
+    /// Declares a field of additional information that pages may send with any call. A call with an undeclared, too long or
+    /// badly formed field is refused as <c>invalid</c>.
+    /// </summary>
+    /// <param name="name">Field name, as handlers find it in <see cref="PortaqorContext.Information"/>.</param>
+    /// <param name="maxLength">Longest accepted value.</param>
+    /// <param name="pattern">
+    /// Optional regular expression that the whole value must match. It runs without backtracking, so look-around and back references
+    /// are not possible.
+    /// </param>
+    /// <param name="mayContainIds">
+    /// Keeps GUIDs in the value. Without it each one becomes <c>{id}</c>, because an ID that arrives here was never checked.
+    /// </param>
+    public PortaqorBuilder AdditionalInformation(
+        string name, int maxLength, [StringSyntax(StringSyntaxAttribute.Regex)] string? pattern = null, bool mayContainIds = false)
+    {
+        InformationFields.Add((name, maxLength, pattern, mayContainIds));
+        return this;
+    }
+
+    /// <summary>
+    /// Fills columns with the originator whenever Portaqor writes a row of this table, also through
+    /// <see cref="PortaqorContext.AsApplication"/>. A contact lookup receives the contact, or stays empty when nobody is signed
+    /// in. A text column receives the originator as text, such as <c>contact:{id}</c> or <c>system:erp</c>.
+    /// </summary>
+    /// <param name="table">Logical name of the table.</param>
+    /// <param name="onCreate">Column filled when a row is created.</param>
+    /// <param name="onUpdate">
+    /// Column filled when a row is created or updated. Startup refuses a column that decides access.
+    /// </param>
+    public PortaqorBuilder StampOriginator(string table, string? onCreate = null, string? onUpdate = null)
+    {
+        Stamps.Add(new StampDefinition(table, onCreate, onUpdate));
+        return this;
+    }
+
+    /// <summary>
+    /// Registers an operation, called with <c>POST /v1/{site}/operations/{name}</c>. The result type
+    /// <see cref="OutgoingFile"/> makes it return a file, and <see cref="None"/> an empty object.
+    /// </summary>
+    /// <remarks>
+    /// Properties of <typeparamref name="TInput"/> are the accepted fields; an unknown field is refused. Validation
+    /// attributes such as <c>[StringLength]</c> are checked before the rule.
+    /// </remarks>
+    public OperationStart<TInput, TResult> Operation<TInput, TResult>(string name) where TInput : class
+    {
+        var draft = new CallDraft(this, DraftKind.Operation, name) { InputType = typeof(TInput), ResultType = typeof(TResult) };
+        Calls.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>Registers a job type.</summary>
+    /// <param name="name">Name used to start it.</param>
+    /// <param name="version">
+    /// Version of the input. Raise it when stored input can no longer be read, and add
+    /// <see cref="JobBuilder{TContext,TInput,TResult}.FromVersion"/>.
+    /// </param>
+    public JobStart<TInput, TResult> Job<TInput, TResult>(string name, int version = 1) where TInput : class
+    {
+        var draft = new CallDraft(this, DraftKind.Job, name) { InputType = typeof(TInput), ResultType = typeof(TResult), Version = version };
+        Calls.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>Starts a job at the times of a five-field cron expression.</summary>
+    /// <param name="name">Name shown to staff, and the name of the originator.</param>
+    /// <param name="cron">Five-field cron expression.</param>
+    /// <param name="timeZone">IANA time zone, such as <c>Europe/Kyiv</c>.</param>
+    public ScheduleBuilder Schedule(string name, string cron, string timeZone)
+    {
+        var draft = new ScheduleDraft(name, cron, timeZone);
+        Schedules.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>
+    /// Registers the notes of a table's rows as files: the operations <c>{name}.list</c>, <c>.upload</c>, <c>.download</c>,
+    /// <c>.replace</c> and <c>.delete</c>, as far as <see cref="FilesBuilder.Can"/> allows them.
+    /// </summary>
+    public FilesBuilder Files(string name, string table)
+    {
+        var draft = new CallDraft(this, DraftKind.Files, name) { Table = table, Target = TargetKind.Record };
+        Calls.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>Registers something pages can follow in the live stream, such as one record.</summary>
+    public ScopeBuilder Scope(string name)
+    {
+        var draft = new ScopeDraft(name);
+        Scopes.Add(draft);
+        return new(this, draft);
+    }
+
+    /// <summary>
+    /// Registers a message type for pages. The properties of <typeparamref name="TMessage"/> are what the page receives.
+    /// </summary>
+    /// <param name="name">Type name in the stream.</param>
+    /// <param name="scopes">
+    /// Scopes it may be sent to; the scope's rule is checked for each receiver. Without a scope it can be sent only to one
+    /// contact.
+    /// </param>
+    public PortaqorBuilder Message<TMessage>(string name, params string[] scopes) where TMessage : class
+    {
+        Messages.Add((name, typeof(TMessage), scopes));
+        return this;
+    }
+
+    /// <summary>
+    /// Registers temporary state shared by the pages that follow a scope, such as presence. The scope's rule decides who sees
+    /// it. Only handlers change it.
+    /// </summary>
+    public PortaqorBuilder State<TValue>(string name, string scope, TimeSpan expiresAfter) where TValue : class
+    {
+        States.Add((name, typeof(TValue), scope, expiresAfter));
+        return this;
+    }
+
+    /// <summary>
+    /// Registers a system that calls Portaqor. Its credential is the rule for its events: whoever proves to be this caller may
+    /// send every event registered on it, and nothing else. Secrets are read from <c>Portaqor:Callers:{name}</c>, where two can
+    /// be active at once.
+    /// </summary>
+    public CallerBuilder Caller(string name, CallerSignIn signIn)
+    {
+        ArgumentNullException.ThrowIfNull(signIn);
+        var draft = new CallerDraft(this, name, signIn);
+        Callers.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>
+    /// Registers an outside service for <see cref="PortaqorContext.Service"/>. Address, secrets, limits and permission to use
+    /// private network addresses are read from <c>Portaqor:Services:{name}</c>.
+    /// </summary>
+    public PortaqorBuilder Service(string name, ServiceSignIn signIn)
+    {
+        ArgumentNullException.ThrowIfNull(signIn);
+        signIn.Register?.Invoke(Services);
+        OutsideServices.Add((name, signIn));
+        return this;
+    }
+
+    /// <summary>
+    /// Registers an outgoing webhook type. Receivers are read from <c>Portaqor:WebhookEndpoints</c>. Each type
+    /// <typeparamref name="TPayload"/> can be registered once.
+    /// </summary>
+    public PortaqorBuilder Webhook<TPayload>(string type) where TPayload : class
+    {
+        Webhooks.Add((type, typeof(TPayload)));
+        return this;
+    }
+
+    /// <summary>
+    /// Registers a job that reads a table's changes, including deletions, and so finds what a missed webhook did not report.
+    /// The table needs change tracking.
+    /// </summary>
+    public CatchUpBuilder CatchUp(string name, string table)
+    {
+        var draft = new CatchUpDraft(this, name, table);
+        CatchUps.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>Registers the evaluators of a rule for dependency injection.</summary>
+    internal Rule Use(Rule rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        foreach (var custom in rule.SelfAndParts().OfType<CustomRule>()) custom.Register(Services);
+        return rule;
+    }
+}
+
+/// <summary>What a Dataverse token is needed for.</summary>
+/// <param name="Environment">Name of the Dataverse environment.</param>
+/// <param name="Url">Address of the environment. The scope is <c>{Url}/.default</c>.</param>
+/// <param name="Purpose">Which of the two application users is needed.</param>
+public sealed record DataverseTokenRequest(string Environment, Uri Url, DataversePurpose Purpose);
+
+/// <summary>The two application users of an environment.</summary>
+public enum DataversePurpose
+{
+    /// <summary>Calls from pages and from Portaqor itself.</summary>
+    Pages,
+
+    /// <summary>Jobs, including incoming events and catch-up.</summary>
+    Jobs,
+}
+
+/// <summary>A bearer token for Dataverse.</summary>
+/// <param name="Value">The token.</param>
+/// <param name="ExpiresOn">When it ends.</param>
+public sealed record DataverseToken(string Value, DateTimeOffset ExpiresOn)
+{
+    /// <summary>Hides the token, so that it cannot reach a log by accident.</summary>
+    public override string ToString() => $"Dataverse token, ends {ExpiresOn:u}";
+}

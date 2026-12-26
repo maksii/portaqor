@@ -1,0 +1,41 @@
+# One address cannot take every connection: at most 1,000 requests of it are served at a time, streams included, and a connection that has not
+# said what it wants is closed soon. Over HTTP/2 each request that runs counts, not each connection.
+limit_conn_zone $binary_remote_addr zone=per_address:10m;
+
+server {
+    listen ${PROXY_PORT} ssl;
+    ${PROXY_LISTEN_IPV6}
+    # Over HTTP/1.1 a browser opens about six connections to one server, and each visible tab holds one with its stream, so the seventh call of a
+    # user with many tabs would wait. Over HTTP/2 all of it shares one connection, with up to 128 requests at a time.
+    http2 on;
+    # An error line of nginx repeats the whole request, with its query, which can hold a sign-in code or a token that somebody sent by mistake.
+    # So only failures of nginx itself are written there. The access log (nginx.conf) shows each request without its query, with its status.
+    error_log /var/log/nginx/error.log crit;
+    ssl_certificate /certificates/tls.crt;
+    ssl_certificate_key /certificates/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+    client_header_timeout 10s;
+    limit_conn per_address 1000;
+    limit_conn_status 429;
+    # No limit here: the product refuses a body that is larger than the call takes, with an answer that the page can read, whatever
+    # Portaqor:Files:MaxMb says. Nothing is stored here, because request buffering is off below.
+    client_max_body_size 0;
+
+    location / {
+        proxy_pass http://${PROXY_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        # The browser is the first hop, so whatever it sends in this header is replaced.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        # A stream stays open for Live:StreamDuration, and a large upload takes long. Portaqor has its own time limits.
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        proxy_request_buffering off;
+        # And no answer in a file. Else the proxy takes a large answer from the host at once, up to a gigabyte of it for each request, however
+        # slowly the caller takes it, and the bounds of the host on waiting answers count for nothing. It keeps a few small buffers in memory.
+        proxy_max_temp_file_size 0;
+    }
+}

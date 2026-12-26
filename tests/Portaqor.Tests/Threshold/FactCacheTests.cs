@@ -1,0 +1,339 @@
+using Microsoft.Extensions.Time.Testing;
+using Portaqor.TestKit;
+using Portaqor.Threshold;
+
+namespace Portaqor.Tests.Threshold;
+
+/// <summary>Facts and their age.</summary>
+public sealed class FactCacheTests
+{
+    private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+    private readonly List<string[]> _loads = [];
+
+    /// <summary>What Dataverse says now, and what happens while it answers.</summary>
+    private Func<IReadOnlyList<string>, CancellationToken, Task<Dictionary<string, Fact<int>>>> _source = null!;
+
+    private int _truth = 1;
+
+    public FactCacheTests() => _source = (keys, _) => Task.FromResult(Truth(keys));
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private Dictionary<string, Fact<int>> Truth(IReadOnlyList<string> keys) => keys.ToDictionary(key => key, _ => new Fact<int>(_truth));
+
+    private FactCache<string, int> Cache(long capacity = 1000) => new(_time, capacity, _ => 1, async (keys, _, cancellationToken) =>
+    {
+        lock (_loads) _loads.Add([.. keys]);
+        return await _source(keys, cancellationToken);
+    });
+
+    private static async Task<int> GetAsync(FactCache<string, int> cache, TimeSpan? maxAge = null, string key = "ada", CancellationToken? token = null) =>
+        (await cache.GetAsync(key, maxAge ?? Minute, DataversePurpose.Pages, token ?? Token)).Value;
+
+    [Fact]
+    public async Task A_fact_is_used_until_it_is_as_old_as_the_caller_allows()
+    {
+        var cache = Cache();
+        Assert.Equal(1, await GetAsync(cache));
+        _truth = 2;
+        _time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, await GetAsync(cache));
+        Assert.Equal(1, await GetAsync(cache, TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, await GetAsync(cache, TimeSpan.FromSeconds(4)));
+        // Whoever allows nothing always asks, and the others may use his answer.
+        _truth = 3;
+        Assert.Equal(3, await GetAsync(cache, TimeSpan.Zero));
+        Assert.Equal(3, await GetAsync(cache, TimeSpan.Zero));
+        Assert.Equal(3, await GetAsync(cache));
+        Assert.Equal(4, _loads.Count);
+        _time.Advance(Minute + TimeSpan.FromTicks(1));
+        _truth = 4;
+        Assert.Equal(4, await GetAsync(cache));
+    }
+
+    /// <summary>The answer describes the moment of the question, not the one of its arrival.</summary>
+    [Fact]
+    public async Task The_age_counts_from_before_the_request()
+    {
+        var cache = Cache();
+        _source = (keys, _) =>
+        {
+            var facts = Truth(keys);
+            _time.Advance(TimeSpan.FromSeconds(15));
+            return Task.FromResult(facts);
+        };
+        await GetAsync(cache);
+        _time.Advance(TimeSpan.FromSeconds(45));
+        Assert.Equal(1, await GetAsync(cache));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        _truth = 2;
+        Assert.Equal(2, await GetAsync(cache));
+    }
+
+    [Fact]
+    public async Task Many_callers_share_one_request_also_when_the_first_one_leaves()
+    {
+        var cache = Cache();
+        var gate = new TaskCompletionSource();
+        CancellationToken load = default;
+        _source = async (keys, token) =>
+        {
+            load = token;
+            await gate.Task.WaitAsync(token);
+            return Truth(keys);
+        };
+        using var leaving = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var first = GetAsync(cache, token: leaving.Token);
+        var others = Enumerable.Range(0, 99).Select(_ => GetAsync(cache)).ToList();
+        await Eventually.TrueAsync(() => _loads.Count == 1);
+        await leaving.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Assert.False(load.IsCancellationRequested);
+        gate.SetResult();
+        Assert.All(await Task.WhenAll(others), value => Assert.Equal(1, value));
+        Assert.Single(_loads);
+    }
+
+    /// <summary>Dataverse may never answer it, and it may long be back.</summary>
+    [Fact]
+    public async Task Nobody_joins_a_request_that_has_run_for_longer_than_a_page_waits()
+    {
+        var cache = Cache();
+        var lost = new TaskCompletionSource();
+        _source = async (keys, token) =>
+        {
+            if (_loads.Count == 1) await lost.Task.WaitAsync(token);
+            return Truth(keys);
+        };
+        var first = GetAsync(cache, TimeSpan.FromMinutes(5));
+        await Eventually.TrueAsync(() => _loads.Count == 1);
+        _time.Advance(TimeSpan.FromSeconds(31));
+
+        Assert.Equal(1, await GetAsync(cache, TimeSpan.FromMinutes(5)).WaitAsync(TimeSpan.FromSeconds(10), Token));
+
+        Assert.Equal(2, _loads.Count);
+        lost.SetResult();
+        await first;
+    }
+
+    [Fact]
+    public async Task The_request_ends_when_nobody_waits_any_more()
+    {
+        var cache = Cache();
+        var ended = new TaskCompletionSource();
+        _source = async (keys, token) =>
+        {
+            await using var registration = token.Register(ended.SetResult);
+            await Task.Delay(Timeout.Infinite, token);
+            return Truth(keys);
+        };
+        using var leaving = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var callers = Enumerable.Range(0, 3).Select(_ => GetAsync(cache, token: leaving.Token)).ToList();
+        await Eventually.TrueAsync(() => _loads.Count == 1);
+        await leaving.CancelAsync();
+        foreach (var caller in callers) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => caller);
+        await ended.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        _source = (keys, _) => Task.FromResult(Truth(keys));
+        Assert.Equal(1, await GetAsync(cache));
+    }
+
+    [Fact]
+    public async Task Failures_and_incomplete_answers_are_never_remembered()
+    {
+        var cache = Cache();
+        await GetAsync(cache);
+        _time.Advance(TimeSpan.FromMinutes(2));
+        var failures = new Queue<Func<Task<Dictionary<string, Fact<int>>>>>(
+        [
+            () => throw new PortaqorException(ErrorCode.Unavailable, "away"),
+            () => throw new InvalidOperationException("unknown"),
+            () => Task.FromException<Dictionary<string, Fact<int>>>(new TaskCanceledException()),
+            () => Task.FromResult(new Dictionary<string, Fact<int>> { ["ben"] = new(9) }),
+        ]);
+        ErrorCode?[] expected = [ErrorCode.Unavailable, null, ErrorCode.Unavailable, ErrorCode.Failed];
+        _source = (_, _) => failures.Dequeue()();
+        // The old fact is there and too old. It must not come back because the new one is missing.
+        foreach (var code in expected) Assert.Equal(code, ((await Record.ExceptionAsync(() => GetAsync(cache))) as PortaqorException)?.Code);
+        _truth = 2;
+        _source = (keys, _) => Task.FromResult(Truth(keys));
+        Assert.Equal(2, await GetAsync(cache));
+        Assert.Equal(6, _loads.Count);
+    }
+
+    /// <summary>A role is taken away while the old answer is on its way.</summary>
+    [Fact]
+    public async Task An_answer_from_before_a_change_is_never_used()
+    {
+        var cache = Cache();
+        var arrives = new TaskCompletionSource();
+        _source = async (keys, _) =>
+        {
+            var facts = Truth(keys);
+            await arrives.Task;
+            return facts;
+        };
+        var waiting = GetAsync(cache);
+        await Eventually.TrueAsync(() => _loads.Count == 1);
+        _truth = 2;
+        cache.Clear("ada");
+        // Whoever comes after the change does not join the old request either.
+        var late = GetAsync(cache);
+        await Eventually.TrueAsync(() => _loads.Count == 2);
+        arrives.SetResult();
+        Assert.Equal(2, await late);
+        Assert.Equal(2, await waiting);
+        Assert.Equal(2, await GetAsync(cache));
+    }
+
+    [Fact]
+    public async Task Facts_that_change_all_the_time_are_an_outage_and_no_endless_loop()
+    {
+        var cache = Cache();
+        _source = (keys, _) =>
+        {
+            cache.ClearAll();
+            return Task.FromResult(Truth(keys));
+        };
+        Assert.Equal(ErrorCode.Unavailable, (await Assert.ThrowsAsync<PortaqorException>(() => GetAsync(cache))).Code);
+        Assert.Equal(3, _loads.Count);
+    }
+
+    [Fact]
+    public async Task A_fact_ends_at_the_moment_when_a_grant_starts_or_ends()
+    {
+        var cache = Cache();
+        var end = _time.GetUtcNow().AddSeconds(5);
+        _source = (keys, _) => Task.FromResult(keys.ToDictionary(key => key, _ => new Fact<int>(_truth, _truth == 1 ? end : null)));
+        await GetAsync(cache);
+        _truth = 2;
+        _time.Advance(TimeSpan.FromSeconds(4.999));
+        Assert.Equal(1, await GetAsync(cache));
+        _time.Advance(TimeSpan.FromSeconds(0.001));
+        Assert.Equal(2, await GetAsync(cache));
+    }
+
+    [Fact]
+    public async Task Clearing_concerns_exactly_the_keys_that_are_meant()
+    {
+        var cache = Cache();
+        async Task<string> ReadAsync() => $"{await GetAsync(cache, key: "ada")}{await GetAsync(cache, key: "ben")}{await GetAsync(cache, key: "cleo")}";
+        await ReadAsync();
+        _truth = 2;
+        cache.Clear("ada");
+        Assert.Equal("211", await ReadAsync());
+        _truth = 3;
+        cache.ClearWhere(key => key != "ada");
+        Assert.Equal("233", await ReadAsync());
+        _truth = 4;
+        cache.ClearAll();
+        Assert.Equal("444", await ReadAsync());
+    }
+
+    /// <summary>Several facts are refreshed with one request, and somebody who asks meanwhile does not wait for it.</summary>
+    [Fact]
+    public async Task A_refresh_reads_many_facts_with_one_request()
+    {
+        var cache = Cache();
+        await GetAsync(cache, key: "ada");
+        await GetAsync(cache, key: "ben");
+        _loads.Clear();
+        _truth = 2;
+        var gate = new TaskCompletionSource();
+        _source = async (keys, _) =>
+        {
+            await gate.Task;
+            return Truth(keys);
+        };
+        var refresh = cache.RefreshAsync(["ada", "ben", "nobody asked for him"], Token);
+        Assert.Equal(1, await GetAsync(cache));
+        gate.SetResult();
+        await refresh;
+        Assert.Equal(2, await GetAsync(cache, key: "ben"));
+        Assert.Equal(["ada", "ben"], Assert.Single(_loads));
+    }
+
+    [Fact]
+    public async Task Only_facts_that_somebody_uses_are_kept_fresh_for_the_most_careful_of_them()
+    {
+        var cache = Cache();
+        await GetAsync(cache, TimeSpan.FromSeconds(60), "ada");
+        await GetAsync(cache, TimeSpan.FromSeconds(30), "ada");
+        await GetAsync(cache, TimeSpan.FromSeconds(60), "ada");
+        await GetAsync(cache, TimeSpan.Zero, "ben");
+        await GetAsync(cache, TimeSpan.FromSeconds(5), "cleo");
+        Assert.Equal([("ada", TimeSpan.FromSeconds(30))], cache.Active());
+
+        _time.Advance(TimeSpan.FromSeconds(20));
+        await GetAsync(cache, TimeSpan.FromSeconds(60), "ada");
+        Assert.Equal([("ada", TimeSpan.FromSeconds(10))], cache.Active());
+        cache.Clear("ada");
+        Assert.Equal([("ada", TimeSpan.Zero)], cache.Active());
+        _time.Advance(TimeSpan.FromSeconds(61));
+        Assert.Empty(cache.Active());
+    }
+
+    [Fact]
+    public async Task The_memory_is_bounded_and_those_who_were_asked_for_last_stay()
+    {
+        var cache = Cache(capacity: 100);
+        for (var i = 0; i < 500; i++)
+        {
+            _time.Advance(TimeSpan.FromMilliseconds(1));
+            await GetAsync(cache, key: $"{i}");
+        }
+
+        _loads.Clear();
+        for (var i = 420; i < 500; i++) await GetAsync(cache, key: $"{i}");
+        Assert.Empty(_loads);
+        await GetAsync(cache, key: "0");
+        Assert.Single(_loads);
+        Assert.True(cache.Active().Count <= 100);
+    }
+
+    /// <summary>
+    /// Threads read while the truth changes. Whoever starts after a change was announced must never see what was true before it.
+    /// </summary>
+    [Fact]
+    public async Task Nobody_sees_an_old_fact_after_a_change_was_announced()
+    {
+        var announced = 1;
+        var cache = new FactCache<string, int>(TimeProvider.System, 1000, _ => 1, async (keys, _, _) =>
+        {
+            var facts = Truth(keys);
+            await Task.Yield();
+            return facts;
+        });
+        using var end = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var stale = 0;
+        var reads = 0;
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+        {
+            while (!end.IsCancellationRequested)
+            {
+                var least = Volatile.Read(ref announced);
+                try
+                {
+                    if (await GetAsync(cache) < least) Interlocked.Increment(ref stale);
+                    Interlocked.Increment(ref reads);
+                }
+                catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
+                {
+                    // It changed three times while it was read.
+                }
+            }
+        }, Token)).ToList();
+        while (!end.IsCancellationRequested)
+        {
+            var next = Interlocked.Increment(ref _truth);
+            if (next % 3 == 0) cache.ClearAll();
+            else cache.Clear("ada");
+            Volatile.Write(ref announced, next);
+            if (next % 50 == 0) await Task.Yield();
+        }
+
+        await Task.WhenAll(readers);
+        Assert.Equal(0, stale);
+        Assert.True(reads > 1000, $"Only {reads} reads.");
+    }
+}

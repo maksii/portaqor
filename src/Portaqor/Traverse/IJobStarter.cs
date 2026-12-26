@@ -1,0 +1,97 @@
+using Portaqor.Calls;
+using Portaqor.Configuration;
+using Portaqor.Storage;
+
+namespace Portaqor.Traverse;
+
+/// <summary>Stores new jobs. Singleton, safe for concurrent use.</summary>
+internal interface IJobStarter
+{
+    /// <summary>
+    /// Adds a job to a unit of work and rings after the commit. The job exists exactly when the unit of work is stored. Nothing is
+    /// checked here: whoever calls it has evaluated the start rule and validated the input.
+    /// </summary>
+    void Add(UnitOfWork work, JobStart start);
+
+    /// <summary>
+    /// Throws <see cref="ErrorCode.Limited"/> when the originator has too many unfinished jobs. For a job that a handler starts,
+    /// before it changes anything in Dataverse. A job that a page starts uses <see cref="JobStart.CheckLimit"/> instead, which is exact.
+    /// </summary>
+    Task CheckLimitAsync(CallState call, CancellationToken cancellationToken);
+}
+
+/// <summary>A job to store.</summary>
+internal sealed record JobStart
+{
+    /// <summary>Made by the caller with <see cref="Guid.CreateVersion7()"/>, so it is known before the commit.</summary>
+    public required Guid Id { get; init; }
+
+    /// <summary>A consumer's job or one of <see cref="Definitions.WorkNames"/>.</summary>
+    public required string Type { get; init; }
+
+    public required int Version { get; init; }
+
+    public required int MaxFailures { get; init; }
+
+    /// <summary>In the order that the work sees. The job belongs to the first.</summary>
+    public required IReadOnlyList<SiteRuntime> Sites { get; init; }
+
+    public required Originator Originator { get; init; }
+
+    /// <summary>Hash of the key with which a visitor can follow the job.</summary>
+    public byte[]? VisitorKeyHash { get; init; }
+
+    public required string Reference { get; init; }
+
+    public string? TraceId { get; init; }
+
+    /// <summary>UTF-8 JSON from <c>InputContract.Write</c>.</summary>
+    public required byte[] Input { get; init; }
+
+    /// <summary>The row the job is about. Each attempt compares it with the input.</summary>
+    public RowReference? Record { get; init; }
+
+    public Guid? FileId { get; init; }
+
+    public string? EventId { get; init; }
+
+    /// <summary>
+    /// Key of a row of <c>incoming_event</c> that the same unit of work adds before. The job is then stored only when that row names
+    /// this job, so a repeated event starts nothing.
+    /// </summary>
+    public byte[]? EventKeyHash { get; init; }
+
+    public IReadOnlyDictionary<string, string> Information { get; init; } = new Dictionary<string, string>();
+
+    public TimeSpan Delay { get; init; }
+
+    /// <summary>Takes the lock and counts the unfinished jobs of the originator in the same transaction.</summary>
+    public bool CheckLimit { get; init; }
+
+    /// <summary>A job that the originator of a call starts.</summary>
+    public static JobStart For(CallState call, Definitions.JobDefinition job, object input, Guid? fileId = null) => new()
+    {
+        Id = Guid.CreateVersion7(),
+        Type = job.Name,
+        Version = job.Version,
+        MaxFailures = job.MaxFailures,
+        Sites = call.Sites,
+        Originator = call.Originator,
+        VisitorKeyHash = call.Start.VisitorKeyHash,
+        Reference = call.Reference,
+        TraceId = System.Diagnostics.Activity.Current?.TraceId.ToHexString(),
+        Input = job.Input.Write(input),
+        // A row that the rule has found belongs to this job only when the call is the one that starts it.
+        Record = job.RecordId is { } id ? new RowReference(job.Data.Table!, id(input))
+            : job.Data.Target is Definitions.TargetKind.FoundRecord && call.Definition == job && call.Row is { } row ? new RowReference(row.Table, row.Id)
+            : null,
+        FileId = fileId,
+        Information = call.Information,
+    };
+}
+
+/// <summary>Makes <see cref="PortaqorContext.Jobs"/> for a call. Singleton.</summary>
+internal interface IJobsFactory
+{
+    IJobs Create(CallState call);
+}

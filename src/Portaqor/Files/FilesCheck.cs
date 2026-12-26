@@ -1,0 +1,31 @@
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Configuration;
+using Portaqor.Definitions;
+using Portaqor.Hosting;
+
+namespace Portaqor.Files;
+
+/// <summary>Whether every accepted file could be scanned and stored.</summary>
+internal sealed class FilesCheck(IServiceProviderIsService services, PortaqorSettings settings, Registrations registrations) : IStartupCheck
+{
+    public int Order => 60;
+
+    public Task CheckAsync(StartupReport report, CancellationToken cancellationToken)
+    {
+        var files = settings.Files;
+        var isScanned = services.IsService(typeof(IFileScanner));
+        if (files.RequireScanner && !isScanned) report.Error($"Portaqor:Files:RequireScanner is set, but no {nameof(IFileScanner)} is registered.");
+        // Without a scanner the file of an operation is passed on and never stored.
+        var stored = registrations.Jobs.Values.Concat<CallDefinition>(isScanned ? registrations.Operations.Values : []).Where(definition => definition.File is not null);
+        foreach (var definition in stored)
+        {
+            var mb = definition.File!.MaxBytes / (1024 * 1024);
+            var owner = definition.Public is null ? files.PerContactMb : (long)files.PerSiteMb * settings.Limits.PublicCapacityPercent / 100;
+            var space = Math.Min(owner, Math.Min(files.PerSiteMb, files.TotalMb));
+            if (mb > files.MaxMb) report.Error($"{definition.Label}: every file is scanned in temporary storage first, but {mb} MB is more than Portaqor:Files:MaxMb ({files.MaxMb} MB).");
+            else if (mb > space) report.Error($"{definition.Label}: a file of {mb} MB never fits into the temporary space of its owner, which is {space} MB. See Portaqor:Files.");
+        }
+
+        return Task.CompletedTask;
+    }
+}

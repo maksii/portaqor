@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>Portaqor</PackageId>
+    <Description>Backend framework for Microsoft Power Pages: verified contacts, permission checks, Dataverse access, jobs, live updates and integrations.</Description>
+    <Authors>Portaqor contributors</Authors>
+    <Copyright>Copyright (c) 2026 Portaqor contributors</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>power-pages;dataverse;power-platform;jobs;webhooks</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Cronos" />
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+    <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" />
+    <PackageReference Include="Npgsql" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <EmbeddedResource Include="Storage/Migrations/*.sql" />
+    <InternalsVisibleTo Include="Portaqor.Admin" />
+    <InternalsVisibleTo Include="Portaqor.IntegrationTests" />
+    <InternalsVisibleTo Include="Portaqor.JobHost" />
+    <InternalsVisibleTo Include="Portaqor.JobHostNext" />
+    <InternalsVisibleTo Include="Portaqor.Performance" />
+    <InternalsVisibleTo Include="Portaqor.TestKit" />
+    <InternalsVisibleTo Include="Portaqor.Tests" />
+  </ItemGroup>
+</Project>

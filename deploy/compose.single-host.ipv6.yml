@@ -1,0 +1,35 @@
+# Adds to compose.single-host.yml: IPv6 beside IPv4, with the address of each client. It needs Docker Engine 27 or later on Linux, where the host has a
+# public IPv6 address. Publish an AAAA record only when this file is in use. From this folder, with the variables of compose.single-host.yml:
+#   docker compose -f compose.single-host.yml -f compose.single-host.ipv6.yml up -d --wait
+# The network gets IPv6 addresses of its own (of a private range), so Docker routes an IPv6 connection to the proxy instead of relaying it through a
+# process of its own, which would hide who connects.
+
+x-proxy-address: &proxy-address
+  # The proxy can reach the host over IPv6 now, and is believed from both of its addresses.
+  Portaqor__Proxy__KnownProxies__1: ${PORTAQOR_PROXY_ADDRESS_IPV6:-fd00:172:28:200::250}
+
+services:
+  upgrade:
+    environment: *proxy-address
+
+  host:
+    environment: *proxy-address
+
+  proxy:
+    environment:
+      PROXY_LISTEN_IPV6: "listen [::]:443 ssl;"
+    # Added to the IPv4 port.
+    ports:
+      - "[${PORTAQOR_BIND_ADDRESS_IPV6:-::}]:${PORTAQOR_BIND_PORT:-443}:443"
+    networks:
+      default:
+        ipv6_address: ${PORTAQOR_PROXY_ADDRESS_IPV6:-fd00:172:28:200::250}
+
+networks:
+  default:
+    enable_ipv6: true
+    ipam:
+      # Both, because a list here takes the place of the one of compose.single-host.yml.
+      config:
+        - subnet: ${PORTAQOR_SUBNET:-172.28.200.0/24}
+        - subnet: ${PORTAQOR_SUBNET_IPV6:-fd00:172:28:200::/64}

@@ -1,0 +1,305 @@
+// Each way the site step is meant to fail, tried once with a small repository of its own.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { landing } from '../lib/landing.mjs';
+import { slug } from '../lib/markdown.mjs';
+import { checkOutput } from '../lib/output.mjs';
+import { prepare } from '../lib/prepare.mjs';
+import { apply, marked, projectOf, releaseProblems } from '../lib/status.mjs';
+import { pages } from '../pages.mjs';
+
+const folders = [];
+after(() => folders.forEach(folder => rmSync(folder, { recursive: true, force: true })));
+
+function folder(files) {
+  const root = mkdtempSync(path.join(tmpdir(), 'portaqor-site-'));
+  folders.push(root);
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), text);
+  }
+  return root;
+}
+
+const page = (route, source, part = {}) => ({ route, source, menu: route, title: route, description: `About ${route}`, ...part });
+const repository = 'https://github.com/example/project';
+
+function run(files, pages = [page('index', 'docs/a.md'), page('b', 'docs/b.md')]) {
+  const all = { 'docs/a.md': '# A\n', 'docs/b.md': '# B\n\n## Part one\n', ...files };
+  const root = folder(all);
+  const out = path.join(root, '.pages');
+  const problems = prepare({ root, out, pages, repository, files: new Set(Object.keys(all)) });
+  return { problems, read: file => readFileSync(path.join(out, file), 'utf8') };
+}
+
+test('a link that works on GitHub works on the site, and a file that is no page leads to GitHub', () => {
+  const { problems, read } = run({
+    'docs/a.md': '# A\n\n[one](b.md#part-one) [`code`](../src/x.cs) [doc](../notes/paper.md) [web](https://example.com)\n\n```\n[no](nothing.md)\n```\n',
+    'notes/paper.md': '# Paper\n',
+    'src/x.cs': '',
+  });
+  assert.deepEqual(problems, []);
+  const text = read('index.md');
+  assert.match(text, /\[one\]\(\/b\.md#part-one\)/);
+  assert.match(text, /\[`code`\]\(https:\/\/github\.com\/example\/project\/blob\/main\/src\/x\.cs\)/);
+  assert.match(text, /\/blob\/main\/notes\/paper\.md/);
+  assert.match(text, /\[no\]\(nothing\.md\)/);
+  assert.match(read('b.md'), /## Part one \{#part-one\}/);
+});
+
+test('a dead link fails: a file, a heading, and a file on GitHub', () => {
+  for (const [link, why] of [
+    ['nothing.md', /leads to no file/],
+    ['b.md#no-such-part', /leads to no heading/],
+    ['#no-such-part', /leads to no heading/],
+    [`${repository}/blob/main/docs/nothing.md`, /does not have/],
+    [`${repository}/blob/main/docs/b.md#no-such-part`, /does not have/],
+  ]) {
+    const { problems } = run({ 'docs/a.md': `# A\n\n[x](${link})\n` });
+    assert.equal(problems.length, 1, link);
+    assert.match(problems[0], why);
+  }
+});
+
+test('a picture from another server fails', () => {
+  assert.match(run({ 'docs/a.md': '# A\n\n![badge](https://img.example.com/x.svg)\n' }).problems[0], /picture from another server/);
+});
+
+test('a document without a place in the menu fails', () => {
+  assert.match(run({ 'docs/new.md': '# New\n' }).problems[0], /docs\/new\.md: the document has no page/);
+});
+
+test('a page without a title or description fails', () => {
+  const problems = run({}, [page('index', 'docs/a.md', { title: ' ' }), page('b', 'docs/b.md', { description: undefined })]).problems;
+  assert.deepEqual(problems, ['index: the page has no title', 'b: the page has no description']);
+});
+
+test('a file is divided at its headings, and a link finds the page that holds the heading', () => {
+  const { problems, read } = run({
+    'docs/a.md': '# A\n\n[x](b.md#later)\n',
+    'docs/b.md': '# B\n\n## First\n\n[up](#later)\n\n## Second\n\n### Later\n',
+  }, [page('index', 'docs/a.md'), page('one', 'docs/b.md', { to: 'Second' }), page('two', 'docs/b.md', { from: 'Second' })]);
+  assert.deepEqual(problems, []);
+  assert.match(read('index.md'), /\(\/two\.md#later\)/);
+  assert.match(read('one.md'), /\(\/two\.md#later\)/);
+  assert.match(read('two.md'), /^# Second \{#second\}$/m);
+});
+
+test('anchors are those of GitHub', () => {
+  assert.equal(slug('6. Settings'), '6-settings');
+  assert.equal(slug('`dataverse` in [Entra](x.md), what?'), 'dataverse-in-entra-what');
+});
+
+const built = (body, head = '') => `<html><head><title>T | Portaqor</title><meta name="description" content="About">${head}</head><body>${body}</body></html>`;
+
+test('the built site: everything in it exists, and nothing is loaded from elsewhere', () => {
+  const good = folder({ 'index.html': built('<h2 id="x">x</h2><a href="/base/#x">x</a><a href="https://example.com">out</a><img src="data:image/png;base64,">') });
+  assert.deepEqual(checkOutput({ dist: good, base: '/base/', routes: ['index'] }), []);
+  for (const [body, why] of [
+    ['<script src="https://cdn.example.com/x.js"></script>', /from elsewhere/],
+    ['<link rel="stylesheet" href="//fonts.example.com/a.css">', /from elsewhere/],
+    ['<img src="https://example.com/x.png">', /from elsewhere/],
+    ['<style>@import "https://example.com/a.css";</style>', /from elsewhere/],
+    ['<style>a{background:url(https://example.com/a.png)}</style>', /from elsewhere/],
+    ['<a href="/base/missing.html">x</a>', /leads to no file/],
+    ['<a href="#missing">x</a>', /leads to no heading/],
+    ['<a href="/other/x.html">x</a>', /outside \/base\//],
+  ]) {
+    const problems = checkOutput({ dist: folder({ 'index.html': built(body) }), base: '/base/', routes: ['index'] });
+    assert.equal(problems.length, 1, body);
+    assert.match(problems[0], why);
+  }
+});
+
+test('the built site: a page outside the menu, without a title or without a description fails', () => {
+  const dist = folder({ 'index.html': built(''), 'extra.html': '<html><head><title>Portaqor</title></head></html>' });
+  const problems = checkOutput({ dist, base: '/base/', routes: ['index', 'gone'] });
+  assert.deepEqual(problems, ['gone.html: the page of the menu was not built', 'extra.html: the page has no place in the menu',
+    'extra.html: the page has no title', 'extra.html: the page has no description']);
+});
+
+// The step "paqvilo" of eng/check.sh tries the command of the page about Paqvilo, so every other place has to give the same one.
+test('Paqvilo is installed with the same command everywhere', () => {
+  const read = file => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  const commands = file => [...read(file).matchAll(/npm ci --omit=dev[^)#\r\n]*/g)].map(found => found[0].trim());
+  const [tried] = commands('docs/guides/paqvilo.md');
+  for (const file of ['.github/actions/setup/action.yml', 'docs/guides/paqvilo.md'])
+    assert.notEqual(commands(file).length, 0, file);
+  for (const file of ['.github/actions/setup/action.yml', 'docs/guides/paqvilo.md', 'docs/guides/tutorial.md']) {
+    for (const command of commands(file)) assert.equal(command, tried, file);
+  }
+});
+
+test('a build from source carries the version of the packages in front of its own', () => {
+  const project = { version: '2.0.0-rc.1', released: true };
+  const source = 'export VERSION=1.0.0-dev.g$(git -C x rev-parse --short HEAD)\ndotnet add package Portaqor --version $VERSION\n';
+  for (const file of ['docs/guides/installation.md', 'docs/guides/tutorial.md', 'docs/guides/upgrade.md']) {
+    assert.ok(marked.includes(file), file);
+    assert.equal(apply(file, source, project), source.replace('1.0.0-dev', '2.0.0-rc.1-dev'));
+  }
+  assert.equal(apply('README.md', 'Version <!--version-->1.0.0<!--/-->.', project), 'Version <!--version-->2.0.0-rc.1<!--/-->.');
+});
+
+/** Where a version is written again, because the tool that reads the file cannot take it from the one place. */
+const copies = [
+  'src/client/package.json', 'src/client/package-lock.json', 'src/client/src/version.ts', 'src/client/README.md',
+  'docs/guides/installation.md', 'deploy/dataverse-solution/Other/Solution.xml', 'deploy/power-automate/portaqor.swagger.json', 'README.md', 'docs/README.md',
+];
+
+test('the version is set in one place, and sync writes it into everything that carries it', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const project = projectOf(root);
+  assert.match(source('Directory.Build.props'), new RegExp(`<Version>${project.version}</Version>`));
+  for (const file of ['src/Portaqor/Portaqor.csproj', 'src/Portaqor.Admin/Portaqor.Admin.csproj']) assert.doesNotMatch(source(file), /<Version>/);
+  const next = { ...project, version: '9.8.7-rc.6' };
+  const written = Object.fromEntries(copies.map(file => [file, apply(file, source(file), next)]));
+  for (const file of copies) {
+    assert.ok(marked.includes(file), file);
+    assert.equal(apply(file, source(file), project), source(file), `${file} does not carry ${project.version}`);
+  }
+  const json = file => JSON.parse(written[file]);
+  assert.equal(json('src/client/package.json').version, next.version);
+  assert.equal(json('src/client/package.json').exports['.'].default, './dist/portaqor-client-9.8.7-rc.6.js');
+  assert.equal(json('src/client/package-lock.json').version, next.version);
+  assert.equal(json('src/client/package-lock.json').packages[''].version, next.version);
+  assert.match(written['src/client/src/version.ts'], /version = '9\.8\.7-rc\.6';/);
+  // A solution of Dataverse has numbers only, so a pre-release and its release carry the same.
+  assert.match(written['deploy/dataverse-solution/Other/Solution.xml'], /<Version>9\.8\.7\.0<\/Version>/);
+  assert.equal(json('deploy/power-automate/portaqor.swagger.json').info.version, next.version);
+  for (const file of ['README.md', 'docs/README.md']) assert.match(written[file], /<!--version-->9\.8\.7-rc\.6<!--\/-->/, file);
+  for (const file of ['src/client/README.md', 'docs/guides/installation.md'])
+    for (const name of written[file].match(/portaqor-client-\d[\w.-]*?(?=(\.classic)?\.(js|tgz))/g) ?? []) assert.equal(name, 'portaqor-client-9.8.7-rc.6', file);
+});
+
+test('a tag releases only the version that everything carries and that the change log has a heading for', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  // A number that no release has, so that this works in a release too.
+  const version = '9.8.7-rc.6';
+  const files = Object.fromEntries([...marked, '.github/actions/setup/action.yml', 'Directory.Build.props', 'CHANGELOG.md'].map(file => [file, source(file)]));
+  files['Directory.Build.props'] = files['Directory.Build.props'].replace(/<Version>[^<]+/, `<Version>${version}`);
+  const project = { paqvilo: projectOf(root).paqvilo, version, released: true };
+  files['CHANGELOG.md'] += `\n## [${version}]\n`;
+  const all = Object.fromEntries(Object.entries(files).map(([file, text]) => [file, marked.includes(file) ? apply(file, text, project) : text]));
+  assert.deepEqual(releaseProblems(folder(all), `v${version}`), []);
+  assert.match(releaseProblems(folder(all), 'v9.8.7').join(), /the tag v9\.8\.7 is not v9\.8\.7-rc\.6/);
+  const unwritten = { ...all, 'src/client/package.json': all['src/client/package.json'].replace(`"version": "${version}"`, '"version": "0.0.1"') };
+  assert.match(releaseProblems(folder(unwritten), `v${version}`).join(), /src\/client\/package\.json/);
+  const unlogged = { ...all, 'CHANGELOG.md': all['CHANGELOG.md'].replace(`## [${version}]`, '## Unreleased') };
+  assert.match(releaseProblems(folder(unlogged), `v${version}`).join(), /CHANGELOG\.md has no heading/);
+  // Without a tag, as a run by hand, only the copies count.
+  assert.deepEqual(releaseProblems(folder(all)), []);
+  assert.match(source('eng/release-build.sh'), /node site\/release-version\.mjs "\$tag"/);
+});
+
+/** Every Markdown file of the repository. */
+function documents(folder = '') {
+  const skipped = new Set(['node_modules', '.git', '.pages', '.portaqor', 'artifacts', 'bin', 'obj', 'dist', 'test-results', 'TestResults']);
+  return readdirSync(new URL(`../../${folder}`, import.meta.url), { withFileTypes: true }).flatMap(entry => {
+    const file = folder + entry.name;
+    if (entry.isDirectory()) return skipped.has(entry.name) ? [] : documents(`${file}/`);
+    return file.endsWith('.md') ? [file] : [];
+  });
+}
+
+const source = file => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+
+test('every document that clones the simulator checks out the commit that the build server takes, and sync writes it', () => {
+  const pinned = /repository: maksii\/paqvilo[^]*?ref: ([0-9a-f]{40})/.exec(source('.github/actions/setup/action.yml'))[1];
+  const project = projectOf(fileURLToPath(new URL('../..', import.meta.url)));
+  const clones = documents().filter(file => /git clone .*maksii\/paqvilo/.test(source(file)));
+  assert.ok(clones.length >= 1);
+  const next = 'f'.repeat(40);
+  for (const file of clones) {
+    assert.match(source(file), new RegExp(`git -C \\S*paqvilo\\S* checkout ${pinned}`), file);
+    // One line of the setup action changes the commit, and "npm run sync" does the rest.
+    assert.ok(marked.includes(file), file);
+    assert.equal(apply(file, source(file), { ...project, paqvilo: next }).includes(pinned), false, file);
+  }
+});
+
+// A pasted block goes on after a command that fails, so each one of these two hangs on the one before.
+test('the commands that update a build from source work before and after the first release, and stop at the first error', () => {
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  for (const file of ['docs/guides/installation.md', 'docs/guides/upgrade.md']) {
+    for (const released of [false, true]) {
+      const root = folder({});
+      const upstream = path.join(root, 'upstream');
+      mkdirSync(upstream);
+      git(upstream, 'init', '-q', '-b', 'main');
+      const commit = name => (writeFileSync(path.join(upstream, name), name), git(upstream, 'add', '-A'), git(upstream, 'commit', '-q', '-m', name));
+      commit('first');
+      const installing = file.endsWith('installation.md');
+      if (!installing) {
+        // The clone that the setup guide left: of a branch before the first release, of a tag afterwards.
+        if (released) git(upstream, 'tag', 'v1.0.0');
+        git(root, 'clone', '-q', upstream, 'portaqor');
+        if (released) git(path.join(root, 'portaqor'), 'checkout', '-q', 'v1.0.0');
+        commit('second');
+      }
+      if (released) git(upstream, 'tag', 'v1.1.0');
+      const text = apply(file, source(file), { version: '1.1.0', released });
+      const block = [...text.matchAll(/^ *```bash\n([^]*?)^ *```/gm)].map(found => found[1]).find(code => /git -C portaqor checkout/.test(code));
+      assert.ok(block, file);
+      const lines = block.split('\n').map(line => line.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean);
+      assert.deepEqual(lines.slice(0, -1).filter(line => !line.endsWith('&&')), [], `${file}: every command but the last ends with &&`);
+      for (const line of lines.filter(line => line.startsWith('git '))) {
+        const args = line.replace(/ *&&$/, '').split(/ +/).slice(1);
+        // The clone of the guide takes its folder from the address.
+        git(root, ...args.flatMap(arg => (arg.startsWith('https://') ? [upstream, 'portaqor'] : [arg])));
+      }
+      assert.equal(git(path.join(root, 'portaqor'), 'rev-parse', 'HEAD'), git(upstream, 'rev-parse', 'HEAD'), `${file}, released ${released}`);
+    }
+  }
+});
+
+test('the home page wraps its parts for the layout', () => {
+  assert.equal(landing('<!--home:cards-->\n- a\n<!--/home-->'), '<div class="home-cards">\n- a\n</div>');
+});
+
+// The page promises a minimum. Each of its rows has to be one that an accepted run on Azure, with instances of 2 cores and 4 GB, reached.
+test('the performance page claims nothing that the accepted runs do not prove', () => {
+  const run = (scenario, instances = 1) => {
+    const result = JSON.parse(source(`tests/Portaqor.Performance/azure/accepted/${scenario}.json`));
+    assert.equal(result.dirty, false, scenario);
+    assert.ok(!result.load?.disturbed && !result.slowOnPurpose, scenario);
+    assert.deepEqual([Number(result.settings.instances), result.settings.cpus, result.settings.memory], [instances, '2', '4g'], scenario);
+    const value = name => {
+      const metric = result.metrics.find(entry => entry.name === name);
+      assert.ok(metric, `${scenario} ${name}`);
+      return metric.value;
+    };
+    return { value, settings: result.settings };
+  };
+  const rows = new Map([...source('docs/performance.md').matchAll(/^\| ([^|]+) \| ([^|]+) \|$/gm)]
+    .map(([, what, claim]) => [what.trim(), claim.trim()]).filter(([what]) => what !== 'What' && !what.startsWith('---')));
+  const claimed = what => {
+    const cell = rows.get(what);
+    assert.ok(cell, what);
+    rows.delete(what);
+    return Number(/[\d,.]+/.exec(cell)[0].replaceAll(',', ''));
+  };
+  const atLeast = (what, proven) => assert.ok(claimed(what) <= proven, `${what}: the accepted run reached ${proven}`);
+  const atMost = (what, proven) => assert.ok(claimed(what) >= proven, `${what}: the accepted run needed ${proven}`);
+
+  atLeast('Calls that need no Dataverse', run('throughput').value('calls'));
+  assert.equal(run('throughput').value('failed'), 0);
+  atMost('Time that Portaqor adds to a call that reads', run('calls').value('added.p95'));
+  atMost('Time that Portaqor adds to a call that saves', run('save').value('added.p95'));
+  const streams = run('streams-5000');
+  atLeast('Open pages with live updates', streams.value('streams.ready'));
+  // The page says seconds.
+  atMost('Delay of a live update', Math.max(streams.value('events.p95'), streams.value('news.p95')) / 1000);
+  const jobs = run('jobrate');
+  assert.equal(jobs.settings.duration, '1h');
+  assert.equal(jobs.value('jobs.unfinished'), 0);
+  atLeast('Small jobs', Math.round(jobs.value('jobs.accepted') / 3600));
+  const three = run('streams-15000', 3);
+  atLeast('Open pages with three instances', three.value('streams.ready'));
+  assert.ok(three.value('news.p95') <= 500 && three.value('events.p95') <= 500);
+  assert.deepEqual([...rows.keys()], [], 'a row of the page that nothing here proves');
+});

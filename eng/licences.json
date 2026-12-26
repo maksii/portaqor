@@ -1,0 +1,29 @@
+{
+  "allowed": ["MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "PostgreSQL"],
+  "reviewed": [
+    {
+      "package": "System.Security.Cryptography.ProtectedData",
+      "version": "4.5.0",
+      "project": "samples/Sample.Host",
+      "reason": "MIT: the package holds LICENSE.TXT of dotnet/corefx, which is the MIT licence, but no licence expression. It comes with Azure.Identity."
+    },
+    {
+      "package": "Microsoft.PowerPlatform.Dataverse.Client",
+      "version": "1.2.27",
+      "project": "samples/Sample.ServiceClient",
+      "reason": "Microsoft's licence terms. Only the sample that shows the Microsoft SDK in a handler has it. No package and no image of Portaqor contains it."
+    }
+  ],
+  "images": [
+    { "image": "portaqor-sample", "licence": "MIT", "note": "Built from this repository by deploy/Dockerfile." },
+    { "image": "portaqor-host", "licence": "MIT", "note": "The name that the Compose files of deploy/ give to the image of a consumer's host." },
+    { "image": "mcr.microsoft.com/dotnet/aspnet", "licence": "MIT", "note": ".NET is MIT. The Linux distribution below it keeps the licences of its own packages, which the image's list of contents names." },
+    { "image": "mcr.microsoft.com/dotnet/sdk", "licence": "MIT", "note": "Builds the image; nothing of it is shipped." },
+    { "image": "postgres", "licence": "PostgreSQL", "note": "The database of the offline system. The Debian or Alpine packages below it keep their own licences." },
+    { "image": "nginx", "licence": "BSD-2-Clause", "note": "The proxy of the offline system." },
+    { "image": "edoburu/pgbouncer", "licence": "ISC", "note": "PgBouncer, a connection pool in front of PostgreSQL." },
+    { "image": "mcr.microsoft.com/dotnet/aspire-dashboard", "licence": "MIT", "note": "Shows the telemetry of the offline system." },
+    { "image": "node", "licence": "MIT", "note": "Runs the simulated environment and browser tools." },
+    { "image": "pq-paqvilo", "licence": "AGPL-3.0", "tool": true, "note": "The simulator of Power Pages and Dataverse. A separate program for development and tests; never shipped." }
+  ]
+}

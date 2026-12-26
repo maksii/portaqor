@@ -1,0 +1,249 @@
+namespace Portaqor;
+
+/// <summary>Jobs, seen from a handler. The rules of the job are checked for the current originator.</summary>
+public interface IJobs
+{
+    /// <summary>Starts a job and returns its ID at once.</summary>
+    /// <param name="job">Registered name.</param>
+    /// <param name="input">Input of the registered type.</param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    Task<Guid> StartAsync<TInput>(string job, TInput input, CancellationToken cancellationToken) where TInput : class;
+
+    /// <summary>Starts a job with <c>AcceptsFile</c> and gives it the file of the current call.</summary>
+    /// <inheritdoc cref="StartAsync{TInput}(string,TInput,CancellationToken)"/>
+    Task<Guid> StartAsync<TInput>(string job, TInput input, IncomingFile file, CancellationToken cancellationToken) where TInput : class;
+
+    /// <summary>Sends an input that a job waits for, for example when another system reports a payment.</summary>
+    Task SendInputAsync<TValue>(Guid jobId, string input, TValue value, CancellationToken cancellationToken) where TValue : class;
+
+    /// <summary>Asks a job to stop. Nothing happens when it has ended.</summary>
+    Task CancelAsync(Guid jobId, CancellationToken cancellationToken);
+}
+
+/// <summary>Tells pages about changes. A message has at most 64 KB.</summary>
+public interface ILive
+{
+    /// <summary>Says that something changed. Pages that may see it then read it again.</summary>
+    Task ChangedAsync(string scope, ScopeKey key, CancellationToken cancellationToken);
+
+    /// <summary>Sends a registered message to the pages that follow a scope.</summary>
+    Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class;
+
+    /// <summary>Sends a registered message to all open pages of one contact.</summary>
+    Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken) where TMessage : class;
+}
+
+/// <summary>Identifies one scope: a row ID, or the consumer's own key.</summary>
+public readonly record struct ScopeKey
+{
+    private readonly string? _value;
+
+    /// <summary>A key: 1 to 64 letters, digits, <c>_</c> or <c>-</c>. Anything else is refused as <see cref="ErrorCode.Invalid"/>.</summary>
+    public ScopeKey(string value)
+    {
+        if (!Names.IsScopeKey(value)) throw new PortaqorException(ErrorCode.Invalid, "A scope key has 1 to 64 letters, digits, '_' or '-'.");
+        _value = value;
+    }
+
+    /// <summary>The key as text.</summary>
+    public string Value => _value ?? throw new InvalidOperationException("The scope key is empty.");
+
+    /// <summary>The key of a record scope.</summary>
+    public static implicit operator ScopeKey(Guid recordId) => new(recordId.ToString("D"));
+
+    /// <summary>The key of a scope without a record.</summary>
+    public static implicit operator ScopeKey(string value) => new(value);
+}
+
+/// <summary>
+/// Temporary state shared by the pages that follow a scope. Every entry expires on its own; setting it again renews it. Pages
+/// are told about each change.
+/// </summary>
+/// <remarks>
+/// The name of an entry has the form of a <see cref="ScopeKey"/>, for example the ID of a contact or the name of a field. A value has at most
+/// 64 KB. For a contact or visitor the rule of the scope is checked, also for reading.
+/// </remarks>
+public interface ISharedState
+{
+    /// <summary>Entries that have not expired, by entry name.</summary>
+    Task<IReadOnlyDictionary<string, TValue>> GetAsync<TValue>(string name, ScopeKey key, CancellationToken cancellationToken) where TValue : class;
+
+    /// <summary>Sets or renews an entry, whoever set it before.</summary>
+    Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class;
+
+    /// <summary>
+    /// Sets or renews an entry unless another originator holds it. False when somebody else does. This is an advisory lock: it
+    /// informs people and does not protect data.
+    /// </summary>
+    Task<bool> TrySetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class;
+
+    /// <summary>Removes an entry.</summary>
+    Task RemoveAsync(string name, ScopeKey key, string entry, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Cached roles, permissions and access paths. A change in Dataverse applies by itself when an entry expires; clearing applies it
+/// at once, on every instance.
+/// </summary>
+public interface IAccessCache
+{
+    /// <summary>Forgets what is known about one contact, on every site of this environment.</summary>
+    ValueTask ClearContactAsync(Guid contactId, CancellationToken cancellationToken);
+
+    /// <summary>Forgets the web roles, table permissions and contacts of a site of this environment.</summary>
+    /// <param name="site">Name of the site.</param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    ValueTask ClearSiteAsync(string site, CancellationToken cancellationToken);
+}
+
+/// <summary>Outgoing webhooks.</summary>
+public interface IWebhooks
+{
+    /// <summary>Queues a registered payload for every configured receiver of its type.</summary>
+    Task SendAsync<TPayload>(TPayload payload, CancellationToken cancellationToken) where TPayload : class;
+}
+
+/// <summary>A file that arrived with a call or belongs to a job.</summary>
+public abstract class IncomingFile
+{
+    /// <summary>File name without a path. Not trusted.</summary>
+    public abstract string Name { get; }
+
+    /// <summary>Content type found from the first bytes and the extension.</summary>
+    public abstract string ContentType { get; }
+
+    /// <summary>
+    /// Opens the content. In an operation it is the request itself, so this works once. A job can open its file again.
+    /// </summary>
+    public abstract Task<Stream> OpenReadAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>A file returned by an operation. Portaqor disposes the content after sending it, always as a download.</summary>
+/// <param name="Name">File name for the browser.</param>
+/// <param name="ContentType">Content type.</param>
+/// <param name="Content">The content.</param>
+public sealed record OutgoingFile(string Name, string ContentType, Stream Content);
+
+/// <summary>
+/// Checks files for harmful content. Register one as a normal service; every upload then waits in temporary storage until it is
+/// checked. With <c>Portaqor:Files:RequireScanner</c>, startup fails without one.
+/// </summary>
+public interface IFileScanner
+{
+    /// <summary>True when the file is clean. An exception or a timeout refuses the file.</summary>
+    Task<bool> IsCleanAsync(IncomingFile file, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Holds the bytes of temporary files. PostgreSQL is built in; register another one as a normal service. Portaqor itself keeps
+/// names, owners, sizes and expiry times, and deletes every file.
+/// </summary>
+public interface ITemporaryFileStore
+{
+    /// <summary>
+    /// Saves a file under a new ID. When this throws or is cancelled, for example because the file is too large, no part of it
+    /// may remain readable; Portaqor then calls <see cref="DeleteAsync"/>.
+    /// </summary>
+    Task SaveAsync(Guid id, Stream content, CancellationToken cancellationToken);
+
+    /// <summary>Opens a file, or returns null when it is gone.</summary>
+    Task<Stream?> OpenReadAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes a file. Succeeds when there is none. It must also remove what a <see cref="SaveAsync"/> has left that never ended, because
+    /// after a crash nothing else does.
+    /// </summary>
+    Task DeleteAsync(Guid id, CancellationToken cancellationToken);
+}
+
+/// <summary>Error codes of the HTTP API.</summary>
+public enum ErrorCode
+{
+    /// <summary>Input does not match. Status 400.</summary>
+    Invalid,
+
+    /// <summary>Token missing, expired or not accepted. Status 401.</summary>
+    SignIn,
+
+    /// <summary>Not allowed, or the record does not exist. Status 403.</summary>
+    Denied,
+
+    /// <summary>The record changed meanwhile. Status 409.</summary>
+    Conflict,
+
+    /// <summary>The same request is still running. Status 409.</summary>
+    InProgress,
+
+    /// <summary>The same request stopped in the middle. Status 409.</summary>
+    OutcomeUnknown,
+
+    /// <summary>File or body too large. Status 413.</summary>
+    TooLarge,
+
+    /// <summary>File type or content type refused. Status 415.</summary>
+    WrongType,
+
+    /// <summary>Idempotency key used with different content. Status 422.</summary>
+    KeyReused,
+
+    /// <summary>Too many calls. Status 429.</summary>
+    Limited,
+
+    /// <summary>The code of the consumer, or an answer nobody expected, failed. Status 500.</summary>
+    Failed,
+
+    /// <summary>Dataverse, PostgreSQL or an outside service cannot answer. Status 503.</summary>
+    Unavailable,
+}
+
+/// <summary>
+/// An error with a code. Portaqor throws it, and a handler can throw it to refuse a call. In a job, <see cref="ErrorCode.Invalid"/>
+/// and <see cref="ErrorCode.Denied"/> fail it without another attempt.
+/// </summary>
+public sealed class PortaqorException : Exception
+{
+    /// <summary>Creates an error.</summary>
+    /// <param name="code">The code for the page.</param>
+    /// <param name="logMessage">Only for the logs.</param>
+    /// <param name="innerException">The cause.</param>
+    public PortaqorException(ErrorCode code, string logMessage, Exception? innerException = null)
+        : base(logMessage, innerException) => Code = code;
+
+    private PortaqorException(IReadOnlyDictionary<string, string[]> fields)
+        : this(ErrorCode.Invalid, $"Refused fields: {string.Join(", ", fields.Keys)}.") => Fields = fields;
+
+    /// <summary>The code for the page.</summary>
+    public ErrorCode Code { get; }
+
+    /// <summary>
+    /// What a plug-in or synchronous workflow of Dataverse said when it refused a change, else null. It can hold personal data: Portaqor neither
+    /// logs nor stores it outside detailed logging, and <see cref="Exception.ToString"/> does not contain it. Show or keep it only if you know what
+    /// your plug-in writes.
+    /// </summary>
+    public string? PlugInMessage { get; internal init; }
+
+    /// <summary>Messages for the page by field, only for <see cref="ErrorCode.Invalid"/>.</summary>
+    internal IReadOnlyDictionary<string, string[]>? Fields { get; }
+
+    /// <summary>When a repetition makes sense. Sent as <c>Retry-After</c>, and used as the delay of a job.</summary>
+    internal TimeSpan? RetryAfter { get; init; }
+
+    /// <summary>
+    /// Refuses the input as <see cref="ErrorCode.Invalid"/> because of one field.
+    /// </summary>
+    /// <param name="field">Name of the field as the page sends it.</param>
+    /// <param name="message">Shown on the page.</param>
+    public static PortaqorException InvalidField(string field, string message)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(field);
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        return InvalidFields(new Dictionary<string, string[]> { [field] = [message] });
+    }
+
+    internal static PortaqorException InvalidFields(IReadOnlyDictionary<string, string[]> fields) => new(fields);
+}
+
+/// <summary>Fails a job without another attempt.</summary>
+/// <param name="message">Stored with the job and shown to everybody who may watch it.</param>
+/// <param name="innerException">The cause, only for the logs.</param>
+public sealed class PermanentJobException(string message, Exception? innerException = null) : Exception(message, innerException);

@@ -1,0 +1,22 @@
+<Project>
+  <!--
+    deploy/Dockerfile passes this file to the publish of a host. It puts the licence of Portaqor and, from each package that the publish copies,
+    the files at the top of the package into the folder "licenses": the .nuspec, which names the licence and the copyright holder, and the
+    licence and notice files that the package has. The texts of the licences that a .nuspec only names are beside them. The files come from the
+    packages that were restored, so the folder follows every change of a lock file. The release check refuses a package without an entry.
+  -->
+  <Target Name="CopyPackageNotices" AfterTargets="Publish">
+    <ItemGroup>
+      <_Shipped Include="@(RuntimeCopyLocalItems);@(NativeCopyLocalItems);@(ResourceCopyLocalItems);@(RuntimeTargetsCopyLocalItems)" />
+      <!-- NuGet keeps each package in a folder whose names are in small letters. -->
+      <_Shipped Update="@(_Shipped)">
+        <PackageFolder>$([System.String]::Copy('%(NuGetPackageId)').ToLowerInvariant())/$([System.String]::Copy('%(NuGetPackageVersion)').ToLowerInvariant())</PackageFolder>
+      </_Shipped>
+      <_ShippedFolder Include="@(_Shipped->'%(PackageFolder)'->Distinct())" />
+      <_Notice Include="$(NuGetPackageRoot)%(_ShippedFolder.Identity)/*" Folder="%(_ShippedFolder.Identity)" Exclude="$(NuGetPackageRoot)**/*.nupkg;$(NuGetPackageRoot)**/*.sha512;$(NuGetPackageRoot)**/*.metadata;$(NuGetPackageRoot)**/*.p7s;$(NuGetPackageRoot)**/*.png" />
+      <_Text Include="$(MSBuildThisFileDirectory)licences/*.txt;$(MSBuildThisFileDirectory)../LICENSE" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_Notice)" DestinationFiles="@(_Notice->'$(PublishDir)licenses/packages/%(Folder)/%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(_Text)" DestinationFolder="$(PublishDir)licenses" />
+  </Target>
+</Project>

@@ -1,0 +1,345 @@
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+
+namespace Portaqor.Release;
+
+/// <summary>
+/// Builds the packages twice, from two copies of the source in two folders, and checks them: the same bytes, a list of contents inside,
+/// symbols that lead to the source, and the licence.
+/// </summary>
+public static partial class Packages
+{
+    /// <summary>The folder of the list of contents inside a NuGet package.</summary>
+    public const string Manifest = "_manifest";
+
+    private static readonly Guid SourceLink = new("CC110556-A091-4D38-9FEC-25AB9A351A6A");
+    private static readonly Guid EmbeddedSource = new("0E8A571B-6926-466E-B4AD-8AB04611F5FE");
+
+    /// <summary>Builds into <c>artifacts/packages</c> of the repository and reports.</summary>
+    public static Report Build(string root, string repository)
+    {
+        var report = new Report();
+        var work = Directory.CreateTempSubdirectory("pq-pack-").FullName;
+        try
+        {
+            // Two different paths, so that a path that is written into a package shows.
+            var first = BuildOnce(root, Path.Combine(work, "a"), repository);
+            var second = BuildOnce(root, Path.Combine(work, "second", "b"), repository);
+            var names = Directory.GetFiles(first.Out).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+            if (!names.SequenceEqual(Directory.GetFiles(second.Out).Select(Path.GetFileName).Order(StringComparer.Ordinal)))
+                report.Problems.Add("The two builds made different sets of packages.");
+            foreach (var name in names.Where(name => File.Exists(Path.Combine(second.Out, name!))))
+            {
+                if (File.ReadAllBytes(Path.Combine(first.Out, name!)).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(second.Out, name!))))
+                    report.Checked.Add($"{name}: the same bytes from two builds, SHA-256 {Sha256(Path.Combine(first.Out, name!))}");
+                else report.Problems.Add($"{name} differs between two builds of the same source.");
+            }
+
+            var packages = Licences.NuGetFolder(root);
+            foreach (var project in Sbom.PackableProjects(root))
+            {
+                var (id, version) = Sbom.Identity(root, project);
+                var expected = Sbom.ForProject(first.Source, project, packages);
+                CheckPackage(Path.Combine(first.Out, $"{id}.{version}.nupkg"), id, expected, first.Commit, report);
+                CheckSymbols(Path.Combine(first.Out, $"{id}.{version}.snupkg"), first.Commit, report);
+            }
+            foreach (var tarball in Directory.GetFiles(first.Out, "*.tgz")) CheckTarball(tarball, Sbom.ForClient(Path.Combine(first.Source, "src", "client")), report);
+            if (Directory.GetFiles(first.Out, "*.tgz").Length == 0) report.Problems.Add("The browser client made no package.");
+
+            var target = Path.Combine(root, "artifacts", "packages");
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+            Directory.CreateDirectory(target);
+            foreach (var file in Directory.GetFiles(first.Out)) File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+        }
+        finally
+        {
+            Delete(work);
+        }
+        return report;
+    }
+
+    private static (string Source, string Out, string Commit) BuildOnce(string root, string folder, string repository)
+    {
+        var source = Path.Combine(folder, "src-copy");
+        var output = Path.Combine(folder, "out");
+        Directory.CreateDirectory(output);
+        var (commit, time) = CopySource(root, source, repository);
+        repository = Repo.Run("git", ["remote", "get-url", "origin"], source).Success().Trim();
+        var lists = Path.Combine(folder, "sbom");
+        var packages = Licences.NuGetFolder(root);
+        var build = new Dictionary<string, string> { ["CI"] = "true" };
+        foreach (var project in Sbom.PackableProjects(source))
+        {
+            var (id, _) = Sbom.Identity(source, project);
+            Sbom.Write(Sbom.ForProject(source, project, packages), lists, id);
+        }
+        // NuGet.org and npmjs.com show these two files, and have nothing that their relative links lead to.
+        foreach (var (folderOfReadme, version) in new[]
+        {
+            ("", Sbom.Identity(source, Sbom.PackableProjects(source)[0]).Version),
+            ("src/client", (string)JsonNode.Parse(File.ReadAllText(Path.Combine(source, "src", "client", "package.json")))!["version"]!),
+        })
+        {
+            var readme = Path.Combine(source, folderOfReadme, "README.md");
+            File.WriteAllText(readme, PackedReadme(File.ReadAllText(readme), folderOfReadme, repository, version));
+        }
+        foreach (var project in Sbom.PackableProjects(source))
+        {
+            Repo.Run("dotnet", ["pack", project, "-c", "Release", "-m:2", "--nologo", "-p:ContinuousIntegrationBuild=true", $"-p:PortaqorSbomDir={lists}", "-o", output], source, build).Success();
+        }
+        foreach (var file in Directory.GetFiles(output, "*nupkg")) Normalize(file, time);
+
+        var client = Path.Combine(source, "src", "client");
+        Repo.Run("npm", ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"], client).Success();
+        Repo.Run("npm", ["run", "build"], client).Success();
+        File.WriteAllText(Path.Combine(client, "dist", "portaqor-client.cdx.json"), Sbom.ForClient(client).ToJsonString(new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n");
+        Repo.Run("npm", ["pack", "--pack-destination", output], client).Success();
+        return (source, output, commit);
+    }
+
+    /// <summary>
+    /// A copy of the files that Git would keep, as a repository of its own. A clean working copy keeps its commit; anything else becomes one
+    /// commit with a fixed date, so that two copies are the same.
+    /// </summary>
+    private static (string Commit, DateTimeOffset Time) CopySource(string root, string target, string repository)
+    {
+        var head = Repo.Run("git", ["rev-parse", "--verify", "-q", "HEAD"], root);
+        var clean = head.Code == 0 && Repo.Run("git", ["status", "--porcelain"], root).Success().Length == 0;
+        var origin = Repo.Run("git", ["remote", "get-url", "origin"], root);
+        if (origin.Code == 0 && origin.Output.Contains("github.com", StringComparison.Ordinal)) repository = origin.Output.Trim();
+        if (clean)
+        {
+            Repo.Run("git", ["clone", "-q", "-c", "core.autocrlf=false", root, target], root).Success();
+            Repo.Run("git", ["remote", "set-url", "origin", repository], target).Success();
+        }
+        else
+        {
+            foreach (var file in Repo.Files(root))
+            {
+                var path = Path.Combine(target, file);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.Copy(Path.Combine(root, file), path);
+            }
+            var fixedDate = new Dictionary<string, string> { ["GIT_AUTHOR_DATE"] = "2026-01-01T00:00:00Z", ["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00Z" };
+            Repo.Run("git", ["init", "-q", "-b", "main"], target).Success();
+            Repo.Run("git", ["-c", "core.autocrlf=false", "add", "-A"], target).Success();
+            Repo.Run("git", ["-c", "user.name=rehearsal", "-c", "user.email=rehearsal@portaqor.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "rehearsal"], target, fixedDate).Success();
+            Repo.Run("git", ["remote", "add", "origin", repository], target).Success();
+        }
+        var commit = Repo.Run("git", ["rev-parse", "HEAD"], target).Success().Trim();
+        var time = DateTimeOffset.FromUnixTimeSeconds(long.Parse(Repo.Run("git", ["show", "-s", "--format=%ct", "HEAD"], target).Success(), System.Globalization.CultureInfo.InvariantCulture));
+        return (commit, time);
+    }
+
+    /// <summary>NuGet writes the time of the build into the ZIP entries. This gives every entry the time of the commit instead.</summary>
+    public static void Normalize(string package, DateTimeOffset time)
+    {
+        var entries = new List<(string Name, byte[] Content)>();
+        using (var archive = ZipFile.OpenRead(package))
+        {
+            foreach (var entry in archive.Entries)
+            {
+                using var content = new MemoryStream();
+                using (var stream = entry.Open()) stream.CopyTo(content);
+                entries.Add((entry.FullName, content.ToArray()));
+            }
+        }
+        using var file = File.Create(package);
+        using var target = new ZipArchive(file, ZipArchiveMode.Create);
+        foreach (var (name, content) in entries)
+        {
+            var entry = target.CreateEntry(name, CompressionLevel.Optimal);
+            entry.LastWriteTime = time.ToUniversalTime();
+            using var stream = entry.Open();
+            stream.Write(content);
+        }
+    }
+
+    /// <summary>The list inside a package names exactly the expected contents, and the package says where it comes from.</summary>
+    public static void CheckPackage(string package, string id, JsonNode expected, string commit, Report report)
+    {
+        var name = Path.GetFileName(package);
+        using var archive = ZipFile.OpenRead(package);
+        var list = archive.GetEntry($"{Manifest}/{id}.cdx.json");
+        if (list is null) report.Problems.Add($"{name} holds no list of its contents.");
+        else
+        {
+            using var stream = list.Open();
+            var found = Sbom.Libraries(JsonNode.Parse(stream)!, "nuget");
+            var wanted = Sbom.Libraries(expected, "nuget");
+            if (!found.SequenceEqual(wanted)) report.Problems.Add($"{name}: the list of contents differs from the lock file. Missing: {string.Join(", ", wanted.Except(found))}. Too many: {string.Join(", ", found.Except(wanted))}.");
+            else report.Checked.Add($"{name}: the list of contents names the {found.Count} packages of the lock file and the projects");
+        }
+        using var nuspecStream = (archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"{name} has no nuspec.")).Open();
+        var metadata = XDocument.Load(nuspecStream).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
+        var licence = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "license");
+        if (licence?.Value != "MIT") report.Problems.Add($"{name} does not say that its licence is MIT.");
+        var repository = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "repository");
+        if (string.IsNullOrEmpty((string?)repository?.Attribute("url")) || (string?)repository.Attribute("commit") != commit) report.Problems.Add($"{name} does not name its repository and commit.");
+        if (archive.GetEntry("LICENSE") is null) report.Problems.Add($"{name} holds no text of its licence.");
+        if (archive.GetEntry("README.md") is { } readme) CheckReadme(name, Text(readme.Open()), report);
+        foreach (var assembly in archive.Entries.Where(entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal)))
+        {
+            using var content = Memory(assembly);
+            using var reader = new PEReader(content);
+            if (!reader.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.Reproducible)) report.Problems.Add($"{name}: {assembly.FullName} was not built to be reproducible.");
+        }
+    }
+
+    /// <summary>Every source file of every symbol file is inside it, or SourceLink leads to it at the commit that was built.</summary>
+    public static void CheckSymbols(string package, string commit, Report report)
+    {
+        var name = Path.GetFileName(package);
+        if (!File.Exists(package))
+        {
+            report.Problems.Add($"{name} was not built.");
+            return;
+        }
+        using var archive = ZipFile.OpenRead(package);
+        var files = archive.Entries.Where(entry => entry.FullName.EndsWith(".pdb", StringComparison.Ordinal)).ToList();
+        if (files.Count == 0) report.Problems.Add($"{name} holds no symbols.");
+        foreach (var file in files)
+        {
+            using var content = Memory(file);
+            using var provider = MetadataReaderProvider.FromPortablePdbStream(content);
+            var reader = provider.GetMetadataReader();
+            var information = reader.CustomDebugInformation.Select(reader.GetCustomDebugInformation).ToList();
+            var link = information.FirstOrDefault(entry => reader.GetGuid(entry.Kind) == SourceLink);
+            if (link.Value.IsNil)
+            {
+                report.Problems.Add($"{name}: {file.FullName} has no SourceLink.");
+                continue;
+            }
+            var map = JsonNode.Parse(reader.GetBlobBytes(link.Value))!["documents"]!.AsObject().ToDictionary(pair => pair.Key.TrimEnd('*'), pair => (string)pair.Value!);
+            if (map.Values.Any(url => !url.StartsWith("https://", StringComparison.Ordinal) || !url.Contains(commit, StringComparison.Ordinal)))
+                report.Problems.Add($"{name}: SourceLink does not lead to the commit that was built.");
+            var embedded = information.Where(entry => reader.GetGuid(entry.Kind) == EmbeddedSource && entry.Parent.Kind == HandleKind.Document).Select(entry => (DocumentHandle)entry.Parent).ToHashSet();
+            var lost = reader.Documents.Where(handle => !embedded.Contains(handle))
+                .Select(handle => reader.GetString(reader.GetDocument(handle).Name))
+                .Where(path => !map.Keys.Any(prefix => path.StartsWith(prefix, StringComparison.Ordinal))).ToList();
+            if (lost.Count > 0) report.Problems.Add($"{name}: {lost.Count} source files are neither inside nor linked, for example {lost[0]}.");
+            else report.Checked.Add($"{name}: {reader.Documents.Count} source files are inside or linked");
+        }
+    }
+
+    /// <summary>The list inside the package of the browser client names exactly its runtime packages.</summary>
+    public static void CheckTarball(string tarball, JsonNode expected, Report report)
+    {
+        var name = Path.GetFileName(tarball);
+        using var file = File.OpenRead(tarball);
+        using var tar = new TarReader(new GZipStream(file, CompressionMode.Decompress));
+        var listed = false;
+        while (tar.GetNextEntry() is { } entry)
+        {
+            if (entry.Name == "package/README.md") CheckReadme(name, Text(entry.DataStream!), report);
+            if (entry.Name != "package/dist/portaqor-client.cdx.json") continue;
+            var found = JsonNode.Parse(entry.DataStream!)!;
+            if (!Sbom.Libraries(found, "npm").SequenceEqual(Sbom.Libraries(expected, "npm"))) report.Problems.Add($"{name}: the list of contents differs from the lock file.");
+            else report.Checked.Add($"{name}: the list of contents names {Sbom.Libraries(found, "npm").Count} runtime packages, as the lock file does");
+            listed = true;
+        }
+        if (!listed) report.Problems.Add($"{name} holds no list of its contents.");
+    }
+
+    /// <summary>
+    /// The text with each relative link made absolute, to the tag of the release on GitHub. An image gets the address of its bytes.
+    /// </summary>
+    /// <param name="text">A Markdown file of the repository.</param>
+    /// <param name="folder">Its folder from the root of the repository, "" for the root.</param>
+    /// <param name="repository">Address of the repository on GitHub, as Git has it.</param>
+    /// <param name="version">Version of the package; the tag is "v" and the version.</param>
+    public static string PackedReadme(string text, string folder, string repository, string version)
+    {
+        var name = repository.Replace("git@github.com:", "https://github.com/", StringComparison.Ordinal).TrimEnd('/');
+        if (name.EndsWith(".git", StringComparison.Ordinal)) name = name[..^4];
+        name = new Uri(name).AbsolutePath.Trim('/');
+        return Links(text, (target, isImage) =>
+        {
+            // "Uri" resolves "../" as a browser does.
+            var path = new Uri(new Uri($"https://root/{(folder.Length == 0 ? "" : folder + "/")}"), target);
+            var from = isImage ? $"https://raw.githubusercontent.com/{name}/v{version}" : $"https://github.com/{name}/blob/v{version}";
+            return from + path.PathAndQuery + path.Fragment;
+        });
+    }
+
+    /// <summary>The links of a Markdown file that lead nowhere once the file is away from the repository.</summary>
+    public static IReadOnlyList<string> RelativeLinks(string text)
+    {
+        var found = new List<string>();
+        Links(text, (target, _) =>
+        {
+            found.Add(target);
+            return target;
+        });
+        return found;
+    }
+
+    private static void CheckReadme(string package, string text, Report report)
+    {
+        var links = RelativeLinks(text);
+        if (links.Count > 0) report.Problems.Add($"{package}: its README has relative links, which its page cannot follow: {string.Join(", ", links)}.");
+        else report.Checked.Add($"{package}: every link of its README is absolute");
+    }
+
+    /// <summary>Gives every relative link outside code to <paramref name="change"/>, with whether it is shown as an image.</summary>
+    private static string Links(string text, Func<string, bool, string> change)
+    {
+        var fenced = false;
+        var lines = text.Split('\n');
+        for (var line = 0; line < lines.Length; line++)
+        {
+            if (lines[line].TrimStart().StartsWith("```", StringComparison.Ordinal)) fenced = !fenced;
+            else if (!fenced)
+                lines[line] = Link().Replace(lines[line], match =>
+                {
+                    var target = match.Groups["target"];
+                    // Between backticks it is an example, not a link.
+                    if (lines[line].AsSpan(0, match.Index).Count('`') % 2 == 1) return match.Value;
+                    if (target.Value.StartsWith('#') || Uri.TryCreate(target.Value, UriKind.Absolute, out var absolute) && !absolute.IsFile) return match.Value;
+                    var isImage = match.Groups["image"].Success || match.Value.StartsWith("src=", StringComparison.Ordinal);
+                    return string.Concat(match.Value.AsSpan(0, target.Index - match.Index), change(target.Value, isImage), match.Value.AsSpan(target.Index - match.Index + target.Length));
+                });
+        }
+        return string.Join('\n', lines);
+    }
+
+    // Inline links and images, a definition of a reference, and the two HTML attributes.
+    [GeneratedRegex("""(?:(?<image>!)?\[[^\]]*\]\(|^\s*\[[^\]]+\]:\s+|(?:src|href)=")(?<target>[^)\s"]+)""")]
+    private static partial Regex Link();
+
+    private static string Text(Stream stream)
+    {
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static MemoryStream Memory(ZipArchiveEntry entry)
+    {
+        var content = new MemoryStream();
+        using (var stream = entry.Open()) stream.CopyTo(content);
+        content.Position = 0;
+        return content;
+    }
+
+    /// <summary>The SHA-256 of a file, in small letters.</summary>
+    public static string Sha256(string file)
+    {
+        using var stream = File.OpenRead(file);
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
+    }
+
+    private static void Delete(string folder)
+    {
+        // Git marks its objects read-only, and then Windows does not delete them.
+        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+        Directory.Delete(folder, recursive: true);
+    }
+}

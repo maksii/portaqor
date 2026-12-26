@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>{{ website.name | escape }}: {{ page.title | escape }}</title>
+  </head>
+  <body>
+    <h1>{{ website.name | escape }}</h1>
+    <p id="visitor" data-signed-in="{% if user %}true{% else %}false{% endif %}">
+      {% if user %}Signed in as {{ user.fullname | escape }}.{% else %}Not signed in.{% endif %}
+    </p>
+    <div id="app"></div>
+    <script>
+      // The smallest page that can call the backend. Tests load their own script into #app.
+      window.samplePortal = {
+        backend: '{{ settings["Sample/BackendUrl"] }}',
+        site: '{{ settings["Sample/SiteKey"] }}',
+        async token() {
+          const random = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => b.toString(16).padStart(2, '0')).join('');
+          const state = random();
+          const query = new URLSearchParams({ client_id: 'portaqor', response_type: 'token', state, nonce: random() });
+          const answer = await fetch('/_services/auth/token?' + query, {
+            method: 'POST', cache: 'no-store', headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          });
+          // A signed-out visitor gets 200 without a body and this header.
+          if (answer.headers.has('X-Responded-JSON')) return null;
+          if (!answer.ok || answer.headers.get('state') !== state) throw new Error('The portal gave no token: ' + answer.status);
+          return (await answer.text()).trim();
+        },
+        async call(path, options = {}) {
+          const token = await this.token();
+          return fetch(this.backend + path, {
+            ...options,
+            headers: { ...options.headers, ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+          });
+        },
+      };
+    </script>
+  </body>
+</html>

@@ -1,0 +1,205 @@
+using System.Security.Cryptography;
+using System.Text;
+using Npgsql;
+using Portaqor.Storage;
+
+namespace Portaqor.Echo;
+
+/// <summary>One row of the table <c>event</c>.</summary>
+internal sealed record StoredEvent(EventPosition Position, string Topic, string Kind, string? Subject, long? Revision, byte[]? Payload)
+{
+    /// <summary>From the commit to the moment it was read, by the clock of the database.</summary>
+    public TimeSpan Age { get; init; }
+}
+
+/// <summary>Where an instance starts to read.</summary>
+/// <param name="Epoch">Of the deployment, changed after a restore.</param>
+/// <param name="Mark">Names the history of the positions.</param>
+/// <param name="Position">Everything up to it has ended.</param>
+internal sealed record EventStart(Guid Epoch, string Mark, EventPosition Position);
+
+/// <summary>The next events.</summary>
+/// <param name="Events">In their order.</param>
+/// <param name="Waiting">Age of the oldest event that cannot be read yet, because an older transaction is still open.</param>
+/// <param name="IsForeign">Rows come from another server, whose transaction numbers this one has not reached.</param>
+/// <param name="Epoch">Differs from the start when another instance has begun a new history.</param>
+internal sealed record EventPage(IReadOnlyList<StoredEvent> Events, TimeSpan? Waiting, bool IsForeign, Guid Epoch);
+
+/// <summary>Reads the table <c>event</c>. Singleton, safe for concurrent use.</summary>
+internal sealed class EventStore(IDatabase database) : IDisposable
+{
+    /// <summary>Rows of one question. A page that missed more reads its state again.</summary>
+    public const int Most = 1000;
+
+    /// <summary>Content of the events that one question hands out. A page that missed more reads its state again.</summary>
+    public const int MostBytes = 1 << 20;
+
+    private const int Seconds = 10;
+
+    private const string Start = """
+        SELECT pg_snapshot_xmin(pg_current_snapshot()) AS tx, 0::bigint AS seq, epoch,
+               (SELECT system_identifier FROM pg_control_system()) AS cluster,
+               substr(pg_walfile_name(pg_current_wal_insert_lsn()), 1, 8) AS timeline
+          FROM portaqor.deployment
+        """;
+
+    // Both read one entry at an end of the primary key. min(created_at) or EXISTS would scan the table.
+    private const string Status = """
+        SELECT clock_timestamp() - (SELECT created_at FROM portaqor.event
+                 WHERE tx >= (SELECT pg_snapshot_xmin(pg_current_snapshot())) ORDER BY tx, seq LIMIT 1) AS waiting,
+               coalesce((SELECT tx FROM portaqor.event ORDER BY tx DESC, seq DESC LIMIT 1)
+                        >= pg_snapshot_xmax(pg_current_snapshot()), false) AS foreign_rows,
+               (SELECT epoch FROM portaqor.deployment)
+        """;
+
+    // Only rows below every running transaction: nothing can appear behind them later, in whatever order the transactions end.
+    private const string Next = """
+        SELECT tx, seq, topic, kind, subject, revision, payload, clock_timestamp() - created_at
+          FROM portaqor.event
+         WHERE (tx, seq) > ($1, $2) AND tx < (SELECT pg_snapshot_xmin(pg_current_snapshot()))
+         ORDER BY tx, seq
+         LIMIT $3
+        """;
+
+    // What is beyond the bound never leaves the database: the content is left out from there on, and the last column says so.
+    private const string Missed = """
+        SELECT tx, seq, topic, kind, subject, revision, CASE WHEN total <= $7 THEN payload END, age, total <= $7
+          FROM (
+            SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, e.payload, clock_timestamp() - e.created_at AS age,
+                   sum(coalesce(octet_length(e.payload::text), 0)) OVER (ORDER BY e.tx, e.seq) AS total
+              FROM unnest($1::text[]) AS t (topic)
+             CROSS JOIN LATERAL (
+                SELECT * FROM portaqor.event x
+                 WHERE x.topic = t.topic AND (x.tx, x.seq) > ($2, $3) AND (x.tx, x.seq) <= ($4, $5)
+                 ORDER BY x.tx, x.seq LIMIT $6 + 1) e
+             ORDER BY e.tx, e.seq
+             LIMIT $6 + 1) missed
+         ORDER BY tx, seq
+        """;
+
+    // After the rows, so that it cannot miss a removal between the two. A number above the next one of the server was invented.
+    private const string IsComplete = """
+        SELECT ($1, $2) >= (floor_tx, floor_seq) AND $1 <= pg_snapshot_xmax(pg_current_snapshot()) FROM portaqor.deployment
+        """;
+
+    private const string NewEpoch = """
+        WITH d AS (
+            UPDATE portaqor.deployment
+               SET epoch = gen_random_uuid(), epoch_since = now(), floor_tx = '0', floor_seq = 0
+             WHERE epoch = $1
+         RETURNING 1
+        )
+        DELETE FROM portaqor.event WHERE EXISTS (SELECT 1 FROM d)
+        """;
+
+    // After a restart every page comes back within seconds. Their questions must not take all connections away from operations and jobs.
+    private readonly SemaphoreSlim _places = new(8);
+
+    public async Task<EventStart> FindStartAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(Start, connection) { CommandTimeout = Seconds };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        var epoch = reader.GetGuid(2);
+        var mark = SHA256.HashData(Encoding.UTF8.GetBytes($"{epoch:D}/{reader.GetInt64(3)}/{reader.GetString(4)}"));
+        return new EventStart(epoch, Convert.ToHexStringLower(mark.AsSpan(0, 4)), new EventPosition(reader.GetFieldValue<ulong>(0), reader.GetInt64(1)));
+    }
+
+    /// <summary>
+    /// The events after a position that no open transaction can still precede. The question about waiting events comes first: an event that
+    /// becomes readable in between is then in the answer, and not forgotten until the next round.
+    /// </summary>
+    public async Task<EventPage> ReadAsync(EventPosition after, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenAsync(cancellationToken);
+        await using var batch = connection.CreateBatch();
+        batch.Timeout = Seconds;
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(Status));
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(Next)
+        {
+            Parameters = { Parameters.Transaction(after.Transaction), Parameters.Number(after.Number), Parameters.Number(Most) },
+        });
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        TimeSpan? waiting = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetFieldValue<TimeSpan>(0);
+        var (isForeign, epoch) = (reader.GetBoolean(1), reader.GetGuid(2));
+        await reader.NextResultAsync(cancellationToken);
+        return new EventPage(await ReadAsync(reader, cancellationToken), waiting, isForeign, epoch);
+    }
+
+    /// <summary>
+    /// What a page missed between two positions on its topics. Null when that cannot be told completely: the first position is too old, was never
+    /// given out, or more than <see cref="Most"/> events or <see cref="MostBytes"/> bytes of content follow it. Without a database it throws <see cref="ErrorCode.Unavailable"/>.
+    /// </summary>
+    public async Task<IReadOnlyList<StoredEvent>?> ReadMissedAsync(string[] topics, EventPosition after, EventPosition upTo, CancellationToken cancellationToken)
+    {
+        await _places.WaitAsync(cancellationToken);
+        try
+        {
+            await using var connection = await database.OpenAsync(cancellationToken);
+            await using var batch = connection.CreateBatch();
+            batch.Timeout = Seconds;
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(Missed)
+            {
+                Parameters =
+                {
+                    Parameters.Texts(topics), Parameters.Transaction(after.Transaction), Parameters.Number(after.Number),
+                    Parameters.Transaction(upTo.Transaction), Parameters.Number(upTo.Number), Parameters.Number(Most), Parameters.Number(MostBytes),
+                },
+            });
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(IsComplete)
+            {
+                Parameters = { Parameters.Transaction(after.Transaction), Parameters.Number(after.Number) },
+            });
+            await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+            var events = new List<StoredEvent>();
+            var fits = true;
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (reader.GetBoolean(8)) events.Add(Read(reader));
+                else fits = false;
+            }
+
+            await reader.NextResultAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            return fits && reader.GetBoolean(0) && events.Count <= Most ? events : null;
+        }
+        catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
+        {
+            throw translated;
+        }
+        finally
+        {
+            _places.Release();
+        }
+    }
+
+    /// <summary>After a restore. Nothing happens when another instance was faster, because the epoch is no longer the same then.</summary>
+    public async Task BeginEpochAsync(Guid old, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(NewEpoch, connection) { CommandTimeout = Seconds, Parameters = { Parameters.Id(old) } };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public void Dispose() => _places.Dispose();
+
+    private static async Task<List<StoredEvent>> ReadAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var events = new List<StoredEvent>();
+        while (await reader.ReadAsync(cancellationToken)) events.Add(Read(reader));
+        return events;
+    }
+
+    private static StoredEvent Read(NpgsqlDataReader reader) => new(
+        new EventPosition(reader.GetFieldValue<ulong>(0), reader.GetInt64(1)),
+        reader.GetString(2),
+        reader.GetString(3),
+        reader.IsDBNull(4) ? null : reader.GetString(4),
+        reader.IsDBNull(5) ? null : reader.GetInt64(5),
+        reader.IsDBNull(6) ? null : reader.GetFieldValue<byte[]>(6))
+    {
+        Age = reader.GetFieldValue<TimeSpan>(7),
+    };
+}

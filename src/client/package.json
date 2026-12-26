@@ -1,0 +1,39 @@
+{
+  "name": "@portaqor/client",
+  "version": "1.0.0",
+  "description": "Browser client for Portaqor, the backend framework for Microsoft Power Pages.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maksii/portaqor.git",
+    "directory": "src/client"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/portaqor-client-1.0.0.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "npm run check && node scripts/build.mjs",
+    "test": "node --test \"tests/unit/*.test.ts\"",
+    "test:browser": "node scripts/browser-tests.mjs",
+    "test:safari": "node scripts/safari-tests.mjs",
+    "pack:check": "node scripts/pack-check.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  }
+}

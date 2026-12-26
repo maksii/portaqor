@@ -1,0 +1,91 @@
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Admin;
+using Portaqor.IntegrationTests.Files;
+using Portaqor.IntegrationTests.PageCalls;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+
+namespace Portaqor.IntegrationTests.Vestige;
+
+/// <summary>What the whole product leaves in the audit.</summary>
+public sealed class AuditedWorkTests(PostgresFixture postgres)
+{
+    private const string Mark = "MARKED";
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    public sealed record Change(Guid RecordId, string Text);
+
+    [Fact]
+    public async Task The_audit_has_the_ids_of_contacts_and_neither_names_nor_addresses()
+    {
+        await using var world = await NoteWorld.StartAsync(
+            postgres,
+            prepare: world =>
+            {
+                foreach (var contact in (Guid[])[world.Ada, world.Eve])
+                    world.Dataverse.Update("contact", contact, new { firstname = Mark, lastname = Mark, fullname = $"{Mark} {Mark}", emailaddress1 = $"{Mark}@example.test" });
+                world.Dataverse.Update("smp_case", world.Case, new { smp_title = Mark });
+                world.Site.SetRights(world.CasePermission, Rights.All);
+            },
+            register: p =>
+            {
+                p.Operation<Change, None>("case.change").OnRecord("smp_case", input => input.RecordId, Privilege.Read | Privilege.Write).Allow(Rule.Baseline()).Writes("smp_title").RequireAudit()
+                    .Handle(async (context, input, cancellationToken) =>
+                    {
+                        if (input.Text.EndsWith('!')) throw new InvalidOperationException($"{input.Text} is wrong.");
+                        await context.Record.UpdateAsync(new { smp_title = input.Text }, cancellationToken);
+                        return None.Value;
+                    });
+                p.Job<Change, string>("case.follow").OnRecord("smp_case", input => input.RecordId, Privilege.Read).Allow(Rule.Baseline()).StartableByPages().Attempts(1)
+                    .Handle((_, input, _) => input.Text.EndsWith('!') ? throw new PermanentJobException(input.Text) : Task.FromResult(input.Text));
+            });
+        var uploaded = await world.UploadAsync(world.Ada, $"{Mark}.pdf", TestContent.Pdf(10));
+        var file = new { recordId = world.Case, fileId = uploaded.Json.GetProperty("id").GetGuid() };
+        Assert.Equal(200, (await world.RunAsync("replace", world.Ada, file, ($"{Mark}-2.pdf", TestContent.Pdf(10)))).Status);
+        Assert.Equal(200, (await world.RunAsync("delete", world.Ada, file)).Status);
+        Assert.Equal("403 denied", (await world.UploadAsync(world.Eve, $"{Mark}.pdf", TestContent.Pdf(10))).Outcome);
+        foreach (var (contact, text, status) in ((Guid, string, int)[])[(world.Ada, Mark, 200), (world.Ada, $"{Mark}!", 500), (world.Eve, Mark, 403)])
+        {
+            Assert.Equal(status, await PostAsync("operations/case.change", contact, text));
+            Assert.Equal(status == 403 ? 403 : 202, await PostAsync("jobs/case.follow", contact, text));
+        }
+
+        await Eventually.PassesAsync(async () => Assert.Equal(2, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NOT NULL")));
+        await Eventually.PassesAsync(async () => Assert.Equal(0, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.audit_entry WHERE outcome IS NULL")));
+
+        var stored = await world.QueryAsync<string>("SELECT string_agg(a::text, E'\\n') FROM portaqor.audit_entry a");
+        Assert.DoesNotContain(Mark, stored, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"{world.Ada:D}", stored, StringComparison.Ordinal);
+        foreach (var work in (string[])["case.files.upload", "case.files.replace", "case.files.delete", "case.change", "case.follow"]) Assert.Contains(work, stored, StringComparison.Ordinal);
+
+        async Task<int> PostAsync(string path, Guid contact, string text)
+        {
+            using var response = await world.PostAsync(path, contact, NoteWorld.Json(new Change(world.Case, text)));
+            return (int)response.StatusCode;
+        }
+    }
+
+    [Fact]
+    public async Task Audited_work_of_a_killed_server_has_an_unknown_outcome()
+    {
+        await using var world = await NoteWorld.StartAsync(postgres);
+        await using var host = await ProductProcess.StartAsync(Path.Combine(NoDiskTests.Program, "FileHost.dll"), NoDiskTests.Settings(world));
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var call = http.SendAsync(world.Request(host.Url, world.Ada, "operations/case.hang", NoteWorld.Json(new { recordId = world.Case })), Token);
+        await Eventually.PassesAsync(async () => Assert.Equal(1, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.audit_entry")));
+
+        await host.KillAsync();
+
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => call);
+        // Another instance shows it. While the work could still run, nobody says that its outcome is unknown.
+        var staff = new AdminQueries(world.Product.Services.GetRequiredService<IDatabase>());
+        Assert.Empty((await staff.AuditAsync(new ListFilter { Unknown = true }, Token)).Rows);
+        var entry = Assert.Single((await staff.AuditAsync(new ListFilter(), Token)).Rows);
+        Assert.Equal(("operation case.hang", world.Ada, null, false), (entry.Text("operation"), entry.Id("contact_id"), entry.Text("outcome"), entry.Is("unknown")));
+        Assert.InRange(await world.QueryAsync<double>("SELECT extract(epoch FROM due_at - intended_at)::float8 FROM portaqor.audit_entry"), 10, 120);
+
+        await world.QueryAsync<Guid>("UPDATE portaqor.audit_entry SET due_at = now() RETURNING id");
+        Assert.True(Assert.Single((await staff.AuditAsync(new ListFilter { Unknown = true }, Token)).Rows).Is("unknown"));
+    }
+}

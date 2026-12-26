@@ -1,0 +1,42 @@
+# Local state: browser sessions, captured evidence, reports. May contain tokens.
+.portaqor/
+.paqvilo/
+.playwright-mcp/
+# Private companion material, if checked out inside this folder
+/*-developer/
+# Secrets and personal settings
+.env*
+!.env.example
+appsettings.local.json
+appsettings.*.local.json
+.claude/settings.local.json
+*.pfx
+*.p12
+*.pem
+*.key
+# Build output
+bin/
+obj/
+artifacts/
+TestResults/
+coverage/
+node_modules/
+dist/
+BenchmarkDotNet.Artifacts/
+playwright-report/
+test-results/
+*.nupkg
+*.tgz
+*.trx
+*.binlog
+*.har
+*.log
+# IDE
+.vs/
+.idea/
+*.user
+# Pages that the website build makes from the Markdown
+site/.pages/
+site/.vitepress/cache/
+# The packed Dataverse solution
+deploy/dataverse-solution/out/

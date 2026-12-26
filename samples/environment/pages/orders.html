@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="stylesheet" href="/sample.css">
+    <script type="module" src="/sample-orders.js"></script>
+  </head>
+  <body data-backend="{{ settings['Sample/BackendUrl'] | escape }}" data-site="{{ settings['Sample/SiteKey'] | escape }}" data-client-id="portaqor">
+    {% include 'Sample header' %}
+    <main>
+      <h1>Import orders</h1>
+      <section id="signed-out"{% if user %} hidden{% endif %}>
+        <h2>You are signed out</h2>
+        <p><a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in</a> to continue.</p>
+      </section>
+      <div id="app"{% unless user %} hidden{% endunless %}>
+        <form id="import-form">
+          <label>Account <select name="account" required data-private></select></label>
+          <label>File <input name="file" type="file" accept=".csv,.xlsx" required></label>
+          <label class="inline"><input name="dryRun" type="checkbox"> Only check the file</label>
+          <button>Start the import</button>
+          <p id="import-message" role="status"></p>
+        </form>
+        <h2 id="jobs-heading">Imports</h2>
+        <ul id="jobs" aria-labelledby="jobs-heading" data-private></ul>
+      </div>
+      <template id="job">
+        <li>
+          <p><strong class="state"></strong> <span class="step"></span></p>
+          <progress max="100" aria-label="Progress of the import"></progress>
+          <p class="result"></p>
+          <button class="approve" hidden>Approve</button>
+          <button class="reject" hidden>Reject</button>
+          <button class="cancel" hidden>Stop</button>
+          <p class="approver" hidden>Somebody else must approve this import. <a>Link for that person</a></p>
+          <p class="message" role="status"></p>
+        </li>
+      </template>
+    </main>
+  </body>
+</html>

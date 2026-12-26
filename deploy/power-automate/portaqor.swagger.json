@@ -1,0 +1,84 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Portaqor",
+    "description": "Sends an event to a service built with Portaqor. The service stores it and runs it once, even when it arrives again.",
+    "version": "1.0.0"
+  },
+  "host": "portaqor.contoso.example",
+  "basePath": "/",
+  "schemes": ["https"],
+  "consumes": ["application/json"],
+  "produces": ["application/json", "application/problem+json"],
+  "securityDefinitions": {
+    "api_key": { "type": "apiKey", "in": "header", "name": "x-api-key" }
+  },
+  "security": [{ "api_key": [] }],
+  "paths": {
+    "/v1/hooks/{caller}/{event}": {
+      "post": {
+        "operationId": "SendEvent",
+        "summary": "Send an event",
+        "description": "Sends an event of the caller that the API key belongs to. 202 means that it is stored, now or before.",
+        "parameters": [
+          {
+            "name": "caller",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Caller",
+            "description": "Name of the caller as the service registers it.",
+            "x-ms-url-encoding": "single",
+            "x-example": "flow"
+          },
+          {
+            "name": "event",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Event",
+            "description": "Name of the event, such as order.paid.",
+            "x-ms-url-encoding": "single",
+            "x-example": "order.changed"
+          },
+          {
+            "name": "x-event-id",
+            "in": "header",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Event ID",
+            "x-ms-visibility": "advanced",
+            "description": "Only for events whose registration reads the ID from this header. Use a value that stays the same when the flow sends the event again.",
+            "x-example": "flow-run-0001"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "x-ms-summary": "Event data",
+            "description": "The fields of the event as JSON. Fields that the event does not declare are ignored.",
+            "schema": {
+              "type": "object",
+              "example": { "number": "A-1", "eventId": "flow-run-0001" }
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Stored, now or before.",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "reference": { "type": "string", "x-ms-summary": "Reference", "description": "The same for a repeated event; staff find it in the service." }
+              }
+            }
+          },
+          "400": { "description": "The data does not fit, or the event has no ID." },
+          "401": { "description": "Wrong API key, or unknown caller or event." },
+          "413": { "description": "The data is too large." },
+          "503": { "description": "The service cannot take the event now. Send it again after the Retry-After header." }
+        }
+      }
+    }
+  }
+}

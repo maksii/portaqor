@@ -1,0 +1,144 @@
+{
+  "scenario": "bulk-pages",
+  "time": "2026-12-26T10:35:13.5453631+00:00",
+  "commit": "0a840aa",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "100",
+    "dop": "52",
+    "contacts": "500",
+    "items": "20",
+    "payload": "200",
+    "warmup": "15s",
+    "duration": "2m",
+    "sites": "1",
+    "rate": "100",
+    "pairs": "3"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 371
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 444627,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "pages.p95.alone",
+      "value": 108.03,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 5,
+      "missesTarget": false
+    },
+    {
+      "name": "pages.p95.bulk",
+      "value": 125.82,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 5,
+      "missesTarget": false
+    },
+    {
+      "name": "pages.slowdown",
+      "value": 16.5,
+      "unit": "%",
+      "better": "lower",
+      "target": 20,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "pages.p95.loader",
+      "value": 131.95,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "pages.slowdown.loader",
+      "value": 22.1,
+      "unit": "%",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "pages.added.p95.alone",
+      "value": 0.73,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "pages.added.p95.bulk",
+      "value": 0.78,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 5,
+      "missesTarget": false
+    },
+    {
+      "name": "bulk.rows",
+      "value": 39498,
+      "unit": "rows/s",
+      "better": "higher",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    }
+  ]
+}

@@ -1,0 +1,132 @@
+using System.Collections.Frozen;
+using System.Text.Json.Nodes;
+using Portaqor.Configuration;
+
+namespace Portaqor.Definitions;
+
+/// <summary>Runs consumer code. The input has the type of the registration.</summary>
+internal delegate Task<object?> CallHandler(PortaqorContext context, object input, CancellationToken cancellationToken);
+
+/// <summary>What operations and jobs have in common. Everything is precompiled; a call uses no reflection.</summary>
+internal abstract class CallDefinition
+{
+    public required string Name { get; init; }
+
+    /// <summary>Sites on which it exists. On every other site it is as unknown as a name nobody registered.</summary>
+    public required FrozenSet<SiteRuntime> Sites { get; init; }
+
+    public required DataRules Data { get; init; }
+
+    /// <summary>Field of the input with the ID of the row, for <see cref="TargetKind.Record"/>.</summary>
+    public required Func<object, Guid>? RecordId { get; init; }
+
+    public required TimeSpan MaxDecisionAge { get; init; }
+
+    /// <summary>Largest request without the file, in bytes.</summary>
+    public required int BodyLimit { get; init; }
+
+    /// <summary>Calls of one contact on one instance.</summary>
+    public required int PerMinute { get; init; }
+
+    /// <summary>For an operation the whole call, for a job one attempt.</summary>
+    public required TimeSpan TimeLimit { get; init; }
+
+    public required bool AuditRequired { get; init; }
+
+    /// <summary>Null when a signed-in contact is needed.</summary>
+    public required PublicRule? Public { get; init; }
+
+    /// <summary>Null when the call takes no file.</summary>
+    public required FileRule? File { get; init; }
+
+    /// <summary>Fields for detailed logs.</summary>
+    public required Func<object, object?>? Logs { get; init; }
+
+    public required InputContract Input { get; init; }
+
+    public required OutputContract Result { get; init; }
+
+    public required CallHandler Handler { get; init; }
+
+    public abstract string Label { get; }
+}
+
+/// <summary>An operation, also each of the five file operations.</summary>
+internal sealed class OperationDefinition : CallDefinition
+{
+    /// <summary>
+    /// Changes nothing: no idempotency key, and an audit entry only when it is required. Without that it works without PostgreSQL.
+    /// </summary>
+    public required bool ReadOnly { get; init; }
+
+    /// <summary>One of the five file operations. Evaluators do not see their input, because it is a type of Portaqor.</summary>
+    public bool IsFileAction { get; init; }
+
+    /// <summary>The version the page has seen. A different current version is a conflict; null or empty is not checked.</summary>
+    public required Func<object, string?>? ExpectsVersion { get; init; }
+
+    public bool ReturnsFile => Result.Type == typeof(OutgoingFile);
+
+    public override string Label => $"operation {Name}";
+}
+
+/// <summary>A job type of a consumer.</summary>
+internal sealed class JobDefinition : CallDefinition
+{
+    public required int Version { get; init; }
+
+    /// <summary>Oldest version that can still be read.</summary>
+    public int OldestVersion => Version - Converters.Count;
+
+    /// <summary>By version, without a gap.</summary>
+    public required FrozenDictionary<int, Func<JsonNode, JsonNode>> Converters { get; init; }
+
+    public required bool StartableByPages { get; init; }
+
+    /// <summary>Who sees the job. A row is checked with Read.</summary>
+    public required DataRules Watch { get; init; }
+
+    /// <summary>Who may cancel. A row is checked with the privileges of the job.</summary>
+    public required DataRules Cancel { get; init; }
+
+    public required FrozenDictionary<string, JobInputDefinition> Inputs { get; init; }
+
+    public required int MaxFailures { get; init; }
+
+    /// <summary>Running at once for each site. Null: only the general limits.</summary>
+    public required int? AtMost { get; init; }
+
+    /// <summary>Other sites on which the owner can follow, cancel and answer the job.</summary>
+    public required FrozenSet<SiteRuntime> SharedWith { get; init; }
+
+    public override string Label => $"job {Name}";
+
+    /// <summary>
+    /// Reads a stored input, converts an older version and validates the result. Throws
+    /// <see cref="PortaqorException"/> with <see cref="ErrorCode.Invalid"/>, which fails a job without another attempt.
+    /// </summary>
+    public object ReadStored(int version, ReadOnlyMemory<byte> json, IServiceProvider services)
+    {
+        if (version == Version) return Input.ReadLenient(json, services);
+        if (!Converters.TryGetValue(version, out var convert)) throw new InvalidOperationException($"{Label} cannot read version {version}.");
+        var old = JsonNode.Parse(json.Span) ?? throw new PortaqorException(ErrorCode.Invalid, $"{Label}: the stored input is empty.");
+        return Input.ReadLenient(System.Text.Encoding.UTF8.GetBytes(convert(old).ToJsonString()), services);
+    }
+}
+
+/// <summary>An input a job can wait for.</summary>
+internal sealed record JobInputDefinition(string Name, InputContract Input, DataRules Rules);
+
+/// <summary>The extra rules of a public registration.</summary>
+/// <remarks><c>Reference</c>: Field of the input that identifies the record, for the limit of guesses.</remarks>
+internal sealed record PublicRule(PublicLimits Limits, Func<object, string?> Reference, BotCheckRule? BotCheck);
+
+/// <remarks>
+/// <c>Create</c>: Resolves the check from the services of the call.<br/>
+/// <c>Answer</c>: Field of the input with the provider's answer.
+/// </remarks>
+internal sealed record BotCheckRule(Type Type, Func<IServiceProvider, IBotCheck> Create, Func<object, string?> Answer);
+
+/// <param name="MaxBytes">Largest file.</param>
+/// <param name="Extensions">Lower case, with the dot.</param>
+internal sealed record FileRule(long MaxBytes, FrozenSet<string> Extensions);

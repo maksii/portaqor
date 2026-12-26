@@ -1,0 +1,172 @@
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Calls;
+using Portaqor.Configuration;
+using Portaqor.Definitions;
+using Portaqor.Storage;
+
+namespace Portaqor.Files;
+
+/// <inheritdoc cref="IIncomingFiles"/>
+internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings settings, TimeProvider time) : IIncomingFiles
+{
+    public async Task<IReceivedFile> ReceiveAsync(
+        CallState call, FileRule rule, string? name, string? contentType, Stream content, CancellationToken cancellationToken)
+    {
+        var (safeName, type) = Identify(rule, name);
+        if (Scanner(call) is null) return new PassedFile(safeName, type.ContentType, await CheckedStream.StartAsync(content, rule.MaxBytes, type, cancellationToken));
+
+        var stored = await StoreAsync(call, rule, safeName, type, content, cancellationToken);
+        return new StoredCopy(temporary, stored, Open(call, stored, Gone));
+    }
+
+    public async Task<StoredFile> StoreAsync(
+        CallState call, FileRule rule, string? name, string? contentType, Stream content, CancellationToken cancellationToken)
+    {
+        var (safeName, type) = Identify(rule, name);
+        var stored = await StoreAsync(call, rule, safeName, type, content, cancellationToken);
+        return new StoredFile(stored.Id, stored.Name, stored.Hash);
+    }
+
+    public async Task<StoredFile> CopyAsync(CallState call, FileRule rule, IncomingFile file, CancellationToken cancellationToken)
+    {
+        await using var content = await file.OpenReadAsync(cancellationToken);
+        return await StoreAsync(call, rule, file.Name, file.ContentType, content, cancellationToken);
+    }
+
+    public void Attach(UnitOfWork work, Guid fileId, Guid jobId) => temporary.Attach(work, fileId, jobId);
+
+    public async Task<IncomingFile> OpenAsync(CallState call, Guid fileId, CancellationToken cancellationToken)
+    {
+        StoredContent? stored;
+        using (call.Timings.Measure(CallPart.Database)) stored = await temporary.FindAsync(fileId, call.Lease!.Value.JobId, cancellationToken);
+        var file = Open(call, stored ?? throw Lost(), Lost);
+        // The handler should not begin with a file that is gone.
+        await using (await file.OpenReadAsync(cancellationToken)) return file;
+
+        static Exception Lost() => new PermanentJobException("The file is no longer available. Please upload the file again.");
+    }
+
+    public Task DeleteAsync(Guid fileId, CancellationToken cancellationToken) => temporary.DeleteAsync(fileId);
+
+    public Task ReleaseAsync(Guid fileId) => temporary.ReleaseAsync(fileId);
+
+    private static (string Name, FileType Type) Identify(FileRule rule, string? name)
+    {
+        if (FileNames.Clean(name ?? "") is not { } clean) throw PortaqorException.InvalidField("file", "The file needs a name.");
+        var extension = FileNames.Extension(clean);
+        return rule.Extensions.Contains(extension)
+            ? (clean, FileType.Of(extension))
+            : throw new PortaqorException(ErrorCode.WrongType, $"Files of the type '{extension}' are not accepted.");
+    }
+
+    private static IFileScanner? Scanner(CallState call) => call.Services.GetService<IFileScanner>();
+
+    private static PortaqorException Gone() => new(ErrorCode.Unavailable, "The temporary copy of a file was lost.");
+
+    /// <summary>Stores, completes and scans a file. When one of them fails, nothing is left.</summary>
+    private async Task<StoredContent> StoreAsync(
+        CallState call, FileRule rule, string name, FileType type, Stream content, CancellationToken cancellationToken)
+    {
+        var scanner = Scanner(call);
+        var maxBytes = Math.Min(rule.MaxBytes, settings.Files.MaxMb * 1024L * 1024L);
+        // A file of the wrong type should not take a place first.
+        await using var incoming = await CheckedStream.StartAsync(content, maxBytes, type, cancellationToken);
+        var file = new NewFile(Guid.CreateVersion7(), name, type.ContentType);
+        var slot = await temporary.ReserveAsync(call, file, maxBytes, scanner is not null, cancellationToken);
+        try
+        {
+            var hash = await SaveAsync(file.Id, incoming, cancellationToken);
+            using (call.Timings.Measure(CallPart.Database)) await temporary.CompleteAsync(file.Id, slot, incoming.Size, hash, cancellationToken);
+            var stored = new StoredContent(file.Id, name, type.ContentType, incoming.Size, hash, slot);
+            if (scanner is not null) await ScanAsync(scanner, Open(call, stored, Gone), stored.Id, cancellationToken);
+            return stored;
+        }
+        catch (Exception)
+        {
+            await temporary.DeleteAsync(file.Id);
+            throw;
+        }
+    }
+
+    private async Task<byte[]> SaveAsync(Guid id, CheckedStream content, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await temporary.SaveAsync(id, content, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            content.ThrowIfFailed();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (exception is PortaqorException) throw;
+            throw new PortaqorException(ErrorCode.Unavailable, "The store for temporary files did not save a file.", exception);
+        }
+
+        content.ThrowIfFailed();
+        return content.Hash ?? throw new InvalidOperationException("The store for temporary files has not read a file to its end.");
+    }
+
+    private async Task ScanAsync(IFileScanner scanner, IncomingFile file, Guid id, CancellationToken cancellationToken)
+    {
+        using var end = new CancellationTokenSource(settings.Files.Scan, time);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, end.Token);
+        bool isClean;
+        try
+        {
+            // Without WaitAsync a scanner that ignores its token would hold the call.
+            isClean = await scanner.IsCleanAsync(file, limit.Token).WaitAsync(limit.Token);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new PortaqorException(ErrorCode.Unavailable, "The file scanner failed or took too long, so the file is refused.", exception);
+        }
+
+        if (!isClean) throw new PortaqorException(ErrorCode.WrongType, "The file scanner refused the file.");
+        await temporary.MarkCleanAsync(id, cancellationToken);
+    }
+
+    private StoredIncomingFile Open(CallState call, StoredContent stored, Func<Exception> lost) => new(stored.Name, stored.ContentType, async cancellationToken =>
+    {
+        await call.Gate.PassAsync(cancellationToken);
+        return await temporary.OpenAsync(stored, lost, cancellationToken) ?? throw lost();
+    });
+
+    /// <summary>The request itself. It is read once.</summary>
+    private sealed class PassedFile(string name, string contentType, CheckedStream content) : IncomingFile, IReceivedFile
+    {
+        private int _isOpen;
+
+        public override string Name => name;
+
+        public override string ContentType => contentType;
+
+        public IncomingFile File => this;
+
+        public byte[]? Hash => content.Hash;
+
+        public override Task<Stream> OpenReadAsync(CancellationToken cancellationToken) => Interlocked.Exchange(ref _isOpen, 1) == 0
+            ? Task.FromResult<Stream>(content)
+            : throw new InvalidOperationException("The file of an operation is the request itself and can be read once. Start a job with it to read it again.");
+
+        public ValueTask DisposeAsync() => content.DisposeAsync();
+    }
+
+    /// <summary>A scanned copy that lives as long as the call.</summary>
+    private sealed class StoredCopy(TemporaryFiles temporary, StoredContent stored, IncomingFile file) : IReceivedFile
+    {
+        public IncomingFile File => file;
+
+        public byte[]? Hash => stored.Hash;
+
+        public async ValueTask DisposeAsync() => await temporary.DeleteAsync(stored.Id);
+    }
+
+    private sealed class StoredIncomingFile(string name, string contentType, Func<CancellationToken, Task<Stream>> open) : IncomingFile
+    {
+        public override string Name => name;
+
+        public override string ContentType => contentType;
+
+        public override Task<Stream> OpenReadAsync(CancellationToken cancellationToken) => open(cancellationToken);
+    }
+}

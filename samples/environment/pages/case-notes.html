@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="stylesheet" href="/sample.css">
+  </head>
+  <body>
+    {% include 'Sample header' %}
+    <main>
+      {% comment %}
+        The notes of a case as the portal itself shows them: Liquid reads them with the visitor's table permissions, so a file that
+        Portaqor has added appears here, and nobody sees more than the portal allows. No script and no backend take part.
+      {% endcomment %}
+      {% if user %}{% assign case = entities['smp_case'][request.params.id] %}{% endif %}
+      {% if case %}
+        <h1>Notes of case {{ case.smp_number | escape }}</h1>
+        <ul id="notes">
+          {% for note in case.notes %}
+            <li><a href="/_entity/annotation/{{ note.annotationid }}/{{ website.id }}">{{ note.filename | escape }}</a>,
+              {{ note.filesize }} bytes{% if note.createdon %}, {{ note.createdon | date: "yyyy-MM-dd" }}{% endif %}</li>
+          {% endfor %}
+        </ul>
+        <p><a href="/cases">Back to the cases</a></p>
+      {% elsif user %}
+        <h1>Notes of a case</h1>
+        <p id="no-case">You may not see this case, or it does not exist.</p>
+      {% else %}
+        <h1>Notes of a case</h1>
+        <p><a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in</a> to continue.</p>
+      {% endif %}
+    </main>
+  </body>
+</html>

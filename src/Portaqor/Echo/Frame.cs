@@ -1,0 +1,171 @@
+using System.Buffers;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Portaqor.Scry;
+
+namespace Portaqor.Echo;
+
+/// <summary>What waits in the queue of a stream.</summary>
+internal abstract class StreamItem;
+
+/// <summary>
+/// One event in the form in which pages get it. It is written once, and every stream that gets the event shares the bytes.
+/// </summary>
+internal sealed class Frame : StreamItem
+{
+    private readonly byte[] _bytes;
+    private readonly int _name;
+    private readonly int _data;
+
+    private Frame(string? id, string name, ReadOnlySpan<byte> data, EventPosition? position)
+    {
+        var line = id is null ? "" : $"id: {id}\n";
+        var start = Encoding.UTF8.GetBytes($"{line}event: {name}\ndata: ");
+        _name = line.Length;
+        _data = start.Length;
+        _bytes = [.. start, .. data, (byte)'\n', (byte)'\n'];
+        (Id, Name, Position) = (id, name, position);
+    }
+
+    /// <summary>A comment, which only shows that the stream is alive.</summary>
+    private Frame(string comment) => (Name, _bytes) = ("", Encoding.UTF8.GetBytes($": {comment}\n\n"));
+
+    public static Frame Alive { get; } = new("alive");
+
+    /// <summary>The planned end: the time is over, or the token ends.</summary>
+    public static Frame EndOfTime { get; } = End("time");
+
+    public static Frame EndOfPermission { get; } = End("permission");
+
+    public static Frame EndForRestart { get; } = End("restart");
+
+    /// <summary>Events are late. The page asks for its state again and again until the next <c>ready</c>.</summary>
+    public static Frame Delayed { get; } = new(null, "reset", """{"reason":"delayed"}"""u8, null);
+
+    public string? Id { get; }
+
+    public string Name { get; }
+
+    /// <summary>Null for what has no place among the events.</summary>
+    public EventPosition? Position { get; }
+
+    public ReadOnlySpan<byte> Bytes => _bytes;
+
+    /// <summary>For a page that must keep its older position, because it did not get everything up to this event.</summary>
+    public ReadOnlySpan<byte> BytesWithoutId => _bytes.AsSpan(_name);
+
+    public ReadOnlySpan<byte> Data => _bytes.AsSpan(_data, _bytes.Length - _data - 2);
+
+    /// <param name="mark">Of the history.</param>
+    /// <param name="position">Every later change will arrive.</param>
+    /// <param name="refused">Places in the request of the page.</param>
+    public static Frame Ready(string mark, EventPosition position, IReadOnlyList<int> refused) =>
+        new(position.ToText(mark), "ready", Encoding.UTF8.GetBytes($$"""{"refused":[{{string.Join(',', refused)}}]}"""), position);
+
+    /// <summary>The page missed something that it cannot get any more. It reads its state again and goes on from here.</summary>
+    public static Frame Lost(string mark, EventPosition position) => new(position.ToText(mark), "reset", """{"reason":"position"}"""u8, position);
+
+    /// <summary>
+    /// Null for a kind that this version does not know, and for a row that cannot be written. One bad row must not stop the events of everybody.
+    /// </summary>
+    public static Frame? Of(StoredEvent stored, string mark, ILogger logger, IRedactor redactor)
+    {
+        try
+        {
+            var data = new ArrayBufferWriter<byte>(256);
+            using (var json = new Utf8JsonWriter(data))
+            {
+                json.WriteStartObject();
+                if (!Write(json, stored, stored.Topic.Split('/'))) return null;
+                json.WriteEndObject();
+            }
+
+            return new Frame(stored.Position.ToText(mark), stored.Kind, data.WrittenSpan, stored.Position);
+        }
+        catch (Exception exception)
+        {
+            // environment/site/kind/key
+            var topic = stored.Topic.Split('/');
+            EchoLog.BadEvent(
+                logger, stored.Kind, stored.Position.Number, topic[0], topic.Length > 1 ? topic[1] : "-",
+                topic is [_, _, "contact", var contact] ? $"contact:{contact}" : "-", redactor.Describe(exception));
+            return null;
+        }
+    }
+
+    /// <summary>Only the fields that are documented. A topic has the form <c>environment/site/kind/key</c>, see <see cref="Topics"/>.</summary>
+    private static bool Write(Utf8JsonWriter json, StoredEvent stored, string[] topic)
+    {
+        switch (stored.Kind)
+        {
+            case EventKinds.Job:
+                json.WriteString("id", topic[3]);
+                using (var payload = JsonDocument.Parse(stored.Payload))
+                {
+                    Copy(json, payload.RootElement, "state");
+                    json.WriteNumber("version", stored.Revision!.Value);
+                    Copy(json, payload.RootElement, "percent");
+                    Copy(json, payload.RootElement, "step");
+                }
+
+                return true;
+            case EventKinds.Changed:
+                WriteScope(json, topic);
+                return true;
+            case EventKinds.State:
+                json.WriteString("name", stored.Subject);
+                WriteScope(json, topic);
+                return true;
+            case EventKinds.Message:
+                json.WriteString("type", stored.Subject);
+                if (topic[2] == "scope") WriteScope(json, topic);
+                json.WritePropertyName("data");
+                json.WriteRawValue(stored.Payload, skipInputValidation: true);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static void WriteScope(Utf8JsonWriter json, string[] topic)
+    {
+        json.WriteString("scope", topic[3]);
+        json.WriteString("key", topic[4]);
+    }
+
+    private static void Copy(Utf8JsonWriter json, JsonElement from, string name)
+    {
+        if (!from.TryGetProperty(name, out var value) || value.ValueKind is JsonValueKind.Null) return;
+        json.WritePropertyName(name);
+        value.WriteTo(json);
+    }
+
+    private static Frame End(string reason) => new(null, "end", Encoding.UTF8.GetBytes($$"""{"reason":"{{reason}}"}"""), null);
+}
+
+/// <summary>
+/// The stream may deliver these topics from now on, so what it missed on them comes first. It stands in the queue at the place where their live
+/// events begin.
+/// </summary>
+internal sealed class CatchUp : StreamItem
+{
+    /// <summary>Of the history in which the positions count.</summary>
+    public required string Mark { get; init; }
+
+    /// <summary>Empty when only <see cref="Safe"/> changes.</summary>
+    public required string[] Topics { get; init; }
+
+    public required EventPosition From { get; init; }
+
+    public required EventPosition To { get; init; }
+
+    /// <summary>
+    /// The page has everything only up to here, because other topics are still held. Later events are sent without a position, so a page that
+    /// loses the connection gets them again and misses none. Null: nothing is held.
+    /// </summary>
+    public required EventPosition? Safe { get; init; }
+
+    /// <summary>The first one of a stream, which continues at the position of the page.</summary>
+    public required bool IsFirst { get; init; }
+}

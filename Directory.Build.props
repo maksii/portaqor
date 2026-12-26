@@ -1,0 +1,23 @@
+<Project>
+  <PropertyGroup>
+    <!-- The version of everything a release holds, set here only. After a change run "npm run sync" in site/, which writes it where a tool cannot
+         read this file (eng/README.md, "A release"). -->
+    <Version>1.0.0</Version>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- On a build server another package than the one in the lock file is an error. A developer updates the file by building. -->
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <Deterministic>true</Deterministic>
+    <!-- A package names the address and the commit of its source. -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <!-- Nothing is published until a project opts in. -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

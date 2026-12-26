@@ -1,0 +1,59 @@
+using Portaqor.Calls;
+using Portaqor.Configuration;
+using Portaqor.Storage;
+
+namespace Portaqor.Echo;
+
+/// <summary>Writes events for pages. Singleton, safe for concurrent use.</summary>
+internal interface IEventPublisher
+{
+    /// <summary>
+    /// Adds the event to a unit of work and rings after the commit. The statements for jobs of the job engine write their own events;
+    /// their owners only call <see cref="UnitOfWork.Ring"/> with <see cref="Hints.Event"/>.
+    /// </summary>
+    void Add(UnitOfWork work, PageEvent pageEvent);
+}
+
+/// <summary>One event for pages.</summary>
+/// <remarks>
+/// <c>Site</c>: Where it happened.<br/>
+/// <c>Topic</c>: From <see cref="Topics"/>.<br/>
+/// <c>Subject</c>: Scope name, message type or state name.<br/>
+/// <c>ContactId</c>: Whom it is about, for export and erasure.<br/>
+/// <c>Payload</c>: UTF-8 JSON without U+0000, or null.
+/// </remarks>
+internal sealed record PageEvent(SiteRuntime Site, string Topic, PageEventKind Kind, string Subject, Guid? ContactId, byte[]? Payload);
+
+internal enum PageEventKind
+{
+    Job,
+    Changed,
+    State,
+    Message,
+}
+
+/// <summary>
+/// Topics are made only here. Names and keys cannot contain "/", so no two different ones give the same text.
+/// </summary>
+internal static class Topics
+{
+    public static string Job(SiteRuntime site, Guid jobId) => $"{Of(site)}/job/{jobId:D}";
+
+    /// <summary>For messages to one contact.</summary>
+    public static string Contact(SiteRuntime site, Guid contactId) => $"{Of(site)}/contact/{contactId:D}";
+
+    /// <remarks><c>isShared</c>: The scope reaches other sites of the environment. All of them then use one topic, and each
+    /// checks its own receivers.</remarks>
+    public static string Scope(SiteRuntime site, bool isShared, string scope, ScopeKey key) =>
+        isShared ? $"{site.Environment.Name}/*/scope/{scope}/{key.Value}" : $"{Of(site)}/scope/{scope}/{key.Value}";
+
+    private static string Of(SiteRuntime site) => $"{site.Environment.Name}/{site.Name}";
+}
+
+/// <summary>Makes the live members of a context. Singleton. Both write through <see cref="CallState.SaveAsync"/>.</summary>
+internal interface ILiveFactory
+{
+    ILive CreateLive(CallState call);
+
+    ISharedState CreateState(CallState call);
+}

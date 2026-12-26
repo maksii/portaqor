@@ -1,0 +1,124 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Portaqor.Definitions;
+using Portaqor.Storage;
+
+namespace Portaqor.Pipeline;
+
+/// <summary>What a page learns about a failure.</summary>
+/// <remarks>
+/// <c>Fields</c>: Messages by field of the input or name of a header.<br/>
+/// <c>RetryAfter</c>: Null when the same request must not be sent again, or when nothing is known about it.
+/// </remarks>
+internal sealed record PageError(ErrorCode Code, IReadOnlyDictionary<string, string[]>? Fields = null, TimeSpan? RetryAfter = null)
+{
+    public static PageError Invalid(string field, string message) => new(ErrorCode.Invalid, new Dictionary<string, string[]> { [field] = [message] });
+}
+
+/// <summary>
+/// The only place that turns a failure into an answer. It uses the code and the messages that are meant for pages. The text of an exception
+/// can contain names of tables, addresses or data, so it never gets here.
+/// </summary>
+internal static class ErrorMapper
+{
+    internal static readonly TimeSpan UsualPause = TimeSpan.FromSeconds(5);
+
+    private const int MostFields = 50;
+    private const int MostMessages = 10;
+    private const int LongestMessage = 500;
+
+    /// <param name="exception">What ended the call.</param>
+    /// <param name="mayRepeat">The same request can be sent again, because nothing can have happened yet.</param>
+    public static PageError Map(Exception exception, bool mayRepeat)
+    {
+        switch (exception)
+        {
+            case PortaqorException { Code: ErrorCode.Limited } limited:
+                return new(ErrorCode.Limited, RetryAfter: limited.RetryAfter ?? UsualPause);
+            case PortaqorException { Code: ErrorCode.Unavailable } unavailable:
+                return new(ErrorCode.Unavailable, RetryAfter: mayRepeat ? unavailable.RetryAfter ?? UsualPause : null);
+            case PortaqorException known:
+                return new(known.Code, known.Fields, known.RetryAfter);
+            case BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge }:
+                return new(ErrorCode.TooLarge);
+            case BadHttpRequestException:
+                return new(ErrorCode.Invalid);
+            case CommitUnknownException:
+                return new(ErrorCode.OutcomeUnknown);
+            default:
+                // A database of the consumer uses the same driver, and its outage is one too.
+                return DatabaseErrors.TryTranslate(exception, out var translated) && translated is PortaqorException { Code: ErrorCode.Unavailable }
+                    ? Map(translated, mayRepeat)
+                    : new(ErrorCode.Failed);
+        }
+    }
+
+    /// <summary>Writes RFC 9457 problem details. The headers of <see cref="PageHeaders"/> are already set.</summary>
+    public static Task WriteAsync(HttpResponse response, PageError error, string reference, CancellationToken cancellationToken)
+    {
+        var (status, code, title) = ErrorCodes.Describe(error.Code);
+        // What the sender still sends of a refused body is read away for the few seconds that the web server gives it, and kept nowhere. Above its
+        // own limit of 30,000,000 bytes it would close at once instead, and a proxy that is still sending then answers 502 in place of this. The
+        // limit can only be changed while nothing of the body has been read.
+        if (response.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = null;
+        if (error.RetryAfter is { } pause)
+            response.Headers.RetryAfter = Math.Max(1, (long)Math.Ceiling(pause.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+        return WriteAsync(response, status, code, title, reference, error.Fields, "application/problem+json", cancellationToken);
+    }
+
+    /// <summary>
+    /// Success, but the result is not kept. It has exactly the members of a problem, because that is how the client tells it from the result
+    /// of an operation.
+    /// </summary>
+    public static Task WriteAlreadyDoneAsync(HttpResponse response, string reference, CancellationToken cancellationToken) =>
+        WriteAsync(response, StatusCodes.Status200OK, ErrorCodes.AlreadyDone, "OK", reference, null, "application/json", cancellationToken);
+
+    private static async Task WriteAsync(
+        HttpResponse response, int status, string code, string title, string reference, IReadOnlyDictionary<string, string[]>? fields, string contentType,
+        CancellationToken cancellationToken)
+    {
+        var body = Compose(status, code, title, reference, fields);
+        response.StatusCode = status;
+        response.ContentType = contentType;
+        response.ContentLength = body.Length;
+        await response.Body.WriteAsync(body, cancellationToken);
+    }
+
+    /// <summary>The names of fields and the messages can repeat what the sender sent, so their length and their number have a bound here.</summary>
+    public static ReadOnlyMemory<byte> Compose(int status, string code, string title, string reference, IReadOnlyDictionary<string, string[]>? fields)
+    {
+        var body = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(body))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type"u8, "about:blank"u8);
+            writer.WriteString("title"u8, title);
+            writer.WriteNumber("status"u8, status);
+            writer.WriteString("code"u8, code);
+            writer.WriteString("reference"u8, reference);
+            if (fields is { Count: > 0 })
+            {
+                writer.WriteStartObject("errors"u8);
+                foreach (var (field, messages) in fields.Take(MostFields))
+                {
+                    writer.WriteStartArray(Cut(field, InputContract.LongestName));
+                    foreach (var message in messages.Take(MostMessages)) writer.WriteStringValue(Cut(message, LongestMessage));
+                    writer.WriteEndArray();
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return body.WrittenMemory;
+    }
+
+    /// <summary>At most <paramref name="most"/> characters of a text, and a sign that there was more.</summary>
+    public static string Cut(string text, int most) =>
+        text.Length <= most ? text : $"{text.AsSpan(0, char.IsHighSurrogate(text[most - 1]) ? most - 1 : most)}…";
+}

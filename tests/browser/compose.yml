@@ -1,0 +1,38 @@
+# Adds to deploy/compose.yml the browsers that run.mjs drives, in the network of the system, where 127.0.0.1 means the portals:
+#   docker compose -f deploy/compose.yml -f tests/browser/compose.yml up -d --wait
+# Playwright's image holds Chromium, Firefox and WebKit. The branded Chrome and Edge are a second service with an image that
+# branded.Dockerfile builds, started only with the profile "branded".
+services:
+  net:
+    ports:
+      - "127.0.0.1:${SAMPLE_PORTS:-81}40:3000"
+      - "127.0.0.1:${SAMPLE_PORTS:-81}41:3001"
+
+  browsers: &browsers
+    image: mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION:-1.66.1}-noble
+    network_mode: "service:net"
+    init: true
+    # Chromium needs more shared memory than a container gets by default.
+    ipc: host
+    cpus: 2
+    command: [node, /node_modules/playwright-core/cli.js, run-server, --port, "3000", --host, 0.0.0.0]
+    volumes:
+      - ../src/client/node_modules:/node_modules:ro
+    depends_on: { net: { condition: service_started } }
+    healthcheck:
+      test: [CMD, node, -e, "require('net').connect(3000,'127.0.0.1').on('connect',function(){this.end()}).on('error',()=>process.exit(1))"]
+      interval: 2s
+      start_period: 30s
+      start_interval: 1s
+
+  branded:
+    <<: *browsers
+    profiles: [branded]
+    image: ${PORTAQOR_BRANDED_IMAGE:-pq-browser-branded:1.66.1}
+    pull_policy: never
+    command: [node, /node_modules/playwright-core/cli.js, run-server, --port, "3001", --host, 0.0.0.0]
+    healthcheck:
+      test: [CMD, node, -e, "require('net').connect(3001,'127.0.0.1').on('connect',function(){this.end()}).on('error',()=>process.exit(1))"]
+      interval: 2s
+      start_period: 30s
+      start_interval: 1s

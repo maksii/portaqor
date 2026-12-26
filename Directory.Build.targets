@@ -1,0 +1,13 @@
+<Project>
+  <!-- The licence asks for its text and the copyright line in every copy. -->
+  <ItemGroup Condition="'$(IsPackable)' == 'true'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+  <!-- A release puts the list of contents into each package. eng/Release makes the lists and passes their folder; a plain pack has none. -->
+  <ItemGroup Condition="'$(PortaqorSbomDir)' != '' and '$(IsPackable)' == 'true'">
+    <None Include="$(PortaqorSbomDir)/$(PackageId).cdx.json" Pack="true" PackagePath="_manifest/" />
+  </ItemGroup>
+  <Target Name="RequirePackageContents" BeforeTargets="GenerateNuspec" Condition="'$(PortaqorSbomDir)' != '' and '$(IsPackable)' == 'true'">
+    <Error Condition="!Exists('$(PortaqorSbomDir)/$(PackageId).cdx.json')" Text="The list of contents $(PortaqorSbomDir)/$(PackageId).cdx.json is missing." />
+  </Target>
+</Project>

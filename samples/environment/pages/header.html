@@ -1,0 +1,10 @@
+<header>
+  <p class="site">{{ website.name | escape }}</p>
+  <nav aria-label="Main">
+    <a href="/cases">Cases</a> <a href="/orders">Orders</a> <a href="/status">Status of a case</a>
+  </nav>
+  <p id="visitor" data-signed-in="{% if user %}true{% else %}false{% endif %}">
+    {% if user %}Signed in as {{ user.fullname | escape }}. <a href="/Account/Login/LogOff?returnUrl=/status">Sign out</a>
+    {% else %}Not signed in.{% endif %}
+  </p>
+</header>

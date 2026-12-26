@@ -1,0 +1,141 @@
+{
+  "scenario": "stress",
+  "time": "2026-12-26T00:25:20.6367917+00:00",
+  "commit": "201d4a4",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "2000",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "15s",
+    "duration": "170s",
+    "sites": "1",
+    "mix": "ping:2,read:2,save:1",
+    "normal": "300",
+    "peak": "8000",
+    "before": "20s",
+    "up": "40s",
+    "hold": "20s",
+    "after": "90s",
+    "env.Portaqor__Limits__PerMinute": "1000000"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 28556
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 94121,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "quiet.p95",
+      "value": 57.99,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "breaking.rate",
+      "value": 2706,
+      "unit": "1/s",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "best.ok",
+      "value": 2090.6,
+      "unit": "1/s",
+      "better": "higher",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "refused",
+      "value": 29937,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "errors",
+      "value": 118,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "errors.409",
+      "value": 118,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery",
+      "value": 10,
+      "unit": "s",
+      "better": "lower",
+      "target": 60,
+      "slack": 5,
+      "missesTarget": false
+    },
+    {
+      "name": "saves.lost",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    }
+  ]
+}

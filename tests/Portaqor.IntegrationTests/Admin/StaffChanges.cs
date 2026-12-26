@@ -1,0 +1,87 @@
+using System.Net;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Template;
+using Npgsql;
+
+namespace Portaqor.IntegrationTests.Admin;
+
+/// <summary>Every change that staff can make, on something in <see cref="StoredWorld"/> where it is possible.</summary>
+internal static class StaffChanges
+{
+    private const string NotAllowed = "Only a Portaqor administrator can change something.";
+
+    public static IReadOnlyList<(string Address, object Body, string Name)> All { get; } =
+    [
+        ($"/admin/api/jobs/{StoredWorld.Queued}/cancel", new { }, "job.cancel"),
+        ($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { }, "job.retry"),
+        ("/admin/api/schedules/nightly/run", new { }, "schedule.run"),
+        ($"/admin/api/deliveries/{StoredWorld.Delivery}/send", new { }, "webhook.send_again"),
+        ("/admin/api/endpoints/customers/erp/resume", new { }, "webhook.resume"),
+        ("/admin/api/logging", new { kind = "contact", value = StoredWorld.Contact.ToString("D"), hours = "4" }, "log.detail"),
+        ($"/admin/api/logging/{StoredWorld.Id(50)}/end", new { }, "log.end"),
+    ];
+
+    /// <summary>An administrator does each of them once.</summary>
+    public static async Task SucceedAsync(IServiceProvider services, NpgsqlDataSource source, StaffBrowser browser, Guid person)
+    {
+        AssertComplete(services);
+        foreach (var (address, body, name) in All)
+        {
+            var (status, message) = await browser.PostAsync(address, body);
+            Assert.True(status == HttpStatusCode.OK, $"{address}: {status} {message}");
+            var entry = await source.AuditAsync(name);
+            Assert.Equal((person.ToString("D"), "succeeded"), (entry.Person, entry.Outcome));
+        }
+    }
+
+    /// <summary>The same again is too late for all of them. Only the log can be switched on twice.</summary>
+    public static async Task ConflictAsync(NpgsqlDataSource source, StaffBrowser browser, Guid person)
+    {
+        foreach (var (address, body, name) in All.Where(change => change.Name != "log.detail"))
+        {
+            var before = await source.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry");
+            var (status, message) = await browser.PostAsync(address, body);
+            Assert.True(status == (name == "log.end" ? HttpStatusCode.NotFound : HttpStatusCode.Conflict), $"{address}: {status} {message}");
+            Assert.StartsWith("Nothing was ", message, StringComparison.Ordinal);
+            var entry = await source.AuditAsync(name);
+            Assert.Equal((person.ToString("D"), "failed"), (entry.Person, entry.Outcome));
+            Assert.Equal(before + 1, await source.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry"));
+        }
+    }
+
+    public static async Task RefusedToViewerAsync(IServiceProvider services, NpgsqlDataSource source, StaffBrowser browser, Guid person)
+    {
+        AssertComplete(services);
+        var before = await StateAsync(source);
+        foreach (var (address, body, name) in All)
+        {
+            Assert.Equal((HttpStatusCode.Forbidden, NotAllowed), await browser.PostAsync(address, body));
+            var entry = await source.AuditAsync(name);
+            Assert.Equal((person.ToString("D"), "denied"), (entry.Person, entry.Outcome));
+            // Whether something exists is not said either.
+            Assert.Equal((HttpStatusCode.Forbidden, NotAllowed), await browser.PostAsync(address.Replace("-0000-", "-0001-", StringComparison.Ordinal), new { kind = "x" }));
+        }
+
+        Assert.Equal(before, await StateAsync(source));
+    }
+
+    /// <summary>Everything that one of them can change.</summary>
+    public static async Task<string> StateAsync(NpgsqlDataSource source) => (await source.ScalarAsync<string>(
+        """
+        SELECT concat_ws('|',
+          (SELECT string_agg(j.id || j.state || j.failures || coalesce(j.cancel_requested_by, ''), ',' ORDER BY j.id) FROM portaqor.job j),
+          (SELECT string_agg(d.id || d.job_id::text, ',' ORDER BY d.id) FROM portaqor.webhook_delivery d),
+          (SELECT string_agg(e.name || (e.paused_at IS NULL)::text, ',') FROM portaqor.webhook_endpoint e),
+          (SELECT string_agg(s.id::text, ',' ORDER BY s.id) FROM portaqor.log_switch s),
+          (SELECT count(*) FROM portaqor.staff_session))
+        """))!;
+
+    /// <summary>The list above names every address below <c>/admin</c> that is not only read. A new one fails here first.</summary>
+    private static void AssertComplete(IServiceProvider services)
+    {
+        var known = All.Select(change => change.Address).Append("/admin/api/sign-out").ToList();
+        var changing = StaffPageTests.Endpoints(services).Where(endpoint => endpoint.Metadata.GetMetadata<HttpMethodMetadata>() is not { HttpMethods: ["GET"] }).ToList();
+        Assert.Equal(known.Count, changing.Count);
+        Assert.All(changing, endpoint => Assert.Single(known, address => new TemplateMatcher(TemplateParser.Parse(endpoint.RoutePattern.RawText!.TrimStart('/')), []).TryMatch(address, [])));
+    }
+}

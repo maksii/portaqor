@@ -1,0 +1,97 @@
+using System.Text.RegularExpressions;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+
+namespace Portaqor.Tests.Storage;
+
+/// <summary>The files that <c>upgrade</c> runs. An older version of the service must go on while they do.</summary>
+public sealed partial class MigrationTests
+{
+    [Fact]
+    public void Every_file_only_adds()
+    {
+        Assert.NotEmpty(Migration.All);
+        Assert.Equal(Enumerable.Range(1, Migration.All.Count), Migration.All.Select(migration => migration.Version));
+        Assert.All(Migration.All, migration => Assert.Empty(Problems(migration)));
+    }
+
+    /// <summary>
+    /// <c>upgrade</c> refuses a database whose files are not the ones that it has, so a file that a version has applied stays as it is, and a change
+    /// is a new file. This is the file of the preview 0.9.0-preview.1; add the files of each later release.
+    /// </summary>
+    [Fact]
+    public void A_file_of_a_released_version_never_changes()
+    {
+        (string Name, string Checksum)[] released =
+        [
+            ("0001_initial.sql", "C74831ADE1A70C7A1E8953D5A65C44FD146B0D9380432FEC62934BEEC543FE5A"),
+        ];
+
+        Assert.Equal(released, Migration.All.Take(released.Length).Select(migration => (migration.Name, Convert.ToHexString(migration.Checksum))));
+    }
+
+    [Theory]
+    [InlineData("ALTER TABLE portaqor.job DROP COLUMN input;")]
+    [InlineData("alter table portaqor.job\n    rename column input to content;")]
+    [InlineData("ALTER TABLE portaqor.job ALTER COLUMN attempt TYPE bigint;")]
+    [InlineData("ALTER TABLE portaqor.job ALTER attempt SET DATA TYPE bigint;")]
+    [InlineData("ALTER TABLE portaqor.job ALTER COLUMN input SET NOT NULL;")]
+    [InlineData("DROP TABLE portaqor.job;")]
+    [InlineData("TRUNCATE portaqor.job;")]
+    [InlineData("CREATE INDEX job_x ON portaqor.job (site);", "1_x.sql", "2_x.sql")]
+    [InlineData("-- portaqor: no transaction\nCREATE INDEX CONCURRENTLY job_x ON portaqor.job (site);")]
+    [InlineData("-- portaqor: no transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS job_x ON portaqor.job (site);\nSELECT 1;")]
+    public void The_check_finds_what_would_break_the_running_service(string text, params string[] names)
+    {
+        var migration = Migration.Read((names.Length == 0 ? ["1_x.sql"] : names).Select(name => (name, text)))[^1];
+
+        Assert.NotEmpty(Problems(migration));
+    }
+
+    [Fact]
+    public void The_lines_at_the_top_say_how_to_run_a_file()
+    {
+        var migrations = Migration.Read(
+        [
+            ("0003_c.sql", "-- Note.\n-- portaqor: compatible from 2\n-- portaqor: no transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS x ON t (a);"),
+            ("0001_a.sql", "CREATE TABLE t (a int);"),
+            ("0002_b.sql", "SELECT 1;\n-- portaqor: compatible from 2\n-- portaqor: no transaction\n"),
+            ("0004_d.sql", "SELECT 1;"),
+        ]);
+
+        Assert.Equal([(1, 1, true), (2, 1, true), (3, 2, false), (4, 2, true)], migrations.Select(migration => (migration.Version, migration.CompatibleFrom, migration.InTransaction)));
+    }
+
+    [Fact]
+    public void The_checksum_is_the_same_wherever_the_file_was_checked_out()
+    {
+        byte[] Checksum(string text) => Migration.Read([("0001_a.sql", text)])[0].Checksum;
+
+        Assert.Equal(Checksum("SELECT 1;\nSELECT 2;\n"), Checksum("SELECT 1;\r\nSELECT 2;\r\n"));
+        Assert.NotEqual(Checksum("SELECT 1;\n"), Checksum("SELECT 2;\n"));
+    }
+
+    private static List<string> Problems(Migration migration)
+    {
+        var problems = new List<string>();
+        var sql = Comments().Replace(migration.Text, "");
+        // The first file creates everything, so nothing can be in its way.
+        var forbidden = Forbidden().Match(sql);
+        if (forbidden.Success) problems.Add($"{migration.Name}: {forbidden.Value}");
+        if (migration.Version > 1 && migration.InTransaction && BlockingIndex().Match(sql) is { Success: true } index) problems.Add($"{migration.Name}: {index.Value} blocks writes.");
+        if (migration.InTransaction) return problems;
+        // It can run again after a failure, so it has one statement that may find its own result.
+        if (sql.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Length != 1) problems.Add($"{migration.Name}: more than one statement.");
+        if (!sql.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase)) problems.Add($"{migration.Name}: IF NOT EXISTS is missing.");
+        return problems;
+    }
+
+    [GeneratedRegex("--[^\n]*")]
+    private static partial Regex Comments();
+
+    [GeneratedRegex(@"\b(DROP|RENAME|TRUNCATE\s+(TABLE\s+)?portaqor|ALTER\s+(COLUMN\s+)?\w+\s+(SET\s+DATA\s+)?TYPE|SET\s+NOT\s+NULL)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex Forbidden();
+
+    [GeneratedRegex(@"\bCREATE\s+(UNIQUE\s+)?INDEX\s+(?!CONCURRENTLY)\S+", RegexOptions.IgnoreCase)]
+    private static partial Regex BlockingIndex();
+}

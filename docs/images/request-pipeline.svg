@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 430" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14">
+  <title id="t">The way of a call</title>
+  <desc id="d">The page gets a token from the portal and calls the backend. The backend checks the call, runs your handler, which reads and writes Dataverse, stores the result in PostgreSQL and answers the page.</desc>
+  <style>@media (prefers-color-scheme: dark) {
+    [fill="#ffffff"] { fill: #17211f }
+    [fill="#f4f6fa"] { fill: #1f2c2a }
+    [fill="#e3f4f1"] { fill: #123530 }
+    [fill="#14213d"] { fill: #e8f2f0 }
+    [stroke="#14213d"] { stroke: #cfdedb }
+    [stroke="#5b6b82"] { stroke: #7f9591 }
+    [stroke="#0b6b63"] { stroke: #6fd6c8 }
+  }</style>
+  <rect width="720" height="430" rx="12" fill="#ffffff"/>
+  <g fill="#f4f6fa" stroke="#5b6b82" stroke-width="1.5">
+    <rect x="20" y="20" width="170" height="44" rx="8"/>
+    <rect x="20" y="180" width="170" height="44" rx="8"/>
+    <rect x="530" y="244" width="170" height="44" rx="8"/>
+    <rect x="530" y="340" width="170" height="44" rx="8"/>
+  </g>
+  <g fill="#e3f4f1" stroke="#0b6b63" stroke-width="1.5">
+    <rect x="270" y="52" width="190" height="44" rx="8"/>
+    <rect x="270" y="116" width="190" height="44" rx="8"/>
+    <rect x="270" y="180" width="190" height="44" rx="8"/>
+    <rect x="270" y="244" width="190" height="44" rx="8"/>
+    <rect x="270" y="340" width="190" height="44" rx="8"/>
+  </g>
+  <g fill="#14213d" text-anchor="middle">
+    <text x="105" y="47" font-weight="600">Portal</text>
+    <text x="105" y="207" font-weight="600">Page</text>
+    <text x="365" y="35" font-weight="600">Your backend</text>
+    <text x="365" y="79">Site, origin, token</text>
+    <text x="365" y="143">Limits and input</text>
+    <text x="365" y="207">Allowed? Repeated?</text>
+    <text x="365" y="271">Your handler</text>
+    <text x="365" y="367">One commit, then answer</text>
+    <text x="615" y="271" font-weight="600">Dataverse</text>
+    <text x="615" y="367" font-weight="600">PostgreSQL</text>
+    <text x="113" y="126">token</text>
+    <text x="230" y="66">call</text>
+    <text x="230" y="382">answer</text>
+  </g>
+  <g fill="none" stroke="#14213d" stroke-width="1.5" marker-end="url(#a)">
+    <path d="M80 180V66"/>
+    <path d="M190 202H220V74H268"/>
+    <path d="M365 96V114"/><path d="M365 160V178"/><path d="M365 224V242"/><path d="M365 288V338"/>
+    <path d="M460 258H528"/><path d="M530 274H462"/>
+    <path d="M460 362H528"/>
+    <path d="M270 362H105V226"/>
+  </g>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#14213d"/></marker></defs>
+</svg>

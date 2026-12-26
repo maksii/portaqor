@@ -1,0 +1,103 @@
+// The public page: a question without sign-in, its limits, and a report that only this visitor can open.
+import { unique } from './data.mjs';
+import { askStatus, backend, calls, compose, expect, proxyLog, test } from './pw.mjs';
+
+/**
+ * The limit for one case number counts over all visitors, so each browser of a run asks about cases of its own: one of each
+ * list, and never C-1004, which the journey asks about.
+ */
+const caseOf = (project, cases) => {
+  const n = cases[['chromium', 'firefox', 'webkit', 'chrome', 'msedge'].indexOf(project)];
+  return [`C-${1000 + n}`, `90${100 + n}`];
+};
+
+test('a visitor reads a status without a token, and a report that no address or log names @every-browser', async ({ open }, testInfo) => {
+  test.setTimeout(240_000);
+  const [number, postcode] = caseOf(testInfo.project.name, [5, 6, 7, 8, 9]);
+  const page = await open(null, '/status');
+  const seen = calls(page);
+  const tokens = [];
+  page.on('request', (request) => { if (request.url().includes('/_services/auth/token')) tokens.push(request.url()); });
+
+  await askStatus(page, number, 'wrong');
+  await expect(page.locator('#message')).toHaveText(/^You may not do this, or it does not exist\./);
+  await askStatus(page, number, postcode);
+  await expect(page.locator('#message')).toHaveText(/^.+: .+$/);
+  const status = await page.locator('#message').textContent();
+
+  const started = await askStatus(page, number, postcode, { button: 'Create a report', path: '/jobs/case.report' });
+  // A visitor's job is opened with the key of the request that started it.
+  const key = started.request().headers()['idempotency-key'];
+  await expect(page.locator('#message')).toHaveText(status, { timeout: 60_000 });
+  expect(tokens).toEqual([]);
+  expect(seen.filter((call) => call.headers.authorization || call.headers.cookie)).toEqual([]);
+  // The key travels in a header, never in an address.
+  expect(key.length).toBeGreaterThan(20);
+  expect(seen.some((call) => call.headers['portaqor-job-key'] === key)).toBe(true);
+  for (const [place, text] of [['an address', seen.map((call) => call.url).join('\n')], ['the log of the proxy', proxyLog()],
+    ['the address of the page', page.url()]])
+    expect(text.includes(key), `the key of the job is in ${place}`).toBe(false);
+});
+
+test('after five wrong guesses for one case, even the right postcode is refused @every-browser', async ({ open }, testInfo) => {
+  test.setTimeout(240_000);
+  const [caseNumber, postcode] = caseOf(testInfo.project.name, [1, 2, 3, 10, 11]);
+  // All browsers of a run share one address, so this one would first wait out the calls of the one before. None are counted now.
+  compose('exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-d', 'portaqor', '-v', 'ON_ERROR_STOP=1', '-c', 'DELETE FROM portaqor.counter');
+  const page = await open(null, '/status');
+  for (let attempt = 0; attempt < 5; attempt++)
+    expect((await askStatus(page, caseNumber, `wrong-${unique()}`)).status()).toBe(403);
+  const sixth = async () => {
+    await page.getByLabel('Postcode').fill(postcode);
+    await page.getByRole('button', { name: 'Show the status' }).click();
+    await expect(page.locator('#message')).toHaveText(/^Too many attempts\. Try again in \d+ seconds\.$/);
+  };
+  await page.getByLabel('Case number').fill(caseNumber);
+  await sixth();
+  // Another case is still answered from this address, so the refusal above belongs to the case that was guessed.
+  expect((await askStatus(page, `C-9${unique().slice(0, 4)}`, 'wrong')).status()).toBe(403);
+  await page.getByLabel('Case number').fill(caseNumber);
+  await sixth();
+});
+
+test('an answer that comes late does not replace the answer to a newer question', async ({ open }) => {
+  compose('exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-d', 'portaqor', '-v', 'ON_ERROR_STOP=1', '-c', 'DELETE FROM portaqor.counter');
+  const page = await open(null, '/status');
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  let held = 0;
+  await page.route('**/operations/case.status', async (route) => {
+    if (route.request().postData()?.includes('late')) { held++; await gate; }
+    await route.fulfill({ response: await route.fetch() });
+  });
+  await page.getByLabel('Case number').fill('C-1006');
+  await page.getByLabel('Postcode').fill('late');
+  await page.getByLabel('Type the word "person"').fill('person');
+  await page.getByRole('button', { name: 'Show the status' }).click();
+  await expect.poll(() => held).toBe(1);
+  await page.getByLabel('Postcode').fill('90106');
+  await page.getByRole('button', { name: 'Show the status' }).click();
+  await expect(page.locator('#message')).toHaveText(/^.+: .+$/);
+  const status = await page.locator('#message').textContent();
+  const answered = page.waitForResponse((response) => response.request().postData()?.includes('late') === true);
+  release();
+  await (await answered).finished();
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+  await expect(page.locator('#message')).toHaveText(status);
+});
+
+test('a report that ends late leaves the key of one that was started meanwhile', async ({ open }, testInfo) => {
+  const [number, postcode] = caseOf(testInfo.project.name, [5, 6, 7, 8, 9]);
+  const page = await open(null, '/status');
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route(`${backend}/**/events`, async (route) => { await held; await route.continue(); });
+  await askStatus(page, number, postcode, { button: 'Create a report', path: '/jobs/case.report' });
+  const kept = () => page.evaluate(() => sessionStorage.getItem('report'));
+  await expect.poll(kept).not.toBeNull();
+  // What a second report stores, while the first one has not been seen to end.
+  await page.evaluate(() => sessionStorage.setItem('report', '["the key of another report"]'));
+  release();
+  await expect(page.locator('#message')).toHaveText(/^.+: .+$/, { timeout: 60_000 });
+  expect(await kept()).toBe('["the key of another report"]');
+});

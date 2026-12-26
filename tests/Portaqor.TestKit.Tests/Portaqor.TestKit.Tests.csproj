@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Test names use underscores, short lists stand where they are used, and the tests have no long calls that need a token. -->
+    <NoWarn>$(NoWarn);CA1707;CA1861;xUnit1051</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+    <PackageReference Include="xunit.v3" />
+    <ProjectReference Include="../Portaqor.TestKit/Portaqor.TestKit.csproj" />
+    <!-- A separate program for the process tests. It is built with the tests, but not used as a library. -->
+    <ProjectReference Include="SampleHost/SampleHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Remove="SampleHost/**" />
+    <Content Remove="SampleHost/**" />
+    <None Remove="SampleHost/**" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,258 @@
+using System.Data;
+using System.Globalization;
+using Npgsql;
+using NpgsqlTypes;
+using Portaqor.Traverse;
+using Portaqor.Vestige;
+
+namespace Portaqor.Storage;
+
+/// <summary>
+/// Everything that this database holds about one contact in one environment. Values that a consumer wrote about this person into the job of
+/// somebody else are not found.
+/// </summary>
+internal sealed class ContactData(IDatabase database, WorkUnits units, IJobControl jobs, IAuditTrail audit, IEnumerable<IRetentionTask> tasks, TimeProvider time)
+{
+    /// <summary>A running job ends at its time limit at the latest, and the content of a file goes with the next sweep.</summary>
+    private static readonly TimeSpan Longest = TimeSpan.FromHours(1);
+
+    private static readonly TimeSpan Pause = TimeSpan.FromSeconds(1);
+
+    // Running instances still store log entries that they have collected.
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(5);
+
+    /// <summary>Name in the export, and its rows. $1 environment, $2 contact.</summary>
+    private static readonly (string Name, string Sql)[] Exports =
+    [
+        ("jobs", """
+            SELECT id, site, job_type, state, originator_kind, contact_id, record_table, record_id, created_at, started_at, finished_at, step, progress,
+                   context, input, result, item_failures, error_code, reference
+              FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) ORDER BY id
+            """),
+        ("jobSteps", """
+            SELECT job_id, name, result, finished_at FROM portaqor.job_step
+             WHERE job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) ORDER BY job_id, finished_at
+            """),
+        ("jobInputs", """
+            SELECT i.job_id, i.name, i.value, i.originator_kind, i.contact_id, i.received_at
+              FROM portaqor.job_input i JOIN portaqor.job j ON j.id = i.job_id
+             WHERE j.environment = $1 AND (i.contact_id = $2 OR i.job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))))
+             ORDER BY i.job_id, i.seq
+            """),
+        ("jobTimeline", """
+            SELECT job_id, at, kind, attempt, duration_ms, detail FROM portaqor.job_timeline
+             WHERE job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) ORDER BY job_id, seq
+            """),
+        ("requests", """
+            SELECT site, operation, state, status, result, record_deleted, job_id, reference, created_at
+              FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2 ORDER BY created_at
+            """),
+        ("events", """
+            SELECT site, topic, kind, subject, payload, created_at
+              FROM portaqor.event WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0) ORDER BY tx, seq
+            """),
+        ("sharedState", """
+            SELECT site, name, scope_key, entry_key, value, changed_at, expires_at FROM portaqor.shared_state
+             WHERE environment = $1 AND (contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR entry_key = $2::uuid::text
+                                         OR strpos(scope_key, $2::uuid::text) > 0) ORDER BY 1, 2, 3, 4
+            """),
+        ("incomingEvents", """
+            SELECT site, caller, event, event_id, job_id, reference, received_at
+              FROM portaqor.incoming_event WHERE environment = $1 AND contact_id = $2 ORDER BY received_at
+            """),
+        ("webhookDeliveries", """
+            SELECT id, site, endpoint, event_type, body, tries, last_status, created_at
+              FROM portaqor.webhook_delivery WHERE environment = $1 AND contact_id = $2 ORDER BY id
+            """),
+        ("temporaryFiles", """
+            SELECT id, site, name, content_type, size_bytes, created_at, delete_after
+              FROM portaqor.temporary_file WHERE environment = $1 AND contact_id = $2 ORDER BY id
+            """),
+        ("audit", """
+            SELECT id, site, originator_kind, originator_name, operation, record_table, record_id, rule, roles, reference, job_id, intended_at,
+                   outcome, outcome_at, detail
+              FROM portaqor.audit_entry
+             WHERE environment = $1 AND (contact_id = $2 OR record_table = 'contact' AND record_id = $2) ORDER BY id
+            """),
+        ("requestProblems", """
+            SELECT id, at, site, operation, code, status, rule, reason, record_table, record_id, duration_ms, reference
+              FROM portaqor.request_problem
+             WHERE environment = $1 AND (contact_id = $2 OR record_table = 'contact' AND record_id = $2) ORDER BY id
+            """),
+        ("logEntries", """
+            SELECT at, site, reference, job_id, level, category, message, exception, properties
+              FROM portaqor.log_entry
+             WHERE environment = $1 AND (contact_id = $2 OR job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2)))) ORDER BY id
+            """),
+        ("logSwitches", """
+            SELECT kind, created_by, created_at, expires_at
+              FROM portaqor.log_switch WHERE contact_id = $2 AND (environment = $1 OR environment IS NULL) ORDER BY created_at
+            """),
+    ];
+
+    /// <summary>One unit of work. $1 environment, $2 contact.</summary>
+    private static readonly string[] Erasure =
+    [
+        """
+        SELECT portaqor.require(
+            NOT EXISTS (SELECT 1 FROM portaqor.job
+                         WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) AND finished_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM portaqor.temporary_file WHERE environment = $1 AND contact_id = $2), 'PQ004')
+        """,
+        """
+        DELETE FROM portaqor.log_entry
+         WHERE environment = $1 AND (contact_id = $2 OR job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))))
+        """,
+        """
+        DELETE FROM portaqor.event
+         WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
+                                     OR subject IN (SELECT portaqor.contact_jobs($1, $2)::text))
+        """,
+        "DELETE FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2)))",
+        """
+        UPDATE portaqor.job_input i SET originator_kind = 'erased', contact_id = NULL, value = '{}'
+          FROM portaqor.job j WHERE j.id = i.job_id AND j.environment = $1 AND i.contact_id = $2
+        """,
+        "DELETE FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2",
+        """
+        DELETE FROM portaqor.shared_state
+         WHERE environment = $1 AND (contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR entry_key = $2::uuid::text
+                                     OR strpos(scope_key, $2::uuid::text) > 0)
+        """,
+        "DELETE FROM portaqor.webhook_delivery WHERE environment = $1 AND contact_id = $2",
+        "UPDATE portaqor.incoming_event SET contact_id = NULL WHERE environment = $1 AND contact_id = $2",
+        """
+        DELETE FROM portaqor.request_problem
+         WHERE environment = $1 AND (contact_id = $2 OR record_table = 'contact' AND record_id = $2)
+        """,
+        "DELETE FROM portaqor.log_switch WHERE contact_id = $2 AND (environment = $1 OR environment IS NULL)",
+        """
+        UPDATE portaqor.audit_entry SET contact_id = NULL, record_id = NULL, detail = NULL, erased_at = now()
+         WHERE environment = $1 AND (contact_id = $2 OR record_table = 'contact' AND record_id = $2)
+        """,
+    ];
+
+    /// <summary>Writes one JSON object with a list for each kind of data. File contents are not in it, only their names.</summary>
+    public async Task ExportAsync(string environment, Guid contactId, TextWriter output, CancellationToken cancellationToken)
+    {
+        await using var connection = await SchemaVersion.OpenCheckedAsync(database, cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await using (var settings = new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10min'", connection))
+            await settings.ExecuteNonQueryAsync(cancellationToken);
+        await output.WriteAsync("{", cancellationToken);
+        for (var i = 0; i < Exports.Length; i++)
+        {
+            var (name, sql) = Exports[i];
+            await output.WriteAsync(string.Create(CultureInfo.InvariantCulture, $"{(i == 0 ? "" : ",")}\n\"{name}\": ["), cancellationToken);
+            await using var command = new NpgsqlCommand($"SELECT row_to_json(r)::text FROM ({sql}) r", connection) { CommandTimeout = 600 };
+            command.Parameters.AddRange(Key(environment, contactId));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            for (var row = 0; await reader.ReadAsync(cancellationToken); row++)
+            {
+                await output.WriteAsync(row == 0 ? "\n" : ",\n", cancellationToken);
+                await output.WriteAsync(reader.GetString(0), cancellationToken);
+            }
+
+            await output.WriteAsync("]", cancellationToken);
+        }
+
+        await output.WriteLineAsync("\n}", cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Cancels unfinished jobs, deletes files and then erases everything at once. Audit entries stay without the person.
+    /// </summary>
+    /// <param name="entry">Who does it. It must not name the contact.</param>
+    /// <param name="contactId">The contact.</param>
+    /// <param name="report">Gets a line when it has to wait.</param>
+    /// <param name="cancellationToken">Ends it. Cancelled jobs stay cancelled, everything else is then unchanged.</param>
+    public async Task EraseAsync(AuditEntry entry, Guid contactId, Action<string> report, CancellationToken cancellationToken)
+    {
+        await using (await SchemaVersion.OpenCheckedAsync(database, cancellationToken)) { }
+        var start = time.GetTimestamp();
+        var cancelled = new HashSet<Guid>();
+        var isSettled = false;
+        while (true)
+        {
+            if (time.GetElapsedTime(start) > Longest)
+                throw new PortaqorException(ErrorCode.Failed, "Nothing is erased: jobs of this contact still run, or files are in use. Run the command again later.");
+            var waitsFor = await CancelJobsAsync(entry.Environment, contactId, cancelled, cancellationToken) ? "jobs that still run"
+                : await DeleteFilesAsync(entry.Environment, contactId, cancellationToken) ? "files that are still in use"
+                : null;
+            if (waitsFor is null && isSettled && await TryEraseAsync(entry, contactId, cancellationToken)) return;
+            report($"Waiting for {waitsFor ?? "log entries that are still being stored"}.");
+            await Task.Delay(waitsFor is null ? Settle : Pause, time, cancellationToken);
+            isSettled = waitsFor is null;
+        }
+    }
+
+    private static NpgsqlParameter[] Key(string environment, Guid contactId) =>
+        [new NpgsqlParameter<string> { TypedValue = environment }, new NpgsqlParameter<Guid> { TypedValue = contactId }];
+
+    /// <returns>True while a job is not finished.</returns>
+    private async Task<bool> CancelJobsAsync(string environment, Guid contactId, HashSet<Guid> cancelled, CancellationToken cancellationToken)
+    {
+        var unfinished = await ReadIdsAsync(
+            "SELECT id FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) AND finished_at IS NULL", environment, contactId, cancellationToken);
+        foreach (var id in unfinished.Where(cancelled.Add))
+        {
+            var work = units.Begin();
+            jobs.Cancel(work, id, "erase");
+            // Asking twice changes nothing.
+            work.VerifyWith((_, _) => Task.FromResult(false));
+            try
+            {
+                await work.CommitAsync(cancellationToken);
+            }
+            catch (PortaqorException exception) when (exception.Code is ErrorCode.Conflict)
+            {
+                // It has ended meanwhile.
+            }
+        }
+
+        return unfinished.Count > 0;
+    }
+
+    /// <returns>True while a file is there.</returns>
+    private async Task<bool> DeleteFilesAsync(string environment, Guid contactId, CancellationToken cancellationToken)
+    {
+        const string Files = "portaqor.temporary_file WHERE environment = $1 AND contact_id = $2";
+        if ((await ReadIdsAsync($"SELECT id FROM {Files}", environment, contactId, cancellationToken)).Count == 0) return false;
+        await ReadIdsAsync("UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE environment = $1 AND contact_id = $2 RETURNING id", environment, contactId, cancellationToken);
+        // The sweep of the module Files knows where the content is. When a running service has its lock, that service deletes it.
+        foreach (var task in tasks.Where(task => task.Lock == AdvisoryLocks.FileSweep)) await task.RunBatchAsync(cancellationToken);
+        return (await ReadIdsAsync($"SELECT id FROM {Files}", environment, contactId, cancellationToken)).Count > 0;
+    }
+
+    /// <returns>False when a new job or file has appeared.</returns>
+    private async Task<bool> TryEraseAsync(AuditEntry entry, Guid contactId, CancellationToken cancellationToken)
+    {
+        var work = units.Begin();
+        foreach (var sql in Erasure) work.Add(WorkPhase.Write, sql, Key(entry.Environment, contactId));
+        audit.AddComplete(work, entry, AuditOutcome.Succeeded, []);
+        work.Ring(Hints.Log);
+        // Erasing twice changes nothing, and the entry is stored once.
+        work.VerifyWith((_, _) => Task.FromResult(false));
+        try
+        {
+            await work.CommitAsync(cancellationToken);
+            return true;
+        }
+        catch (PortaqorException exception) when (exception.Code is ErrorCode.Conflict)
+        {
+            return false;
+        }
+    }
+
+    private async Task<List<Guid>> ReadIdsAsync(string sql, string environment, Guid contactId, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddRange(Key(environment, contactId));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new List<Guid>();
+        while (await reader.ReadAsync(cancellationToken)) ids.Add(reader.GetGuid(0));
+        return ids;
+    }
+}

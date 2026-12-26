@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Role id="{61d012ba-b9ef-40d0-8cec-102e926322f5}" name="Portaqor Act For Contacts">
+  <RolePrivileges>
+    <RolePrivilege name="prvActOnBehalfOfAnotherUser" level="Global" />
+    <RolePrivilege name="prvPortalApplication" level="Global" />
+  </RolePrivileges>
+</Role>

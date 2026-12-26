@@ -1,0 +1,12 @@
+<!-- JobHost built from the same source one version later, for the test of an upgrade. -->
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>Portaqor.JobHostNext</AssemblyName>
+    <DefineConstants>$(DefineConstants);NEXT_VERSION</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../JobHost/Program.cs" />
+    <ProjectReference Include="../../../../src/Portaqor/Portaqor.csproj" />
+    <Compile Include="../../EndToEnd/ServiceDesk.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>Portaqor.Admin</PackageId>
+    <Description>Optional administration page for Portaqor: jobs, refused requests, audit, deliveries and health.</Description>
+    <Authors>Portaqor contributors</Authors>
+    <Copyright>Copyright (c) 2026 Portaqor contributors</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>power-pages;dataverse;administration</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
+    <ProjectReference Include="../Portaqor/Portaqor.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <EmbeddedResource Include="Assets/**/*" />
+    <InternalsVisibleTo Include="Portaqor.IntegrationTests" />
+    <InternalsVisibleTo Include="Portaqor.Tests" />
+  </ItemGroup>
+</Project>

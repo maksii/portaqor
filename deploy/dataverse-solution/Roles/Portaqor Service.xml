@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Role id="{cf1229e3-fef4-4e1f-9615-15eb9310a2d7}" name="Portaqor Service">
+  <RolePrivileges>
+    <RolePrivilege name="prvReadAccount" level="Global" />
+    <RolePrivilege name="prvReadContact" level="Global" />
+    <RolePrivilege name="prvReadUser" level="Global" />
+    <RolePrivilege name="prvReadRole" level="Global" />
+    <RolePrivilege name="prvReadTeam" level="Global" />
+    <RolePrivilege name="prvReadOrganization" level="Global" />
+    <RolePrivilege name="prvReadEntity" level="Global" />
+    <RolePrivilege name="prvReadAttribute" level="Global" />
+    <RolePrivilege name="prvReadRelationship" level="Global" />
+    <RolePrivilege name="prvReadAsyncOperation" level="Basic" />
+    <RolePrivilege name="prvReadadx_website" level="Global" />
+    <RolePrivilege name="prvReadadx_webrole" level="Global" />
+    <RolePrivilege name="prvReadadx_entitypermission" level="Global" />
+    <RolePrivilege name="prvReadadx_sitesetting" level="Global" />
+    <RolePrivilege name="prvReadpowerpagesite" level="Global" />
+    <RolePrivilege name="prvReadpowerpagecomponent" level="Global" />
+    <RolePrivilege name="prvReadpowerpagesusermapping" level="Global" />
+    <RolePrivilege name="prvReadRecordFilter" level="Global" />
+  </RolePrivileges>
+</Role>

@@ -1,0 +1,692 @@
+{
+  "scenario": "streams-15000",
+  "time": "2026-12-26T00:48:17.4300765+00:00",
+  "commit": "201d4a4",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "3",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "15000",
+    "items": "1",
+    "payload": "2048",
+    "warmup": "0s",
+    "duration": "60s",
+    "sites": "1",
+    "streams": "15000",
+    "ramp": "500",
+    "follow": "item,news",
+    "settle": "0s",
+    "idle": "60s",
+    "share": "0.1",
+    "events": "0",
+    "fanout": "60s",
+    "news": "1s",
+    "lost": "host-2",
+    "down": "30s",
+    "after": "60s",
+    "clients": "3",
+    "calls": "0",
+    "steps": "",
+    "step": "30s",
+    "recovery": "90s",
+    "extra": "0",
+    "cycles": "1"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 12107
+  },
+  "metrics": [
+    {
+      "name": "open.seconds",
+      "value": 32.5,
+      "unit": "s",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.open",
+      "value": 28123,
+      "unit": "requests",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.idle",
+      "value": 649.694,
+      "unit": "1/s",
+      "better": "lower",
+      "target": null,
+      "slack": 0.2,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.idle.busiest10s",
+      "value": 1068.9,
+      "unit": "1/s",
+      "better": "lower",
+      "target": null,
+      "slack": 0.2,
+      "missesTarget": false
+    },
+    {
+      "name": "lost.connected.down",
+      "value": 12280,
+      "unit": "streams",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "lost.back",
+      "value": 72.4,
+      "unit": "s",
+      "better": "lower",
+      "target": null,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.instance1.clock.offset",
+      "value": -4.7,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.instance1.clock.way",
+      "value": 1.4,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.instance2.clock.offset",
+      "value": -10.8,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.instance2.clock.way",
+      "value": 1.6,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.instance3.clock.offset",
+      "value": -9.7,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.instance3.clock.way",
+      "value": 1.5,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.instance1.clock.offset",
+      "value": 4.3,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.instance1.clock.way",
+      "value": 1.4,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.instance2.clock.offset",
+      "value": -1.7,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.instance2.clock.way",
+      "value": 1.4,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.instance3.clock.offset",
+      "value": -0.7,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.instance3.clock.way",
+      "value": 1.3,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.instance1.clock.offset",
+      "value": 4.3,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.instance1.clock.way",
+      "value": 1.5,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.instance2.clock.offset",
+      "value": -0.8,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.instance2.clock.way",
+      "value": 1.7,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.instance3.clock.offset",
+      "value": 0.2,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.instance3.clock.way",
+      "value": 1.5,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.events.p50",
+      "value": 18,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.events.p95",
+      "value": 36,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.events.p50",
+      "value": 10,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.events.p95",
+      "value": 29,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.events.p50",
+      "value": 9,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.events.p95",
+      "value": 26,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.news.p50",
+      "value": 215,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client1.news.p95",
+      "value": 398,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.news.p50",
+      "value": 208,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client2.news.p95",
+      "value": 390,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.news.p50",
+      "value": 207,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "client3.news.p95",
+      "value": 388,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.requests",
+      "value": 216664,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.ready",
+      "value": 15000,
+      "unit": "streams",
+      "better": "higher",
+      "target": 15000,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.failures",
+      "value": 0,
+      "unit": "streams",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.refused",
+      "value": 0,
+      "unit": "answers",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.publishFailed",
+      "value": 0,
+      "unit": "events",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.resets",
+      "value": 0,
+      "unit": "resets",
+      "better": "lower",
+      "target": null,
+      "slack": 1,
+      "missesTarget": false
+    },
+    {
+      "name": "events.received",
+      "value": 90150,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "events.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "events.p50",
+      "value": 18,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "events.p95",
+      "value": 36,
+      "unit": "ms",
+      "better": "lower",
+      "target": 1000,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "events.p99",
+      "value": 68,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "events.max",
+      "value": 249,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "news.received",
+      "value": 915000,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "news.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "news.p50",
+      "value": 215,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "news.p95",
+      "value": 398,
+      "unit": "ms",
+      "better": "lower",
+      "target": 1000,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "news.p99",
+      "value": 443,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "news.max",
+      "value": 2125,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "lost.received",
+      "value": 173800,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "lost.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "lost.p50",
+      "value": 20,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "lost.p95",
+      "value": 24839,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "lost.p99",
+      "value": 54073,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "lost.max",
+      "value": 102213,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream",
+      "value": 57.94,
+      "unit": "KB",
+      "better": "lower",
+      "target": null,
+      "slack": 5,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream.sockets",
+      "value": 0,
+      "unit": "KB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream.heap",
+      "value": 27.22,
+      "unit": "KB",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.before",
+      "value": 207,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.open",
+      "value": 1056,
+      "unit": "MB",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.closed",
+      "value": 1001,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.closed.collected",
+      "value": 351,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "heap.left",
+      "value": 24.7,
+      "unit": "MB",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    }
+  ]
+}

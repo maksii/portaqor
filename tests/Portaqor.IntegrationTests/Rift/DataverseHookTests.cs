@@ -1,0 +1,302 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Calls;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+using Portaqor.Traverse;
+
+namespace Portaqor.IntegrationTests.Rift;
+
+/// <summary>Events of a webhook that is registered in Dataverse, with recorded bodies.</summary>
+public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetime
+{
+    private const string Key = "dataverse-key-0123456789-0123456789-0123";
+
+    private readonly ConcurrentQueue<(DataverseChange Change, string EventId, Originator Originator)> _handled = new();
+    private readonly FakePortal _portal = new();
+    private FakeDataverse _dataverse = null!;
+    private Func<EventContext, DataverseChange, CancellationToken, Task> _handler = (_, _, _) => Task.CompletedTask;
+
+    public async ValueTask InitializeAsync()
+    {
+        await _portal.StartAsync();
+        _dataverse = await new FakeDataverse("main").StartAsync();
+        _dataverse.Table("smp_Case", table => table.Text("smp_Note", 500_000).Lookup("smp_ContactId", "contact", "smp_contact_smp_case"), name: "smp_Title");
+        _dataverse.ManyToMany("smp_case_contact", "smp_case", "contact");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _dataverse.DisposeAsync();
+        await _portal.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task A_change_arrives_with_row_and_columns_and_without_values()
+    {
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Create", "Update", "Delete");
+        var before = DateTimeOffset.UtcNow.AddSeconds(-1);
+
+        var row = _dataverse.Add("smp_case", new { smp_title = "MARKED-VALUE" });
+        _dataverse.Update("smp_case", row, new { smp_note = "MARKED-VALUE" });
+        _dataverse.Delete("smp_case", row);
+
+        await world.WaitForJobsAsync("succeeded", 3);
+        Assert.Equal(["Create", "Delete", "Update"], _handled.Select(entry => entry.Change.Message).Order());
+        Assert.All(_handled, entry => Assert.Equal(new RowReference("smp_case", row), entry.Change.Row));
+        Assert.All(_handled, entry => Assert.InRange(entry.Change.OccurredAt, before, DateTimeOffset.UtcNow.AddSeconds(1)));
+        Assert.All(_handled, entry => Assert.Equal(new Originator(OriginatorKind.System, Name: "dataverse"), entry.Originator));
+        Assert.Contains("smp_note", _handled.Single(entry => entry.Change.Message == "Update").Change.Columns);
+        Assert.Contains("smp_title", _handled.Single(entry => entry.Change.Message == "Create").Change.Columns);
+        Assert.Empty(_handled.Single(entry => entry.Change.Message == "Delete").Change.Columns);
+        Assert.Equal(3, _handled.Select(entry => entry.EventId).Distinct().Count());
+        Assert.DoesNotContain("MARKED-VALUE", await world.DumpAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_handler_that_changes_the_row_does_not_start_itself()
+    {
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Update");
+        _handler = async (_, change, token) => await UpdateAsync("jobs", change.Row.Id, "from the handler", null, token);
+        var row = _dataverse.Add("smp_case", new { smp_title = "one" });
+
+        _dataverse.Update("smp_case", row, new { smp_title = "two" });
+
+        await world.WaitForJobsAsync("succeeded", 1);
+        await Eventually.TrueAsync(() => _dataverse.WebhookDeliveries.Count == 2);
+        Assert.All(_dataverse.WebhookDeliveries, delivery => Assert.Equal(202, delivery.Status));
+        Assert.Equal((1, 1), await world.CountAsync());
+        Assert.Single(_handled);
+        // It is asked for by the registration: another event of the same caller gets own changes too.
+        var body = _dataverse.WebhookDeliveries.Single(delivery => delivery.Body.Contains("from the handler", StringComparison.Ordinal)).Body;
+        await world.SendAsync("dataverse", "everything", body, ("X-Key", Key));
+        Assert.Equal((2, 2), await world.CountAsync());
+    }
+
+    [Fact]
+    public async Task Changes_of_others_arrive_whoever_they_act_for()
+    {
+        var admin = _dataverse.Application("other", _dataverse.Administrator);
+        var person = _dataverse.User("Ada Example", Guid.NewGuid(), _dataverse.Administrator);
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Update");
+        var row = _dataverse.Add("smp_case", new { smp_title = "one" });
+
+        await UpdateAsync("other", row, "by another application", null, RiftWorld.Token);
+        await UpdateAsync("other", row, "by the portal for a person", person, RiftWorld.Token);
+        await UpdateAsync("pages", row, "by Portaqor", null, RiftWorld.Token);
+
+        await world.WaitForJobsAsync("succeeded", 2);
+        await _dataverse.WebhooksSentAsync();
+        Assert.Equal(3, _dataverse.WebhookDeliveries.Count);
+        Assert.Equal((2, 2), await world.CountAsync());
+        Assert.NotEqual(admin.UserId, person);
+    }
+
+    [Fact]
+    public async Task A_change_that_a_plugin_made_because_of_an_own_one_arrives()
+    {
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Update");
+        var row = _dataverse.Add("smp_case", new { smp_title = "one" });
+        await UpdateAsync("jobs", row, "two", null, RiftWorld.Token);
+        await _dataverse.WebhooksSentAsync();
+        Assert.Equal((0, 0), await world.CountAsync());
+
+        var body = JsonNode.Parse(_dataverse.WebhookDeliveries.Single().Body)!;
+        body["Depth"] = 2;
+        Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("dataverse", "changed", body.ToJsonString(), ("X-Key", Key))).Status);
+
+        Assert.Equal((1, 1), await world.CountAsync());
+    }
+
+    [Fact]
+    public async Task A_link_names_the_row_that_it_starts_from()
+    {
+        await using var world = await StartAsync();
+        Register(world, null, "Associate", "Disassociate");
+        var row = _dataverse.Add("smp_case", new { smp_title = "one" });
+        var contact = _dataverse.Add("contact", new { lastname = "Example" });
+
+        _dataverse.Link("smp_case_contact", row, contact);
+        _dataverse.Unlink("smp_case_contact", row, contact);
+
+        await world.WaitForJobsAsync("succeeded", 2);
+        Assert.Equal(["Associate", "Disassociate"], _handled.Select(entry => entry.Change.Message).Order());
+        Assert.All(_handled, entry => Assert.Equal(new RowReference("smp_case", row), entry.Change.Row));
+    }
+
+    [Fact]
+    public async Task A_change_that_was_too_large_arrives_without_columns()
+    {
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Update");
+        var row = _dataverse.Add("smp_case", new { smp_title = "one" });
+
+        _dataverse.Update("smp_case", row, new { smp_note = new string('x', 300_000) });
+
+        await world.WaitForJobsAsync("succeeded", 1);
+        var change = Assert.Single(_handled).Change;
+        Assert.Equal(new RowReference("smp_case", row), change.Row);
+        Assert.Empty(change.Columns);
+    }
+
+    [Fact]
+    public async Task The_second_attempt_of_Dataverse_is_the_same_event()
+    {
+        await using var world = await StartAsync(services => services.AddSingleton<IJobStarter>(provider => new FailsOnce(provider.GetRequiredService<JobStarter>())));
+        Register(world, "smp_case", "Create");
+
+        _dataverse.Add("smp_case", new { smp_title = "one" });
+
+        await world.WaitForJobsAsync("succeeded", 1);
+        await _dataverse.WebhooksSentAsync();
+        Assert.Equal([503, 202], _dataverse.WebhookDeliveries.Select(delivery => delivery.Status));
+        // Also when the first answer got lost after the event was stored
+        await world.SendAsync("dataverse", "changed", _dataverse.WebhookDeliveries[0].Body, ("X-Key", Key));
+        Assert.Equal((1, 1), await world.CountAsync());
+    }
+
+    [Fact]
+    public async Task An_event_of_another_organization_is_refused()
+    {
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Create");
+        _dataverse.Add("smp_case", new { smp_title = "one" });
+        await _dataverse.WebhooksSentAsync();
+        var before = await world.CountAsync();
+        var body = JsonNode.Parse(_dataverse.WebhookDeliveries.Single().Body)!;
+        body["OrganizationId"] = Guid.NewGuid();
+        body["OperationId"] = Guid.NewGuid();
+
+        var answer = await world.SendAsync("dataverse", "changed", body.ToJsonString(), ("X-Key", Key));
+
+        Assert.Equal((HttpStatusCode.Forbidden, "denied"), (answer.Status, answer.Code));
+        Assert.Equal(before, await world.CountAsync());
+
+        // The right organization is known by now, so an outage neither lets a stranger in nor loses an event.
+        _dataverse.Available = false;
+        Assert.Equal(HttpStatusCode.Forbidden, (await world.SendAsync("dataverse", "changed", body.ToJsonString(), ("X-Key", Key))).Status);
+        var right = JsonNode.Parse(_dataverse.WebhookDeliveries.Single().Body)!;
+        right["OperationId"] = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("dataverse", "changed", right.ToJsonString(), ("X-Key", Key))).Status);
+        Assert.Equal((before.Events + 1, before.Jobs + 1), await world.CountAsync());
+    }
+
+    [Fact]
+    public async Task An_event_waits_while_the_right_organization_is_not_known()
+    {
+        var isAway = false;
+        await using var world = await StartAsync(services => RiftWorld.Connect(services, real => new ScriptedConnection(real) { HasNoIdentity = () => isAway }));
+        isAway = true;
+        Register(world, "smp_case", "Create");
+
+        _dataverse.Add("smp_case", new { smp_title = "one" });
+
+        // Dataverse has tried twice by itself.
+        await _dataverse.WebhooksSentAsync();
+        Assert.Equal([503, 503], _dataverse.WebhookDeliveries.Select(delivery => delivery.Status));
+        Assert.Equal((0, 0), await world.CountAsync());
+        isAway = false;
+        Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("dataverse", "changed", _dataverse.WebhookDeliveries[0].Body, ("X-Key", Key))).Status);
+    }
+
+    [Fact]
+    public async Task A_body_that_names_no_row_or_no_operation_is_refused()
+    {
+        await using var world = await StartAsync();
+        Register(world, "smp_case", "Update");
+        _dataverse.Update("smp_case", _dataverse.Add("smp_case", new { smp_title = "one" }), new { smp_title = "two" });
+        await _dataverse.WebhooksSentAsync();
+        var right = _dataverse.WebhookDeliveries.Single().Body;
+        await world.WaitForJobsAsync("succeeded", 1);
+
+        foreach (var (name, change) in new Dictionary<string, Action<JsonNode>>
+        {
+            // As a step on UpdateMultiple sends it
+            ["bulk"] = body => (body["PrimaryEntityId"], body["InputParameters"]) = (Guid.Empty, new JsonArray()),
+            ["no operation"] = body => (body["OperationId"], body["RequestId"]) = (Guid.Empty, null),
+            ["no step"] = body => body.AsObject().Remove("OwningExtension"),
+            ["no depth"] = body => body["Depth"] = "one",
+            ["wrong date"] = body => body["OperationCreatedOn"] = "2026-12-22",
+            ["no organization"] = body => body["OrganizationId"] = null,
+        })
+        {
+            var body = JsonNode.Parse(right)!;
+            body["OperationId"] = Guid.NewGuid();
+            change(body);
+            Assert.True((await world.SendAsync("dataverse", "changed", body.ToJsonString(), ("X-Key", Key))).Status == HttpStatusCode.BadRequest, name);
+        }
+
+        foreach (var text in (string[])["{}", "[]", "5", "no json", right.Replace("\"Depth\"", "\"Depth\":1,\"Depth\"", StringComparison.Ordinal)])
+            Assert.Equal(HttpStatusCode.BadRequest, (await world.SendAsync("dataverse", "changed", text, ("X-Key", Key))).Status);
+        Assert.Equal((1, 1), await world.CountAsync());
+
+        // A synchronous step has no system job, and its request tells the event.
+        var synchronous = JsonNode.Parse(right)!;
+        synchronous["OperationId"] = Guid.Empty;
+        for (var count = 0; count < 2; count++) Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("dataverse", "changed", synchronous.ToJsonString(), ("X-Key", Key))).Status);
+        Assert.Equal((2, 2), await world.CountAsync());
+    }
+
+    [Fact]
+    public async Task A_contact_in_an_event_is_remembered_for_erasure_and_is_nobody_who_asks()
+    {
+        await using var world = await StartAsync();
+        Register(world, "contact", "Create");
+
+        var contact = _dataverse.Add("contact", new { lastname = "Example" });
+
+        await world.WaitForJobsAsync("succeeded", 1);
+        Assert.Equal(contact, await world.ScalarAsync<Guid>("SELECT contact_id FROM portaqor.incoming_event"));
+        Assert.Null(Assert.Single(_handled).Originator.ContactId);
+        Assert.True(await world.ScalarAsync<bool>("SELECT contact_id IS NULL FROM portaqor.job"));
+    }
+
+    private void Register(RiftWorld world, string? table, params string[] messages)
+    {
+        foreach (var message in messages) _dataverse.AddWebhook(table, message, new Uri(world.Product.Url, "/v1/hooks/dataverse/changed"), "X-Key", Key);
+    }
+
+    private async Task UpdateAsync(string application, Guid row, string title, Guid? forUser, CancellationToken cancellationToken)
+    {
+        using var client = _dataverse.Client(application);
+        using var request = new HttpRequestMessage(HttpMethod.Patch, $"smp_cases({row:D})") { Content = JsonContent.Create(new { smp_title = title }) };
+        if (forUser is { } user) request.Headers.Add("MSCRMCallerID", user.ToString("D"));
+        using var response = await client.SendAsync(request, cancellationToken);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
+    }
+
+    private Task<RiftWorld> StartAsync(Action<IServiceCollection>? services = null) => RiftWorld.StartAsync(postgres, p =>
+    {
+        var caller = p.Caller("dataverse", CallerSignIn.ApiKey("X-Key"));
+        caller.DataverseEvent("changed").Handle(async (context, change, token) =>
+        {
+            _handled.Enqueue((change, context.EventId, context.Originator));
+            await _handler(context, change, token);
+        });
+        caller.DataverseEvent("everything", ignoreOwnChanges: false).Handle((_, _, _) => Task.CompletedTask);
+    }, new() { ["Portaqor:Callers:dataverse:KeyHashes"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}" },
+        services: services, sites: [new ProductSite("customers", _dataverse, _dataverse.Site("customers", DataModel.Standard), _portal)], runsJobs: true);
+
+    /// <summary>The database is away for the first event.</summary>
+    private sealed class FailsOnce(IJobStarter real) : IJobStarter
+    {
+        private int _count;
+
+        public void Add(UnitOfWork work, JobStart start)
+        {
+            if (Interlocked.Increment(ref _count) == 1) throw new PortaqorException(ErrorCode.Unavailable, "No connection is free.");
+            real.Add(work, start);
+        }
+
+        public Task CheckLimitAsync(CallState call, CancellationToken cancellationToken) => real.CheckLimitAsync(call, cancellationToken);
+    }
+}

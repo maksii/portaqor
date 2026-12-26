@@ -1,0 +1,5 @@
+# Secrets and settings of a deployment
+single-host/settings.env
+certificates/
+# Parameter files of your own deployment, beside their templates.
+*.local.bicepparam

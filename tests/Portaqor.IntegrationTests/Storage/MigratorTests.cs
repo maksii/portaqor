@@ -1,0 +1,219 @@
+using System.Diagnostics;
+using Npgsql;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+
+namespace Portaqor.IntegrationTests.Storage;
+
+public sealed class MigratorTests(PostgresFixture postgres)
+{
+    private readonly List<string> _lines = [];
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Several_upgrades_at_once_apply_each_file_once()
+    {
+        using var test = new TestDatabase(await postgres.CreateDatabaseAsync());
+
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => RunAsync(test, Migration.All)));
+        await RunAsync(test, Migration.All);
+
+        Assert.Equal((long)Migration.All.Count, await test.ScalarAsync("SELECT count(*) FROM portaqor.schema_version"));
+        Assert.Equal(Migration.All.Count, _lines.Count(line => line.EndsWith(" is applied.", StringComparison.Ordinal)));
+        Assert.Equal(1L, await test.ScalarAsync("SELECT count(*) FROM portaqor.deployment"));
+    }
+
+    [Fact]
+    public async Task A_file_that_was_changed_after_it_was_applied_stops_the_upgrade()
+    {
+        using var test = await CreateAsync();
+        var changed = Files(("0001_initial.sql", "-- changed"), ("0002_more.sql", "CREATE TABLE portaqor.more (id int)"));
+
+        var exception = await Assert.ThrowsAsync<PortaqorException>(() => RunAsync(test, changed));
+
+        Assert.StartsWith("0001_initial.sql is not the file", exception.Message, StringComparison.Ordinal);
+        Assert.Null(await test.ScalarAsync("SELECT to_regclass('portaqor.more')::text"));
+    }
+
+    /// <summary>A database of the preview, with a job that waits and an input of its service, is brought to this version.</summary>
+    [Fact]
+    public async Task A_database_of_the_preview_is_upgraded_and_the_old_service_goes_on()
+    {
+        using var test = new TestDatabase(await postgres.CreateDatabaseAsync());
+        await RunAsync(test, [Migration.All[0]]);
+        var job = Guid.CreateVersion7();
+        await test.ExecuteAsync($"""
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, max_failures, reference, state, wait_name, wait_deadline)
+            VALUES ('{job}', 'main', 'site', 'work', 1, 'application', 'erp', 3, 'ABCD-EFGH', 'waiting', 'approval', now() + interval '1 day')
+            """);
+        // As the service of the preview stores an input: it does not know the column.
+        var old = $"INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, originator_name) VALUES ('{job}', 'approval', '1', 'application', 'erp')";
+        await test.ExecuteAsync(old);
+
+        await RunAsync(test, Migration.All);
+        await test.ExecuteAsync(old);
+
+        // What was there stays, and each input of the old service after the upgrade has an ID of its own.
+        Assert.Equal("2/1", await test.ScalarAsync("SELECT count(*) || '/' || count(id) FROM portaqor.job_input"));
+        // The new service stores an input once, also when its commit is sent again.
+        var again = $"""
+            INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, originator_name, id)
+            VALUES ('{job}', 'approval', '2', 'application', 'erp', '{Guid.CreateVersion7()}') ON CONFLICT (id) DO NOTHING
+            """;
+        await test.ExecuteAsync(again);
+        await test.ExecuteAsync(again);
+        Assert.Equal(3L, await test.ScalarAsync("SELECT count(*) FROM portaqor.job_input"));
+        // The service of the preview still runs on this schema.
+        Assert.Equal(1, await test.ScalarAsync("SELECT compatible_from FROM portaqor.schema_version ORDER BY version DESC LIMIT 1"));
+    }
+
+    [Fact]
+    public async Task A_file_that_fails_leaves_nothing()
+    {
+        using var test = await CreateAsync();
+
+        var exception = await Assert.ThrowsAsync<PortaqorException>(() => RunAsync(test, WithNext("CREATE TABLE portaqor.more (id int); SELECT nonsense")));
+
+        Assert.StartsWith($"{Migration.Newest + 1:0000}_next.sql failed. PostgreSQL answered 42703: ", exception.Message, StringComparison.Ordinal);
+        Assert.Null(await test.ScalarAsync("SELECT to_regclass('portaqor.more')::text"));
+        Assert.Equal(Migration.Newest, await test.ScalarAsync("SELECT max(version) FROM portaqor.schema_version"));
+    }
+
+    [Fact]
+    public async Task A_long_reader_does_not_stop_everybody_behind_the_upgrade()
+    {
+        using var test = await CreateAsync();
+        await using var reader = await test.Database.OpenAsync(Token);
+        await using var reading = await reader.BeginTransactionAsync(Token);
+        await using (var read = new NpgsqlCommand("SELECT count(*) FROM portaqor.counter", reader)) await read.ExecuteScalarAsync(Token);
+
+        var next = Migration.Newest + 1;
+        var upgrade = RunAsync(test, WithNext($"-- portaqor: compatible from {next}\nALTER TABLE portaqor.counter ADD COLUMN more int"));
+        var longest = TimeSpan.Zero;
+        for (var start = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(4);)
+        {
+            var before = Stopwatch.GetTimestamp();
+            await test.ScalarAsync("SELECT count(*) FROM portaqor.counter");
+            longest = TimeSpan.FromTicks(Math.Max(longest.Ticks, Stopwatch.GetElapsedTime(before).Ticks));
+            await Task.Delay(20, Token);
+        }
+
+        Assert.False(upgrade.IsCompleted);
+        // Others did wait behind the ALTER TABLE, but only for its limit of one second. Without a limit they would wait for the reader.
+        Assert.InRange(longest.TotalMilliseconds, 300, 3000);
+
+        await reading.CommitAsync(Token);
+        await upgrade;
+        Assert.Equal($"{next}/{next}", await test.ScalarAsync("SELECT version || '/' || compatible_from FROM portaqor.schema_version ORDER BY version DESC LIMIT 1"));
+    }
+
+    [Fact]
+    public async Task An_interrupted_index_is_built_again()
+    {
+        using var test = await CreateAsync();
+        await test.ExecuteAsync("INSERT INTO portaqor.refusal_count SELECT now(), 'main', 'site', 'r' || i, 1 FROM generate_series(1, 2) i");
+        // It fails because of the two equal values, and leaves an index that is not valid.
+        await Assert.ThrowsAsync<PostgresException>(() => test.ExecuteAsync("CREATE UNIQUE INDEX CONCURRENTLY refusal_calls ON portaqor.refusal_count (calls)"));
+        Assert.Equal(false, await IsValidAsync());
+
+        await RunAsync(test, WithNext("-- portaqor: no transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS refusal_calls ON portaqor.refusal_count (calls)"));
+
+        Assert.Equal(true, await IsValidAsync());
+        Assert.Equal(Migration.Newest + 1, await test.ScalarAsync("SELECT max(version) FROM portaqor.schema_version"));
+
+        Task<object?> IsValidAsync() => test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('portaqor.refusal_calls')");
+    }
+
+    [Fact]
+    public async Task The_role_of_the_service_can_work_but_not_change_the_schema()
+    {
+        using var owner = new TestDatabase(await postgres.CreateDatabaseAsync());
+        var role = await CreateRoleAsync(owner);
+
+        await RunAsync(owner, Migration.All, role);
+        // A second time finds nothing to give.
+        await RunAsync(owner, Migration.All, role);
+
+        using var service = SignInAs(owner, role);
+        await using var connection = await service.Database.OpenAsync(Token);
+        Assert.Empty(await ServiceRole.FindMissingAsync(connection, Token));
+        await service.ExecuteAsync("INSERT INTO portaqor.refusal_count VALUES (now(), 'main', 'site', 'reason', 1)");
+        await service.ExecuteAsync("TRUNCATE portaqor.temporary_file_piece_007");
+        await service.ExecuteAsync("DELETE FROM portaqor.log_entry");
+        foreach (var forbidden in new[]
+        {
+            "CREATE TABLE portaqor.mine (id int)", "ALTER TABLE portaqor.job ADD COLUMN mine int", "DROP TABLE portaqor.job", "TRUNCATE portaqor.job",
+            "UPDATE portaqor.schema_version SET compatible_from = 1", "DELETE FROM portaqor.schema_version",
+        })
+        {
+            var exception = await Assert.ThrowsAsync<PostgresException>(() => service.ExecuteAsync(forbidden));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, exception.SqlState);
+        }
+
+        Assert.Equal("30s 5s 15s off", await service.ScalarAsync("""
+            SELECT concat_ws(' ', current_setting('statement_timeout'), current_setting('lock_timeout'),
+                             current_setting('idle_in_transaction_session_timeout'), current_setting('jit'))
+            """));
+    }
+
+    [Fact]
+    public async Task An_owner_that_may_not_change_the_role_gets_the_settings_to_pass_on()
+    {
+        using var admin = new TestDatabase(await postgres.CreateDatabaseAsync());
+        var (ownerRole, serviceRole) = (await CreateRoleAsync(admin), await CreateRoleAsync(admin, "-Service"));
+        var name = new NpgsqlConnectionStringBuilder(admin.Settings.Database.Connection.Value).Database;
+        await admin.ExecuteAsync($"GRANT CREATE ON DATABASE {name} TO {ownerRole}");
+        using var owner = SignInAs(admin, ownerRole);
+
+        await RunAsync(owner, Migration.All, serviceRole);
+
+        Assert.Contains(_lines, line => line.Contains("could NOT be set", StringComparison.Ordinal));
+        foreach (var setting in new[] { "statement_timeout = '30s'", "lock_timeout = '5s'", "idle_in_transaction_session_timeout = '15s'", "jit = off" })
+            Assert.Contains($"  ALTER ROLE \"{serviceRole}\" IN DATABASE {name} SET {setting};", _lines);
+        using var service = SignInAs(admin, serviceRole);
+        await using var connection = await service.Database.OpenAsync(Token);
+        Assert.Empty(await ServiceRole.FindMissingAsync(connection, Token));
+
+        // What is printed can be run as it is.
+        foreach (var line in _lines.Where(line => line.StartsWith("  ALTER", StringComparison.Ordinal))) await admin.ExecuteAsync(line);
+    }
+
+    [Fact]
+    public async Task A_role_that_does_not_exist_is_named()
+    {
+        using var test = new TestDatabase(await postgres.CreateDatabaseAsync());
+
+        var exception = await Assert.ThrowsAsync<PortaqorException>(() => RunAsync(test, Migration.All, "nobody'; DROP SCHEMA portaqor; --"));
+
+        Assert.Contains("does not exist", exception.Message, StringComparison.Ordinal);
+        Assert.Equal((long)Migration.Newest, await test.ScalarAsync("SELECT count(*) FROM portaqor.schema_version"));
+    }
+
+    private static IReadOnlyList<Migration> Files(params (string, string)[] files) => Migration.Read(files);
+
+    /// <summary>The real files and another one after them.</summary>
+    private static IReadOnlyList<Migration> WithNext(string text) =>
+        Files([.. Migration.All.Select(migration => (migration.Name, migration.Text)), ($"{Migration.Newest + 1:0000}_next.sql", text)]);
+
+    private static async Task<string> CreateRoleAsync(TestDatabase admin, string suffix = "")
+    {
+        var role = $"role_{Guid.NewGuid():N}{suffix}";
+        await admin.ExecuteAsync($"CREATE ROLE \"{role}\" LOGIN PASSWORD 'test-password'");
+        return role;
+    }
+
+    private static TestDatabase SignInAs(TestDatabase admin, string role) => new(
+        new NpgsqlConnectionStringBuilder(admin.Settings.Database.Connection.Value) { Username = role, Password = "test-password" }.ConnectionString);
+
+    private async Task<TestDatabase> CreateAsync() => new(await Schema.CreateDatabaseAsync(postgres));
+
+    private Task RunAsync(TestDatabase test, IReadOnlyList<Migration> migrations, string? role = null) => new Migrator(test.Database, TimeProvider.System).RunAsync(
+        migrations,
+        role,
+        line =>
+        {
+            lock (_lines) _lines.Add(line);
+        },
+        Token);
+}

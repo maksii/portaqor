@@ -1,0 +1,147 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text.Json.Nodes;
+using Portaqor.TestKit;
+
+namespace Portaqor.IntegrationTests.Deployment;
+
+/// <summary>What the files of <c>deploy</c> hand to each container and to the image build, as Docker reads them. Nothing is started.</summary>
+public sealed class DeploymentFileTests : IDisposable
+{
+    private readonly string _folder = Directory.CreateTempSubdirectory("pq-deploy-").FullName;
+
+    public void Dispose() => Directory.Delete(_folder, recursive: true);
+
+    /// <summary>The password of the superuser must not be readable from the settings of the host.</summary>
+    [Theory]
+    [InlineData("compose.single-host.yml", "host")]
+    [InlineData("compose.yml", "host-a")]
+    public void The_host_gets_a_password_of_its_own_and_not_that_of_the_superuser(string file, string host)
+    {
+        var services = Services(file, ("POSTGRES_PASSWORD", "invented-owner"), ("PORTAQOR_SERVICE_PASSWORD", "invented-service"));
+
+        var connection = (string)services[host]!["environment"]!["ConnectionStrings__Portaqor"]!;
+        Assert.Contains("Username=portaqor_service;Password=invented-service;", connection, StringComparison.Ordinal);
+        Assert.DoesNotContain("invented-owner", services[host]!.ToJsonString(), StringComparison.Ordinal);
+        Assert.Equal("invented-service", (string)services["postgres"]!["environment"]!["PORTAQOR_SERVICE_PASSWORD"]!);
+    }
+
+    [Fact]
+    public void One_host_does_not_start_without_a_password_for_the_service()
+    {
+        var (code, output) = Run("docker", Deploy, [("POSTGRES_PASSWORD", "invented-owner"), ("PORTAQOR_SERVICE_PASSWORD", "")],
+            "compose", "-f", "compose.single-host.yml", "config", "--quiet");
+
+        Assert.NotEqual(0, code);
+        Assert.Contains("PORTAQOR_SERVICE_PASSWORD", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>The proxy faces the network. The folder of certificates holds the keys that sign in to Dataverse.</summary>
+    [Fact]
+    public void The_proxy_of_one_host_sees_only_the_certificate_of_its_address()
+    {
+        var services = Services("compose.single-host.yml", ("POSTGRES_PASSWORD", "a"), ("PORTAQOR_SERVICE_PASSWORD", "b"), ("PORTAQOR_CERTIFICATES", _folder));
+
+        var mounted = services["proxy"]!["volumes"]!.AsArray().Select(volume => (Source: (string)volume!["source"]!, Target: (string)volume["target"]!)).ToList();
+        var certificates = Assert.Single(mounted, volume => volume.Target == "/certificates");
+        Assert.Equal(Path.Combine(_folder, "tls"), Path.GetFullPath(certificates.Source));
+        Assert.DoesNotContain(mounted, volume => Path.GetFullPath(volume.Source) == Path.GetFullPath(_folder));
+    }
+
+    /// <summary>
+    /// Docker passes an IPv6 connection to a network without IPv6 on as if it came from one address for all of them, and then one IPv6 client
+    /// uses up the limits of all. So IPv4 alone by default, and with the second file a network and a proxy that have IPv6.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_proxy_of_one_host_listens_on_ipv6_only_with_ipv6_to_the_proxy(bool isIpv6)
+    {
+        string[] files = isIpv6 ? ["compose.single-host.yml", "compose.single-host.ipv6.yml"] : ["compose.single-host.yml"];
+        var all = Config(files, ("POSTGRES_PASSWORD", "a"), ("PORTAQOR_SERVICE_PASSWORD", "b"), ("PORTAQOR_BIND_ADDRESS", ""), ("PORTAQOR_BIND_PORT", ""));
+        var proxy = all["services"]!["proxy"]!;
+
+        var addresses = proxy["ports"]!.AsArray().Select(port => (string?)port!["host_ip"]).Order(StringComparer.Ordinal);
+        Assert.Equal(isIpv6 ? ["0.0.0.0", "::"] : ["0.0.0.0"], addresses);
+        Assert.Equal(isIpv6, (bool?)all["networks"]!["default"]!["enable_ipv6"] is true);
+        Assert.Equal(isIpv6 ? "listen [::]:443 ssl;" : "", (string?)proxy["environment"]!["PROXY_LISTEN_IPV6"]);
+        // Every fixed address of the proxy lies in a subnet of the network. Compose replaces the list of subnets, it does not add to it.
+        var subnets = all["networks"]!["default"]!["ipam"]!["config"]!.AsArray().Select(config => IPNetwork.Parse((string)config!["subnet"]!)).ToList();
+        foreach (var key in isIpv6 ? (string[])["ipv4_address", "ipv6_address"] : ["ipv4_address"])
+            Assert.Contains(subnets, subnet => subnet.Contains(IPAddress.Parse((string)proxy["networks"]!["default"]![key]!)));
+        if (!isIpv6) return;
+        // The host believes the proxy at its IPv6 address as well.
+        var address = (string?)proxy["networks"]!["default"]!["ipv6_address"];
+        Assert.NotNull(address);
+        foreach (var service in (string[])["upgrade", "host"])
+            Assert.Equal(address, (string?)all["services"]![service]!["environment"]!["Portaqor__Proxy__KnownProxies__1"]);
+    }
+
+    /// <summary>A port without a host address is published on IPv6 as well, which no file here has a network for.</summary>
+    [Theory]
+    [InlineData("compose.yml")]
+    [InlineData("compose.dev.yml")]
+    [InlineData("compose.single-host.yml")]
+    [InlineData("compose.single-host.yml", "compose.single-host.mirage.yml")]
+    public void Every_published_port_names_its_host_address(params string[] files)
+    {
+        var services = Config(files, ("POSTGRES_PASSWORD", "a"), ("PORTAQOR_SERVICE_PASSWORD", "b"))["services"]!.AsObject();
+
+        var ports = services.SelectMany(service => service.Value!["ports"]?.AsArray().ToList() ?? []);
+        Assert.All(ports, port => Assert.False(string.IsNullOrEmpty((string?)port!["host_ip"]), port!.ToJsonString()));
+    }
+
+    /// <summary>A developer may keep real secrets in files that Git ignores. The image build copies the source tree, so Docker must not get them.</summary>
+    [Fact]
+    public void The_image_build_gets_no_file_with_secrets()
+    {
+        string[] secrets =
+        [
+            "samples/Sample.Host/appsettings.local.json", "samples/Sample.Host/appsettings.Staging.local.json", "samples/Sample.Host/appsettings.Production.json",
+            "samples/Sample.Host/.env", "samples/Sample.Host/.env.production", "samples/Sample.Host/keys/pages.pem", "samples/Sample.Host/certificates/tls.crt",
+            "samples/Sample.Host/tls.pem", "src/Portaqor/signing.pfx", "src/Portaqor/signing.p12", "src/Portaqor/private.key",
+        ];
+        string[] source = ["samples/Sample.Host/appsettings.json", "samples/Sample.Host/Program.cs", "src/Portaqor/Portaqor.csproj"];
+        var context = Path.Combine(_folder, "context");
+        foreach (var file in secrets.Concat(source))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(context, file))!);
+            File.WriteAllText(Path.Combine(context, file), "invented");
+        }
+
+        // Docker takes the ignore file that has the name of the Dockerfile. This one copies the whole context out again.
+        var probe = Path.Combine(_folder, "Probe");
+        File.WriteAllText(probe, "FROM scratch\nCOPY . /\n");
+        File.Copy(Repository.PathOf("deploy", "Dockerfile.dockerignore"), probe + ".dockerignore");
+        var sent = Path.Combine(_folder, "sent");
+        var (code, output) = Run("docker", context, [], "build", "-f", probe, "--output", $"type=local,dest={sent}", ".");
+        Assert.True(code == 0, output);
+
+        var arrived = Directory.GetFiles(sent, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+            .Select(file => Path.GetRelativePath(sent, file).Replace('\\', '/')).Order(StringComparer.Ordinal);
+        Assert.Equal(source.Order(StringComparer.Ordinal), arrived);
+    }
+
+    private static string Deploy => Repository.PathOf("deploy");
+
+    private static JsonObject Services(string file, params (string, string)[] environment) => Config([file], environment)["services"]!.AsObject();
+
+    private static JsonNode Config(string[] files, params (string, string)[] environment)
+    {
+        var (code, output) = Run("docker", Deploy, environment, ["compose", .. files.SelectMany(file => (string[])["-f", file]), "config", "--format", "json", "--no-env-resolution"]);
+        Assert.True(code == 0, output);
+        return JsonNode.Parse(output[output.IndexOf('{', StringComparison.Ordinal)..])!;
+    }
+
+    private static (int Code, string Output) Run(string program, string folder, (string Name, string Value)[] environment, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(program, arguments) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var (name, value) in environment) start.Environment[name] = value;
+        using var process = Process.Start(start)!;
+        var errors = process.StandardError.ReadToEndAsync();
+        var output = process.StandardOutput.ReadToEnd();
+        Assert.True(process.WaitForExit(TimeSpan.FromMinutes(3)), $"{program} did not end.");
+        // Warnings of Docker go to the other stream and would break the JSON.
+        return (process.ExitCode, process.ExitCode == 0 ? output : output + errors.Result);
+    }
+}

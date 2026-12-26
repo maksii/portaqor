@@ -1,0 +1,110 @@
+{
+  "scenario": "bulk",
+  "time": "2026-12-26T08:25:55.7277373+00:00",
+  "commit": "58bed5f",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "100",
+    "dop": "52",
+    "contacts": "500",
+    "items": "20",
+    "payload": "200",
+    "warmup": "15s",
+    "duration": "60s",
+    "sites": "1",
+    "rows": "600000",
+    "warmrows": "20000",
+    "pairs": "2",
+    "pg.shared_preload_libraries": "pg_stat_statements"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 68
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 27018,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "bulk.loader",
+      "value": 42793,
+      "unit": "rows/s",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "bulk.job",
+      "value": 41328,
+      "unit": "rows/s",
+      "better": "higher",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "bulk.ratio",
+      "value": 96.6,
+      "unit": "%",
+      "better": "higher",
+      "target": 90,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "bulk.ratio.onecall",
+      "value": 97.9,
+      "unit": "%",
+      "better": "higher",
+      "target": 90,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "bulk.failed",
+      "value": 0,
+      "unit": "rows",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    }
+  ]
+}

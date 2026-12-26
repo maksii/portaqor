@@ -1,0 +1,90 @@
+using Portaqor.Calls;
+using Portaqor.Definitions;
+using Portaqor.Storage;
+
+namespace Portaqor.Traverse;
+
+internal sealed class JobControl(Registrations registrations, IServiceProvider services) : IJobControl
+{
+    public void Cancel(UnitOfWork work, Guid jobId, string by)
+    {
+        work.Add(WorkPhase.JobRow, JobSql.UnfinishedGuard, [DbValue.Of(jobId)]);
+        AddCancel(work, jobId, by, null);
+    }
+
+    /// <summary>The same without an error for a job that has ended.</summary>
+    /// <remarks>
+    /// <c>ended</c>: Receives the job when it ended at once. With a list this end gets an audit entry, in the same commit. Staff, commands and erasure
+    /// write their own entry and give none.
+    /// </remarks>
+    public static void AddCancel(UnitOfWork work, Guid jobId, string by, List<EndedJob>? ended)
+    {
+        work.Add(
+            WorkPhase.JobRow, JobSql.Cancel, [DbValue.Of(jobId), DbValue.Of(by), DbValue.Of(ended is not null)], ended is null ? null : EndedJob.ReadInto(ended));
+        work.Ring(Hints.Cancel + jobId.ToString("D"));
+        work.Ring(Hints.Event);
+    }
+
+    /// <summary>Stores an input and wakes the job when it waits for it. A job that has ended is a conflict, more than 100 unused inputs reach a limit.</summary>
+    /// <remarks>
+    /// <c>value</c>: From <see cref="InputContract.Write"/>. After a lost answer the unit of work is verified by the input. A later
+    /// <see cref="UnitOfWork.VerifyWith"/> of the whole unit takes its place.
+    /// </remarks>
+    public static void AddInput(UnitOfWork work, Guid jobId, string name, byte[] value, Originator from)
+    {
+        var id = DbValue.Of(jobId);
+        var inputId = Guid.CreateVersion7();
+        work.Add(WorkPhase.JobRow, JobSql.UnfinishedGuard, [id]);
+        work.Add(WorkPhase.JobRow, JobSql.InputLimit, [id]);
+        work.Add(
+            WorkPhase.JobRow, JobSql.InputInsert,
+            [id, DbValue.Of(name), DbValue.Json(value), DbValue.Of(JobStarter.Kind(from)), DbValue.Of(from.ContactId), DbValue.Of(from.Name), DbValue.Of(inputId)]);
+        // Sending the batch again would be refused when the job has ended meanwhile, although the input is stored.
+        work.VerifyWith(async (connection, cancellationToken) =>
+        {
+            await using var command = new Npgsql.NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM portaqor.job_input WHERE id = $1)", connection)
+            {
+                Parameters = { DbValue.Of(inputId) },
+            };
+            return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+        });
+        work.Add(WorkPhase.JobRow, JobSql.InputWake, [id, DbValue.Of(name)]);
+        work.Ring(Hints.Job);
+        work.Ring(Hints.Event);
+    }
+
+    public void Retry(UnitOfWork work, Guid jobId, string by)
+    {
+        work.Add(WorkPhase.JobRow, JobSql.RetryGuard, [DbValue.Of(jobId)]);
+        work.Add(WorkPhase.JobRow, JobSql.Retry, [DbValue.Of(jobId), DbValue.Of(by)]);
+        work.Ring(Hints.Job);
+        work.Ring(Hints.Event);
+    }
+
+    public Guid RunSchedule(UnitOfWork work, string schedule)
+    {
+        if (!registrations.Schedules.TryGetValue(schedule, out var definition)) throw PortaqorException.InvalidField("schedule", "There is no schedule with this name.");
+        var site = definition.Sites[0];
+        var id = Guid.CreateVersion7();
+        List<Npgsql.NpgsqlParameter> name = [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(definition.Name)];
+        work.Add(WorkPhase.Write, ScheduleSql.Lock, name);
+        work.Add(WorkPhase.Write, ScheduleSql.ManualGuard, name);
+        work.Add(WorkPhase.Write, ScheduleSql.Manual, [.. name, DbValue.Of(id), .. JobOf(definition)]);
+        work.Ring(Hints.Job);
+        return id;
+    }
+
+    /// <summary>Type, version, failures, reference, context, input and row of the job that a schedule starts.</summary>
+    public IEnumerable<Npgsql.NpgsqlParameter> JobOf(ScheduleDefinition schedule)
+    {
+        // A job checks at each attempt that its row is still the one of its input, so the row is stored here as well.
+        var record = schedule.Input is { } input && registrations.Jobs.TryGetValue(schedule.JobType, out var job) && job.RecordId is { } id
+            ? new RowReference(job.Data.Table!, id(job.Input.ReadLenient(input, services)))
+            : (RowReference?)null;
+        return
+        [
+            DbValue.Of(schedule.JobType), DbValue.Of(schedule.JobVersion), DbValue.Of(schedule.MaxFailures), DbValue.Of(Reference.New()),
+            DbValue.Json(StoredContext.Empty.Write()), DbValue.Json(schedule.Input), DbValue.Of(record?.Table), DbValue.Of(record?.Id),
+        ];
+    }
+}

@@ -1,0 +1,212 @@
+{
+  "scenario": "overload",
+  "time": "2026-12-25T19:42:51.1843894+00:00",
+  "commit": "46d1a53",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "200",
+    "dop": "52",
+    "contacts": "2000",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "15s",
+    "duration": "5m",
+    "sites": "1",
+    "mix": "read:1",
+    "vus": "200",
+    "target": "product",
+    "callers": "0",
+    "patient": "true",
+    "times": "promised",
+    "env.Portaqor__Limits__PerMinute": "1000000"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 4411
+  },
+  "metrics": [
+    {
+      "name": "capacity.dataverse.requests",
+      "value": 5025,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "capacity",
+      "value": 251.2,
+      "unit": "1/s",
+      "better": "higher",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "normal.dataverse.requests",
+      "value": 52533,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "over.dataverse.requests",
+      "value": 76749,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "over.alive",
+      "value": 1,
+      "unit": "instances",
+      "better": "higher",
+      "target": 1,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "normal.accepted",
+      "value": 52500,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "normal.accepted.p95",
+      "value": 207.354,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "normal.refused",
+      "value": 0,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "normal.errors",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "normal.not.sent",
+      "value": 0,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "over.accepted",
+      "value": 76714,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "over.accepted.p95",
+      "value": 235.1,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "over.refused",
+      "value": 148950,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "over.errors",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "over.not.sent",
+      "value": 237,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "over.refused.p95",
+      "value": 32.572,
+      "unit": "ms",
+      "better": "lower",
+      "target": 100,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "accepted.ratio",
+      "value": 1.134,
+      "unit": "times",
+      "better": "lower",
+      "target": 1.2,
+      "slack": 0.1,
+      "missesTarget": false
+    }
+  ]
+}

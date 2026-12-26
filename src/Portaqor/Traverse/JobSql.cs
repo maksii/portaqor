@@ -1,0 +1,243 @@
+namespace Portaqor.Traverse;
+
+/// <summary>
+/// The statements that change one job. Each protects a rule that code around it cannot protect, so read the remarks before changing one.
+/// </summary>
+/// <remarks>
+/// A worker's unit of work starts with the fence that <see cref="Storage.UnitOfWork"/> adds. Every change that a page can see raises
+/// <c>revision</c> and writes an event in the same statement.
+/// </remarks>
+internal static class JobSql
+{
+    /// <summary>Tells the pages that follow the job. For a query named <c>j</c> that returns the changed job.</summary>
+    public const string Event = """
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject, revision, contact_id, payload)
+        SELECT environment, site, environment || '/' || site || '/job/' || id, 'job', id::text, revision, contact_id,
+               jsonb_build_object('state', state, 'percent', percent, 'step', step)
+          FROM j
+        """;
+
+    /// <summary>$1 job, $2 percent, $3 step, $4 data.</summary>
+    public const string Progress = $"""
+        WITH j AS (
+            UPDATE portaqor.job SET percent = $2, step = $3, progress = $4, revision = revision + 1 WHERE id = $1
+         RETURNING id, environment, site, contact_id, state, percent, step, revision
+        )
+        {Event}
+        """;
+
+    /// <summary>$1 job, $2 name, $3 attempt, $4 result, $5 duration in ms. A second step with the same name fails, so a finished one is never replaced.</summary>
+    public const string StepSave = """
+        INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms) VALUES ($1, $2, $3, $4, $5)
+        """;
+
+    /// <summary>
+    /// $1 job, $2 final state, $3 result, $4 error code, $5 detail for the timeline, $6 duration in ms, $7 failed items. From the same
+    /// transaction on nobody can read the temporary file of the job.
+    /// </summary>
+    public const string Finish = $"""
+        WITH j AS (
+            UPDATE portaqor.job
+               SET state = $2, result = $3, error_code = $4, item_failures = $7, finished_at = clock_timestamp(), lease_until = NULL,
+                   percent = CASE WHEN $2 IN ('succeeded', 'partly_succeeded') THEN 100 ELSE percent END, revision = revision + 1
+             WHERE id = $1
+         RETURNING id, environment, site, contact_id, state, percent, step, revision, attempt
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
+            SELECT id, state, attempt, $6, $5::jsonb FROM j
+        ), file AS (
+            UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE job_id = $1
+        )
+        {Event}
+        """;
+
+    /// <summary>
+    /// $1 job, $2 error code, $3 detail, $4 delay before the next attempt, $5 duration in ms. The database decides whether there is a next one. A job whose
+    /// cancellation was requested has none: it ends as cancelled, unless this was its last attempt anyway. Returns it then.
+    /// </summary>
+    public const string Failed = $"""
+        WITH j AS (
+            UPDATE portaqor.job
+               SET failures = failures + 1,
+                   state = CASE WHEN failures + 1 >= max_failures THEN 'failed'
+                                WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE 'queued' END,
+                   finished_at = CASE WHEN failures + 1 >= max_failures OR cancel_requested_at IS NOT NULL THEN clock_timestamp() END,
+                   run_after = clock_timestamp() + $4,
+                   lease_until = NULL, error_code = $2, revision = revision + 1
+             WHERE id = $1
+         RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
+                   state, percent, step, revision, attempt
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
+            SELECT id, CASE state WHEN 'queued' THEN 'attempt_failed' ELSE state END, attempt, $5, $3::jsonb FROM j
+        ), file AS (
+            UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE job_id = (SELECT id FROM j WHERE state <> 'queued')
+        ), told AS (
+            {Event}
+        ), audited AS (
+            {EndedJob.Audit} WHERE state = 'cancelled'
+        )
+        SELECT {EndedJob.Columns} FROM j WHERE state = 'cancelled'
+        """;
+
+    /// <summary>
+    /// $1 job, $2 delay, $3 reason for the timeline, $4 duration in ms. It does not count as a failure. With delay 0 <c>run_after</c> stays, so
+    /// interrupted work goes before new work of the site. A job whose cancellation was requested meanwhile ends here.
+    /// </summary>
+    public const string GiveBack = $"""
+        WITH j AS (
+            UPDATE portaqor.job
+               SET state = CASE WHEN cancel_requested_at IS NULL THEN 'queued' ELSE 'cancelled' END,
+                   finished_at = CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE clock_timestamp() END,
+                   run_after = CASE WHEN $2 > interval '0' THEN clock_timestamp() + $2 ELSE run_after END,
+                   deferrals = deferrals + CASE WHEN $2 > interval '0' THEN 1 ELSE 0 END,
+                   lease_until = NULL, revision = revision + 1
+             WHERE id = $1
+         RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
+                   state, percent, step, revision, attempt, deferrals
+        ), file AS (
+            UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE job_id = (SELECT id FROM j WHERE state = 'cancelled')
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
+            SELECT id, CASE state WHEN 'cancelled' THEN 'cancelled' ELSE 'given_back' END, attempt, $4, jsonb_build_object('reason', $3::text)
+              FROM j
+             WHERE deferrals <= 3 OR deferrals % 20 = 0 OR state = 'cancelled'
+        ), told AS (
+            {Event}
+        ), audited AS (
+            {EndedJob.Audit} WHERE state = 'cancelled'
+        )
+        SELECT {EndedJob.Columns} FROM j WHERE state = 'cancelled'
+        """;
+
+    /// <summary>
+    /// $1 job, $2 input name, $3 wait, such as <c>approval#2</c> for the second wait on <c>approval</c>. Takes the oldest unused input, unless this
+    /// wait has one from an earlier run.
+    /// </summary>
+    public const string WaitTake = """
+        UPDATE portaqor.job_input
+           SET used_by = $3
+         WHERE job_id = $1
+           AND seq = (SELECT min(seq) FROM portaqor.job_input WHERE job_id = $1 AND name = $2 AND used_by IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $3)
+        """;
+
+    /// <summary>$1 job, $2 wait.</summary>
+    public const string WaitRead = """
+        SELECT value, originator_kind, contact_id, originator_name, received_at FROM portaqor.job_input WHERE job_id = $1 AND used_by = $2
+        """;
+
+    /// <summary>
+    /// $1 job, $2 input name, $3 wait, $4 time allowed, $5 duration in ms. Releases the job only when there is still no input. The page that sends one locks
+    /// the same row first, so no wake-up is lost. Without its file the job could not go on, so it waits no longer than the file is kept. A job whose
+    /// cancellation was requested does not wait: it ends here. Returns the job when it was released.
+    /// </summary>
+    public const string Wait = $"""
+        WITH j AS (
+            UPDATE portaqor.job
+               SET state = CASE WHEN cancel_requested_at IS NULL THEN 'waiting' ELSE 'cancelled' END,
+                   finished_at = CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE clock_timestamp() END,
+                   wait_name = CASE WHEN cancel_requested_at IS NULL THEN $2 END,
+                   wait_deadline = CASE WHEN cancel_requested_at IS NULL
+                       THEN LEAST(clock_timestamp() + $4, (SELECT f.delete_after FROM portaqor.temporary_file f WHERE f.id = file_id)) END,
+                   lease_until = NULL, revision = revision + 1
+             WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $3)
+         RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
+                   state, percent, step, revision, attempt, wait_name
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
+            SELECT id, state, attempt, $5, CASE WHEN wait_name IS NOT NULL THEN jsonb_build_object('input', wait_name) END FROM j
+        ), file AS (
+            UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE job_id = (SELECT id FROM j WHERE state = 'cancelled')
+        ), told AS (
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject, revision, contact_id, payload)
+            SELECT environment, site, environment || '/' || site || '/job/' || id, 'job', id::text, revision, contact_id,
+                   jsonb_build_object('state', state, 'percent', percent, 'step', step)
+                   || CASE WHEN wait_name IS NULL THEN jsonb_build_object() ELSE jsonb_build_object('input', wait_name) END
+              FROM j
+        )
+        SELECT {EndedJob.Columns} FROM j
+        """;
+
+    /// <summary>$1 job. It must not have ended. The guard takes the lock too, so the statement after it sees the newest state.</summary>
+    public const string UnfinishedGuard =
+        "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND finished_at IS NULL FOR NO KEY UPDATE), 'PQ004')";
+
+    /// <summary>$1 job. At most 100 unused inputs are kept.</summary>
+    public const string InputLimit = """
+        SELECT portaqor.require((SELECT count(*) < 100 FROM portaqor.job_input WHERE job_id = $1 AND used_by IS NULL), 'PQ002')
+        """;
+
+    /// <summary>
+    /// $1 job, $2 input name, $3 value, $4 originator kind, $5 contact, $6 originator name, $7 ID of the input. With the ID a batch that is sent again
+    /// stores nothing twice.
+    /// </summary>
+    public const string InputInsert = """
+        INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, contact_id, originator_name, id) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (id) DO NOTHING
+        """;
+
+    /// <summary>$1 job, $2 input name. Changes nothing when the job does not wait for it yet.</summary>
+    public const string InputWake = $"""
+        WITH j AS (
+            UPDATE portaqor.job
+               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, revision = revision + 1
+             WHERE id = $1 AND state = 'waiting' AND wait_name = $2
+         RETURNING id, environment, site, contact_id, state, percent, step, revision, attempt
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt) SELECT id, 'input', attempt FROM j
+        )
+        {Event}
+        """;
+
+    /// <summary>
+    /// $1 job, $2 who, never the ID of a contact, $3 whether a job that ends at once gets an audit entry: a cancel by a page or by code. A queued or
+    /// waiting job ends at once, a running one gets a mark. Changes nothing when it has ended.
+    /// </summary>
+    public const string Cancel = $"""
+        WITH j AS (
+            UPDATE portaqor.job
+               SET cancel_requested_at = coalesce(cancel_requested_at, clock_timestamp()),
+                   cancel_requested_by = coalesce(cancel_requested_by, $2),
+                   state = CASE WHEN state = 'running' THEN state ELSE 'cancelled' END,
+                   finished_at = CASE WHEN state = 'running' THEN NULL ELSE clock_timestamp() END,
+                   wait_name = NULL, wait_deadline = NULL, revision = revision + 1
+             WHERE id = $1 AND finished_at IS NULL
+         RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
+                   state, percent, step, revision, attempt
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
+            SELECT id, CASE state WHEN 'cancelled' THEN 'cancelled' ELSE 'cancel_requested' END, attempt,
+                   jsonb_build_object('by', $2::text) FROM j
+        ), file AS (
+            UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE job_id = (SELECT id FROM j WHERE state = 'cancelled')
+        ), told AS (
+            {Event}
+        ), audited AS (
+            {EndedJob.Audit} WHERE state = 'cancelled' AND $3
+        )
+        SELECT {EndedJob.Columns} FROM j WHERE state = 'cancelled'
+        """;
+
+    /// <summary>$1 job.</summary>
+    public const string RetryGuard =
+        "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND state = 'failed' FOR NO KEY UPDATE), 'PQ004')";
+
+    /// <summary>$1 job, $2 who. Finished steps stay, so the job goes on after the last one.</summary>
+    public const string Retry = $"""
+        WITH j AS (
+            UPDATE portaqor.job
+               SET state = 'queued', failures = 0, deferrals = 0, run_after = clock_timestamp() - interval '5 seconds', finished_at = NULL,
+                   result = NULL, item_failures = NULL, error_code = NULL, cancel_requested_at = NULL, cancel_requested_by = NULL,
+                   revision = revision + 1
+             WHERE id = $1 AND state = 'failed'
+         RETURNING id, environment, site, contact_id, state, percent, step, revision, attempt
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
+            SELECT id, 'retried', attempt, jsonb_build_object('by', $2::text) FROM j
+        ), told AS (
+            {Event}
+        )
+        SELECT id FROM j
+        """;
+}

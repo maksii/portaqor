@@ -1,0 +1,281 @@
+{
+  "scenario": "greedy",
+  "time": "2026-12-25T18:59:47.8034492+00:00",
+  "commit": "46d1a53",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "1000",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "15s",
+    "duration": "2m",
+    "sites": "1",
+    "rate": "200",
+    "mix": "ping:1,read:1",
+    "greedy": "1000",
+    "pairs": "3"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 37
+  },
+  "metrics": [
+    {
+      "name": "alone1.dataverse.requests",
+      "value": 11999,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "alone1.signed.p95",
+      "value": 28.255,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "alone1.failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "beside1.dataverse.requests",
+      "value": 12046,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "beside1.signed.p95",
+      "value": 28.583,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "beside1.failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "alone2.dataverse.requests",
+      "value": 11990,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "alone2.signed.p95",
+      "value": 28,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "alone2.failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "beside2.dataverse.requests",
+      "value": 12170,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "beside2.signed.p95",
+      "value": 28.273,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "beside2.failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "alone3.dataverse.requests",
+      "value": 12022,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "alone3.signed.p95",
+      "value": 27.305,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "alone3.failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "beside3.dataverse.requests",
+      "value": 12063,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "beside3.signed.p95",
+      "value": 28.102,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "beside3.failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "signed.alone.p95",
+      "value": 28,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "signed.beside.p95",
+      "value": 28.273,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "signed.ratio",
+      "value": 1.01,
+      "unit": "times",
+      "better": "lower",
+      "target": 1.2,
+      "slack": 0.1,
+      "missesTarget": false
+    },
+    {
+      "name": "greedy.ok",
+      "value": 134,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "greedy.ok.p95",
+      "value": 91.988,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "greedy.refused",
+      "value": 119867,
+      "unit": "calls",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "greedy.errors",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    }
+  ]
+}

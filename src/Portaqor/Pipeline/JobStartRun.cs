@@ -1,0 +1,110 @@
+using Microsoft.AspNetCore.Http;
+using Portaqor.Definitions;
+using Portaqor.Files;
+using Portaqor.Storage;
+using Portaqor.Traverse;
+using Portaqor.Vestige;
+
+namespace Portaqor.Pipeline;
+
+/// <summary>One request that starts a job. Its whole effect is in the database, so key, job and audit are one unit of work.</summary>
+internal sealed class JobStartRun(PageServices services, PageCaller caller, JobDefinition job) : PageRun(services, caller, job)
+{
+    /// <param name="aborted">The page is gone. Then nothing is started that is not on its way already.</param>
+    public async Task RunAsync(CancellationToken aborted)
+    {
+        // The limit of the registration is for one attempt of the job, not for this request.
+        var time = job.Public is { } rule ? TimeSpan.FromSeconds(rule.Limits.Seconds) : Services.Settings.Limits.Duration;
+        // The file of a contact takes as long as it takes. Its size, the slowest speed and the page itself limit it.
+        if (job.File is not null && job.Public is null) time = TimeSpan.FromMinutes(10);
+        using var limit = Limit(time);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, aborted);
+        StoredFile? file = null;
+        var isStarted = false;
+        var isUnknown = false;
+        try
+        {
+            var input = await Caller.ReadAsync(job.Input, either.Token);
+            var hash = job.Input.Hash(input);
+            Key = Services.Keys.Read(Caller, Content($"{job.Label} {job.Version}", hash));
+            if (await PassPublicStepsAsync(input, time, either.Token) is { } known)
+            {
+                if (known.FileHash is { } first)
+                {
+                    await Caller.UploadAsync(async () => file = await StoreAsync(either.Token));
+                    if (!first.AsSpan().SequenceEqual(file!.Hash)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
+                }
+
+                await WriteAsync(known);
+                return;
+            }
+
+            Call.Allow(await DecideAsync(input, either.Token));
+            LogInput(input);
+            if (job.File is not null)
+            {
+                // Assigned inside: a file that is stored is deleted when the call fails afterwards.
+                await Caller.UploadAsync(async () => file = await StoreAsync(either.Token));
+                // A visitor has claimed the key before his file was read, so there the hash is stored beside the content.
+                if (!HasClaimed) Key = Key with { Content = Content($"{job.Label} {job.Version}", hash, file!.Hash, System.Text.Encoding.UTF8.GetBytes(file.Name)) };
+            }
+
+            var answer = await StartAsync(JobStart.For(Call, job, input, file?.Id) with { CheckLimit = true }, file, time, either.Token);
+            isStarted = answer.IsNew;
+            await WriteAsync(answer.Stored);
+        }
+        catch (OperationCanceledException exception) when (limit.IsCancellationRequested)
+        {
+            throw new PortaqorException(ErrorCode.Unavailable, "The time limit was reached before the job was stored.", exception);
+        }
+        catch (CommitUnknownException exception)
+        {
+            isUnknown = true;
+            // Everything is stored together with the key. So the page can send the same again: it gets this job, or starts it then.
+            throw new PortaqorException(ErrorCode.Unavailable, "PostgreSQL did not confirm the start of a job.", exception);
+        }
+        finally
+        {
+            if (!isStarted)
+            {
+                // Harmless when the job is stored after all: the key is finished then.
+                if (HasClaimed) await Services.Keys.FailedAsync(Call, Key!);
+                // The job may exist and need its file. Without a job the file is deleted after an hour.
+                if (file is not null && !isUnknown) await Services.Files.DeleteAsync(file.Id, CancellationToken.None);
+            }
+        }
+    }
+
+    private async Task<StoredFile> StoreAsync(CancellationToken cancellationToken)
+    {
+        var part = await Caller.OpenFileAsync(cancellationToken);
+        return await Services.Files.StoreAsync(Call, job.File!, part.Name, part.ContentType, part.Content, cancellationToken);
+    }
+
+    /// <returns>The answer of this call, or the stored one of the first call with this key.</returns>
+    private async Task<(StoredAnswer Stored, bool IsNew)> StartAsync(JobStart start, StoredFile? file, TimeSpan limit, CancellationToken cancellationToken)
+    {
+        var entry = AuditEntry.For(Call) with { JobId = start.Id };
+        while (true)
+        {
+            var answer = new StoredAnswer(StatusCodes.Status202Accepted, null, start.Id, FileHash: HasClaimed ? file?.Hash : null);
+            var work = Services.Units.Begin();
+            if (HasClaimed) Services.Keys.Finish(work, Key!, answer);
+            else Services.Keys.ClaimAndFinish(work, Call, Key!, answer);
+            Services.Jobs.Add(work, start);
+            if (file is not null) Services.Files.Attach(work, file.Id, start.Id);
+            Services.Audit.AddComplete(work, entry, AuditOutcome.Succeeded, Call.AuditNotes);
+            try
+            {
+                await Call.CommitAsync(work, cancellationToken);
+                return (answer, true);
+            }
+            catch (KeyTakenException) when (!HasClaimed)
+            {
+                if (await Services.Keys.ClaimAsync(Call, Key!, limit, null, cancellationToken) is { } stored) return (stored, false);
+                // The first call has given the key back in between, and now it belongs to this one.
+                HasClaimed = true;
+            }
+        }
+    }
+}

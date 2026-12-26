@@ -1,0 +1,10 @@
+export { createClient } from './client.ts';
+export type { Client, ClientEvents } from './client.ts';
+export { PortaqorError } from './errors.ts';
+export type { ErrorCode, ErrorDetails } from './errors.ts';
+export { saveFile } from './files.ts';
+export { isFinal } from './job.ts';
+export type { Job } from './job.ts';
+export { newKey } from './transport.ts';
+export type * from './types.ts';
+export { version } from './version.ts';

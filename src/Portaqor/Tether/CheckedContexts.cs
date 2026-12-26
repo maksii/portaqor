@@ -1,0 +1,269 @@
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
+using Portaqor.Calls;
+using Portaqor.Configuration;
+using Portaqor.Definitions;
+using Portaqor.Threshold;
+
+namespace Portaqor.Tether;
+
+/// <summary>Reports every write that happened, or may have happened, to Threshold.</summary>
+internal static class WriteReport
+{
+    /// <param name="access">Where to report.</param>
+    /// <param name="call">The call that writes.</param>
+    /// <param name="table">The table.</param>
+    /// <param name="id">The row, or null for several.</param>
+    /// <param name="names">The written columns or the relationship. Null: created or deleted.</param>
+    /// <param name="write">The write.</param>
+    public static async Task ReportingAsync(this IAccessControl access, CallState call, string table, Guid? id, IReadOnlyCollection<string>? names, Func<Task> write)
+    {
+        try
+        {
+            await write();
+        }
+        catch (PortaqorException exception) when (exception.InnerException is DataverseException { MayBeDone: false })
+        {
+            // Refused, so nothing has changed.
+            throw;
+        }
+        catch
+        {
+            access.AccessChanged(call.Site.Environment, table, id, names);
+            throw;
+        }
+
+        access.AccessChanged(call.Site.Environment, table, id, names);
+    }
+
+    /// <summary>The result of a bulk write. An outage is no failure of single rows, so it throws.</summary>
+    public static BulkResult ToResult(IReadOnlyList<Guid> ids, IReadOnlyList<PortaqorException?> errors)
+    {
+        if (errors.FirstOrDefault(error => error?.Code is ErrorCode.Unavailable) is { } outage) throw outage;
+        return new BulkResult(
+            [.. ids.Select((id, i) => errors[i] is null ? id : (Guid?)null)],
+            [.. errors.Index().Where(item => item.Item is not null).Select(item => new ItemFailure(item.Index, ErrorCodes.Text(item.Item!.Code)))]);
+    }
+
+    public static DataRules RulesOf(CallState call) => call.Definition?.Data ?? throw new InvalidOperationException($"{call.Name} has no declared table.");
+}
+
+/// <summary>The one row of a call. Its version, and nothing else, moves with every write.</summary>
+internal sealed class CheckedRecord : IRecord
+{
+    private readonly IDataverseConnection _connection;
+    private readonly IAccessControl _access;
+    private readonly ITableCatalog _catalog;
+    private readonly CallState _call;
+    private readonly DataRules _rules;
+
+    /// <summary>1: the values in the call were read just now and nobody has seen them.</summary>
+    private int _isFresh = 1;
+
+    /// <summary>The version in the call is an old one, because Dataverse did not send the new one.</summary>
+    private volatile bool _isStale;
+
+    public CheckedRecord(IDataverseConnection connection, IAccessControl access, ITableCatalog catalog, CallState call, CheckedRow row)
+    {
+        (_connection, _access, _catalog, _call) = (connection, access, catalog, call);
+        _rules = WriteReport.RulesOf(call);
+        (Id, Table) = (row.Id, row.Table);
+        call.Row = row;
+    }
+
+    public Guid Id { get; }
+
+    public string Table { get; }
+
+    public string Version => _isStale ? throw new InvalidOperationException("The new version of the row is not known. Call ReadAsync first.") : _call.Row!.ETag;
+
+    /// <remarks>The first call uses what was read with the check, and every later one asks Dataverse with the same filter.</remarks>
+    public async Task<T> ReadAsync<T>(CancellationToken cancellationToken) where T : class
+    {
+        var key = (await _catalog.FindAsync(_call.Site.Environment, Table, cancellationToken))?.PrimaryKey ?? "";
+        foreach (var column in RowMapper<T>.Columns)
+        {
+            if (column.Alias is not null || (column.Column is { } name && name != key && !IsDeclared(name)))
+                throw new InvalidOperationException($"{_rules.Label} does not declare the column '{column.Name}', which {typeof(T).Name} reads. Add it to Reads.");
+        }
+
+        await _call.Gate.PassAsync(cancellationToken);
+        var row = Interlocked.Exchange(ref _isFresh, 0) == 1 && !_isStale ? _call.Row! : await ReadAgainAsync(cancellationToken);
+        // What only the check needed is not for the handler.
+        var values = row.Values.Values.Where(value => value.Key == Row.VersionColumn || IsDeclared(value.Key.Split('@')[0])).ToDictionary(StringComparer.Ordinal);
+        if (RowMapper<T>.Columns.Any(column => column.Column == key)) values[key] = Id;
+        return RowMapper<T>.Read(new Row(row.Table, row.Id, values));
+    }
+
+    public async Task UpdateAsync(object values, CancellationToken cancellationToken)
+    {
+        Require(Privilege.Write);
+        var update = await _access.CheckUpdateAsync(_call, _rules, await CurrentAsync(cancellationToken), RowValues.From(values), cancellationToken);
+        // Only lookups that have these values already.
+        if (update.Values.Count == 0) return;
+        CheckedRow? changed = null;
+        // Until the answer is here, nobody knows which version is the last.
+        _isStale = true;
+        try
+        {
+            await _access.ReportingAsync(_call, Table, Id, [.. update.Values.Keys], async () => changed = await _connection.UpdateAsync(_call, update, cancellationToken));
+        }
+        catch (PortaqorException exception) when (exception.InnerException is DataverseException { MayBeDone: false })
+        {
+            // The old version is still the one that the handler knows, so after a conflict another attempt does not succeed by itself. Only a new
+            // read brings the new version.
+            _isStale = false;
+            Volatile.Write(ref _isFresh, 0);
+            throw;
+        }
+
+        if (changed is not null)
+        {
+            _call.Row = changed;
+            _isStale = false;
+            Volatile.Write(ref _isFresh, 1);
+            return;
+        }
+
+        // The answer had no row. The version is read now. The update itself is done.
+        try
+        {
+            await ReadAgainAsync(cancellationToken);
+            Volatile.Write(ref _isFresh, 1);
+        }
+        catch (PortaqorException)
+        {
+        }
+    }
+
+    public async Task DeleteAsync(CancellationToken cancellationToken)
+    {
+        Require(Privilege.Delete);
+        var row = await _access.CheckDeleteAsync(_call, _rules, await CurrentAsync(cancellationToken), cancellationToken);
+        await _access.ReportingAsync(_call, Table, Id, null, () => _connection.DeleteAsync(_call, row, cancellationToken));
+        _call.MarkDeleted(Table, Id);
+        _isStale = true;
+    }
+
+    public Task LinkAsync(string relationship, Guid id, CancellationToken cancellationToken) => LinkAsync(relationship, id, _connection.LinkAsync, cancellationToken);
+
+    public Task UnlinkAsync(string relationship, Guid id, CancellationToken cancellationToken) => LinkAsync(relationship, id, _connection.UnlinkAsync, cancellationToken);
+
+    private async Task LinkAsync(string relationship, Guid id, Func<CallState, CheckedLink, CancellationToken, Task> write, CancellationToken cancellationToken)
+    {
+        if (!_rules.Links.Any(link => link.Name == relationship)) throw new InvalidOperationException($"{_rules.Label} does not declare the relationship '{relationship}'. Add Links.");
+        var checkedLink = await _access.CheckLinkAsync(_call, _rules, await CurrentAsync(cancellationToken), relationship, id, cancellationToken);
+        await _access.ReportingAsync(_call, Table, Id, [relationship], () => write(_call, checkedLink, cancellationToken));
+    }
+
+    /// <summary>A handler cannot do more than the registration says.</summary>
+    private void Require(Privilege privilege)
+    {
+        if (!_rules.Named.HasFlag(privilege)) throw new InvalidOperationException($"{_rules.Label} is registered without {privilege}.");
+    }
+
+    private bool IsDeclared(string column) => _rules.Reads.Contains(column) || _rules.Lookups.Any(lookup => lookup.Name == column);
+
+    private async ValueTask<CheckedRow> CurrentAsync(CancellationToken cancellationToken) => _isStale ? await ReadAgainAsync(cancellationToken) : _call.Row!;
+
+    private async Task<CheckedRow> ReadAgainAsync(CancellationToken cancellationToken)
+    {
+        var old = _call.Row!;
+        var columns = old.Values.Values.Keys.Where(name => !name.Contains('@', StringComparison.Ordinal)).ToList();
+        var row = await _connection.FindAsync(_call, _call.Decision?.Access ?? old.Access, Table, Id, columns, cancellationToken)
+            ?? throw new PortaqorException(ErrorCode.Denied, $"The row of '{Table}' does not exist any more, or it is not allowed any more.");
+        _call.Row = row;
+        _isStale = false;
+        return row;
+    }
+}
+
+/// <summary>The rows of a list. The access is taken from the call for every page.</summary>
+internal sealed class CheckedList(IDataverseConnection connection, IAccessControl access, TimeProvider time, CallState call) : IRecordList
+{
+    /// <summary>The oldest decision for another page of a long list.</summary>
+    private static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
+
+    public async Task<Page<T>> QueryAsync<T>(FetchQuery query, PageRequest page, CancellationToken cancellationToken) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentNullException.ThrowIfNull(page);
+        await call.Gate.PassAsync(cancellationToken);
+        var allowed = call.Decision?.Access ?? throw new PortaqorException(ErrorCode.Denied, $"{call.Name} has no decision about rows.");
+        var rows = await connection.QueryAsync(call, allowed, WriteReport.RulesOf(call), query, page, cancellationToken);
+        return new Page<T>([.. rows.Items.Select(RowMapper<T>.Read)], rows.NextToken);
+    }
+
+    public async IAsyncEnumerable<T> QueryAllAsync<T>(FetchQuery query, [EnumeratorCancellation] CancellationToken cancellationToken) where T : class
+    {
+        string? token = null;
+        do
+        {
+            // The access of a job is renewed by Traverse while it runs.
+            if (call is { Kind: CallKind.Operation, Input: { } input, Definition: { } definition } && time.GetElapsedTime(call.DecidedAt) > MaxAge)
+            {
+                var request = AccessRequest.For(call, definition, input);
+                if (request.MaxAge > MaxAge) request = request with { MaxAge = MaxAge };
+                call.Renew(await access.DecideAsync(request, cancellationToken));
+            }
+
+            var page = await QueryAsync<T>(query, new PageRequest(token, 500), cancellationToken);
+            foreach (var row in page.Items) yield return row;
+            token = page.NextToken;
+        }
+        while (token is not null);
+    }
+}
+
+/// <summary>New rows of the declared table.</summary>
+internal sealed partial class CheckedNewRows(IDataverseConnection connection, IAccessControl access, CallState call) : INewRecords
+{
+    private const int MostReasons = 10;
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Refused} of {Count} new rows of {Table} were refused ({Code}): {Reason}")]
+    private static partial void LogRefusedRows(ILogger logger, int refused, int count, string table, string code, string reason);
+
+    public async Task<Guid> CreateAsync(object values, CancellationToken cancellationToken)
+    {
+        var answers = await CheckAsync([values], cancellationToken);
+        var create = answers[0].Create ?? throw answers[0].Refusal!;
+        await access.ReportingAsync(call, create.Table, create.Id, null, () => connection.CreateAsync(call, create, cancellationToken));
+        return create.Id;
+    }
+
+    public async Task<BulkResult> CreateManyAsync(IReadOnlyList<object> rows, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        if (rows.Count == 0) return new BulkResult([], []);
+        var answers = await CheckAsync(rows, cancellationToken);
+        var errors = answers.Select(answer => answer.Refusal).ToArray();
+        var allowed = Enumerable.Range(0, answers.Count).Where(i => answers[i].Create is not null).ToList();
+        if (allowed.Count > 0)
+        {
+            await access.ReportingAsync(call, WriteReport.RulesOf(call).Table!, null, null, async () =>
+            {
+                var results = await connection.CreateManyAsync(call, [.. allowed.Select(i => answers[i].Create!)], cancellationToken);
+                for (var i = 0; i < allowed.Count; i++) errors[allowed[i]] = results[i];
+            });
+        }
+
+        LogRefused(rows.Count, errors);
+        return WriteReport.ToResult([.. answers.Select(answer => answer.Create?.Id ?? Guid.Empty)], errors);
+    }
+
+    /// <summary>The result has a code only for a row, so why rows were refused is logged: each reason once.</summary>
+    private void LogRefused(int count, IReadOnlyList<PortaqorException?> errors)
+    {
+        // An outage is thrown, so its reason is not lost. A consumer's rows can give many reasons, and a few tell enough.
+        foreach (var reason in errors.OfType<PortaqorException>().Where(error => error.Code is not ErrorCode.Unavailable).GroupBy(error => (error.Code, error.Message)).Take(MostReasons))
+            LogRefusedRows(call.Logger, reason.Count(), count, WriteReport.RulesOf(call).Table!, ErrorCodes.Text(reason.Key.Code), reason.Key.Message);
+    }
+
+    private async Task<IReadOnlyList<CreateAnswer>> CheckAsync(IReadOnlyList<object> rows, CancellationToken cancellationToken)
+    {
+        var rules = WriteReport.RulesOf(call);
+        if (!rules.Named.HasFlag(Privilege.Create)) throw new InvalidOperationException($"{rules.Label} is registered without {Privilege.Create}.");
+        await call.Gate.PassAsync(cancellationToken);
+        return await access.CheckCreatesAsync(call, rules, [.. rows.Select(RowValues.From)], cancellationToken);
+    }
+}

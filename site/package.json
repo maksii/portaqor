@@ -1,0 +1,23 @@
+{
+  "name": "portaqor-site",
+  "version": "1.0.0",
+  "description": "Builds the website of Portaqor from the Markdown of the repository. A build tool only: no part of the product.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node dev.mjs",
+    "build": "node build.mjs",
+    "sync": "node sync.mjs",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  },
+  "overrides": {
+    "vite": "6.4.6"
+  }
+}

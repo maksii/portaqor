@@ -1,0 +1,58 @@
+name: Set up the checks
+description: The .NET SDK, Node, Paqvilo, the browsers, the release tools and the list of private names, for eng/check.sh.
+inputs:
+  private-names:
+    description: One private name in each line. Empty where no secret is given, as for a pull request of a fork.
+    default: ''
+  branded-browsers:
+    description: Whether to build the image with Google Chrome and Microsoft Edge, which the tests of the sample pages open.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        global-json-file: global.json
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 26
+    # Mirage, the simulator of the tests, is a separate AGPL program. It is used and never copied into the repository.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: maksii/paqvilo
+        # The head of its branch 1.0.0. A commit cannot be moved; a new one is taken here by hand.
+        ref: be508dcc931b23d096f02c769551ca4c693170f4
+        path: .portaqor/paqvilo
+        persist-credentials: false
+    # --force: Paqvilo names the one Node.js and npm of its developers, which setup-node does not give; the lock file still decides what is installed.
+    - shell: bash
+      run: |
+        (cd .portaqor/paqvilo && npm ci --omit=dev --ignore-scripts --force)
+        docker build --tag pq-paqvilo:1.0.0-local --build-arg VARIANT=slim .portaqor/paqvilo
+    # The frozen preview that the upgrade tests start from is not published, so the build server has none.
+    - shell: bash
+      run: echo "PORTAQOR_BASELINE=none" >> "$GITHUB_ENV"
+    # The registry of the signing rehearsal.
+    - shell: bash
+      run: |
+        docker pull registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        docker tag registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 registry:2
+        bash eng/install-tools.sh "$RUNNER_TEMP/tools"
+        echo "PORTAQOR_TOOLS=$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
+        echo "PORTAQOR_TESTS_AXE=$RUNNER_TEMP/tools/axe" >> "$GITHUB_ENV"
+    # Google Chrome and Microsoft Edge for the sample pages, see tests/browser/branded.Dockerfile.
+    - if: inputs.branded-browsers == 'true'
+      shell: bash
+      run: |
+        version=$(node -p "require('./src/client/package.json').devDependencies['@playwright/test']")
+        docker build --tag "pq-browser-branded:$version" --build-arg PLAYWRIGHT_VERSION="$version" -f tests/browser/branded.Dockerfile tests/browser
+    - shell: bash
+      env:
+        NAMES: ${{ inputs.private-names }}
+      run: |
+        if [ -n "$NAMES" ]; then
+          printf '%s\n' "$NAMES" > "$RUNNER_TEMP/private-names.txt"
+          echo "PORTAQOR_PRIVATE_NAMES=$RUNNER_TEMP/private-names.txt" >> "$GITHUB_ENV"
+        else
+          echo "PORTAQOR_PRIVATE_NAMES=none" >> "$GITHUB_ENV"
+        fi

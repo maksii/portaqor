@@ -1,0 +1,221 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.TestKit;
+
+namespace Portaqor.IntegrationTests.Echo;
+
+/// <summary>Live updates with every module as it is: the table permissions of a site, contacts in Dataverse and real jobs.</summary>
+public sealed class RealRulesTests(PostgresFixture postgres)
+{
+    private const int Factor = 20;
+    private readonly Guid _ada = Guid.CreateVersion7();
+    private readonly Guid _ben = Guid.CreateVersion7();
+    private readonly Guid _case = Guid.CreateVersion7();
+    private readonly Guid _otherCase = Guid.CreateVersion7();
+    private readonly FastTime _time = new(Factor);
+    private Guid _role;
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>What the job of the tests gets.</summary>
+    public sealed record Order(string Text);
+
+    [Fact]
+    public async Task Only_the_contact_with_the_permission_follows_a_record()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        await using var ada = await OpenAsync(product, _ada, _case, _otherCase);
+        await using var ben = await OpenAsync(product, _ben, _case);
+        await ada.UntilAsync("ready");
+        await ben.UntilAsync("ready");
+        Assert.Equal("""{"refused":[1]}""", ada.Events[0].Data);
+        Assert.Equal("""{"refused":[0]}""", ben.Events[0].Data);
+
+        var system = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+        await system.Live.ChangedAsync("case", _otherCase, Token);
+        await system.Live.ChangedAsync("case", _case, Token);
+        await system.Live.SendAsync<Comment>("case", _case, new CommentWithSecret("new", "hidden"), Token);
+
+        await ada.ShowsAsync(
+            $$"""changed {"scope":"case","key":"{{_case}}"}""",
+            $$$"""message {"type":"comment.added","scope":"case","key":"{{{_case}}}","data":{"text": "new", "number": 0}}""");
+        Assert.Single(ben.Events);
+        // Ben cannot send into the case of Ada either.
+        var refusal = await Assert.ThrowsAsync<PortaqorException>(() =>
+            EchoWorld.Call(product, new Originator(OriginatorKind.Contact, _ben), "customers").Live.SendAsync("case", _case, new Comment("x"), Token));
+        Assert.Equal(ErrorCode.Denied, refusal.Code);
+    }
+
+    [Theory]
+    [InlineData("role")]
+    [InlineData("record")]
+    [InlineData("contact")]
+    public async Task Access_that_is_removed_in_Dataverse_ends_the_stream_within_sixty_seconds(string what)
+    {
+        await using var product = await StartAsync(_time);
+        await using var stream = await OpenAsync(product, _ada, _case);
+        await stream.UntilAsync("ready");
+        // The facts about the contact are as old as they can be.
+        await Task.Delay(TimeSpan.FromSeconds(10.0 / Factor), Token);
+        Assert.False(stream.HasEnded);
+
+        if (what == "role") product.Site.Website.Unassign(_ada, _role);
+        else if (what == "record") product.Dataverse.Update("smp_case", _case, new { smp_contactid = _ben });
+        else product.Dataverse.Update("contact", _ada, new { statecode = 1 });
+        var lostAt = _time.GetTimestamp();
+        var system = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+        var (seen, lastEvent) = (0, TimeSpan.Zero);
+        while (!stream.HasEnded && _time.GetElapsedTime(lostAt) < TimeSpan.FromSeconds(100))
+        {
+            await system.Live.ChangedAsync("case", _case, Token);
+            await Task.Delay(20, Token);
+            if (stream.Events.Count(received => received.Event == "changed") is var count && count > seen) (seen, lastEvent) = (count, _time.GetElapsedTime(lostAt));
+        }
+
+        Assert.True(stream.HasEnded, "The stream is still open.");
+        Assert.True(lastEvent < TimeSpan.FromSeconds(60), $"The last event came after {lastEvent}.");
+        Assert.Equal("""end {"reason":"permission"}""", stream.Events[^1].ToString());
+    }
+
+    [Fact]
+    public async Task While_Dataverse_is_away_events_wait_and_ten_tabs_ask_no_more_than_one()
+    {
+        await using var product = await StartAsync(_time);
+        var tabs = new List<PageStream>();
+        for (var tab = 0; tab < 10; tab++) tabs.Add(await OpenAsync(product, _ada, _case));
+        foreach (var tab in tabs) await tab.UntilAsync("ready");
+        product.Dataverse.Requests.Clear();
+        var began = _time.GetTimestamp();
+        await Task.Delay(TimeSpan.FromSeconds(100.0 / Factor), Token);
+        // One question about the row for each check of the contact. A machine that stood still for a while asks late.
+        await Eventually.TrueAsync(() => product.Dataverse.Requests.For("smp_case").Count >= 2, TimeSpan.FromSeconds(30), "the checks of the contact");
+        Assert.InRange(product.Dataverse.Requests.For("smp_case").Count, 2, 1 + (int)(_time.GetElapsedTime(began) / Portaqor.Echo.LiveStreams.CheckEvery));
+
+        product.Dataverse.Faults.Add(Fault.Unavailable(), _ => true);
+        // The last permission counts for 30 seconds, and a check that has begun may ask Dataverse again for some time.
+        await Task.Delay(TimeSpan.FromSeconds(60.0 / Factor), Token);
+        var system = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+        for (var number = 1; number <= 3; number++) await system.Live.SendAsync("case", _case, new Comment("held", number), Token);
+        await Task.Delay(TimeSpan.FromSeconds(20.0 / Factor), Token);
+        Assert.All(tabs, tab => Assert.DoesNotContain(tab.Events, received => received.Event == "message"));
+        Assert.All(tabs, tab => Assert.False(tab.HasEnded));
+
+        product.Dataverse.Faults.Clear();
+        foreach (var tab in tabs)
+        {
+            await tab.UntilAsync(() => tab.Events.Count(received => received.Event == "message") == 3, "the held events", TimeSpan.FromSeconds(30));
+            Assert.Equal([1, 2, 3], tab.Events.Where(received => received.Event == "message").Select(received => JsonElement.Parse(received.Data).GetProperty("data").GetProperty("number").GetInt32()));
+            await tab.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Pages_follow_a_running_job_to_its_end()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        var visitorKey = System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var own = await StartJobAsync(product, _ada, null, "first");
+        var ofVisitor = await StartJobAsync(product, null, visitorKey, "second");
+        await using var ada = await PageStream.OpenAsync(product.Client(_ada), "customers", new { jobs = new[] { own, ofVisitor } });
+        await using var ben = await PageStream.OpenAsync(product.Client(_ben), "customers", new { jobs = new[] { own } });
+        await using var visitor = await PageStream.OpenAsync(product.Client(), "customers", new { jobs = new[] { ofVisitor } }, visitorKey);
+        await using var stranger = await PageStream.OpenAsync(product.Client(), "customers", new { jobs = new[] { ofVisitor } }, visitorKey[..42] + (visitorKey[42] == 'A' ? 'E' : 'A'));
+        foreach (var stream in new[] { ada, ben, visitor, stranger }) await stream.UntilAsync("ready");
+        Assert.Equal(["""{"refused":[1]}""", """{"refused":[0]}""", """{"refused":[]}""", """{"refused":[0]}"""], new[] { ada, ben, visitor, stranger }.Select(stream => stream.Events[0].Data));
+
+        _continue.SetResult();
+
+        foreach (var (stream, id) in new[] { (ada, own), (visitor, ofVisitor) })
+        {
+            await stream.UntilAsync(() => stream.Events[^1].Event == "job" && stream.Events[^1].Text("state") == "succeeded", "the end of the job");
+            var events = stream.Events.Where(received => received.Event == "job").ToList();
+            Assert.All(events, received => Assert.Equal($"{id}", received.Text("id")));
+            // The reports arrive in their order, and no event has the result.
+            var versions = events.Select(received => int.Parse(received.Text("version"), System.Globalization.CultureInfo.InvariantCulture)).ToList();
+            Assert.Equal(versions.Order(), versions);
+            Assert.Contains(events, received => received.Data.Contains("\"percent\":80,\"step\":\"Almost done\"", StringComparison.Ordinal));
+            Assert.DoesNotContain("result-of", stream.Raw, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain(ben.Events, received => received.Event == "job");
+        Assert.DoesNotContain(stranger.Events, received => received.Event == "job");
+    }
+
+    [Fact]
+    public async Task The_browser_client_follows_a_job_to_its_result()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        var id = await StartJobAsync(product, _ada, null, "client");
+        await using var page = LivePage.Start(product, _ada, product.Url, scopes: [], jobs: [id]);
+        await page.UntilAsync("[\"ready\"]");
+        await page.UntilAsync("[\"job\",\"running\",10,null]");
+        _continue.SetResult();
+
+        await page.UntilAsync("[\"job\",\"succeeded\",100,{\"text\":\"result-of client\"}]");
+        Assert.DoesNotContain(page.Lines, line => line.StartsWith("[\"error", StringComparison.Ordinal) || line.StartsWith("[\"refused", StringComparison.Ordinal));
+    }
+
+    private readonly TaskCompletionSource _continue = new();
+
+    private async Task<Product> StartAsync(TimeProvider time)
+    {
+        var product = await Product.StartAsync(postgres, Register, new ProductOptions
+        {
+            Prepare = site => Prepare(site, time),
+            Services = services => services.AddSingleton(time),
+            Settings = new Dictionary<string, string?> { ["Portaqor:Live:SlowReader"] = "00:01:00", ["Portaqor:Live:StreamDuration"] = "00:30:00" },
+        });
+        // Until the first position is known the answer is 503, and a real page tries again.
+        await EchoWorld.IsReadingAsync(product);
+        return product;
+    }
+
+    private void Register(PortaqorBuilder p)
+    {
+        p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
+        p.Message<Comment>("comment.added", "case");
+        p.Job<Order, Order>("order").WithoutRecord("Invented for tests.").Allow(Rule.Custom<Everybody>()).StartableByPages().Public(new PublicLimits(10, 100, 1000, 1000), input => input.Text)
+            .Handle(async (context, input, cancellationToken) =>
+            {
+                await context.ReportAsync(new JobProgress(10, "Begins"), cancellationToken);
+                await _continue.Task.WaitAsync(cancellationToken);
+                await context.ReportAsync(new JobProgress(80, "Almost done"), cancellationToken);
+                return new Order($"result-of {input.Text}");
+            });
+    }
+
+    private void Prepare(ProductSite site, TimeProvider time)
+    {
+        site.Portal.Time = time;
+        site.Dataverse.Table("smp_Case", table => table.Lookup("smp_ContactId", "contact", "smp_contact_smp_case"), name: "smp_Title");
+        foreach (var (contact, id) in new[] { (_ada, _case), (_ben, _otherCase) })
+        {
+            site.Dataverse.Add("contact", contact, new { fullname = "Invented Person" });
+            site.Dataverse.Add("smp_case", id, new { smp_title = "Pump", smp_contactid = contact });
+        }
+
+        _role = site.Website.Role("Agent");
+        site.Website.Permission("own cases", "smp_case", Scope.Contact, Rights.Read, [_role], "smp_contact_smp_case");
+        site.Website.Assign(_ada, _role).Assign(_ben, _role);
+    }
+
+    private static Task<PageStream> OpenAsync(Product product, Guid contact, params Guid[] cases) =>
+        PageStream.OpenAsync(product.Client(contact), "customers", new { scopes = cases.Select(id => new { name = "case", key = $"{id}" }) });
+
+    private static async Task<Guid> StartJobAsync(Product product, Guid? contact, string? visitorKey, string text)
+    {
+        using var client = product.Client(contact);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/customers/jobs/order") { Content = JsonContent.Create(new { text }) };
+        request.Headers.Add("Idempotency-Key", visitorKey ?? Guid.NewGuid().ToString("N"));
+        using var response = await client.SendAsync(request, Token);
+        var body = await response.Content.ReadAsStringAsync(Token);
+        Assert.True((int)response.StatusCode == 202, body);
+        return JsonElement.Parse(body).GetProperty("id").GetGuid();
+    }
+
+    private sealed class Everybody : IAccessEvaluator
+    {
+        public Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken) => Task.FromResult(AccessAnswer.Allow());
+    }
+}

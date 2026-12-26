@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="CsCheck" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="StandardWebhooks.StandardWebhooks" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="xunit.v3" />
+    <ProjectReference Include="../../src/Portaqor/Portaqor.csproj" />
+    <ProjectReference Include="../Portaqor.TestKit/Portaqor.TestKit.csproj" />
+    <ProjectReference Include="../../src/Portaqor.Admin/Portaqor.Admin.csproj" />
+    <!-- The sample consumer: its sign-in, registrations, file reading and store are tested here as a consumer uses them. -->
+    <ProjectReference Include="../../samples/Sample.Host/Sample.Host.csproj" />
+    <!-- A sample that shows Microsoft's SDK. Its test runs it as a program of its own, because the simulator needs a proxy setting. -->
+    <ProjectReference Include="../../samples/Sample.ServiceClient/Sample.ServiceClient.csproj" ReferenceOutputAssembly="false" />
+    <!-- A separate program for tests that kill or freeze a process. It is built with the tests, but not used as a library. -->
+    <ProjectReference Include="Traverse/JobHost/JobHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Remove="Traverse/JobHost/**" />
+    <Content Remove="Traverse/JobHost/**" />
+    <None Remove="Traverse/JobHost/**" />
+    <ProjectReference Include="Traverse/JobHostNext/JobHostNext.csproj" ReferenceOutputAssembly="false" />
+    <Compile Remove="Traverse/JobHostNext/**" />
+    <Content Remove="Traverse/JobHostNext/**" />
+    <None Remove="Traverse/JobHostNext/**" />
+    <!-- The product as a program that a test can kill. It is built with the tests, and only its registrations are compiled here too. -->
+    <ProjectReference Include="PageCalls/CrashHost/CrashHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Remove="PageCalls/CrashHost/**" />
+    <Compile Include="PageCalls/CrashHost/Registrations.cs" />
+    <Content Remove="PageCalls/CrashHost/**" />
+    <None Remove="PageCalls/CrashHost/**" />
+    <!-- A program for the tests that end it. It is built with the tests, but not used as a library. -->
+    <ProjectReference Include="Rift/HookHost/HookHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Remove="Rift/HookHost/**" />
+    <Content Remove="Rift/HookHost/**" />
+    <None Remove="Rift/HookHost/**" />
+    <!-- A program for the tests of uploads without a disk. They run it from its own output. -->
+    <ProjectReference Include="Files/FileHost/FileHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Remove="Files/FileHost/**" />
+    <Content Remove="Files/FileHost/**" />
+    <None Remove="Files/FileHost/**" />
+    <!-- The product with live updates as a program, for the tests with two instances behind a proxy. -->
+    <ProjectReference Include="Echo/LiveHost/LiveHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Remove="Echo/LiveHost/**" />
+    <Content Remove="Echo/LiveHost/**" />
+    <None Remove="Echo/LiveHost/**" />
+    <!-- The examples of the documentation, which DocExampleRunTests and TutorialTests run. -->
+    <ProjectReference Include="../DocExamples/DocExamples.csproj" ReferenceOutputAssembly="false" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

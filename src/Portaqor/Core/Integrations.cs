@@ -1,0 +1,303 @@
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Portaqor.Definitions;
+
+namespace Portaqor;
+
+/// <summary>How a calling system proves itself. Secrets are read from <c>Portaqor:Callers:{name}</c>.</summary>
+public sealed class CallerSignIn
+{
+    private CallerSignIn(CallerSignInKind kind, string? header = null, Func<IHeaderDictionary, SignatureParts?>? read = null)
+    {
+        Kind = kind;
+        Header = header;
+        ReadSignature = read;
+    }
+
+    internal CallerSignInKind Kind { get; }
+
+    /// <summary>Only for <see cref="CallerSignInKind.ApiKey"/>.</summary>
+    internal string? Header { get; }
+
+    /// <summary>Only for <see cref="CallerSignInKind.HmacSha256"/>. Consumer code: an exception refuses the call.</summary>
+    internal Func<IHeaderDictionary, SignatureParts?>? ReadSignature { get; }
+
+    /// <summary>A fixed key in this header. Only its hash is configured. Whoever has the key can forge calls.</summary>
+    public static CallerSignIn ApiKey(string header)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(header);
+        return new(CallerSignInKind.ApiKey, header);
+    }
+
+    /// <summary>An OAuth access token from the configured issuer, for the configured audience and client.</summary>
+    public static CallerSignIn OAuth() => new(CallerSignInKind.OAuth);
+
+    /// <summary>The Standard Webhooks format. The event ID is the <c>webhook-id</c> header.</summary>
+    public static CallerSignIn StandardWebhooks() => new(CallerSignInKind.StandardWebhooks);
+
+    /// <summary>
+    /// A provider's own HMAC-SHA256 signature. The function only finds the parts in the headers; Portaqor computes and compares.
+    /// It returns null when a header is missing or malformed, which refuses the call.
+    /// </summary>
+    public static CallerSignIn HmacSha256(Func<IHeaderDictionary, SignatureParts?> read)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        return new(CallerSignInKind.HmacSha256, read: read);
+    }
+}
+
+/// <summary>Parts of a provider's signature.</summary>
+/// <param name="Signature">The signature as bytes, decoded from hex or Base64.</param>
+/// <param name="SignedPrefix">Text the provider signs in front of the body, such as <c>"{timestamp}."</c>. Often empty.</param>
+/// <param name="SignedAt">
+/// Time inside the signed text. Calls older than five minutes are then refused. Null when the provider signs no time.
+/// </param>
+public sealed record SignatureParts(ReadOnlyMemory<byte> Signature, string SignedPrefix = "", DateTimeOffset? SignedAt = null);
+
+/// <summary>A registered calling system. Keep it in a variable to register several events.</summary>
+public sealed class CallerBuilder
+{
+    private readonly CallerDraft _draft;
+
+    internal CallerBuilder(CallerDraft draft) => _draft = draft;
+
+    /// <summary>
+    /// The sites its events concern, all in one environment. Required when there are several environments; otherwise every site.
+    /// An event is handled once, belongs to the first site and announces changes to all of them.
+    /// </summary>
+    public CallerBuilder OnSites(params string[] sites)
+    {
+        _draft.Once(nameof(OnSites)).Sites = sites;
+        return this;
+    }
+
+    /// <summary>
+    /// An event, received with <c>POST /v1/hooks/{caller}/{event}</c>. Only the properties of <typeparamref name="TEvent"/>
+    /// are kept from the body.
+    /// </summary>
+    public EventBuilder<TEvent> Event<TEvent>(string name) where TEvent : class
+    {
+        var draft = new EventDraft(_draft, name, typeof(TEvent));
+        _draft.Events.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>
+    /// An event sent by a webhook registered in Dataverse. Portaqor builds the event ID itself. Read the row again in the
+    /// handler, because events can be late or out of order.
+    /// </summary>
+    /// <param name="name">Last part of the address.</param>
+    /// <param name="ignoreOwnChanges">Skips changes made directly by Portaqor, so that a handler does not trigger itself.</param>
+    public EventBuilder<DataverseChange> DataverseEvent(string name, bool ignoreOwnChanges = true)
+    {
+        var draft = new EventDraft(_draft, name, typeof(DataverseChange)) { IsDataverse = true, IgnoresOwnChanges = ignoreOwnChanges };
+        _draft.Events.Add(draft);
+        return new(draft);
+    }
+}
+
+/// <summary>A change reported by a Dataverse webhook. It holds no column values.</summary>
+/// <param name="Message">Dataverse message, such as <c>Create</c>, <c>Update</c> or <c>Delete</c>.</param>
+/// <param name="Row">The changed row.</param>
+/// <param name="Columns">Columns in the change. Empty when Dataverse removed them because the content was too large.</param>
+/// <param name="OccurredAt">When Dataverse ran the step.</param>
+public sealed record DataverseChange(string Message, RowReference Row, IReadOnlyList<string> Columns, DateTimeOffset OccurredAt);
+
+/// <summary>
+/// An incoming event. It is stored, acknowledged and then handled as a job. <c>Handle</c> ends the registration. An event ID
+/// is required, except for Standard Webhooks and Dataverse webhooks.
+/// </summary>
+public sealed class EventBuilder<TEvent> where TEvent : class
+{
+    private readonly EventDraft _draft;
+
+    internal EventBuilder(EventDraft draft) => _draft = draft;
+
+    /// <summary>The field that holds the event ID. A second event with the same ID is ignored for <c>Retention:EventKeys</c>, 30 days by default.</summary>
+    public EventBuilder<TEvent> EventId(Func<TEvent, string?> field)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        _draft.Once(nameof(EventId)).IdField = body => field((TEvent)body);
+        return this;
+    }
+
+    /// <summary>The header that holds the event ID.</summary>
+    public EventBuilder<TEvent> EventIdHeader(string header)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(header);
+        _draft.Once(nameof(EventIdHeader)).IdHeader = header;
+        return this;
+    }
+
+    /// <summary>Attempts before the event fails. Default 5.</summary>
+    public EventBuilder<TEvent> Attempts(int count)
+    {
+        _draft.Once(nameof(Attempts)).Attempts = count;
+        return this;
+    }
+
+    /// <summary>How long one attempt may run. Default one hour.</summary>
+    public EventBuilder<TEvent> TimeLimit(TimeSpan limit)
+    {
+        _draft.Once(nameof(TimeLimit)).TimeLimit = limit;
+        return this;
+    }
+
+    /// <summary>Fields that may appear in detailed logs.</summary>
+    public EventBuilder<TEvent> Logs(Func<TEvent, object?> fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        _draft.Once(nameof(Logs)).Logs = body => fields((TEvent)body);
+        return this;
+    }
+
+    /// <summary>The code to run.</summary>
+    public void Handle(Func<EventContext, TEvent, CancellationToken, Task> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        _draft.Once(nameof(Handle)).Handler = async (context, input, cancellationToken) =>
+        {
+            await handler((EventContext)context, (TEvent)input, cancellationToken);
+            return None.Value;
+        };
+    }
+
+    /// <summary>A class to run, created by dependency injection for each attempt.</summary>
+    public void Handle<THandler>() where THandler : class, IHandler<EventContext, TEvent>
+    {
+        _draft.Caller.Owner.Services.TryAddTransient<THandler>();
+        _draft.Once(nameof(Handle)).Handler = static async (context, input, cancellationToken) =>
+        {
+            await context.Call.Services.GetRequiredService<THandler>().HandleAsync((EventContext)context, (TEvent)input, cancellationToken);
+            return None.Value;
+        };
+    }
+}
+
+/// <summary>A catch-up job. <see cref="Reads"/>, <see cref="Every"/> and <c>Handle</c> are required.</summary>
+public sealed class CatchUpBuilder
+{
+    private readonly CatchUpDraft _draft;
+
+    internal CatchUpBuilder(CatchUpDraft draft) => _draft = draft;
+
+    /// <summary>Columns to read.</summary>
+    public CatchUpBuilder Reads(params string[] columns)
+    {
+        _draft.Reads.AddRange(columns);
+        return this;
+    }
+
+    /// <summary>When it runs: a five-field cron expression and an IANA time zone.</summary>
+    public CatchUpBuilder Every(string cron, string timeZone = "UTC")
+    {
+        _draft.Once(nameof(Every)).Cron = cron;
+        _draft.TimeZone = timeZone;
+        return this;
+    }
+
+    /// <inheritdoc cref="ScheduleBuilder.OnSites"/>
+    public CatchUpBuilder OnSites(params string[] sites)
+    {
+        _draft.Once(nameof(OnSites)).Sites = sites;
+        return this;
+    }
+
+    /// <summary>
+    /// The code to run for each page of changes. The position is saved when it returns, so a page can arrive again after a
+    /// failure. Step names count for each page.
+    /// </summary>
+    public void Handle(Func<WorkContext, ChangeSet, CancellationToken, Task> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        _draft.Once(nameof(Handle)).Handler = async (context, input, cancellationToken) =>
+        {
+            await handler((WorkContext)context, (ChangeSet)input, cancellationToken);
+            return None.Value;
+        };
+    }
+
+    /// <summary>A class to run, created by dependency injection for each attempt.</summary>
+    public void Handle<THandler>() where THandler : class, IHandler<WorkContext, ChangeSet>
+    {
+        _draft.Owner.Services.TryAddTransient<THandler>();
+        _draft.Once(nameof(Handle)).Handler = static async (context, input, cancellationToken) =>
+        {
+            await context.Call.Services.GetRequiredService<THandler>().HandleAsync((WorkContext)context, (ChangeSet)input, cancellationToken);
+            return None.Value;
+        };
+    }
+}
+
+/// <summary>One page of changes.</summary>
+/// <param name="Changed">Created and updated rows, without telling which.</param>
+/// <param name="Deleted">Deleted rows. Always empty in a full read.</param>
+/// <param name="FullRead">
+/// True on the first run and after the stored position expired. Every row then arrives as changed, and the consumer finds
+/// deletions by what is missing.
+/// </param>
+/// <param name="IsLast">True for the last page of this run.</param>
+public sealed record ChangeSet(IReadOnlyList<Row> Changed, IReadOnlyList<Guid> Deleted, bool FullRead, bool IsLast);
+
+/// <summary>How Portaqor signs in to an outside service. Secrets are read from <c>Portaqor:Services:{name}</c>.</summary>
+public sealed class ServiceSignIn
+{
+    private ServiceSignIn(
+        ServiceSignInKind kind, string? header = null, Action<IServiceCollection>? register = null, Func<IServiceProvider, DelegatingHandler>? create = null)
+    {
+        Kind = kind;
+        Header = header;
+        Register = register;
+        CreateHandler = create;
+    }
+
+    internal ServiceSignInKind Kind { get; }
+
+    /// <summary>Only for <see cref="ServiceSignInKind.ApiKey"/>.</summary>
+    internal string? Header { get; }
+
+    internal Action<IServiceCollection>? Register { get; }
+
+    /// <summary>Only for <see cref="ServiceSignInKind.Handler"/>. Each call makes a new one, because a handler belongs to one chain.</summary>
+    internal Func<IServiceProvider, DelegatingHandler>? CreateHandler { get; }
+
+    /// <summary>A key in this header.</summary>
+    public static ServiceSignIn ApiKey(string header)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(header);
+        return new(ServiceSignInKind.ApiKey, header);
+    }
+
+    /// <summary>OAuth client credentials with the configured secret or certificate.</summary>
+    public static ServiceSignIn ClientCredentials() => new(ServiceSignInKind.ClientCredentials);
+
+    /// <summary>The managed identity of the host, for the configured scope.</summary>
+    public static ServiceSignIn ManagedIdentity() => new(ServiceSignInKind.ManagedIdentity);
+
+    /// <summary>The consumer's own code, a standard .NET message handler created by dependency injection.</summary>
+    public static ServiceSignIn Handler<THandler>() where THandler : DelegatingHandler => new(
+        ServiceSignInKind.Handler,
+        register: static services => services.TryAddTransient<THandler>(),
+        create: static services => services.GetRequiredService<THandler>());
+
+    /// <summary>The service needs no sign-in.</summary>
+    public static ServiceSignIn None() => new(ServiceSignInKind.None);
+}
+
+internal enum CallerSignInKind
+{
+    ApiKey,
+    OAuth,
+    StandardWebhooks,
+    HmacSha256,
+}
+
+internal enum ServiceSignInKind
+{
+    ApiKey,
+    ClientCredentials,
+    ManagedIdentity,
+    Handler,
+    None,
+}

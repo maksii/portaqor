@@ -1,0 +1,422 @@
+using System.Buffers;
+using System.IO.Pipelines;
+using System.Net;
+using System.Text;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using Portaqor.Calls;
+using Portaqor.Configuration;
+using Portaqor.Definitions;
+using Portaqor.Echo;
+using Portaqor.Pipeline;
+using Portaqor.Hosting;
+using Portaqor.Scry;
+using Portaqor.TestKit;
+using Portaqor.Threshold;
+
+namespace Portaqor.Tests.Echo;
+
+/// <summary>One of them measures memory, so nothing else may run at the same time.</summary>
+[CollectionDefinition(nameof(LiveStreamsTests), DisableParallelization = true)]
+public sealed class LiveStreamsRunAlone;
+
+/// <summary>The care for open streams, second by second and without HTTP.</summary>
+[Collection(nameof(LiveStreamsTests))]
+public sealed class LiveStreamsTests
+{
+    private const string Mark = "0a1b2c3d";
+    private static readonly EventPosition Start = new(1000, 0);
+    private readonly Clock _time = new();
+    private readonly PortaqorModel _model;
+    private readonly LiveStreams _streams;
+    private readonly ScopeDefinition _scope;
+    private readonly Guid _contact = Guid.CreateVersion7();
+    private readonly List<LiveStream> _reading = [];
+
+    public LiveStreamsTests()
+    {
+        _model = TestModel.Create(p => p.Scope("topic").WithoutRecord("Invented.").Allow(Rule.SignedIn()), TestModel.Named()).Require();
+        _streams = new LiveStreams(_model.Settings, _model.Sites, new NoRedactor(), _time, NullLogger<LiveStreams>.Instance);
+        _scope = _model.Registrations.Scopes["topic"];
+    }
+
+    [Fact]
+    public async Task Every_stream_gets_a_sign_of_life_each_fifteen_seconds()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var pages = Enumerable.Range(0, 20).Select(_ => Open(contact: Guid.CreateVersion7())).ToList();
+
+        Seconds(150);
+
+        foreach (var page in pages) Assert.Equal(10, (await page.EndAsync(_streams)).Split(": alive\n\n").Length - 1);
+    }
+
+    [Theory]
+    [InlineData(900, 200)]
+    [InlineData(60, 60)]
+    [InlineData(201, 200)]
+    [InlineData(0, 1)]
+    [InlineData(-30, 1)]
+    public async Task A_stream_ends_after_200_seconds_or_with_its_token(int token, int expected)
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = Open(expiresAt: _time.GetUtcNow().AddSeconds(token));
+
+        Seconds(expected - 1);
+        Assert.False(page.Run.IsCompleted);
+        Seconds(1);
+        await page.Run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.EndsWith("event: end\ndata: {\"reason\":\"time\"}\n\n", page.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Without_an_answer_for_thirty_seconds_events_wait_and_the_position_stays()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = Open();
+        await DeliverAsync(1);
+        Seconds(29);
+        await DeliverAsync(2);
+        // The check has begun meanwhile, and its answer does not come.
+        Seconds(1);
+        await DeliverAsync(3);
+        Assert.Equal(["ready", "1", "2"], await page.EventsAsync(3));
+
+        _streams.Apply(page.Receiver, Allowed(), _time.GetTimestamp());
+        await DeliverAsync(4);
+        // The third event was held, so it is read from the database at the place before the fourth.
+        Assert.Equal(["ready", "1", "2", "missed (1002, 1002)-(1003, 1003)", "4"], await page.EventsAsync(5));
+    }
+
+    [Fact]
+    public async Task Whoever_opens_a_stream_while_events_arrive_gets_each_one_once()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        await DeliverAsync(1);
+        var late = Open(after: new EventPosition(1001, 1001).ToText(Mark));
+        var behind = Open(after: Start.ToText(Mark));
+        await DeliverAsync(2);
+
+        Assert.Equal(["ready", "2"], await late.EventsAsync(2));
+        Assert.Equal(["ready", "missed (1000, 0)-(1001, 1001)", "2"], await behind.EventsAsync(3));
+    }
+
+    [Fact]
+    public async Task A_page_that_takes_longer_than_ten_seconds_for_a_write_is_cut_off()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var (frozen, healthy) = (Open(isFrozen: true), Open());
+
+        Seconds(10);
+        Assert.False(frozen.IsAborted);
+        Seconds(1);
+
+        Assert.True(frozen.IsAborted);
+        Assert.False(healthy.IsAborted);
+    }
+
+    [Fact]
+    public async Task A_page_is_not_slow_because_the_thread_that_writes_was_interrupted()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var writer = new Held();
+        var page = NewPage(isFrozen: false, writer);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], null);
+        page.Begin(stream, _streams.Begin(stream, Allowed(), null, []));
+        writer.Holds = _time.Interrupts = true;
+
+        await DeliverAsync(1);
+        Assert.True(SpinWait.SpinUntil(() => _time.IsInterrupted || writer.IsHeld, TimeSpan.FromSeconds(5)));
+        _time.Advance(TimeSpan.FromMinutes(1));
+        _time.Interrupts = false;
+        Assert.True(SpinWait.SpinUntil(() => writer.IsHeld, TimeSpan.FromSeconds(5)));
+        // The time of the write counts from here, whatever the clock said when it began.
+        Assert.True(SpinWait.SpinUntil(() => _time.Timers > 0, TimeSpan.FromSeconds(5)));
+        Seconds(1);
+
+        Assert.False(page.IsAborted);
+        Seconds(10);
+        Assert.True(page.IsAborted);
+    }
+
+    [Fact]
+    public async Task A_page_with_256_waiting_events_is_cut_off_at_the_next_one()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var (frozen, healthy) = (Open(isFrozen: true), Open());
+
+        // One entry of the queue is the beginning of the stream.
+        for (var number = 1; number < LiveStream.MostWaiting; number++) await DeliverAsync(number);
+        Assert.False(frozen.IsAborted);
+        Assert.Equal(LiveStream.MostWaiting, (await healthy.EventsAsync(LiveStream.MostWaiting)).Length);
+        await DeliverAsync(LiveStream.MostWaiting);
+
+        Assert.True(frozen.IsAborted);
+        Assert.False(healthy.IsAborted);
+        Assert.Equal(LiveStream.MostWaiting + 1, (await healthy.EventsAsync(LiveStream.MostWaiting + 1)).Length);
+    }
+
+    /// <summary>Only what this module keeps. The integration tests measure it together with Kestrel.</summary>
+    [Fact]
+    public async Task An_idle_stream_keeps_less_than_four_kilobytes()
+    {
+        const int Count = 1000;
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var pages = Enumerable.Range(0, Count).Select(_ => new Page(isFrozen: false, new Nowhere())).ToList();
+        var calls = Enumerable.Range(0, Count).Select(_ => Call(Guid.CreateVersion7())).ToList();
+        var before = GC.GetTotalMemory(forceFullCollection: true);
+
+        foreach (var (index, page) in pages.Index())
+        {
+            var stream = _streams.Open(page.Http, calls[index], [new FollowedTopic(Question.AboutContact), new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], null);
+            var answers = Allowed();
+            answers.Add(Question.AboutContact, new TopicAnswer(ScopeAnswer.Allowed, $"main/customers/contact/{index}"));
+            page.Begin(stream, _streams.Begin(stream, answers, null, []));
+        }
+
+        var each = (GC.GetTotalMemory(forceFullCollection: true) - before) / Count;
+        TestContext.Current.TestOutputHelper?.WriteLine($"Bytes for each stream: {each:N0}.");
+        Assert.InRange(each, 100, 4096);
+        Assert.Equal(Count, _streams.Count);
+        GC.KeepAlive(pages);
+        GC.KeepAlive(calls);
+    }
+
+    [Fact]
+    public void The_network_of_a_visitor_with_IPv6_counts_as_one_address()
+    {
+        Assert.Equal(Address("2001:db8:1:2::1"), Address("2001:db8:1:2:ffff:ffff:ffff:ffff"));
+        Assert.NotEqual(Address("2001:db8:1:2::1"), Address("2001:db8:1:3::1"));
+        Assert.Equal(Address("192.0.2.1"), Address("::ffff:192.0.2.1"));
+        Assert.NotEqual(Address("192.0.2.1"), Address("192.0.2.2"));
+        Assert.Equal(Address(null), Address(null));
+
+        IPAddress Address(string? text) => VisitorAddress.Of(Call(_contact, text is null ? null : IPAddress.Parse(text)));
+    }
+
+    /// <summary>What the watch does each second. A check that is due begins and gets no answer.</summary>
+    private void Seconds(int count)
+    {
+        for (; count > 0; count--)
+        {
+            // A page that reads may be in the middle of a write on another thread. The clock of the test must not run away from it, or it counts as slow.
+            foreach (var stream in _reading) Assert.True(SpinWait.SpinUntil(() => !stream.IsWriting, TimeSpan.FromSeconds(5)));
+            _time.Advance(TimeSpan.FromSeconds(1));
+            _streams.Tick();
+        }
+    }
+
+    private async Task DeliverAsync(int number)
+    {
+        var stored = new StoredEvent(
+            new EventPosition(1000 + (ulong)number, 1000 + number), "main/customers/scope/topic/a", EventKinds.Message, "m", null, Encoding.UTF8.GetBytes($"{number}"));
+        var delivering = _streams.DeliverAsync([stored], CancellationToken.None);
+        // Now and then the delivery pauses.
+        while (!delivering.IsCompleted) _time.Advance(TimeSpan.FromMilliseconds(5));
+        await delivering;
+    }
+
+    private Dictionary<Question, TopicAnswer> Allowed() =>
+        new() { [Question.AboutScope(_scope, new ScopeKey("a"))] = new TopicAnswer(ScopeAnswer.Allowed, "main/customers/scope/topic/a") };
+
+    private Page Open(string? after = null, bool isFrozen = false, Guid? contact = null, DateTimeOffset? expiresAt = null)
+    {
+        var page = NewPage(isFrozen);
+        var stream = _streams.Open(page.Http, Call(contact ?? _contact), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], expiresAt);
+        page.Begin(stream, _streams.Begin(stream, Allowed(), after, []));
+        if (!isFrozen) _reading.Add(stream);
+        return page;
+    }
+
+    /// <summary>A page behind the answer body that every request has, which is what breaks off a write that waits too long.</summary>
+    private Page NewPage(bool isFrozen, PipeWriter? writer = null)
+    {
+        var page = new Page(isFrozen, writer);
+        page.Http.Features.Set<IHttpResponseBodyFeature>(new AnswerBody(page.Http, page, new AnswerRoom(), _model.Settings, _time, NullLogger.Instance));
+        return page;
+    }
+
+    private CallState Call(Guid contact, IPAddress? address = null) => new CallFactory(null!, null!, null!, null!, null!, null!, null!, _time, NullLoggerFactory.Instance).Create(new CallStart
+    {
+        Kind = CallKind.Stream, Name = "events", Site = _model.Sites.Find("customers")!, Originator = new Originator(OriginatorKind.Contact, contact), Reference = "TEST-TEST",
+        Services = null!, ClientAddress = address,
+    });
+
+    private sealed class Clock : FakeTimeProvider
+    {
+        private readonly Thread _test = Thread.CurrentThread;
+        private volatile bool _interrupts;
+        private volatile bool _isInterrupted;
+
+        /// <summary>While it is set, every other thread stops between reading the time and using it.</summary>
+        public bool Interrupts { get => _interrupts; set => _interrupts = value; }
+
+        public bool IsInterrupted => _isInterrupted;
+
+        /// <summary>How many timers there have been.</summary>
+        public int Timers => _timers;
+
+        private volatile int _timers;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            _timers++;
+            return timer;
+        }
+
+        public override long GetTimestamp()
+        {
+            var now = base.GetTimestamp();
+            if (!_interrupts || Thread.CurrentThread == _test) return now;
+            _isInterrupted = true;
+            SpinWait.SpinUntil(() => !_interrupts, TimeSpan.FromSeconds(5));
+            return now;
+        }
+    }
+
+    /// <summary>A page that reads until it holds, and then never again.</summary>
+    private sealed class Held : PipeWriter
+    {
+        private readonly TaskCompletionSource<FlushResult> _never = new();
+        private volatile bool _holds;
+        private volatile bool _isHeld;
+
+        public bool Holds { get => _holds; set => _holds = value; }
+
+        public bool IsHeld => _isHeld;
+
+        public override void Advance(int bytes) { }
+
+        public override void CancelPendingFlush() { }
+
+        public override void Complete(Exception? exception = null) { }
+
+        public override Memory<byte> GetMemory(int sizeHint = 0) => new byte[Math.Max(sizeHint, 4096)];
+
+        public override Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+        {
+            if (!_holds) return new(new FlushResult(false, false));
+            _isHeld = true;
+            return new(_never.Task);
+        }
+    }
+
+    private sealed class Page : IHttpResponseBodyFeature, IHttpRequestLifetimeFeature
+    {
+        private readonly Pipe _pipe;
+        private readonly PipeWriter? _writer;
+        private readonly StringBuilder _text = new();
+
+        public Page(bool isFrozen, PipeWriter? writer = null)
+        {
+            _writer = writer;
+            _pipe = new Pipe(new PipeOptions(pauseWriterThreshold: isFrozen ? 1 : 0, resumeWriterThreshold: 0, useSynchronizationContext: false));
+            Http.Features.Set<IHttpResponseBodyFeature>(this);
+            Http.Features.Set<IHttpRequestLifetimeFeature>(this);
+        }
+
+        public DefaultHttpContext Http { get; } = new();
+
+        public Task Run { get; private set; } = null!;
+
+        public Receiver Receiver { get; private set; } = null!;
+
+        public bool IsAborted { get; private set; }
+
+        public string Text
+        {
+            get
+            {
+                while (_pipe.Reader.TryRead(out var read) && !read.Buffer.IsEmpty)
+                {
+                    _text.Append(Encoding.UTF8.GetString(read.Buffer));
+                    _pipe.Reader.AdvanceTo(read.Buffer.End);
+                }
+
+                return _text.ToString();
+            }
+        }
+
+        public Stream Stream => throw new NotSupportedException();
+
+        public PipeWriter Writer => _writer ?? _pipe.Writer;
+
+        public CancellationToken RequestAborted { get; set; }
+
+        public void Begin(LiveStream stream, IReadOnlyList<Frame> opening)
+        {
+            Receiver = stream.Receiver;
+            Run = stream.RunAsync(opening, (target, missed) =>
+            {
+                if (missed.Topics.Length > 0 && missed.From != missed.To) _pipe.Writer.Write(Encoding.UTF8.GetBytes($"event: missed\ndata: {{\"data\":\"missed {Short(missed.From)}-{Short(missed.To)}\"}}\n\n"));
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+
+            static string Short(EventPosition position) => $"({position.Transaction}, {position.Number})";
+        }
+
+        /// <summary>The numbers of the messages, once there are so many events.</summary>
+        public async Task<string[]> EventsAsync(int count)
+        {
+            string[] events = [];
+            for (var wait = 0; wait < 500; wait++)
+            {
+                events = [.. Text.Split("\n\n").Where(part => part.Contains("event: ", StringComparison.Ordinal)).Select(part =>
+                    part.Contains("event: ready", StringComparison.Ordinal) ? "ready" : part.Split("\"data\":")[1].TrimEnd('}').Trim('"'))];
+                if (events.Length >= count) break;
+                await Task.Delay(2);
+            }
+
+            return events;
+        }
+
+        /// <summary>Ends the stream and returns everything that it got.</summary>
+        public async Task<string> EndAsync(LiveStreams streams)
+        {
+            streams.EndAll();
+            await Run.WaitAsync(TimeSpan.FromSeconds(5));
+            return Text;
+        }
+
+        public void Abort() => IsAborted = true;
+
+        public void DisableBuffering() { }
+
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task CompleteAsync() => Task.CompletedTask;
+    }
+
+    /// <summary>Forgets what is written.</summary>
+    private sealed class Nowhere : PipeWriter
+    {
+        private static readonly byte[] Buffer = new byte[4096];
+
+        public override void Advance(int bytes) { }
+
+        public override Memory<byte> GetMemory(int sizeHint = 0) => Buffer;
+
+        public override Span<byte> GetSpan(int sizeHint = 0) => Buffer;
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) => default;
+
+        public override void CancelPendingFlush() { }
+
+        public override void Complete(Exception? exception = null) { }
+    }
+
+    private sealed class NoRedactor : IRedactor
+    {
+        public string Redact(string text) => text;
+
+        public string Describe(Exception exception) => exception.ToString();
+    }
+}

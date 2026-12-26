@@ -1,0 +1,153 @@
+using System.Collections.Frozen;
+using System.Text.RegularExpressions;
+using Cronos;
+using Portaqor.Configuration;
+
+namespace Portaqor.Definitions;
+
+/// <summary>Something pages can follow.</summary>
+internal sealed class ScopeDefinition
+{
+    public required string Name { get; init; }
+
+    /// <summary>With a table the key is the ID of a row, checked with Read.</summary>
+    public required DataRules Data { get; init; }
+
+    public required FrozenSet<SiteRuntime> Sites { get; init; }
+
+    /// <summary>Other sites of the same environment that also get the events. Each one checks its own receivers.</summary>
+    public required FrozenSet<SiteRuntime> SharedWith { get; init; }
+
+    public bool IsOn(SiteRuntime site) => Sites.Contains(site) || SharedWith.Contains(site);
+
+    /// <summary>True when the key has the form that this scope needs.</summary>
+    public bool Accepts(ScopeKey key) => Data.Table is null || (Guid.TryParseExact(key.Value, "D", out var id) && id.ToString("D") == key.Value);
+}
+
+/// <summary>A message for pages.</summary>
+/// <remarks><c>Scopes</c>: Empty: only to one contact.</remarks>
+internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes);
+
+/// <summary>Temporary shared state.</summary>
+internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition Scope, TimeSpan ExpiresAfter);
+
+/// <summary>A calling system.</summary>
+/// <remarks><c>Sites</c>: In the order of the registration, all of one environment. Its jobs belong to the first.</remarks>
+internal sealed record CallerDefinition(
+    string Name, CallerSignIn SignIn, CallerSettings Settings, IReadOnlyList<SiteRuntime> Sites, FrozenDictionary<string, EventDefinition> Events);
+
+/// <summary>An incoming event. It runs as the job <see cref="JobType"/>.</summary>
+internal sealed class EventDefinition
+{
+    public required string Name { get; init; }
+
+    public required string Caller { get; init; }
+
+    /// <summary>The body, read leniently. For a Dataverse webhook what Rift makes of the body: <see cref="DataverseChange"/>.</summary>
+    public required InputContract Input { get; init; }
+
+    /// <summary>Null when the ID comes from a header or from Rift itself.</summary>
+    public required Func<object, string?>? IdField { get; init; }
+
+    public required string? IdHeader { get; init; }
+
+    public required bool IsDataverse { get; init; }
+
+    public required bool IgnoresOwnChanges { get; init; }
+
+    public required int MaxFailures { get; init; }
+
+    public required TimeSpan TimeLimit { get; init; }
+
+    public required Func<object, object?>? Logs { get; init; }
+
+    public required CallHandler Handler { get; init; }
+
+    public string JobType => WorkNames.Hook(Caller, Name);
+}
+
+/// <summary>An outside service.</summary>
+internal sealed record ServiceDefinition(string Name, ServiceSignIn SignIn, ServiceSettings Settings);
+
+/// <summary>An outgoing webhook type and the configured receivers of it. Each receiver has the job type <c>webhook:{endpoint}</c>.</summary>
+internal sealed record WebhookDefinition(string Type, OutputContract Content, IReadOnlyList<WebhookEndpointSettings> Endpoints);
+
+/// <summary>A cron expression that starts a job. Every catch-up has one with its own name.</summary>
+/// <remarks>
+/// <c>Name</c>: Also the name of the originator.<br/>
+/// <c>JobType</c>: Work type to start.<br/>
+/// <c>Input</c>: Stored form of the input. Null for a catch-up.<br/>
+/// <c>Sites</c>: All of one environment. The job belongs to the first.
+/// </remarks>
+internal sealed record ScheduleDefinition(
+    string Name,
+    string Cron,
+    CronExpression Expression,
+    TimeZoneInfo TimeZone,
+    string JobType,
+    int JobVersion,
+    int MaxFailures,
+    byte[]? Input,
+    Missed Missed,
+    IReadOnlyList<SiteRuntime> Sites);
+
+/// <summary>A job that reads the changes of a table. It runs as <see cref="JobType"/>, started by the schedule of the same name.</summary>
+internal sealed record CatchUpDefinition(
+    string Name, string Table, FrozenSet<string> Reads, IReadOnlyList<SiteRuntime> Sites, CallHandler Handler)
+{
+    public string JobType => WorkNames.CatchUp(Name);
+}
+
+/// <summary>Files in notes of one table. <see cref="RegistrationsBuilder"/> makes one operation of each allowed action.</summary>
+internal sealed class FilesDefinition
+{
+    public required string Name { get; init; }
+
+    /// <summary>Table of the records.</summary>
+    public required string Table { get; init; }
+
+    /// <summary>
+    /// True: the portal's permissions on notes decide, and the rules are about the table <c>annotation</c>. False: the rules are
+    /// about the record.
+    /// </summary>
+    public required bool NotesByPortal { get; init; }
+
+    /// <summary>The rule for the notes for each action.</summary>
+    public required FrozenDictionary<FileActions, DataRules> Notes { get; init; }
+
+    /// <summary>For upload and replace.</summary>
+    public required FileRule? File { get; init; }
+}
+
+/// <summary>A field of additional information.</summary>
+internal sealed partial record InformationField(string Name, int MaxLength, Regex? Pattern, bool MayContainIds)
+{
+    /// <summary>
+    /// Checks a value and returns what handlers, jobs, logs and audit may see. Without <see cref="MayContainIds"/> every GUID
+    /// becomes <c>{id}</c>: a record ID in it was never checked, so nobody should use it. Null means refused.
+    /// </summary>
+    public string? Accept(string value)
+    {
+        if (value.Length > MaxLength || value.Any(char.IsControl) || Pattern?.IsMatch(value) == false) return null;
+        return MayContainIds ? value : Guids().Replace(value, "{id}");
+    }
+
+    [GeneratedRegex("[0-9a-fA-F]{8}(-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}", RegexOptions.CultureInvariant)]
+    private static partial Regex Guids();
+}
+
+/// <summary>Columns of a table that Portaqor fills with the originator.</summary>
+internal sealed record StampDefinition(string Table, string? OnCreate, string? OnUpdate);
+
+/// <summary>Names of the work types that Portaqor makes itself. A consumer's job name cannot contain a colon.</summary>
+internal static class WorkNames
+{
+    /// <summary>The system that outgoing webhooks run as, whoever caused them. No caller can have this name.</summary>
+    public const string WebhookOriginator = "webhook";
+
+    public static string Hook(string caller, string name) => $"hook:{caller}:{name}";
+
+    public static string CatchUp(string name) => $"catchup:{name}";
+
+    public static string Webhook(string endpoint) => $"webhook:{endpoint}";
+}

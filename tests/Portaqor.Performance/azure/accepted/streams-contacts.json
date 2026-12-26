@@ -1,0 +1,242 @@
+{
+  "scenario": "streams-contacts",
+  "time": "2026-12-25T21:14:33.2139352+00:00",
+  "commit": "46d1a53",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "2",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "5000",
+    "items": "1",
+    "payload": "2048",
+    "warmup": "0s",
+    "duration": "0s",
+    "sites": "1",
+    "streams": "10000",
+    "ramp": "200",
+    "follow": "job",
+    "settle": "60s",
+    "idle": "10m",
+    "share": "0.1",
+    "events": "0",
+    "fanout": "0s",
+    "news": "1s",
+    "lost": "",
+    "down": "30s",
+    "after": "60s",
+    "clients": "1",
+    "calls": "0",
+    "steps": "",
+    "step": "30s",
+    "recovery": "90s",
+    "extra": "0",
+    "cycles": "1"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 8112
+  },
+  "metrics": [
+    {
+      "name": "open.seconds",
+      "value": 50.1,
+      "unit": "s",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.open",
+      "value": 10033,
+      "unit": "requests",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.idle",
+      "value": 1.003,
+      "unit": "1/s",
+      "better": "lower",
+      "target": 2,
+      "slack": 0.2,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.idle.busiest10s",
+      "value": 1.2,
+      "unit": "1/s",
+      "better": "lower",
+      "target": 2,
+      "slack": 0.2,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.requests",
+      "value": 10758,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.ready",
+      "value": 10000,
+      "unit": "streams",
+      "better": "higher",
+      "target": 10000,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.failures",
+      "value": 0,
+      "unit": "streams",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.refused",
+      "value": 0,
+      "unit": "answers",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.publishFailed",
+      "value": 0,
+      "unit": "events",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.resets",
+      "value": 0,
+      "unit": "resets",
+      "better": "lower",
+      "target": null,
+      "slack": 1,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream",
+      "value": 91.71,
+      "unit": "KB",
+      "better": "lower",
+      "target": null,
+      "slack": 5,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream.sockets",
+      "value": 0,
+      "unit": "KB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream.heap",
+      "value": 26.98,
+      "unit": "KB",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.before",
+      "value": 132,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.open",
+      "value": 1028,
+      "unit": "MB",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.closed",
+      "value": 710,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.closed.collected",
+      "value": 293,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "heap.left",
+      "value": 19,
+      "unit": "MB",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    }
+  ]
+}

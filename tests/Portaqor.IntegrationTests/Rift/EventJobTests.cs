@@ -1,0 +1,165 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Calls;
+using Portaqor.Scry;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+
+namespace Portaqor.IntegrationTests.Rift;
+
+/// <summary>What the handler of an accepted event gets, and what happens when it fails.</summary>
+public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
+{
+    private const string Key = "erp-key-0123456789-0123456789-0123456789";
+
+    private readonly ConcurrentQueue<Run> _runs = new();
+    private readonly FakePortal _portal = new();
+    private readonly FakePortal _otherPortal = new();
+    private FakeDataverse _dataverse = null!;
+    private IReadOnlyList<ProductSite> _sites = [];
+    private Func<EventContext, Task> _handler = _ => Task.CompletedTask;
+
+    public async ValueTask InitializeAsync()
+    {
+        await _portal.StartAsync();
+        await _otherPortal.StartAsync();
+        _dataverse = await new FakeDataverse("main").StartAsync();
+        _sites =
+        [
+            new ProductSite("customers", _dataverse, _dataverse.Site("customers", DataModel.Standard), _portal), new ProductSite("partners", _dataverse, _dataverse.Site("partners", DataModel.Standard), _otherPortal),
+        ];
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _dataverse.DisposeAsync();
+        await _portal.DisposeAsync();
+        await _otherPortal.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task The_handler_knows_who_sent_the_event_and_for_which_sites()
+    {
+        await using var world = await StartAsync(sites: ["partners"]);
+
+        var answer = await SendAsync(world, "e-1");
+
+        await world.WaitForJobsAsync("succeeded", 1);
+        var run = Assert.Single(_runs);
+        Assert.Equal(new Originator(OriginatorKind.System, Name: "erp"), run.Originator);
+        Assert.Equal(("e-1", 1, answer.Reference, "A-1"), (run.EventId, run.Attempt, run.Reference, run.Number));
+        // Only the sites of the caller, so a handler cannot tell pages of another site.
+        Assert.Equal(("partners", "partners"), (run.Site, run.Sites));
+    }
+
+    [Fact]
+    public async Task A_caller_without_sites_reaches_all_of_them()
+    {
+        await using var world = await StartAsync();
+
+        await SendAsync(world, "e-1");
+
+        await world.WaitForJobsAsync("succeeded", 1);
+        Assert.Equal(("customers", "customers partners"), (Assert.Single(_runs).Site, Assert.Single(_runs).Sites));
+    }
+
+    [Fact]
+    public async Task A_handler_that_fails_runs_again_with_the_same_event_and_the_sender_never_hears_of_it()
+    {
+        _handler = context => context.Attempt < 3 ? throw new InvalidOperationException("Not yet.") : Task.CompletedTask;
+        await using var world = await StartAsync();
+
+        var answer = await SendAsync(world, "e-1");
+        await Eventually.PassesAsync(async () =>
+        {
+            await world.ExecuteAsync("UPDATE portaqor.job SET run_after = now() - interval '5 seconds' WHERE state = 'queued'");
+            Assert.Equal(1, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'succeeded'"));
+        }, TimeSpan.FromSeconds(20));
+
+        Assert.Equal(HttpStatusCode.Accepted, answer.Status);
+        Assert.Equal([1, 2, 3], _runs.Select(run => run.Attempt));
+        Assert.Single(_runs.Select(run => (run.EventId, run.Reference, run.JobId)).Distinct());
+        // The sender repeats it although it is done.
+        Assert.Equal(answer.Reference, (await SendAsync(world, "e-1")).Reference);
+        Assert.Equal((1, 1), await world.CountAsync());
+    }
+
+    [Fact]
+    public async Task Only_the_chosen_fields_are_logged_and_only_while_somebody_asks_for_it()
+    {
+        await using var world = await StartAsync();
+        await SendAsync(world, "e-1");
+        await world.WaitForJobsAsync("succeeded", 1);
+        Assert.DoesNotContain("starts with", world.Product.Logs.ToString(), StringComparison.Ordinal);
+
+        var work = world.Product.Services.GetRequiredService<WorkUnits>().Begin();
+        world.Product.Services.GetRequiredService<ILogSwitches>().Add(work, new LogSwitch(Guid.CreateVersion7(), LogSwitchKind.Job, "hook:erp:order.changed", null, "staff:1", TimeSpan.FromMinutes(5)));
+        await work.CommitAsync(RiftWorld.Token);
+        await Eventually.PassesAsync(async () =>
+        {
+            await SendAsync(world, $"e-{Guid.NewGuid():N}");
+            Assert.Contains(world.Product.Logs.Entries, line => line.Contains("hook:erp:order.changed starts with {\"number\":\"A-1\"}", StringComparison.Ordinal));
+        }, TimeSpan.FromSeconds(20));
+
+        // The number of lines is not among the chosen fields.
+        Assert.DoesNotContain("4711", world.Product.Logs.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task While_Portaqor_is_paused_events_are_accepted_and_wait()
+    {
+        await using var receiver = await FakeReceiver.StartAsync();
+        var endpoint = new Dictionary<string, string?>
+        {
+            ["Portaqor:WebhookEndpoints:erp:Url"] = receiver.Url.AbsoluteUri, ["Portaqor:WebhookEndpoints:erp:AllowedNetworks:0"] = "127.0.0.0/8",
+            ["Portaqor:WebhookEndpoints:erp:Types:0"] = "case.closed", ["Portaqor:WebhookEndpoints:erp:Secrets"] = "whsec_" + Convert.ToBase64String(new byte[32]),
+        };
+        string database;
+        await using (var paused = await StartAsync(new(endpoint) { ["Portaqor:Paused"] = "true" }))
+        {
+            database = paused.Product.Database;
+            Assert.Equal(HttpStatusCode.Accepted, (await SendAsync(paused, "e-1")).Status);
+            var site = paused.Product.Services.GetRequiredService<Configuration.SiteRegistry>().Sites[0];
+            await paused.Product.Services.GetRequiredService<CallFactory>().Create(new CallStart
+            {
+                Kind = CallKind.Operation, Name = "operation test", Site = site, Originator = new Originator(OriginatorKind.System, Name: "test"), Reference = "TEST-TEST", Services = paused.Product.Services,
+            }).Webhooks.SendAsync(new CaseClosed(Guid.NewGuid(), "x"), RiftWorld.Token);
+
+            // Twenty times as long as the engine needs to find work.
+            await Task.Delay(TimeSpan.FromSeconds(2), RiftWorld.Token);
+            Assert.Equal(2, await paused.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'queued'"));
+            Assert.Empty(_runs);
+            Assert.Empty(receiver.Requests);
+        }
+
+        await using var world = await StartAsync(endpoint, database);
+
+        await world.WaitForJobsAsync("succeeded", 2);
+        Assert.Equal("e-1", Assert.Single(_runs).EventId);
+        Assert.Single(receiver.Requests);
+    }
+
+    private static Task<Answer> SendAsync(RiftWorld world, string id) => world.SendAsync("erp", "order.changed", $$"""{"number":"A-1","eventId":"{{id}}","lines":4711}""", ("X-Key", Key));
+
+    private Task<RiftWorld> StartAsync(Dictionary<string, string?>? settings = null, string? database = null, string[]? sites = null)
+    {
+        var all = new Dictionary<string, string?> { ["Portaqor:Callers:erp:KeyHashes"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}" };
+        foreach (var (key, value) in settings ?? []) all[key] = value;
+        return RiftWorld.StartAsync(postgres, p =>
+        {
+            var erp = p.Caller("erp", CallerSignIn.ApiKey("X-Key"));
+            if (sites is not null) erp.OnSites(sites);
+            erp.Event<OrderChanged>("order.changed").EventId(order => order.EventId).Logs(order => new { order.Number }).Handle(async (context, order, _) =>
+            {
+                _runs.Enqueue(new Run(context.Originator, context.EventId, context.Attempt, context.Reference, order.Number, context.Site.Name, string.Join(' ', context.Sites.Select(site => site.Name)), context.JobId));
+                await _handler(context);
+            });
+            p.Webhook<CaseClosed>("case.closed");
+        }, all, sites: _sites, database: database, runsJobs: true);
+    }
+
+    private sealed record Run(Originator Originator, string EventId, int Attempt, string Reference, string Number, string Site, string Sites, Guid JobId);
+}

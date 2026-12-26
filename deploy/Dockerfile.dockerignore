@@ -1,0 +1,28 @@
+# Used for deploy/Dockerfile instead of a .dockerignore of the repository root. Only what the host is built from goes to Docker.
+*
+!.editorconfig
+!Directory.Build.props
+!Directory.Packages.props
+!README.md
+!LICENSE
+!deploy/notices.targets
+!deploy/licences
+!global.json
+!nuget.config
+!src
+!samples/Sample.Host
+src/client/dist
+**/bin
+**/obj
+**/node_modules
+# What Git ignores as secret stays out of the build as well: "COPY . ." would take it, and publish would put the settings files into the image.
+**/appsettings.local.json
+**/appsettings.*.local.json
+**/appsettings.Production.json
+**/.env*
+**/*.pem
+**/*.pfx
+**/*.p12
+**/*.key
+**/keys
+**/certificates

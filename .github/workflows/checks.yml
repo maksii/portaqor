@@ -1,0 +1,73 @@
+# Runs the same command as a developer, bash eng/check.sh, in parts: one machine does not hold what all steps build and download (eng/README.md).
+# Every step of check.sh is in one group; client-build, build and leaks are in each. WorkflowTests fails when a step is in no group. The job
+# "checks" succeeds only when every other job did: it is the one status to require. The release calls this workflow, so it needs the same.
+name: checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: As a release, where a check that could not run fails too.
+        type: boolean
+        default: false
+    secrets:
+      PORTAQOR_PRIVATE_NAMES:
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: check (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: static
+            steps: client-build build licences vulnerabilities private bicep compose site paqvilo unit kit client-unit browser packages sign image leaks
+          - group: pages
+            steps: client-build build pages pages-slow leaks
+          - group: live
+            steps: client-build build deploy flows echo threshold tether leaks
+          - group: service
+            steps: client-build build rest jobs files hooks leaks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          private-names: ${{ secrets.PORTAQOR_PRIVATE_NAMES }}
+          # Only the tests of the sample pages open Chrome and Edge, and their image is by far the largest.
+          branded-browsers: ${{ matrix.group == 'pages' }}
+      - run: bash eng/check.sh ${{ inputs.release && '--release' || '' }} ${{ matrix.steps }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.group }}
+          path: artifacts/checks
+  safari:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/safari.yml
+  checks:
+    needs: [check, safari]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done

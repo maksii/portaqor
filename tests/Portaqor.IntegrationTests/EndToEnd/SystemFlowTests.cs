@@ -1,0 +1,115 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Portaqor.TestKit;
+using static Portaqor.IntegrationTests.EndToEnd.DeskWorld;
+
+namespace Portaqor.IntegrationTests.EndToEnd;
+
+/// <summary>Other systems, schedules, and what staff see of all that.</summary>
+public sealed class SystemFlowTests(PostgresFixture postgres)
+{
+    private static readonly HttpClient Http = new(new SocketsHttpHandler { UseProxy = false });
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task A_signed_webhook_of_the_erp_system_changes_the_order_and_the_page()
+    {
+        await using var world = await StartAsync(postgres);
+        await using var page = await world.OpenAsync(Bram, orders: [FirstOrder]);
+        const string Body = """{"number":"SO-1001","on":"2026-12-01T08:00:00Z"}""";
+
+        Assert.Equal(HttpStatusCode.Unauthorized, await SendAsync(world, "m-1", Body, Body.Replace("1001", "1002", StringComparison.Ordinal)));
+        Assert.Equal(HttpStatusCode.Accepted, await SendAsync(world, "m-1", Body, Body));
+        Assert.Equal(HttpStatusCode.Accepted, await SendAsync(world, "m-1", Body, Body));
+
+        await page.ShowsAsync($$"""changed {"scope":"order","key":"{{FirstOrder}}"}""");
+        Assert.Equal((int)OrderStatus.Shipped, Convert.ToInt32(world.Dataverse.Find("smp_order", FirstOrder)!["smp_status"], CultureInfo.InvariantCulture));
+        Assert.Equal(1, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE job_type NOT LIKE 'catchup:%'"));
+    }
+
+    [Fact]
+    public async Task A_change_of_a_case_is_told_to_the_receiver_until_it_answers()
+    {
+        await using var world = await StartAsync(postgres);
+        world.Receiver.Script.Next(Reply.Status(500), Reply.Drop());
+        var version = (await world.RunAsync(Ada, "case.read", new { id = OfAda })).Json.GetProperty("@version").GetString();
+
+        Assert.Equal("409 conflict", (await world.RunAsync(Ada, "case.update", new { caseId = OfAda, title = "x", description = "", version = "W/\"1\"" })).Outcome);
+        Assert.Equal(200, (await world.RunAsync(Ada, "case.update", new { caseId = OfAda, title = "Pump runs", description = "", version })).Status);
+        // The product waits longer after each failure. Here the time of the next attempt is brought forward.
+        await Eventually.TrueAsync(async () =>
+        {
+            await world.ScalarAsync<int>("UPDATE portaqor.job SET run_after = now() WHERE state = 'queued' AND run_after > now()");
+            return world.Receiver.Requests.Count == 3 && await world.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE job_type NOT LIKE 'catchup:%'") == "succeeded";
+        });
+
+        // The refused change has told nobody.
+        Assert.Single(world.Receiver.Requests.Select(request => request.Headers["webhook-id"]).Distinct());
+        var request = world.Receiver.Requests[^1];
+        Assert.Equal(Sign(request.Headers["webhook-id"], request.Headers["webhook-timestamp"], request.Text), request.Headers["webhook-signature"]);
+        var body = JsonElement.Parse(request.Text);
+        Assert.Equal(("case.changed", OfAda), (body.GetProperty("type").GetString(), body.GetProperty("data").GetProperty("caseId").GetGuid()));
+    }
+
+    [Fact]
+    public async Task A_schedule_closes_the_shipped_orders()
+    {
+        await using var world = await StartAsync(postgres);
+        world.Dataverse.Update("smp_order", FirstOrder, new { smp_status = (int)OrderStatus.Shipped });
+        var open = world.Dataverse.Add("smp_order", new { smp_number = "SO-1002", smp_status = (int)OrderStatus.Open });
+        using var staff = await world.SignInStaffAsync();
+
+        await Eventually.PassesAsync(async () => Assert.Equal(HttpStatusCode.OK, (await staff.PostAsync("/admin/api/schedules/close-orders/run")).Status));
+
+        await Eventually.PassesAsync(async () => Assert.Equal(
+            "schedule close-orders succeeded", await world.ScalarAsync<string>("SELECT concat_ws(' ', originator_kind, originator_name, state) FROM portaqor.job WHERE job_type = 'orders.close'")));
+        Assert.Equal((OrderStatus.Closed, OrderStatus.Open), (StatusOf(FirstOrder), StatusOf(open)));
+        Assert.Equal(1, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry WHERE operation LIKE '%schedule.run'"));
+
+        OrderStatus StatusOf(Guid order) => (OrderStatus)Convert.ToInt32(world.Dataverse.Find("smp_order", order)!["smp_status"], CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public async Task Staff_find_a_refused_call_and_a_change_by_the_number_on_the_page()
+    {
+        await using var world = await StartAsync(postgres);
+        var refused = await world.RunAsync(Ada, "case.delete", new { caseId = OfCleo });
+        var created = await world.RunAsync(Ada, "case.create", new { title = "Marked title", description = "" });
+        var reference = await world.ScalarAsync<string>("SELECT reference FROM portaqor.audit_entry WHERE outcome = 'succeeded' AND operation LIKE '%case.create'");
+        using var staff = await world.SignInStaffAsync();
+
+        // The outcome is stored after the log lines, so the page can show the call a moment earlier.
+        var problem = await ReadAsync($"/admin/reference?number={refused.Reference}", ">Denied<");
+        Assert.Contains("operation case.delete", problem, StringComparison.Ordinal);
+        Assert.Contains($"{Ada}", problem, StringComparison.Ordinal);
+        Assert.Contains($"{OfCleo}", problem, StringComparison.Ordinal);
+
+        var change = await ReadAsync($"/admin/reference?number={reference}", "operation case.create");
+        Assert.Contains($"{Ada}", change, StringComparison.Ordinal);
+        Assert.DoesNotContain("Marked title", change, StringComparison.Ordinal);
+        Assert.True(created.Status == 200, created.Text);
+
+        // The entries are written shortly after the answer.
+        async Task<string> ReadAsync(string address, string expected)
+        {
+            var text = "";
+            await Eventually.TrueAsync(async () => (text = (await staff.OpenAsync(address)).Text).Contains(expected, StringComparison.Ordinal), what: expected);
+            return text;
+        }
+    }
+
+    /// <summary>As the ERP system sends it, in the format of Standard Webhooks.</summary>
+    private static async Task<HttpStatusCode> SendAsync(DeskWorld world, string id, string signed, string body)
+    {
+        var time = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(world.First.Url, "/v1/hooks/erp/order.shipped")) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        request.Headers.Add("webhook-id", id);
+        request.Headers.Add("webhook-timestamp", time);
+        request.Headers.Add("webhook-signature", Sign(id, time, signed));
+        using var response = await Http.SendAsync(request, Token);
+        return response.StatusCode;
+    }
+}

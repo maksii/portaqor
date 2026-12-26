@@ -1,0 +1,636 @@
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Portaqor.Definitions;
+
+namespace Portaqor;
+
+/// <summary>What operations, jobs and files have in common. The methods can be called in any order.</summary>
+public abstract class RuleBuilder<TSelf> where TSelf : RuleBuilder<TSelf>
+{
+    private protected RuleBuilder(CallDraft draft) => Draft = draft;
+
+    internal CallDraft Draft { get; }
+
+    private protected TSelf Self => (TSelf)this;
+
+    /// <summary>Required. Who may do this. For a job: who may start it.</summary>
+    public TSelf Allow(Rule rule)
+    {
+        Draft.Once(nameof(Allow)).SetRule(rule);
+        return Self;
+    }
+
+    /// <summary>Limits this to the named sites. Without it, it exists on every site.</summary>
+    public TSelf OnSites(params string[] sites)
+    {
+        Draft.Once(nameof(OnSites)).Sites = sites;
+        return Self;
+    }
+
+    /// <summary>
+    /// How old cached roles, permissions and scopes may be. Default: the configured value, 60 seconds. Zero asks every time.
+    /// </summary>
+    public TSelf MaxDecisionAge(TimeSpan age)
+    {
+        Draft.Once(nameof(MaxDecisionAge)).MaxDecisionAge = age;
+        return Self;
+    }
+
+    /// <summary>
+    /// Limits for signed-in callers. Defaults: 1024 KB without a file, and 60 calls a minute for each contact and instance. A
+    /// public registration uses <see cref="PublicLimits"/> instead.
+    /// </summary>
+    public TSelf Limits(int? bodyKb = null, int? perMinute = null)
+    {
+        Draft.Once(nameof(Limits)).BodyKb = bodyKb;
+        Draft.PerMinute = perMinute;
+        return Self;
+    }
+
+    /// <summary>How long the handler may run. Default: 30 seconds for an operation, one hour for each attempt of a job.</summary>
+    public TSelf TimeLimit(TimeSpan limit)
+    {
+        Draft.Once(nameof(TimeLimit)).TimeLimit = limit;
+        return Self;
+    }
+
+    /// <summary>
+    /// Saves the intention before the work and the result after it. If the intention cannot be saved, nothing runs. Without this,
+    /// everything that is not read-only is audited together with its result.
+    /// </summary>
+    public TSelf RequireAudit()
+    {
+        Draft.AuditRequired = true;
+        return Self;
+    }
+}
+
+/// <summary>What operations and jobs have in common. The methods can be called in any order.</summary>
+public abstract class CallBuilder<TSelf, TInput> : RuleBuilder<TSelf> where TSelf : CallBuilder<TSelf, TInput>
+{
+    private protected CallBuilder(CallDraft draft) : base(draft) { }
+
+    /// <summary>
+    /// Columns of the table that the handler may read, filter and sort by. The contact then also needs the Read privilege.
+    /// </summary>
+    public TSelf Reads(params string[] columns)
+    {
+        Draft.Reads.AddRange(columns);
+        return Self;
+    }
+
+    /// <summary>
+    /// Columns of a table that the handler's queries join. Only the main table is filtered by permissions, so this shows data
+    /// of rows that the contact may not be able to read on their own.
+    /// </summary>
+    public TSelf ReadsFrom(string joinedTable, params string[] columns)
+    {
+        Draft.ReadsFrom.AddRange(columns.Select(column => (joinedTable, column)));
+        return Self;
+    }
+
+    /// <summary>Columns the handler may write. A lookup is declared with <see cref="Lookup"/> instead.</summary>
+    public TSelf Writes(params string[] columns)
+    {
+        Draft.Writes.AddRange(columns);
+        return Self;
+    }
+
+    /// <summary>
+    /// A lookup column the handler may write. It needs Append To on the changed row and Append on the row it links to, also for
+    /// the row it linked to before. For a lookup to several tables, call this once for each table.
+    /// </summary>
+    /// <param name="column">Logical name of the lookup column.</param>
+    /// <param name="table">Table it links to.</param>
+    /// <param name="id">
+    /// Field of the input that holds the row. It is checked before the handler runs, and the handler can then write only this
+    /// row or null. Without it, each row is checked when the handler writes it.
+    /// </param>
+    /// <param name="rule">Rule for the linked row. Default: the rule of the operation.</param>
+    public TSelf Lookup(string column, string table, Func<TInput, Guid?>? id = null, Rule? rule = null)
+    {
+        Draft.Lookups.Add(Link(column, table, id, rule));
+        return Self;
+    }
+
+    /// <summary>
+    /// A relationship through which the handler may link and unlink the record. Same privileges and parameters as
+    /// <see cref="Lookup"/>.
+    /// </summary>
+    public TSelf Links(string relationship, string table, Func<TInput, Guid?>? id = null, Rule? rule = null)
+    {
+        Draft.Links.Add(Link(relationship, table, id, rule));
+        return Self;
+    }
+
+    /// <summary>
+    /// Confirms that declared columns may be written although a permission or an access path uses them. Without it, startup
+    /// fails.
+    /// </summary>
+    public TSelf ChangesAccess(params string[] columns)
+    {
+        Draft.ChangesAccess.AddRange(columns);
+        return Self;
+    }
+
+    /// <summary>Confirms that deleting the record may delete its child rows. Without it, such a delete is refused.</summary>
+    public TSelf DeletesChildRows()
+    {
+        Draft.DeletesChildRows = true;
+        return Self;
+    }
+
+    /// <summary>Opens this to visitors who are not signed in. The rule then decides without a contact.</summary>
+    /// <param name="limits">All limits.</param>
+    /// <param name="reference">Field of the input that identifies the record, so that guessing is limited for each value.</param>
+    public TSelf Public(PublicLimits limits, Func<TInput, string> reference)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(reference);
+        Draft.Once(nameof(Public)).PublicLimits = limits;
+        Draft.Reference = input => reference((TInput)input);
+        return Self;
+    }
+
+    /// <summary>Asks a CAPTCHA provider before the rule. Only for public registrations.</summary>
+    /// <param name="answer">Field of the input that holds the provider's answer. An empty one is refused.</param>
+    public TSelf BotCheck<TCheck>(Func<TInput, string?> answer) where TCheck : class, IBotCheck
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        Draft.Owner.Services.TryAddTransient<TCheck>();
+        Draft.Once(nameof(BotCheck)).BotCheck = new BotCheckRule(
+            typeof(TCheck), static services => services.GetRequiredService<TCheck>(), input => answer((TInput)input));
+        return Self;
+    }
+
+    /// <summary>
+    /// Requires one file with the call, sent as multipart: first the field <c>input</c> with the JSON, then the field
+    /// <c>file</c>. A job's file is stored temporarily and deleted when the job ends.
+    /// </summary>
+    /// <param name="maxMb">Largest file.</param>
+    /// <param name="extensions">Accepted types, such as <c>.xlsx</c>. The first bytes must match.</param>
+    public TSelf AcceptsFile(int maxMb, params string[] extensions)
+    {
+        Draft.Once(nameof(AcceptsFile)).File = (maxMb, extensions);
+        return Self;
+    }
+
+    /// <summary>Fields of the input that may appear in detailed logs. Without it, no field is logged.</summary>
+    public TSelf Logs(Func<TInput, object?> fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        Draft.Once(nameof(Logs)).Logs = input => fields((TInput)input);
+        return Self;
+    }
+
+    /// <summary>
+    /// Refuses the call as <see cref="ErrorCode.Conflict"/> when the record changed since the page read it. Only for a record that
+    /// the page names.
+    /// </summary>
+    /// <param name="version">
+    /// Field of the input that holds the <see cref="IRecord.Version"/> the page received. Null or empty checks nothing.
+    /// </param>
+    public TSelf ExpectsVersion(Func<TInput, string?> version)
+    {
+        ArgumentNullException.ThrowIfNull(version);
+        Draft.Once(nameof(ExpectsVersion)).ExpectsVersion = input => version((TInput)input);
+        return Self;
+    }
+
+    private LinkDraft Link(string name, string table, Func<TInput, Guid?>? id, Rule? rule) =>
+        new(name, table, id is null ? null : input => id((TInput)input), rule is null ? null : Draft.Owner.Use(rule));
+}
+
+/// <summary>First step of an operation: says which row it is about.</summary>
+public sealed class OperationStart<TInput, TResult> where TInput : class
+{
+    private readonly CallDraft _draft;
+
+    internal OperationStart(CallDraft draft) => _draft = draft;
+
+    /// <summary>About one row that the page names.</summary>
+    /// <param name="table">Logical name of the table.</param>
+    /// <param name="id">Field of the input that holds the row's ID.</param>
+    /// <param name="privilege">What the handler does with the row.</param>
+    public OperationBuilder<RecordContext, TInput, TResult> OnRecord(
+        string table, Func<TInput, Guid> id, Privilege privilege)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        _draft.RecordId = input => id((TInput)input);
+        return Targeting<RecordContext>(TargetKind.Record, table, privilege);
+    }
+
+    /// <summary>
+    /// About one row that the rule finds, for example by number and postcode. Needs a <see cref="Rule.Custom{TEvaluator}"/> that
+    /// answers with <see cref="AccessAnswer.AllowOnly"/> and one ID.
+    /// </summary>
+    public OperationBuilder<RecordContext, TInput, TResult> OnRecord(string table, Privilege privilege) =>
+        Targeting<RecordContext>(TargetKind.FoundRecord, table, privilege);
+
+    /// <summary>Lists rows. Portaqor adds the permission filter and the paging.</summary>
+    public OperationBuilder<ListContext, TInput, TResult> OnList(string table) =>
+        Targeting<ListContext>(TargetKind.List, table, Privilege.Read);
+
+    /// <summary>Creates rows. Portaqor sets the contact or account lookup that a permission needs.</summary>
+    public OperationBuilder<CreateContext, TInput, TResult> OnCreate(string table) =>
+        Targeting<CreateContext>(TargetKind.Create, table, Privilege.Create);
+
+    /// <summary>About no row that Portaqor could check.</summary>
+    /// <param name="reason">Why, for reviewers and staff.</param>
+    public OperationBuilder<OperationContext, TInput, TResult> WithoutRecord(string reason)
+    {
+        _draft.Reason = reason;
+        return Targeting<OperationContext>(TargetKind.None, null, Privilege.None);
+    }
+
+    private OperationBuilder<TContext, TInput, TResult> Targeting<TContext>(TargetKind target, string? table, Privilege privilege)
+        where TContext : OperationContext
+    {
+        _draft.Once("The first step").Target = target;
+        _draft.Table = table;
+        _draft.Privilege = privilege;
+        return new(_draft);
+    }
+}
+
+/// <summary>An operation. <c>Handle</c> ends the registration.</summary>
+public sealed class OperationBuilder<TContext, TInput, TResult> : CallBuilder<OperationBuilder<TContext, TInput, TResult>, TInput>
+    where TContext : OperationContext
+    where TInput : class
+{
+    internal OperationBuilder(CallDraft draft) : base(draft) { }
+
+    /// <summary>
+    /// The handler changes nothing, here or in another system. The call then needs no <c>Idempotency-Key</c> and works while
+    /// PostgreSQL is down.
+    /// </summary>
+    public OperationBuilder<TContext, TInput, TResult> ReadOnly()
+    {
+        Draft.ReadOnly = true;
+        return this;
+    }
+
+    /// <summary>The code to run.</summary>
+    public void Handle(Func<TContext, TInput, CancellationToken, Task<TResult>> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        Draft.SetHandler(async (context, input, cancellationToken) => await handler((TContext)context, (TInput)input, cancellationToken));
+    }
+
+    /// <summary>A class to run, created by dependency injection for each call.</summary>
+    public void Handle<THandler>() where THandler : class, IHandler<TContext, TInput, TResult>
+    {
+        Draft.Owner.Services.TryAddTransient<THandler>();
+        Draft.SetHandler(static async (context, input, cancellationToken) =>
+            await context.Call.Services.GetRequiredService<THandler>().HandleAsync((TContext)context, (TInput)input, cancellationToken));
+    }
+}
+
+/// <summary>First step of a job: says which row it is about. Same choices as <see cref="OperationStart{TInput,TResult}"/>.</summary>
+public sealed class JobStart<TInput, TResult> where TInput : class
+{
+    private readonly CallDraft _draft;
+
+    internal JobStart(CallDraft draft) => _draft = draft;
+
+    /// <inheritdoc cref="OperationStart{TInput,TResult}.OnRecord(string,Func{TInput,Guid},Privilege)"/>
+    public JobBuilder<RecordJobContext, TInput, TResult> OnRecord(
+        string table, Func<TInput, Guid> id, Privilege privilege)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        _draft.RecordId = input => id((TInput)input);
+        return Targeting<RecordJobContext>(TargetKind.Record, table, privilege);
+    }
+
+    /// <inheritdoc cref="OperationStart{TInput,TResult}.OnRecord(string,Privilege)"/>
+    public JobBuilder<RecordJobContext, TInput, TResult> OnRecord(string table, Privilege privilege) =>
+        Targeting<RecordJobContext>(TargetKind.FoundRecord, table, privilege);
+
+    /// <inheritdoc cref="OperationStart{TInput,TResult}.OnList"/>
+    public JobBuilder<ListJobContext, TInput, TResult> OnList(string table) =>
+        Targeting<ListJobContext>(TargetKind.List, table, Privilege.Read);
+
+    /// <inheritdoc cref="OperationStart{TInput,TResult}.OnCreate"/>
+    public JobBuilder<CreateJobContext, TInput, TResult> OnCreate(string table) =>
+        Targeting<CreateJobContext>(TargetKind.Create, table, Privilege.Create);
+
+    /// <inheritdoc cref="OperationStart{TInput,TResult}.WithoutRecord"/>
+    public JobBuilder<JobContext, TInput, TResult> WithoutRecord(string reason)
+    {
+        _draft.Reason = reason;
+        return Targeting<JobContext>(TargetKind.None, null, Privilege.None);
+    }
+
+    private JobBuilder<TContext, TInput, TResult> Targeting<TContext>(TargetKind target, string? table, Privilege privilege)
+        where TContext : JobContext
+    {
+        _draft.Once("The first step").Target = target;
+        _draft.Table = table;
+        _draft.Privilege = privilege;
+        return new(_draft);
+    }
+}
+
+/// <summary>
+/// A job. <c>Handle</c> ends the registration. Handlers can always start it; pages only after
+/// <see cref="StartableByPages"/>.
+/// </summary>
+public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuilder<TContext, TInput, TResult>, TInput>
+    where TContext : JobContext
+    where TInput : class
+{
+    internal JobBuilder(CallDraft draft) : base(draft) { }
+
+    /// <summary>Lets pages start it with <c>POST /v1/{site}/jobs/{name}</c>.</summary>
+    public JobBuilder<TContext, TInput, TResult> StartableByPages()
+    {
+        Draft.StartableByPages = true;
+        return this;
+    }
+
+    /// <summary>Who sees status, progress and result. Default <see cref="Rule.Owner"/>. A row rule is checked with Read.</summary>
+    public JobBuilder<TContext, TInput, TResult> Watch(Rule rule)
+    {
+        Draft.Once(nameof(Watch)).SetWatch(rule);
+        return this;
+    }
+
+    /// <summary>Who may cancel. Default <see cref="Rule.Owner"/>. A row rule is checked with the job's own privilege.</summary>
+    public JobBuilder<TContext, TInput, TResult> Cancel(Rule rule)
+    {
+        Draft.Once(nameof(Cancel)).SetCancel(rule);
+        return this;
+    }
+
+    /// <summary>An input the job can wait for with <see cref="JobContext.WaitForAsync"/>.</summary>
+    /// <param name="name">Name of the input.</param>
+    /// <param name="rule">Who may send it. Default <see cref="Rule.Owner"/>. A row rule is checked with the job's own privilege.</param>
+    public JobBuilder<TContext, TInput, TResult> Input<TValue>(string name, Rule? rule = null) where TValue : class
+    {
+        Draft.Inputs.Add((name, typeof(TValue), rule is null ? null : Draft.Owner.Use(rule)));
+        return this;
+    }
+
+    /// <summary>Attempts before the job fails. Default 5.</summary>
+    public JobBuilder<TContext, TInput, TResult> Attempts(int count)
+    {
+        Draft.Once(nameof(Attempts)).Attempts = count;
+        return this;
+    }
+
+    /// <summary>
+    /// How many of these jobs may run at once for one site, over all instances. Use it to protect a slow system. Default: only the
+    /// general limits.
+    /// </summary>
+    public JobBuilder<TContext, TInput, TResult> AtMost(int runningPerSite)
+    {
+        Draft.Once(nameof(AtMost)).AtMost = runningPerSite;
+        return this;
+    }
+
+    /// <summary>
+    /// Converts the stored input of an older version to the current one, for jobs accepted before an upgrade. Results of saved
+    /// steps are not converted: give a step a new name when its result changes.
+    /// </summary>
+    public JobBuilder<TContext, TInput, TResult> FromVersion(int version, Func<JsonNode, JsonNode> convert)
+    {
+        ArgumentNullException.ThrowIfNull(convert);
+        Draft.Converters.Add((version, convert));
+        return this;
+    }
+
+    /// <summary>Lets the same contact follow, cancel and answer the job on these other sites of the same environment.</summary>
+    public JobBuilder<TContext, TInput, TResult> SharedWith(params string[] sites)
+    {
+        Draft.Once(nameof(SharedWith)).SharedWith = sites;
+        return this;
+    }
+
+    /// <summary>The code to run.</summary>
+    public void Handle(Func<TContext, TInput, CancellationToken, Task<TResult>> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        Draft.SetHandler(async (context, input, cancellationToken) => await handler((TContext)context, (TInput)input, cancellationToken));
+    }
+
+    /// <summary>A class to run, created by dependency injection for each attempt.</summary>
+    public void Handle<THandler>() where THandler : class, IHandler<TContext, TInput, TResult>
+    {
+        Draft.Owner.Services.TryAddTransient<THandler>();
+        Draft.SetHandler(static async (context, input, cancellationToken) =>
+            await context.Call.Services.GetRequiredService<THandler>().HandleAsync((TContext)context, (TInput)input, cancellationToken));
+    }
+}
+
+/// <summary>Methods for operations and jobs that create rows.</summary>
+public static class CreateBuilderExtensions
+{
+    /// <summary>
+    /// Names the parent of the new rows, for Parent permissions and access paths. Portaqor checks the parent and writes the
+    /// lookup itself.
+    /// </summary>
+    /// <param name="builder">The operation.</param>
+    /// <param name="lookup">Lookup column of the new row.</param>
+    /// <param name="table">Table of the parent.</param>
+    /// <param name="id">Field of the input that holds the parent's ID.</param>
+    public static OperationBuilder<CreateContext, TInput, TResult> Under<TInput, TResult>(
+        this OperationBuilder<CreateContext, TInput, TResult> builder, string lookup, string table, Func<TInput, Guid> id)
+        where TInput : class
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(id);
+        builder.Draft.Once(nameof(Under)).Under = new UnderRule(lookup, table, input => id((TInput)input));
+        return builder;
+    }
+
+    /// <inheritdoc cref="Under{TInput,TResult}(OperationBuilder{CreateContext,TInput,TResult},string,string,Func{TInput,Guid})"/>
+    public static JobBuilder<CreateJobContext, TInput, TResult> Under<TInput, TResult>(
+        this JobBuilder<CreateJobContext, TInput, TResult> builder, string lookup, string table, Func<TInput, Guid> id)
+        where TInput : class
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(id);
+        builder.Draft.Once(nameof(Under)).Under = new UnderRule(lookup, table, input => id((TInput)input));
+        return builder;
+    }
+}
+
+/// <summary>The code of an operation or job as a class, with its own services in the constructor.</summary>
+public interface IHandler<in TContext, in TInput, TResult>
+{
+    /// <summary>Does the work.</summary>
+    Task<TResult> HandleAsync(TContext context, TInput input, CancellationToken cancellationToken);
+}
+
+/// <summary>The code of an event or catch-up as a class, with its own services in the constructor.</summary>
+public interface IHandler<in TContext, in TInput>
+{
+    /// <summary>Does the work.</summary>
+    Task HandleAsync(TContext context, TInput input, CancellationToken cancellationToken);
+}
+
+/// <summary>The result of an operation or job that returns nothing. The page receives <c>{}</c>.</summary>
+public sealed record None
+{
+    // The attribute lets it also be an input and the result of a step.
+    [JsonConstructor]
+    private None() { }
+
+    /// <summary>The only value.</summary>
+    public static None Value { get; } = new();
+}
+
+/// <summary>Files kept as Dataverse notes of a record.</summary>
+public sealed class FilesBuilder : RuleBuilder<FilesBuilder>
+{
+    internal FilesBuilder(CallDraft draft) : base(draft) { }
+
+    /// <summary>
+    /// Required. The rule for the notes, in addition to the rule for the record. <see cref="Rule.Baseline"/> uses the portal's
+    /// permissions on notes. Any other rule is asked about the record: Read for listing and downloading, Write for the rest.
+    /// </summary>
+    public FilesBuilder Notes(Rule rule)
+    {
+        Draft.Once(nameof(Notes)).SetNotes(rule);
+        return this;
+    }
+
+    /// <summary>Required. The actions that exist.</summary>
+    public FilesBuilder Can(FileActions actions)
+    {
+        Draft.Actions |= actions;
+        return this;
+    }
+
+    /// <summary>Required for upload and replace: largest file and accepted types, such as <c>.pdf</c>.</summary>
+    public FilesBuilder Accepts(int maxMb, params string[] extensions)
+    {
+        Draft.Once(nameof(Accepts)).File = (maxMb, extensions);
+        return this;
+    }
+}
+
+/// <summary>What can be done with files.</summary>
+[Flags]
+public enum FileActions
+{
+    /// <summary>Nothing.</summary>
+    None = 0,
+
+    /// <summary>List.</summary>
+    List = 1,
+
+    /// <summary>Download.</summary>
+    Download = 2,
+
+    /// <summary>Upload.</summary>
+    Upload = 4,
+
+    /// <summary>Replace a file the contact uploaded.</summary>
+    Replace = 8,
+
+    /// <summary>Delete a file the contact uploaded.</summary>
+    Delete = 16,
+
+    /// <summary>Everything.</summary>
+    All = List | Download | Upload | Replace | Delete,
+}
+
+/// <summary>
+/// Something pages can follow. Exactly one of <see cref="OnRecord"/> and <see cref="WithoutRecord"/> is required, and
+/// <see cref="Allow"/>.
+/// </summary>
+public sealed class ScopeBuilder
+{
+    private readonly PortaqorBuilder _owner;
+    private readonly ScopeDraft _draft;
+
+    internal ScopeBuilder(PortaqorBuilder owner, ScopeDraft draft)
+    {
+        _owner = owner;
+        _draft = draft;
+    }
+
+    /// <summary>One row of this table for each scope key. The rule is checked with Read.</summary>
+    public ScopeBuilder OnRecord(string table)
+    {
+        _draft.Once(nameof(OnRecord)).Table = table;
+        return this;
+    }
+
+    /// <summary>
+    /// Keys chosen by the consumer: 1 to 64 letters, digits, <c>_</c> or <c>-</c>. A custom rule finds the key in
+    /// <see cref="AccessQuestion.ScopeKey"/>.
+    /// </summary>
+    public ScopeBuilder WithoutRecord(string reason)
+    {
+        _draft.Once(nameof(WithoutRecord)).Reason = reason;
+        return this;
+    }
+
+    /// <summary>Who may follow it.</summary>
+    public ScopeBuilder Allow(Rule rule)
+    {
+        _draft.Once(nameof(Allow)).Rule = _owner.Use(rule);
+        return this;
+    }
+
+    /// <summary>Limits this to the named sites.</summary>
+    public ScopeBuilder OnSites(params string[] sites)
+    {
+        _draft.Once(nameof(OnSites)).Sites = sites;
+        return this;
+    }
+
+    /// <summary>Also delivers events to pages of these other sites of the same environment. Each site's own rule applies.</summary>
+    public ScopeBuilder SharedWith(params string[] sites)
+    {
+        _draft.Once(nameof(SharedWith)).SharedWith = sites;
+        return this;
+    }
+}
+
+/// <summary>A schedule. <see cref="Starts"/> is required.</summary>
+public sealed class ScheduleBuilder
+{
+    private readonly ScheduleDraft _draft;
+
+    internal ScheduleBuilder(ScheduleDraft draft) => _draft = draft;
+
+    /// <summary>The job to start. Its start rule must accept <see cref="Rule.Systems"/>.</summary>
+    public ScheduleBuilder Starts<TInput>(string job, TInput input) where TInput : class
+    {
+        _draft.Once(nameof(Starts)).Job = job;
+        _draft.Input = input;
+        return this;
+    }
+
+    /// <summary>What happens to times missed while no instance ran. Default <see cref="Missed.Skip"/>.</summary>
+    public ScheduleBuilder MissedRuns(Missed missed)
+    {
+        _draft.Once(nameof(MissedRuns)).Missed = missed;
+        return this;
+    }
+
+    /// <summary>
+    /// The sites the job acts for, all in one environment. It runs once and belongs to the first one. Required when there are
+    /// several environments; otherwise every site.
+    /// </summary>
+    public ScheduleBuilder OnSites(params string[] sites)
+    {
+        _draft.Once(nameof(OnSites)).Sites = sites;
+        return this;
+    }
+}
+
+/// <summary>What happens to missed runs of a schedule.</summary>
+public enum Missed
+{
+    /// <summary>Nothing. The next time counts.</summary>
+    Skip,
+
+    /// <summary>One run makes up for all of them.</summary>
+    RunOnce,
+}

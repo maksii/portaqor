@@ -1,0 +1,9 @@
+# Adds to compose.mirage.yml: no way out. Docker then publishes no ports either, so tests run inside the network.
+#   docker compose -f compose.mirage.yml -f compose.offline.yml up --wait
+services:
+  net:
+    ports: !reset []
+
+networks:
+  default:
+    internal: true

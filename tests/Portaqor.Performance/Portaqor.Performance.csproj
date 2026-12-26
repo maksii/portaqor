@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- The performance lab: the runner on the machine, and the host, the fake Dataverse and the stream client that run in containers. See README.md. -->
+  <PropertyGroup>
+    <!-- CA1308: names of containers and images are lower case. CA5394: random numbers choose load, they protect nothing. -->
+    <NoWarn>$(NoWarn);CA1308;CA5394</NoWarn>
+    <!-- For LibraryImport of the processor times. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Portaqor/Portaqor.csproj" />
+    <ProjectReference Include="../Portaqor.TestKit/Portaqor.TestKit.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="load/**" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Dockerfile" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Portaqor.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,140 @@
+using System.Text.Json;
+using Npgsql;
+
+namespace Portaqor.Traverse;
+
+/// <summary>What a rule needs to know about a job and what a page may see. Both come in one round trip, so check the rule before anything leaves.</summary>
+internal sealed record StoredJob
+{
+    /// <remarks>
+    /// $1 is how long a visitor's key opens a finished job. The text of a <see cref="PermanentJobException"/> is the only text of an exception that a
+    /// page sees, so it has a name of its own in the timeline.
+    /// </remarks>
+    private const string Columns = """
+        id, site, job_type, job_version, originator_kind, contact_id, originator_name, public_key_hash, record_table, record_id,
+        state, revision, percent, step, progress, result, item_failures, wait_name, wait_deadline, error_code, reference,
+        finished_at IS NOT NULL AS finished, coalesce(finished_at < now() - $1, false) AS key_ended,
+        CASE WHEN state = 'failed' THEN
+            (SELECT t.detail->>'message' FROM portaqor.job_timeline t WHERE t.job_id = job.id ORDER BY t.seq DESC LIMIT 1) END AS message
+        """;
+
+    /// <summary>$2 job IDs, $3 environment.</summary>
+    public const string ById = $"SELECT {Columns} FROM portaqor.job WHERE id = ANY ($2::uuid[]) AND environment = $3";
+
+    /// <summary>
+    /// $2 environment, $3 site, $4 contact. Unfinished jobs and those of the last day, newest first. It reads at most 50 finished ones, however
+    /// many the contact has.
+    /// </summary>
+    public const string OfContact = $"""
+        SELECT {Columns}
+          FROM (
+            (SELECT * FROM portaqor.job
+              WHERE environment = $2 AND site = $3 AND contact_id = $4 AND finished_at IS NULL
+              ORDER BY id DESC LIMIT 50)
+            UNION ALL
+            (SELECT * FROM portaqor.job
+              WHERE environment = $2 AND site = $3 AND contact_id = $4 AND finished_at > now() - interval '24 hours'
+              ORDER BY finished_at DESC LIMIT 50)) job
+         ORDER BY id DESC
+         LIMIT 50
+        """;
+
+    public required Guid Id { get; init; }
+
+    public required string Site { get; init; }
+
+    public required string Type { get; init; }
+
+    public required int Version { get; init; }
+
+    public required Originator Originator { get; init; }
+
+    /// <summary>Only for the job of a visitor.</summary>
+    public required byte[]? VisitorKeyHash { get; init; }
+
+    /// <summary>The job ended so long ago that its key opens nothing any more.</summary>
+    public required bool KeyEnded { get; init; }
+
+    public required RowReference? Record { get; init; }
+
+    public required string State { get; init; }
+
+    public required bool IsFinished { get; init; }
+
+    /// <summary>What a page may see. Members without a value are left out.</summary>
+    public required JsonElement Wire { get; init; }
+
+    public static StoredJob Read(NpgsqlDataReader reader)
+    {
+        var state = reader.GetString(10);
+        var isFinished = reader.GetBoolean(21);
+        return new StoredJob
+        {
+            Id = reader.GetGuid(0),
+            Site = reader.GetString(1),
+            Type = reader.GetString(2),
+            Version = reader.GetInt32(3),
+            Originator = ReadOriginator(reader, 4),
+            VisitorKeyHash = reader.Get<byte[]>(7),
+            KeyEnded = reader.GetBoolean(22),
+            Record = reader.Get<string>(8) is { } table ? new RowReference(table, reader.GetGuid(9)) : null,
+            State = state,
+            IsFinished = isFinished,
+            Wire = WriteWire(reader, state, isFinished),
+        };
+    }
+
+    /// <summary>From three columns: kind, contact, name.</summary>
+    public static Originator ReadOriginator(NpgsqlDataReader reader, int ordinal) => new(
+        reader.GetString(ordinal) switch
+        {
+            "contact" => OriginatorKind.Contact,
+            "visitor" => OriginatorKind.Visitor,
+            "schedule" => OriginatorKind.Schedule,
+            "system" => OriginatorKind.System,
+            var kind => throw new InvalidOperationException($"'{kind}' is no originator."),
+        },
+        reader.IsDBNull(ordinal + 1) ? null : reader.GetGuid(ordinal + 1),
+        reader.Get<string>(ordinal + 2));
+
+    private static JsonElement WriteWire(NpgsqlDataReader reader, string state, bool isFinished)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("id", reader.GetGuid(0));
+            writer.WriteString("type", reader.GetString(2));
+            writer.WriteString("state", state);
+            writer.WriteNumber("version", reader.GetInt32(11));
+            if (!reader.IsDBNull(12)) writer.WriteNumber("percent", reader.GetInt16(12));
+            Text("step", 13);
+            Json("data", 14);
+            Json("result", 15);
+            Json("failures", 16);
+            Text("waitingFor", 17);
+            if (!reader.IsDBNull(18)) writer.WriteString("deadline", reader.GetFieldValue<DateTimeOffset>(18));
+            // The code of an attempt that is repeated would look like an end.
+            if (isFinished) Text("code", 19);
+            Text("message", 23);
+            writer.WriteString("reference", reader.GetString(20));
+            writer.WriteEndObject();
+
+            void Text(string name, int ordinal)
+            {
+                if (reader.Get<string>(ordinal) is { } text) writer.WriteString(name, text);
+            }
+
+            void Json(string name, int ordinal)
+            {
+                if (reader.Get<byte[]>(ordinal) is not { } json) return;
+                writer.WritePropertyName(name);
+                writer.WriteRawValue(json, skipInputValidation: true);
+            }
+        }
+
+        // The result of a handler can already have the depth that the usual options allow.
+        using var document = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), new JsonDocumentOptions { MaxDepth = 64 });
+        return document.RootElement.Clone();
+    }
+}

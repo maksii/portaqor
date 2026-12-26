@@ -1,0 +1,233 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using Portaqor.Calls;
+using Portaqor.Definitions;
+using Portaqor.Storage;
+
+namespace Portaqor.Traverse;
+
+/// <inheritdoc cref="IJobRun"/>
+internal sealed partial class JobRun(EngineServices services, JobLease lease) : IJobRun
+{
+    private const int LongestName = 200;
+    private const int LargestResult = 64 * 1024;
+
+    private readonly Lock _lock = new();
+    private readonly AsyncLocal<bool> _inStep = new();
+    private readonly HashSet<string> _used = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _waits = new(StringComparer.Ordinal);
+    private readonly List<ItemFailure> _failures = [];
+    private readonly TaskCompletionSource _suspended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private CallState? _call;
+    private ProgressReports? _reports;
+    private Task<Dictionary<string, byte[]?>>? _finished;
+    private string? _part;
+
+    public JobLease Lease { get; } = lease;
+
+    /// <summary>Set once by the engine, because the call and its run need each other.</summary>
+    public CallState Call
+    {
+        private get => _call ?? throw new InvalidOperationException("The run has no call yet.");
+        set
+        {
+            _call = value;
+            _reports = new ProgressReports(services, value, Lease);
+        }
+    }
+
+    public ProgressReports Reports => _reports!;
+
+    /// <summary>Ends when the job waits for input. The attempt is then over, whatever the handler does.</summary>
+    public Task Suspended => _suspended.Task;
+
+    /// <summary>The attempt that would have waited ended the job instead, because its cancellation was requested.</summary>
+    public bool EndedCancelled { get; private set; }
+
+    /// <summary>Items that failed, as JSON, or null when there are none.</summary>
+    public byte[]? ItemFailures
+    {
+        get
+        {
+            lock (_lock) return _failures.Count == 0 ? null : NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(_failures, PortaqorJson.Plain));
+        }
+    }
+
+    public void BeginPart(string key) => _part = key;
+
+    public async Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(run);
+        if (name.Length > LongestName || name.Any(char.IsControl)) throw new ArgumentException($"The name of a step has at most {LongestName} characters and no control characters.", nameof(name));
+        await Call.Gate.PassAsync(cancellationToken);
+        var fullName = _part is { } part ? $"{part}/{name}" : name;
+        lock (_lock)
+        {
+            // Two steps with one name would share one result, and the second would never run.
+            if (!_used.Add(fullName)) throw new InvalidOperationException($"The step '{name}' was used twice. Include a number in a loop.");
+        }
+
+        try
+        {
+            if ((await LoadStepsAsync(cancellationToken)).TryGetValue(fullName, out var stored))
+            {
+                if (Call.IsDetailed) LogStep(Call.Logger, fullName, "is finished already", 0);
+                return JsonSerializer.Deserialize<TValue>(stored ?? "null"u8, PortaqorJson.Plain)!;
+            }
+
+            return await RunStepAsync(fullName, run, cancellationToken);
+        }
+        catch
+        {
+            // The handler may catch the error and try the step again.
+            lock (_lock) _used.Remove(fullName);
+            throw;
+        }
+    }
+
+    public async Task ReportAsync(JobProgress progress, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+        await Call.Gate.PassAsync(cancellationToken);
+        Reports.Report(progress);
+    }
+
+    public async Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(deadline, TimeSpan.Zero);
+        if (Call.Definition is not JobDefinition definition || !definition.Inputs.TryGetValue(input, out var registered))
+            throw new InvalidOperationException($"{Call.Name} registers no input '{input}'.");
+        if (registered.Input.Type != typeof(TValue)) throw new InvalidOperationException($"The input '{input}' of {Call.Name} is registered as {registered.Input.Type.Name}.");
+        // The step would be forgotten, and everything in it would run again after the wait.
+        if (_inStep.Value) throw new InvalidOperationException("Wait for an input outside a step.");
+        if (definition.File is not null && deadline > services.Settings.Retention.TemporaryFiles)
+            throw new InvalidOperationException($"{Call.Name} has a file, which is kept for {services.Settings.Retention.TemporaryFiles}. It cannot wait for {deadline}.");
+        await Call.Gate.PassAsync(cancellationToken);
+        string wait;
+        lock (_lock) wait = $"{input}#{_waits[input] = _waits.GetValueOrDefault(input) + 1}";
+
+        var isReleased = false;
+        var ended = new List<EndedJob>();
+        (byte[] Value, Originator From)? received = null;
+        var work = services.Units.Begin(Lease);
+        Reports.AddLast(work);
+        work.Add(WorkPhase.Write, JobSql.WaitTake, [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait)]);
+        work.Add(WorkPhase.Write, JobSql.WaitRead, [DbValue.Of(Lease.JobId), DbValue.Of(wait)], async (reader, token) =>
+            received = await reader.ReadAsync(token) ? (reader.GetFieldValue<byte[]>(0), ReadSender((NpgsqlDataReader)reader)) : null);
+        work.Add(
+            WorkPhase.Write, JobSql.Wait,
+            [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds)],
+            async (reader, token) =>
+            {
+                await EndedJob.ReadInto(ended)(reader, token);
+                isReleased = ended.Count > 0;
+            });
+        work.VerifyWith(async (connection, token) =>
+        {
+            isReleased = await OwnedJob.IsReleasedAsync(connection, Lease, token);
+            if (isReleased) await EndedJob.ReadCancelledAsync(connection, Lease, ended, token);
+            return isReleased;
+        });
+        work.Ring(Hints.Event);
+        await Call.CommitFinalAsync(work);
+        if (isReleased)
+        {
+            EndedCancelled = ended is [{ State: "cancelled" }];
+            Call.Gate.Close(new JobSuspendedException());
+            _suspended.TrySetResult();
+            Call.Gate.ThrowIfClosed();
+        }
+
+        var (value, from) = received ?? throw new InvalidOperationException("PostgreSQL gave neither an input nor a wait.");
+        return new JobInput<TValue>((TValue)registered.Input.ReadLenient(value, Call.Services), from);
+    }
+
+    public void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures)
+    {
+        ArgumentNullException.ThrowIfNull(failures);
+        Call.Gate.ThrowIfClosed();
+        lock (_lock) _failures.AddRange(failures);
+    }
+
+    private static Originator ReadSender(NpgsqlDataReader reader) =>
+        // The data of the contact who sent it was erased meanwhile. It was a contact, and nobody knows which one.
+        reader.GetString(1) == "erased" ? new Originator(OriginatorKind.Contact) : StoredJob.ReadOriginator(reader, 1);
+
+    private async Task<TValue> RunStepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken)
+    {
+        var startedAt = services.Time.GetTimestamp();
+        var work = services.Units.Begin(Lease);
+        var value = await Call.InUnitOfWorkAsync(work, () =>
+        {
+            // Set inside an async method of the call, so it ends together with the unit of work.
+            _inStep.Value = true;
+            return run(new StepContext($"{Lease.JobId:D}/{name}"), cancellationToken);
+        });
+        // Code that caught the exception of a closed gate must not have its step stored.
+        Call.Gate.ThrowIfClosed();
+        var result = NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(value, PortaqorJson.Plain));
+        if (result.Length > LargestResult) throw new InvalidOperationException($"The result of the step '{name}' has {result.Length} bytes. At most {LargestResult} are stored: return IDs and counts.");
+        var duration = (int)services.Time.GetElapsedTime(startedAt).TotalMilliseconds;
+        work.Add(WorkPhase.Write, JobSql.StepSave,
+            [DbValue.Of(Lease.JobId), DbValue.Of(name), DbValue.Of(Lease.Attempt), DbValue.Json(result), DbValue.Of(duration)]);
+        work.VerifyWith(async (connection, token) =>
+        {
+            await using var command = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM portaqor.job_step WHERE job_id = $1 AND name = $2 AND attempt = $3)", connection)
+            {
+                Parameters = { DbValue.Of(Lease.JobId), DbValue.Of(name), DbValue.Of(Lease.Attempt) },
+            };
+            return (bool)(await command.ExecuteScalarAsync(token))!;
+        });
+        await Call.CommitFinalAsync(work);
+        if (Call.IsDetailed) LogStep(Call.Logger, name, "is finished", duration);
+        return value;
+    }
+
+    /// <summary>Results of the attempts before, read once.</summary>
+    private async Task<Dictionary<string, byte[]?>> LoadStepsAsync(CancellationToken cancellationToken)
+    {
+        // The first attempt has none, and most jobs have only one.
+        if (Lease.Attempt == 1) return [];
+        Task<Dictionary<string, byte[]?>> loading;
+        lock (_lock)
+        {
+            if (_finished is null or { IsFaulted: true } or { IsCanceled: true }) _finished = LoadAsync();
+            loading = _finished;
+        }
+
+        return await loading.WaitAsync(cancellationToken);
+
+        async Task<Dictionary<string, byte[]?>> LoadAsync()
+        {
+            using var measurement = Call.Timings.Measure(CallPart.Database);
+            using var limit = new CancellationTokenSource(services.Times.QueryLimit);
+            var steps = await services.Database.QueryAsync(
+                "SELECT name, result FROM portaqor.job_step WHERE job_id = $1", [DbValue.Of(Lease.JobId)],
+                reader => (Name: reader.GetString(0), Result: reader.Get<byte[]>(1)), limit.Token);
+            return steps.ToDictionary(step => step.Name, step => step.Result, StringComparer.Ordinal);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "The step {Step} {What} after {DurationMs} ms.")]
+    private static partial void LogStep(ILogger logger, string step, string what, int durationMs);
+}
+
+/// <summary>Whether a lease still holds, read after a lost answer.</summary>
+internal static class OwnedJob
+{
+    /// <summary>
+    /// True when the job is no longer in this attempt. Either the unit of work was stored that gave it up, or a sweep was faster; the worker
+    /// stops in both cases.
+    /// </summary>
+    public static async Task<bool> IsReleasedAsync(NpgsqlConnection connection, JobLease lease, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT NOT EXISTS (SELECT 1 FROM portaqor.job WHERE id = $1 AND attempt = $2 AND worker_id = $3 AND state = 'running')", connection)
+        {
+            Parameters = { DbValue.Of(lease.JobId), DbValue.Of(lease.Attempt), DbValue.Of(lease.InstanceId) },
+        };
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+}

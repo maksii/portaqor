@@ -1,0 +1,131 @@
+{
+  "scenario": "jobstart-nolisten",
+  "time": "2026-12-26T08:09:04.5837356+00:00",
+  "commit": "58bed5f",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "2",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "500",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "10s",
+    "duration": "50s",
+    "sites": "1",
+    "pg.track_commit_timestamp": "on",
+    "pg.shared_preload_libraries": "pg_stat_statements",
+    "rate": "20",
+    "env.Perf__RecordStarts": "true",
+    "env.host-1:Portaqor__Workers__Roles__0": "Api",
+    "env.host-2:Portaqor__Workers__Roles__0": "Worker",
+    "env.host-2:Perf__NoListener": "true"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 1820
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 615,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "jobstart.jobs",
+      "value": 999,
+      "unit": "jobs",
+      "better": "higher",
+      "target": 990,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "jobstart.never",
+      "value": 0,
+      "unit": "jobs",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "jobstart.p50",
+      "value": 508.558,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "jobstart.p95",
+      "value": 970.2257,
+      "unit": "ms",
+      "better": "lower",
+      "target": 1200,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "jobstart.p99",
+      "value": 1020.24384,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "jobstart.max",
+      "value": 1034.531,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "start.call.p95",
+      "value": 33.073,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 10,
+      "missesTarget": false
+    }
+  ]
+}

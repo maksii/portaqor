@@ -1,0 +1,206 @@
+using Portaqor.Definitions;
+using Portaqor.Tether;
+using static Portaqor.Threshold.RowPredicate;
+
+namespace Portaqor.Threshold;
+
+/// <summary>Decides about rows that exist: one that the caller names, one that a rule finds, and lists.</summary>
+internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, QueryPlanner planner, IDataverseConnection dataverse, IApplicationConnection application, ITableCatalog catalog)
+{
+    /// <summary>Conditions that stay free for the filter of a handler.</summary>
+    private const int ConditionsOfHandler = 100;
+
+    public async Task<Decision> RecordAsync(Caller caller, AccessRequest request, AuthorizationInfo authorization, CancellationToken cancellationToken)
+    {
+        var data = request.Rules;
+        if (await catalog.FindAsync(caller.Environment, data.Table!, cancellationToken) is not { } table) return Decision.Denied(authorization, $"The table '{data.Table}' does not exist.");
+        if (data.Target is TargetKind.Record && (request.RecordId is not { } named || named == Guid.Empty)) return Decision.Denied(authorization, "No row is named.");
+
+        var question = Question(caller, request);
+        var (ways, refused) = await rules.WaysAsync(question, cancellationToken);
+        if (ways.Count == 0)
+        {
+            question.Evaluations.ThrowIfOutage();
+            return Decision.Denied(authorization, refused.Reason!);
+        }
+
+        if (await SecuredAsync(caller, data, cancellationToken) is { } secured)
+        {
+            ways = [.. ways.Where(way => way.As is not null)];
+            if (ways.Count == 0) return Decision.Denied(authorization, secured);
+        }
+
+        string? reason = null;
+        var isNamed = data.Target is TargetKind.Record;
+        foreach (var way in ways)
+        {
+            if ((isNamed ? request.RecordId : OnlyId(way.All, table.PrimaryKey)) is not { } id)
+            {
+                reason ??= "The rules do not find exactly one row.";
+                continue;
+            }
+
+            isNamed = true;
+            var (access, refusal) = await accesses.MakeAsync(caller, table.Name, way, 0, 1, cancellationToken);
+            if (access is null)
+            {
+                reason = refusal;
+                continue;
+            }
+
+            var row = access is RowAccess.Refused ? null : await dataverse.FindAsync(caller.Call, access, table.Name, id, ChangeChecks.ColumnsOf(data, table), cancellationToken);
+            if (row is null) continue;
+            if (access is RowAccess.Mapped mapped && !await MayChangeAsync(caller, question, mapped, table, id, cancellationToken)) continue;
+            return await RefusedLinkAsync(caller, request, row, cancellationToken) is { } link
+                ? Decision.Denied(authorization, LinkedRows.Refused(link).Message)
+                : Decision.Allowed(authorization, access, row);
+        }
+
+        question.Evaluations.ThrowIfOutage();
+        return isNamed ? Decision.Denied(authorization, reason ?? "No row with this ID fits the rules.", reason is null) : Decision.Denied(authorization, reason!);
+    }
+
+    /// <summary>
+    /// A decision that asks for more than Read is good only when Dataverse would let the user of the contact do it: an operation can do something
+    /// else before it writes, or instead. The table permissions have been asked already.
+    /// </summary>
+    private async Task<bool> MayChangeAsync(Caller caller, RuleQuestion question, RowAccess.Mapped access, TableInfo table, Guid id, CancellationToken cancellationToken)
+    {
+        var needed = question.Privileges & (Privilege.Create | Privilege.Write | Privilege.Delete | Privilege.Append | Privilege.AppendTo);
+        if (needed is Privilege.None) return true;
+        if (await dataverse.RightsAsync(caller.Call, access, table.Name, id, cancellationToken) is { } rights) return (rights & needed) == needed;
+
+        // Rows without an owner: the stored filters say it.
+        var stored = await rules.AskAsync(question with { Evaluations = new Evaluations() }, cancellationToken);
+        if (stored.IsNothing) return false;
+        var (where, refusal) = await planner.FitAsync(caller.Environment, table.Name, AllOf(Equal(table.PrimaryKey, id), stored.Where), 0, 0, caller.Purpose, cancellationToken);
+        return refusal is null && where is not NoRow && await application.FindIdsAsync(caller.Environment, table.Name, where, 1, caller.Purpose, cancellationToken) is { Count: 1 };
+    }
+
+    public async Task<Decision> ListAsync(Caller caller, AccessRequest request, AuthorizationInfo authorization, CancellationToken cancellationToken)
+    {
+        var data = request.Rules;
+        var question = Question(caller, request);
+        var (ways, refused) = await rules.WaysAsync(question, cancellationToken);
+        // One query cannot be sent as two callers, and as the user of the contact it cannot join what that user may not read. Then the application
+        // asks with the records and the stored filters.
+        if (RuleReader.ActsForContact(question) && (ways.Count > 1 || (ways is [{ As: not null } only] && only.Beside.CountLinks() > 0)))
+        {
+            var mixed = await rules.AskAsync(question, cancellationToken);
+            (ways, refused) = (mixed.IsNothing ? [] : [RowWay.Application(mixed.Where)], mixed);
+        }
+
+        if (ways.Count == 0)
+        {
+            question.Evaluations.ThrowIfOutage();
+            return refused.IsRefusal ? Decision.Denied(authorization, refused.Reason!) : Decision.Allowed(authorization, new RowAccess.Refused(refused.Reason!));
+        }
+
+        var way = ways[0];
+        if (way.As is null && await SecuredAsync(caller, data, cancellationToken) is { } secured) return Decision.Denied(authorization, secured);
+        var (access, refusal) = await accesses.MakeAsync(caller, data.Table!, way, data.ReadsFrom.Count, ConditionsOfHandler, cancellationToken);
+        return access is null ? Decision.Denied(authorization, refusal!) : Decision.Allowed(authorization, access);
+    }
+
+    /// <summary>
+    /// The portal leaves out the columns that column security protects, as the user of the contact may not read them. The application user may, so a
+    /// registration with such a column is refused where the application reads for a rule with the baseline on a site with enhanced authorization. Read
+    /// as the user of the contact the column comes back empty.
+    /// </summary>
+    private async ValueTask<string?> SecuredAsync(Caller caller, DataRules data, CancellationToken cancellationToken)
+    {
+        if (!caller.IsEnhanced || !data.Rule.Contains<BaselineRule>()) return null;
+        var read = data.ReadsFrom.SelectMany(from => from.Value.Select(column => (Table: from.Key, Column: column)))
+            .Concat(data.Reads.Concat(data.Lookups.Select(link => link.Name)).Select(column => (Table: data.Table!, Column: column)));
+        foreach (var (name, column) in read)
+        {
+            if (await catalog.FindAsync(caller.Environment, name, cancellationToken) is { } table && table.TryGetColumn(column, out var info) && info.IsSecured)
+                return $"The column '{column}' of '{name}' is protected by column security, so it is not read on a site with enhanced authorization.";
+        }
+
+        return null;
+    }
+
+    /// <summary>The rows among <paramref name="ids"/> that a scope allows. Asked together for all of them.</summary>
+    public async Task<HashSet<Guid>> VisibleAsync(Caller caller, DataRules data, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
+    {
+        var visible = new HashSet<Guid>();
+        if (caller.Refusal is not null || await catalog.FindAsync(caller.Environment, data.Table!, cancellationToken) is not { } table) return visible;
+        PortaqorException? outage = null;
+        var asksEach = data.Rule.Contains<CustomRule>();
+        RuleAnswer? shared = null;
+        var asked = new List<(Guid Id, RowPredicate Where)>();
+        foreach (var id in ids)
+        {
+            var question = new RuleQuestion { Caller = caller, Rule = data.Rule, Kind = TargetKind.Record, Table = table.Name, Privileges = data.Required, RecordId = id };
+            var answer = asksEach ? await rules.AskAsync(question, cancellationToken) : shared ??= await rules.AskAsync(question, cancellationToken);
+            outage ??= question.Evaluations.Outage;
+            if (answer.Where.Given(table.PrimaryKey, id) is var where and not NoRow) asked.Add((id, where));
+        }
+
+        foreach (var group in asked.GroupBy(entry => entry.Where.Key))
+        {
+            var (access, _) = await accesses.MakeAsync(caller, table.Name, RowWay.Application(group.First().Where), 0, 1, cancellationToken);
+            if (access is not RowAccess.Application asked_) continue;
+            foreach (var part in group.Select(entry => entry.Id).Chunk(500))
+                visible.UnionWith(await application.FindIdsAsync(caller.Environment, table.Name, AllOf(PathReader.In(table, part), asked_.Where), part.Length, caller.Purpose, cancellationToken) ?? []);
+        }
+
+        // The rows that are missing now may be missing only because an evaluator could not ask.
+        if (outage is not null && visible.Count < ids.Count) throw new PortaqorException(ErrorCode.Unavailable, outage.Message, outage);
+        return visible;
+    }
+
+    private static RuleQuestion Question(Caller caller, AccessRequest request) => new()
+    {
+        Caller = caller,
+        Rule = request.Rules.Rule,
+        Kind = request.Rules.Target,
+        Table = request.Rules.Table,
+        Privileges = request.Rules.Required,
+        ForPath = request.Rules.ForPath,
+        RecordId = request.Rules.Target is TargetKind.Record ? request.RecordId : null,
+        Input = request.Input,
+        IsOwner = request.IsOwner,
+    };
+
+    /// <summary>
+    /// A link to a row that the input names is checked before the handler runs, so nothing happens for a foreign ID. One that the row has already is no
+    /// change.
+    /// </summary>
+    private async Task<LinkRule?> RefusedLinkAsync(Caller caller, AccessRequest request, CheckedRow row, CancellationToken cancellationToken)
+    {
+        if (request.Input is not { } input) return null;
+        var linked = new LinkedRows(rules, catalog, caller, request.Rules, row.Access is RowAccess.Mapped);
+        var questions = new RowQuestions(dataverse, application, catalog, planner, caller);
+        var asked = new List<(LinkRule Link, RowQuestion Question)>();
+        foreach (var link in request.Rules.Lookups.Concat(request.Rules.Links))
+        {
+            if (link.Id?.Invoke(input) is not { } id) continue;
+            if (row.Values.Values.GetValueOrDefault(link.Name) is RowReference stored && stored == new RowReference(link.Table, id)) continue;
+            asked.Add((link, await linked.QuestionAsync(link, id, cancellationToken)));
+        }
+
+        LinkRule? refused = null;
+        await questions.HoldsAsync(() => (refused = asked.FirstOrDefault(entry => !questions.IsTrue(entry.Question)).Link) is null, cancellationToken);
+        return refused;
+    }
+
+    /// <summary>The ID of the one row that a predicate can allow. Null when it names none or could allow several.</summary>
+    private static Guid? OnlyId(RowPredicate where, string key)
+    {
+        switch (where)
+        {
+            case Compare { Operator: CompareOperator.Equal } compare when compare.Column == key:
+                return compare.Values[0] as Guid?;
+            case And and:
+                return Single(and.Items.Select(item => OnlyId(item, key)).Where(id => id is not null));
+            case Or or:
+                return Single(or.Items.Select(item => OnlyId(item, key)));
+            default:
+                return null;
+        }
+
+        static Guid? Single(IEnumerable<Guid?> ids) => ids.Distinct().ToList() is [var only] ? only : null;
+    }
+}

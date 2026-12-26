@@ -1,0 +1,198 @@
+{
+  "scenario": "calls",
+  "time": "2026-12-25T17:54:13.2649587+00:00",
+  "commit": "46d1a53",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "2000",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "15s",
+    "duration": "10m",
+    "sites": "1",
+    "rate": "500",
+    "mix": "ping:1,read:1,list:1"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 167
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 200162,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "ping.p50",
+      "value": 1.637,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 2,
+      "missesTarget": false
+    },
+    {
+      "name": "ping.p95",
+      "value": 3.266,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "ping.p99",
+      "value": 5.716,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "read.p50",
+      "value": 24.8,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 2,
+      "missesTarget": false
+    },
+    {
+      "name": "read.p95",
+      "value": 31.731,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "read.p99",
+      "value": 39.745,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "list.p50",
+      "value": 27.204,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 2,
+      "missesTarget": false
+    },
+    {
+      "name": "list.p95",
+      "value": 34.68,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "list.p99",
+      "value": 43.966,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "added.p50",
+      "value": 0.254,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 2,
+      "missesTarget": false
+    },
+    {
+      "name": "added.p95",
+      "value": 0.521,
+      "unit": "ms",
+      "better": "lower",
+      "target": 5,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "added.p99",
+      "value": 1.028,
+      "unit": "ms",
+      "better": "lower",
+      "target": 15,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "calls",
+      "value": 499.98,
+      "unit": "1/s",
+      "better": "higher",
+      "target": 495,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dropped",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    }
+  ]
+}

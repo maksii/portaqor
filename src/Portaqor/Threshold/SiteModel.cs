@@ -1,0 +1,165 @@
+using System.Collections.Frozen;
+using System.Security.Cryptography;
+using System.Text;
+using Portaqor.Configuration;
+
+namespace Portaqor.Threshold;
+
+/// <summary>How Power Pages stores a site in Dataverse. It is detected and never configured.</summary>
+internal enum SiteStorage
+{
+    /// <summary>Tables that start with <c>adx_</c>.</summary>
+    Standard,
+
+    /// <summary>JSON in <c>powerpagecomponent</c>.</summary>
+    Enhanced,
+}
+
+/// <summary>Whose rows a table permission is about. The numbers are those of Power Pages.</summary>
+internal enum PermissionScope
+{
+    Global = 756150000,
+    Contact = 756150001,
+    Account = 756150002,
+    Parent = 756150003,
+    Self = 756150004,
+
+    /// <summary>A query of its own. Only Dataverse can evaluate it, so only a site with the Enhanced permission model has it.</summary>
+    Custom = 756150005,
+}
+
+internal sealed record WebRole(Guid Id, string Name, bool IsActive, bool IsForSignedIn, bool IsForAnonymous)
+{
+    /// <summary>The security role that Power Pages generated for it on a portal with enhanced authorization. Null: it gives nothing there.</summary>
+    public Guid? SecurityRole { get; init; }
+}
+
+/// <summary>A table permission as stored, also an inactive one, so that a broken chain can be explained.</summary>
+internal sealed record TablePermission
+{
+    public required Guid Id { get; init; }
+
+    public required string Name { get; init; }
+
+    public required bool IsActive { get; init; }
+
+    public string Table { get; init; } = "";
+
+    public Privilege Privileges { get; init; }
+
+    public PermissionScope Scope { get; init; }
+
+    /// <summary>Schema name, for Contact, Account and Parent.</summary>
+    public string? Relationship { get; init; }
+
+    public Guid? Parent { get; init; }
+
+    /// <summary>Empty for a child that uses the roles of its parent.</summary>
+    public FrozenSet<Guid> Roles { get; init; } = [];
+
+    /// <summary>The query of <see cref="PermissionScope.Custom"/>.</summary>
+    public string? Query { get; init; }
+
+    /// <summary>Columns of the table that <see cref="Query"/> compares. Null when it cannot be read.</summary>
+    public FrozenSet<string>? QueryColumns { get; init; }
+
+    /// <summary>The query joins other tables. Hosted portals leave the joins out, so Portaqor refuses its table.</summary>
+    public bool QueryJoins { get; init; }
+
+    /// <summary>Why it cannot be understood. It then grants nothing, and no chain goes through it.</summary>
+    public string? Fault { get; init; }
+
+    public bool Counts => IsActive && Fault is null;
+}
+
+/// <summary>Web roles, table permissions and permission model of one site at one time. Immutable.</summary>
+internal sealed class SiteModel
+{
+    private readonly FrozenDictionary<string, TablePermission[]> _byTable;
+    private readonly FrozenSet<string> _repeatedNames;
+
+    public SiteModel(SiteRuntime site, SiteStorage storage, string? refusal, IReadOnlyCollection<WebRole> roles, IReadOnlyCollection<TablePermission> permissions, bool isOnlyEnhancedSite)
+    {
+        Site = site;
+        Storage = storage;
+        Refusal = refusal;
+        Roles = roles.ToFrozenDictionary(role => role.Id);
+        Permissions = permissions.ToFrozenDictionary(permission => permission.Id);
+        IsOnlyEnhancedSite = isOnlyEnhancedSite;
+        SignedInRoles = roles.Where(role => role is { IsActive: true, IsForSignedIn: true }).Select(role => role.Id).ToFrozenSet();
+        _byTable = permissions.Where(permission => permission.Counts).GroupBy(permission => permission.Table)
+            .ToFrozenDictionary(group => group.Key, group => group.OrderBy(permission => permission.Id).ToArray(), StringComparer.Ordinal);
+        _repeatedNames = roles.Where(role => role.IsActive).GroupBy(role => Normalize(role.Name)).Where(group => group.Count() > 1).Select(group => group.Key).ToFrozenSet(StringComparer.Ordinal);
+        TooWideTables = FindTooWideTables();
+        Version = Hash();
+    }
+
+    public SiteRuntime Site { get; }
+
+    public SiteStorage Storage { get; }
+
+    /// <summary>Why the baseline is refused on this site: the portal has another permission model than the configuration, or it is being switched.</summary>
+    public string? Refusal { get; }
+
+    public FrozenDictionary<Guid, WebRole> Roles { get; }
+
+    public FrozenDictionary<Guid, TablePermission> Permissions { get; }
+
+    /// <summary>Active roles that every signed-in contact has without a link.</summary>
+    public FrozenSet<Guid> SignedInRoles { get; }
+
+    /// <summary>The only site of the environment with enhanced authorization. Only then a mapping without a site can count.</summary>
+    public bool IsOnlyEnhancedSite { get; }
+
+    /// <summary>
+    /// Tables with a Custom permission whose query joins other tables or cannot be read, and those below them, with the name of that permission.
+    /// Hosted sites drop the joins, which can give every row, so the baseline is refused for them.
+    /// </summary>
+    public FrozenDictionary<string, string> TooWideTables { get; }
+
+    /// <summary>Changes with every role and permission. For the record of a decision.</summary>
+    public string Version { get; }
+
+    /// <summary>Names of active roles that exist more than once, without regard to case and spaces. They count for nobody.</summary>
+    public IReadOnlyCollection<string> RepeatedNames => _repeatedNames;
+
+    /// <summary>Permissions that count, on this table.</summary>
+    public IReadOnlyList<TablePermission> On(string table) => _byTable.TryGetValue(table, out var permissions) ? permissions : [];
+
+    /// <summary>The roles that count for a contact: assigned directly and active, or for everybody who is signed in.</summary>
+    public FrozenSet<Guid> RolesOf(IReadOnlyCollection<Guid> assigned) =>
+        assigned.Count == 0 ? SignedInRoles
+            : assigned.Where(id => Roles.TryGetValue(id, out var role) && role.IsActive && (role.IsForSignedIn || !role.IsForAnonymous)).Concat(SignedInRoles).ToFrozenSet();
+
+    public IReadOnlyList<string> NamesOf(IReadOnlyCollection<Guid> roles) => [.. roles.Select(id => Roles[id].Name).Order(StringComparer.Ordinal)];
+
+    /// <summary>True when one of the roles has exactly this name and no other active role is called alike.</summary>
+    public bool HasRole(IReadOnlyCollection<Guid> roles, string name) => !_repeatedNames.Contains(Normalize(name)) && roles.Any(id => Roles[id].Name == name);
+
+    private static string Normalize(string name) => name.Trim().ToUpperInvariant();
+
+    private FrozenDictionary<string, string> FindTooWideTables()
+    {
+        var tables = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var permission in Permissions.Values.Where(permission => permission.Counts))
+        {
+            var seen = new HashSet<Guid>();
+            for (var current = permission; current is not null && seen.Add(current.Id); current = current.Parent is { } parent ? Permissions.GetValueOrDefault(parent) : null)
+            {
+                if (current.Scope is PermissionScope.Custom && (current.QueryColumns is null || current.QueryJoins)) tables.TryAdd(permission.Table, current.Name);
+                if (current.Scope is not PermissionScope.Parent) break;
+            }
+        }
+
+        return tables.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private string Hash()
+    {
+        var text = new StringBuilder();
+        foreach (var role in Roles.Values.OrderBy(role => role.Id)) text.Append(role).Append('\n');
+        foreach (var permission in Permissions.Values.OrderBy(permission => permission.Id))
+            text.Append(permission with { Roles = [], QueryColumns = null }).Append(string.Join(',', permission.Roles.Order())).Append('\n');
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())).AsSpan(0, 4));
+    }
+}

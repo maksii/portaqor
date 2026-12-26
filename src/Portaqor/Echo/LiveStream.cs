@@ -1,0 +1,137 @@
+using System.Buffers;
+using System.IO.Pipelines;
+using System.Net;
+using System.Threading.Channels;
+using Microsoft.AspNetCore.Http;
+
+namespace Portaqor.Echo;
+
+/// <summary>
+/// One open stream: a short queue, and the request that writes it out. There is no task and no timer besides that request.
+/// </summary>
+internal sealed class LiveStream
+{
+    /// <summary>Events that can wait for a page. More means that it does not read.</summary>
+    public const int MostWaiting = 256;
+
+    private const int FlushAt = 32_768;
+
+    private readonly Channel<StreamItem> _items = Channel.CreateBounded<StreamItem>(new BoundedChannelOptions(MostWaiting) { SingleReader = true });
+    private readonly HttpContext _http;
+    private readonly PipeWriter _output;
+    private EventPosition? _safe;
+    private int _unflushed;
+
+    private volatile bool _isWriting;
+
+    private int _isAborted;
+    private volatile bool _hasEnded;
+
+    public LiveStream(HttpContext http, Receiver receiver, IReadOnlyList<FollowedTopic> topics, IPAddress? visitor)
+    {
+        (_http, Receiver, Topics, Visitor) = (http, receiver, topics, visitor);
+        _output = http.Response.BodyWriter;
+    }
+
+    public Receiver Receiver { get; }
+
+    /// <summary>Until the stream has begun also those that will be refused, because they count for the limits.</summary>
+    public IReadOnlyList<FollowedTopic> Topics { get; set; }
+
+    /// <summary>For the limit of visitors. Null for a contact.</summary>
+    public IPAddress? Visitor { get; }
+
+    /// <summary>False while the first answers about the topics are awaited.</summary>
+    public bool HasBegun { get; set; }
+
+    /// <summary>By the clock of <see cref="TimeProvider.GetTimestamp"/>.</summary>
+    public long EndsAt { get; set; }
+
+    /// <summary>In which second of fifteen the stream gets its signal.</summary>
+    public int Beat { get; set; }
+
+    public bool IsWriting => _isWriting;
+
+    /// <summary>False when the queue is full.</summary>
+    public bool TryAdd(StreamItem item) => _hasEnded || _items.Writer.TryWrite(item) || _hasEnded;
+
+    /// <summary>Sends what waits and then this event, and closes the stream in the ordinary way. False when the queue is full.</summary>
+    public bool TryEnd(Frame reason)
+    {
+        if (_hasEnded) return true;
+        var added = _items.Writer.TryWrite(reason);
+        Close();
+        return added;
+    }
+
+    /// <summary>Breaks the connection off. What waits is lost, and the page asks for it again. False when that has been done before.</summary>
+    public bool TryAbort()
+    {
+        if (Interlocked.Exchange(ref _isAborted, 1) == 1) return false;
+        Close();
+        _http.Abort();
+        return true;
+    }
+
+    /// <summary>Writes until the stream ends or the page goes away.</summary>
+    /// <param name="opening">What the page gets at once.</param>
+    /// <param name="catchUp">Reads and writes what the page missed, with <see cref="Write"/>.</param>
+    /// <param name="cancellationToken">The page went away.</param>
+    public async Task RunAsync(IEnumerable<Frame> opening, Func<LiveStream, CatchUp, Task> catchUp, CancellationToken cancellationToken)
+    {
+        // Ends the wait below. Handing the token to the wait itself would cost memory for every event.
+        await using var gone = cancellationToken.UnsafeRegister(static stream => ((LiveStream)stream!).Close(), this);
+        foreach (var frame in opening) Write(frame);
+        if (!await FlushAsync()) return;
+        while (await _items.Reader.WaitToReadAsync(CancellationToken.None))
+        {
+            while (_items.Reader.TryRead(out var item))
+            {
+                if (item is CatchUp missed)
+                {
+                    // What was there before must not wait for the database.
+                    if (missed.Topics.Length > 0 && !await FlushAsync()) return;
+                    _safe = missed.Safe;
+                    await catchUp(this, missed);
+                }
+                else
+                {
+                    Write((Frame)item);
+                }
+
+                if (_unflushed >= FlushAt && !await FlushAsync()) return;
+            }
+
+            if (!await FlushAsync()) return;
+        }
+    }
+
+    /// <summary>Only for the code that runs in <see cref="RunAsync"/>.</summary>
+    public void Write(Frame frame)
+    {
+        var bytes = _safe is { } safe && frame.Position is { } position && position > safe ? frame.BytesWithoutId : frame.Bytes;
+        _output.Write(bytes);
+        _unflushed += bytes.Length;
+    }
+
+    private void Close()
+    {
+        _hasEnded = true;
+        _items.Writer.TryComplete();
+    }
+
+    /// <summary>Sends what is written, and waits until the page has taken most of it. False when the page is gone. Only as <see cref="Write"/>.</summary>
+    public async ValueTask<bool> FlushAsync()
+    {
+        _unflushed = 0;
+        _isWriting = true;
+        try
+        {
+            return !(await _output.FlushAsync(CancellationToken.None)).IsCompleted;
+        }
+        finally
+        {
+            _isWriting = false;
+        }
+    }
+}

@@ -1,0 +1,330 @@
+using Microsoft.Extensions.Logging;
+using Portaqor.Calls;
+
+namespace Portaqor;
+
+/// <summary>
+/// What every handler receives. Members are virtual and constructors protected only so that tests can replace them.
+/// </summary>
+/// <remarks>
+/// What an operation starts or sends through <see cref="Jobs"/>, <see cref="Live"/>, <see cref="State"/> and
+/// <see cref="Webhooks"/> is saved together with its result, and not at all when it fails. In a job the same is true for each
+/// step. Outside a step it is saved at once, and again when the handler runs again.
+/// </remarks>
+public abstract class PortaqorContext
+{
+    private readonly CallState? _call;
+
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal PortaqorContext() { }
+
+    private protected PortaqorContext(CallState call) => _call = call;
+
+    /// <summary>
+    /// The state behind the context. Every member goes through it, so a job that waits or lost its access gets the same exception
+    /// from all of them.
+    /// </summary>
+    internal CallState Call
+    {
+        get
+        {
+            var call = _call ?? throw new NotSupportedException("A test must override this member.");
+            call.Gate.ThrowIfClosed();
+            return call;
+        }
+    }
+
+    /// <summary>Who caused this work. Verified, except that a public visitor is unknown.</summary>
+    public virtual Originator Originator => Call.Originator;
+
+    /// <summary>The site of the call. For work started by a system or schedule, the first of <see cref="Sites"/>.</summary>
+    public virtual SiteInfo Site => Call.Site.Info;
+
+    /// <summary>
+    /// The sites that <see cref="Live"/> and <see cref="State"/> reach: the site of the call, or all sites of the calling system
+    /// or schedule.
+    /// </summary>
+    public virtual IReadOnlyList<SiteInfo> Sites => Call.SiteInfos;
+
+    /// <summary>The rule and roles that allowed this.</summary>
+    public virtual AuthorizationInfo Authorization => Call.Authorization;
+
+    /// <summary>The reference number shown on the page and in every log line, such as <c>7KQ2-M4XD</c>.</summary>
+    public virtual string Reference => Call.Reference;
+
+    /// <summary>
+    /// Declared fields the page sent, such as its address or language. <b>Not trusted</b>. A job sees those of the call that
+    /// started it.
+    /// </summary>
+    public virtual IReadOnlyDictionary<string, string> Information => Call.Information;
+
+    /// <summary>A logger that adds site, originator, operation, job and reference to every line.</summary>
+    public virtual ILogger Logger => Call.Logger;
+
+    /// <summary>Starts, answers and cancels jobs.</summary>
+    public virtual IJobs Jobs => Call.Jobs;
+
+    /// <summary>Tells pages about changes.</summary>
+    public virtual ILive Live => Call.Live;
+
+    /// <summary>Temporary state shared between pages.</summary>
+    public virtual ISharedState State => Call.State;
+
+    /// <summary>Clears cached permissions early, for example when a webhook reports a changed role.</summary>
+    public virtual IAccessCache Access => Call.Access;
+
+    /// <summary>Sends webhooks to other systems.</summary>
+    public virtual IWebhooks Webhooks => Call.Webhooks;
+
+    /// <summary>
+    /// A client for a registered outside service, with its address, sign-in, timeouts, retries and limits. Use relative
+    /// addresses. Do not dispose it.
+    /// </summary>
+    public virtual HttpClient Service(string name) => Call.CreateClient(name);
+
+    /// <summary>
+    /// Dataverse with all rights of Portaqor's application user and <b>without any permission check</b>. Every use is logged
+    /// with the reason.
+    /// </summary>
+    public virtual IDataverse AsApplication(string reason) => Call.AsApplication(reason);
+
+    /// <summary>Adds a line to the audit record of this work. Do not include names or other personal data.</summary>
+    public virtual void AddAuditNote(string text) => Call.AddAuditNote(text);
+}
+
+/// <summary>Context of an operation without a record.</summary>
+public class OperationContext : PortaqorContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal OperationContext() { }
+
+    internal OperationContext(CallState call) : base(call) { }
+
+    /// <summary>
+    /// The file sent with the call. Its content can be read once. Throws when the operation does not declare
+    /// <c>AcceptsFile</c>.
+    /// </summary>
+    public virtual IncomingFile File => Call.File;
+}
+
+/// <summary>Context of an operation on one checked row.</summary>
+public class RecordContext : OperationContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal RecordContext() { }
+
+    internal RecordContext(CallState call) : base(call) { }
+
+    /// <summary>The checked row.</summary>
+    public virtual IRecord Record => Call.Record;
+}
+
+/// <summary>Context of an operation that lists rows.</summary>
+public class ListContext : OperationContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal ListContext() { }
+
+    internal ListContext(CallState call) : base(call) { }
+
+    /// <summary>The rows the originator may read.</summary>
+    public virtual IRecordList List => Call.List;
+}
+
+/// <summary>Context of an operation that creates rows.</summary>
+public class CreateContext : OperationContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal CreateContext() { }
+
+    internal CreateContext(CallState call) : base(call) { }
+
+    /// <summary>Creates rows the originator may create.</summary>
+    public virtual INewRecords NewRecords => Call.NewRecords;
+}
+
+/// <summary>Context of work that runs as a job: jobs, incoming events and catch-up.</summary>
+public class WorkContext : PortaqorContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal WorkContext() { }
+
+    internal WorkContext(CallState call) : base(call) { }
+
+    /// <summary>ID of the job.</summary>
+    public virtual Guid JobId => Call.Run.JobId;
+
+    /// <summary>Number of this attempt, starting with 1.</summary>
+    public virtual int Attempt => Call.Run.Attempt;
+
+    /// <summary>
+    /// Runs a named step once and saves its result. When the handler runs again, after an error, a restart or a wait, it starts
+    /// from the top, and a finished step returns its saved result without running.
+    /// </summary>
+    /// <param name="name">Unique within the job. Include a number in a loop.</param>
+    /// <param name="run">The code. Its result is stored as JSON, up to 64 KB, so return IDs and counts, not file contents.</param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    public virtual Task<TValue> StepAsync<TValue>(
+        string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken) =>
+        Call.Run.StepAsync(name, run, cancellationToken);
+
+    /// <inheritdoc cref="StepAsync{TValue}"/>
+    public virtual Task StepAsync(
+        string name, Func<StepContext, CancellationToken, Task> run, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        return StepAsync(
+            name,
+            async (step, stepCancellation) =>
+            {
+                await run(step, stepCancellation);
+                return None.Value;
+            },
+            cancellationToken);
+    }
+}
+
+/// <summary>Information about one step.</summary>
+/// <param name="IdempotencyKey">
+/// The same in every attempt. Send it to other systems, or store it in a key column, because a step can be interrupted after
+/// its effect and then runs again.
+/// </param>
+public sealed record StepContext(string IdempotencyKey);
+
+/// <summary>Context of a job without a record.</summary>
+public class JobContext : WorkContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal JobContext() { }
+
+    internal JobContext(CallState call) : base(call) { }
+
+    /// <summary>The temporary file of the job. Throws when the job does not declare <c>AcceptsFile</c>.</summary>
+    public virtual IncomingFile File => Call.File;
+
+    /// <summary>Saves progress and shows it to pages, at most once a second. Values in between are skipped.</summary>
+    public virtual Task ReportAsync(JobProgress progress, CancellationToken cancellationToken) => Call.Run.ReportAsync(progress, cancellationToken);
+
+    /// <summary>
+    /// Waits for a declared input. The worker is released, so nothing after this line runs now: the handler starts again from
+    /// the top when the input arrives. Work before it belongs in steps.
+    /// </summary>
+    /// <remarks>
+    /// Input sent before the job waits is kept. Each input counts once: a second wait for the same name takes the second input.
+    /// Portaqor stops the handler with an exception. Code that catches it changes nothing, because its result is ignored.
+    /// </remarks>
+    /// <param name="input">Name of the input.</param>
+    /// <param name="deadline">
+    /// Time from the first wait. After it the job fails. A job with a file cannot wait longer than the file is kept, 24 hours by
+    /// default.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    public virtual Task<JobInput<TValue>> WaitForAsync<TValue>(
+        string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => Call.Run.WaitForAsync<TValue>(input, deadline, cancellationToken);
+
+    /// <summary>
+    /// Ends the job as <c>partly_succeeded</c> when the handler returns. The page sees the failures beside the result. An empty
+    /// list changes nothing.
+    /// </summary>
+    public virtual void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures) => Call.Run.PartlySucceeded(failures);
+}
+
+/// <summary>Context of a job on one checked row.</summary>
+public class RecordJobContext : JobContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal RecordJobContext() { }
+
+    internal RecordJobContext(CallState call) : base(call) { }
+
+    /// <summary>The checked row. Access is checked again while the job runs.</summary>
+    public virtual IRecord Record => Call.Record;
+}
+
+/// <summary>Context of a job that reads a list.</summary>
+public class ListJobContext : JobContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal ListJobContext() { }
+
+    internal ListJobContext(CallState call) : base(call) { }
+
+    /// <summary>The rows the originator may read.</summary>
+    public virtual IRecordList List => Call.List;
+}
+
+/// <summary>Context of a job that creates rows.</summary>
+public class CreateJobContext : JobContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal CreateJobContext() { }
+
+    internal CreateJobContext(CallState call) : base(call) { }
+
+    /// <summary>Creates rows the originator may create.</summary>
+    public virtual INewRecords NewRecords => Call.NewRecords;
+}
+
+/// <summary>Context of an incoming event. <see cref="PortaqorContext.Originator"/> is the calling system.</summary>
+public class EventContext : WorkContext
+{
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal EventContext() { }
+
+    internal EventContext(CallState call) : base(call) { }
+
+    /// <summary>ID of the event, the same when it is delivered again.</summary>
+    public virtual string EventId => Call.EventId;
+}
+
+/// <summary>Who caused the work.</summary>
+/// <param name="Kind">Kind of originator.</param>
+/// <param name="ContactId">The contact, only for <see cref="OriginatorKind.Contact"/>.</param>
+/// <param name="Name">Registered name of the system or schedule. Null for contacts and visitors.</param>
+public sealed record Originator(OriginatorKind Kind, Guid? ContactId = null, string? Name = null);
+
+/// <summary>Kinds of originator.</summary>
+public enum OriginatorKind
+{
+    /// <summary>A signed-in portal contact.</summary>
+    Contact,
+
+    /// <summary>A public visitor. Nothing is known about the person.</summary>
+    Visitor,
+
+    /// <summary>A registered calling system.</summary>
+    System,
+
+    /// <summary>A schedule.</summary>
+    Schedule,
+}
+
+/// <summary>A portal.</summary>
+/// <param name="Name">Name in the configuration.</param>
+/// <param name="Environment">Name of its Dataverse environment.</param>
+/// <param name="WebsiteId">ID of the website record.</param>
+public sealed record SiteInfo(string Name, string Environment, Guid WebsiteId);
+
+/// <summary>Why the work was allowed.</summary>
+/// <param name="Rule">The rule as text.</param>
+/// <param name="Roles">Active web roles of the contact on this site. Empty for others.</param>
+public sealed record AuthorizationInfo(string Rule, IReadOnlyList<string> Roles);
+
+/// <summary>Progress of a job, as the page receives it.</summary>
+/// <param name="Percent">0 to 100.</param>
+/// <param name="Step">Text for the user.</param>
+/// <param name="Data">Consumer data, sent as JSON, up to 4 KB.</param>
+public sealed record JobProgress(int Percent, string? Step = null, object? Data = null);
+
+/// <summary>An input that a job received.</summary>
+/// <param name="Value">The validated input.</param>
+/// <param name="From">Who sent it, which can be somebody else than the originator of the job.</param>
+public sealed record JobInput<TValue>(TValue Value, Originator From) where TValue : class;
+
+/// <summary>One failed item among several. The page can see it.</summary>
+/// <param name="Index">Position in the list or file, starting with 0.</param>
+/// <param name="Reason">
+/// A text by the consumer. When Portaqor reports it, an error code: <c>denied</c>, <c>invalid</c>, <c>failed</c>, or <c>conflict</c> when a row
+/// with the same key exists already. Details are only in the logs.
+/// </param>
+public sealed record ItemFailure(int Index, string Reason);

@@ -1,0 +1,53 @@
+using Portaqor.Storage;
+
+namespace Portaqor.Echo;
+
+/// <inheritdoc cref="IEventPublisher"/>
+internal sealed class EventPublisher : IEventPublisher
+{
+    /// <summary>
+    /// For the content of a message and the value of an entry. Every instance reads every event, and a page that reads slowly holds up to 256 of
+    /// them, so an event is no way to send documents.
+    /// </summary>
+    public const int MostBytes = 65_536;
+
+    private const string Insert = """
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id, payload) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        """;
+
+    public void Add(UnitOfWork work, PageEvent pageEvent)
+    {
+        work.Add(WorkPhase.Write, Insert,
+        [
+            Parameters.Text(pageEvent.Site.Environment.Name),
+            Parameters.Text(pageEvent.Site.Name),
+            Parameters.Text(pageEvent.Topic),
+            Parameters.Text(KindOf(pageEvent.Kind)),
+            Parameters.Text(pageEvent.Subject),
+            Parameters.Id(pageEvent.ContactId),
+            Parameters.Json(pageEvent.Payload is null ? null : Limited(pageEvent.Payload, pageEvent.Subject)),
+        ]);
+        work.Ring(Hints.Event);
+    }
+
+    public static byte[] Limited(byte[] json, string name) => json.Length <= MostBytes ? json
+        : throw new InvalidOperationException($"The content of '{name}' has {json.Length} bytes. At most {MostBytes} are possible; send an ID and let the page read the rest.");
+
+    private static string KindOf(PageEventKind kind) => kind switch
+    {
+        PageEventKind.Changed => EventKinds.Changed,
+        PageEventKind.State => EventKinds.State,
+        PageEventKind.Message => EventKinds.Message,
+        // Their events need the version of the job, so the statements that change a job write them.
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "The statements for jobs write their own events."),
+    };
+}
+
+/// <summary>The kinds in the table <c>event</c>. They are also the names of the events that a page gets.</summary>
+internal static class EventKinds
+{
+    public const string Job = "job";
+    public const string Changed = "changed";
+    public const string State = "state";
+    public const string Message = "message";
+}

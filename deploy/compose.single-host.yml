@@ -1,0 +1,112 @@
+# One host outside Azure: PostgreSQL, the upgrade as a step of its own, one instance of your host behind a proxy with TLS, and sign-in to Dataverse
+# with a certificate from mounted files. Nothing here is from the simulation. See README.md for the steps, and compose.single-host.mirage.yml for a
+# rehearsal against the simulation.
+#   cp single-host/settings.env.example single-host/settings.env      # then fill it in
+#   POSTGRES_PASSWORD=... PORTAQOR_SERVICE_PASSWORD=... PORTAQOR_IMAGE=... docker compose -f compose.single-host.yml up -d --wait
+# IPv4 only: add compose.single-host.ipv6.yml to serve IPv6 as well.
+# Two passwords: the first is that of the superuser of PostgreSQL, and only postgres and the upgrade get it.
+name: portaqor
+
+x-host: &host
+  image: ${PORTAQOR_IMAGE:-portaqor-host:latest}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # A start without it names what is missing.
+  env_file: [{ path: ./single-host/settings.env, required: false }]
+  volumes:
+    - ${PORTAQOR_CERTIFICATES:-./certificates}:/certificates:ro
+
+services:
+  # The only container that changes the schema, with the role that owns it. The host signs in as another role, which owns nothing.
+  upgrade:
+    <<: *host
+    command: [upgrade, --service-role, portaqor_service]
+    restart: "no"
+    environment:
+      ConnectionStrings__Portaqor: Host=postgres;Database=portaqor;Username=postgres;Password=${POSTGRES_PASSWORD:-}
+      # The upgrade checks the settings as the host does.
+      Portaqor__Proxy__KnownProxies__0: ${PORTAQOR_PROXY_ADDRESS:-172.28.200.250}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  host:
+    <<: *host
+    environment:
+      ConnectionStrings__Portaqor: Host=postgres;Database=portaqor;Username=portaqor_service;Password=${PORTAQOR_SERVICE_PASSWORD:?set a password for the role of the service};Maximum Pool Size=80
+      # The proxy below, and nothing else, may say where a call came from.
+      Portaqor__Proxy__KnownProxies__0: ${PORTAQOR_PROXY_ADDRESS:-172.28.200.250}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      upgrade: { condition: service_completed_successfully }
+
+  # Ends TLS with tls.crt and tls.key from the folder of certificates.
+  proxy:
+    image: nginx:1.29
+    environment:
+      PROXY_PORT: "443"
+      PROXY_UPSTREAM: host:8080
+      # A line of the server block that compose.single-host.ipv6.yml fills. It must be defined, or the template keeps its name.
+      PROXY_LISTEN_IPV6: ""
+    # For the connections that nginx.conf allows.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./proxy/tls.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # Only the certificate of the address. The folder above holds the keys that sign in to Dataverse, which the proxy never gets.
+      - ${PORTAQOR_CERTIFICATES:-./certificates}/tls:/certificates:ro
+    # On an IPv4 address only. Without IPv6 on the network below, Docker would pass IPv6 connections on as if they all came from one address,
+    # and every limit for one address would count all IPv6 visitors together.
+    ports:
+      - "${PORTAQOR_BIND_ADDRESS:-0.0.0.0}:${PORTAQOR_BIND_PORT:-443}:443"
+    networks:
+      default:
+        ipv4_address: ${PORTAQOR_PROXY_ADDRESS:-172.28.200.250}
+    restart: unless-stopped
+    depends_on:
+      host: { condition: service_healthy }
+    healthcheck:
+      test: [CMD-SHELL, "curl -sfk -o /dev/null https://127.0.0.1:443/health/ready"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_interval: 1s
+      start_period: 60s
+
+  postgres:
+    image: postgres:18-alpine
+    # Temporary files live in 256 partitions. A clean stop writes their data, and a start after a crash reads it back in one pass with syncfs.
+    command:
+      - postgres
+      - -c
+      - recovery_init_sync_method=syncfs
+      # The log of the server would else receive the values of statements, which are personal data.
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - log_parameter_max_length_on_error=0
+    stop_grace_period: 60s
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      PORTAQOR_SERVICE_PASSWORD: ${PORTAQOR_SERVICE_PASSWORD:?set a password for the role of the service}
+      POSTGRES_DB: portaqor
+    volumes:
+      - postgres:/var/lib/postgresql
+      - ./postgres/service-role.sh:/docker-entrypoint-initdb.d/service-role.sh:ro
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, portaqor]
+      interval: 5s
+      start_interval: 1s
+      start_period: 60s
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${PORTAQOR_SUBNET:-172.28.200.0/24}
+
+volumes:
+  postgres:

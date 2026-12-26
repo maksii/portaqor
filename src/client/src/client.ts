@@ -1,0 +1,264 @@
+import { PortaqorError } from './errors.ts';
+import { readFile } from './files.ts';
+import { Job } from './job.ts';
+import { Live } from './live.ts';
+import { Pace } from './pace.ts';
+import { PageWatch } from './page.ts';
+import { times } from './time.ts';
+import { TokenSource } from './token.ts';
+import { readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
+import type {
+  CallOptions,
+  ClientOptions,
+  FollowHandlers,
+  JobState,
+  Scope,
+  Subscription,
+  Topics,
+  WorkOptions,
+} from './types.ts';
+
+/** Events of a {@link Client}, for `addEventListener`. They carry no data. */
+export interface ClientEvents {
+  /** Nobody is signed in to the portal any more, or yet. Running calls have ended with `sign_in`. */
+  signedout: Event;
+  /** Somebody else has signed in. The page shows data of the previous user: reload it. */
+  otheruser: Event;
+  /** No input for 30 minutes. Live updates pause so that the portal session can end. */
+  idle: Event;
+  /** Input after `idle`. Live updates continue. */
+  active: Event;
+}
+
+/** Typed `addEventListener`. */
+export interface Client {
+  addEventListener<K extends keyof ClientEvents>(
+    type: K,
+    listener: (event: ClientEvents[K]) => void,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+}
+
+/** Calls the operations and jobs of one site and receives live updates. Create it once for each page. */
+export class Client extends EventTarget {
+  readonly #visitor: boolean;
+  readonly #tokens: TokenSource | undefined;
+  readonly #transport: Transport;
+  readonly #page: PageWatch;
+  readonly #pace = new Pace();
+  readonly #tabs: BroadcastChannel | undefined;
+  /** One connection for the signed-in user (`''`) and one for each visitor's job, by its key. */
+  readonly #lives = new Map<string, Live>();
+  #idle = false;
+  /** Set once the client can never be used again. */
+  #ended: PortaqorError | undefined;
+
+  /** @internal */
+  constructor(options: ClientOptions) {
+    super();
+    const { clientId } = options;
+    const base = baseAddress(options);
+    const information = informationHeader(options.information);
+    this.#visitor = clientId === undefined;
+    if (clientId !== undefined) {
+      this.#tokens = new TokenSource(clientId, {
+        mayRenew: () => this.#mayRenew(),
+        turn: () => this.#pace.turn('token'),
+        // The answer to the last token request can arrive after `close`.
+        known: user => {
+          if (!this.#ended) {
+            this.#tabs?.postMessage({ user });
+          }
+        },
+        lost: error => this.#lose(error),
+      });
+      this.#tabs = new BroadcastChannel('portaqor');
+      this.#tabs.onmessage = ({ data }: MessageEvent<{ user?: unknown } | null>) => this.#tokens?.compare(data?.user);
+    }
+    this.#transport = new Transport(base, information, this.#tokens);
+    this.#page = new PageWatch({
+      active: () => {
+        if (this.#idle) {
+          this.#idle = false;
+          this.dispatchEvent(new Event('active'));
+        }
+        this.#lives.forEach(live => live.wake());
+      },
+      hidden: () => this.#lives.forEach(live => live.interrupt()),
+      returned: () => {
+        // The user may have signed out in another tab meanwhile.
+        this.#tokens?.check(times.tokenOnReturn);
+        this.#lives.forEach(live => live.wake());
+      },
+    });
+  }
+
+  /**
+   * Runs an operation and returns its result.
+   *
+   * The result is undefined in one rare case: an earlier attempt of the same call has done the work, but its result was
+   * too large to keep or belonged to a deleted record. Read the current state again.
+   */
+  async run<TResult = unknown>(name: string, input?: unknown, options: WorkOptions = {}): Promise<TResult | undefined> {
+    const result = await this.#work(`/operations/${checkName(name)}`, input, options, readResult);
+    return result as TResult | undefined;
+  }
+
+  /** Runs an operation that returns a file. Give the result to {@link saveFile}. */
+  async download(name: string, input?: unknown, options: CallOptions = {}): Promise<File> {
+    return this.#work(`/operations/${checkName(name)}`, input, options, readFile, '*/*');
+  }
+
+  /** Starts a job. A visitor who is not signed in gets a job with a key, which opens only this job. */
+  async startJob<TResult = unknown>(type: string, input?: unknown, options: WorkOptions = {}): Promise<Job<TResult>> {
+    return this.#work(`/jobs/${checkName(type)}`, input, options, async (response, key) => {
+      const { id } = await readRecord(response);
+      return this.job<TResult>(String(id), this.#visitor ? key : undefined);
+    });
+  }
+
+  /** A job that was started before. A visitor's job needs the key that {@link Client.startJob} returned with it. */
+  job<TResult = unknown>(id: string, key?: string): Job<TResult> {
+    return new Job(this, (request, limits, read) => this.#call(request, limits, read), id, key);
+  }
+
+  /** The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. */
+  async jobs(options: CallOptions = {}): Promise<JobState[]> {
+    const { items } = await this.#call({ path: '/jobs' }, options, readRecord);
+    return Array.isArray(items) ? (items as JobState[]) : [];
+  }
+
+  /** Calls the handlers whenever something that is followed changes. All calls of one page share one connection. */
+  follow(topics: Topics, handlers: FollowHandlers): Subscription {
+    if (this.#ended) {
+      throw this.#ended;
+    }
+    const jobs = (topics.jobs ?? []).map(job => (typeof job === 'string' ? this.job(job) : job));
+    const scopes = (topics.scopes ?? []).map(({ name, key }): Scope => ({ name: checkName(name), key: String(key) }));
+    const key = jobs.find(job => job.key !== undefined)?.key;
+    if (jobs.length + scopes.length === 0) {
+      throw new PortaqorError('invalid', 'There is nothing to follow.');
+    }
+    if ((key !== undefined || this.#visitor) && (key === undefined || jobs.length > 1 || scopes.length > 0)) {
+      throw new PortaqorError('invalid', 'A visitor follows one job with its key, and nothing else.');
+    }
+    return this.#live(key).follow(jobs.map(job => job.id), scopes, handlers);
+  }
+
+  /** Ends every call and subscription and removes all listeners. The client cannot be used afterwards. */
+  close(): void {
+    this.#ended ??= new PortaqorError('closed', 'The client is closed.');
+    this.#stop(this.#ended);
+    this.#page.close();
+    this.#tabs?.close();
+  }
+
+  #live(key: string | undefined): Live {
+    const name = key ?? '';
+    let live = this.#lives.get(name);
+    if (!live) {
+      const line = `events ${name}`;
+      live = new Live({
+        prepare: async signal => {
+          await this.#pace.turn(line, signal);
+          return key === undefined ? this.#tokens?.get(times.tokenForStream) : undefined;
+        },
+        ended: () => this.#pace.ended(line),
+        accepted: () => this.#pace.accepted(line),
+        open: (json, accept, signal) =>
+          this.#transport.send({ path: '/events', json, accept, jobKey: key }, signal),
+        readJob: async (id, signal) => {
+          await this.#pace.turn(`job ${id}`, signal);
+          return this.job(id, key).state({ signal });
+        },
+        hidden: () => this.#page.hidden,
+      });
+      this.#lives.set(name, live);
+    }
+    return live;
+  }
+
+  #work<T>(
+    path: string,
+    input: unknown,
+    { file, key, ...limits }: WorkOptions,
+    read: Read<T>,
+    accept?: string,
+  ): Promise<T> {
+    return this.#call({ path, json: JSON.stringify(input ?? {}), file, key, accept }, limits, read);
+  }
+
+  async #call<T>(request: Request, limits: CallOptions, read: Read<T>): Promise<T> {
+    if (this.#ended) {
+      throw this.#ended;
+    }
+    return this.#transport.call(request, limits, read);
+  }
+
+  #mayRenew(): boolean {
+    if (!this.#page.idle || [...this.#lives.values()].some(live => live.busy)) {
+      return true;
+    }
+    if (!this.#idle) {
+      this.#idle = true;
+      this.dispatchEvent(new Event('idle'));
+    }
+    return false;
+  }
+
+  /** The user has gone. Everything that belongs to the user stops, before the page can show it to the next one. */
+  #lose(error: PortaqorError): void {
+    if (this.#ended) {
+      return;
+    }
+    const other = error.code === 'other_user';
+    if (other) {
+      this.#ended = error;
+    }
+    this.#stop(error);
+    this.#tabs?.postMessage({ user: null });
+    this.dispatchEvent(new Event(other ? 'otheruser' : 'signedout'));
+  }
+
+  #stop(error: PortaqorError): void {
+    this.#tokens?.clear();
+    this.#transport.stop(error);
+    // Taken out first: what a page follows from its `onEnd` gets a connection of its own.
+    const lives = [...this.#lives.values()];
+    this.#lives.clear();
+    lives.forEach(live => live.end(error));
+  }
+}
+
+/** Creates the client of a page. Nothing is sent before the first call. */
+export function createClient(options: ClientOptions): Client {
+  return new Client(options);
+}
+
+function baseAddress({ url, site }: ClientOptions): string {
+  const { origin, pathname } = new URL(url);
+  return `${origin}${pathname.replace(/\/+$/, '')}/v1/${checkName(site)}`;
+}
+
+/** Names become part of the address, so nothing else than a registered form may get there. */
+function checkName(name: string): string {
+  if (!/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
+    throw new PortaqorError('invalid', 'A name has 1 to 63 characters: a to z, 0 to 9, dots and hyphens.');
+  }
+  return name;
+}
+
+/** Headers carry ASCII only, so every other character is written as a JSON escape. */
+function informationHeader(information: ClientOptions['information']): string | undefined {
+  if (information === undefined) {
+    return undefined;
+  }
+  const header = JSON.stringify(information).replace(
+    /[^\x20-\x7e]/g,
+    char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  if (header.length > 2048) {
+    throw new PortaqorError('invalid', 'The additional information is longer than 2 KB.');
+  }
+  return header;
+}

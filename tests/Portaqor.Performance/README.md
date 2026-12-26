@@ -1,0 +1,57 @@
+# Performance lab
+
+Measure Portaqor on fixed containers and compare the result with an accepted run. You need Docker and the .NET SDK of `global.json`.
+
+```bash
+dotnet run -c Release --project tests/Portaqor.Performance -- list                 # scenarios and settings
+dotnet run -c Release --project tests/Portaqor.Performance -- run smoke            # one scenario
+dotnet run -c Release --project tests/Portaqor.Performance -- run all              # every scenario
+dotnet run -c Release --project tests/Portaqor.Performance -- final                # the full runs and one report, about three hours
+dotnet run -c Release --project tests/Portaqor.Performance -- accept artifacts/performance/<time>-smoke.json
+dotnet run -c Release --project tests/Portaqor.Performance -- compare <result.json> [<other.json>]
+```
+
+`run` takes scenario settings as `name=value`, such as `rate=500 duration=10m instances=2`, and instance settings as `env.NAME=value`. Use
+`pg.NAME=value` for PostgreSQL. Results and container logs are in `artifacts/performance`.
+
+## Scenarios
+
+| Scenario | What it loads |
+| --- | --- |
+| `smoke` | Calls with and without Dataverse |
+| `calls`, `save` | Time that Portaqor adds to calls that read and save |
+| `platform-save` | PostgreSQL commits alone, to compare with `save` |
+| `throughput`, `scale` | The most calls of one, two and three instances |
+| `flood`, `greedy`, `slowservice` | Signed-in calls beside public calls, one busy contact or a slow service |
+| `overload`, `stress` | More load than the instance takes |
+| `jobstart`, `jobstart-nolisten` | Delay until a job starts |
+| `jobrate`, `jobstress` | Jobs at a fixed and a rising rate |
+| `bulk`, `bulk-pages` | A bulk job, alone and beside page calls |
+| `fairness` | A job of one portal behind 10,000 jobs of another |
+| `streams`, `streams-5000`, `streams-15000`, `streams-contacts`, `streams-stress` | Live updates |
+| `endurance` | One hour of mixed load on three instances with failures |
+
+`final` takes `only=calls,save` to pick runs and `rehearsal=true` for short times.
+
+## Pass or fail
+
+`run` fails when a value is more than 20% worse than in `accepted/<scenario>.json` (`margin=0.2`), when a value is missing, or when a target of the
+scenario is missed.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Passed |
+| 1 | A value is worse, or a target is missed |
+| 2 | It could not run, or `accept` refused |
+| 3 | The accepted run is from another machine or settings |
+
+Accept results only from a fixed, quiet machine. `accept` refuses a run disturbed by other programs, one of uncommitted code and one with `slow=`.
+
+## The same lab on Azure
+
+See [azure](azure/README.md).
+
+## A new scenario
+
+Add it to `Scenarios.cs` with a name, settings and a method that loads inside `containers.MeasureAsync` and adds values with `report.Add`.
+`Lab/Containers.cs` has the helpers. New operations and jobs go to `Roles/HostRole.cs`.

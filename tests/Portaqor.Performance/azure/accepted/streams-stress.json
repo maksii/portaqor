@@ -1,0 +1,890 @@
+{
+  "scenario": "streams-stress",
+  "time": "2026-12-26T00:32:20.0689247+00:00",
+  "commit": "201d4a4",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "5000",
+    "items": "1",
+    "payload": "2048",
+    "warmup": "0s",
+    "duration": "30s",
+    "sites": "1",
+    "streams": "5000",
+    "ramp": "500",
+    "follow": "item,news",
+    "settle": "0s",
+    "idle": "0s",
+    "share": "0.1",
+    "events": "0",
+    "fanout": "0s",
+    "news": "1s",
+    "lost": "",
+    "down": "30s",
+    "after": "60s",
+    "clients": "1",
+    "calls": "0",
+    "steps": "events:1000,2000,4000,8000,16000;news:500ms,250ms,100ms",
+    "step": "30s",
+    "recovery": "90s",
+    "extra": "200",
+    "cycles": "1"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 15652
+  },
+  "metrics": [
+    {
+      "name": "open.seconds",
+      "value": 10.3,
+      "unit": "s",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.open",
+      "value": 10871,
+      "unit": "requests",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dataverse.requests",
+      "value": 139428,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.ready",
+      "value": 5000,
+      "unit": "streams",
+      "better": "higher",
+      "target": 5000,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.failures",
+      "value": 0,
+      "unit": "streams",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "streams.refused",
+      "value": 0,
+      "unit": "answers",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.publishFailed",
+      "value": 0,
+      "unit": "events",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "total.resets",
+      "value": 0,
+      "unit": "resets",
+      "better": "lower",
+      "target": null,
+      "slack": 1,
+      "missesTarget": false
+    },
+    {
+      "name": "events.received",
+      "value": 15000,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "events.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "events.p50",
+      "value": -2,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "events.p95",
+      "value": 3,
+      "unit": "ms",
+      "better": "lower",
+      "target": 1000,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "events.p99",
+      "value": 10,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "events.max",
+      "value": 20,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-1000.received",
+      "value": 30100,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-1000.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-1000.p50",
+      "value": -1,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-1000.p95",
+      "value": 3,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-1000.p99",
+      "value": 8,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-1000.max",
+      "value": 19,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-2000.received",
+      "value": 60200,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-2000.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-2000.p50",
+      "value": 5,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-2000.p95",
+      "value": 22,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-2000.p99",
+      "value": 27,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-2000.max",
+      "value": 74,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-4000.received",
+      "value": 120000,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-4000.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-4000.p50",
+      "value": 24,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-4000.p95",
+      "value": 42,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-4000.p99",
+      "value": 53,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-4000.max",
+      "value": 83,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-8000.received",
+      "value": 240800,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-8000.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-8000.p50",
+      "value": 48,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-8000.p95",
+      "value": 86,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-8000.p99",
+      "value": 140,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-8000.max",
+      "value": 194,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-16000.received",
+      "value": 481600,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-16000.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-16000.p50",
+      "value": 6675,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-16000.p95",
+      "value": 11835,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-16000.p99",
+      "value": 12168,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-events-16000.max",
+      "value": 13089,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-events.received",
+      "value": 45050,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-events.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-events.p50",
+      "value": 7,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-events.p95",
+      "value": 16,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-events.p99",
+      "value": 21,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-events.max",
+      "value": 516,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-500ms.received",
+      "value": 305000,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-500ms.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-500ms.p50",
+      "value": 215,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-500ms.p95",
+      "value": 415,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-500ms.p99",
+      "value": 420,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-500ms.max",
+      "value": 612,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-250ms.received",
+      "value": 600000,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-250ms.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-250ms.p50",
+      "value": 9090,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-250ms.p95",
+      "value": 17586,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-250ms.p99",
+      "value": 18295,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-250ms.max",
+      "value": 18595,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-100ms.received",
+      "value": 1500000,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-100ms.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-100ms.p50",
+      "value": 45097,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-100ms.p95",
+      "value": 86463,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-100ms.p99",
+      "value": 90062,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "stress-news-100ms.max",
+      "value": 91058,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-news.received",
+      "value": 45050,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-news.missing",
+      "value": 0,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-news.p50",
+      "value": 11,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-news.p95",
+      "value": 17,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-news.p99",
+      "value": 25,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-news.max",
+      "value": 142,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "extra-events.received",
+      "value": 15092,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "extra-events.missing",
+      "value": 447,
+      "unit": "events",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "extra-events.p50",
+      "value": 9,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "extra-events.p95",
+      "value": 18,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 50,
+      "missesTarget": false
+    },
+    {
+      "name": "extra-events.p99",
+      "value": 23,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "extra-events.max",
+      "value": 735,
+      "unit": "ms",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-events.seconds",
+      "value": 0,
+      "unit": "s",
+      "better": "lower",
+      "target": 60,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "recovery-news.seconds",
+      "value": 0,
+      "unit": "s",
+      "better": "lower",
+      "target": 60,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream",
+      "value": 57.89,
+      "unit": "KB",
+      "better": "lower",
+      "target": null,
+      "slack": 5,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream.sockets",
+      "value": 0,
+      "unit": "KB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.stream.heap",
+      "value": 28,
+      "unit": "KB",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.before",
+      "value": 62,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.open",
+      "value": 345,
+      "unit": "MB",
+      "better": "lower",
+      "target": null,
+      "slack": 100,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.closed",
+      "value": 372,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "memory.closed.collected",
+      "value": 141,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "heap.left",
+      "value": 10.6,
+      "unit": "MB",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    }
+  ]
+}

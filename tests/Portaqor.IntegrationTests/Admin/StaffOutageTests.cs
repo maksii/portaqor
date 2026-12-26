@@ -1,0 +1,195 @@
+using System.Net;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Portaqor.Hosting;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+
+namespace Portaqor.IntegrationTests.Admin;
+
+public sealed class StaffOutageTests(PostgresFixture postgres)
+{
+    [Fact]
+    public async Task While_dataverse_is_away_staff_only_look_and_for_one_hour()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        site.Dataverse.Available = false;
+
+        // Within five minutes nobody asks Dataverse.
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(4));
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel")).Status);
+
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(6));
+        var (status, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        Assert.StartsWith("Not now: Dataverse does not answer", message, StringComparison.Ordinal);
+        Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
+        Assert.Equal("denied", (await site.Source.AuditAsync("job.retry")).Outcome);
+
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(59));
+        var (look, _, text) = await browser.OpenAsync("/admin/jobs");
+        Assert.Equal(HttpStatusCode.OK, look);
+        Assert.Contains("FA1K-ED01", text, StringComparison.Ordinal);
+        Assert.Contains("nothing can be changed right now", text, StringComparison.Ordinal);
+
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(61));
+        (look, _, text) = await browser.OpenAsync("/admin/jobs");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, look);
+        Assert.DoesNotContain("FA1K-ED01", text, StringComparison.Ordinal);
+
+        // Nobody new comes in.
+        site.Provider.Person = StaffSite.Vik;
+        var other = site.Browser();
+        (look, _, text) = await other.OpenAsync("/admin");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, look);
+        Assert.Contains("Nobody new can sign in", text, StringComparison.Ordinal);
+        Assert.Null(other.Session);
+
+        // The session is still there when Dataverse is back. Another instance does not wait for the pause of this one.
+        site.Dataverse.Available = true;
+        await using var second = await site.Product.StartAnotherAsync();
+        var later = site.Browser(second);
+        later.Session = browser.Session;
+        Assert.Equal(HttpStatusCode.OK, (await later.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry")).Status);
+    }
+
+    /// <summary>Ending a session needs the database only. Somebody who leaves a shared computer must be able to, whatever else is away.</summary>
+    [Fact]
+    public async Task Staff_can_sign_out_however_long_dataverse_is_away()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        site.Dataverse.Available = false;
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(61));
+        var session = browser.Session;
+
+        // A page that is loaded again offers it too.
+        var (look, _, text) = await browser.OpenAsync("/admin/jobs");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, look);
+        Assert.Contains("data-post=\"/admin/api/sign-out\"", text, StringComparison.Ordinal);
+
+        Assert.Equal((HttpStatusCode.OK, "You are signed out."), await browser.PostAsync("/admin/api/sign-out"));
+
+        Assert.Equal(0, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.staff_session"));
+        site.Dataverse.Available = true;
+        await using var second = await site.Product.StartAnotherAsync();
+        var later = site.Browser(second);
+        later.Session = session;
+        Assert.Equal(HttpStatusCode.Redirect, (await later.GetAsync("/admin/jobs")).StatusCode);
+        // A visitor without a session is offered nothing.
+        site.Dataverse.Available = false;
+        (_, _, text) = await site.Browser().OpenAsync("/admin");
+        Assert.DoesNotContain("/admin/api/sign-out", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Without_the_database_every_address_says_so_and_nothing_changes()
+    {
+        SwitchedDatabase? database = null;
+        await using var site = await StaffSite.StartAsync(
+            postgres, services: services => services.AddSingleton<IDatabase>(provider => database = new SwitchedDatabase(provider.GetRequiredService<PostgresDatabase>())));
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        database!.IsAway = true;
+
+        var (status, _, text) = await browser.OpenAsync("/admin/jobs");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        Assert.Contains("the database or Dataverse does not answer", text, StringComparison.Ordinal);
+        var (refused, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused);
+        Assert.Contains("Nothing was changed", message, StringComparison.Ordinal);
+        (status, _, text) = await site.Browser().OpenAsync("/admin/sign-in");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        Assert.Contains("Nobody new can sign in", text, StringComparison.Ordinal);
+
+        database.IsAway = false;
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel")).Status);
+    }
+
+    [Fact]
+    public async Task Before_the_start_is_checked_nothing_opens()
+    {
+        await using var site = await StaffSite.StartAsync(postgres, services: services => services.AddSingleton<IStartupCheck, EndlessCheck>());
+        var browser = site.Browser();
+
+        var (status, address, text) = await browser.OpenAsync("/admin/jobs");
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "/admin/jobs"), (status, address.AbsolutePath));
+        Assert.Contains("Not available right now", text, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await browser.OpenAsync("/admin/sign-in")).Status);
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "Portaqor is still starting. Try again in a moment."), await browser.PostAsync("/admin/api/sign-out"));
+        // The page that says so has its style.
+        Assert.Equal(HttpStatusCode.OK, (await browser.OpenAsync("/admin/assets/staff.css")).Status);
+    }
+
+    [Fact]
+    public async Task A_role_that_was_taken_away_ends_the_session_after_five_minutes()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var user = site.Dataverse.Rows("systemuser").Single(row => row["azureactivedirectoryobjectid"] is Guid id && id == StaffSite.Ana.ObjectId).Id;
+        site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Admin").Id);
+        site.Dataverse.Link("systemuserroles_association", user, site.Dataverse.Role("Portaqor Viewer").Id);
+
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(5.1));
+        Assert.Equal(HttpStatusCode.Forbidden, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel")).Status);
+        Assert.Equal("viewer", await site.Source.ScalarAsync<string>("SELECT role FROM portaqor.staff_session"));
+
+        site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Viewer").Id);
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(5.1));
+        Assert.Equal(HttpStatusCode.Redirect, (await browser.GetAsync("/admin/jobs")).StatusCode);
+        Assert.Equal(0, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.staff_session"));
+    }
+
+    /// <summary>Dataverse has said that the person has no role. That the database cannot delete the session then changes nothing about it.</summary>
+    [Fact]
+    public async Task A_person_without_a_role_sees_nothing_while_the_session_cannot_be_deleted()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var user = site.Dataverse.Rows("systemuser").Single(row => row["azureactivedirectoryobjectid"] is Guid id && id == StaffSite.Ana.ObjectId).Id;
+        site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Admin").Id);
+        // As a full disk refuses it.
+        await using (var full = site.Source.CreateCommand("""
+            CREATE FUNCTION portaqor.disk_full() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION USING ERRCODE = '53100'; END $$;
+            CREATE TRIGGER disk_full BEFORE DELETE ON portaqor.staff_session FOR EACH ROW EXECUTE FUNCTION portaqor.disk_full()
+            """))
+            await full.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(6));
+
+        var (status, _, text) = await browser.OpenAsync("/admin/jobs");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        Assert.DoesNotContain("FA1K-ED01", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>The real one until somebody switches it off.</summary>
+    private sealed class SwitchedDatabase(PostgresDatabase database) : IDatabase
+    {
+        public bool IsAway { get; set; }
+
+        public NpgsqlDataSource Source => IsAway ? throw Away() : database.Source;
+
+        public NpgsqlDataSource Unprepared => IsAway ? throw Away() : database.Unprepared;
+
+        public bool IsAvailable => !IsAway && database.IsAvailable;
+
+        public ValueTask<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken) => IsAway ? throw Away() : database.OpenAsync(cancellationToken);
+
+        private static PortaqorException Away() => new(ErrorCode.Unavailable, "PostgreSQL cannot be reached.");
+    }
+
+    private sealed class EndlessCheck : IStartupCheck
+    {
+        public int Order => 60;
+
+        public Task CheckAsync(StartupReport report, CancellationToken cancellationToken)
+        {
+            report.Waiting("Something is not there yet.");
+            return Task.CompletedTask;
+        }
+    }
+}

@@ -1,0 +1,103 @@
+# Azure reference deployment
+
+Deploy a host to Azure Container Apps with Azure Database for PostgreSQL, Key Vault, managed identities and Application
+Insights. The templates run the sample host of `samples/Sample.Host` with its sign-in settings.
+
+| Part | Template |
+| --- | --- |
+| Virtual network; PostgreSQL 18 with private access only | `infrastructure.bicep` |
+| Key Vault; identities `pages`, `jobs` (the two application users) and `host` | `infrastructure.bicep` |
+| Container Apps environment, Log Analytics, Application Insights | `infrastructure.bicep` |
+| Container app with HTTPS, and a job that upgrades the database | `app.bicep` |
+| Alerts to an e-mail address | `alerts.bicep` |
+
+## Deploy
+
+You need the Azure CLI. The steps change your subscription and your Dataverse.
+
+1. Write `infrastructure.local.bicepparam` in this folder. Git ignores it. Use passwords of letters and digits, at least
+   16 characters.
+
+   ```bicep
+   using 'infrastructure.bicep'
+   param name = 'portaqor'
+   param databaseAdminPassword = readEnvironmentVariable('DATABASE_ADMIN_PASSWORD')
+   param databaseServicePassword = readEnvironmentVariable('DATABASE_SERVICE_PASSWORD')
+   ```
+
+   ```sh
+   az deployment group create --resource-group <group> --parameters infrastructure.local.bicepparam
+   ```
+
+2. Import [the solution](../dataverse-solution/README.md) into Dataverse, and create an
+   [application user](https://learn.microsoft.com/power-platform/admin/manage-application-users#create-an-application-user)
+   for each of the outputs `pagesClientId` and `jobsClientId`, with the role `Portaqor Service`.
+3. Register an app in Entra ID for staff, with the redirect address `<url>/admin/signin-oidc`, and give staff their roles.
+4. Put every secret that your settings name into the vault (output `vaultName`): portal public keys, staff certificate,
+   caller key hashes, webhook secrets. You need the role "Key Vault Secrets Officer".
+5. Build the image with [deploy/Dockerfile](../Dockerfile), push it to your registry and give the identity `host` (output
+   `hostPrincipalId`) the role `AcrPull`.
+6. Copy [example.bicepparam](example.bicepparam) to `app.local.bicepparam`, fill it in and deploy:
+
+   ```sh
+   az deployment group create --resource-group <group> --parameters app.local.bicepparam
+   ```
+
+7. Create the database tables, and read the job's log:
+
+   ```sh
+   az containerapp job start --resource-group <group> --name portaqor-upgrade
+   ```
+
+8. Open `<url>/health/ready`, `<url>/health/dependencies` and `<url>/admin`.
+9. Add the backend's address to the portals, and each portal's origin to the settings.
+
+## A new version
+
+Read [Upgrade](../../docs/guides/upgrade.md) first.
+
+1. Note the time, the point to [restore to](../../docs/guides/upgrade.md#going-back).
+2. Build and push the image under a new tag.
+3. If `infrastructure.bicep` changed, deploy it with the same passwords.
+4. In `app.local.bicepparam`, set `upgradeImage` to the new image, leave `image`, and deploy.
+5. Start the job (step 7) and wait until it has succeeded.
+6. Set `image` to the new image and deploy. Done when the only revision is the new one and it is healthy:
+
+   ```sh
+   az containerapp revision list --resource-group <group> --name portaqor-host
+   ```
+
+A new secret value reaches the app within 30 minutes, or at once with `az containerapp revision restart`.
+
+## Check a deployment
+
+```bash
+node deploy/azure/smoke.mjs url=https://<service> origin=https://<portal> site=<site> case-number=<number> postcode=<postcode>
+```
+
+The head of `smoke.mjs` says what it needs.
+
+## Estimate the cost
+
+Enter these into the [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/):
+
+| Resource | Quantity |
+| --- | --- |
+| Container Apps | Instances, `cpu`, `memory`, all hours of the month, requests |
+| PostgreSQL | Compute hours (twice with `highAvailability`), storage, extra backup storage |
+| Log Analytics and Application Insights | Gigabytes per month, extra days of retention |
+| Key Vault | Secret reads |
+| Alerts, registry, private DNS zone, outbound data | One rule or item each; data sent |
+
+Measure requests and log volume for a week.
+
+## Choices to revisit
+
+- The defaults, `Standard_B2s` and 0.5 vCPU with 1 GiB, are for a start. Keep instances × 50 connections below
+  `max_connections`.
+- For availability, set `minReplicas = 2` and `highAvailability = true` (not on Burstable).
+- Container Apps ends a request after [240 seconds](https://learn.microsoft.com/azure/container-apps/ingress-overview).
+  Keep `Portaqor:Live:StreamDuration` (200 seconds) below it.
+- Key Vault has a public address, protected by Entra ID.
+- Temporary files can stay in database backups for `backupRetentionDays`.
+- Product metrics are not sent to Application Insights. Add an exporter in your host if you need them.

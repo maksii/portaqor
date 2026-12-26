@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="stylesheet" href="/sample.css">
+    <script type="module" src="/sample-status.js"></script>
+  </head>
+  <body data-backend="{{ settings['Sample/BackendUrl'] | escape }}" data-site="{{ settings['Sample/SiteKey'] | escape }}">
+    {% include 'Sample header' %}
+    <main>
+      <h1>Status of a case</h1>
+      <p>You do not need to sign in. You find the number and the postcode in your letter.</p>
+      <form id="status-form">
+        <label>Case number <input name="caseNumber" required maxlength="20" autocomplete="off"></label>
+        <label>Postcode <input name="postcode" required maxlength="12" autocomplete="postal-code"></label>
+        <label>Type the word "person" <input name="captcha" required maxlength="20" autocomplete="off"></label>
+        <button>Show the status</button>
+        <button type="button" id="report">Create a report</button>
+      </form>
+      <p id="message" role="status"></p>
+    </main>
+  </body>
+</html>

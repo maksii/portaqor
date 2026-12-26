@@ -1,0 +1,861 @@
+using System.Collections.Frozen;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using Cronos;
+using Portaqor.Configuration;
+using Portaqor.Files;
+
+namespace Portaqor.Definitions;
+
+/// <summary>
+/// Judges everything that was registered and makes the immutable definitions. It never stops at the first mistake: every problem
+/// names its registration. What needs the metadata of Dataverse is checked later by the startup checks of Threshold.
+/// </summary>
+internal sealed partial class RegistrationsBuilder
+{
+    private static readonly TimeSpan OneHour = TimeSpan.FromHours(1);
+
+    private readonly PortaqorBuilder _registered;
+    private readonly PortaqorSettings _settings;
+    private readonly SiteRegistry _sites;
+    private readonly List<string> _problems;
+    private readonly Dictionary<string, StampDefinition> _stamps = new(StringComparer.Ordinal);
+    private readonly Dictionary<Type, InputContract?> _inputs = [];
+    private readonly Dictionary<Type, OutputContract?> _outputs = [];
+    private readonly IServiceProvider _services;
+
+    private RegistrationsBuilder(
+        PortaqorBuilder registered, PortaqorSettings settings, SiteRegistry sites, IServiceProvider services, List<string> problems)
+    {
+        _registered = registered;
+        _settings = settings;
+        _sites = sites;
+        _services = services;
+        _problems = problems;
+    }
+
+    /// <summary>With new problems the result is incomplete and must not be used.</summary>
+    /// <remarks><c>services</c>: For consumer validation attributes in the input of a schedule.</remarks>
+    public static Registrations Build(
+        PortaqorBuilder registered, PortaqorSettings settings, SiteRegistry sites, IServiceProvider services, List<string> problems) =>
+        new RegistrationsBuilder(registered, settings, sites, services, problems).Build();
+
+    private Registrations Build()
+    {
+        if (_registered.TokenSources.Count != 1) _problems.Add("DataverseToken must be called exactly once: it supplies the sign-in to Dataverse.");
+        if (_registered.HasAdmin && _settings.Admin is null) _problems.Add("Portaqor:Admin is required, because the staff page was added with AddAdmin.");
+        foreach (var stamp in _registered.Stamps) Stamp(stamp);
+
+        var operations = new Dictionary<string, OperationDefinition>(StringComparer.Ordinal);
+        var jobs = new Dictionary<string, JobDefinition>(StringComparer.Ordinal);
+        var files = new Dictionary<string, FilesDefinition>(StringComparer.Ordinal);
+        foreach (var draft in _registered.Calls)
+        {
+            var before = _problems.Count;
+            Name(draft.Label, draft.Name);
+            Report(draft.Label, draft.Problems);
+            switch (draft.Kind)
+            {
+                case DraftKind.Operation when Operation(draft) is { } operation && _problems.Count == before:
+                    Add(operations, operation.Name, operation, operation.Label);
+                    break;
+                case DraftKind.Job when Job(draft) is { } job && _problems.Count == before:
+                    Add(jobs, job.Name, job, job.Label);
+                    break;
+                case DraftKind.Files when Files(draft, operations) is { } notes && _problems.Count == before:
+                    Add(files, notes.Name, notes, draft.Label);
+                    break;
+            }
+        }
+
+        // Repeated names are also found among registrations that have other problems.
+        foreach (var twice in _registered.Calls.GroupBy(draft => (draft.Kind, draft.Name)).Where(group => group.Count() > 1))
+            _problems.Add($"{twice.First().Label} is registered {twice.Count()} times.");
+        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null))
+        {
+            if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
+        }
+
+        var scopes = Collect(_registered.Scopes, Scope, scope => scope.Name, "scope");
+        var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, scopes), message => message.Name, "message");
+        Once(messages.Values, message => message.Content.Type, message => $"message {message.Name}");
+        var states = Collect(_registered.States, state => State(state.Name, state.Type, state.Scope, state.ExpiresAfter, scopes), state => state.Name, "state");
+        var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn), service => service.Name, "service");
+        Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
+        var callers = Collect(_registered.Callers, Caller, caller => caller.Name, "caller");
+        Unregistered("Callers", _settings.Callers.Keys, _registered.Callers.Select(caller => caller.Name));
+        var webhooks = Collect(_registered.Webhooks, webhook => Webhook(webhook.Type, webhook.Payload), webhook => webhook.Type, "webhook");
+        Once(webhooks.Values, webhook => webhook.Content.Type, webhook => $"webhook {webhook.Type}");
+        Endpoints();
+        var schedules = Collect(_registered.Schedules, schedule => Schedule(schedule, jobs), schedule => schedule.Name, "schedule");
+        var catchUps = Collect(_registered.CatchUps, catchUp => CatchUp(catchUp, schedules), catchUp => catchUp.Name, "catch-up");
+        var information = Collect(_registered.InformationFields, field => Information(field.Name, field.MaxLength, field.Pattern, field.MayContainIds), field => field.Name, "additional information");
+        AccessPaths();
+
+        return new Registrations
+        {
+            Operations = Freeze(operations),
+            Jobs = Freeze(jobs),
+            Scopes = Freeze(scopes),
+            Messages = Freeze(messages),
+            MessagesByType = messages.Values.DistinctBy(message => message.Content.Type).ToFrozenDictionary(message => message.Content.Type),
+            States = Freeze(states),
+            Callers = Freeze(callers),
+            Services = Freeze(services),
+            WebhooksByType = webhooks.Values.DistinctBy(webhook => webhook.Content.Type).ToFrozenDictionary(webhook => webhook.Content.Type),
+            Schedules = Freeze(schedules),
+            CatchUps = Freeze(catchUps),
+            Files = Freeze(files),
+            AccessPaths = _settings.AccessPaths.ToFrozenDictionary(StringComparer.Ordinal),
+            Information = Freeze(information),
+            Stamps = Freeze(_stamps),
+            GetDataverseToken = _registered.TokenSources.FirstOrDefault() ?? ((_, _) => throw new InvalidOperationException("DataverseToken was not called.")),
+        };
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Operations, jobs, files
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    private OperationDefinition? Operation(CallDraft draft)
+    {
+        if (!Common(draft, out var parts)) return null;
+        var label = draft.Label;
+        if (draft.ReadOnly && (draft.Writes.Count + draft.Lookups.Count + draft.Links.Count > 0
+            || (draft.Privilege & (Privilege.Create | Privilege.Write | Privilege.Delete)) != 0))
+            _problems.Add($"{label}: ReadOnly does not fit columns, links or privileges that change something.");
+        if (draft.ExpectsVersion is not null && draft.Target is not TargetKind.Record) _problems.Add($"{label}: ExpectsVersion needs OnRecord with the field that holds the ID.");
+        if (draft.PublicLimits is not null && draft.TimeLimit is not null) _problems.Add($"{label}: a public operation takes its time limit from PublicLimits. Remove TimeLimit.");
+        return new OperationDefinition
+        {
+            Name = draft.Name,
+            Sites = parts.Sites,
+            Data = parts.Data,
+            RecordId = draft.RecordId,
+            MaxDecisionAge = draft.MaxDecisionAge ?? _settings.MaxDecisionAge,
+            BodyLimit = parts.BodyLimit,
+            PerMinute = draft.PerMinute ?? _settings.Limits.PerMinute,
+            TimeLimit = draft.PublicLimits is { } limits ? TimeSpan.FromSeconds(limits.Seconds) : draft.TimeLimit ?? _settings.Limits.Duration,
+            AuditRequired = draft.AuditRequired,
+            Public = parts.Public,
+            File = parts.File,
+            Logs = draft.Logs,
+            Input = parts.Input,
+            Result = parts.Result,
+            Handler = draft.Handler!,
+            ReadOnly = draft.ReadOnly,
+            ExpectsVersion = draft.ExpectsVersion,
+        };
+    }
+
+    private JobDefinition? Job(CallDraft draft)
+    {
+        if (!Common(draft, out var parts)) return null;
+        var label = draft.Label;
+        if (draft.ResultType == typeof(OutgoingFile)) _problems.Add($"{label}: a job cannot return a file. Write it to a note, or offer an operation that returns it.");
+        if (draft.ExpectsVersion is not null) _problems.Add($"{label}: ExpectsVersion is only for operations, because a job runs later.");
+        if (draft.PublicLimits is not null && !draft.StartableByPages) _problems.Add($"{label}: Public needs StartableByPages.");
+        if (parts.File is { } file && file.MaxBytes > _settings.Files.MaxMb * 1024L * 1024L) _problems.Add($"{label}: AcceptsFile allows more than Portaqor:Files:MaxMb ({_settings.Files.MaxMb} MB).");
+        if (draft.Version < 1) _problems.Add($"{label}: the version must be 1 or more.");
+        if (draft.Attempts < 1) _problems.Add($"{label}: Attempts must be 1 or more.");
+        if (draft.AtMost < 1) _problems.Add($"{label}: AtMost must be 1 or more.");
+        var versions = draft.Converters.Select(converter => converter.Version).ToList();
+        if (versions.Distinct().Count() != versions.Count || versions.Any(version => version < 1 || version >= draft.Version)
+            || (versions.Count > 0 && versions.Min() != draft.Version - versions.Count))
+            _problems.Add($"{label}: FromVersion must cover each older version once, without a gap up to version {draft.Version - 1}.");
+
+        var inputs = new Dictionary<string, JobInputDefinition>(StringComparer.Ordinal);
+        foreach (var (name, type, rule) in draft.Inputs)
+        {
+            var inputLabel = $"{label}, input {name}";
+            Name(inputLabel, name);
+            JobRule(inputLabel, rule, draft);
+            if (Input(inputLabel, type) is { } contract)
+                Add(inputs, name, new JobInputDefinition(name, contract, parts.Data.For(inputLabel, rule ?? Rule.Owner(), parts.Data.Named)), inputLabel);
+        }
+
+        JobRule($"{label}, Watch", draft.Watch, draft);
+        JobRule($"{label}, Cancel", draft.Cancel, draft);
+        return new JobDefinition
+        {
+            Name = draft.Name,
+            Sites = parts.Sites,
+            Data = parts.Data,
+            RecordId = draft.RecordId,
+            MaxDecisionAge = draft.MaxDecisionAge ?? _settings.MaxDecisionAge,
+            BodyLimit = parts.BodyLimit,
+            PerMinute = draft.PerMinute ?? _settings.Limits.PerMinute,
+            TimeLimit = draft.TimeLimit ?? OneHour,
+            AuditRequired = draft.AuditRequired,
+            Public = parts.Public,
+            File = parts.File,
+            Logs = draft.Logs,
+            Input = parts.Input,
+            Result = parts.Result,
+            Handler = draft.Handler!,
+            Version = draft.Version,
+            Converters = draft.Converters.DistinctBy(converter => converter.Version).ToFrozenDictionary(converter => converter.Version, converter => converter.Convert),
+            StartableByPages = draft.StartableByPages,
+            Watch = parts.Data.For($"{label}, Watch", draft.Watch ?? Rule.Owner(), parts.Data.Table is null ? Privilege.None : Privilege.Read),
+            Cancel = parts.Data.For($"{label}, Cancel", draft.Cancel ?? Rule.Owner(), parts.Data.Named),
+            Inputs = Freeze(inputs),
+            MaxFailures = draft.Attempts ?? 5,
+            AtMost = draft.AtMost,
+            SharedWith = OtherSites(label, draft.SharedWith, parts.Sites),
+        };
+    }
+
+    /// <summary>Watching, cancelling and answering. A row rule needs the row of the job.</summary>
+    private void JobRule(string label, Rule? rule, CallDraft draft)
+    {
+        if (rule is null) return;
+        if (draft.Target is TargetKind.List or TargetKind.Create && (rule.Contains<BaselineRule>() || rule.Contains<PathRule>()))
+            _problems.Add($"{label}: Baseline and Path need one record, and this job has none. Use Owner, Roles, SignedIn, Systems or Custom.");
+        else RuleFits(label, rule, draft.Target ?? TargetKind.None, draft.Table, ownerAllowed: true);
+    }
+
+    private FilesDefinition? Files(CallDraft draft, Dictionary<string, OperationDefinition> operations)
+    {
+        var label = draft.Label;
+        var table = Table(label, draft.Table, "table");
+        var sites = Sites(label, draft.Sites);
+        RuleRequired(label, "Allow", draft.Rule);
+        RuleRequired(label, "Notes", draft.Notes);
+        if (draft.Rule is { } rule) RuleFits(label, rule, TargetKind.Record, draft.Table);
+        if (draft.Actions is FileActions.None) _problems.Add($"{label}: Can is required: name the actions that exist.");
+        var file = File(label, "Accepts", draft.File);
+        if ((draft.Actions & (FileActions.Upload | FileActions.Replace)) != 0 && draft.File is null) _problems.Add($"{label}: Accepts is required for upload and replace.");
+        Limits(label, draft);
+        var byPortal = draft.Notes is BaselineRule;
+        if (draft.Notes is { } notes)
+        {
+            if (!byPortal && notes.Contains<BaselineRule>()) _problems.Add($"{label}: Notes takes Rule.Baseline() alone, or a rule without it. The portal's permissions are about notes, every other rule is about the record.");
+            else if (!byPortal) RuleFits($"{label}, Notes", notes, TargetKind.Record, draft.Table);
+        }
+
+        if (table is null || draft.Rule is null || draft.Notes is null) return null;
+        var actions = Enum.GetValues<FileActions>().Where(action => action is not (FileActions.None or FileActions.All) && draft.Actions.HasFlag(action)).ToList();
+        var definition = new FilesDefinition
+        {
+            Name = draft.Name,
+            Table = table,
+            NotesByPortal = byPortal,
+            Notes = actions.ToFrozenDictionary(action => action, action => NoteRules($"{label}, Notes", action, draft.Notes, table, byPortal)),
+            File = file,
+        };
+        foreach (var action in actions)
+        {
+            var operation = FileOperationDefinitions.Create(definition, action, draft, sites, _settings);
+            Name(operation.Label, operation.Name);
+            Add(operations, operation.Name, operation, operation.Label);
+        }
+
+        return definition;
+    }
+
+    private static DataRules NoteRules(string label, FileActions action, Rule rule, string table, bool byPortal)
+    {
+        var reads = action is FileActions.List or FileActions.Download;
+        if (!byPortal) return new DataRules { Label = label, Rule = rule, Target = TargetKind.Record, Table = table, Named = reads ? Privilege.Read : Privilege.Write };
+        return new DataRules
+        {
+            Label = label,
+            Rule = rule,
+            Target = action switch { FileActions.List => TargetKind.List, FileActions.Upload => TargetKind.Create, _ => TargetKind.Record },
+            Table = DataRules.Notes,
+            Reads = action is FileActions.Upload ? [] : NoteColumns.Reads,
+            Writes = action is FileActions.Upload or FileActions.Replace ? NoteColumns.Writes : [],
+            Under = action is FileActions.Upload ? new UnderRule("objectid", table, input => ((FileUploadInput)input).RecordId) : null,
+            Named = action switch
+            {
+                FileActions.Upload => Privilege.Create,
+                FileActions.Replace => Privilege.Read | Privilege.Write,
+                FileActions.Delete => Privilege.Read | Privilege.Delete,
+                _ => Privilege.Read,
+            },
+        };
+    }
+
+    private sealed record Parts(
+        FrozenSet<SiteRuntime> Sites, DataRules Data, int BodyLimit, PublicRule? Public, FileRule? File, InputContract Input, OutputContract Result);
+
+    private bool Common(CallDraft draft, out Parts parts)
+    {
+        var label = draft.Label;
+        var sites = Sites(label, draft.Sites);
+        var target = draft.Target ?? TargetKind.None;
+        if (draft.Target is null) _problems.Add($"{label}: say what it is about with OnRecord, OnList, OnCreate or WithoutRecord.");
+        if (draft.Handler is null) _problems.Add($"{label}: Handle is required.");
+        RuleRequired(label, "Allow", draft.Rule);
+        if (draft.Target is TargetKind.None && string.IsNullOrWhiteSpace(draft.Reason)) _problems.Add($"{label}: WithoutRecord needs a reason.");
+        if (target is not TargetKind.None) Table(label, draft.Table, "table");
+        if (draft.Rule is { } rule)
+        {
+            RuleFits(label, rule, target, draft.Table);
+            if (draft.PublicLimits is not null && rule.SelfAndParts().Any(part => part is BaselineRule or PathRule or RolesRule or SignedInRule))
+                _problems.Add($"{label}: a public registration can use only Custom and Systems rules, because nothing is known about a visitor.");
+            if (draft.PublicLimits is not null && !rule.Contains<CustomRule>()) _problems.Add($"{label}: a public registration needs a Custom rule.");
+        }
+
+        Columns(draft, target);
+        var publicRule = Public(draft);
+        var file = File(label, "AcceptsFile", draft.File);
+        Limits(label, draft);
+        var input = Input(label, draft.InputType);
+        var result = Output(label, draft.ResultType);
+        parts = null!;
+        if (draft.Rule is null || draft.Handler is null || input is null || result is null) return false;
+        parts = new Parts(
+            sites,
+            new DataRules
+            {
+                Label = label,
+                Rule = draft.Rule,
+                Target = target,
+                Table = draft.Table,
+                Reason = draft.Reason,
+                Named = draft.Privilege,
+                Reads = Set(draft.Reads),
+                ReadsFrom = draft.ReadsFrom.Where(entry => entry.Table is not null).GroupBy(entry => entry.Table)
+                    .ToFrozenDictionary(group => group.Key, group => Set(group.Select(entry => entry.Column)), StringComparer.Ordinal),
+                Writes = Set(draft.Writes),
+                Lookups = [.. draft.Lookups.Select(link => new LinkRule(link.Name, link.Table, link.Id, link.Rule ?? draft.Rule))],
+                Links = [.. draft.Links.Select(link => new LinkRule(link.Name, link.Table, link.Id, link.Rule ?? draft.Rule))],
+                ChangesAccess = Set(draft.ChangesAccess),
+                DeletesChildRows = draft.DeletesChildRows,
+                Under = draft.Under,
+            },
+            (draft.PublicLimits?.BodyKb ?? draft.BodyKb ?? _settings.Limits.BodyKb) * 1024,
+            publicRule,
+            file,
+            input,
+            result);
+        return true;
+    }
+
+    private static FrozenSet<string> Set(IEnumerable<string> names) => names.Where(name => name is not null).ToFrozenSet(StringComparer.Ordinal);
+
+    private void Columns(CallDraft draft, TargetKind target)
+    {
+        var label = draft.Label;
+        if (target is TargetKind.None)
+        {
+            if (draft.Reads.Count + draft.ReadsFrom.Count + draft.Writes.Count + draft.Lookups.Count + draft.Links.Count + draft.ChangesAccess.Count > 0
+                || draft.DeletesChildRows || draft.Under is not null)
+                _problems.Add($"{label}: columns, lookups and links need a table. WithoutRecord has none.");
+            return;
+        }
+
+        if (target is TargetKind.Record or TargetKind.FoundRecord)
+        {
+            if (draft.Privilege is Privilege.None) _problems.Add($"{label}: OnRecord needs a privilege.");
+            if (draft.Privilege.HasFlag(Privilege.Create)) _problems.Add($"{label}: OnRecord is about an existing row. Use OnCreate for new ones.");
+        }
+
+        if (target is TargetKind.FoundRecord && draft.Rule?.Contains<CustomRule>() == false) _problems.Add($"{label}: OnRecord without an ID field needs a Custom rule that finds the row.");
+        var table = draft.Table;
+        foreach (var column in draft.Reads.Concat(draft.Writes).Concat(draft.Rule?.SelfAndParts().OfType<CustomRule>().SelectMany(custom => custom.DecidesBy) ?? [])) Column(label, table, column);
+        foreach (var (joined, column) in draft.ReadsFrom)
+        {
+            if (Table(label, joined, "joined table", isJoined: true) is null) continue;
+            Column(label, joined, column);
+            if (ProtectedNames.IsStaffTable(joined) && !ProtectedNames.IsStaffName(joined, column)) _problems.Add($"{label}: only the name of '{joined}' can be read.");
+        }
+
+        var changes = draft.Privilege & (Privilege.Write | Privilege.Create);
+        if (draft.Writes.Count + draft.Lookups.Count > 0 && changes == Privilege.None) _problems.Add($"{label}: Writes and Lookup need Privilege.Write or OnCreate.");
+        if (draft.Links.Count > 0 && !draft.Privilege.HasFlag(Privilege.Write)) _problems.Add($"{label}: Links needs OnRecord with Privilege.Write.");
+        if (draft.DeletesChildRows && !draft.Privilege.HasFlag(Privilege.Delete)) _problems.Add($"{label}: DeletesChildRows needs Privilege.Delete.");
+        foreach (var link in draft.Lookups)
+        {
+            Column(label, table, link.Name);
+            if (draft.Writes.Contains(link.Name)) _problems.Add($"{label}: '{link.Name}' is in Writes and in Lookup. A lookup belongs only in Lookup.");
+        }
+
+        foreach (var link in draft.Lookups.Concat(draft.Links))
+        {
+            Table(label, link.Table, "linked table");
+            if (link.Rule is { } rule) RuleFits($"{label}, link {link.Name}", rule, TargetKind.Record, link.Table);
+            else if (draft.Rule is { } own && link.Table is not null) RuleFits($"{label}, link {link.Name} (rule of the {draft.Kind.ToString().ToLowerInvariant()})", own, TargetKind.Record, link.Table);
+        }
+
+        foreach (var twice in draft.Lookups.GroupBy(link => (link.Name, link.Table)).Concat(draft.Links.GroupBy(link => (link.Name, link.Table))).Where(group => group.Count() > 1))
+            _problems.Add($"{label}: '{twice.Key.Name}' to '{twice.Key.Table}' is declared twice.");
+        foreach (var link in draft.Links.Where(link => !Names.IsRelationship(link.Name))) _problems.Add($"{label}: '{link.Name}' is not the name of a relationship.");
+        foreach (var name in draft.ChangesAccess.Where(name => !draft.Writes.Contains(name) && draft.Lookups.All(link => link.Name != name) && draft.Links.All(link => link.Name != name)))
+            _problems.Add($"{label}: ChangesAccess names '{name}', which is not in Writes, Lookup or Links.");
+        if (draft.Under is { } under)
+        {
+            Column(label, table, under.Column);
+            Table(label, under.Table, "parent table");
+            if (draft.Writes.Contains(under.Column) || draft.Lookups.Any(link => link.Name == under.Column)) _problems.Add($"{label}: '{under.Column}' is set by Under. Remove it from Writes and Lookup.");
+        }
+
+        if (table is not null && _stamps.TryGetValue(table, out var stamp))
+        {
+            foreach (var column in new[] { stamp.OnCreate, stamp.OnUpdate }.OfType<string>().Where(column => draft.Writes.Contains(column) || draft.Lookups.Any(link => link.Name == column) || draft.Under?.Column == column))
+                _problems.Add($"{label}: '{column}' is filled by StampOriginator and cannot be written.");
+        }
+    }
+
+    private PublicRule? Public(CallDraft draft)
+    {
+        var label = draft.Label;
+        if (draft.PublicLimits is not { } limits)
+        {
+            if (draft.BotCheck is not null) _problems.Add($"{label}: BotCheck is only for public registrations.");
+            return null;
+        }
+
+        if (draft.BodyKb is not null || draft.PerMinute is not null) _problems.Add($"{label}: a public registration has only PublicLimits. Remove Limits.");
+        foreach (var (name, value) in new[]
+        {
+            (nameof(limits.BodyKb), limits.BodyKb), (nameof(limits.Seconds), limits.Seconds),
+            (nameof(limits.PerAddressPerMinute), limits.PerAddressPerMinute), (nameof(limits.PerReferencePerHour), limits.PerReferencePerHour),
+        })
+        {
+            if (value < 1) _problems.Add($"{label}: the public limit {name} must be 1 or more.");
+        }
+
+        return new PublicRule(limits, draft.Reference!, draft.BotCheck);
+    }
+
+    private FileRule? File(string label, string method, (int MaxMb, string[] Extensions)? file)
+    {
+        if (file is not var (maxMb, extensions)) return null;
+        if (maxMb is < 1 or > 10_240) _problems.Add($"{label}: {method} needs a size from 1 to 10240 MB.");
+        if (extensions is null || extensions.Length == 0) _problems.Add($"{label}: {method} needs the accepted types, such as \".pdf\".");
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var extension in extensions ?? [])
+        {
+            if (extension is null || !Extension().IsMatch(extension)) _problems.Add($"{label}: '{extension}' is not a file type. Write it as \".pdf\", in lower case.");
+            else known.Add(extension);
+        }
+
+        return new FileRule(maxMb * 1024L * 1024L, known.ToFrozenSet(StringComparer.Ordinal));
+    }
+
+    private void Limits(string label, CallDraft draft)
+    {
+        if (draft.BodyKb is < 1 or > 102_400) _problems.Add($"{label}: Limits needs a body of 1 to 102400 KB.");
+        if (draft.PerMinute < 1) _problems.Add($"{label}: Limits needs 1 or more calls a minute.");
+        if (draft.MaxDecisionAge is { } age && (age < TimeSpan.Zero || age > OneHour)) _problems.Add($"{label}: MaxDecisionAge must be between zero and one hour.");
+        if (draft.TimeLimit is { } limit && (limit <= TimeSpan.Zero || limit > TimeSpan.FromDays(1))) _problems.Add($"{label}: TimeLimit must be more than zero and at most one day.");
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Rules
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    private void RuleRequired(string label, string method, Rule? rule)
+    {
+        if (rule is null) _problems.Add($"{label}: {method} is required. Everything that is registered needs a rule.");
+    }
+
+    private void RuleFits(string label, Rule rule, TargetKind target, string? table, bool ownerAllowed = false)
+    {
+        if (!ownerAllowed && rule.Contains<OwnerRule>()) _problems.Add($"{label}: Owner is only for watching, cancelling and answering a job.");
+        foreach (var path in rule.SelfAndParts().OfType<PathRule>())
+        {
+            if (!_settings.AccessPaths.TryGetValue(path.Name, out var settings)) _problems.Add($"{label}: the access path '{path.Name}' is not in Portaqor:AccessPaths.");
+            else if (target is not TargetKind.None && settings.Target != table) _problems.Add($"{label}: the access path '{path.Name}' leads to '{settings.Target}', not to '{table}'.");
+        }
+
+        if (target is TargetKind.None && (rule.Contains<BaselineRule>() || rule.Contains<PathRule>()))
+            _problems.Add($"{label}: Baseline and Path decide about rows, and there is no row here. Use OnRecord, OnList or OnCreate.");
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Live updates, other systems, schedules
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    private ScopeDefinition? Scope(ScopeDraft draft)
+    {
+        var label = $"scope {draft.Name}";
+        Report(label, draft.Problems);
+        var sites = Sites(label, draft.Sites);
+        RuleRequired(label, "Allow", draft.Rule);
+        if (draft.Table is null == draft.Reason is null) _problems.Add($"{label}: use exactly one of OnRecord and WithoutRecord.");
+        else if (draft.Table is null && string.IsNullOrWhiteSpace(draft.Reason)) _problems.Add($"{label}: WithoutRecord needs a reason.");
+        if (draft.Table is not null) Table(label, draft.Table, "table");
+        var target = draft.Table is null ? TargetKind.None : TargetKind.Record;
+        if (draft.Rule is null) return null;
+        RuleFits(label, draft.Rule, target, draft.Table);
+        return new ScopeDefinition
+        {
+            Name = draft.Name,
+            Data = new DataRules { Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, Named = draft.Table is null ? Privilege.None : Privilege.Read },
+            Sites = sites,
+            SharedWith = OtherSites(label, draft.SharedWith, sites),
+        };
+    }
+
+    private MessageDefinition? Message(string name, Type type, string[] scopes, Dictionary<string, ScopeDefinition> known)
+    {
+        var label = $"message {name}";
+        foreach (var scope in scopes.Where(scope => !known.ContainsKey(scope))) _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
+        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes)) : null;
+    }
+
+    private StateDefinition? State(string name, Type type, string scope, TimeSpan expiresAfter, Dictionary<string, ScopeDefinition> known)
+    {
+        var label = $"state {name}";
+        if (expiresAfter < TimeSpan.FromSeconds(1) || expiresAfter > TimeSpan.FromDays(1)) _problems.Add($"{label}: it must expire after one second to one day.");
+        var content = Output(label, type);
+        if (known.TryGetValue(scope, out var definition)) return content is null ? null : new StateDefinition(name, content, definition, expiresAfter);
+        _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
+        return null;
+    }
+
+    private ServiceDefinition? Service(string name, ServiceSignIn signIn)
+    {
+        var label = $"service {name}";
+        if (!_settings.Services.TryGetValue(name, out var settings))
+        {
+            _problems.Add($"{label}: Portaqor:Services:{name} is required, with at least the Url.");
+            return null;
+        }
+
+        switch (signIn.Kind)
+        {
+            case ServiceSignInKind.ApiKey:
+                if (!Names.IsHeader(signIn.Header)) _problems.Add($"{label}: '{signIn.Header}' is not a header name.");
+                if (!settings.Key.IsSet) Missing("Key");
+                break;
+            case ServiceSignInKind.ClientCredentials:
+                if (settings.TokenUrl is null) Missing("TokenUrl");
+                if (settings.ClientId is null) Missing("ClientId");
+                if (settings.ClientSecret.IsSet == settings.Certificate is not null) _problems.Add($"{settings.Path}: exactly one of ClientSecret and Certificate is required for client credentials.");
+                break;
+            case ServiceSignInKind.ManagedIdentity:
+                if (settings.Scope is null) Missing("Scope");
+                break;
+        }
+
+        return new ServiceDefinition(name, signIn, settings);
+
+        void Missing(string key) => _problems.Add($"{settings.Path}:{key} is required for the sign-in of the {label}.");
+    }
+
+    private CallerDefinition? Caller(CallerDraft draft)
+    {
+        var label = $"caller {draft.Name}";
+        Report(label, draft.Problems);
+        var sites = OneEnvironment(label, draft.Sites);
+        if (draft.Events.Count == 0) _problems.Add($"{label}: register at least one event.");
+        if (draft.Name == WorkNames.WebhookOriginator) _problems.Add($"{label}: Portaqor uses this name for the jobs that send webhooks. Choose another one.");
+        if (!_settings.Callers.TryGetValue(draft.Name, out var settings))
+        {
+            _problems.Add($"{label}: Portaqor:Callers:{draft.Name} is required, with the credential of the caller.");
+            return null;
+        }
+
+        switch (draft.SignIn.Kind)
+        {
+            case CallerSignInKind.ApiKey:
+                if (!Names.IsHeader(draft.SignIn.Header)) _problems.Add($"{label}: '{draft.SignIn.Header}' is not a header name.");
+                if (!settings.KeyHashes.IsSet) Missing("KeyHashes");
+                break;
+            case CallerSignInKind.OAuth:
+                if (settings.Issuer is null) Missing("Issuer");
+                if (settings.Audience is null) Missing("Audience");
+                if (settings.ClientIds.Count == 0) Missing("ClientIds");
+                break;
+            default:
+                if (!settings.Secrets.IsSet) Missing("Secrets");
+                else if (draft.SignIn.Kind is CallerSignInKind.StandardWebhooks && settings.Secrets.Values.Any(secret => !SettingsLoader.IsWebhookSecret(secret)))
+                    _problems.Add($"{settings.Path}:Secrets must be 'whsec_' followed by Base64 of 24 to 64 bytes.");
+                break;
+        }
+
+        var events = new Dictionary<string, EventDefinition>(StringComparer.Ordinal);
+        foreach (var entry in draft.Events)
+        {
+            var eventLabel = $"{label}, event {entry.Name}";
+            Name(eventLabel, entry.Name);
+            if (Event(eventLabel, entry) is { } definition) Add(events, entry.Name, definition, eventLabel);
+        }
+
+        return new CallerDefinition(draft.Name, draft.SignIn, settings, sites, Freeze(events));
+
+        void Missing(string key) => _problems.Add($"{settings.Path}:{key} is required for the sign-in of the {label}.");
+    }
+
+    private EventDefinition? Event(string label, EventDraft draft)
+    {
+        var kind = draft.Caller.SignIn.Kind;
+        Report(label, draft.Problems);
+        if (draft.Handler is null) _problems.Add($"{label}: Handle is required.");
+        if (draft.IsDataverse && kind is not CallerSignInKind.ApiKey) _problems.Add($"{label}: a Dataverse webhook can only send a key in a header. Use CallerSignIn.ApiKey.");
+        var hasOwnId = draft.IsDataverse || kind is CallerSignInKind.StandardWebhooks;
+        var named = (draft.IdField is null ? 0 : 1) + (draft.IdHeader is null ? 0 : 1);
+        if (hasOwnId && named > 0) _problems.Add($"{label}: the event ID is known here. Remove EventId and EventIdHeader.");
+        if (!hasOwnId && named != 1) _problems.Add($"{label}: say where the event ID is, with exactly one of EventId and EventIdHeader. Without it a repeated event would run twice.");
+        if (draft.IdHeader is not null && !Names.IsHeader(draft.IdHeader)) _problems.Add($"{label}: '{draft.IdHeader}' is not a header name.");
+        if (draft.Attempts < 1) _problems.Add($"{label}: Attempts must be 1 or more.");
+        if (draft.TimeLimit is { } limit && (limit <= TimeSpan.Zero || limit > TimeSpan.FromDays(1))) _problems.Add($"{label}: TimeLimit must be more than zero and at most one day.");
+        if (Input(label, draft.Type) is not { } input || draft.Handler is null) return null;
+        return new EventDefinition
+        {
+            Name = draft.Name,
+            Caller = draft.Caller.Name,
+            Input = input,
+            IdField = draft.IdField,
+            IdHeader = draft.IdHeader,
+            IsDataverse = draft.IsDataverse,
+            IgnoresOwnChanges = draft.IgnoresOwnChanges,
+            MaxFailures = draft.Attempts ?? 5,
+            TimeLimit = draft.TimeLimit ?? OneHour,
+            Logs = draft.Logs,
+            Handler = draft.Handler,
+        };
+    }
+
+    private WebhookDefinition? Webhook(string type, Type payload) => Output($"webhook {type}", payload) is { } content
+        ? new WebhookDefinition(type, content, [.. _settings.WebhookEndpoints.Values.Where(endpoint => endpoint.Types.Contains(type))])
+        : null;
+
+    private void Endpoints()
+    {
+        var types = _registered.Webhooks.Select(webhook => webhook.Type).ToHashSet(StringComparer.Ordinal);
+        foreach (var endpoint in _settings.WebhookEndpoints.Values)
+        {
+            foreach (var type in endpoint.Types.Where(type => !types.Contains(type))) _problems.Add($"{endpoint.Path}:Types names '{type}', which is not a registered webhook.");
+            foreach (var site in endpoint.Sites.Where(site => _sites.Find(site) is null)) _problems.Add($"{endpoint.Path}:Sites names '{site}', which is not configured.");
+        }
+    }
+
+    private ScheduleDefinition? Schedule(ScheduleDraft draft, Dictionary<string, JobDefinition> jobs)
+    {
+        var label = $"schedule {draft.Name}";
+        Report(label, draft.Problems);
+        var sites = OneEnvironment(label, draft.Sites);
+        var cron = Cron(label, draft.Cron);
+        var zone = TimeZone(label, draft.TimeZone);
+        if (draft.Job is null)
+        {
+            _problems.Add($"{label}: Starts is required.");
+            return null;
+        }
+
+        if (!jobs.TryGetValue(draft.Job, out var job))
+        {
+            _problems.Add($"{label}: the job '{draft.Job}' is not registered, or has a problem of its own.");
+            return null;
+        }
+
+        if (!job.Data.Rule.Contains<SystemsRule>()) _problems.Add($"{label}: the start rule of the job '{job.Name}' must accept Rule.Systems().");
+        if (job.File is not null) _problems.Add($"{label}: the job '{job.Name}' needs a file, which a schedule cannot give.");
+        foreach (var site in sites.Where(site => !job.Sites.Contains(site))) _problems.Add($"{label}: the job '{job.Name}' does not exist on the site '{site.Name}'.");
+        byte[]? input = null;
+        try
+        {
+            job.Input.Validate(draft.Input ?? throw new InvalidOperationException("The input is null."), _services);
+            input = job.Input.Write(draft.Input);
+        }
+        catch (Exception exception) when (exception is PortaqorException or InvalidOperationException)
+        {
+            _problems.Add($"{label}: the input does not fit the job '{job.Name}': {exception.Message}");
+        }
+
+        return cron is null || zone is null || input is null ? null
+            : new ScheduleDefinition(draft.Name, draft.Cron, cron, zone, job.Name, job.Version, job.MaxFailures, input, draft.Missed, sites);
+    }
+
+    private CatchUpDefinition? CatchUp(CatchUpDraft draft, Dictionary<string, ScheduleDefinition> schedules)
+    {
+        var label = $"catch-up {draft.Name}";
+        Report(label, draft.Problems);
+        var sites = OneEnvironment(label, draft.Sites);
+        Table(label, draft.Table, "table");
+        if (draft.Reads.Count == 0) _problems.Add($"{label}: Reads is required.");
+        foreach (var column in draft.Reads) Column(label, draft.Table, column);
+        if (draft.Handler is null) _problems.Add($"{label}: Handle is required.");
+        var cron = draft.Cron is null ? null : Cron(label, draft.Cron);
+        if (draft.Cron is null) _problems.Add($"{label}: Every is required.");
+        var zone = TimeZone(label, draft.TimeZone);
+        if (cron is null || zone is null || draft.Handler is null) return null;
+        var definition = new CatchUpDefinition(draft.Name, draft.Table, Set(draft.Reads), sites, draft.Handler);
+        // The colon keeps it apart from the schedules of the consumer. A missed run is covered by the next one.
+        schedules.TryAdd(definition.JobType, new ScheduleDefinition(definition.JobType, draft.Cron!, cron, zone, definition.JobType, 1, 5, null, Missed.RunOnce, sites));
+        return definition;
+    }
+
+    private CronExpression? Cron(string label, string cron)
+    {
+        if (cron is not null && CronExpression.TryParse(cron, CronFormat.Standard, out var expression)) return expression;
+        _problems.Add($"{label}: '{cron}' is not a five-field cron expression.");
+        return null;
+    }
+
+    private TimeZoneInfo? TimeZone(string label, string zone)
+    {
+        if (zone is not null && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var info)) return info;
+        _problems.Add($"{label}: the time zone '{zone}' is not known on this machine. Use an IANA name such as Europe/Kyiv, and an image with tzdata.");
+        return null;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Fields, stamps, access paths
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    private InformationField? Information(string name, int maxLength, string? pattern, bool mayContainIds)
+    {
+        var label = $"additional information {name}";
+        if (maxLength is < 1 or > 2000) _problems.Add($"{label}: the longest value must be 1 to 2000 characters.");
+        try
+        {
+            var regex = pattern is null ? null : new Regex($@"\A(?:{pattern})\z", RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
+            return new InformationField(name, maxLength, regex, mayContainIds);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
+        {
+            _problems.Add($"{label}: the pattern is not valid, or needs backtracking, which is not allowed.");
+            return null;
+        }
+    }
+
+    private void Stamp(StampDefinition stamp)
+    {
+        var label = $"StampOriginator({stamp.Table})";
+        if (Table(label, stamp.Table, "table") is null) return;
+        if (stamp.OnCreate is null && stamp.OnUpdate is null) _problems.Add($"{label}: name at least one column.");
+        foreach (var column in new[] { stamp.OnCreate, stamp.OnUpdate }.OfType<string>()) Column(label, stamp.Table, column);
+        Add(_stamps, stamp.Table, stamp, label);
+    }
+
+    private void AccessPaths()
+    {
+        foreach (var path in _settings.AccessPaths.Values)
+        {
+            Table(path.Path, path.Target, "target");
+            foreach (var condition in path.Steps.SelectMany(step => step.Where.Select(condition => (step.To, condition.Column))))
+            {
+                if (ProtectedNames.IsSecretColumn(condition.To, condition.Column)) _problems.Add($"{path.Path}: the column '{condition.Column}' is never used.");
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    // Names, tables, columns, sites, types
+    // ---------------------------------------------------------------------------------------------------------------------
+
+    private void Name(string label, string name)
+    {
+        if (!Names.IsRegistration(name)) _problems.Add($"{label}: '{name}' is not a valid name. Use {Names.RegistrationForm}.");
+    }
+
+    private string? Table(string label, string? table, string what, bool isJoined = false)
+    {
+        if (!Names.IsColumn(table)) _problems.Add($"{label}: '{table}' is not the logical name of a {what}. Use {Names.ColumnForm}.");
+        else if (ProtectedNames.IsHiddenTable(table!)) _problems.Add($"{label}: the {what} '{table}' holds credentials or permissions and is never exposed.");
+        else if (!isJoined && ProtectedNames.IsStaffTable(table!)) _problems.Add($"{label}: the {what} '{table}' can only be joined, with ReadsFrom, and only for its name.");
+        else return table;
+        return null;
+    }
+
+    private void Column(string label, string? table, string column)
+    {
+        if (!Names.IsColumn(column)) _problems.Add($"{label}: '{column}' is not the logical name of a column. Use {Names.ColumnForm}.");
+        else if (table is not null && ProtectedNames.IsSecretColumn(table, column)) _problems.Add($"{label}: the column '{column}' of '{table}' is never read or written.");
+    }
+
+    private FrozenSet<SiteRuntime> Sites(string label, string[]? names)
+    {
+        if (names is null) return _sites.Sites.ToFrozenSet();
+        if (names.Length == 0) _problems.Add($"{label}: OnSites needs at least one site.");
+        return [.. Find(label, names)];
+    }
+
+    private IEnumerable<SiteRuntime> Find(string label, IEnumerable<string> names)
+    {
+        foreach (var name in names)
+        {
+            if (name is not null && _sites.Find(name) is { } site) yield return site;
+            else _problems.Add($"{label}: the site '{name}' is not configured.");
+        }
+    }
+
+    /// <summary>In the order of the registration, because the work belongs to the first.</summary>
+    private List<SiteRuntime> OneEnvironment(string label, string[]? names)
+    {
+        if (names is null && _sites.Environments.Count > 1) _problems.Add($"{label}: OnSites is required, because there are several environments.");
+        else if (names is { Length: 0 }) _problems.Add($"{label}: OnSites needs at least one site.");
+        List<SiteRuntime> sites = names is null ? [.. _sites.Sites] : [.. Find(label, names).Distinct()];
+        if (names is not null && sites.Select(site => site.Environment).Distinct().Count() > 1) _problems.Add($"{label}: all sites must be in one environment.");
+        return sites;
+    }
+
+    private FrozenSet<SiteRuntime> OtherSites(string label, string[] names, FrozenSet<SiteRuntime> own)
+    {
+        List<SiteRuntime> others = [.. Find($"{label}, SharedWith", names)];
+        foreach (var site in others.Where(site => own.All(owner => owner.Environment != site.Environment)))
+            _problems.Add($"{label}: SharedWith names the site '{site.Name}', which is in another environment.");
+        return [.. others];
+    }
+
+    private InputContract? Input(string label, Type type) => Contract(_inputs, label, type, static type => new InputContract(type));
+
+    private OutputContract? Output(string label, Type type) => Contract(_outputs, label, type, static type => new OutputContract(type));
+
+    private T? Contract<T>(Dictionary<Type, T?> known, string label, Type type, Func<Type, T> create) where T : class
+    {
+        try
+        {
+            if (!known.TryGetValue(type, out var contract)) known.Add(type, contract = create(type));
+            return contract;
+        }
+        catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException or ArgumentException)
+        {
+            _problems.Add($"{label}: the type {type.Name} cannot be used: {exception.Message}");
+            return null;
+        }
+    }
+
+    private Dictionary<string, TDefinition> Collect<TDraft, TDefinition>(
+        IReadOnlyList<TDraft> drafts, Func<TDraft, TDefinition?> judge, Func<TDefinition, string> name, string kind) where TDefinition : class
+    {
+        var all = new Dictionary<string, TDefinition>(StringComparer.Ordinal);
+        foreach (var draft in drafts)
+        {
+            if (judge(draft) is not { } definition) continue;
+            var label = $"{kind} {name(definition)}";
+            if (definition is InformationField field)
+            {
+                if (!Names.IsField(field.Name)) _problems.Add($"{label}: the name must have 1 to 64 letters, digits, '_' or '-', starting with a letter.");
+            }
+            else
+            {
+                Name(label, name(definition));
+            }
+
+            Add(all, name(definition), definition, label);
+        }
+
+        return all;
+    }
+
+    private void Report(string label, List<string> problems) => _problems.AddRange(problems.Select(problem => $"{label}: {problem}"));
+
+    private void Add<T>(Dictionary<string, T> all, string name, T definition, string label)
+    {
+        if (!all.TryAdd(name, definition)) _problems.Add($"{label} is registered more than once.");
+    }
+
+    private void Once<T>(IEnumerable<T> definitions, Func<T, Type> type, Func<T, string> label)
+    {
+        foreach (var group in definitions.GroupBy(type).Where(group => group.Count() > 1))
+            _problems.Add($"The type {group.Key.Name} is registered as {string.Join(" and ", group.Select(label))}. Use one type for each.");
+    }
+
+    private void Unregistered(string section, IEnumerable<string> configured, IEnumerable<string> registered)
+    {
+        foreach (var name in configured.Except(registered, StringComparer.Ordinal))
+            _problems.Add(string.Create(CultureInfo.InvariantCulture, $"Portaqor:{section}:{name} is configured but not registered."));
+    }
+
+    private static FrozenDictionary<string, T> Freeze<T>(Dictionary<string, T> all) => all.ToFrozenDictionary(StringComparer.Ordinal);
+
+    [GeneratedRegex(@"\A\.[a-z0-9]{1,10}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Extension();
+}

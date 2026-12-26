@@ -1,0 +1,234 @@
+using System.Net;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Portaqor.Calls;
+
+namespace Portaqor;
+
+/// <summary>
+/// Decides whether something is allowed. There is no "not", because a failed check could then grant access.
+/// </summary>
+/// <remarks>
+/// <see cref="Baseline"/>, <see cref="Path"/> and <see cref="Custom{TEvaluator}"/> decide about rows. The others decide only
+/// about the caller. Used alone on a record or a list, they open <b>every</b> row of the table to that caller; combine them
+/// with a row rule through <see cref="All"/> to narrow it.
+/// </remarks>
+public abstract class Rule
+{
+    private protected Rule() { }
+
+    /// <summary>The portal's web roles and table permissions, in the permission model named for the site.</summary>
+    public static Rule Baseline() => new BaselineRule();
+
+    /// <summary>The access path with this name in <c>Portaqor:AccessPaths</c>.</summary>
+    public static Rule Path(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return new PathRule(name);
+    }
+
+    /// <summary>The consumer's own code. Its answer is never cached.</summary>
+    /// <param name="decidesBy">
+    /// Columns of the row that the evaluator looks at. A write that changes one of them asks the evaluator again, with
+    /// <see cref="AccessQuestion.Changes"/>, and needs <c>ChangesAccess</c>. Portaqor cannot know them: a column that is missing
+    /// here can move a row to where the evaluator would have refused it.
+    /// </param>
+    public static Rule Custom<TEvaluator>(params string[] decidesBy) where TEvaluator : class, IAccessEvaluator
+    {
+        ArgumentNullException.ThrowIfNull(decidesBy);
+        return new CustomRule(
+            typeof(TEvaluator),
+            [.. decidesBy],
+            static services => services.TryAddTransient<TEvaluator>(),
+            static services => services.GetRequiredService<TEvaluator>());
+    }
+
+    /// <summary>A signed-in contact with at least one of these web roles on the site of the call.</summary>
+    public static Rule Roles(params string[] names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        if (names.Length == 0 || names.Any(string.IsNullOrWhiteSpace)) throw new ArgumentException("Name at least one web role.", nameof(names));
+        return new RolesRule([.. names]);
+    }
+
+    /// <summary>Any signed-in, active contact.</summary>
+    public static Rule SignedIn() => new SignedInRule();
+
+    /// <summary>Registered systems and schedules. Used for jobs that they start, cancel or answer.</summary>
+    public static Rule Systems() => new SystemsRule();
+
+    /// <summary>
+    /// Only for watching, cancelling or answering a job: the contact who started it and still passes the start rule, or the
+    /// visitor who holds the job key.
+    /// </summary>
+    public static Rule Owner() => new OwnerRule();
+
+    /// <summary>Every rule must allow. For a list, only rows that all of them allow.</summary>
+    public static Rule All(params Rule[] rules) => new AllRule(Parts(rules));
+
+    /// <summary>At least one rule must allow. For a list, rows that any of them allows.</summary>
+    public static Rule Any(params Rule[] rules) => new AnyRule(Parts(rules));
+
+    /// <summary>This rule and every rule inside it.</summary>
+    internal virtual IEnumerable<Rule> SelfAndParts() => [this];
+
+    internal bool Contains<TRule>() where TRule : Rule => SelfAndParts().Any(part => part is TRule);
+
+    // "All" of nothing would allow everything, so an empty or incomplete list never becomes a rule.
+    private static IReadOnlyList<Rule> Parts(Rule[] rules)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        if (rules.Length == 0 || rules.Any(rule => rule is null)) throw new ArgumentException("Name at least one rule, and no null.", nameof(rules));
+        return [.. rules];
+    }
+}
+
+/// <summary>What is done to a row. Combine values when an operation does several things.</summary>
+[Flags]
+public enum Privilege
+{
+    /// <summary>Nothing.</summary>
+    None = 0,
+
+    /// <summary>Read. Added automatically when an operation declares columns to read.</summary>
+    Read = 1,
+
+    /// <summary>Create.</summary>
+    Create = 2,
+
+    /// <summary>Update. Needed for declared columns to write.</summary>
+    Write = 4,
+
+    /// <summary>Delete.</summary>
+    Delete = 8,
+
+    /// <summary>Be linked to by another row.</summary>
+    Append = 16,
+
+    /// <summary>Link to another row.</summary>
+    AppendTo = 32,
+}
+
+/// <summary>A consumer's own access check. An exception, a timeout (5 seconds by default) or an answer that does not fit denies.</summary>
+public interface IAccessEvaluator
+{
+    /// <summary>Answers one question. It may be asked again while a page follows a record or a job runs.</summary>
+    Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken);
+}
+
+/// <summary>What an <see cref="IAccessEvaluator"/> or <see cref="IBotCheck"/> has to decide.</summary>
+/// <remarks>
+/// <see cref="Table"/> is null when nothing in Dataverse is concerned. With a table, <see cref="RecordId"/> is set for one known
+/// row, <see cref="Privilege"/> contains <see cref="Privilege.Create"/> for a new row, and otherwise the question is about a list
+/// or a record that the evaluator must find.
+/// </remarks>
+public class AccessQuestion
+{
+    private readonly CallState? _call;
+    private readonly QuestionTarget? _target;
+
+    /// <summary>For Portaqor and for tests.</summary>
+    protected internal AccessQuestion() { }
+
+    internal AccessQuestion(CallState call, QuestionTarget target)
+    {
+        _call = call;
+        _target = target;
+    }
+
+    private CallState Call => _call ?? throw new NotSupportedException("A test must override this member.");
+
+    private QuestionTarget Target => _target ?? throw new NotSupportedException("A test must override this member.");
+
+    /// <summary>Who asks.</summary>
+    public virtual Originator Originator => Call.Originator;
+
+    /// <summary>The site of the call.</summary>
+    public virtual SiteInfo Site => Call.Site.Info;
+
+    /// <summary>Table of the row, or null.</summary>
+    public virtual string? Table => Target.Table;
+
+    /// <summary>What will be done to the row.</summary>
+    public virtual Privilege Privilege => Target.Privilege;
+
+    /// <summary>The row, when it is known.</summary>
+    public virtual Guid? RecordId => Target.RecordId;
+
+    /// <summary>For a new row, the parent named by <c>Under</c>.</summary>
+    public virtual RowReference? Parent => Target.Parent;
+
+    /// <summary>For a scope without a record, the key the page asks for.</summary>
+    public virtual string? ScopeKey => Target.ScopeKey;
+
+    /// <summary>The validated input of the operation or job. Null for scopes and files.</summary>
+    public virtual object? Input => Target.Input;
+
+    /// <summary>
+    /// The values about to be written, by column. Null in the first question. Filled before a row is created, and before a column
+    /// named in <c>decidesBy</c> changes.
+    /// </summary>
+    public virtual IReadOnlyDictionary<string, object?>? Changes => Target.Changes;
+
+    /// <summary>Address of a public visitor. Null for everybody else.</summary>
+    public virtual IPAddress? ClientAddress => Call.IsPublic ? Call.ClientAddress : null;
+
+    /// <inheritdoc cref="PortaqorContext.Service"/>
+    public virtual HttpClient Service(string name) => Call.CreateClient(name);
+
+    /// <inheritdoc cref="PortaqorContext.AsApplication"/>
+    public virtual IDataverse AsApplication(string reason) => Call.AsApplication(reason);
+}
+
+/// <summary>Answer of an <see cref="IAccessEvaluator"/>.</summary>
+public sealed class AccessAnswer
+{
+    private AccessAnswer(AccessAnswerKind kind, IReadOnlyCollection<Guid> recordIds, string? reason)
+    {
+        Kind = kind;
+        RecordIds = recordIds;
+        Reason = reason;
+    }
+
+    internal AccessAnswerKind Kind { get; }
+
+    internal IReadOnlyCollection<Guid> RecordIds { get; }
+
+    internal string? Reason { get; }
+
+    /// <summary>
+    /// Allows the known row, the new row, or something without a row. For a list, and for a record the evaluator must find, this
+    /// answer denies: name the rows.
+    /// </summary>
+    public static AccessAnswer Allow() => new(AccessAnswerKind.Allow, [], null);
+
+    /// <summary>Allows these rows. For a record the evaluator must find, exactly one.</summary>
+    public static AccessAnswer AllowOnly(params IReadOnlyCollection<Guid> recordIds)
+    {
+        ArgumentNullException.ThrowIfNull(recordIds);
+        return new(AccessAnswerKind.AllowOnly, [.. recordIds], null);
+    }
+
+    /// <summary>For a list: allows every row of the table.</summary>
+    public static AccessAnswer AllowAll() => new(AccessAnswerKind.AllowAll, [], null);
+
+    /// <summary>Refuses. The reason is logged and never sent to the page.</summary>
+    public static AccessAnswer Deny(string reason) => new(AccessAnswerKind.Deny, [], reason);
+}
+
+/// <summary>Checks a CAPTCHA answer with the provider the consumer chose.</summary>
+public interface IBotCheck
+{
+    /// <summary>True when the visitor passed. An exception or a timeout counts as not passed.</summary>
+    /// <param name="answer">The value the page received from the provider. Never empty.</param>
+    /// <param name="question">The call to decide about.</param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    Task<bool> PassesAsync(string answer, AccessQuestion question, CancellationToken cancellationToken);
+}
+
+/// <summary>Limits of a public operation or job. All are required. The two numbers of calls are counted over all instances.</summary>
+/// <param name="BodyKb">Largest request, without a file.</param>
+/// <param name="Seconds">Longest duration of the request. For an operation it takes the place of <c>TimeLimit</c>.</param>
+/// <param name="PerAddressPerMinute">Calls from one address.</param>
+/// <param name="PerReferencePerHour">Calls from one address for one reference value, so that guessing is slow.</param>
+public sealed record PublicLimits(int BodyKb, int Seconds, int PerAddressPerMinute, int PerReferencePerHour);

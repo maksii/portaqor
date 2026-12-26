@@ -1,0 +1,73 @@
+using Npgsql;
+using Portaqor.Configuration;
+
+namespace Portaqor.Storage;
+
+/// <summary>Deletes the old rows of one table. The other tables empty themselves in the modules Echo and Files.</summary>
+internal sealed class TableRetention(IDatabase database, RetentionSettings settings, RetentionTable table) : IRetentionTask
+{
+    private const int Rows = 1000;
+
+    // The first number is the lock. It stays as it is for ever, because two versions run side by side during an upgrade.
+    public static IReadOnlyList<RetentionTable> Tables { get; } =
+    [
+        // Steps, inputs and the timeline go with the job.
+        new(10, "job", "finished_at", TimeSpan.FromSeconds(10), settings => settings.Jobs),
+        new(11, "request_key", "created_at", TimeSpan.FromSeconds(10), settings => settings.RequestKeys),
+        new(12, "incoming_event", "received_at", TimeSpan.FromMinutes(1), settings => settings.EventKeys),
+        // The job reads the row on every try: one that is deleted earlier is a webhook that is never sent.
+        new(13, "webhook_delivery", "created_at", TimeSpan.FromMinutes(1), settings => settings.Deliveries,
+            // Not NOT EXISTS: PostgreSQL would read the whole job table for it, for every batch.
+            "(SELECT j.finished_at IS NOT NULL FROM portaqor.job j WHERE j.id = t.job_id) IS NOT FALSE"),
+        new(14, "request_problem", "at", TimeSpan.FromMinutes(1), settings => settings.Problems),
+        new(15, "log_entry", "at", TimeSpan.FromMinutes(1), settings => settings.Problems),
+        new(16, "refusal_count", "hour", TimeSpan.FromHours(1), settings => settings.Problems),
+        new(17, "schedule_run", "decided_at", TimeSpan.FromHours(1), settings => settings.Jobs),
+        new(18, "audit_entry", "intended_at", TimeSpan.FromMinutes(1), settings => settings.Audit),
+        new(19, "counter", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
+        new(20, "log_switch", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
+        new(21, "staff_session", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
+        new(22, "instance", "seen_at", TimeSpan.FromHours(1), _ => TimeSpan.FromDays(1)),
+    ];
+
+    private readonly string _delete = $"""
+        DELETE FROM portaqor.{table.Name} WHERE ctid = ANY (ARRAY(
+            SELECT ctid FROM portaqor.{table.Name} t WHERE t.{table.Column} < now() - $1 AND {table.OnlyIf} ORDER BY t.{table.Column} LIMIT $2 FOR UPDATE SKIP LOCKED))
+        """;
+
+    /// <summary>One batch. $1 the age, $2 the most rows.</summary>
+    public string Statement => _delete;
+
+    public string Name => table.Name;
+
+    public int Lock => table.Lock;
+
+    public TimeSpan Every => table.Every;
+
+    public async Task<bool> RunBatchAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenAsync(cancellationToken);
+        await using var batch = new NpgsqlBatch(connection)
+        {
+            BatchCommands =
+            {
+                AdvisoryLocks.Elect(table.Lock),
+                new NpgsqlBatchCommand(_delete)
+                {
+                    Parameters = { new NpgsqlParameter<TimeSpan> { TypedValue = table.Age(settings) }, new NpgsqlParameter<int> { TypedValue = Rows } },
+                },
+            },
+        };
+        var isElected = (bool)(await batch.ExecuteScalarAsync(cancellationToken))!;
+        return isElected && batch.BatchCommands[1].RecordsAffected == Rows;
+    }
+}
+
+/// <summary>A table whose rows go by age.</summary>
+/// <param name="Lock">See <see cref="IRetentionTask.Lock"/>.</param>
+/// <param name="Name">Of the table.</param>
+/// <param name="Column">The time that counts.</param>
+/// <param name="Every">Pause between two rounds.</param>
+/// <param name="Age">How long a row stays.</param>
+/// <param name="OnlyIf">SQL that must also hold for an old row <c>t</c> to go.</param>
+internal sealed record RetentionTable(int Lock, string Name, string Column, TimeSpan Every, Func<RetentionSettings, TimeSpan> Age, string OnlyIf = "true");

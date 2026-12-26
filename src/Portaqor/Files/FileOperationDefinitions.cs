@@ -1,0 +1,74 @@
+using System.Collections.Frozen;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Configuration;
+using Portaqor.Definitions;
+
+namespace Portaqor.Files;
+
+/// <summary>Makes a normal operation for each file action, so the pipeline has no special case for files.</summary>
+internal static class FileOperationDefinitions
+{
+    public static OperationDefinition Create(
+        FilesDefinition files, FileActions action, CallDraft draft, FrozenSet<SiteRuntime> sites, PortaqorSettings settings) => action switch
+        {
+            FileActions.List => Create<FileListInput, FilePage>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, input, cancellationToken) =>
+                await operations.ListAsync(context.Call, files, input, cancellationToken)),
+            FileActions.Upload => Create<FileUploadInput, FileInfo>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, _, cancellationToken) =>
+                await operations.UploadAsync(context.Call, files, cancellationToken)),
+            FileActions.Download => Create<FileInput, OutgoingFile>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, input, cancellationToken) =>
+                await operations.DownloadAsync(context.Call, files, input, cancellationToken)),
+            FileActions.Replace => Create<FileInput, FileInfo>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, input, cancellationToken) =>
+                await operations.ReplaceAsync(context.Call, files, input, cancellationToken)),
+            FileActions.Delete => Create<FileInput, None>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, input, cancellationToken) =>
+            {
+                await operations.DeleteAsync(context.Call, files, input, cancellationToken);
+                return None.Value;
+            }),
+            _ => throw new ArgumentOutOfRangeException(nameof(action), action, null),
+        };
+
+    private static OperationDefinition Create<TInput, TResult>(
+        FilesDefinition files,
+        FileActions action,
+        CallDraft draft,
+        FrozenSet<SiteRuntime> sites,
+        PortaqorSettings settings,
+        Func<TInput, Guid> recordId,
+        Func<IFileOperations, PortaqorContext, TInput, CancellationToken, Task<object?>> run)
+    {
+        var name = $"{files.Name}.{action.ToString().ToLowerInvariant()}";
+        var takesFile = action is FileActions.Upload or FileActions.Replace;
+        return new OperationDefinition
+        {
+            Name = name,
+            Sites = sites,
+            Data = new DataRules
+            {
+                Label = $"operation {name}",
+                Rule = draft.Rule!,
+                Target = TargetKind.Record,
+                Table = files.Table,
+                // A note is a child of the record, as a new row is of its parent, so the record needs Append. Rules without privileges ignore it.
+                Named = action is FileActions.Upload && (draft.Rule!.Contains<BaselineRule>() || draft.Rule.Contains<PathRule>())
+                    ? Privilege.Read | Privilege.Append
+                    : Privilege.Read,
+            },
+            RecordId = input => recordId((TInput)input),
+            MaxDecisionAge = draft.MaxDecisionAge ?? settings.MaxDecisionAge,
+            BodyLimit = (draft.BodyKb ?? settings.Limits.BodyKb) * 1024,
+            PerMinute = draft.PerMinute ?? settings.Limits.PerMinute,
+            TimeLimit = draft.TimeLimit ?? (action is FileActions.Upload or FileActions.Replace or FileActions.Download ? TimeSpan.FromMinutes(10) : settings.Limits.Duration),
+            AuditRequired = draft.AuditRequired,
+            Public = null,
+            File = takesFile ? files.File : null,
+            Logs = null,
+            Input = new InputContract(typeof(TInput)),
+            Result = new OutputContract(typeof(TResult)),
+            Handler = async (context, input, cancellationToken) =>
+                await run(context.Call.Services.GetRequiredService<IFileOperations>(), context, (TInput)input, cancellationToken),
+            ReadOnly = action is FileActions.List or FileActions.Download,
+            IsFileAction = true,
+            ExpectsVersion = null,
+        };
+    }
+}

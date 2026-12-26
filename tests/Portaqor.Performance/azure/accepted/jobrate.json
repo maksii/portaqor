@@ -1,0 +1,153 @@
+{
+  "scenario": "jobrate",
+  "time": "2026-12-26T08:42:26.0488828+00:00",
+  "commit": "58bed5f",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "500",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "0s",
+    "duration": "1h",
+    "sites": "1",
+    "rate": "100",
+    "sample": "1m",
+    "pg.shared_preload_libraries": "pg_stat_statements",
+    "env.Portaqor__Retention__Audit": "00:10:00",
+    "env.Portaqor__Retention__Jobs": "00:10:00",
+    "env.Portaqor__Retention__Problems": "00:10:00",
+    "env.Portaqor__Retention__Deliveries": "00:10:00",
+    "env.Portaqor__Retention__EventKeys": "00:10:00",
+    "env.Portaqor__Retention__RequestKeys": "00:10:00",
+    "env.Portaqor__Retention__StreamEvents": "00:10:00",
+    "env.Portaqor__Retention__VisitorJobKeys": "00:10:00"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 730533
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 1311,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "jobs.accepted",
+      "value": 359999,
+      "unit": "jobs",
+      "better": "higher",
+      "target": 356400,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "queue.start",
+      "value": 0.6,
+      "unit": "jobs",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "queue.end",
+      "value": 0.6,
+      "unit": "jobs",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "queue.growth",
+      "value": 0,
+      "unit": "jobs",
+      "better": "lower",
+      "target": 8,
+      "slack": 8,
+      "missesTarget": false
+    },
+    {
+      "name": "queue.max",
+      "value": 1,
+      "unit": "jobs",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "jobs.unfinished",
+      "value": 0,
+      "unit": "jobs",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "db.size.end",
+      "value": 269.3,
+      "unit": "MB",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "db.growth.secondhalf",
+      "value": 0.3,
+      "unit": "MB",
+      "better": "none",
+      "target": null,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "db.growth.after30",
+      "value": 0.16,
+      "unit": "%",
+      "better": "lower",
+      "target": 2,
+      "slack": 2,
+      "missesTarget": false
+    }
+  ]
+}

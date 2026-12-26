@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>Portaqor.JobHost</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../../src/Portaqor/Portaqor.csproj" />
+    <Compile Include="../../EndToEnd/ServiceDesk.cs" />
+  </ItemGroup>
+</Project>

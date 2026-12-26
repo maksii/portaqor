@@ -1,0 +1,241 @@
+# The complete system on one machine, without a Microsoft account: the simulated portals and Dataverse of samples/environment, PostgreSQL, two
+# instances of the sample host behind a proxy without sticky sessions, and a telemetry dashboard. From this folder:
+#   docker compose up -d --wait
+# Then open http://127.0.0.1:8101/cases and sign in as ada. The dashboard is at http://127.0.0.1:8188. See README.md.
+name: portaqor-${SAMPLE_PORTS:-81}
+
+x-host-build: &build
+  context: ..
+  dockerfile: deploy/Dockerfile
+  additional_contexts:
+    # A folder with the NuGet packages of the lock files builds without nuget.org, see deploy/Dockerfile.
+    packages: ${PORTAQOR_PACKAGES:-./no-packages}
+
+x-host: &host
+  image: ${PORTAQOR_SAMPLE_IMAGE:-portaqor-sample:local}
+  # Built by the service "upgrade", which starts first.
+  pull_policy: never
+  # One network for everything that uses Mirage, so that 127.0.0.1 means the same for all of it.
+  network_mode: "service:net"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  stop_grace_period: 30s
+  volumes:
+    - keys:/keys:ro
+  depends_on:
+    upgrade: { condition: service_completed_successfully }
+    setup: { condition: service_completed_successfully, restart: true }
+    mirage: { condition: service_healthy, restart: true }
+    dashboard: { condition: service_started }
+
+# What every instance of the host has in common. The host publishes no settings of its own for the simulation, so everything is here. The IDs and keys
+# are invented and only the simulation accepts them.
+x-settings: &settings
+  ConnectionStrings__Portaqor: Host=postgres;Database=portaqor;Username=portaqor_service;Password=${PORTAQOR_SERVICE_PASSWORD:-invented-local-service-password};Maximum Pool Size=40
+  Portaqor__Environments__main__Url: http://127.0.0.1:${SAMPLE_PORTS:-81}10
+  Portaqor__Environments__main__Primary: "true"
+  Portaqor__Environments__second__Url: http://127.0.0.1:${SAMPLE_PORTS:-81}30
+  Portaqor__Sites__customers__Environment: main
+  Portaqor__Sites__customers__WebsiteId: c1000000-0000-4000-8000-000000000001
+  Portaqor__Sites__customers__PermissionModel: Standard
+  Portaqor__Sites__customers__Issuer: 127.0.0.1:${SAMPLE_PORTS:-81}01
+  Portaqor__Sites__customers__Origin: http://127.0.0.1:${SAMPLE_PORTS:-81}01
+  Portaqor__Sites__customers__ClientId: portaqor
+  Portaqor__Sites__customers__PublicKeys__0: /keys/customers.pem
+  Portaqor__Sites__partners__Environment: main
+  Portaqor__Sites__partners__WebsiteId: c2000000-0000-4000-8000-000000000001
+  Portaqor__Sites__partners__PermissionModel: Standard
+  Portaqor__Sites__partners__Issuer: 127.0.0.1:${SAMPLE_PORTS:-81}02
+  Portaqor__Sites__partners__Origin: http://127.0.0.1:${SAMPLE_PORTS:-81}02
+  Portaqor__Sites__partners__ClientId: portaqor
+  Portaqor__Sites__partners__PublicKeys__0: /keys/partners.pem
+  Portaqor__Sites__suppliers__Environment: main
+  Portaqor__Sites__suppliers__WebsiteId: c3000000-0000-4000-8000-000000000001
+  Portaqor__Sites__suppliers__PermissionModel: Enhanced
+  Portaqor__Sites__suppliers__Issuer: 127.0.0.1:${SAMPLE_PORTS:-81}03
+  Portaqor__Sites__suppliers__Origin: http://127.0.0.1:${SAMPLE_PORTS:-81}03
+  Portaqor__Sites__suppliers__ClientId: portaqor
+  Portaqor__Sites__suppliers__PublicKeys__0: /keys/suppliers.pem
+  # The portal "field" is in the second organization and keeps its two signing keys.
+  Portaqor__Sites__field__Environment: second
+  Portaqor__Sites__field__WebsiteId: c4000000-0000-4000-8000-000000000001
+  Portaqor__Sites__field__PermissionModel: Standard
+  Portaqor__Sites__field__Issuer: 127.0.0.1:${SAMPLE_PORTS:-81}21
+  Portaqor__Sites__field__Origin: http://127.0.0.1:${SAMPLE_PORTS:-81}21
+  Portaqor__Sites__field__ClientId: portaqor
+  Portaqor__Sites__field__PublicKeys__0: /keys/field-a.pem
+  Portaqor__Sites__field__PublicKeys__1: /keys/field-b.pem
+  # The proxy is on the loopback address of the shared network.
+  Portaqor__Proxy__KnownProxies__0: 127.0.0.1
+  Sample__SignIn__Method: ManagedIdentity
+  Sample__SignIn__Pages__ClientId: a9900000-0000-4000-8000-000000000001
+  Sample__SignIn__Jobs__ClientId: a9900000-0000-4000-8000-000000000002
+  Sample__SignIn__Environments__main__IdentityEndpoint: http://127.0.0.1:${SAMPLE_PORTS:-81}10
+  Sample__SignIn__Environments__second__IdentityEndpoint: http://127.0.0.1:${SAMPLE_PORTS:-81}30
+  # The invented ERP system, which the sample host itself answers for. Portaqor calls it and sends it webhooks, and it calls Portaqor.
+  Sample__FakeErp__Enabled: "true"
+  Portaqor__Services__erp__Url: http://127.0.0.1:${SAMPLE_PORTS:-81}00/fake-erp/
+  Portaqor__Services__erp__AllowedNetworks__0: 127.0.0.0/8
+  Portaqor__Services__erp__Key: invented-erp-key-for-the-fake-system
+  Portaqor__WebhookEndpoints__erp__Url: http://127.0.0.1:${SAMPLE_PORTS:-81}00/fake-erp/webhooks
+  Portaqor__WebhookEndpoints__erp__AllowedNetworks__0: 127.0.0.0/8
+  Portaqor__WebhookEndpoints__erp__Types__0: case.changed
+  Portaqor__WebhookEndpoints__erp__Secrets__0: whsec_aW52ZW50ZWQtZXJwLXdlYmhvb2stc2VjcmV0LTMyLWJ5dGVzIQ==
+  # The keys of the webhooks of each Dataverse organization ("invented-webhook-key-for-tests-only") and the secret of the calls of the ERP system.
+  Portaqor__Callers__dataverse__KeyHashes__0: sha256:1f2f93d0698cbd1a1d14ba79a8fa1e814cb8debf60e20da0284290c977787e94
+  Portaqor__Callers__dataverse-second__KeyHashes__0: sha256:1f2f93d0698cbd1a1d14ba79a8fa1e814cb8debf60e20da0284290c977787e94
+  Portaqor__Callers__erp__Secrets__0: whsec_aW52ZW50ZWQtaW5ib3VuZC1lcnAtc2VjcmV0LWZvci10ZXN0cw==
+  # The staff page at /admin. Staff sign in at the simulated identity provider, over TLS.
+  Portaqor__Admin__TenantId: 7e0a0000-0000-4000-8000-000000000001
+  Portaqor__Admin__ClientId: a9900000-0000-4000-8000-000000000010
+  Portaqor__Admin__ClientSecret: invented-admin-secret
+  Portaqor__Admin__Authority: https://127.0.0.1:${SAMPLE_PORTS:-81}11/7e0a0000-0000-4000-8000-000000000001/v2.0
+  Portaqor__Admin__PublicUrl: http://127.0.0.1:${SAMPLE_PORTS:-81}00
+  # Mirage wants one resource in the scopes; Microsoft's identity platform needs none.
+  Portaqor__Admin__Scopes__0: openid
+  Portaqor__Admin__Scopes__1: profile
+  Portaqor__Admin__Scopes__2: a9900000-0000-4000-8000-000000000010/.default
+  Portaqor__Admin__TelemetryUrl: http://127.0.0.1:${SAMPLE_PORTS:-81}88
+  # The certificate authority of Mirage, for the sign-in of staff over TLS.
+  SSL_CERT_DIR: /keys/ca:/etc/ssl/certs
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
+
+services:
+  net:
+    extends: { file: ../samples/environment/compose.mirage.yml, service: net }
+
+  mirage:
+    extends: { file: ../samples/environment/compose.mirage.yml, service: mirage }
+    volumes:
+      # The browser client that the sample pages load, built from src/client.
+      - client:/client:ro
+    depends_on:
+      client: { condition: service_completed_successfully }
+
+  client:
+    build: { context: .., dockerfile: deploy/Dockerfile, target: client }
+    command: [cp, -r, /client/dist/., /out/]
+    volumes: [client:/out]
+    network_mode: none
+
+  # Prepares what the hosts need from Mirage: the public keys of the portals, the certificate authority of its sign-in, and the webhooks of the
+  # sample in its Dataverse. It runs again when Mirage restarts, which makes new keys and forgets the webhooks.
+  setup:
+    image: ${SAMPLE_PAQVILO_IMAGE:-pq-paqvilo:1.0.0-local}
+    network_mode: "service:net"
+    # As root, which owns the new volume. The entry point of the image relays ports and is not wanted here.
+    user: "0"
+    entrypoint: []
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SAMPLE_PORTS: ${SAMPLE_PORTS:-81}
+      SAMPLE_ENVIRONMENT: /workspace/demo/environment.json
+    command:
+      - sh
+      - -c
+      - mkdir -p /keys/ca && node /sample/tools.mjs keys /keys && node /sample/tools.mjs certificate > /keys/ca/mirage.pem && node /sample/tools.mjs webhooks http://127.0.0.1:${SAMPLE_PORTS:-81}00 main && node /sample/tools.mjs webhooks http://127.0.0.1:${SAMPLE_PORTS:-81}00 second
+    volumes:
+      - ../samples/environment:/sample:ro
+      - work:/workspace/demo:ro
+      - keys:/keys
+    depends_on:
+      mirage: { condition: service_healthy, restart: true }
+
+  # The only container that changes the schema, with the role that owns it. The hosts sign in as another role.
+  upgrade:
+    <<: *host
+    build: *build
+    pull_policy: build
+    command: [upgrade, --service-role, portaqor_service]
+    restart: "no"
+    environment:
+      <<: *settings
+      ConnectionStrings__Portaqor: Host=postgres;Database=portaqor;Username=postgres;Password=${POSTGRES_PASSWORD:-invented-local-password}
+    depends_on:
+      postgres: { condition: service_healthy }
+      setup: { condition: service_completed_successfully }
+
+  host-a:
+    <<: *host
+    environment:
+      <<: *settings
+      ASPNETCORE_HTTP_PORTS: "9001"
+      OTEL_SERVICE_NAME: portaqor-sample
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=host-a
+
+  host-b:
+    <<: *host
+    environment:
+      <<: *settings
+      ASPNETCORE_HTTP_PORTS: "9002"
+      OTEL_SERVICE_NAME: portaqor-sample
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=host-b
+
+  # In front of both instances. It takes each request to the next one, so nothing depends on which instance answers.
+  proxy:
+    image: nginx:1.29
+    network_mode: "service:net"
+    environment:
+      PROXY_PORT: ${SAMPLE_PORTS:-81}00
+    volumes:
+      - ./proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    restart: unless-stopped
+    depends_on:
+      host-a: { condition: service_healthy, restart: true }
+      host-b: { condition: service_healthy, restart: true }
+    healthcheck:
+      test: [CMD-SHELL, "curl -sf -o /dev/null http://127.0.0.1:${SAMPLE_PORTS:-81}00/health/ready"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_interval: 1s
+      start_period: 30s
+
+  postgres:
+    image: postgres:18-alpine
+    # Temporary files live in 256 partitions. A clean stop writes their data, and a start after a crash reads it back in one pass with syncfs.
+    command:
+      - postgres
+      - -c
+      - recovery_init_sync_method=syncfs
+      - -c
+      - max_connections=200
+      # The log of the server would else receive the values of statements, which are personal data.
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - log_parameter_max_length_on_error=0
+    stop_grace_period: 60s
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-invented-local-password}
+      PORTAQOR_SERVICE_PASSWORD: ${PORTAQOR_SERVICE_PASSWORD:-invented-local-service-password}
+      POSTGRES_DB: portaqor
+    volumes:
+      - postgres:/var/lib/postgresql
+      - ./postgres/service-role.sh:/docker-entrypoint-initdb.d/service-role.sh:ro
+    restart: unless-stopped
+    healthcheck:
+      # Over TCP: the server that sets up an empty database listens only on its socket.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, portaqor]
+      interval: 5s
+      start_interval: 1s
+      start_period: 60s
+
+  # Receives the traces, metrics and logs that the sample sends with OpenTelemetry, and keeps them in memory.
+  dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.0
+    environment:
+      DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+      ASPIRE_DASHBOARD_TELEMETRY_OPTOUT: "true"
+    ports:
+      - "127.0.0.1:${SAMPLE_PORTS:-81}88:18888"
+
+volumes:
+  # Of Mirage, see samples/environment/compose.mirage.yml.
+  work:
+  client:
+  keys:
+  postgres:

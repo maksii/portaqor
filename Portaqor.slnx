@@ -1,0 +1,31 @@
+<Solution>
+  <Folder Name="/eng/">
+    <Project Path="eng/Release/Release.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Sample.Host/Sample.Host.csproj" />
+    <Project Path="samples/Sample.ServiceClient/Sample.ServiceClient.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Portaqor/Portaqor.csproj" />
+    <Project Path="src/Portaqor.Admin/Portaqor.Admin.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Portaqor.IntegrationTests/Portaqor.IntegrationTests.csproj" />
+    <Project Path="tests/Portaqor.Performance/Portaqor.Performance.csproj" />
+    <Project Path="tests/Portaqor.TestKit/Portaqor.TestKit.csproj" />
+    <Project Path="tests/Portaqor.TestKit.Tests/Portaqor.TestKit.Tests.csproj" />
+    <Project Path="tests/Portaqor.Tests/Portaqor.Tests.csproj" />
+  </Folder>
+  <!-- Programs that tests start and end. Without an entry here a Release build of the solution builds them as Debug, and the tests do not find them. -->
+  <Folder Name="/tests/hosts/">
+    <Project Path="tests/DocExamples/DocExamples.csproj" />
+    <Project Path="tests/Portaqor.IntegrationTests/Echo/LiveHost/LiveHost.csproj" />
+    <Project Path="tests/Portaqor.IntegrationTests/Files/FileHost/FileHost.csproj" />
+    <Project Path="tests/Portaqor.IntegrationTests/PageCalls/CrashHost/CrashHost.csproj" />
+    <Project Path="tests/Portaqor.IntegrationTests/Rift/HookHost/HookHost.csproj" />
+    <Project Path="tests/Portaqor.IntegrationTests/Traverse/JobHost/JobHost.csproj" />
+    <Project Path="tests/Portaqor.IntegrationTests/Traverse/JobHostNext/JobHostNext.csproj" />
+    <Project Path="tests/Portaqor.TestKit.Tests/SampleHost/SampleHost.csproj" />
+  </Folder>
+</Solution>

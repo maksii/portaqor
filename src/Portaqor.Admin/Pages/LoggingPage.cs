@@ -1,0 +1,46 @@
+using Portaqor.Configuration;
+using Portaqor.Definitions;
+using Portaqor.Traverse;
+
+namespace Portaqor.Admin.Pages;
+
+/// <summary>Detailed logging for one contact, operation or job.</summary>
+internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Registrations registrations, IEnumerable<IWorkSource> work) : StaffPage
+{
+    public override string Path => "/logging";
+
+    public override async Task<PageContent?> ShowAsync(PageRequest request, CancellationToken cancellationToken)
+    {
+        var switches = await queries.LogSwitchesAsync(cancellationToken);
+        return new PageContent("Detailed logging", Html.Of(
+            $"""
+            <p>Detailed logging adds steps, times and queries without values to the log. It shows no content, except the fields that a developer has named for this. It ends by itself.</p>
+            {Parts.Table("On right now", switches, "Detailed logging is off.", [
+                new("For", row => Html.Of($"""{Parts.Words(row.Text("kind")!)} <span class="code id">{row.Id("contact_id")?.ToString("D") ?? row.Text("value")}</span>""")),
+                new("Ends", row => Parts.Time(row.Time("expires_at"))),
+                new("Since", row => Parts.Time(row.Time("created_at"))),
+                new("Switched on by", row => Parts.Text(row.Text("created_by"))),
+                new("Environment", row => Html.Of($"{row.Text("environment") ?? "All"}")),
+                .. request.CanChange ? [new Column("Action", End)] : Array.Empty<Column>()])}
+            {Html.If(request.CanChange, () => Form(request))}
+            """));
+    }
+
+    private static Html End(AdminRow row) => Parts.Button(
+        "Switch off", $"/admin/api/logging/{row.Id("id")!.Value:D}/end", "Switch detailed logging off now?", label: $"Switch off detailed logging for {row.Text("kind")} {row.Id("contact_id")?.ToString("D") ?? row.Text("value")}");
+
+    private Html Form(PageRequest request)
+    {
+        var known = registrations.Operations.Keys.Concat(work.SelectMany(source => source.Types).Select(type => type.Name)).Distinct().Order(StringComparer.Ordinal);
+        return Html.Of(
+            $"""
+            <section aria-labelledby="new"><h2 id="new">Switch on</h2>
+            <form class="filters" data-post="/admin/api/logging">
+            {Fields.Choice("kind", "For one", request.Query("kind") ?? "contact", [("contact", "Contact"), ("operation", "Operation"), ("job", "Job")])}
+            {Fields.Input("value", "Contact ID, operation, job ID or job type", request.Query("value"), known)}
+            {Html.If(sites.Environments.Count > 1, () => Fields.Choice("environment", "Environment", null, [("", "All"), .. sites.Environments.Select(environment => (environment.Name, environment.Name))]))}
+            {Fields.Choice("hours", "Ends after", "1", [("1", "1 hour"), ("4", "4 hours"), ("8", "8 hours"), ("24", "24 hours")])}
+            <div class="buttons"><button type="submit" class="primary">Switch on</button></div></form></section>
+            """);
+    }
+}

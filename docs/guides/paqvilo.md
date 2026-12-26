@@ -1,0 +1,231 @@
+# Local testing with Paqvilo
+
+[Paqvilo Mirage](https://github.com/maksii/paqvilo) is a separate AGPL-3.0 program that simulates Power Pages portals and
+Dataverse, so you can run and test your backend on your computer.
+
+The [sample environment](../../samples/environment/README.md) gives it four invented portals, two organizations, people,
+rights and data.
+
+## Get it
+
+You need Git, and either Docker with Compose or Node.js 26.13.1 or later in the 26.x line. In your copy of Portaqor:
+
+```bash
+git clone -c core.longpaths=true --branch 1.0.0 https://github.com/maksii/paqvilo .portaqor/paqvilo
+git -C .portaqor/paqvilo checkout be508dcc931b23d096f02c769551ca4c693170f4
+(cd src/client && npm ci && npm run build)    # the browser client, which the sample pages load
+```
+
+Without Node.js, set `SAMPLE_CLIENT` to a folder with the `portaqor-client-<version>.js` of a release.
+
+## Start
+
+Run the commands of this page in `samples/environment`.
+
+**In Docker.** The build needs the internet, the rest does not:
+
+```bash
+docker build -t pq-paqvilo:1.0.0-local --build-arg VARIANT=slim ../../.portaqor/paqvilo
+docker compose -f compose.mirage.yml up -d --wait     # a few seconds, then everything answers
+docker compose -f compose.mirage.yml logs -f mirage   # what it writes
+docker compose -f compose.mirage.yml down -v          # stop, and forget the data and keys
+```
+
+**Without Docker:**
+
+```bash
+(cd ../../.portaqor/paqvilo && npm ci --omit=dev --ignore-scripts --force)  # once
+node mirage/start.mjs --paqvilo ../../.portaqor/paqvilo/bin/paqvilo.mjs     # stop with Ctrl+C
+```
+
+It is ready at this line. Then open <http://127.0.0.1:8101/>; always use `127.0.0.1`, not `localhost`.
+
+```text
+{"ready":true,"environment":"…/.portaqor/environment/81/environment.json","control":"http://127.0.0.1:8105"}
+```
+
+`SAMPLE_PORTS` holds the first digits of the ports, `81` by default, so several environments can run side by side:
+
+```bash
+SAMPLE_PORTS=82 docker compose -f compose.mirage.yml up -d --wait           # ports 8200 to 8232
+SAMPLE_PORTS=82 node tools.mjs claims ada customers                         # every command takes it
+```
+
+Without internet, add `-f compose.offline.yml`; tests then run in a container that joins the network of `net`.
+
+| Port | What |
+| --- | --- |
+| 8100 | Your backend (`SAMPLE_BACKEND_URL` changes it) |
+| 8101, 8102, 8103 | Portals `customers` (standard data model), `partners` (enhanced), `suppliers` (enhanced authorization) |
+| 8105 | Control address, for tests |
+| 8110, 8111 | Dataverse of `main`, HTTP and TLS |
+| 8121 | Portal `field` of the second organization |
+| 8130, 8131 | Dataverse of `second` |
+
+`node tools.mjs describe` prints all addresses and ids.
+
+### Run the sample backend
+
+The sample pages `/cases`, `/orders` and `/status` call it. Start Mirage without Docker for this, because the Docker start
+holds port 8100. You need PostgreSQL and the .NET SDK:
+
+```bash
+docker run -d --name pq-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
+node tools.mjs keys ../Sample.Host/keys
+export ConnectionStrings__Portaqor="Host=127.0.0.1;Database=postgres;Username=postgres"
+dotnet run --project ../Sample.Host -- upgrade
+dotnet run --project ../Sample.Host            # http://127.0.0.1:8100, stop with Ctrl+C
+docker rm -f pq-postgres                       # when you are done
+```
+
+With Docker, run the [complete system](try.md) instead. The client ID is `portaqor` on every portal.
+
+## People
+
+Choose the person on the sign-in page. `describe` lists every contact.
+
+| Who | What they may do |
+| --- | --- |
+| `ada` | Cases of the account North on `customers`: read, change, create, delete. Imports orders |
+| `bram` | Reads the cases of North and changes his own. Approves imports |
+| `cleo` | Contact of South without a web role: her own rows only |
+| `petra` | No case from the portal; administrator of a group by the table `smp_access` |
+| `jonas`, `kaia` | Edit and view cases on `suppliers` (enhanced authorization) |
+| `ada2` | Same name and email as `ada`, in the other organization |
+| `admin`, `viewer`, `neither` | Staff: Portaqor Admin, Portaqor Viewer, no role |
+
+## Make a call
+
+```bash
+TOKEN=$(curl -s -X POST -H 'X-Sample: 1' -d '["ada","customers"]' http://127.0.0.1:8105/token | tr -d '"')
+curl -s -X POST http://127.0.0.1:8100/v1/customers/operations/case.list \
+  -H "Authorization: Bearer $TOKEN" -H 'Origin: http://127.0.0.1:8101' \
+  -H 'Portaqor-Client: 1.0.0' -H 'Content-Type: application/json' -d '{}'
+```
+
+It returns the three cases of the account of `ada`. `node tools.mjs claims ada customers` shows what the token says.
+
+## Change things while it runs
+
+```bash
+node tools.mjs revoke ada customers 'Case Manager'        # take a web role away, and give it back
+node tools.mjs grant ada customers 'Case Manager'
+node tools.mjs permission customers 'Account cases read' '{"read":false}'   # without the JSON: restores it
+node tools.mjs mapping cora suppliers                     # the mapped user of enhanced authorization
+node tools.mjs signing-key field b
+node tools.mjs webhooks                                   # the steps of the sample, see "A webhook"
+node tools.mjs plugin                                     # the plug-in step of the sample
+node tools.mjs rows smp_tag '[{"smp_tagid":"7a600000-0000-4000-8000-0000000000ff","smp_name":"New"}]'   # many rows at once
+node tools.mjs throttle 100                               # then 429 with Retry-After; "off" ends it
+node tools.mjs fault 503                                  # every request fails; "off" ends it
+node tools.mjs reset
+node tools.mjs restart
+```
+
+`node tools.mjs` without a command lists all. A test sends the same commands to the control address: `POST /<command>` with a
+JSON array of arguments and the header `X-Sample`; `token` and `cookie` exist only there. `reset` restores rows, roles,
+permissions, webhooks, limits and faults.
+
+After `restart`, or any new start of Mirage, restart your backend: its Dataverse token is from the old start, and calls
+answer 503 `unavailable`. After you remove the work folder or volume, write the keys again with
+`node tools.mjs keys ../Sample.Host/keys`.
+
+To change people, tables, permissions or rows, copy `samples/environment` into your project and edit
+[`mirage/model.mjs`](../../samples/environment/mirage/model.mjs). `start.mjs --page <file.html>` serves your own page at
+`/my-page`.
+
+## Use it in a test
+
+Start with `--ports auto`, wait for the ready line and use the control address. This test uses
+[xunit.v3](https://xunit.net); `SAMPLE_FOLDER` names your `samples/environment` and `SAMPLE_PAQVILO` your `bin/paqvilo.mjs`:
+
+```bash
+dotnet new console -o SampleTests && cd SampleTests &&
+dotnet add package xunit.v3
+```
+
+`global.json`, beside the project:
+
+```json
+{ "test": { "runner": "Microsoft.Testing.Platform" } }
+```
+
+`Program.cs`:
+
+<!-- example: none -->
+```csharp
+using System.Diagnostics;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using Xunit;
+
+public sealed class CasesTests
+{
+    [Fact]
+    public async Task Ada_sees_the_three_cases_of_her_account()
+    {
+        var sample = Environment.GetEnvironmentVariable("SAMPLE_FOLDER")!;
+        var paqvilo = Environment.GetEnvironmentVariable("SAMPLE_PAQVILO")!;
+        var work = Directory.CreateTempSubdirectory("mirage-").FullName;
+
+        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, KillOnParentExit = true };
+        foreach (var argument in new[] { Path.Combine(sample, "mirage", "start.mjs"), "--ports", "auto", "--work", work, "--paqvilo", paqvilo })
+            start.ArgumentList.Add(argument);
+        using var mirage = Process.Start(start)!;
+        try
+        {
+            JsonNode? ready = null;
+            while (ready is null && await mirage.StandardOutput.ReadLineAsync(TestContext.Current.CancellationToken) is { } line)
+                if (line.StartsWith("""{"ready":""")) ready = JsonNode.Parse(line);
+            Assert.NotNull(ready);
+            _ = mirage.StandardOutput.ReadToEndAsync();    // keeps the pipe empty
+
+            using var control = new HttpClient { BaseAddress = new($"{ready["control"]}"), DefaultRequestHeaders = { { "X-Sample", "1" } } };
+            using var answer = await control.PostAsJsonAsync("portal", new[] { "ada", "customers", "/_api/smp_cases?$select=smp_number" },
+                TestContext.Current.CancellationToken);
+            var cases = await answer.Content.ReadFromJsonAsync<JsonNode>(TestContext.Current.CancellationToken);
+
+            Assert.Equal(3, cases!["body"]!["value"]!.AsArray().Count);
+        }
+        finally
+        {
+            mirage.Kill(entireProcessTree: true);    // Windows would leave the Mirage processes running
+            await mirage.WaitForExitAsync(TestContext.Current.CancellationToken);
+        }
+    }
+}
+```
+
+Run it with `dotnet test`. Share one environment between the tests that only read.
+
+## In CI
+
+The steps of GitHub Actions, with the commit of Paqvilo pinned:
+
+```yaml
+- uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+  with:
+    node-version: 26
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  with:
+    repository: maksii/paqvilo
+    ref: be508dcc931b23d096f02c769551ca4c693170f4   # a commit of its branch 1.0.0
+    path: .portaqor/paqvilo
+    persist-credentials: false
+# --force: Paqvilo names the one Node.js and npm of its developers; the lock file still decides what is installed.
+- run: cd .portaqor/paqvilo && npm ci --omit=dev --ignore-scripts --force
+- run: |
+    node samples/environment/mirage/start.mjs --paqvilo .portaqor/paqvilo/bin/paqvilo.mjs > mirage.log &
+    timeout 120 sh -c 'until node samples/environment/mirage/start.mjs --check; do sleep 2; done'
+```
+
+## Differences from a real portal
+
+Check these on a real site before you rely on them:
+
+- Whether the portal accepts your certificate, client ID and content security policy.
+- The issuer in the tokens, above all with a custom domain.
+- The rows that your table permissions give. On a real site with enhanced authorization, a change takes minutes to apply
+  (`SAMPLE_RECORD_FILTER_DELAY` adds such a delay).
+- Synchronous plug-ins and flows of your environment, which Mirage does not run.
+- Speed and request limits.

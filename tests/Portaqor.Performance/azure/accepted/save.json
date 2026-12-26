@@ -1,0 +1,144 @@
+{
+  "scenario": "save",
+  "time": "2026-12-25T18:23:19.1345898+00:00",
+  "commit": "46d1a53",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "2000",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "15s",
+    "duration": "10m",
+    "sites": "1",
+    "rate": "200",
+    "mix": "save:1"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 195125
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 240053,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "save.p50",
+      "value": 55.442,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 2,
+      "missesTarget": false
+    },
+    {
+      "name": "save.p95",
+      "value": 64.466,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "save.p99",
+      "value": 71.772,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "added.p50",
+      "value": 7.805,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 2,
+      "missesTarget": false
+    },
+    {
+      "name": "added.p95",
+      "value": 14.66,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 3,
+      "missesTarget": false
+    },
+    {
+      "name": "added.p99",
+      "value": 19.095,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 10,
+      "missesTarget": false
+    },
+    {
+      "name": "calls",
+      "value": 199.955,
+      "unit": "1/s",
+      "better": "higher",
+      "target": 198,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "failed",
+      "value": 0,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "dropped",
+      "value": 17,
+      "unit": "calls",
+      "better": "lower",
+      "target": 0,
+      "slack": 0,
+      "missesTarget": true
+    }
+  ]
+}

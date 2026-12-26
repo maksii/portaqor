@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Undocumented public members are errors: other test projects use this library without reading its source. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- CA1720: column types are named after their content. CA1507: wire names must not follow a renamed property. -->
+    <NoWarn>$(NoWarn);CA1720;CA1507</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="xunit.v3.assert" />
+    <PackageReference Include="xunit.v3.extensibility.core" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="Tools/**" />
+    <None Include="Mirage/world.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Portaqor.TestKit.Tests" />
+  </ItemGroup>
+</Project>

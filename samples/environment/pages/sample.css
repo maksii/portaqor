@@ -1,0 +1,17 @@
+/* The canvas colours, named, so that a reader of the page and a tool that checks contrast see the same ones. */
+:root { background: Canvas; color: CanvasText; color-scheme: light dark; }
+body { font: 1rem/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 48rem; padding: 0 1rem 2rem; }
+header { border-bottom: 1px solid; margin-bottom: 1rem; }
+.site { font-weight: bold; }
+label { display: block; margin: 0.5rem 0; }
+label:not(.inline) :is(input, select, textarea) { box-sizing: border-box; display: block; font: inherit; width: 100%; }
+button { font: inherit; margin: 0.25rem 0.25rem 0.25rem 0; }
+button[aria-disabled="true"] { opacity: 0.5; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border-bottom: 1px solid; overflow-wrap: anywhere; padding: 0.25rem; text-align: left; }
+h1, h2, li, p { overflow-wrap: anywhere; }
+progress { width: 100%; }
+dialog { box-sizing: border-box; max-width: 40rem; width: calc(100% - 2rem); }
+#comments { max-height: 16rem; overflow: auto; }
+.mine { font-weight: bold; }
+[hidden] { display: none !important; }

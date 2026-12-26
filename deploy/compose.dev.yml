@@ -1,0 +1,43 @@
+# For development: what a host that runs on your machine needs, with "dotnet run" or in a debugger. The simulation runs beside it with node, as
+# docs/guides/paqvilo.md says, because it answers only to the loopback address.
+#   docker compose -f compose.dev.yml up -d --wait
+#   ConnectionStrings__Portaqor="Host=127.0.0.1;Database=portaqor;Username=postgres;Password=invented-local-password"
+# The dashboard at http://127.0.0.1:8188 shows the traces, metrics and logs of a host with OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317.
+name: portaqor-dev
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    command:
+      - postgres
+      - -c
+      - recovery_init_sync_method=syncfs
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - log_parameter_max_length_on_error=0
+    stop_grace_period: 60s
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-invented-local-password}
+      POSTGRES_DB: portaqor
+    ports:
+      - "127.0.0.1:${PORTAQOR_DEV_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, portaqor]
+      interval: 5s
+      start_interval: 1s
+      start_period: 60s
+
+  dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.0
+    environment:
+      DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+      ASPIRE_DASHBOARD_TELEMETRY_OPTOUT: "true"
+    ports:
+      - "127.0.0.1:8188:18888"
+      - "127.0.0.1:4317:18889"
+
+volumes:
+  postgres:

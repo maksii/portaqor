@@ -1,0 +1,113 @@
+{
+  "scenario": "fairness",
+  "time": "2026-12-26T08:14:20.3241562+00:00",
+  "commit": "58bed5f",
+  "lab": "azure",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cores": 4,
+    "memoryGb": 6,
+    "os": "Ubuntu 26.04.1 LTS",
+    "docker": "Azure Container Apps",
+    "dockerCpus": 2,
+    "dockerMemoryGb": 4
+  },
+  "versions": {
+    "portaqor": "1.0.0.0",
+    "k6": "v2.4.0",
+    "postgres": "18.7",
+    "runtime": "11.0.1"
+  },
+  "settings": {
+    "instances": "1",
+    "cpus": "2",
+    "memory": "4g",
+    "postgres": "postgres:18-alpine",
+    "delay": "20",
+    "dop": "52",
+    "contacts": "520",
+    "items": "2",
+    "payload": "2048",
+    "warmup": "15s",
+    "duration": "60s",
+    "sites": "2",
+    "pg.track_commit_timestamp": "on",
+    "pg.shared_preload_libraries": "pg_stat_statements",
+    "waiting": "10000",
+    "jobms": "1000",
+    "probes": "20",
+    "env.Perf__RecordStarts": "true",
+    "env.Portaqor__Limits__PerMinute": "1000"
+  },
+  "slowOnPurpose": null,
+  "load": {
+    "outsideCoresMean": 0,
+    "outsideCoresMax": 0,
+    "otherContainers": 0,
+    "disturbed": false,
+    "samples": 0,
+    "containers": {}
+  },
+  "flush": {
+    "fdatasyncMs": null,
+    "walFsyncDuringRunMs": 0,
+    "walFsyncsDuringRun": 532
+  },
+  "metrics": [
+    {
+      "name": "dataverse.requests",
+      "value": 25,
+      "unit": "requests",
+      "better": "lower",
+      "target": null,
+      "slack": 20,
+      "missesTarget": false
+    },
+    {
+      "name": "fairness.waiting",
+      "value": 10352,
+      "unit": "jobs",
+      "better": "higher",
+      "target": 10000,
+      "slack": 0,
+      "missesTarget": false
+    },
+    {
+      "name": "fairness.start.p50",
+      "value": 6.856,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 200,
+      "missesTarget": false
+    },
+    {
+      "name": "fairness.start.max",
+      "value": 13.13,
+      "unit": "ms",
+      "better": "lower",
+      "target": 5000,
+      "slack": 500,
+      "missesTarget": false
+    },
+    {
+      "name": "claim.mean",
+      "value": 0,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 2,
+      "missesTarget": false
+    },
+    {
+      "name": "claim.explain",
+      "value": 3.968,
+      "unit": "ms",
+      "better": "lower",
+      "target": null,
+      "slack": 5,
+      "missesTarget": false
+    }
+  ]
+}

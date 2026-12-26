@@ -1,0 +1,98 @@
+# Adds to compose.single-host.yml: a rehearsal against the simulation. The same image signs in to the simulated Dataverse over TLS with certificates from
+# mounted files, and there is no address of a managed identity. It needs the image of compose.yml, built first:
+#   docker compose -f compose.yml build upgrade
+#   PORTAQOR_IMAGE=portaqor-sample:local POSTGRES_PASSWORD=rehearsal PORTAQOR_SERVICE_PASSWORD=rehearsal-service docker compose -f compose.single-host.yml -f compose.single-host.mirage.yml up -d --wait
+# Mirage listens on the loopback address only, so everything that talks to it shares its network, as in samples/environment.
+name: portaqor-single-host
+
+services:
+  net:
+    extends: { file: ../samples/environment/compose.mirage.yml, service: net }
+    ports: !reset []
+
+  mirage:
+    extends: { file: ../samples/environment/compose.mirage.yml, service: mirage }
+
+  # Makes a certificate for each application and for the proxy, as an administrator would.
+  certificates:
+    image: nginx:1.29
+    network_mode: none
+    entrypoint: []
+    command:
+      - sh
+      - -ec
+      - |
+        cd /certificates
+        mkdir -p tls
+        for name in pages jobs; do
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=portaqor-$$name" -keyout $$name.key -out $$name.crt 2>/dev/null
+          cat $$name.crt $$name.key > $$name.pem
+        done
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 -keyout tls/tls.key -out tls/tls.crt 2>/dev/null
+        # Read by the host, which is not root.
+        chmod 0644 ./*.pem ./*.key tls/*
+    volumes:
+      - certificates:/certificates
+
+  # Registers the certificates at the two simulated organizations and writes what else the host needs.
+  register:
+    image: ${SAMPLE_PAQVILO_IMAGE:-pq-paqvilo:1.0.0-local}
+    network_mode: "service:net"
+    user: "0"
+    entrypoint: []
+    environment:
+      SAMPLE_PORTS: ${SAMPLE_PORTS:-81}
+      SAMPLE_ENVIRONMENT: /workspace/demo/environment.json
+    command: [node, /rehearsal/register.mjs, /certificates]
+    volumes:
+      - ./rehearsal:/rehearsal:ro
+      - ../samples/environment:/sample:ro
+      - work:/workspace/demo:ro
+      - certificates:/certificates
+    depends_on:
+      certificates: { condition: service_completed_successfully }
+      mirage: { condition: service_healthy, restart: true }
+
+  upgrade:
+    image: ${PORTAQOR_IMAGE:-portaqor-sample:local}
+    pull_policy: never
+    env_file: !override ./rehearsal/settings.env
+    volumes: !override
+      - certificates:/certificates:ro
+    network_mode: "service:net"
+    depends_on:
+      register: { condition: service_completed_successfully }
+
+  host:
+    image: ${PORTAQOR_IMAGE:-portaqor-sample:local}
+    pull_policy: never
+    env_file: !override ./rehearsal/settings.env
+    volumes: !override
+      - certificates:/certificates:ro
+    network_mode: "service:net"
+    environment:
+      Portaqor__Proxy__KnownProxies__0: 127.0.0.1
+      # The test of the proxy opens as many streams as one instance allows, with one contact.
+      Portaqor__Limits__PerMinute: ${REHEARSAL_PER_MINUTE:-60}
+      Portaqor__Live__StreamsPerContact: ${REHEARSAL_STREAMS_PER_CONTACT:-10}
+      Portaqor__Live__StreamsPerInstance: ${REHEARSAL_STREAMS_PER_INSTANCE:-5000}
+    depends_on:
+      mirage: { condition: service_healthy, restart: true }
+
+  proxy:
+    network_mode: "service:net"
+    ports: !reset []
+    networks: !reset null
+    environment:
+      PROXY_UPSTREAM: 127.0.0.1:8080
+    volumes: !override
+      - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./proxy/tls.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - { type: volume, source: certificates, target: /certificates, read_only: true, volume: { subpath: tls } }
+
+networks:
+  default: !override {}
+
+volumes:
+  work:
+  certificates:

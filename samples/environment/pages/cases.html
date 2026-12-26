@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="stylesheet" href="/sample.css">
+    <script type="module" src="/sample-cases.js"></script>
+  </head>
+  <body data-backend="{{ settings['Sample/BackendUrl'] | escape }}" data-site="{{ settings['Sample/SiteKey'] | escape }}" data-client-id="portaqor">
+    {% include 'Sample header' %}
+    <main>
+      <h1>Cases</h1>
+      <section id="signed-out"{% if user %} hidden{% endif %}>
+        <h2>You are signed out</h2>
+        <p><a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in</a> to continue.</p>
+      </section>
+      <div id="app"{% unless user %} hidden{% endunless %}>
+        <form id="search" role="search">
+          <label>Title contains <input name="search" type="search" maxlength="50"></label>
+          <button>Search</button>
+          <button type="button" id="new">New case</button>
+        </form>
+        <p id="list-message" role="status"></p>
+        <table>
+          <caption>Your cases</caption>
+          <thead><tr><th scope="col">Number</th><th scope="col">Title</th><th scope="col">Status</th></tr></thead>
+          <tbody id="cases" data-private></tbody>
+        </table>
+        <button id="more" hidden>Show more</button>
+      </div>
+      <dialog id="case" aria-labelledby="case-heading">
+        <h2 id="case-heading" data-private></h2>
+        <p id="case-notes" hidden><a>Notes of this case on the portal</a></p>
+        <form id="case-form">
+          <label>Title <input name="title" required maxlength="100"></label>
+          <label>Description <textarea name="description" rows="4" maxlength="4000"></textarea></label>
+          <p id="case-message" role="status"></p>
+          <button>Save</button>
+          <button type="button" id="close">Close</button>
+        </form>
+        <section id="files-section" aria-labelledby="files-heading">
+          <h3 id="files-heading" tabindex="-1">Files</h3>
+          <ul id="files" data-private></ul>
+          <form id="file-form">
+            <label>File <input name="file" type="file" required></label>
+            <button>Upload</button>
+            <p id="file-message" role="status"></p>
+          </form>
+        </section>
+        <section id="comments-section" aria-labelledby="comments-heading">
+          <h3 id="comments-heading">Comments</h3>
+          <div role="log" aria-labelledby="comments-heading">
+            <ol id="comments" tabindex="0" aria-labelledby="comments-heading" data-private></ol>
+          </div>
+          <form id="comment-form">
+            <label>Comment <input name="text" required maxlength="2000" autocomplete="off"></label>
+            <button>Send</button>
+            <p id="comment-message" role="status"></p>
+          </form>
+        </section>
+      </dialog>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,404 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using Microsoft.Extensions.Logging;
+using Portaqor.Configuration;
+using Portaqor.Definitions;
+using Portaqor.Scry;
+using Portaqor.Storage;
+using Portaqor.Threshold;
+using Portaqor.Traverse;
+
+namespace Portaqor.Calls;
+
+/// <summary>What is running.</summary>
+internal enum CallKind
+{
+    Operation,
+
+    /// <summary>The request that starts a job, watches it or answers it. Consumer code runs only in rules.</summary>
+    JobRequest,
+
+    /// <summary>An attempt of a consumer's job.</summary>
+    Job,
+
+    /// <summary>An attempt of an incoming event.</summary>
+    Event,
+
+    /// <summary>A catch-up run.</summary>
+    CatchUp,
+
+    /// <summary>An attempt to send an outgoing webhook. No consumer code runs, so there is no context.</summary>
+    Webhook,
+
+    /// <summary>A live stream.</summary>
+    Stream,
+}
+
+/// <summary>
+/// One call or one attempt of a job: who, where, and what it has done so far. Every public context reads it, and every module gets
+/// it as a parameter; there is no ambient call. Made by <see cref="CallFactory"/>.
+/// </summary>
+/// <remarks>
+/// The members that a handler reaches are safe for concurrent use. The setters are for the code that runs the call (Pipeline,
+/// Traverse, Rift) and are used before the handler starts.
+/// </remarks>
+internal sealed class CallState
+{
+    private readonly CallFactory _factory;
+    private readonly AsyncLocal<UnitOfWork?> _current = new();
+    private readonly List<string> _auditNotes = [];
+    private readonly Lazy<IJobs> _jobs;
+    private readonly Lazy<ILive> _live;
+    private readonly Lazy<ISharedState> _state;
+    private readonly Lazy<IAccessCache> _access;
+    private readonly Lazy<IWebhooks> _webhooks;
+    private readonly Lazy<IRecord> _record;
+    private readonly Lazy<IRecordList> _list;
+    private readonly Lazy<INewRecords> _newRecords;
+    private readonly Lazy<IReadOnlyList<SiteInfo>> _siteInfos;
+    private volatile Decision? _decision;
+    private readonly Lazy<LogScope> _logScope;
+
+    internal CallState(CallFactory factory, CallStart start)
+        : this(factory, start, start.Timings ?? new CallTimings(factory.Time), new CallEffects(start.ReadOnly)) { }
+
+    private CallState(CallFactory factory, CallStart start, CallTimings timings, CallEffects effects)
+    {
+        _factory = factory;
+        Start = start;
+        Timings = timings;
+        Effects = effects;
+        _jobs = new(() => factory.Jobs.Create(this));
+        _live = new(() => factory.Live.CreateLive(this));
+        _state = new(() => factory.Live.CreateState(this));
+        _access = new(() => factory.Access.Create(this));
+        _webhooks = new(() => factory.Outbound.CreateWebhooks(this));
+        _record = new(() => factory.Dataverse.CreateRecord(this, Row ?? throw Missing("record")));
+        _list = new(() => factory.Dataverse.CreateList(this));
+        _newRecords = new(() => factory.Dataverse.CreateNewRecords(this));
+        _siteInfos = new(() => [.. Sites.Select(site => site.Info)]);
+        _logScope = new(() => new LogScope(this));
+    }
+
+    /// <summary>The sender left the service waiting for the body, or broke it off.</summary>
+    public bool IsBodyUnsent { get; set; }
+
+    /// <summary>What is known from the beginning.</summary>
+    public CallStart Start { get; }
+
+    public CallKind Kind => Start.Kind;
+
+    /// <summary>Such as <c>operation case.update</c>.</summary>
+    public string Name => Start.Name;
+
+    public SiteRuntime Site => Start.Site;
+
+    /// <summary>All sites that the work concerns, with <see cref="Site"/> first.</summary>
+    public IReadOnlyList<SiteRuntime> Sites => Start.Sites ?? [Start.Site];
+
+    public Originator Originator => Start.Originator;
+
+    public bool IsPublic => Start.Originator.Kind is OriginatorKind.Visitor;
+
+    public string Reference => Start.Reference;
+
+    public IReadOnlyDictionary<string, string> Information => Start.Information;
+
+    public IPAddress? ClientAddress => Start.ClientAddress;
+
+    /// <summary>The scope of dependency injection for this call. Whoever made the call disposes it.</summary>
+    public IServiceProvider Services => Start.Services;
+
+    /// <summary>Null for streams and for work without a consumer registration.</summary>
+    public CallDefinition? Definition => Start.Definition;
+
+    /// <summary>The bound input. Null until it is read.</summary>
+    public object? Input { get; set; }
+
+    /// <summary>
+    /// The newest decision about the call, from <see cref="Allow"/> or <see cref="Renew"/>. It can change while a handler runs, so read it
+    /// again for every page of a list.
+    /// </summary>
+    public Decision? Decision => _decision;
+
+    /// <summary>When <see cref="Decision"/> was taken over, as a timestamp of the clock.</summary>
+    public long DecidedAt { get; private set; }
+
+    /// <summary>
+    /// The checked row, null when there is none. Tether replaces it after a read or a write. It is never taken away, also not by a deletion:
+    /// <see cref="RecordDeleted"/> tells that.
+    /// </summary>
+    [DisallowNull]
+    public CheckedRow? Row { get; set; }
+
+    /// <summary>
+    /// The call deleted the row that it was decided on. A repeated request then cannot pass the check and gets <c>already_done</c>.
+    /// </summary>
+    public bool RecordDeleted { get; private set; }
+
+    /// <summary>
+    /// The row that the call is about, also when it was refused: then it is only what the caller named. For the audit and the journal.
+    /// </summary>
+    public RowReference? About => Row is { } row ? new RowReference(row.Table, row.Id)
+        : Definition is { RecordId: { } id, Data.Table: { } table } && Input is { } input ? new RowReference(table, id(input))
+        : null;
+
+    public AuthorizationInfo Authorization => Decision?.Authorization ?? new AuthorizationInfo(Definition?.Data.Rule.ToString() ?? "none", []);
+
+    public CallGate Gate { get; } = new();
+
+    /// <summary>
+    /// The call belongs to a rule or a bot check. A request to a service is then a question and no effect, whatever its method is.
+    /// </summary>
+    public bool IsCheck { get; private init; }
+
+    /// <summary>Staff switched on detailed logging for the contact, operation or job of this call.</summary>
+    public bool IsDetailed => _factory.LogSwitches.IsDetailed(this);
+
+    public CallEffects Effects { get; }
+
+    public CallTimings Timings { get; }
+
+    /// <summary>Members that only a job has.</summary>
+    public IJobRun Run => Start.Run ?? throw Missing("job");
+
+    /// <summary>Null outside a job.</summary>
+    public JobLease? Lease => Start.Run?.Lease;
+
+    public string EventId => Start.EventId ?? throw Missing("event ID");
+
+    /// <summary>The file that came with the call. Set by Files before the handler runs.</summary>
+    public IncomingFile File
+    {
+        get => field ?? throw Missing("file, because AcceptsFile is not registered");
+        set;
+    }
+
+    public IReadOnlyList<SiteInfo> SiteInfos => _siteInfos.Value;
+
+    public ILogger Logger => _factory.HandlerLogger;
+
+    public IJobs Jobs => _jobs.Value;
+
+    public ILive Live => _live.Value;
+
+    public ISharedState State => _state.Value;
+
+    public IAccessCache Access => _access.Value;
+
+    public IWebhooks Webhooks => _webhooks.Value;
+
+    public IRecord Record => _record.Value;
+
+    public IRecordList List => _list.Value;
+
+    public INewRecords NewRecords => _newRecords.Value;
+
+    /// <summary>What the handler added to the audit entry.</summary>
+    public IReadOnlyList<string> AuditNotes
+    {
+        get
+        {
+            lock (_auditNotes) return [.. _auditNotes];
+        }
+    }
+
+    public HttpClient CreateClient(string service) => _factory.Outbound.CreateClient(this, service);
+
+    public IDataverse AsApplication(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        return _factory.Dataverse.CreateApplication(this, reason);
+    }
+
+    public void AddAuditNote(string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        lock (_auditNotes)
+        {
+            // The audit is not a place for documents.
+            if (_auditNotes.Count < 20) _auditNotes.Add(text.Length > 500 ? text[..500] : text);
+        }
+    }
+
+    /// <summary>
+    /// Takes over the decision that starts the call, with its row. A refusal throws <see cref="ErrorCode.Denied"/>, and its rule and roles stay
+    /// known for the audit.
+    /// </summary>
+    public void Allow(Decision decision)
+    {
+        (_decision, DecidedAt) = (decision, _factory.Time.GetTimestamp());
+        ThrowIfRefused(decision);
+        if (decision.Row is { } row) Row = row;
+    }
+
+    /// <summary>
+    /// Takes over a later decision about a running job. <see cref="Row"/> stays, because the handler may have written a newer version
+    /// meanwhile. A refusal throws <see cref="ErrorCode.Denied"/> and changes nothing.
+    /// </summary>
+    public void Renew(Decision decision)
+    {
+        ThrowIfRefused(decision);
+        (_decision, DecidedAt) = (decision, _factory.Time.GetTimestamp());
+    }
+
+    /// <summary>Called after every successful deletion. Only the row of the call counts.</summary>
+    public void MarkDeleted(string table, Guid id)
+    {
+        if (Row is { } row && row.Table == table && row.Id == id) RecordDeleted = true;
+    }
+
+    /// <summary>
+    /// Stores something for the handler: with the result of the operation or step when there is one, else at once. This is the only
+    /// way in which <see cref="IJobs"/>, <see cref="ILive"/>, <see cref="ISharedState"/> and <see cref="IWebhooks"/> write.
+    /// </summary>
+    /// <remarks>
+    /// <c>what</c>: For the message in a read-only operation, such as "start of a job".<br/>
+    /// <c>add</c>: Adds the statements. It runs before this method returns.
+    /// </remarks>
+    public async Task SaveAsync(string what, Action<UnitOfWork> add, CancellationToken cancellationToken)
+    {
+        Effects.ThrowIfReadOnly(what);
+        await Gate.PassAsync(cancellationToken);
+        if (_current.Value is { } current)
+        {
+            add(current);
+            return;
+        }
+
+        var own = _factory.Units.Begin(Lease);
+        // Outside a step everything is stored again when the handler runs again, so after a lost answer it can as well be sent again.
+        own.VerifyWith(static (_, _) => Task.FromResult(false));
+        add(own);
+        await CommitAsync(own, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="UnitOfWork.CommitAsync"/> for a unit of work of this call: the time is counted, and a lost job closes the gate, so that nothing
+    /// leaves for other systems any more.
+    /// </summary>
+    public Task CommitAsync(UnitOfWork work, CancellationToken cancellationToken) => CommitAsync(() => work.CommitAsync(cancellationToken));
+
+    /// <summary>The same with <see cref="UnitOfWork.CommitFinalAsync"/>.</summary>
+    public Task CommitFinalAsync(UnitOfWork work) => CommitAsync(work.CommitFinalAsync);
+
+    /// <summary>
+    /// Runs consumer code with a unit of work that <see cref="SaveAsync"/> then uses, also in everything that the code starts. The
+    /// caller commits it afterwards, or forgets it when the code failed.
+    /// </summary>
+    public async Task<T> InUnitOfWorkAsync<T>(UnitOfWork work, Func<Task<T>> run)
+    {
+        // Set inside an async method, so it ends with this method and never reaches the caller.
+        _current.Value = work;
+        return await run();
+    }
+
+    /// <summary>
+    /// The call as rules and bot checks use it: every <see cref="AccessQuestion"/> and every request of Threshold gets this one. It shares
+    /// input, scope, timings and effects. It has a gate of its own, because the answer that opens a held gate cannot wait at that gate, and
+    /// neither a decision nor a job.
+    /// </summary>
+    public CallState ForCheck() => IsCheck ? this : new(_factory, Start with { Run = null }, Timings, Effects) { IsCheck = true, Input = Input };
+
+    /// <summary>
+    /// The same originator and reference on another site, for rules that are evaluated there. It shares the scope, the timings and
+    /// the services, and has no decision.
+    /// </summary>
+    public CallState ForSite(SiteRuntime site) => site == Site && Sites.Count == 1 ? this
+        : _factory.Create(Start with { Site = site, Sites = null, Timings = Timings, ReadOnly = true, Run = null });
+
+    /// <summary>For the journal: also keeps what is logged during a request.</summary>
+    public LogScope LogScope => _logScope.Value;
+
+    /// <summary>
+    /// Adds environment, site, originator and reference to every log entry until it is disposed. The contact is an ID, never a name.
+    /// </summary>
+    public IDisposable? BeginLogScope() => _factory.HandlerLogger.BeginScope(LogScope);
+
+    private async Task CommitAsync(Func<Task> commit)
+    {
+        try
+        {
+            using (Timings.Measure(CallPart.Database)) await commit();
+        }
+        catch (JobLostException exception)
+        {
+            Gate.Close(exception);
+            throw;
+        }
+    }
+
+    private static void ThrowIfRefused(Decision decision)
+    {
+        if (!decision.IsAllowed) throw new PortaqorException(ErrorCode.Denied, decision.Reason ?? "The rule does not allow this.");
+    }
+
+    private InvalidOperationException Missing(string what) => new($"{Name} has no {what}.");
+}
+
+/// <summary>What is known when a call starts. Immutable.</summary>
+internal sealed record CallStart
+{
+    public required CallKind Kind { get; init; }
+
+    public required string Name { get; init; }
+
+    public required SiteRuntime Site { get; init; }
+
+    /// <summary>With <see cref="Site"/> first. Null: only that site.</summary>
+    public IReadOnlyList<SiteRuntime>? Sites { get; init; }
+
+    public required Originator Originator { get; init; }
+
+    /// <summary>SHA-256 of a visitor's key. It names the visitor in limits and stored rows.</summary>
+    public byte[]? VisitorKeyHash { get; init; }
+
+    public required string Reference { get; init; }
+
+    public IReadOnlyDictionary<string, string> Information { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>After the trusted proxy. Null in jobs.</summary>
+    public IPAddress? ClientAddress { get; init; }
+
+    public required IServiceProvider Services { get; init; }
+
+    public CallDefinition? Definition { get; init; }
+
+    public bool ReadOnly { get; init; }
+
+    public IJobRun? Run { get; init; }
+
+    public string? EventId { get; init; }
+
+    /// <summary>To continue a measurement that began with the request.</summary>
+    public CallTimings? Timings { get; init; }
+}
+
+/// <summary>The originator as one text, for logs, keys and stored rows.</summary>
+internal static class OriginatorText
+{
+    /// <summary>
+    /// <c>contact:{id}</c>, <c>system:{name}</c>, <c>schedule:{name}</c> or <c>visitor:{hash}</c>. Two different originators never
+    /// have the same text.
+    /// </summary>
+    public static string Of(Originator originator, byte[]? visitorKeyHash = null) => originator.Kind switch
+    {
+        OriginatorKind.Contact => $"contact:{originator.ContactId:D}",
+        OriginatorKind.System => $"system:{originator.Name}",
+        OriginatorKind.Schedule => $"schedule:{originator.Name}",
+        _ => $"visitor:{(visitorKeyHash is null ? "none" : Convert.ToHexStringLower(visitorKeyHash))}",
+    };
+
+    public static string Of(CallState call) => Of(call.Originator, call.Start.VisitorKeyHash);
+
+    /// <summary>
+    /// For columns that the erasure of a contact does not search, such as who cancelled a job: only <c>contact</c> or <c>visitor</c> for a
+    /// person.
+    /// </summary>
+    public static string WithoutPerson(Originator originator) => originator.Kind switch
+    {
+        OriginatorKind.Contact => "contact",
+        OriginatorKind.Visitor => "visitor",
+        _ => Of(originator),
+    };
+}
