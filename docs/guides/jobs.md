@@ -99,9 +99,9 @@ match the registration. Portaqor validates the input and checks the contact's cu
 again at execution. Public jobs and jobs with files cannot opt in. The original and replacement have separate
 references and link to each other. Once a replacement exists, staff cannot retry or resubmit the original.
 
-During an upgrade, route staff to updated instances before retrying or resubmitting jobs. Older staff hosts do
-not check the current schedule lock or show the replacement link. On rollback, leave the upgraded schema in
-place. It prevents an older host from requeuing an original that already has a replacement.
+During an [upgrade](upgrade.md), route staff to updated hosts before retrying jobs. Wait until all instances
+have been replaced before resubmitting. On rollback, leave the upgraded schema in place. It prevents an older
+host from requeuing an original that already has a replacement.
 
 ## Jobs of visitors
 

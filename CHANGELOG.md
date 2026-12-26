@@ -12,6 +12,9 @@
 - Opt in with `Resubmittable()` to let staff start a fresh job from a completed or failed contact job without a file.
   The new job can repeat earlier changes.
 
+If the sample host already receives Power Automate notes, [prepare the comment key](deploy/power-automate/README.md#the-sample-comment-key)
+in Dataverse before starting any new worker.
+
 [Upgrade the database](docs/guides/upgrade.md) before replacing the instances. Migration 0004 indexes job history.
 Migration 0005 links each new submission to its source. Enable resubmission and the new notifications after all
 instances have been replaced.

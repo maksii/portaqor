@@ -84,9 +84,9 @@ confirmation expires if another run starts or the registered schedule changes.
 If another operator acted first, refresh and check the timeline before deciding what to do. Every administrative
 action is audited. A confirmed change and its audit entry are stored together.
 
-During an upgrade, route staff traffic to hosts running the new version before using these controls.
-Older staff pages may still offer actions that the new version would refuse. After a rollback, keep
-those older controls closed until you have checked which jobs were resubmitted.
+During an [upgrade](upgrade.md), route staff traffic to updated hosts before using these controls and refresh
+open pages. Wait until all instances have been replaced before resubmitting jobs. After a rollback, check for
+replacements and active runs before allowing retries on older staff pages.
 
 ## Metrics and alerts
 

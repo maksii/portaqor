@@ -13,6 +13,12 @@ Install a later version without downtime, with two or more instances. Read the [
    (cd ServiceDesk && dotnet add package Portaqor --version $version && dotnet add package Portaqor.Admin --version $version)
    ```
 
+   If the sample host already has `Portaqor:Callers:flow` configured, pause the flow and let the old workers
+   finish queued notes. Check interrupted deliveries against existing comments before replaying them. Older
+   workers saved comments without a key. [Add the comment key](../../deploy/power-automate/README.md#the-sample-comment-key)
+   in Dataverse and wait until it is **Active** before starting any new worker. The worker checks the key when
+   it saves a note. A `202` response only confirms that Portaqor stored the event.
+
 2. Note the time for point-in-time recovery, or [make a dump](backup-and-restore.md#back-up).
 3. Upgrade the database with the new version and the role that owns the schema. The old version keeps serving.
 
@@ -21,7 +27,11 @@ Install a later version without downtime, with two or more instances. Read the [
    ```
 
 4. Replace the instances one after another. Send traffic to a new one only when its `/health/ready` answers 200.
-5. If the browser client changed, upload the new file, change the pages, then remove the old file.
+   Route staff traffic to updated hosts before using [job and schedule controls](operations.md#intervene-in-a-job).
+   Refresh open staff pages. Older hosts can retry a scheduled job while another run is active.
+5. Once all instances have been replaced, resume the sample flow if you paused it. Staff can now
+   [resubmit jobs](jobs.md#retry-or-submit-again).
+6. If the browser client changed, upload the new file, change the pages, then remove the old file.
 
 Stored jobs still run. When a job's input changes, raise its [version](../contracts.md#versions-of-a-job). `check` warns
 about renamed settings. On Azure, follow [the Azure steps](../../deploy/azure/README.md#deploy).
@@ -32,6 +42,9 @@ through the existing `onMessage` callback. Update the browser client before usin
 or passing `onMessage` to `job.finished`.
 
 ## Going back
+
+Keep migrations 0004 and 0005 in place when rolling back to 1.0.0. Older staff pages hide replacement links.
+Check for replacements and active runs before allowing staff to retry jobs.
 
 Deploy the previous version the same way. If you uploaded a newer browser client, put the old file back first. If the
 service says that it is too old for the database, [restore](backup-and-restore.md#restore) the database from before the
