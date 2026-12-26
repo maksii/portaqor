@@ -79,6 +79,9 @@ export default defineConfig({
       transform(source, id) {
         if (!id.endsWith('/VPLocalSearchBox.vue')) return;
         const code = source
+          // Record the opener before focusing the input, so Escape returns to the original control.
+          .replace(/onMounted\(\(\) => \{\s*focusSearchInput\(\)\s*\}\)/, '')
+          .replace('useFocusTrap(el, {', 'useFocusTrap(el, { onPostActivate: () => focusSearchInput(),')
           .replace(/role="button"\s+:aria-owns=[^>]+?aria-haspopup="listbox"/, 'role="dialog" aria-modal="true"')
           .replace('ref="searchInput"', 'ref="searchInput" role="combobox" :aria-expanded="results.length > 0"')
           // Make the link itself the selectable option.
@@ -86,7 +89,7 @@ export default defineConfig({
           .replace(/:aria-label="\[\.\.\.p\.titles,[^"]+"/, '')
           .replace('class="title-icon"', 'class="title-icon" aria-hidden="true"')
           .replaceAll('<kbd :aria-label=', '<kbd role="img" :aria-label=');
-        if (!code.includes('role="dialog"') || !code.includes('role="combobox"') || !code.includes('role="presentation"><a'))
+        if (!code.includes('onPostActivate:') || !code.includes('role="dialog"') || !code.includes('role="combobox"') || !code.includes('role="presentation"><a'))
           throw new Error('Review the local search dialog after updating VitePress.');
         return code;
       },
