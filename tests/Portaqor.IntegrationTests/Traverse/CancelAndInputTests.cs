@@ -1,5 +1,6 @@
 using Npgsql;
 using Portaqor.IntegrationTests.Storage;
+using Portaqor.Storage;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Traverse;
@@ -86,6 +87,50 @@ public sealed class CancelAndInputTests(PostgresFixture postgres)
     [InlineData(false)]
     [InlineData(true)]
     public Task A_cancel_that_was_accepted_ends_a_job_whose_attempt_then_fails(bool loseAnswer) => RunCancelledAsync(throws: true, loseAnswer);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_cancel_hint_that_overtakes_the_claim_answer_is_checked_before_the_handler_runs(bool cancelled)
+    {
+        var calls = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+            p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, _, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult(new Answer("done"));
+            }));
+        lab.Signals.DeliverInline = true;
+        var api = lab.Add();
+        var job = await api.StartJobAsync("order", new Note("claim-marker"), Ada);
+        // Hold the answer containing the input. The API uses a different connection and sees the claim already committed.
+        using var release = new ManualResetEventSlim();
+        var claimed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var proxy = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer =>
+            {
+                if (answer.IndexOf("claim-marker"u8) >= 0 && claimed.TrySetResult()) release.Wait(JobLab.Token);
+            },
+        };
+        try
+        {
+            await lab.StartAsync(Unaware(proxy.Port));
+            await claimed.Task.WaitAsync(TimeSpan.FromSeconds(10), JobLab.Token);
+            Assert.Equal("running", await lab.StateAsync(job));
+            if (cancelled) await api.Call(Ada).Jobs.CancelAsync(job, JobLab.Token);
+            else lab.Signals.Ring(Hints.Cancel + job.ToString("D")); // A delayed hint, with no current cancellation.
+            Assert.Contains(Hints.Cancel + job.ToString("D"), lab.Signals.Hints);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await lab.WaitForAsync(job, cancelled ? "cancelled" : "succeeded", TimeSpan.FromSeconds(5));
+        Assert.Equal(cancelled ? 0 : 1, Volatile.Read(ref calls));
+        Assert.Equal(cancelled ? ["started", "cancel_requested", "cancelled"] : ["started", "succeeded"], await lab.TimelineAsync(job));
+    }
 
     [Fact]
     public async Task A_late_approval_cannot_revive_a_job_before_the_worker_checks_deadlines()

@@ -36,6 +36,7 @@ internal sealed partial class JobEngine(
     private readonly bool _isPaused = services.Settings.Paused;
     private readonly Lock _lock = new();
     private readonly Dictionary<Guid, JobAttempt> _running = [];
+    private readonly HashSet<Guid> _cancelDuringClaim = [];
     private readonly HashSet<Task> _tasks = [];
     private readonly Bell _bell = new(services.Time);
     private readonly ConnectionAge _connection = new(services.Time);
@@ -45,6 +46,7 @@ internal sealed partial class JobEngine(
     private Task _claims = Task.CompletedTask;
     private Task _others = Task.CompletedTask;
     private bool _isStopping;
+    private bool _claiming;
 
     /// <summary>A claim whose answer was lost can have given jobs to this instance that nobody runs. How often it still has to ask for them.</summary>
     private int _lostClaims;
@@ -56,7 +58,7 @@ internal sealed partial class JobEngine(
         _subscriptions.Add(signal.Subscribe(Hints.Job, _ => _bell.Ring(), _bell.Ring));
         _subscriptions.Add(signal.Subscribe(Hints.Cancel, id =>
         {
-            if (Guid.TryParse(id, out var job)) Find(job)?.Stop(StopReason.Cancelled);
+            if (Guid.TryParse(id, out var job)) Cancel(job);
         }));
         _subscriptions.Add(lifetime.ApplicationStopping.Register(BeginStop));
         _claims = Task.Run(ClaimLoopAsync, CancellationToken.None);
@@ -131,9 +133,16 @@ internal sealed partial class JobEngine(
         }
     }
 
-    private JobAttempt? Find(Guid job)
+    private void Cancel(Guid job)
     {
-        lock (_lock) return _running.GetValueOrDefault(job);
+        JobAttempt? attempt;
+        lock (_lock)
+        {
+            // PostgreSQL can commit a claim and then a cancellation before the claim answer reaches this instance.
+            if (_claiming) _cancelDuringClaim.Add(job);
+            attempt = _running.GetValueOrDefault(job);
+        }
+        attempt?.Stop(StopReason.Cancelled);
     }
 
     // ---- Claims ----
@@ -146,7 +155,15 @@ internal sealed partial class JobEngine(
             while (!_stopping.IsCancellationRequested)
             {
                 // A claim that is cut off can still have given jobs to this instance, so it is not cancelled at a stop. Its jobs are given back at once.
-                if (await TryAsync("claim jobs", ClaimAsync) is { } claimed)
+                lock (_lock) _claiming = true;
+                var result = await TryAsync("claim jobs", ClaimAsync);
+                lock (_lock)
+                {
+                    _claiming = false;
+                    _cancelDuringClaim.Clear();
+                }
+
+                if (result is { } claimed)
                 {
                     // Fewer jobs than free slots do not mean that the queue is empty.
                     if (claimed > 0) continue;
@@ -239,6 +256,7 @@ internal sealed partial class JobEngine(
         }
 
         JobAttempt attempt;
+        bool checkCancel;
         lock (_lock)
         {
             var previous = _running.GetValueOrDefault(job.Id);
@@ -246,18 +264,22 @@ internal sealed partial class JobEngine(
             previous?.Stop(StopReason.Lost);
             attempt = new JobAttempt(services, job, type, site, instance.Id, claimedAt, previous);
             _running[job.Id] = attempt;
+            checkCancel = !job.IsCancelRequested && _cancelDuringClaim.Contains(job.Id);
         }
 
         Running.Add(1, LiveMetrics.TagsOf(site));
         if (job.IsCancelRequested) attempt.Stop(StopReason.Cancelled);
         if (_stopping.IsCancellationRequested) attempt.Stop(StopReason.Shutdown);
-        Track(RunAsync(attempt));
+        Track(RunAsync(attempt, checkCancel));
     }
 
-    private async Task RunAsync(JobAttempt attempt)
+    private async Task RunAsync(JobAttempt attempt, bool checkCancel)
     {
         // The next claim does not wait for the start of a handler.
         await Task.Yield();
+        // A late hint can belong to an earlier attempt. Check the stored flag and ownership before starting the handler.
+        if (checkCancel && await TryAsync("check cancellation", token => RenewAllAsync([attempt], token)) is null)
+            attempt.Stop(StopReason.Lease);
         await attempt.RunAsync();
         lock (_lock)
         {
