@@ -204,22 +204,35 @@ public sealed class LiveStreamsTests
 
         await SliceAsync(1, pause: 5, elapsed: 7);
         await SliceAsync(2, pause: 3, elapsed: 3);
-        await SliceAsync(3, pause: 5, elapsed: 12);
+        await SliceAsync(3, pause: 5, elapsed: 10);
         await SliceAsync(4, pause: 0, elapsed: 0);
         await SliceAsync(5, pause: 5, elapsed: 5);
 
         _time.Advance(TimeSpan.FromSeconds(1));
         await SliceAsync(6, pause: 5, elapsed: 5);
+    }
 
-        async Task SliceAsync(int number, int pause, int elapsed)
-        {
-            var timers = _time.Timers;
-            var delivery = _streams.DeliverAsync([Message(number)], CancellationToken.None);
-            Assert.Equal(timers + (pause == 0 ? 0 : 1), _time.Timers);
-            if (pause > 0) Assert.Equal(TimeSpan.FromMilliseconds(pause), _time.LastTimer);
-            _time.Advance(TimeSpan.FromMilliseconds(elapsed));
-            await delivery;
-        }
+    [Theory]
+    [InlineData(12, 0, 3)] // Two milliseconds of a late wake still count after yielding.
+    [InlineData(14, 0.5, 2)] // At most half the interval counts toward the next pause.
+    [InlineData(14, 2, 1)] // Even when the work took most of the time left, never yield twice without a timer.
+    public async Task After_one_yield_the_reader_sets_a_timer_with_at_most_half_a_slice_carried_over(int wake, double work, int pause)
+    {
+        await FollowWithOneSliceAsync();
+        await SliceAsync(1, pause: 5, elapsed: wake);
+        await SliceAsync(2, pause: 0, elapsed: 0);
+        _time.Advance(TimeSpan.FromMilliseconds(work));
+        await SliceAsync(3, pause, elapsed: pause);
+    }
+
+    private async Task SliceAsync(int number, int pause, int elapsed)
+    {
+        var timers = _time.Timers;
+        var delivery = _streams.DeliverAsync([Message(number)], CancellationToken.None);
+        Assert.Equal(timers + (pause == 0 ? 0 : 1), _time.Timers);
+        if (pause > 0) Assert.Equal(TimeSpan.FromMilliseconds(pause), _time.LastTimer);
+        _time.Advance(TimeSpan.FromMilliseconds(elapsed));
+        await delivery;
     }
 
     [Fact]

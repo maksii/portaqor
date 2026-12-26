@@ -54,6 +54,7 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
     private int _beat;
     private int _delivered;
     private long? _sliceDue;
+    private bool _yielded;
 
     private LiveSettings Limits => settings.Live;
 
@@ -426,18 +427,25 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             if (++_delivered < Slice) continue;
             _delivered = 0;
 
-            // Only the reader sends these slices. Keep its cadence when a timer wakes late, but catch up by at most
-            // one slice. After a longer gap start afresh, so idle time never pays for a burst.
+            // Only the reader sends these slices. A late wake can replace one pause with a yield and shorten
+            // the next pause by up to half. After a longer gap start afresh so idle time never pays for a burst.
             var now = time.GetTimestamp();
             var interval = Ticks(SlicePause);
             var due = (_sliceDue ?? now) + interval;
-            _sliceDue = now - due >= interval ? now + interval : Math.Max(now, due);
-            var wait = time.GetElapsedTime(now, _sliceDue.Value);
-            if (wait >= TimeSpan.FromMilliseconds(1)) await Task.Delay(wait, time, cancellationToken);
-            else
+            if (now - due >= interval) due = now + interval;
+            _sliceDue = Math.Max(now - interval / 2, due);
+            var wait = time.GetElapsedTime(now, Math.Max(now, due));
+            var minimum = TimeSpan.FromMilliseconds(1);
+            if (!_yielded && wait < minimum)
             {
+                _yielded = true;
                 await Task.Yield();
                 cancellationToken.ThrowIfCancellationRequested();
+            }
+            else
+            {
+                _yielded = false;
+                await Task.Delay(wait < minimum ? minimum : wait, time, cancellationToken);
             }
         }
     }
