@@ -121,10 +121,12 @@ public sealed class ScheduleTests(PostgresFixture postgres)
     }
 
     [Theory]
-    [InlineData(Missed.Skip, "12:20:00", "started 2", 1)]
-    [InlineData(Missed.Skip, "12:20:01", "missed 3", 0)]
-    [InlineData(Missed.RunOnce, "12:20:01", "started 2", 1)]
-    public async Task The_grace_period_is_checked_after_waiting_for_the_schedule_lock(Missed missed, string released, string expected, int jobs)
+    [InlineData(Missed.RunOnce, "11:59:59", "started 1", 1, 12, 1)]
+    [InlineData(Missed.RunOnce, "13:00:01", "started 3", 1, 14, 3)]
+    [InlineData(Missed.Skip, "12:20:00", "started 2", 1, 13, 2)]
+    [InlineData(Missed.Skip, "12:20:01", "missed 3", 0, 13, 2)]
+    [InlineData(Missed.RunOnce, "12:20:01", "started 2", 1, 13, 2)]
+    public async Task The_grace_period_is_checked_after_waiting_for_the_schedule_lock(Missed missed, string released, string expected, int jobs, int next, int earlier)
     {
         await using var lab = await JobLab.CreateAsync(postgres, p =>
         {
@@ -158,14 +160,19 @@ public sealed class ScheduleTests(PostgresFixture postgres)
                 SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))
                 """, connection.ProcessID);
         });
-        // Only the database clock advances while the scheduler is blocked.
+        // The database clock can be on either side of the estimated occurrence when the lock is released.
         await lab.ExecuteAsync("UPDATE fake.clock SET value = $1::text::timestamptz", $"2027-05-05T{released}Z");
         await transaction.CommitAsync(JobLab.Token);
 
-        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = '2027-05-05T13:00Z'")));
+        await Eventually.PassesAsync(async () =>
+        {
+            clock.Advance(Fast.PollEvery);
+            Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run"));
+        });
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = $1", new DateTimeOffset(2027, 5, 5, next, 0, 0, TimeSpan.Zero)));
         Assert.Equal([expected], await lab.ListAsync("SELECT outcome, skipped FROM portaqor.schedule_run"));
         Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
-        Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'queued' AND context->'schedule'->>'skipped' = '2'"));
+        Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'queued' AND (context->'schedule'->>'skipped')::int = $1", earlier));
         Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(last_job_id) FROM portaqor.schedule"));
     }
 

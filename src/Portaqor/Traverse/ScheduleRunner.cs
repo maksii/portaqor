@@ -53,7 +53,10 @@ internal sealed partial class ScheduleRunner(
 
                 // Goes on with the monotonic clock until the next question.
                 var now = databaseTime + time.GetElapsedTime(registeredAt.Value);
-                foreach (var (name, due) in _due.Where(entry => entry.Value <= now).ToList()) await RunAsync(registrations.Schedules[name], due, now, stoppingToken);
+                foreach (var (name, due) in _due.Where(entry => entry.Value <= now).ToList())
+                {
+                    if (!await RunAsync(registrations.Schedules[name], due, now, stoppingToken)) registeredAt = null;
+                }
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
@@ -75,7 +78,7 @@ internal sealed partial class ScheduleRunner(
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(times.QueryLimit);
-        // Asked first, so that it is never ahead of the real one.
+        // This estimates when to wake up. The database checks the time again under the schedule lock.
         var now = (await database.QueryAsync("SELECT clock_timestamp()", [], reader => reader.GetFieldValue<DateTimeOffset>(0), limit.Token))[0];
         // The schedules of an environment that was never checked wait, as its jobs do.
         var open = registrations.Schedules.Values.Where(schedule => startup.IsChecked(schedule.Sites[0].Environment)).ToList();
@@ -100,7 +103,8 @@ internal sealed partial class ScheduleRunner(
         return now;
     }
 
-    private async Task RunAsync(ScheduleDefinition schedule, DateTimeOffset due, DateTimeOffset now, CancellationToken cancellationToken)
+    /// <returns>False when the clock or the schedule changed and the next poll must read both again.</returns>
+    private async Task<bool> RunAsync(ScheduleDefinition schedule, DateTimeOffset due, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var plan = ScheduleTimes.Of(schedule, due, now);
         // The estimate chooses the occurrence. The database makes the final decision after waiting for the lock.
@@ -109,7 +113,7 @@ internal sealed partial class ScheduleRunner(
             ? null : plan.Due + schedule.Grace;
         var site = schedule.Sites[0];
         var job = Guid.CreateVersion7();
-        var isStarted = false;
+        string? outcome = null;
         var skipped = plan.Skipped;
         NpgsqlParameter[] name = [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(schedule.Name)];
         var work = units.Begin();
@@ -122,20 +126,20 @@ internal sealed partial class ScheduleRunner(
             ],
             async (reader, token) =>
             {
-                var decided = await reader.ReadAsync(token);
-                isStarted = decided && reader.GetString(0) == "started";
-                skipped = decided ? reader.GetInt32(1) : plan.Skipped;
+                outcome = await reader.ReadAsync(token) ? reader.GetString(0) : null;
+                skipped = outcome is null ? 0 : reader.GetInt32(1);
             });
         // Sent again after a lost answer it changes nothing, because the due time that was read does not stand any more.
         work.VerifyWith(static (_, _) => Task.FromResult(false));
         work.Ring(Hints.Job);
         await work.CommitAsync(cancellationToken);
-        // Also when another instance was faster.
+        var originator = $"schedule:{schedule.Name}";
+        if (outcome == "started") LogStarted(logger, schedule.Name, plan.Due, schedule.JobType, job, skipped, site.Environment.Name, site.Name, originator);
+        else LogNotStarted(logger, schedule.Name, plan.Due, outcome ?? "clock or schedule changed", skipped, site.Environment.Name, site.Name, originator);
+        if (outcome is null) return false;
         if (plan.Next is { } next) _due[schedule.Name] = next;
         else _due.Remove(schedule.Name);
-        var originator = $"schedule:{schedule.Name}";
-        if (isStarted) LogStarted(logger, schedule.Name, plan.Due, schedule.JobType, job, skipped, site.Environment.Name, site.Name, originator);
-        else LogNotStarted(logger, schedule.Name, plan.Due, skipped, site.Environment.Name, site.Name, originator);
+        return true;
     }
 
     /// <summary>Changes with everything that decides when and what runs.</summary>
@@ -152,8 +156,8 @@ internal sealed partial class ScheduleRunner(
     private static partial void LogStarted(
         ILogger logger, string schedule, DateTimeOffset due, string type, Guid jobId, int skipped, string environment, string site, string originator);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "The schedule {Schedule} starts nothing here for {Due:u}: another instance did, its last job still runs, or it was {Skipped} times too late. {Environment}/{Site}, {Originator}.")]
-    private static partial void LogNotStarted(ILogger logger, string schedule, DateTimeOffset due, int skipped, string environment, string site, string originator);
+    [LoggerMessage(Level = LogLevel.Information, Message = "The schedule {Schedule} starts nothing here for {Due:u}. Reason {Reason}. Skipped {Skipped}. {Environment}/{Site}, {Originator}.")]
+    private static partial void LogNotStarted(ILogger logger, string schedule, DateTimeOffset due, string reason, int skipped, string environment, string site, string originator);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Schedules cannot run now. They are tried again: {Error}")]
     private static partial void LogFailed(ILogger logger, string error);

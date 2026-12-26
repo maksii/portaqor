@@ -33,8 +33,11 @@ internal static class ScheduleSql
     /// while the old due time still stands, and the primary key of <c>schedule_run</c> holds even when the clock hour repeats.
     /// </summary>
     public const string Run = """
-        WITH timing AS MATERIALIZED (
-            SELECT $8::timestamptz IS NULL OR clock_timestamp() <= $8 AS on_time
+        WITH observed AS MATERIALIZED (
+            SELECT clock_timestamp() AS moment
+        ), timing AS (
+            SELECT $8::timestamptz IS NULL OR moment <= $8 AS on_time
+              FROM observed WHERE moment >= $6 AND ($7::timestamptz IS NULL OR moment < $7)
         ), moved AS (
             UPDATE portaqor.schedule s
                SET next_due_at = $7,
