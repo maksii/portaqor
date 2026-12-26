@@ -29,7 +29,7 @@ dotnet run -c Release --project tests/Portaqor.Performance -- compare <result.js
 | `bulk`, `bulk-pages` | A bulk job, alone and beside page calls |
 | `fairness` | A job of one portal behind 10,000 jobs of another |
 | `streams`, `streams-5000`, `streams-15000`, `streams-contacts`, `streams-stress` | Live updates |
-| `endurance` | One hour of mixed load on three instances with failures |
+| `endurance` | 52 minutes of mixed load on three instances with failures, then up to 7 minutes to finish accepted work |
 
 `final` takes `only=calls,save` to pick runs and `rehearsal=true` for short times.
 
