@@ -805,6 +805,7 @@ public sealed record Editing(Guid? Contact);
 | `Live.ChangedAsync(scope, key)` | Tells pages to read the row again. Usual after every save |
 | `Live.SendAsync(scope, key, message)` | Sends a message to the pages that follow the scope |
 | `Live.SendToOthersAsync(scope, key, message)` | As `SendAsync`, excluding every tab of the sending contact. Requires a contact |
+| `Live.SendToSelfAsync(scope, key, message)` | As `SendAsync`, limited to the sending contact's tabs that follow this key. Requires a contact |
 | `Live.BroadcastAsync(message)` | Sends a registered broadcast to all current streams of the sites of this call. Visitors cannot send |
 | `Live.SendToContactAsync(contactId, message)` | Sends a message to all open pages of one contact |
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
@@ -820,6 +821,14 @@ To notify the other viewers of an order, follow the `order` scope with its row I
 the same order. In its handler use `await context.Live.SendToOthersAsync("order", input.OrderId, new PageOpened(), cancel)`.
 An empty message is enough. The server excludes the sender by contact ID on every instance, including during replay.
 It sends no contact ID to the page. Reconnecting or refreshing the data should not call the operation again.
+
+A stream may replay earlier openings. To distinguish the start of this visit, register
+`p.Message<Visit>("visit.started", "order")` and give each visit a fresh, non-secret ID. Before sending
+`PageOpened`, call `await context.Live.SendToSelfAsync("order", input.OrderId, new Visit(input.VisitId), cancel)`.
+Only the sending contact's authorized tabs following that order receive the marker. Keep the visit ID out of
+`PageOpened`. Ignore earlier openings until the marker for this visit arrives. Use the same scope and key for
+both messages so that a delayed permission check preserves their order. A separate `SendToContactAsync` message
+can arrive later because the contact and scope permissions are checked independently.
 
 For planned maintenance, use a separate type registered with `p.Broadcast<Maintenance>("maintenance")`. Send it
 with `await context.Live.BroadcastAsync(new Maintenance(startsAt), cancel)` from an operation restricted to staff,
