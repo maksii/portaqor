@@ -19,6 +19,12 @@ public sealed class Notifications : IPortaqorModule
         p.Operation<CaseVisit, None>("case.opened").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline())
             .Handle((context, input, cancel) => OpenedAsync(context, "case", input.CaseId, input.VisitId, cancel));
 
+        // A reset can lose the marker. A separate operation can never announce another visit, even on an older host.
+        p.Operation<Visit, None>("orders.opened.marker").WithoutRecord("Restore the marker for this visit to Orders.").Allow(Rule.SignedIn())
+            .Handle((context, input, cancel) => MarkAsync(context, "page", "orders", input.VisitId, cancel));
+        p.Operation<CaseVisit, None>("case.opened.marker").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline())
+            .Handle((context, input, cancel) => MarkAsync(context, "case", input.CaseId, input.VisitId, cancel));
+
         // A broadcast reaches even visitor streams. Keep it suitable for the public and let only a publisher send it.
         p.Broadcast<Maintenance>("maintenance");
         p.Operation<ScheduleNotice, None>("maintenance.announce").WithoutRecord("A maintenance window for the site.").Allow(Rule.Roles("Notice Publisher"))
@@ -32,8 +38,14 @@ public sealed class Notifications : IPortaqorModule
     private static async Task<None> OpenedAsync(OperationContext context, string scope, ScopeKey key, Guid visitId, CancellationToken cancel)
     {
         // Use one scope as well as one transaction. An independent permission check could delay a contact-wide marker.
-        await context.Live.SendToSelfAsync(scope, key, new Visit(visitId), cancel);
+        await MarkAsync(context, scope, key, visitId, cancel);
         await context.Live.SendToOthersAsync(scope, key, new PageOpened(), cancel);
+        return None.Value;
+    }
+
+    private static async Task<None> MarkAsync(OperationContext context, string scope, ScopeKey key, Guid visitId, CancellationToken cancel)
+    {
+        await context.Live.SendToSelfAsync(scope, key, new Visit(visitId), cancel);
         return None.Value;
     }
 }

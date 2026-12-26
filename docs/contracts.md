@@ -833,6 +833,12 @@ Only the sending contact's authorized tabs following that order receive the mark
 both messages so that a delayed permission check preserves their order. A separate `SendToContactAsync` message
 can arrive later because the contact and scope permissions are checked independently.
 
+`onReset` can mean that the stream is delayed and older messages are still coming. Keep waiting for the marker.
+If the marker itself may have fallen outside the replay window, the [sample](../samples/environment/pages/sample.js)
+requests one replacement per visit after the opening succeeds. The separate operation checks the same access
+and sends only the private marker. An older host can refuse this operation. The page then waits for the original
+marker and shows that notices are unavailable in the meantime.
+
 For planned maintenance, use a separate type registered with `p.Broadcast<Maintenance>("maintenance")`. Send it
 with `await context.Live.BroadcastAsync(new Maintenance(startsAt), cancel)` from an operation restricted to staff,
 a schedule or an authorized incoming event. Use an absolute time and only public information. A broadcast has the

@@ -210,6 +210,7 @@ test('another contact opens the same case, with no identity or draft shared @eve
   const cleo = await open('cleo');
   expect(await listen(cleo, [scope])).toBe('refused');
   expect(await run(cleo, 'case.opened', { caseId: scope.key, visitId: crypto.randomUUID() })).toBe('denied');
+  expect(await run(cleo, 'case.opened.marker', { caseId: scope.key, visitId: crypto.randomUUID() })).toBe('denied');
   await expect(first.locator('#opened')).toBeEmpty();
 
   await visit(bram, 'C-1001');

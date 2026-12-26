@@ -54,6 +54,8 @@ The [sample backend](../../samples/Sample.Host/Integration/Notifications.cs) cho
 case ID with a read check for each case. In one transaction, `SendToSelfAsync` sends a private marker to the opening
 contact and `SendToOthersAsync` sends an empty notice to other readers. Both messages use the same scope and key, so
 they stay in order even while a permission check holds back delivery. The tab ignores notices before its marker.
+If a reset arrives first, the tab can ask once for a replacement with `case.opened.marker` or `orders.opened.marker`.
+Neither operation announces another visit. If both markers are lost, reopen the case or page to start a new visit.
 The notice reports an opening, so it cannot say who is still there.
 
 Only the **Notice Publisher** web role can call `maintenance.announce`. Use `BroadcastAsync` for public information only.

@@ -64,28 +64,37 @@ export function usePreviewRow(row) {
 export function followPage(scope, operation, input, handlers = {}) {
   const notice = element('opened');
   const visitId = crypto.randomUUID();
-  let sent = false, closed = false, started = false;
+  let opening, retried = false, closed = false, started = false;
   const current = () => !closed && !notice.closest('dialog:not([open])');
+  const unavailable = () => {
+    if (current() && !started) notice.textContent = 'Page opening notices are unavailable.';
+  };
   const subscription = portaqor.follow({ scopes: [scope] }, {
     ...handlers,
     onReady() {
       if (!current()) return;
       handlers.onReady?.();
-      if (sent) return;
-      sent = true;
-      portaqor.run(operation, { ...input, visitId }).catch(() => {
-        if (current() && !started) notice.textContent = 'Page opening notices are unavailable.';
-      });
+      if (opening) return;
+      opening = portaqor.run(operation, { ...input, visitId });
+      opening.catch(unavailable);
     },
     onReset() {
-      // The marker may have fallen outside the replay window. Resume from here without announcing a second visit.
-      if (sent) started = true;
+      // A delay also causes resets, even while older openings are still on their way. Only a marker starts this visit.
+      if (opening && !started && !retried) {
+        retried = true;
+        opening.then(() => {
+          if (current() && !started) return portaqor.run(`${operation}.marker`, { ...input, visitId });
+        }).catch(unavailable);
+      }
       handlers.onReset?.();
     },
     onMessage(message) {
       if (!current()) return;
       if (message.type === 'visit.started') {
-        if (message.data.visitId === visitId) started = true;
+        if (!started && message.data.visitId === visitId) {
+          started = true;
+          notice.textContent = '';
+        }
         return;
       }
       if (message.type !== 'page.opened') return handlers.onMessage?.(message);
