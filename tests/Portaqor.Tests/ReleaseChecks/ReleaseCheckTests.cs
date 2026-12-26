@@ -372,6 +372,60 @@ public sealed class ReleaseCheckTests : IDisposable
         Assert.Equal([2, 2, 2], found.Select(finding => finding.Line));
     }
 
+    [Fact]
+    public void Package_copies_keep_the_commit_without_guessing_a_branch_when_a_reference_moves()
+    {
+        const string url = "https://github.com/example/thing.git";
+        Git("repo");
+        var root = Folder("repo");
+        var detached = Folder("detached");
+        Write("repo/source.txt", "first");
+        Commit(root);
+        Repo.Run("git", ["remote", "add", "origin", url], root).Success();
+        Repo.Run("git", ["worktree", "add", "--detach", "-q", detached, "HEAD"], root).Success();
+        var commit = Packages.CleanCommit(detached);
+        Assert.NotNull(commit);
+
+        var first = Packages.CopySource(detached, Folder("first"), "unused", commit);
+        Write("repo/source.txt", "second");
+        Commit(root);
+        var second = Packages.CopySource(detached, Folder("second"), "unused", commit);
+        var moved = Packages.CopySource(root, Folder("moved"), "unused", commit);
+
+        Assert.Equal(commit, first.Commit);
+        Assert.Equal(first, second);
+        Assert.Equal(first, moved);
+        foreach (var copy in new[] { Folder("first"), Folder("second"), Folder("moved") })
+        {
+            Assert.Equal("first", File.ReadAllText(Path.Combine(copy, "source.txt")));
+            Assert.Empty(Repo.Run("git", ["branch", "--show-current"], copy).Success().Trim());
+            Assert.Equal(url, Repo.Run("git", ["remote", "get-url", "origin"], copy).Success().Trim());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Packaging_an_uncommitted_file_keeps_it_in_both_rehearsals(bool hasCommit)
+    {
+        Git("repo");
+        var root = Folder("repo");
+        if (hasCommit)
+        {
+            Write("repo/source.txt", "first");
+            Commit(root);
+        }
+        Write("repo/source.txt", "uncommitted");
+        var commit = Packages.CleanCommit(root);
+        Assert.Null(commit);
+
+        var first = Packages.CopySource(root, Folder("first"), "https://github.com/example/thing.git", commit);
+        var second = Packages.CopySource(root, Folder("second"), "https://github.com/example/thing.git", commit);
+
+        Assert.Equal(first, second);
+        Assert.Equal("uncommitted", File.ReadAllText(Folder("first/source.txt")));
+    }
+
     /// <summary>NuGet.org and npmjs.com show a packed README, and nothing that its relative links lead to is beside it there.</summary>
     [Fact]
     public void A_packed_readme_links_to_the_release_tag_and_a_relative_link_fails_the_package_check()
@@ -420,6 +474,12 @@ public sealed class ReleaseCheckTests : IDisposable
     {
         Directory.CreateDirectory(Folder(relative));
         Repo.Run("git", ["init", "-q"], Folder(relative)).Success();
+    }
+
+    private static void Commit(string root)
+    {
+        Repo.Run("git", ["add", "source.txt"], root).Success();
+        Repo.Run("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "source"], root).Success();
     }
 
     private void Nuspec(string id, string license) =>
