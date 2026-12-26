@@ -22,5 +22,5 @@
       {% endif %}
     </p>
   </div>
-  <p role="status" data-maintenance data-private></p>
+  <p role="status" data-maintenance data-rendered-at="{{ now | date_to_iso8601 | escape }}" data-private></p>
 </header>

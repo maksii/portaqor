@@ -52,7 +52,8 @@ For each case it uses the case ID and checks read access.
 contact and `SendToOthersAsync` sends an empty notice to other readers. Both messages use the same scope and key, so
 they stay in order even while a permission check holds back delivery. The tab ignores notices before its marker.
 If a reset arrives first, the tab can ask once for a replacement with `case.opened.marker` or `orders.opened.marker`.
-Neither operation announces another visit. If both markers are lost, reopen the case or page to start a new visit.
+Neither operation announces another visit. If no marker arrives within 10 seconds, the page asks you to save
+your work and reopen the case or reload Orders. A late marker clears the warning and enables notices for subsequent visits.
 The notice reports a visit and skips all tabs of the sender. It can't tell you who is still there.
 
 **Maintenance.** Only the **Notice Publisher** web role can call `maintenance.announce`. Use `BroadcastAsync` for public information only.
@@ -61,6 +62,11 @@ uses `follow({ messages: true }, …)` for signed-in visitors even when they hav
 requires a topic, so the sample follows a signed-in page scope or reuses a visible case scope with that client.
 The [public page](../../samples/environment/pages/sample-status.js) listens for progress and notices on the same subscription
 only during the report. A reconnect can replay missed notices. The sample replaces the banner and ignores expired notices.
+
+The [header](../../samples/environment/pages/header.html) gets the current UTC time from Liquid on each page load.
+The script adds elapsed time since navigation, so changing the device clock won't hide a warning or revive an expired one.
+Keep the portal and backend clocks in sync and serve the header fresh. The sample rounds the timestamp up to the next second
+and counts page load time, so a notice can disappear slightly early.
 
 Run the [browser tests](../../tests/browser/notifications.spec.mjs) from the repository root with Docker Compose,
 Node.js 24 or later and the .NET 11 SDK. Compose pulls the simulator image.

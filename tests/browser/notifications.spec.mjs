@@ -151,6 +151,46 @@ test('the private visit marker and later openings share one scope when contact m
   expect(await messages(ada, 'page.opened')).toEqual([{ type: 'page.opened', scope: 'case', key: scope.key, data: {} }]);
 });
 
+test('a reader can recover after losing both visit markers without announcing an extra visit', async ({ open }) => {
+  const ada = await open('ada'), bram = await open('bram');
+  const scope = { name: 'case', key: caseId(1) };
+  for (const page of [ada, bram]) expect(await listen(page, [scope])).toBe('ready');
+  // Let the independent listeners see both markers. Only the dialog loses them to a stream reset.
+  await ada.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    const follow = portaqor.follow.bind(portaqor);
+    let lost = 0;
+    portaqor.follow = (topics, handlers) => follow(topics, {
+      ...handlers,
+      onMessage(message) {
+        if (message.type === 'visit.started' && lost++ < 2) handlers.onReset();
+        else handlers.onMessage?.(message);
+      },
+    });
+  });
+  const dialog = await visit(ada, 'C-1001');
+  await expect.poll(() => messages(ada, 'visit.started')).toHaveLength(2);
+  const [original, replacement] = await messages(ada, 'visit.started');
+  expect(replacement).toEqual(original);
+  const title = dialog.getByLabel('Title', { exact: true });
+  await title.fill('An unsaved title');
+  const other = await visit(bram, 'C-1001');
+  await expect.poll(() => messages(ada, 'page.opened')).toHaveLength(1);
+  await expect(dialog.locator('#opened')).toHaveText(/save your work.*reopen this case/i);
+  await expect(dialog.locator('#opened')).toBeVisible();
+  await expect(title).toHaveValue('An unsaved title');
+  expect(await messages(bram, 'page.opened')).toEqual([{ type: 'page.opened', scope: 'case', key: scope.key, data: {} }]);
+  expect(await messages(ada, 'visit.started')).toHaveLength(2);
+
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await visit(ada, 'C-1001');
+  await expect(other.locator('#opened')).toHaveText(opened);
+  await expect(dialog.locator('#opened')).toBeEmpty();
+  await other.getByRole('button', { name: 'Close' }).click();
+  await visit(bram, 'C-1001');
+  await expect(dialog.locator('#opened')).toHaveText(opened);
+});
+
 test('simultaneous orders visits use stream order, regardless of the response clocks', async ({ open }) => {
   const ada = await open('ada'), bram = await open('bram');
   const both = Promise.withResolvers();
@@ -298,6 +338,30 @@ test('maintenance reaches every connected tab on this site, including one withou
     await expect(page.locator('header [data-maintenance]')).toBeEmpty();
     expect(await messages(page, 'maintenance')).toEqual([]);
   }
+});
+
+test('a fast clock cannot hide a one-minute warning or a slow clock revive an expired replay', async ({ open }) => {
+  const publisher = await open('ada'), reader = await open('bram');
+  const dialog = await visit(reader, 'C-1001');
+  expect(await listen(reader)).toBe('ready');
+  const header = reader.locator('header [data-maintenance]');
+  const copy = dialog.locator('[data-maintenance]');
+  await reader.clock.setFixedTime(Date.now() + 120_000);
+  expect(await run(publisher, 'maintenance.announce', { minutes: 1 })).toEqual({});
+  await expect.poll(() => messages(reader, 'maintenance')).toHaveLength(1);
+  await expect(header).toHaveText(maintenance);
+  await expect(copy).toBeVisible();
+  const current = await header.textContent();
+  await expect(copy).toHaveText(current);
+
+  // A missed notice started thirty seconds ago. Replaying it must leave the current notice alone.
+  await reader.clock.setFixedTime(Date.now() - 120_000);
+  await reader.evaluate(async (startsAt) => {
+    const { maintenance } = await import('/sample.js');
+    maintenance({ type: 'maintenance', data: { startsAt } });
+  }, new Date(Date.now() - 30_000).toISOString());
+  await expect(header).toHaveText(current);
+  await expect(copy).toHaveText(current);
 });
 
 test('a reconnect catches up without announcing another visit', async ({ open }) => {

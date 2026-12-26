@@ -16,12 +16,14 @@ export function create(name, properties = {}, ...content) {
 
 export const signedIn = element('visitor').dataset.signedIn === 'true';
 
+// Liquid gives whole seconds. Round up and count from navigation so a slow device clock cannot revive a replay.
+const renderedAt = new Date(document.querySelector('header [data-maintenance]').dataset.renderedAt).getTime() + 1000;
 let expiry, maintenanceAt;
 /** All connected pages can read this public notice. A modal dialog makes the header inaccessible, so it has a copy. */
 export function maintenance({ type, data }) {
   if (type !== 'maintenance') return;
   const start = new Date(data.startsAt);
-  const remaining = start.getTime() - Date.now();
+  const remaining = start.getTime() - renderedAt - performance.now();
   if (!(remaining > 0) || maintenanceAt === start.getTime()) return;
   maintenanceAt = start.getTime();
   const show = (text) => {
@@ -64,10 +66,10 @@ export function usePreviewRow(row) {
 export function followPage(scope, operation, input, handlers = {}) {
   const notice = element('opened');
   const visitId = crypto.randomUUID();
-  let opening, retried = false, closed = false, started = false;
-  const current = () => !closed && !notice.closest('dialog:not([open])');
+  let opening, warning, retried = false, closed = false, started = false;
+  const current = () => !closed && element('visitor').dataset.signedIn === 'true' && !notice.closest('dialog:not([open])');
   const unavailable = () => {
-    if (current() && !started) notice.textContent = 'Page opening notices are unavailable.';
+    if (current() && !started && !notice.textContent) notice.textContent = 'Page opening notices are unavailable.';
   };
   const subscription = portaqor.follow({ scopes: [scope] }, {
     ...handlers,
@@ -77,6 +79,12 @@ export function followPage(scope, operation, input, handlers = {}) {
       if (opening) return;
       opening = portaqor.run(operation, { ...input, visitId });
       opening.catch(unavailable);
+      // Even the replacement can be lost. Keep waiting for the marker without ever repeating the opening.
+      warning = setTimeout(() => {
+        if (!current() || started) return;
+        const retry = notice.closest('dialog') ? 'close and reopen this case' : 'reload this page';
+        notice.textContent = `Page opening notices are unavailable. Save your work, then ${retry} to try again.`;
+      }, 10_000);
     },
     onReset() {
       // A delay also causes resets, even while older openings are still on their way. Only a marker starts this visit.
@@ -93,6 +101,7 @@ export function followPage(scope, operation, input, handlers = {}) {
       if (message.type === 'visit.started') {
         if (!started && message.data.visitId === visitId) {
           started = true;
+          clearTimeout(warning);
           notice.textContent = '';
         }
         return;
@@ -101,7 +110,7 @@ export function followPage(scope, operation, input, handlers = {}) {
       if (started) notice.textContent = 'Someone else opened this page.';
     },
   });
-  return { close() { closed = true; subscription.close(); notice.textContent = ''; } };
+  return { close() { closed = true; clearTimeout(warning); subscription.close(); notice.textContent = ''; } };
 }
 
 portaqor.addEventListener('signedout', () => {
