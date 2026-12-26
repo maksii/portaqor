@@ -116,9 +116,10 @@ test('the service desk links to each service and sign-in returns to the workspac
   await expect(filter).toBeVisible();
   await expect(filter).toHaveText(query);
   expect(await filter.evaluate(node => [...node.getClientRects()].every(box => box.left >= 0 && box.right <= innerWidth))).toBe(true);
-  await page.screenshot({ path: path.join(shots, 'empty-forced-320.png'), fullPage: true });
-  await page.emulateMedia({ forcedColors: 'none', colorScheme: 'light' });
+  // Chromium loses the emulated system palette when it stitches a full-page screenshot.
   await page.setViewportSize({ width: 320, height: 800 });
+  await page.screenshot({ path: path.join(shots, 'empty-forced-320.png') });
+  await page.emulateMedia({ forcedColors: 'none', colorScheme: 'light' });
   await expect(filter).toBeInViewport({ ratio: 1 });
   expect(await scan(page)).toEqual([]);
   await page.screenshot({ path: path.join(shots, 'filter-320.png') });
