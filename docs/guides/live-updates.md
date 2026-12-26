@@ -52,8 +52,9 @@ For each case it uses the case ID and checks read access.
 contact and `SendToOthersAsync` sends an empty notice to other readers. Both messages use the same scope and key, so
 they stay in order even while a permission check holds back delivery. The tab ignores notices before its marker.
 If a reset arrives first, the tab can ask once for a replacement with `case.opened.marker` or `orders.opened.marker`.
-Neither operation announces another visit. If no marker arrives within 10 seconds, the page asks you to save
-your work and reopen the case or reload Orders. A late marker clears the warning and enables notices for subsequent visits.
+Neither operation announces another visit. If no marker arrives within 10 seconds of sending the opening request,
+the page asks you to save your work and reopen the case or reload Orders. A late marker clears the warning and
+enables notices for subsequent visits.
 The notice reports a visit and skips all tabs of the sender. It can't tell you who is still there.
 
 **Maintenance.** Only the **Notice Publisher** web role can call `maintenance.announce`. Use `BroadcastAsync` for public information only.
@@ -61,7 +62,8 @@ It reaches connected pages on the caller's site, including visitors following a 
 uses `follow({ messages: true }, …)` for signed-in visitors even when they have no rows or jobs. The 0.9 preview client
 requires a topic, so the sample follows a signed-in page scope or reuses a visible case scope with that client.
 The [public page](../../samples/environment/pages/sample-status.js) listens for progress and notices on the same subscription
-only during the report. A reconnect can replay missed notices. The sample replaces the banner and ignores expired notices.
+only during the report. **Notice sent** confirms publication. A reconnect can replay a missed notice,
+but the sample hides it if maintenance has already started.
 
 The [header](../../samples/environment/pages/header.html) gets the current UTC time from Liquid on each page load.
 The script adds elapsed time since navigation, so changing the device clock won't hide a warning or revive an expired one.
@@ -81,6 +83,7 @@ node tests/browser/run.mjs notifications.spec.mjs
 - Serve over HTTP/2, or several open tabs block further calls.
 - A proxy must not buffer the stream. If it does, the page asks every 5 seconds.
 - By default, each instance allows 10 streams per contact and 5,000 in total.
+- Leave room for reconnects. If three instances each serve 5,000 streams and one stops, the other two are already full.
 - A visitor can follow one job, with its key.
 - After more than 10 minutes away or too many missed events, expect `reset`. Read the current state again.
 - Budget for the periodic Dataverse access check per contact, even on an idle page. It counts against your [request limits](https://learn.microsoft.com/power-apps/developer/data-platform/api-limits).

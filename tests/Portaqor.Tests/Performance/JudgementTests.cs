@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Portaqor.Performance;
 using Portaqor.Performance.Lab;
 using Portaqor.TestKit;
@@ -123,6 +124,28 @@ public sealed class JudgementTests
         var earlier = current with { Metrics = [.. report.Metrics.Where(metric => !metric.Name.StartsWith("over.bare.", StringComparison.Ordinal))] };
         Assert.Equal(Verdict.Pass, Judgement.Judge(current, earlier).Verdict);
         Assert.Equal(Verdict.Fail, Judgement.Judge(earlier, current).Verdict);
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(85, true)]
+    public void A_stream_recovery_timeout_fails_even_against_a_run_that_only_measured_time(double back, bool recovered)
+    {
+        var report = new Report();
+        StreamScenarios.RecordRecovery(report, back, JsonNode.Parse("""{"publishFailed":3,"refused":24,"failures":7}""")!);
+        var current = Run() with { Metrics = report.Metrics };
+        var earlier = current with { Metrics = [new Metric("lost.back", 85, "s", Better.Lower, Slack: 10)] };
+        var (verdict, findings) = Judgement.Judge(current, earlier);
+
+        Assert.Equal(recovered ? Verdict.Pass : Verdict.Fail, verdict);
+        Assert.Equal(verdict, Judgement.Judge(current, null).Verdict);
+        if (!recovered) Assert.StartsWith("MISSED  lost.timeouts", Assert.Single(findings), StringComparison.Ordinal);
+        var measured = report.Metrics.ToDictionary(metric => metric.Name, StringComparer.Ordinal);
+        Assert.Equal(earlier.Metrics[0] with { Value = back }, measured["lost.back"]);
+        Assert.Equal(new Metric("lost.publishFailed", 3, "calls", Better.None), measured["lost.publishFailed"]);
+        Assert.Equal(new Metric("lost.refused", 24, "answers", Better.None), measured["lost.refused"]);
+        Assert.Equal(new Metric("lost.failures", 7, "attempts", Better.None), measured["lost.failures"]);
     }
 
     [Fact]

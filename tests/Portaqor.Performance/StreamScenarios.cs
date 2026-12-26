@@ -214,6 +214,7 @@ internal static class StreamScenarios
                 }
             }
 
+            double? recovery = null;
             if (settings["lost"].Length > 0)
             {
                 var lost = settings["lost"];
@@ -227,9 +228,9 @@ internal static class StreamScenarios
                 report.Add(new Metric("lost.connected.down", during, "streams", Better.None));
                 Say($"{during} streams are open {settings["down"]} later; {lost} starts again");
                 await containers.ResumeAsync(lost);
-                var back = await ConnectedAsync(streams, TimeSpan.FromMinutes(4));
-                report.Add(new Metric("lost.back", back, "s", Better.Lower, Slack: 10));
-                Say($"all streams are open {back} s after the start");
+                recovery = await ConnectedAsync(streams, TimeSpan.FromMinutes(4));
+                if (recovery >= 0) Say($"all streams are open {recovery} s after the restart");
+                else Say("stream recovery timed out");
                 await Task.Delay(TimeSpan.FromSeconds(10));
                 await EventsAsync(0);
                 await DrainAsync();
@@ -243,6 +244,7 @@ internal static class StreamScenarios
             await MemoryAsync("closed", collect: false);
             await MemoryAsync("closed.collected", collect: true);
             result = await pages.ResultAsync();
+            if (recovery is { } back) RecordRecovery(report, back, result["windows"]!["lost"]!);
             foreach (var (name, value, unit) in pages.OfEach) report.Add(new Metric(name, value, unit, Better.None));
 
             for (var cycle = 2; cycle <= settings.Number("cycles"); cycle++)
@@ -271,6 +273,16 @@ internal static class StreamScenarios
         }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
         Judge(report, result, settings, streams, Memory);
+    }
+
+    internal static void RecordRecovery(Report report, double back, JsonNode lost)
+    {
+        // ConnectedAsync returns -1 on timeout. A shorter time alone would look like an improvement.
+        report.Add(new Metric("lost.back", back, "s", Better.Lower, Slack: 10));
+        report.Add(new Metric("lost.timeouts", back < 0 ? 1 : 0, "timeouts", Better.Lower, Target: 0));
+        report.Add(new Metric("lost.publishFailed", lost["publishFailed"]!.GetValue<long>(), "calls", Better.None));
+        report.Add(new Metric("lost.refused", lost["refused"]!.GetValue<long>(), "answers", Better.None));
+        report.Add(new Metric("lost.failures", lost["failures"]!.GetValue<long>(), "attempts", Better.None));
     }
 
     private static void Judge(Report report, JsonNode result, Settings settings, int streams, Func<string, string, double> memory)

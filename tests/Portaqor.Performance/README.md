@@ -72,6 +72,20 @@ The control measures its own capacity and uses the supplied value for the normal
 (3,539 and 15,168 calls/s here). This optional setting is recorded for comparison and requires
 `callers=0`. The standard `final` runs still derive both rates from each target's own capacity.
 
+### Stream recovery
+
+The `streams-15000` scenario stops one instance for 30 seconds while sending contact messages.
+After restart the lab waits up to four minutes for all streams to be open together.
+`lost.back` records seconds until recovery or `-1` on timeout. A timeout fails the run through `lost.timeouts`.
+
+Three counts cover the entire loss and recovery phase. They have no targets.
+`lost.publishFailed` counts calls without a successful response. One call can address several contacts.
+`lost.refused` counts 429 and 503 responses to stream requests. `lost.failures` counts stream errors, including
+broken connections. A single stream can make several attempts.
+
+`total.missing` includes this phase. It compares the expected deliveries from successful calls with
+receipts counted once per stream and message ID. The normal latency target applies outside this phase.
+
 ### Site broadcasts
 
 By default the fanout phase sends to the `news` scope. Set `env.Perf__Broadcast=true` to send the same messages with

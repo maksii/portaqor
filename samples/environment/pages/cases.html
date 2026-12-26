@@ -43,7 +43,7 @@
         {% if user.roles contains 'Notice Publisher' %}
           <details>
             <summary>Planned maintenance</summary>
-            <p class="muted" id="audience">Everyone connected to this site will see the start time and a reminder to save their work.</p>
+            <p class="muted" id="audience">Remind everyone following live updates on this site to save their work. The notice expires when maintenance starts.</p>
             <form id="announce">
               <label>Minutes until maintenance <input name="minutes" type="number" min="1" max="1440" value="15" required></label>
               <button aria-describedby="audience">Send notice</button>
