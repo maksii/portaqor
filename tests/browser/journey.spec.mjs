@@ -1,7 +1,38 @@
 // From the first visit to a finished import, on two portals of one Dataverse: what "docker compose up" promises.
 import { accountId, caseId } from '../../samples/environment/mirage/model.mjs';
 import { ordersWith, orderNumber, rows, update } from './data.mjs';
-import { askStatus, calls, choose, expect, portals, startImport, test } from './pw.mjs';
+import { askStatus, backend, calls, choose, expect, portals, signIn, startImport, test } from './pw.mjs';
+
+test('maintenance reaches a signed-in page before its first case list arrives and when it is empty', async ({ open }) => {
+  const ada = await open('ada');
+  const idle = await open(null);
+  const held = Promise.withResolvers(), asked = Promise.withResolvers();
+  await idle.route(`${backend}/**/operations/case.list`, async (route) => {
+    asked.resolve();
+    await held.promise;
+    await route.continue();
+  });
+  const connected = idle.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/events'));
+  const announce = (minutes) => ada.evaluate(async (minutes) => {
+    const { portaqor } = await import('/sample.js');
+    await portaqor.run('maintenance.announce', { minutes });
+  }, minutes);
+  const banner = idle.locator('header [data-maintenance]');
+  try {
+    await signIn(idle, 'dario');
+    await asked.promise;
+    expect((await connected).status()).toBe(200);
+    await announce(10);
+    await expect(banner).toHaveText(/^Planned maintenance starts at /);
+  } finally {
+    held.resolve();
+  }
+  await expect(idle.locator('#list-message')).toHaveText('You have no cases.');
+  const previous = await banner.textContent();
+  await announce(30);
+  await expect(banner).not.toHaveText(previous);
+  await expect(banner).toHaveText(/^Planned maintenance starts at /);
+});
 
 test('from the first visit to an import that a second person approves @every-browser', async ({ open }) => {
   const ada = await open(null, '/orders');

@@ -32,8 +32,31 @@ export function maintenance({ type, data }) {
   expiry = setTimeout(() => show(''), remaining);
 }
 
-// Even a page with no cases or jobs can receive notices. A visitor follows only their report (sample-status.js).
-if (clientId && signedIn) portaqor.follow({ messages: true }, { onMessage: maintenance });
+// Keep notices alive across searches and even before the first list arrives. Visitors follow only their report.
+let previewNotices;
+if (clientId && signedIn) {
+  try {
+    portaqor.follow({ messages: true }, { onMessage: maintenance });
+  } catch (error) {
+    if (error.code !== 'invalid') throw error;
+    previewNotices = followPreview();
+  }
+}
+
+// The preview requires a topic. Reuse a row's scope to leave all 49 rows and the dialog live.
+function followPreview(row) {
+  return portaqor.follow({ scopes: [row ?? { name: 'page', key: 'notices' }] }, {
+    onMessage: maintenance,
+    onRefused: row ? () => usePreviewRow() : undefined,
+  });
+}
+
+export function usePreviewRow(row) {
+  if (!previewNotices) return;
+  const previous = previewNotices;
+  previewNotices = followPreview(row);
+  previous.close();
+}
 
 /** One opening per visit, even if the shared stream reconnects. Ignore replay from before this visit. */
 export function followPage(scope, operation, input, handlers = {}) {

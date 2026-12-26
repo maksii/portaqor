@@ -1,4 +1,5 @@
 // The public page: one question without sign-in, and a job that only this visitor can open.
+import { isFinal } from '/portaqor-client.js';
 import { element, explain, maintenance, once, portaqor } from '/sample.js';
 
 const form = element('status-form'), message = element('message');
@@ -21,7 +22,18 @@ form.addEventListener('submit', async (event) => {
 async function follow(job, mine) {
   const say = (text) => { if (mine === questions) message.textContent = text; };
   try {
-    const end = await job.finished((state) => say(state.step ?? 'Waiting…'), { onMessage: maintenance });
+    // The preview's job.finished has no message callback. Use one subscription for progress and public notices.
+    const end = await new Promise((resolve, reject) => {
+      const subscription = portaqor.follow({ jobs: [job] }, {
+        onMessage: maintenance,
+        onJob(state) {
+          if (isFinal(state.state)) { subscription.close(); resolve(state); }
+          else say(state.step ?? 'Waiting…');
+        },
+        onRefused() { subscription.close(); reject({ code: 'denied' }); },
+        onEnd: reject,
+      });
+    });
     if (end.state !== 'succeeded') say(`The report was not created. Reference: ${end.reference ?? 'none'}`);
     else if (mine === questions) show(end.result);
   } catch (error) { say(explain(error)); }

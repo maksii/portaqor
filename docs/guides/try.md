@@ -58,8 +58,10 @@ The notice reports an opening, so it cannot say who is still there.
 
 Only the **Notice Publisher** web role can call `maintenance.announce`. Use `BroadcastAsync` for public information only.
 It reaches connected pages on the caller's site, including visitors following a report with its key. The [shared script](../../samples/environment/pages/sample.js)
-uses `follow({ messages: true }, …)` for signed-in visitors even when they have no rows or jobs. The [public page](../../samples/environment/pages/sample-status.js)
-listens only during the report. A reconnect can replay missed notices. The sample replaces the banner and ignores expired notices.
+uses `follow({ messages: true }, …)` for signed-in visitors even when they have no rows or jobs. The 0.9 preview client
+requires a topic, so the sample follows a signed-in page scope or reuses a visible case scope with that client.
+The [public page](../../samples/environment/pages/sample-status.js) listens for progress and notices on the same subscription
+only during the report. A reconnect can replay missed notices. The sample replaces the banner and ignores expired notices.
 
 To run the [browser tests](../../tests/browser/notifications.spec.mjs) from the repository root after building Paqvilo above,
 use Node.js 24 or later and the .NET 11 SDK.
