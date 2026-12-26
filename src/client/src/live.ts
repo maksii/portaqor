@@ -37,8 +37,8 @@ interface Follower {
   messages: boolean;
   /** Followed jobs with the newest state the page has seen. */
   jobs: Map<string, JobState | undefined>;
-  /** Jobs that are being read now. True when another read was asked for meanwhile. */
-  reading: Map<string, boolean>;
+  /** One read loop per job. A refusal stops just that job, even while the subscription keeps receiving messages. */
+  reading: Map<string, { stop: AbortController; again: boolean }>;
   scopes: Map<string, Scope>;
   /** The page has been told to read the current state. */
   ready: boolean;
@@ -368,6 +368,9 @@ export class Live {
     for (const follower of [...this.#followers]) {
       const followed = 'job' in topic ? follower.jobs.delete(topic.job) : follower.scopes.delete(scopeId(topic));
       if (followed) {
+        if ('job' in topic) {
+          follower.reading.get(topic.job)?.stop.abort();
+        }
         tell(follower, 'onRefused', [topic]);
         if (!follower.messages && follower.jobs.size + follower.scopes.size === 0) {
           this.#remove(follower);
@@ -439,17 +442,21 @@ export class Live {
    * most one such loop: the server can ask for a new read every few seconds, also while every read fails.
    */
   async #readJob(follower: Follower, id: string): Promise<void> {
-    const { reading, closed: { signal } } = follower;
-    if (reading.has(id)) {
-      reading.set(id, true);
+    const { reading, closed } = follower;
+    const active = reading.get(id);
+    if (active) {
+      active.again = true;
       return;
     }
+    const read = { stop: new AbortController(), again: false };
+    reading.set(id, read);
+    const signal = AbortSignal.any([closed.signal, read.stop.signal]);
     while (!signal.aborted) {
-      reading.set(id, false);
+      read.again = false;
       try {
         this.#showJob(follower, id, await this.#host.readJob(id, signal));
         // A read that was asked for meanwhile: the answer can be older than the question.
-        if (!reading.get(id)) {
+        if (!read.again) {
           break;
         }
       } catch (error) {

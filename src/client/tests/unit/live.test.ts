@@ -81,6 +81,26 @@ test('a signed-in page can follow messages alone, even after another topic is re
   await until(() => fake.lastStream.closed);
 });
 
+test('a refusal stops a pending job read and its retries while messages continue', async () => {
+  let answer!: (response: ReturnType<typeof problem>) => void;
+  const pending = new Promise<ReturnType<typeof problem>>(resolve => { answer = resolve; });
+  let reads = 0;
+  fake.onRead = () => {
+    reads++;
+    return pending;
+  };
+  const { log } = record(connect(), { jobs: [job], messages: true });
+  await until(() => reads === 1);
+  fake.onStream = stream => stream.send('ready', { refused: [0] }, '2');
+  fake.lastStream.end('permission');
+  await until(() => log.some(line => line.startsWith('refused')));
+  answer(problem(503, 'unavailable', {}, { 'Retry-After': '0' }));
+  fake.lastStream.send('message', { type: 'maintenance', data: {} }, '3');
+  await until(() => log.at(-1) === 'message {"type":"maintenance","data":{}}');
+  await wait(100);
+  assert.equal(reads, 1);
+});
+
 test('characters cut in the middle and other line breaks arrive whole', async () => {
   const { log } = record(connect());
   await until(() => log.includes('ready'));
