@@ -32,19 +32,21 @@ internal sealed partial class CatchUpWork(
         .. registrations.CatchUps.Values.Select(definition => new WorkType
         {
             Name = definition.JobType,
+            Version = CatchUpDefinition.JobVersion,
             Kind = CallKind.CatchUp,
             // The first run reads the whole table.
             TimeLimit = TimeSpan.FromDays(1),
             // Two at once would save their positions over each other.
             AtMostPerSite = 1,
-            RunAsync = (attempt, cancellationToken) => RunAsync(definition, attempt.Call, dataverse, database, units, logger, cancellationToken),
+            RunAsync = (attempt, cancellationToken) => RunAsync(definition, attempt, dataverse, database, units, logger, cancellationToken),
         }),
     ];
 
     private static async Task<WorkResult> RunAsync(
-        CatchUpDefinition definition, CallState call, IApplicationConnection dataverse, IDatabase database, WorkUnits units, ILogger logger,
+        CatchUpDefinition definition, WorkAttempt attempt, IApplicationConnection dataverse, IDatabase database, WorkUnits units, ILogger logger,
         CancellationToken cancellationToken)
     {
+        var call = attempt.Call;
         var environment = call.Site.Environment;
         List<(string Marker, bool ReadingAll, Guid? Organization)> saved;
         using (call.Timings.Measure(CallPart.Database))
@@ -81,7 +83,7 @@ internal sealed partial class CatchUpWork(
             isKnown |= readsAll || page.Changed.Count + page.Deleted.Count > 0;
             if (isKnown)
             {
-                call.Run.BeginPart(Key(page));
+                call.Run.BeginPart(Key(page, organization, readsAll, attempt.Version));
                 // What is missing in a full read is deleted. A few single deletions beside it would only look like the whole truth.
                 await definition.Handler(context, new ChangeSet(page.Changed, readsAll ? [] : page.Deleted, readsAll, !page.HasMore), cancellationToken);
             }
@@ -97,12 +99,14 @@ internal sealed partial class CatchUpWork(
     }
 
     /// <summary>Another key as soon as a row in the page is another one or has changed, so finished steps are never used for new content.</summary>
-    private static string Key(ChangePage page)
+    private static string Key(ChangePage page, Guid organization, bool readsAll, int version)
     {
         var text = new StringBuilder(page.Marker);
         foreach (var row in page.Changed) text.Append('|').Append(row.Id).Append(row.Values.GetValueOrDefault(Row.VersionColumn));
         foreach (var id in page.Deleted) text.Append("|-").Append(id);
-        return Convert.ToHexStringLower(KeyHash.Of(text.ToString()));
+        // A retry must still find the steps saved by a previous worker. Only new jobs use the richer key.
+        return Convert.ToHexStringLower(version == 1 ? KeyHash.Of(text.ToString())
+            : KeyHash.Of(organization.ToString("D"), readsAll ? "full" : "changes", page.HasMore ? "more" : "last", text.ToString()));
     }
 
     [LoggerMessage(

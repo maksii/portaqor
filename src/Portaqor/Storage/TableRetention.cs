@@ -30,7 +30,22 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
         new(22, "instance", "seen_at", TimeSpan.FromHours(1), _ => TimeSpan.FromDays(1)),
     ];
 
-    private readonly string _delete = $"""
+    // A Dataverse contact change also names the contact in the job input. If its event key expires first,
+    // keep the relationship for contact export and erasure, including jobs queued by earlier releases.
+    private const string ExpireEvents = """
+        WITH expired AS MATERIALIZED (
+            SELECT ctid, environment, site, job_id, contact_id FROM portaqor.incoming_event
+             WHERE received_at < now() - $1 ORDER BY received_at LIMIT $2 FOR UPDATE SKIP LOCKED
+        ), linked AS (
+            UPDATE portaqor.job j SET record_table = 'contact', record_id = e.contact_id
+              FROM expired e
+             WHERE e.contact_id IS NOT NULL AND j.id = e.job_id AND j.environment = e.environment AND j.site = e.site
+               AND j.record_table IS NULL AND j.originator_kind = 'system' AND starts_with(j.job_type, 'hook:')
+        )
+        DELETE FROM portaqor.incoming_event WHERE ctid = ANY (ARRAY(SELECT ctid FROM expired))
+        """;
+
+    private readonly string _delete = table.Name == "incoming_event" ? ExpireEvents : $"""
         DELETE FROM portaqor.{table.Name} WHERE ctid = ANY (ARRAY(
             SELECT ctid FROM portaqor.{table.Name} t WHERE t.{table.Column} < now() - $1 AND {table.OnlyIf} ORDER BY t.{table.Column} LIMIT $2 FOR UPDATE SKIP LOCKED))
         """;

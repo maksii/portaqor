@@ -317,6 +317,47 @@ public sealed class ScheduleTests(PostgresFixture postgres)
         Assert.Equal("queued", await lab.StateAsync(child));
     }
 
+    [Theory]
+    [InlineData("partners")]
+    [InlineData(null)]
+    public async Task A_schedule_cannot_run_queued_work_on_a_site_it_no_longer_covers(string? newSite)
+    {
+        var handled = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        Action<PortaqorBuilder> Register(string? site) => p =>
+        {
+            Report(p, input =>
+            {
+                handled.Enqueue(input.Text);
+                return Task.CompletedTask;
+            });
+            if (site is not null) p.Schedule("daily", "0 3 * * *", "Etc/UTC").Starts("report", new Note("direct")).OnSites(site);
+        };
+
+        await using var lab = await JobLab.CreateAsync(postgres, Register("customers"));
+        await AddClockAsync(lab, "2027-05-05T12:00Z");
+        var options = new JobInstanceOptions { SearchPath = "fake,pg_catalog" };
+        var old = lab.Add(options);
+        var schedule = old.Registrations.Schedules["daily"];
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.schedule (environment, site, name, definition_hash, cron, time_zone)
+            VALUES ('main', 'customers', 'daily', $1, '0 3 * * *', 'Etc/UTC')
+            """, ScheduleRunner.Hash(schedule));
+        var work = old.Units.Begin();
+        var direct = old.Services.GetRequiredService<IJobControl>().RunSchedule(work, "daily");
+        await work.CommitAsync(JobLab.Token);
+        var originator = new Originator(OriginatorKind.Schedule, Name: "daily");
+        var child = await old.StartJobAsync("report", new Note("child"), old.Call(originator: originator));
+
+        var current = await lab.StartAsync(options with { Register = Register(newSite) });
+        var caller = newSite is null ? current.Call(Guid.NewGuid()) : current.Call(site: newSite, originator: originator);
+        var allowed = await current.StartJobAsync("report", new Note("allowed"), caller);
+        await lab.WaitForAsync(allowed, "succeeded");
+        await Eventually.PassesAsync(async () => Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL")));
+        Assert.Equal(["allowed"], handled);
+        Assert.Equal("denied", await lab.StateAsync(direct));
+        Assert.Equal("denied", await lab.StateAsync(child));
+    }
+
     [Fact]
     public async Task During_an_upgrade_one_definition_counts()
     {

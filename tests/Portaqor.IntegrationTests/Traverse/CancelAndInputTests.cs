@@ -88,6 +88,31 @@ public sealed class CancelAndInputTests(PostgresFixture postgres)
     public Task A_cancel_that_was_accepted_ends_a_job_whose_attempt_then_fails(bool loseAnswer) => RunCancelledAsync(throws: true, loseAnswer);
 
     [Fact]
+    public async Task A_late_approval_cannot_revive_a_job_before_the_worker_checks_deadlines()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+            p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("approval")
+                .Handle(async (c, _, stop) => new Answer((await c.WaitForAsync<Note>("approval", TimeSpan.FromHours(1), stop)).Value.Text)));
+        var worker = await lab.StartAsync();
+        var job = await worker.StartJobAsync("order", new Note("chairs"), Ada);
+        await lab.WaitForAsync(job, "waiting");
+        await worker.StopAsync();
+
+        // The API is still available during the worker outage.
+        var api = lab.Add();
+        await lab.ExecuteAsync("UPDATE portaqor.job SET wait_deadline = now() - interval '1 minute' WHERE id = $1", job);
+        var error = await Assert.ThrowsAsync<PortaqorException>(() => api.Call(Ada).Jobs.SendInputAsync(job, "approval", new Note("yes"), JobLab.Token));
+        Assert.Equal(ErrorCode.Conflict, error.Code);
+        Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job_input WHERE job_id = $1", job));
+
+        await api.StartAsync();
+        await lab.WaitForAsync(job, "failed");
+        Assert.Equal("input_deadline", await lab.ScalarAsync<string>("SELECT error_code FROM portaqor.job WHERE id = $1", job));
+        Assert.Equal(["started", "waiting", "failed"], await lab.TimelineAsync(job));
+        Assert.Equal(["failed"], await lab.ListAsync(Audit, job));
+    }
+
+    [Fact]
     public async Task One_input_of_a_handler_stays_one_input_when_the_answer_of_the_commit_is_lost()
     {
         Cutter? cut = null;

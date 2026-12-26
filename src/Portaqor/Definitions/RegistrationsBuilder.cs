@@ -704,7 +704,7 @@ internal sealed partial class RegistrationsBuilder
         if (cron is null || zone is null || draft.Handler is null) return null;
         var definition = new CatchUpDefinition(draft.Name, draft.Table, Set(draft.Reads), sites, draft.Handler);
         // The colon keeps it apart from the schedules of the consumer. A missed run is covered by the next one.
-        schedules.TryAdd(definition.JobType, new ScheduleDefinition(definition.JobType, draft.Cron!, cron, zone, definition.JobType, 1, 5, null, Missed.RunOnce, sites));
+        schedules.TryAdd(definition.JobType, new ScheduleDefinition(definition.JobType, draft.Cron!, cron, zone, definition.JobType, CatchUpDefinition.JobVersion, 5, null, Missed.RunOnce, sites));
         return definition;
     }
 

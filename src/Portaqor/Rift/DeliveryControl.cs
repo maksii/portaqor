@@ -8,7 +8,7 @@ namespace Portaqor.Rift;
 internal sealed class DeliveryControl(IDatabase database, IJobStarter jobs, SiteRegistry sites, PortaqorSettings settings) : IDeliveryControl
 {
     private const string Read = """
-        SELECT d.site, d.endpoint, j.reference
+        SELECT d.site, d.endpoint, j.reference, d.environment, d.event_type
           FROM portaqor.webhook_delivery d LEFT JOIN portaqor.job j ON j.id = d.job_id
          WHERE d.id = $1
         """;
@@ -41,18 +41,21 @@ internal sealed class DeliveryControl(IDatabase database, IJobStarter jobs, Site
          WHERE state = 'queued' AND environment = $1 AND site = $2 AND job_type = 'webhook:' || $3
         """;
 
-    public async Task SendAgainAsync(UnitOfWork work, Guid deliveryId, CancellationToken cancellationToken)
+    public async Task<(Guid JobId, string Reference)> SendAgainAsync(UnitOfWork work, Guid deliveryId, CancellationToken cancellationToken)
     {
         var found = await database.QueryAsync(
-            Read, [DbValue.Of(deliveryId)], row => new Delivery(row.GetString(0), row.GetString(1), row.IsDBNull(2) ? null : row.GetString(2)), cancellationToken);
+            Read, [DbValue.Of(deliveryId)], row => new Delivery(row.GetString(0), row.GetString(1), row.IsDBNull(2) ? null : row.GetString(2),
+                row.GetString(3), row.GetString(4)), cancellationToken);
         if (found is not [var delivery]) throw new PortaqorException(ErrorCode.Conflict, "The delivery does not exist.");
         // Nobody would run the job of an endpoint or site that is no longer configured.
-        if (sites.Find(delivery.Site) is not { } site || !settings.WebhookEndpoints.ContainsKey(delivery.Endpoint))
+        if (sites.Find(delivery.Site) is not { } site || site.Environment.Name != delivery.Environment
+            || !settings.WebhookEndpoints.TryGetValue(delivery.Endpoint, out var endpoint) || !endpoint.Accepts(site.Name, delivery.Type))
             throw new PortaqorException(ErrorCode.Conflict, $"The endpoint '{delivery.Endpoint}' or the site '{delivery.Site}' is no longer configured.");
         var start = WebhookJob.Create(deliveryId, delivery.Endpoint, site, delivery.Reference ?? Calls.Reference.New());
         work.Add(WorkPhase.JobRow, Lock, [DbValue.Of(deliveryId)]);
         work.Add(WorkPhase.JobRow, Again, [DbValue.Of(deliveryId), DbValue.Of(start.Id)]);
         jobs.Add(work, start);
+        return (start.Id, start.Reference);
     }
 
     public void Resume(UnitOfWork work, SiteRuntime site, string endpoint, string by)
@@ -64,5 +67,5 @@ internal sealed class DeliveryControl(IDatabase database, IJobStarter jobs, Site
         work.Ring(Hints.Job);
     }
 
-    private sealed record Delivery(string Site, string Endpoint, string? Reference);
+    private sealed record Delivery(string Site, string Endpoint, string? Reference, string Environment, string Type);
 }

@@ -233,6 +233,67 @@ public sealed class CatchUpTests(PostgresFixture postgres)
         IsEqual();
     }
 
+    [Fact]
+    public async Task An_interrupted_version_one_job_reuses_its_original_checkpoint()
+    {
+        _table.Set(1, "old");
+        await using var world = await StartAsync();
+        var row = _table.Rows.Single().Key;
+        var step = Convert.ToHexStringLower(Pipeline.KeyHash.Of($"1|{row:D}1")) + "/copy";
+        var resumed = new ConcurrentQueue<int>();
+        _around = async (context, _, before) =>
+        {
+            if (before) resumed.Enqueue(await context.StepAsync("copy", (_, _) => Task.FromResult(0), RiftWorld.Token));
+        };
+
+        // Version 1 stored only the marker, row IDs and versions in the step key.
+        await world.ExecuteAsync("""
+            WITH old AS (
+                INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, reference, attempt)
+                VALUES (gen_random_uuid(), 'main', 'customers', 'catchup:cases', 1, 'schedule', 'catchup:cases', 'TEST-TEST', 1)
+                RETURNING id
+            )
+            INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms) SELECT id, $1, 1, '42', 1 FROM old
+            """, step);
+        await world.WaitForJobsAsync("succeeded", 1);
+
+        Assert.Equal([42], resumed);
+        Assert.Equal(1L, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.job_step"));
+    }
+
+    [Fact]
+    public async Task A_saved_incremental_step_cannot_replace_a_full_read_after_the_position_expires()
+    {
+        _table.Set(1, "old");
+        await using var world = await StartAsync();
+        await RunAsync(world);
+        _table.Questions.Clear();
+
+        // One row changed. The incremental and full reads end at the same marker with the same row and version.
+        _table.Set(1, "new");
+        var applied = new ConcurrentQueue<bool>();
+        var failed = false;
+        _around = async (context, page, before) =>
+        {
+            if (before) return;
+            await context.StepAsync("copy", (_, _) =>
+            {
+                applied.Enqueue(page.FullRead);
+                return Task.CompletedTask;
+            }, RiftWorld.Token);
+            if (failed) return;
+            failed = true;
+            _table.ExpireBeforeCurrent();
+            throw new InvalidOperationException("The worker stopped before saving the position.");
+        };
+
+        await RunAsync(world);
+
+        Assert.Equal(["succeeded", "succeeded"], await StatesAsync(world));
+        Assert.Equal(["1", "1", null], _table.Questions);
+        Assert.Equal([false, true], applied);
+    }
+
     private void IsEqual() => Assert.Equal(_table.Rows.OrderBy(row => row.Key), _copy.OrderBy(row => row.Key));
 
     private async Task HandleAsync(WorkContext context, ChangeSet page, CancellationToken cancellationToken)

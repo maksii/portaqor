@@ -108,12 +108,15 @@ internal sealed record DataverseMessage(Guid OrganizationId, string EventId, int
     private static JsonElement? Parameter(JsonElement root, string name)
     {
         if (!root.TryGetProperty("InputParameters", out var parameters) || parameters.ValueKind is not JsonValueKind.Array) return null;
+        JsonElement? found = null;
         foreach (var parameter in parameters.EnumerateArray())
         {
-            if (Text(parameter, "key") == name && parameter.GetProperty("value") is { ValueKind: JsonValueKind.Object } value) return value;
+            if (Text(parameter, "key") != name) continue;
+            if (found is not null) throw Invalid("A Dataverse target occurs more than once.");
+            found = parameter.GetProperty("value");
         }
 
-        return null;
+        return found is { ValueKind: JsonValueKind.Object } ? found : null;
     }
 
     private static string Text(JsonElement parent, string name) => parent.GetProperty(name).GetString() is { Length: > 0 } text ? text : throw new FormatException($"{name} is empty.");

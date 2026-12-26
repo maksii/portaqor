@@ -106,6 +106,9 @@ internal sealed record ScheduleDefinition(
 internal sealed record CatchUpDefinition(
     string Name, string Table, FrozenSet<string> Reads, IReadOnlyList<SiteRuntime> Sites, CallHandler Handler)
 {
+    // Version 2 distinguishes full reads from incremental reads in the keys of saved steps.
+    public const int JobVersion = 2;
+
     public string JobType => WorkNames.CatchUp(Name);
 }
 

@@ -245,6 +245,19 @@ test('the commands that update a build from source work before and after the fir
       const text = apply(file, source(file), { version: '1.1.0', released });
       const block = [...text.matchAll(/^ *```bash\n([^]*?)^ *```/gm)].map(found => found[1]).find(code => /git -C portaqor checkout/.test(code));
       assert.ok(block, file);
+      if (!installing) {
+        // Build the client from the upgraded checkout. Restore together so that the old Admin package
+        // never has to resolve against a new, possibly lower, development version of the library.
+        const commands = block.split('&&').map(command => command.trim());
+        const client = commands.indexOf('(cd portaqor/src/client');
+        assert.ok(client > commands.findIndex(command => command.startsWith('git -C portaqor checkout')));
+        assert.deepEqual(commands.slice(client + 1, client + 3), ['npm ci', 'npm run build)']);
+        assert.deepEqual(commands.slice(-3), [
+          'dotnet add package Portaqor --version $version --no-restore',
+          'dotnet add package Portaqor.Admin --version $version --no-restore',
+          'dotnet restore)',
+        ]);
+      }
       const lines = block.split('\n').map(line => line.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean);
       assert.deepEqual(lines.slice(0, -1).filter(line => !line.endsWith('&&')), [], `${file}: every command but the last ends with &&`);
       for (const line of lines.filter(line => line.startsWith('git '))) {

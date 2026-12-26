@@ -39,6 +39,27 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         async Task<(Guid, string)> JobOfAsync(string action) => await site.Source.AuditAsync(action) is var entry ? (entry.Job!.Value, entry.Reference!) : default;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_resend_is_audited_against_the_new_delivery_job_even_if_the_old_job_expired(bool expired)
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        if (expired) await site.Source.ExecuteAsync("DELETE FROM portaqor.job WHERE id = $1", StoredWorld.Sending);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/deliveries/{StoredWorld.Delivery}/send")).Status);
+        var job = await site.Source.ScalarAsync<Guid>("SELECT job_id FROM portaqor.webhook_delivery WHERE id = $1", StoredWorld.Delivery);
+        Assert.NotEqual(StoredWorld.Sending, job);
+        var reference = await site.Source.ScalarAsync<string>("SELECT reference FROM portaqor.job WHERE id = $1", job);
+        var entry = await site.Source.AuditAsync("webhook.send_again");
+        Assert.Equal(job, entry.Job);
+        Assert.Equal(reference, entry.Reference);
+        foreach (var path in new[] { $"/admin/audit?job={job}", $"/admin/reference?number={reference}" })
+            Assert.Contains($"href=\"/admin/jobs/{job}\">staff webhook.send_again", (await browser.OpenAsync(path)).Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task An_old_page_cannot_restart_a_later_failure_or_repeat_a_running_jobs_cancellation()
     {

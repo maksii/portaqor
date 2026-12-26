@@ -26,7 +26,12 @@ internal sealed partial class HookWork(Registrations registrations, IRedactor re
     private static async Task<WorkResult> RunAsync(EventDefinition definition, WorkAttempt attempt, IRedactor redactor, CancellationToken cancellationToken)
     {
         var call = attempt.Call;
+        // A deployment may keep the event name while changing the Dataverse message or table it accepts.
+        if (definition.Action is { } action && call.Start.EventId?.EndsWith($"|{action.Message}", StringComparison.Ordinal) is not true)
+            throw new PortaqorException(ErrorCode.Denied, "The stored action no longer matches this event.");
         var input = call.Input = definition.Input.ReadLenient(attempt.Input, call.Services);
+        if (definition.Table is { } table && (input is not DataverseChange change || change.Row.Table != table))
+            throw new PortaqorException(ErrorCode.Denied, "The stored table no longer matches this event.");
         if (definition.Logs is { } fields && call.IsDetailed)
         {
             var text = redactor.Redact(JsonSerializer.Serialize(fields(input), PortaqorJson.Plain));

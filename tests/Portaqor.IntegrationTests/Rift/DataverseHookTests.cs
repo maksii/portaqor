@@ -9,6 +9,7 @@ using Portaqor.Calls;
 using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Traverse;
+using Portaqor.Vestige;
 
 namespace Portaqor.IntegrationTests.Rift;
 
@@ -196,6 +197,12 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
             body => (body["PrimaryEntityName"], body["PrimaryEntityId"]) = ("smp_order", Guid.Empty),
             body => body["InputParameters"]![0]!["value"]!["LogicalName"] = "smp_order",
             body => body["InputParameters"]![0]!["value"]!["Id"] = Guid.NewGuid(),
+            body =>
+            {
+                var second = body["InputParameters"]![0]!.DeepClone();
+                second["value"]!["Id"] = Guid.NewGuid();
+                body["InputParameters"]!.AsArray().Add(second);
+            },
             body => body["OwningExtension"]!["Id"] = Guid.Empty,
             body => body["InitiatingUserId"] = Guid.Empty,
             body => body["Depth"] = 0,
@@ -341,6 +348,91 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
         Assert.Equal(contact, await world.ScalarAsync<Guid>("SELECT contact_id FROM portaqor.incoming_event"));
         Assert.Null(Assert.Single(_handled).Originator.ContactId);
         Assert.True(await world.ScalarAsync<bool>("SELECT contact_id IS NULL FROM portaqor.job"));
+        await _dataverse.WebhooksSentAsync();
+        var body = Assert.Single(_dataverse.WebhookDeliveries).Body;
+        var reference = await world.ScalarAsync<string>("SELECT reference FROM portaqor.incoming_event");
+
+        var data = world.Product.Services.GetRequiredService<ContactData>();
+        await data.EraseAsync(AuditEntry.ForCommand("main", null, "contact.erase"), contact, _ => { }, RiftWorld.Token);
+
+        // Keep enough to recognize a retry, even after deleting the job and the contact ID in the event.
+        Assert.Equal((1, 0), await world.CountAsync());
+        Assert.DoesNotContain(contact.ToString("D"), await world.DumpAsync(), StringComparison.OrdinalIgnoreCase);
+        var repeated = await world.SendAsync("dataverse", "changed", body, ("X-Key", Key));
+        Assert.Equal((HttpStatusCode.Accepted, reference), (repeated.Status, repeated.Reference));
+        Assert.Equal((1, 0), await world.CountAsync());
+        Assert.DoesNotContain(contact.ToString("D"), await world.DumpAsync(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task A_queued_webhook_cannot_be_reinterpreted_as_another_table_or_action()
+    {
+        var site = new ProductSite("customers", _dataverse, _dataverse.Site("customers", DataModel.Standard), _portal);
+        var handled = new ConcurrentQueue<string>();
+        Task<RiftWorld> StartHostAsync(string? database) => RiftWorld.StartAsync(postgres, p =>
+        {
+            var caller = p.Caller("dataverse", CallerSignIn.ApiKey("X-Key"));
+            caller.DataverseTableEvent("changed", database is null ? "smp_case" : "contact").Handle((_, change, _) =>
+            {
+                handled.Enqueue(change.Row.Table);
+                return Task.CompletedTask;
+            });
+            caller.DataverseAction<OrderChanged>("review", database is null ? "smp_ReviewCase" : "smp_ReviewOrder").Handle((_, order, _) =>
+            {
+                handled.Enqueue(order.Number);
+                return Task.CompletedTask;
+            });
+        }, new() { ["Portaqor:Callers:dataverse:KeyHashes"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}" },
+            sites: [site], database: database, runsJobs: database is not null);
+
+        string database;
+        JsonNode action;
+        await using (var receiver = await StartHostAsync(null))
+        {
+            database = receiver.Product.Database;
+            Register(receiver, "smp_case", "Create");
+            _dataverse.Add("smp_case", new { smp_title = "one" });
+            await _dataverse.WebhooksSentAsync();
+            action = JsonNode.Parse(Assert.Single(_dataverse.WebhookDeliveries).Body)!;
+            action["MessageName"] = "smp_ReviewCase";
+            action["PrimaryEntityName"] = "none";
+            action["PrimaryEntityId"] = Guid.Empty;
+            action["InputParameters"] = new JsonArray(new JsonObject { ["key"] = "number", ["value"] = "old" });
+            Assert.Equal(HttpStatusCode.Accepted, (await receiver.SendAsync("dataverse", "review", action.ToJsonString(), ("X-Key", Key))).Status);
+            Assert.Equal((2, 2), await receiver.CountAsync());
+        }
+
+        await using var worker = await StartHostAsync(database);
+        action["MessageName"] = "smp_ReviewOrder";
+        action["OperationId"] = Guid.NewGuid();
+        action["InputParameters"]![0]!["value"] = "new";
+        Assert.Equal(HttpStatusCode.Accepted, (await worker.SendAsync("dataverse", "review", action.ToJsonString(), ("X-Key", Key))).Status);
+        await Eventually.PassesAsync(async () =>
+            Assert.Equal(3L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NOT NULL")));
+        Assert.Equal(["new"], handled);
+        Assert.Equal(2L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'denied'"));
+    }
+
+    [Fact]
+    public async Task A_contact_webhook_job_remains_exportable_and_erasable_after_the_event_key_expires()
+    {
+        await using var world = await StartAsync();
+        Register(world, "contact", "Create");
+        var contact = _dataverse.Add("contact", new { lastname = "Example" });
+        await world.WaitForJobsAsync("succeeded", 1);
+        var job = await world.ScalarAsync<Guid>("SELECT id FROM portaqor.job");
+        await world.ExecuteAsync("UPDATE portaqor.incoming_event SET received_at = now() - interval '31 days'");
+        var retention = world.Product.Services.GetServices<IRetentionTask>().OfType<TableRetention>().Single(task => task.Name == "incoming_event");
+        await retention.RunBatchAsync(RiftWorld.Token);
+        Assert.Equal((0, 1), await world.CountAsync());
+
+        var data = world.Product.Services.GetRequiredService<ContactData>();
+        await using var export = new StringWriter();
+        await data.ExportAsync("main", contact, export, RiftWorld.Token);
+        Assert.Equal(job, (Guid)JsonNode.Parse(export.ToString())!["jobs"]![0]!["id"]!);
+        await data.EraseAsync(AuditEntry.ForCommand("main", null, "contact.erase"), contact, _ => { }, RiftWorld.Token);
+        Assert.Equal((0, 0), await world.CountAsync());
+        Assert.DoesNotContain(contact.ToString("D"), await world.DumpAsync(), StringComparison.OrdinalIgnoreCase);
     }
 
     private void Register(RiftWorld world, string? table, params string[] messages)

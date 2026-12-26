@@ -298,7 +298,10 @@ internal sealed record CallerSettings
 /// <c>Secrets</c>: <c>whsec_</c> secrets. With two, both sign.
 /// </remarks>
 internal sealed record WebhookEndpointSettings(
-    string Name, string Path, Uri Url, IReadOnlyList<string> Types, IReadOnlyList<string> Sites, Secret Secrets, IReadOnlyList<IPNetwork> AllowedNetworks, TimeSpan Timeout);
+    string Name, string Path, Uri Url, IReadOnlyList<string> Types, IReadOnlyList<string> Sites, Secret Secrets, IReadOnlyList<IPNetwork> AllowedNetworks, TimeSpan Timeout)
+{
+    public bool Accepts(string site, string type) => (Sites.Count == 0 || Sites.Contains(site)) && Types.Contains(type);
+}
 
 /// <summary>Sign-in of staff with Entra ID.</summary>
 internal sealed record AdminSettings

@@ -46,8 +46,9 @@ internal sealed record StaffChange
 }
 
 /// <param name="Message">For the person.</param>
-/// <param name="JobId">A job that was started.</param>
-internal sealed record StaffResult(string Message, Guid? JobId = null);
+/// <param name="JobId">A job to open after the action.</param>
+/// <param name="Delivery">A queued resend. Keep the viewer on the webhooks page and link the audit to the new job.</param>
+internal sealed record StaffResult(string Message, Guid? JobId = null, (Guid JobId, string Reference)? Delivery = null);
 
 /// <summary>
 /// The changes that staff can make. Every attempt of a signed-in person leaves one audit entry: a change in the same unit of work, a refusal in its
@@ -100,7 +101,7 @@ internal sealed partial class StaffActions(
         {
             var unit = units.Begin();
             var result = await change.RunAsync(unit, staff.By, cancellationToken);
-            var entry = Entry(result.JobId);
+            var entry = Entry(result);
             audit.AddComplete(unit, entry, AuditOutcome.Succeeded, change.Note is { } note ? [note] : []);
             unit.VerifyWith((connection, token) => IsStoredAsync(connection, entry.Id, token));
             await unit.CommitAsync(cancellationToken);
@@ -145,7 +146,7 @@ internal sealed partial class StaffActions(
             return new StaffAnswer(status, message, Field: invalidField);
         }
 
-        AuditEntry Entry(Guid? started) => new()
+        AuditEntry Entry(StaffResult? result) => new()
         {
             Id = Guid.CreateVersion7(),
             Environment = (change?.Environment ?? sites.Primary).Name,
@@ -155,8 +156,8 @@ internal sealed partial class StaffActions(
             Work = $"staff {action.Name}",
             Roles = [staff.Role is StaffRole.Admin ? "Portaqor Admin" : "Portaqor Viewer"],
             Record = change?.Contact is { } contact ? new RowReference("contact", contact) : null,
-            Reference = change?.Reference ?? Reference.New(),
-            JobId = started ?? change?.JobId,
+            Reference = result?.Delivery?.Reference ?? change?.Reference ?? Reference.New(),
+            JobId = result?.Delivery?.JobId ?? result?.JobId ?? change?.JobId,
         };
     }
 
@@ -243,8 +244,8 @@ internal sealed partial class StaffActions(
                 Environment = environment, Site = delivery.Text("site"), JobId = delivery.Id("job_id"), Reference = delivery.Text("reference") ?? Reference.New(), Note = $"Delivery {id:D}",
                 RunAsync = async (unit, _, token) =>
                 {
-                    await deliveries.SendAgainAsync(unit, id, token);
-                    return new StaffResult("The message is queued for another delivery with its original ID.");
+                    var queued = await deliveries.SendAgainAsync(unit, id, token);
+                    return new StaffResult("The message is queued for another delivery with its original ID.", Delivery: queued);
                 },
             }
             : null;

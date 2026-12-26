@@ -245,6 +245,12 @@ internal sealed class TrackedTable(int pageSize)
         lock (_lock) _oldest = ++_version;
     }
 
+    /// <summary>Only older positions expire. The data and the current marker stay unchanged.</summary>
+    public void ExpireBeforeCurrent()
+    {
+        lock (_lock) _oldest = _version;
+    }
+
     private static Guid IdOf(int number) => new(number, 0, 0, new byte[8]);
 
     private static int NumberOf(Guid id) => BitConverter.ToInt32(id.ToByteArray());

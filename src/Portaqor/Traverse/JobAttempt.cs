@@ -177,19 +177,21 @@ internal sealed partial class JobAttempt : IDisposable
     };
 
     /// <summary>
-    /// All sites of the calling system or schedule with the one of the job first. When the registration has changed and does not name that
-    /// site any more, only the stored one.
+    /// All sites of the calling system or schedule with the one of the job first. An empty list means the registration
+    /// no longer covers the stored site. Build the call for its audit, then deny it before the handler.
     /// </summary>
     private IReadOnlyList<SiteRuntime> FindSites()
     {
         var name = _job.Originator.Name ?? "";
         var registered = _job.Originator.Kind switch
         {
-            OriginatorKind.Schedule => _services.Registrations.Schedules.GetValueOrDefault(name)?.Sites,
+            // A schedule always needs its registration. System work also includes internal jobs such as outgoing webhooks.
+            OriginatorKind.Schedule => _services.Registrations.Schedules.GetValueOrDefault(name)?.Sites ?? [],
             OriginatorKind.System => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites,
             _ => null,
         };
-        return registered is not null && registered.Contains(_site) ? [_site, .. registered.Where(site => site != _site)] : [_site];
+        if (registered is null) return [_site];
+        return registered.Contains(_site) ? [_site, .. registered.Where(site => site != _site)] : [];
     }
 
     private void Open(CallState call)
@@ -249,6 +251,7 @@ internal sealed partial class JobAttempt : IDisposable
         }
 
         stop.ThrowIfCancellationRequested();
+        if (call.Sites.Count == 0) throw new PortaqorException(ErrorCode.Denied, $"The originator is no longer registered on {_site.Name}.");
         if (_type.Definition is { } definition)
         {
             await PrepareAsync(call, definition, stop);
