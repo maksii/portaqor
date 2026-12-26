@@ -198,6 +198,53 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task A_late_timer_shortens_the_next_pause_by_at_most_one_slice()
+    {
+        await FollowWithOneSliceAsync();
+
+        await SliceAsync(1, pause: 5, elapsed: 7);
+        await SliceAsync(2, pause: 3, elapsed: 3);
+        await SliceAsync(3, pause: 5, elapsed: 12);
+        await SliceAsync(4, pause: 0, elapsed: 0);
+        await SliceAsync(5, pause: 5, elapsed: 5);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await SliceAsync(6, pause: 5, elapsed: 5);
+
+        async Task SliceAsync(int number, int pause, int elapsed)
+        {
+            var timers = _time.Timers;
+            var delivery = _streams.DeliverAsync([Message(number)], CancellationToken.None);
+            Assert.Equal(timers + (pause == 0 ? 0 : 1), _time.Timers);
+            if (pause > 0) Assert.Equal(TimeSpan.FromMilliseconds(pause), _time.LastTimer);
+            _time.Advance(TimeSpan.FromMilliseconds(elapsed));
+            await delivery;
+        }
+    }
+
+    [Fact]
+    public async Task The_reader_can_stop_even_when_the_next_slice_is_already_due()
+    {
+        await FollowWithOneSliceAsync();
+        var delivery = _streams.DeliverAsync([Message(1)], CancellationToken.None);
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+        await delivery;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _streams.DeliverAsync([Message(2)], new CancellationToken(canceled: true)));
+    }
+
+    private async Task FollowWithOneSliceAsync()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        // Hold the pages before their first write so that only the reader sets timers.
+        for (var i = 0; i < 100; i++)
+        {
+            var stream = _streams.Open(NewPage(false).Http, Call(Guid.CreateVersion7()), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], null);
+            _streams.Begin(stream, Allowed(), null, []);
+        }
+    }
+
+    [Fact]
     public async Task A_page_with_256_waiting_events_is_cut_off_at_the_next_one()
     {
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
@@ -264,11 +311,12 @@ public sealed class LiveStreamsTests
         }
     }
 
+    private static StoredEvent Message(int number) => new(
+        new EventPosition(1000 + (ulong)number, 1000 + number), "main/customers/scope/topic/a", EventKinds.Message, "m", null, Encoding.UTF8.GetBytes($"{number}"));
+
     private async Task DeliverAsync(int number)
     {
-        var stored = new StoredEvent(
-            new EventPosition(1000 + (ulong)number, 1000 + number), "main/customers/scope/topic/a", EventKinds.Message, "m", null, Encoding.UTF8.GetBytes($"{number}"));
-        var delivering = _streams.DeliverAsync([stored], CancellationToken.None);
+        var delivering = _streams.DeliverAsync([Message(number)], CancellationToken.None);
         // Now and then the delivery pauses.
         while (!delivering.IsCompleted) _time.Advance(TimeSpan.FromMilliseconds(5));
         await delivering;
@@ -314,11 +362,14 @@ public sealed class LiveStreamsTests
         /// <summary>How many timers there have been.</summary>
         public int Timers => _timers;
 
+        public TimeSpan LastTimer { get; private set; }
+
         private volatile int _timers;
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = base.CreateTimer(callback, state, dueTime, period);
+            LastTimer = dueTime;
             _timers++;
             return timer;
         }

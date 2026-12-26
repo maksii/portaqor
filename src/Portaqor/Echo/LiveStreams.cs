@@ -53,6 +53,7 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
     private bool _isStopping;
     private int _beat;
     private int _delivered;
+    private long? _sliceDue;
 
     private LiveSettings Limits => settings.Live;
 
@@ -422,7 +423,22 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
         foreach (var stream in receivers)
         {
             Send(stream, item);
-            if (++_delivered % Slice == 0) await Task.Delay(SlicePause, time, cancellationToken);
+            if (++_delivered < Slice) continue;
+            _delivered = 0;
+
+            // Only the reader sends these slices. Keep its cadence when a timer wakes late, but catch up by at most
+            // one slice. After a longer gap start afresh, so idle time never pays for a burst.
+            var now = time.GetTimestamp();
+            var interval = Ticks(SlicePause);
+            var due = (_sliceDue ?? now) + interval;
+            _sliceDue = now - due >= interval ? now + interval : Math.Max(now, due);
+            var wait = time.GetElapsedTime(now, _sliceDue.Value);
+            if (wait >= TimeSpan.FromMilliseconds(1)) await Task.Delay(wait, time, cancellationToken);
+            else
+            {
+                await Task.Yield();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
     }
 
