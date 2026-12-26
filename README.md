@@ -1,31 +1,67 @@
-# Portaqor
+# <img src="docs/images/mark.svg" width="32" height="32" align="absmiddle" alt=""> Portaqor
 
-Portaqor is a .NET library for the backend of a Power Pages site: it checks who calls and what they may do before your code runs.
+[![Checks on main](https://github.com/maksii/portaqor/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/maksii/portaqor/actions/workflows/checks.yml?query=branch%3Amain)
+[![Latest stable release](https://img.shields.io/github/v/release/maksii/portaqor?label=stable&color=00634b)](https://github.com/maksii/portaqor/releases/latest)
+[![MIT license](https://img.shields.io/github/license/maksii/portaqor?color=00634b)](https://github.com/maksii/portaqor/blob/main/LICENSE)
 
-Version <!--version-->1.1.0-rc.2<!--/-->. [Documentation website](https://maksii.github.io/portaqor/)
+**Add your own .NET backend to Microsoft Power Pages.** Portaqor lets JavaScript on your site call C#
+handlers without asking users to sign in again.
 
-## What you get
+The browser client gets an ID token from Power Pages through the
+[OAuth 2.0 implicit grant flow](docs/guides/implicit-grant.md).
+Portaqor validates the token against your site’s public keys to identify the contact. It then checks the operation’s
+access rule before your handler runs.
 
-- Call typed [operations](docs/guides/tutorial.md) to create, read, update and delete Dataverse rows.
-- Use [portal permissions, your own rules or both](docs/guides/permissions.md).
-- Start [jobs](docs/guides/jobs.md) from a page, a schedule or an incoming event. Work continues when the page closes.
-- Send [live updates](docs/guides/live-updates.md) to others on the same page or a maintenance notice to the whole site.
-- Attach [files](docs/guides/files.md) and [connect](docs/guides/integrations.md) Dataverse, Power Automate and other services.
-- Track running jobs, investigate failures and retry work on the [staff page](docs/guides/operations.md).
+**[Read the documentation](https://maksii.github.io/portaqor/)** · [Try the sample](docs/guides/try.md) ·
+[Build your first service](docs/guides/tutorial.md) · [Connect your site](docs/guides/installation.md)
 
-## Start
+![The page sends a Power Pages ID token. Portaqor checks identity and permissions in your .NET backend before your handler queries the allowed rows in Dataverse.](.github/request.svg)
 
-You need .NET 11. A real service also needs PostgreSQL.
+## Try a case search
 
-1. [Try the sample portal](docs/guides/try.md) on your computer, without a Microsoft account.
-2. [Build your first service](docs/guides/tutorial.md).
-3. [Set it up](docs/guides/installation.md) on your own portal.
+[Run the sample service desk](docs/guides/try.md) with Docker Compose, Git and a POSIX shell (Git Bash on Windows).
+[Paqvilo Mirage](docs/guides/paqvilo.md) simulates Power Pages and Dataverse locally. You don’t need a Microsoft account.
 
-Then: [all guides](docs/guides/README.md), [reference](docs/contracts.md), [browser client](src/client/README.md),
-[how it works](docs/architecture.md), [security](docs/guides/security.md), [performance](docs/performance.md) and
-[contributing](CONTRIBUTING.md).
+Open `http://127.0.0.1:8101/cases`, sign in as `ada` and run this in the browser console on that page.
 
-## License
+```js
+const { portaqor } =
+  await import('/sample.js');
+const result = await portaqor.run(
+  'case.list', { search: 'Pump' }
+);
+console.table(result.items);
+```
 
-[MIT](LICENSE). Portaqor is an independent project, not affiliated with or endorsed by Microsoft. Power Pages, Dataverse, Entra
-and Azure are trademarks of the Microsoft group of companies.
+On a fresh sample, Ada sees **C-1001, Pump does not start**. Open the same page in a private window, sign in as
+`petra` and run the same search. Petra gets an empty list.
+
+The page sends the search term. The [C# handler](samples/Sample.Host/Cases/CaseModule.cs) defines the query
+and the columns it can read.
+Its `Rule.Baseline()` applies the portal’s web roles and table permissions. You can also
+[write your own access rules](docs/guides/permissions.md) or combine both approaches.
+
+## Build your backend
+
+The [tutorial](docs/guides/tutorial.md) walks through a .NET 11 service and a page that follows case updates.
+For a real site, [configure token issuance in Power Pages](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow)
+and [connect your service](docs/guides/installation.md) to Dataverse and PostgreSQL 16 or later.
+
+- [Run a background job](docs/guides/jobs.md) so an import can finish after the user closes the tab.
+- [Send live updates](docs/guides/live-updates.md) when someone changes a case.
+- [Attach files](docs/guides/files.md) to Dataverse records or [connect a Power Automate flow](docs/guides/integrations.md).
+- [Find a failed request](docs/guides/operations.md) on the staff page using the reference number the user saw.
+
+[Browser client](src/client/README.md) · [.NET reference](docs/contracts.md) · [Architecture](docs/architecture.md) ·
+[Security](docs/guides/security.md) · [Troubleshooting](docs/guides/troubleshooting.md)
+
+## Releases and support
+
+This source targets <!--version-->1.1.0-rc.2<!--/-->. Versions with `-rc` are release candidates.
+[Download the latest stable release](https://github.com/maksii/portaqor/releases/latest) or read the [changelog](CHANGELOG.md).
+
+[Report a bug](https://github.com/maksii/portaqor/issues/new) · [Report a vulnerability privately](SECURITY.md) ·
+[Contribute](CONTRIBUTING.md)
+
+[MIT license](LICENSE). Portaqor is an independent project, not affiliated with or endorsed by Microsoft.
+Power Pages, Dataverse, Entra and Azure are trademarks of the Microsoft group of companies.

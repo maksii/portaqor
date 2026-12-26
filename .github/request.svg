@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="236" viewBox="0 0 900 236"
+     role="img" aria-labelledby="title desc" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif">
+  <title id="title">A signed-in case search</title>
+  <desc id="desc">Power Pages issues an ID token. Portaqor checks identity and permissions in your .NET backend before your handler queries the permitted rows in Dataverse.</desc>
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.3" fill="#85e7bd" opacity=".18"/>
+    </pattern>
+  </defs>
+  <rect width="900" height="236" rx="16" fill="#102c2a"/>
+  <rect width="900" height="236" rx="16" fill="url(#grid)"/>
+  <g fill="#f8fffa" font-weight="700" font-size="30" text-anchor="middle" letter-spacing="-.8">
+    <text x="136" y="207">Power Pages</text>
+    <text x="450" y="207">Your .NET backend</text>
+    <text x="764" y="207">Dataverse</text>
+  </g>
+
+  <!-- The page sends a signed token with the call. -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <rect x="45" y="32" width="156" height="108" rx="10" fill="#173d37" stroke="#e5f7ef" stroke-width="3"/>
+    <path d="M46 55h154" stroke="#e5f7ef" stroke-width="3"/>
+    <path d="M59 44h.1m10 0h.1m10 0h.1" stroke="#85e7bd" stroke-width="5"/>
+    <circle cx="82" cy="84" r="12" fill="#85e7bd"/>
+    <path d="M60 119a22 17 0 0 1 44 0Z" fill="#85e7bd"/>
+    <path d="M116 79h64m-64 13h42" stroke="#aacdc0" stroke-width="5"/>
+    <rect x="95" y="106" width="137" height="48" rx="8" fill="#85e7bd" stroke="#102c2a" stroke-width="4"/>
+    <text x="163" y="139" text-anchor="middle" font-size="27" font-weight="700" fill="#102c2a">ID token</text>
+    <path d="M243 100h60m-11-11 11 11-11 11M597 100h60m-11-11 11 11-11 11"
+          fill="none" stroke="#85e7bd" stroke-width="5"/>
+
+    <!-- Portaqor's two checks happen in the application's backend. -->
+    <rect x="327" y="23" width="246" height="136" rx="14" fill="#e6f9f0"/>
+    <path d="M328 91h244" stroke="#b6d9ca" stroke-width="2"/>
+    <g fill="#00634b">
+      <circle cx="362" cy="58" r="18"/>
+      <circle cx="362" cy="124" r="18"/>
+    </g>
+    <path d="m354 58 6 6 11-13m-17 73 6 6 11-13" fill="none" stroke="#fff" stroke-width="4"/>
+    <g font-size="28" font-weight="600" fill="#102c2a">
+      <text x="394" y="67">Identity</text>
+      <text x="394" y="133">Permissions</text>
+    </g>
+
+    <!-- The sample query sees only permitted rows. -->
+    <g stroke-width="3" stroke="#d8eee5" fill="#1d423e">
+      <rect x="689" y="28" width="157" height="127" rx="9"/>
+      <path d="M690 69h155m-155 44h155M728 29v124"/>
+    </g>
+    <path d="M706 49h5m36 0h66M706 134h5m36 0h48" stroke="#aacdc0" stroke-width="6"/>
+    <rect x="673" y="66" width="188" height="50" rx="7" fill="#85e7bd" stroke="#102c2a" stroke-width="4"/>
+    <path d="m696 91 7 7 14-15" stroke="#00634b" stroke-width="5" fill="none"/>
+    <text x="740" y="100" font-size="27" font-weight="700" fill="#102c2a">C-1001</text>
+  </g>
+</svg>
