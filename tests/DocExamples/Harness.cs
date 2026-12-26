@@ -6,8 +6,8 @@ namespace DocExamples;
 
 /// <summary>
 /// Starts the program of one document: DOC_EXAMPLE names it, and DOC_SETTINGS names its settings, which Extract.cs writes from its JSON blocks. Environment variables
-/// add the secrets that a document leaves to the environment. Without DOC_FRAGMENTS=off, the fragments of the document are registered too, and
-/// with DOC_ADMIN=on the staff page.
+/// add the secrets that a document leaves to the environment. DOC_FRAGMENTS defaults to this document, can name a guide that
+/// only supplies registrations, or be off. DOC_ADMIN=on adds the staff page.
 /// </summary>
 internal static partial class Harness
 {
@@ -33,8 +33,10 @@ internal static partial class Harness
     public static void Add(PortaqorBuilder portaqor)
     {
         if (Environment.GetEnvironmentVariable("DOC_ADMIN") == "on") portaqor.AddAdmin();
-        if (Environment.GetEnvironmentVariable("DOC_FRAGMENTS") == "off") return;
+        var source = Environment.GetEnvironmentVariable("DOC_FRAGMENTS");
+        if (source == "off") return;
         if (Environment.GetEnvironmentVariable("DOC_STARTER") == "on") Starter.Add(portaqor);
-        if (Fragments.TryGetValue(Environment.GetEnvironmentVariable("DOC_EXAMPLE")!, out var fragments)) fragments(portaqor);
+        if (source is not (null or "" or "on")) Fragments[source](portaqor);
+        else if (Fragments.TryGetValue(Environment.GetEnvironmentVariable("DOC_EXAMPLE")!, out var fragments)) fragments(portaqor);
     }
 }

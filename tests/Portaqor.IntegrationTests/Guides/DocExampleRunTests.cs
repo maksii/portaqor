@@ -14,8 +14,8 @@ using Portaqor.TestKit;
 namespace Portaqor.IntegrationTests.Guides;
 
 /// <summary>
-/// The file, bulk, job, schedule and catch-up examples of docs/contracts.md run: the program that tests/DocExamples compiles from the
-/// document, with the document's settings, on a fake Dataverse that has its tables. Only addresses, identities and secrets are set by the test.
+/// The program and settings from docs/contracts.md run with registrations compiled from the document or a guide,
+/// on a fake Dataverse that has its tables. Only addresses, identities and secrets are set by the test.
 /// </summary>
 public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetime
 {
@@ -83,17 +83,15 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
         _site.Permission("Accounts", "account", Scope.Global, Rights.Read | Rights.Append | Rights.AppendTo, roles);
     }
 
-    private async Task<Dictionary<string, string?>> SettingsAsync()
+    private async Task<Dictionary<string, string?>> SiteSettingsAsync()
     {
         var key = Path.Combine(_folder, "site.pem");
         await File.WriteAllTextAsync(key, _portal.Key.CertificatePem(), Token);
         var role = _dataverse.AddRole("Portaqor application").Grant(Rights.All, [.. _dataverse.Tables.Keys]).GrantServiceUser();
         var (pages, jobs) = (_dataverse.Application("pages", role), _dataverse.Application("jobs", role));
-        var service = _service.Url.GetLeftPart(UriPartial.Authority);
         return new Dictionary<string, string?>
         {
             ["DOTNET_ENVIRONMENT"] = "Production",
-            ["DOC_STARTER"] = "on",
             ["AZURE_POD_IDENTITY_AUTHORITY_HOST"] = _dataverse.Url.GetLeftPart(UriPartial.Authority),
             ["Identities:Pages"] = pages.ClientId.ToString("D"),
             ["Identities:Jobs"] = jobs.ClientId.ToString("D"),
@@ -105,9 +103,18 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
             ["Portaqor:Site:ClientId"] = _portal.ClientId,
             ["Portaqor:Site:PublicKeys:0"] = key,
             ["Portaqor:Proxy:None"] = "true",
-            ["Portaqor:Services:erp:Url"] = service + "/",
-            ["Portaqor:Services:erp:TokenUrl"] = _service.TokenUrl.AbsoluteUri,
+            ["Portaqor:Services:erp:Url"] = _service.Url.AbsoluteUri,
             ["Portaqor:Services:erp:AllowedNetworks"] = "127.0.0.0/8",
+        };
+    }
+
+    private async Task<Dictionary<string, string?>> SettingsAsync()
+    {
+        var service = _service.Url.GetLeftPart(UriPartial.Authority);
+        return new Dictionary<string, string?>(await SiteSettingsAsync())
+        {
+            ["DOC_STARTER"] = "on",
+            ["Portaqor:Services:erp:TokenUrl"] = _service.TokenUrl.AbsoluteUri,
             ["Portaqor:Services:erp:ClientSecret"] = "invented-secret",
             ["Portaqor:Services:contracts:Url"] = service + "/",
             ["Portaqor:Services:contracts:AllowedNetworks"] = "127.0.0.0/8",
@@ -119,6 +126,80 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
             ["Portaqor:WebhookEndpoints:warehouse:AllowedNetworks"] = "127.0.0.0/8",
             ["Portaqor:WebhookEndpoints:warehouse:Secrets"] = "whsec_" + Convert.ToBase64String(new byte[32]),
         };
+    }
+
+    [Fact]
+    public async Task The_implicit_grant_guide_reads_only_the_callers_summary_directly_from_the_ERP()
+    {
+        _site.Assign(_ada, _site.Role("Order Desk"));
+        var bram = _dataverse.Add("contact", new { firstname = "Bram", lastname = "Green" });
+        var apiKey = Guid.NewGuid().ToString("N");
+        var path = $"/orders/{_ada:D}/summary";
+        _service.Client = null;
+        _service.ApiKey = ("x-api-key", apiKey);
+        _service.On("GET", path, _ => new JsonObject { ["openOrders"] = 5, ["internal"] = "private-erp-data" });
+
+        var settings = await SiteSettingsAsync();
+        settings["DOC_FRAGMENTS"] = "ImplicitGrant";
+        settings["Portaqor:Services:erp:Key"] = apiKey;
+        await DocExampleHost.RunAsync("Contracts", "settings-1", settings, "upgrade");
+        await using var host = await DocExampleHost.StartAsync("Contracts", "settings-1", settings, [], ready: "/health/ready");
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = host.Url };
+        client.DefaultRequestHeaders.Add("Origin", settings["Portaqor:Site:Origin"]);
+        client.DefaultRequestHeaders.Add("Portaqor-Client", "1.0.0");
+
+        var valid = _portal.Token(_ada);
+        var denied = _portal.Token(bram);
+        await using var other = new FakePortal(issuer: _portal.Issuer);
+        var forged = other.Token(_ada);
+        _dataverse.Requests.Clear();
+        await SummaryAsync(null, new { }, HttpStatusCode.Unauthorized);
+        await SummaryAsync(forged, new { }, HttpStatusCode.Unauthorized);
+        await SummaryAsync(denied, new { }, HttpStatusCode.Forbidden);
+        await SummaryAsync(valid, new { contactId = bram }, HttpStatusCode.BadRequest);
+        await SummaryAsync(valid, new { url = _receiver.Url }, HttpStatusCode.BadRequest);
+        Assert.Empty(_receiver.Requests);
+        Assert.Empty(_service.Requests);
+
+        // Role checks can read contact and permission data. The orders live entirely in the ERP.
+        await SummaryAsync(valid, new { }, HttpStatusCode.OK);
+        Assert.Empty(_dataverse.Requests.Writes);
+        Assert.NotEmpty(_dataverse.Requests.For("contact"));
+        Assert.DoesNotContain(_dataverse.Requests.Operations, request => request.Table.StartsWith("smp_", StringComparison.Ordinal));
+        _dataverse.Requests.Clear();
+        await SummaryAsync(valid, new { }, HttpStatusCode.OK);
+        Assert.Empty(_dataverse.Requests.All);
+
+        Assert.Equal(2, _service.Requests.Count);
+        // Even if the ERP echoes its own credential in an error, the page and host logs must not see it.
+        _service.Script.Always(Reply.Status(500, $"private-erp-data: {apiKey}"));
+        await SummaryAsync(valid, new { }, HttpStatusCode.InternalServerError);
+
+        Assert.All(_service.Requests, request =>
+        {
+            Assert.Equal("GET", request.Method);
+            Assert.Equal(path, request.Address);
+            Assert.Empty(request.Body);
+            Assert.Equal(apiKey, request.Headers["x-api-key"]);
+            Assert.False(request.Headers.ContainsKey("Authorization"));
+            Assert.DoesNotContain(request.Headers.Values, value => value.Contains(valid, StringComparison.Ordinal));
+        });
+        var tokenParts = new[] { valid, denied, forged }.SelectMany(token => token.Split('.').Skip(1));
+        foreach (var secret in tokenParts.Append(apiKey).Append("private-erp-data"))
+            Assert.DoesNotContain(host.Output, line => line.Contains(secret, StringComparison.Ordinal));
+
+        async Task SummaryAsync(string? token, object input, HttpStatusCode status)
+        {
+            client.DefaultRequestHeaders.Authorization = token is null ? null : new AuthenticationHeaderValue("Bearer", token);
+            using var response = await client.PostAsJsonAsync("/v1/customers/operations/orders.summary", input, Token);
+            Assert.Equal(status, response.StatusCode);
+            var text = await response.Content.ReadAsStringAsync(Token);
+            var answer = response.Headers.ToString() + response.Content.Headers + text;
+            Assert.DoesNotContain(apiKey, answer, StringComparison.Ordinal);
+            Assert.DoesNotContain("private-erp-data", answer, StringComparison.Ordinal);
+            if (status == HttpStatusCode.OK)
+                Assert.True(JsonNode.DeepEquals(new JsonObject { ["openOrders"] = 5 }, JsonNode.Parse(text)));
+        }
     }
 
     [Fact]
@@ -137,20 +218,31 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
         var denied = _portal.Token(_ada);
         await using var other = new FakePortal(issuer: _portal.Issuer);
         var refused = other.Token(reviewer);
+        var wrongIssuer = _portal.Create(new PortalContact(reviewer)).With(t => t.Claims["iss"] = "other.example.test").Sign();
+        var wrongAudience = _portal.Create(new PortalContact(reviewer)).With(t => (t.Claims["aud"], t.Claims["appid"]) = ("other-client", "other-client")).Sign();
 
+        _dataverse.Requests.Clear();
+        await PreviewAsync(null, HttpStatusCode.Unauthorized);
         await PreviewAsync(refused, HttpStatusCode.Unauthorized);
+        await PreviewAsync(wrongIssuer, HttpStatusCode.Unauthorized);
+        await PreviewAsync(wrongAudience, HttpStatusCode.Unauthorized);
+        await PreviewAsync(valid, HttpStatusCode.Unauthorized, origin: "https://other.example.test");
+        await PreviewAsync(valid, HttpStatusCode.Unauthorized, address: "/preview?site=other");
         await PreviewAsync(denied, HttpStatusCode.Forbidden);
         await PreviewAsync(valid, HttpStatusCode.NoContent);
+        Assert.Empty(_dataverse.Requests.All);
         await PostAsync(client, "operations/case.list", new { title = "Pump" }, expected: HttpStatusCode.Forbidden);
 
-        foreach (var token in new[] { valid, denied, refused })
+        foreach (var token in new[] { valid, denied, refused, wrongIssuer, wrongAudience })
             foreach (var part in token.Split('.').Skip(1))
                 Assert.DoesNotContain(host.Output, line => line.Contains(part, StringComparison.Ordinal));
 
-        async Task PreviewAsync(string token, HttpStatusCode status)
+        async Task PreviewAsync(string? token, HttpStatusCode status, string? origin = null, string address = "/preview")
         {
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var response = await client.GetAsync("/preview", Token);
+            client.DefaultRequestHeaders.Authorization = token is null ? null : new AuthenticationHeaderValue("Bearer", token);
+            using var request = new HttpRequestMessage(HttpMethod.Get, address);
+            if (origin is not null) request.Headers.Add("Origin", origin);
+            using var response = await client.SendAsync(request, Token);
             Assert.Equal(status, response.StatusCode);
             Assert.True(response.Headers.CacheControl?.NoStore);
             Assert.Empty(await response.Content.ReadAsByteArrayAsync(Token));
