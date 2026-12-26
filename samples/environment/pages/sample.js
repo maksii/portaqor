@@ -27,7 +27,10 @@ export function maintenance({ type, data }) {
   const show = (text) => {
     for (const notice of document.querySelectorAll('[data-maintenance]')) notice.textContent = text;
   };
-  show(`Planned maintenance starts at ${start.toLocaleString()}. Please save your work.`);
+  const when = start.toLocaleString(undefined, {
+    month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+  });
+  show(`Planned maintenance starts at ${when}. Please save your work.`);
   clearTimeout(expiry);
   expiry = setTimeout(() => show(''), remaining);
 }

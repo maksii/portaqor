@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { caseId } from '../../samples/environment/mirage/model.mjs';
+import { reflow } from './reflow.mjs';
 import { askStatus, backend, calls, expect, openCase, portals, scan, test } from './pw.mjs';
 
 // Join the sample's own connection. Wait for readiness and keep only public message fields for assertions.
@@ -32,6 +33,18 @@ async function visit(page, number) {
 const opened = 'Someone else opened this page.';
 const maintenance = /^Planned maintenance starts at .+\. Please save your work\.$/;
 const shot = (page, name) => page.screenshot({ fullPage: true, path: path.join(import.meta.dirname, '../../artifacts/browser/shots', `${name}.png`) });
+
+async function noticeViews(page, name) {
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    for (const width of [1280, 768, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      expect(await page.evaluate(reflow)).toBeUndefined();
+      await shot(page, `${name}-${colorScheme}-${width}`);
+      expect(await scan(page)).toEqual([]);
+    }
+  }
+}
 
 test('a delayed opening response cannot block a later visitor on the live stream', async ({ open }) => {
   const ada = await open('ada');
@@ -148,7 +161,12 @@ test('another contact opens the same case, with no identity or draft shared @eve
   for (const page of [ada, second]) await expect(page.locator('#opened')).toHaveText(opened);
   await expect(bram.locator('#opened')).toBeEmpty();
   await expect(draft).toHaveValue('Unsaved draft');
-  if (test.info().project.name === 'chromium') await shot(ada, 'case-opened');
+  if (test.info().project.name === 'chromium') {
+    await shot(ada, 'case-opened');
+    await noticeViews(ada, 'case-opened');
+    await expect(draft).toBeFocused();
+    await expect(draft).toBeInViewport({ ratio: 1 });
+  }
   expect(await messages(ada, 'page.opened')).toEqual([{ type: 'page.opened', scope: 'case', key: scope.key, data: {} }]);
   // Only Ada's two tabs sent markers back to this contact.
   expect(await messages(ada, 'visit.started')).toHaveLength(2);
@@ -203,8 +221,14 @@ test('maintenance reaches every connected tab on this site, including one withou
     expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
     await shot(reader, 'maintenance-dialog');
     await shot(publisher, 'maintenance-publisher');
+    const [notice] = await messages(publisher, 'maintenance');
+    const zone = await publisher.evaluate(startsAt => new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })
+      .formatToParts(new Date(startsAt)).find(part => part.type === 'timeZoneName').value, notice.data.startsAt);
+    await expect(publisher.locator('header [data-maintenance]')).toContainText(zone);
     expect(await scan(publisher)).toEqual([]);
     expect(await scan(reader)).toEqual([]);
+    await noticeViews(reader, 'maintenance-dialog');
+    await noticeViews(publisher, 'maintenance-publisher');
   }
   const late = await open('cleo');
   expect(await listen(late)).toBe('ready');

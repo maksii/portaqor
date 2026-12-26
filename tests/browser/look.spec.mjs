@@ -55,6 +55,11 @@ test('the pages of a signed-in visitor, with a case, an import and the notes', a
   await expect(dialog.locator('#files li').first()).toBeVisible();
   await expect(dialog.locator('#comments li').first()).toBeVisible();
   await look(page, 'case');
+  await page.setViewportSize({ width: 768, height: 800 });
+  await expect(dialog.locator('#comments-heading')).toBeInViewport({ ratio: 1 });
+  await dialog.getByLabel('Comment', { exact: true }).focus();
+  await tab(page, dialog.getByRole('button', { name: 'Send' }));
+  await page.screenshot({ path: path.join(shots, 'comments-768.png') });
   await dialog.getByRole('link', { name: 'View case notes' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Notes of case C-1001');
   await look(page, 'case-notes');
@@ -63,6 +68,10 @@ test('the pages of a signed-in visitor, with a case, an import and the notes', a
   const waiting = await startImport(page, 'orders.csv', orderNumberFile().buffer);
   await expect(waiting.locator('.state')).toHaveText('Waiting for approval');
   await look(page, 'orders');
+  await page.setViewportSize({ width: 768, height: 800 });
+  const stop = await waiting.getByRole('button', { name: 'Stop' }).boundingBox();
+  const copy = await waiting.getByRole('button', { name: 'Copy link' }).boundingBox();
+  expect(stop.x - copy.x - copy.width).toBeGreaterThan(32);
   const approver = await open('bram', await waiting.getByRole('link', { name: 'Approval link' }).getAttribute('href'));
   await expect(approver.locator('#jobs li').getByRole('button', { name: 'Approve' })).toBeVisible();
   await look(approver, 'approval');
@@ -97,12 +106,53 @@ test('the service desk links to each service and sign-in returns to the workspac
   await skipNavigation(page);
   await tab(page, page.getByRole('button', { name: 'New case' }));
   await tab(page, page.locator('#search input[name=search]'));
-  await page.keyboard.type('Something that cannot match any seeded case');
+  const query = 'Something that cannot match any seeded case';
+  await page.keyboard.type(query);
   await page.keyboard.press('Enter');
   await expect(page.locator('#cases tr')).toHaveCount(0);
-  await expect(page.locator('#list-message')).not.toBeEmpty();
+  await expect(page.locator('#list-message')).toHaveText('No matching cases. Try a different title or clear the search.');
   expect(await page.evaluate(reflow)).toBeUndefined();
-  await page.screenshot({ path: path.join(shots, 'empty-forced-320.png') });
+  const filter = page.locator('#filter-query');
+  await expect(filter).toBeVisible();
+  await expect(filter).toHaveText(query);
+  expect(await filter.evaluate(node => [...node.getClientRects()].every(box => box.left >= 0 && box.right <= innerWidth))).toBe(true);
+  await page.screenshot({ path: path.join(shots, 'empty-forced-320.png'), fullPage: true });
+  await page.emulateMedia({ forcedColors: 'none', colorScheme: 'light' });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(filter).toBeInViewport({ ratio: 1 });
+  expect(await scan(page)).toEqual([]);
+  await page.screenshot({ path: path.join(shots, 'filter-320.png') });
+  await page.getByRole('button', { name: 'Clear filter' }).press('Enter');
+  await expect(page.getByLabel('Title contains')).toHaveValue('');
+  await expect(page.getByLabel('Title contains')).toBeFocused();
+  await expect(filter).toBeHidden();
+  await expect(page.locator('#cases tr').first()).toBeVisible();
+  await page.screenshot({ path: path.join(shots, 'cleared-320.png') });
+});
+
+test('the applied title is separate from a draft and a failed search never labels earlier rows', async ({ open }) => {
+  const page = await open('ada');
+  const input = page.getByLabel('Title contains');
+  const results = page.locator('#cases tr');
+  await expect(results.first()).toBeVisible();
+  await input.fill('Pump');
+  await input.press('Enter');
+  await expect(results).toHaveCount(1);
+  const query = 'M'.repeat(50);
+  await input.fill(query);
+  await expect(page.locator('#filter-query')).toHaveText('Pump');
+  await page.route(`${backend}/**/operations/case.list`, async route => {
+    if (!route.request().postData()?.includes(query)) return route.fallback();
+    await route.fulfill({ response: await route.fetch(), status: 403, json: { code: 'denied' } });
+  });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await input.press('Enter');
+  await expect(page.locator('#list-message')).toHaveText('This item is unavailable or you do not have permission to continue.');
+  await expect(results).toHaveCount(0);
+  await expect(page.locator('#filter-query')).toHaveText(query);
+  expect(await page.evaluate(reflow)).toBeUndefined();
+  await page.getByRole('button', { name: 'Clear filter' }).click();
+  await expect(results.first()).toBeVisible();
 });
 
 test('a long case title and filename wrap inside the list and dialog', async ({ open }) => {

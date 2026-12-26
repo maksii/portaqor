@@ -76,10 +76,20 @@ async function showList() {
 search.addEventListener('submit', (event) => {
   event.preventDefault();
   query = search.elements.search.value;
+  element('filter-query').textContent = query;
+  element('active-filter').hidden = !query;
   shown = [];
+  // A slow or failed search must never put the new filter above results of the old one.
+  element('cases').replaceChildren();
+  element('more').hidden = true;
   pages = 1;
   element('list-message').textContent = 'Searching…';
   showList();
+});
+element('clear-filter').addEventListener('click', () => {
+  search.elements.search.value = '';
+  search.elements.search.focus();
+  search.requestSubmit();
 });
 search.elements.search.addEventListener('input', () => {
   if (query && !search.elements.search.value) search.requestSubmit();

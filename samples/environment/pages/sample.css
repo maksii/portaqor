@@ -251,6 +251,19 @@ header p[data-maintenance][role=status]:not(:empty) {
 #search label, #announce label, #file-form label, #comment-form label { flex: 1 1 12rem; min-width: 0; }
 #search label { flex-basis: 8rem; }
 #search input { margin: 0; }
+#active-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  margin: 0 var(--pad) 1rem;
+  color: var(--muted);
+}
+#filter-query { font-weight: 600; color: var(--ink); white-space: pre-wrap; }
+#clear-filter { min-height: 2.75rem; padding: .375rem .625rem; font-size: .9375rem; }
+@media (max-width: 25rem) {
+  #search button span { position: absolute; clip-path: inset(50%); }
+}
 input::placeholder { color: var(--muted); opacity: 1; }
 #list-message:not(:empty) { margin: 0 var(--pad) 1rem; }
 table { border-collapse: collapse; width: 100%; table-layout: fixed; }
@@ -351,7 +364,7 @@ dialog h3 { display: flex; align-items: center; gap: .5rem; margin-bottom: .75re
 #comments .mine { margin-left: auto; background: var(--tint); }
 #comments .mine strong { color: var(--accent); }
 #file-form, #comment-form { margin-top: 1rem; }
-@media (min-width: 58rem) {
+@media (min-width: 46rem) {
   dialog[open]:has(#files-section:not([hidden])) {
     width: min(64rem, 100% - 4rem);
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -377,8 +390,17 @@ dialog h3 { display: flex; align-items: center; gap: .5rem; margin-bottom: .75re
   #comment-form input { margin-top: 0; }
   #files-section { padding-top: 0; border-top: 0; }
 }
+@media (46rem <= width < 58rem) {
+  dialog[open]:has(#files-section:not([hidden])) {
+    width: calc(100% - 2rem);
+    gap: 1rem 1.5rem;
+    --pad: 1.25rem;
+  }
+  #file-form { gap: .5rem; }
+  #file-form button { flex-basis: 100%; }
+}
 /* Keep Close in reach on tall phones. On a short screen, preserve the whole height for editing. */
-@media (width < 58rem) and (min-height: 32rem) {
+@media (width < 46rem) and (min-height: 32rem) {
   dialog { scroll-padding-top: 5rem; }
   .case-head { display: contents; }
   .case-head .heading {
