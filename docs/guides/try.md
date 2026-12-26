@@ -51,9 +51,10 @@ See the [operation inputs](../contracts.md#editing-and-deleting-a-case) to use t
    Look for the start time in both windows, even inside Bram's dialog. A fresh tab gets only subsequent announcements.
 
 The [sample backend](../../samples/Sample.Host/Integration/Notifications.cs) chooses a fixed key for Orders and uses the
-case ID with a read check for each case. It sends a private marker to the opening contact and an empty notice to the
-other readers in the same transaction. The tab ignores notices before its marker, even on replay. `SendToOthersAsync`
-excludes all tabs of the sender. The notice reports an opening, so it cannot say who is still there.
+case ID with a read check for each case. In one transaction, `SendToSelfAsync` sends a private marker to the opening
+contact and `SendToOthersAsync` sends an empty notice to other readers. Both messages use the same scope and key, so
+they stay in order even while a permission check holds back delivery. The tab ignores notices before its marker.
+The notice reports an opening, so it cannot say who is still there.
 
 Only the **Notice Publisher** web role can call `maintenance.announce`. Use `BroadcastAsync` for public information only.
 It reaches connected pages on the caller's site, including visitors following a report with its key. The [shared script](../../samples/environment/pages/sample.js)

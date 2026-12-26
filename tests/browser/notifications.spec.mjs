@@ -54,6 +54,35 @@ test('a delayed opening response cannot block a later visitor on the live stream
   }
 });
 
+test('the private visit marker and later openings share one scope when contact messages are held', async ({ open }) => {
+  const ada = await open('ada');
+  const bram = await open('bram');
+  const scope = { name: 'case', key: caseId(1) };
+  const elsewhere = await open(null, '/orders', { context: ada.context() });
+  expect(await listen(ada, [scope])).toBe('ready');
+  expect(await listen(bram, [scope])).toBe('ready');
+  expect(await listen(elsewhere)).toBe('ready');
+  // Reproduce the effect of a delayed contact permission on this dialog. Keep its scoped messages flowing.
+  await ada.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    const follow = portaqor.follow.bind(portaqor);
+    portaqor.follow = (topics, handlers) => follow(topics, {
+      ...handlers,
+      onMessage(message) { if (message.scope) handlers.onMessage?.(message); },
+    });
+  });
+  const dialog = await visit(ada, 'C-1001');
+  await visit(bram, 'C-1001');
+  await expect.poll(() => messages(ada, 'page.opened')).toHaveLength(1);
+  await expect(dialog.locator('#opened')).toHaveText(opened);
+  const expected = { type: 'visit.started', scope: 'case', key: scope.key, data: { visitId: expect.any(String) } };
+  expect(await messages(ada, 'visit.started')).toEqual([expected]);
+  await expect.poll(() => messages(bram, 'visit.started')).toEqual([expected]);
+  expect(await messages(bram, 'visit.started')).not.toEqual(await messages(ada, 'visit.started'));
+  expect(await messages(elsewhere, 'visit.started')).toEqual([]);
+  expect(await messages(ada, 'page.opened')).toEqual([{ type: 'page.opened', scope: 'case', key: scope.key, data: {} }]);
+});
+
 test('simultaneous orders visits use stream order, regardless of the response clocks', async ({ open }) => {
   const ada = await open('ada'), bram = await open('bram');
   const both = Promise.withResolvers();
