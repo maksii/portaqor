@@ -383,7 +383,15 @@ test('a save that answers late leaves the case that was opened meanwhile as the 
 });
 
 test('a search that answers late does not replace the result of a newer one', async ({ open }) => {
-  const page = await open('ada');
+  const page = await open('ada', '/orders');
+  // The list can be visible before its subscription is ready. Make the search arrive in that gap.
+  const stream = Promise.withResolvers();
+  await page.route(`${backend}/**/events`, async route => {
+    const request = route.request();
+    if (request.method() === 'POST' && request.postDataJSON().scopes.some(scope => scope.name === 'case')) await stream.promise;
+    await route.continue();
+  });
+  await page.goto(new URL('/cases', page.url()).href);
   const cases = page.locator('#cases tbody tr, #cases tr').filter({ has: page.getByRole('button') });
   await expect(cases.first()).toBeVisible();
   const slow = await hold(page, 'no such title');
@@ -391,6 +399,9 @@ test('a search that answers late does not replace the result of a newer one', as
   await search.fill('no such title');
   await search.press('Enter');
   await expect.poll(slow.held).toBe(1);
+  // The ready event reads the submitted filter again. Both answers must be ignored after the next search.
+  stream.resolve();
+  await expect.poll(slow.held).toBe(2);
   const [{ smp_title }] = await rows(`smp_cases?$select=smp_title&$filter=smp_caseid eq ${caseId(1)}`);
   await search.fill(smp_title);
   await search.press('Enter');
@@ -403,6 +414,7 @@ test('a search that answers late does not replace the result of a newer one', as
     new MutationObserver(() => window.said.push(message.textContent)).observe(message, { childList: true });
   });
   await slow.release();
+  expect(slow.held()).toBe(2);
   expect(await page.evaluate(() => window.said.filter(Boolean))).toEqual([]);
   await expect(page.locator('#cases tr').filter({ hasText: 'C-1001' })).toBeVisible();
 });
