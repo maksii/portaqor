@@ -165,6 +165,7 @@ const checks = {
     await visit('/admin');
     const text = await page.getByRole('main').innerText();
     assert.equal(await page.locator('#zone').innerText(), 'Asia/Tokyo');
+    assert.equal(await page.locator('#notices').evaluate(title => getComputedStyle(title).marginTop), '0px');
     for (const part of ['PostgreSQL', 'Dataverse', 'worker-1', 'Paused receivers']) assert.ok(text.includes(part), part);
     const worker = rows(page, 'Processes of this service').filter({ hasText: 'worker-1' });
     assert.match(await worker.locator('.service-state').first().innerText(), /Dataverse\s+Unavailable/);

@@ -80,11 +80,11 @@ internal sealed class StaffView(PortaqorSettings settings)
         <main id="main" tabindex="-1">
         <p id="result" class="result" role="status"></p>
         {Html.If(staff is { IsConfirmed: false }, () => Html.Of($"""<p class="note warn">Dataverse is unavailable. Portaqor cannot confirm your role, so nothing can be changed right now.</p>"""))}
+        {Html.If(staff is not null, () => Html.Of($"""<noscript><p class="note warn">Times are in UTC. You can view and filter records. {(staff is { Role: StaffRole.Admin, IsConfirmed: true } ? "Enable JavaScript to make changes or sign out." : "Enable JavaScript to sign out.")}</p></noscript>"""))}
         <div class="heading">
         <h1>{content.Title}</h1>
         {Html.If(staff is not null, () => Html.Of($"""<span class="timezone">{Icon("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2")}<span id="zone">UTC</span></span>"""))}
         </div>
-        {Html.If(staff is not null, () => Html.Of($"""<noscript><p class="note warn">Times are in UTC. You can view and filter records. {(staff is { Role: StaffRole.Admin, IsConfirmed: true } ? "Enable JavaScript to make changes or sign out." : "Enable JavaScript to sign out.")}</p></noscript>"""))}
         {content.Body}
         {Html.If(staff is not null, () => Html.Of($"""
         <dialog id="confirm" aria-labelledby="confirm-title confirm-text">
