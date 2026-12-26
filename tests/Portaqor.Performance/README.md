@@ -33,6 +33,19 @@ dotnet run -c Release --project tests/Portaqor.Performance -- compare <result.js
 
 `final` takes `only=calls,save` to pick runs and `rehearsal=true` for short times.
 
+### Throughput
+
+The echo handler makes no Dataverse calls. Authorization reads active contacts and roles on cache misses.
+With the default `window=same`, the first 60 seconds of the load warm the instance and connections.
+`cold.failed` counts every response other than 200 and every call without a response during warm-up.
+`cold.status.*` splits that count by status, with `0` for transport failures and `other` for unlisted statuses.
+`cold.refused.without.pause` counts the subset of 429 and 503 responses missing `Retry-After`.
+
+`dataverse.one.contact` and `dataverse.several.contacts` count batches reading contact facts across both windows.
+`journal.503` counts 503s stored by the host across both windows. `journal.503.dataverse.queue.full` counts the
+subset with the Dataverse queue limit message. The journal writes asynchronously and can lose entries under load.
+These diagnostics do not change the pass criteria.
+
 ### Site broadcasts
 
 By default the fanout phase sends to the `news` scope. Set `env.Perf__Broadcast=true` to send the same messages with

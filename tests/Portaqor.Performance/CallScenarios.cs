@@ -19,7 +19,7 @@ internal static class CallScenarios
     [
         new("calls", "Time added by Portaqor at 500 calls/s with 2 KB messages",
             new Dictionary<string, string> { ["rate"] = "500", ["mix"] = "ping:1,read:1,list:1", ["contacts"] = "2000" }, TimeAddedAsync),
-        new("throughput", "2000 calls/s for one instance without Dataverse",
+        new("throughput", "2000 signed-in calls/s for one instance with an echo handler",
             new Dictionary<string, string> { ["rate"] = "2000", ["mix"] = "ping:1", ["contacts"] = "5000",
                 // "same": one load process that warms up and then measures, so that the window starts with the connections and callers of a
                 // steady state; the warm-up is reported apart. "separate": as the other call scenarios, a warm-up of its own.
@@ -148,7 +148,7 @@ internal static class CallScenarios
         load["VUS_MOST"] = settings["most"];
         load["WARM"] = Number(warm);
         JsonNode metrics = null!;
-        await containers.MeasureAsync(report, async () => metrics = await K6Async(containers, load, settings.Time("duration") + TimeSpan.FromSeconds(warm)));
+        var stats = await containers.MeasureAsync(report, async () => metrics = await K6Async(containers, load, settings.Time("duration") + TimeSpan.FromSeconds(warm)));
         Times(report, metrics, "ok", "ping");
         if (warm <= 0)
         {
@@ -168,6 +168,12 @@ internal static class CallScenarios
             report.Add(new Metric("cold.failed", Value(metrics, "cold_failed", "count"), "calls", Better.None));
             report.Add(new Metric("cold.p95", Value(metrics, "cold_ok", "p(95)"), "ms", Better.None));
             report.Add(new Metric("cold.max", Value(metrics, "cold_ok", "max"), "ms", Better.None));
+            // The journal of this run covers both windows. Read counts only, after measurement, without transferring any request details.
+            var journal = await containers.SqlAsync("""
+                SELECT count(*), count(*) FILTER (WHERE reason = 'Too many requests wait for Dataverse.')
+                  FROM portaqor.request_problem WHERE status = 503
+                """);
+            ThroughputDetails(report, metrics, stats, journal);
         }
 
         if (!Sampler.On) return;
@@ -179,6 +185,22 @@ internal static class CallScenarios
                  })
             report.Add(new Metric(name, Value(metrics, metric, value), "ms", Better.None));
         report.Add(new Metric("callers.most", Value(metrics, "vus_max", "value"), "calls", Better.None));
+    }
+
+    internal static void ThroughputDetails(Report report, JsonNode metrics, JsonNode stats, string journal)
+    {
+        const string Prefix = "cold_status_";
+        foreach (var name in metrics.AsObject().Select(entry => entry.Key).Where(name => name.StartsWith(Prefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal))
+            if (Value(metrics, name, "count") is > 0 and var count) report.Add(new Metric($"cold.status.{name[Prefix.Length..]}", count, "calls", Better.None));
+        report.Add(new Metric("cold.refused.without.pause", Value(metrics, "cold_refused_bare", "count"), "calls", Better.None));
+
+        var problems = journal.Split('|');
+        report.Add(new Metric("journal.503", long.Parse(problems[0], CultureInfo.InvariantCulture), "calls", Better.None));
+        report.Add(new Metric("journal.503.dataverse.queue.full", long.Parse(problems[1], CultureInfo.InvariantCulture), "calls", Better.None));
+        var requests = stats["byRequest"]!.AsObject();
+        long Batches(string suffix) => requests.Where(entry => entry.Key.EndsWith(suffix, StringComparison.Ordinal)).Sum(entry => entry.Value!.GetValue<long>());
+        report.Add(new Metric("dataverse.one.contact", Batches(" (one contact)"), "requests", Better.None));
+        report.Add(new Metric("dataverse.several.contacts", Batches(" (several contacts)"), "requests", Better.None));
     }
 
     private static async Task SaveAsync(Containers containers, Settings settings, Report report)

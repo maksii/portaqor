@@ -42,6 +42,10 @@ const cold = new Trend('cold_ok', true);
 // What a signed-in call that neither succeeded nor was refused answered. 0: no answer within 30 s.
 const statuses = [0, 400, 401, 403, 409, 500, 502, 504];
 for (const status of statuses) counters[`status_${status}`] = new Counter(`status_${status}`);
+if (warm) {
+  for (const status of [...statuses, 413, 415, 422, 429, 503, 'other']) counters[`cold_status_${status}`] = new Counter(`cold_status_${status}`);
+  counters.cold_refused_bare = new Counter('cold_refused_bare');
+}
 for (let i = 0; i < bins; i++) {
   trends[`bin_ok_${i}`] = new Trend(`bin_ok_${i}`, true);
   counters[`bin_bad_${i}`] = new Counter(`bin_bad_${i}`);
@@ -114,7 +118,11 @@ export function signed() {
   if (isCold) {
     counters.cold.add(1);
     if (status === 200) cold.add(time);
-    else counters.cold_failed.add(1);
+    else {
+      counters.cold_failed.add(1);
+      (counters[`cold_status_${status}`] ?? counters.cold_status_other).add(1);
+      if ((status === 429 || status === 503) && !response.headers['Retry-After']) counters.cold_refused_bare.add(1);
+    }
     return;
   }
   if (warm) counters.measured.add(1);
