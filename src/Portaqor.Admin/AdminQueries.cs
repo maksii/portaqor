@@ -1,6 +1,7 @@
 using Npgsql;
 using NpgsqlTypes;
 using Portaqor.Storage;
+using Portaqor.Traverse;
 
 namespace Portaqor.Admin;
 
@@ -289,14 +290,11 @@ internal sealed class AdminQueries(IDatabase database)
         ],
         cancellationToken);
 
-    // The definition hash covers the sites. Bind the confirmation to its environment and previous job as well.
-    internal const string ScheduleSnapshot = "s.environment || '/' || encode(s.definition_hash, 'hex') || '/' || coalesce(s.last_job_id::text, '')";
-
     public async Task<IReadOnlyList<AdminRow>> SchedulesAsync(CancellationToken cancellationToken) => (await ReadAsync(
         [
             new($"""
                 SELECT s.environment, s.site, s.name, s.cron, s.time_zone, s.next_due_at, s.last_job_id, encode(s.definition_hash, 'hex') AS definition_hash,
-                       j.state AS last_state, j.created_at AS last_created_at, {ScheduleSnapshot} AS snapshot
+                       j.state AS last_state, j.created_at AS last_created_at, {ScheduleSql.Snapshot} AS snapshot
                   FROM portaqor.schedule s LEFT JOIN portaqor.job j ON j.id = s.last_job_id ORDER BY 1, 2, 3
                 """),
         ],

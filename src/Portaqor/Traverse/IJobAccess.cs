@@ -71,7 +71,7 @@ internal interface IJobControl
 
     /// <summary>
     /// Runs a schedule now. An unknown name throws <see cref="ErrorCode.Invalid"/>, and an unfinished job of the same schedule is a conflict.
-    /// Returns the ID of the job, which exists after the commit.
+    /// A snapshot from the staff page must still match. Returns the ID of the job, which exists after the commit.
     /// </summary>
-    Guid RunSchedule(UnitOfWork work, string schedule);
+    Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null);
 }

@@ -369,6 +369,46 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
     }
 
+    [Theory]
+    [InlineData("succeeded")]
+    [InlineData("failed")]
+    public async Task A_retry_of_the_last_job_invalidates_an_old_run_confirmation_even_after_it_ends(string outcome)
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source, site.Product.Services);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET state = 'failed' WHERE id = $1", StoredWorld.LastRun);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        const string run = "/admin/api/schedules/nightly/run";
+        var original = await browser.ScheduleBodyAsync(run);
+
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.LastRun}/retry", new { revision = 1 })).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync(run, original)).Status);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET state = $2, finished_at = now(), revision = revision + 1 WHERE id = $1", StoredWorld.LastRun, outcome);
+
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync(run, original)).Status);
+        Assert.Equal("failed", (await site.Source.AuditAsync("schedule.run")).Outcome);
+        Assert.Equal(StoredWorld.LastRun, await site.Source.ScalarAsync<Guid>("SELECT last_job_id FROM portaqor.schedule"));
+        Assert.Equal(0L, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run"));
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync(run)).Status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_schedule_can_still_run_when_its_last_job_expired_or_it_never_ran(bool expired)
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source, site.Product.Services);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        const string run = "/admin/api/schedules/nightly/run";
+        var original = await browser.ScheduleBodyAsync(run);
+        await site.Source.ExecuteAsync("DELETE FROM portaqor.job WHERE id = $1", StoredWorld.LastRun);
+        if (!expired) await site.Source.ExecuteAsync("UPDATE portaqor.schedule SET last_job_id = NULL");
+
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync(run, original)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync(run)).Status);
+    }
+
     [Fact]
     public async Task Two_people_who_start_the_same_schedule_start_it_once()
     {

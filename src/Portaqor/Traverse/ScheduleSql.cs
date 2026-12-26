@@ -89,12 +89,19 @@ internal static class ScheduleSql
         SELECT portaqor.require(NOT EXISTS (SELECT 1 FROM direct) OR EXISTS (SELECT 1 FROM claimed), 'PQ004')
         """;
 
-    /// <summary>$1 environment, $2 site, $3 name, $4 hash. Only the active definition may run, once the last job ends.</summary>
-    public const string ManualGuard = """
+    // The definition hash covers the sites. A retry keeps the job ID but changes its revision.
+    public const string Snapshot = "s.environment || '/' || encode(s.definition_hash, 'hex') || '/' || coalesce(s.last_job_id::text, '') || '/' || coalesce(j.revision::text, '')";
+
+    /// <summary>
+    /// $1 environment, $2 site, $3 name, $4 hash, $5 snapshot from the staff page or null.
+    /// Check the last job after taking the schedule lock so a concurrent retry is visible even if it has already ended.
+    /// </summary>
+    public const string ManualGuard = $"""
         SELECT portaqor.require(EXISTS (
-            SELECT 1 FROM portaqor.schedule s
+            SELECT 1 FROM portaqor.schedule s LEFT JOIN portaqor.job j ON j.id = s.last_job_id
              WHERE s.environment = $1 AND s.site = $2 AND s.name = $3 AND s.definition_hash = $4
-               AND NOT EXISTS (SELECT 1 FROM portaqor.job j WHERE j.id = s.last_job_id AND j.finished_at IS NULL)), 'PQ004')
+               AND (j.id IS NULL OR j.finished_at IS NOT NULL)
+               AND ($5 IS NULL OR {Snapshot} = $5)), 'PQ004')
         """;
 
     /// <summary>$1 environment, $2 site, $3 name, $4 job, $5 type, $6 version, $7 max failures, $8 reference, $9 context, $10 input, $11 record table, $12 record.</summary>

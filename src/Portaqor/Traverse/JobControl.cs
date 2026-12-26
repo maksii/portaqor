@@ -66,14 +66,14 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
     public Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken) =>
         resubmission.AddAsync(work, jobId, revision, by, cancellationToken);
 
-    public Guid RunSchedule(UnitOfWork work, string schedule)
+    public Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null)
     {
         if (!registrations.Schedules.TryGetValue(schedule, out var definition)) throw PortaqorException.InvalidField("schedule", "There is no schedule with this name.");
         var site = definition.Sites[0];
         var id = Guid.CreateVersion7();
         List<Npgsql.NpgsqlParameter> name = [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(definition.Name)];
         work.Add(WorkPhase.Write, ScheduleSql.Lock, name);
-        work.Add(WorkPhase.Write, ScheduleSql.ManualGuard, [.. name, DbValue.Bytes(ScheduleRunner.Hash(definition))]);
+        work.Add(WorkPhase.Write, ScheduleSql.ManualGuard, [.. name, DbValue.Bytes(ScheduleRunner.Hash(definition)), DbValue.Of(snapshot)]);
         work.Add(WorkPhase.Write, ScheduleSql.Manual, [.. name, DbValue.Of(id), .. JobOf(definition, new ScheduleRun(null, 0))]);
         work.Ring(Hints.Job);
         return id;

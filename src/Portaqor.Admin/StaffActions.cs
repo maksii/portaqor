@@ -221,16 +221,9 @@ internal sealed partial class StaffActions(
                 Environment = schedule.Sites[0].Environment, Site = schedule.Sites[0].Name, Note = $"Schedule {schedule.Name}",
                 RunAsync = (unit, _, _) =>
                 {
-                    // Even a run that has already ended invalidates the old confirmation.
-                    var site = schedule.Sites[0];
-                    unit.Add(WorkPhase.Write,
-                        $"""
-                        SELECT portaqor.require((SELECT true FROM portaqor.schedule s
-                                                  WHERE s.environment = $1 AND s.site = $2 AND s.name = $3
-                                                    AND {AdminQueries.ScheduleSnapshot} = $4 FOR NO KEY UPDATE), 'PQ004')
-                        """,
-                        [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(schedule.Name), DbValue.Of(Field(body, "schedule") ?? "")]);
-                    return Task.FromResult(new StaffResult($"An extra run of {schedule.Name} is queued.", jobs.RunSchedule(unit, schedule.Name)));
+                    // An absent or invalid confirmation must still fail the snapshot check.
+                    var id = jobs.RunSchedule(unit, schedule.Name, Field(body, "schedule") ?? "");
+                    return Task.FromResult(new StaffResult($"An extra run of {schedule.Name} is queued.", id));
                 },
             }
             : null);

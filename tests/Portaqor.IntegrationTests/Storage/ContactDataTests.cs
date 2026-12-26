@@ -214,7 +214,7 @@ public sealed class ContactDataTests(PostgresFixture postgres)
 
         public Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Guid RunSchedule(UnitOfWork work, string schedule) => throw new NotSupportedException();
+        public Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null) => throw new NotSupportedException();
     }
 
     private sealed class AuditOfTest : IAuditTrail
