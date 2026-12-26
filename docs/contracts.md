@@ -1343,7 +1343,7 @@ POST /v1/customers/operations/case.update HTTP/1.1
 Host: api.example.com
 Origin: https://portal.example.com
 Authorization: Bearer <portal token>
-Portaqor-Client: 1.0.0
+Portaqor-Client: 1.1.0-rc.2
 Idempotency-Key: 5f0d8c1e-2b7a-4c93-a6e1-9d3b7f2c8a40
 Content-Type: application/json
 
@@ -1353,7 +1353,7 @@ Content-Type: application/json
 | Header | Needed | Content |
 | --- | --- | --- |
 | `Authorization` | By contacts | `Bearer` and the token of the portal. Never in the address, a cookie or the body |
-| `Portaqor-Client` | Always | Version of the client. 1.0.x and 0.9.x are accepted |
+| `Portaqor-Client` | Always | Version of the client. The service accepts 1.1.x, 1.0.x and 0.9.x, including pre-releases |
 | `Idempotency-Key` | For everything that is not `ReadOnly`, also cancel and input | Contacts: 16 to 128 letters, digits, `-` or `_`. Visitors: 32 random bytes as 43 characters of Base64url |
 | `Portaqor-Job-Key` | By visitors, for their job | The idempotency key that started the job. It opens only this job, and never together with a token |
 | `Portaqor-Info` | No | [Declared fields](#context) as a JSON object of texts, at most 2 KB. Characters beyond ASCII as `\uXXXX` |

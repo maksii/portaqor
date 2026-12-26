@@ -10,7 +10,7 @@ import { landing } from '../lib/landing.mjs';
 import { slug } from '../lib/markdown.mjs';
 import { checkOutput } from '../lib/output.mjs';
 import { prepare } from '../lib/prepare.mjs';
-import { apply, marked, projectOf, releaseProblems } from '../lib/status.mjs';
+import { apply, marked, projectOf, releaseNotes, releaseProblems } from '../lib/status.mjs';
 import { pages } from '../pages.mjs';
 
 const folders = [];
@@ -183,9 +183,16 @@ test('a tag releases only the version that everything carries and that the chang
   const files = Object.fromEntries([...marked, '.github/actions/setup/action.yml', 'Directory.Build.props', 'CHANGELOG.md'].map(file => [file, source(file)]));
   files['Directory.Build.props'] = files['Directory.Build.props'].replace(/<Version>[^<]+/, `<Version>${version}`);
   const project = { paqvilo: projectOf(root).paqvilo, version, released: true };
-  files['CHANGELOG.md'] += `\n## [${version}]\n`;
+  const details = '### Details\nKeep `$(date)` as text.';
+  files['CHANGELOG.md'] += `\n## [${version}]\n\nSee [upgrade](docs/upgrade.md#steps) or [help](https://example.org).\n\n${details}\n\n## [0.1.0]\nOlder entry.\n`;
   const all = Object.fromEntries(Object.entries(files).map(([file, text]) => [file, marked.includes(file) ? apply(file, text, project) : text]));
   assert.deepEqual(releaseProblems(folder(all), `v${version}`), []);
+  const notes = releaseNotes(projectOf(folder(all)), repository);
+  assert.ok(notes.startsWith(`See [upgrade](${repository}/blob/v${version}/docs/upgrade.md#steps) or [help](https://example.org).\n\n${details}\n`));
+  assert.doesNotMatch(notes, /Older entry/);
+  assert.ok(notes.includes(`${repository}/blob/v${version}/eng/README.md#verify-what-you-download`));
+  const empty = { ...all, 'CHANGELOG.md': `## [${version}]\n\n## [1.0.0]\nOlder entry.\n` };
+  assert.match(releaseProblems(folder(empty), `v${version}`).join(), /no release notes/);
   assert.match(releaseProblems(folder(all), 'v9.8.7').join(), /the tag v9\.8\.7 is not v9\.8\.7-rc\.6/);
   const unwritten = { ...all, 'src/client/package.json': all['src/client/package.json'].replace(`"version": "${version}"`, '"version": "0.0.1"') };
   assert.match(releaseProblems(folder(unwritten), `v${version}`).join(), /src\/client\/package\.json/);

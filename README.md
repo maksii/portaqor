@@ -2,7 +2,7 @@
 
 Portaqor is a .NET library for the backend of a Power Pages site: it checks who calls and what they may do before your code runs.
 
-Version <!--version-->1.0.0<!--/-->. [Documentation website](https://maksii.github.io/portaqor/)
+Version <!--version-->1.1.0-rc.2<!--/-->. [Documentation website](https://maksii.github.io/portaqor/)
 
 ## What you get
 

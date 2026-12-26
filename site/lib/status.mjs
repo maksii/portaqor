@@ -34,12 +34,30 @@ function clientFiles(text, version) {
 export function projectOf(root) {
   const read = file => readFileSync(path.join(root, file), 'utf8');
   const version = /<Version>([^<]+)<\/Version>/.exec(read('Directory.Build.props'))[1];
-  const escaped = version.replace(/[.+]/g, '\\$&');
+  const heading = new RegExp(`^\\[?v?${RegExp.escape(version)}\\]?(\\s|$)`);
+  const section = read('CHANGELOG.md').split(/^## /m).slice(1).find(text => heading.test(text));
   return {
     version,
     paqvilo: /repository: maksii\/paqvilo[^]*?ref: ([0-9a-f]{40})/.exec(read('.github/actions/setup/action.yml'))[1],
-    released: new RegExp(`^## \\[?v?${escaped}\\]?(\\s|$)`, 'm').test(read('CHANGELOG.md')),
+    released: section !== undefined,
+    changes: section?.split('\n').slice(1).join('\n').trim(),
   };
+}
+
+/** GitHub release notes link to the files of this tag. Keep the Markdown out of shell commands. */
+export function releaseNotes({ version, changes }, repository) {
+  const source = `${repository}/blob/v${version}`;
+  const linked = changes.replace(/\]\((?![a-z]+:|\/|#)([^)\s]+)\)/gi, `](${source}/$1)`);
+  return `${linked}
+
+### Downloads
+
+Download the Portaqor and Portaqor.Admin NuGet packages and the browser client from the assets below.
+This workflow does not publish to NuGet.org or npm.
+
+[Verify the signatures and provenance](${source}/eng/README.md#verify-what-you-download) of the files and image.
+Verify \`SHA256SUMS\` with its Sigstore bundle before running \`sha256sum -c SHA256SUMS\` in the download folder.
+`;
 }
 
 export function apply(file, text, project) {
@@ -68,6 +86,7 @@ export function releaseProblems(root, tag) {
   const problems = [];
   if (tag && tag !== `v${project.version}`) problems.push(`the tag ${tag} is not v${project.version}, the <Version> of Directory.Build.props.`);
   if (tag && !project.released) problems.push(`CHANGELOG.md has no heading "## [${project.version}]".`);
+  if (tag && project.released && !project.changes) problems.push(`CHANGELOG.md has no release notes for ${project.version}.`);
   for (const file of marked) {
     const text = readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
     if (apply(file, text, project) !== text) problems.push(`${file} does not say what Directory.Build.props and the change log decide: run "npm run sync" in site/.`);

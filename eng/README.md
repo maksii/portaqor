@@ -93,12 +93,18 @@ The long tests run only when named: `bash eng/check.sh build outages-long` or `b
 
 ## A release
 
-1. Set `<Version>` in [Directory.Build.props](../Directory.Build.props) and add a heading such as `## [1.2.3]` to [the change log](../CHANGELOG.md).
+1. Set `<Version>` in [Directory.Build.props](../Directory.Build.props) and write the release notes under a heading
+   such as `## [1.2.3]` in [the change log](../CHANGELOG.md). GitHub shows this section with the image digest and verification instructions.
 2. Run `npm ci` and `npm run sync` in `site/`, then commit.
 3. Run `bash eng/check.sh --release` on a computer with the upgrade baseline; the build server has none.
 4. Push the tag `v1.2.3`. `release.yml` checks, builds, publishes the image to `ghcr.io`, makes a GitHub release and publishes the website.
 
 For a new major or minor version, also update `ClientVersions` in `src/Portaqor/Pipeline`.
+Add the checksums of any new migrations to `MigrationTests` before tagging.
+
+For a release candidate, use a version such as `1.2.3-rc.1` and a tag such as `v1.2.3-rc.1`.
+The workflow signs the same files and versioned image, marks the GitHub release as a pre-release,
+keeps the latest stable release and publishes the candidate's documentation.
 
 Once per repository:
 

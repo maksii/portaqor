@@ -1,9 +1,12 @@
 # Change log
 
-## [Unreleased]
+## [1.1.0-rc.2]
+
+This release candidate adds new APIs and two database migrations. Test the upgrade and rollback with a copy of your data first.
 
 - Verify portal identity in your own routes. Custom rules can use the result of a portal permission, role or access path check.
-- Notify other contacts on the same page or send a public notice to all connected pages of a site.
+- Send a message to the current contact, to others on the same page or to all connected pages of a site.
+- Follow messages without subscribing to a row or job. The sample portal and staff console now work on smaller screens and with a keyboard.
 - Receive unbound Dataverse Custom API calls through webhooks with typed inputs.
 - In the sample, send `@version` from `case.read` as `version` when calling `case.tag` or `case.delete`.
   You can also create a case for an account, change just the description and remove a tag.
@@ -11,13 +14,15 @@
 - Find a job and its audit by ID. Staff can inspect running jobs and retry failed ones.
 - Opt in with `Resubmittable()` to let staff start a fresh job from a completed or failed contact job without a file.
   The new job can repeat earlier changes.
+- Recheck access before a resubmitted job starts. Reject conflicting record IDs on table-specific Dataverse webhooks.
 
 If the sample host already receives Power Automate notes, [prepare the comment key](deploy/power-automate/README.md#the-sample-comment-key)
 in Dataverse before starting any new worker.
 
 [Upgrade the database](docs/guides/upgrade.md) before replacing the instances. Migration 0004 indexes job history.
 Migration 0005 links each new submission to its source. Enable resubmission and the new notifications after all
-instances have been replaced.
+instances have been replaced. Install the 1.1 browser client after updating the hosts. The service still
+accepts the 1.0 and 0.9 clients during the rollout.
 
 ## [1.0.0]
 

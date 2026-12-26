@@ -6,7 +6,7 @@ Portaqor is a .NET library for the backend of a Power Pages site: it checks who 
 
 [Try it locally](guides/try.md) [Set it up from zero](guides/installation.md)
 
-Version <!--version-->1.0.0<!--/-->, MIT License
+Version <!--version-->1.1.0-rc.2<!--/-->, MIT License
 
 <!--/home-->
 

@@ -198,7 +198,7 @@ Put the packages and browser client of a GitHub release into `release` in your s
 **The first way: download a release, and verify it.**
 
 ```bash
-version=1.0.0
+version=1.1.0-rc.2
 gh release download v$version --repo maksii/portaqor --dir release    # or download every file of the release in a browser
 cd release
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
@@ -215,8 +215,8 @@ cd ..
 
 ```bash
 git clone https://github.com/maksii/portaqor &&
-git -C portaqor checkout v1.0.0 &&      # the release that you build
-version=1.0.0-dev.g$(git -C portaqor rev-parse --short HEAD) &&
+git -C portaqor checkout v1.1.0-rc.2 &&      # the release that you build
+version=1.1.0-rc.2-dev.g$(git -C portaqor rev-parse --short HEAD) &&
 dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
 dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
 (cd portaqor/src/client && npm ci && npm run build && npm pack --pack-destination ../../../release)
@@ -400,17 +400,17 @@ curl -i https://api.example.com/health/ready
 1. **Take the browser client** out of its package, in your service folder:
 
    ```bash
-   tar -xzf release/portaqor-client-1.0.0.tgz package/dist/portaqor-client-1.0.0.js
+   tar -xzf release/portaqor-client-1.1.0-rc.2.tgz package/dist/portaqor-client-1.1.0-rc.2.js
    ```
 
 2. **Upload it as a [web file](https://learn.microsoft.com/power-pages/configure/web-files):** **Content**, **Web Files**,
-   **New**, with **Name** and **Partial Url** `portaqor-client-1.0.0.js`, your **Website**, your home page as **Parent Page**
+   **New**, with **Name** and **Partial Url** `portaqor-client-1.1.0-rc.2.js`, your **Website**, your home page as **Parent Page**
    and **Publishing State** *Published*. **Save**, then **File Content**, **Choose File**. (Standard data model: a note
    attachment of the record.) Dataverse blocks `.js` attachments by default; if `js` is in **Blocked Attachments**
    (**Settings**, **Product**, **Privacy + Security**), remove it for the upload
    ([Microsoft](https://learn.microsoft.com/power-pages/configure/create-code-sites#allow-javascript-file-uploads)).
 
-   *You should see* the script at `https://portal.example.com/portaqor-client-1.0.0.js`, else restart the site.
+   *You should see* the script at `https://portal.example.com/portaqor-client-1.1.0-rc.2.js`, else restart the site.
 3. **Check the content security policy.** If yours has a
    [`connect-src`](https://learn.microsoft.com/power-pages/security/manage-content-security-policy), add your backend:
    `connect-src 'self' https://api.example.com;`
@@ -421,7 +421,7 @@ curl -i https://api.example.com/health/ready
 ```html
 <p id="out" role="status">Asking…</p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.0.0.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const out = document.getElementById('out');

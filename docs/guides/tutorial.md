@@ -15,7 +15,7 @@ Below, `<portaqor>` is your copy of the repository. Build the packages into an e
 ```bash
 mkdir workshop && cd workshop
 export WORK=$PWD
-export VERSION=1.0.0-dev.g$(git -C <portaqor> rev-parse --short HEAD)
+export VERSION=1.1.0-rc.2-dev.g$(git -C <portaqor> rev-parse --short HEAD)
 dotnet pack <portaqor>/src/Portaqor/Portaqor.csproj -c Release -o "$WORK/packages" -p:Version=$VERSION
 dotnet pack <portaqor>/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o "$WORK/packages" -p:Version=$VERSION
 ```
