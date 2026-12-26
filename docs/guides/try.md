@@ -12,7 +12,7 @@ git clone https://github.com/maksii/portaqor && cd portaqor
 
 # Paqvilo Mirage, built once
 git clone -c core.longpaths=true --branch 1.0.0 https://github.com/maksii/paqvilo .portaqor/paqvilo
-git -C .portaqor/paqvilo checkout be508dcc931b23d096f02c769551ca4c693170f4
+git -C .portaqor/paqvilo checkout 8f178231149f92b64f9d4d53ec61e74dfda6bc56
 docker build -t pq-paqvilo:1.0.0-local --build-arg VARIANT=slim .portaqor/paqvilo
 
 docker compose -f deploy/compose.yml up -d --wait

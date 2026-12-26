@@ -24,7 +24,7 @@ Get the simulator, [Paqvilo Mirage](https://github.com/maksii/paqvilo):
 
 ```bash
 git clone -c core.longpaths=true --branch 1.0.0 https://github.com/maksii/paqvilo "$WORK/paqvilo"
-git -C "$WORK/paqvilo" checkout be508dcc931b23d096f02c769551ca4c693170f4
+git -C "$WORK/paqvilo" checkout 8f178231149f92b64f9d4d53ec61e74dfda6bc56
 (cd "$WORK/paqvilo" && npm ci --omit=dev --ignore-scripts --force)
 ```
 

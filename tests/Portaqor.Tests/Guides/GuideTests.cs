@@ -47,6 +47,25 @@ public sealed partial class GuideTests
         Assert.All(clones, clone => Assert.True(clone.Line.Contains("core.longpaths=true", StringComparison.Ordinal), $"{clone.Document}: {clone.Line}"));
     }
 
+    [Fact]
+    public void The_guides_use_the_same_commit_of_Paqvilo_as_the_build_server()
+    {
+        static string Pin(string file) => Regex.Match(File.ReadAllText(file),
+            @"repository: maksii/paqvilo\s+ref: (\S+)", RegexOptions.None, TimeSpan.FromSeconds(5)).Groups[1].Value;
+
+        var commit = Pin(Repository.PathOf(".github", "actions", "setup", "action.yml"));
+        Assert.Matches("^[0-9a-f]{40}$", commit);
+        Assert.Equal(commit, Pin(Path.Combine(Folder, "paqvilo.md")));
+
+        foreach (var guide in Tries)
+        {
+            var lines = File.ReadAllLines(Path.Combine(Folder, guide));
+            var clone = Assert.Single(lines, line => line.StartsWith("git clone ", StringComparison.Ordinal) && line.Contains("/paqvilo", StringComparison.Ordinal));
+            Assert.Contains("--branch 1.0.0 https://github.com/maksii/paqvilo ", clone, StringComparison.Ordinal);
+            Assert.Contains($"git -C {clone.Split(' ')[^1]} checkout {commit}", lines);
+        }
+    }
+
     [Theory]
     [InlineData("installation.md")]
     [InlineData("tutorial.md")]

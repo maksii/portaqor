@@ -19,9 +19,9 @@ runs:
     # Mirage, the simulator of the tests, is a separate AGPL program. It is used and never copied into the repository.
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        # Pin a commit of branch 1.0.0. Update the guides with it.
         repository: maksii/paqvilo
-        # The head of its branch 1.0.0. A commit cannot be moved; a new one is taken here by hand.
-        ref: be508dcc931b23d096f02c769551ca4c693170f4
+        ref: 8f178231149f92b64f9d4d53ec61e74dfda6bc56
         path: .portaqor/paqvilo
         persist-credentials: false
     # --force: Paqvilo names the one Node.js and npm of its developers, which setup-node does not give; the lock file still decides what is installed.

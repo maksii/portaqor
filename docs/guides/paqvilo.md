@@ -12,7 +12,7 @@ You need Git, and either Docker with Compose or Node.js 26.13.1 or later in the 
 
 ```bash
 git clone -c core.longpaths=true --branch 1.0.0 https://github.com/maksii/paqvilo .portaqor/paqvilo
-git -C .portaqor/paqvilo checkout be508dcc931b23d096f02c769551ca4c693170f4
+git -C .portaqor/paqvilo checkout 8f178231149f92b64f9d4d53ec61e74dfda6bc56
 (cd src/client && npm ci && npm run build)    # the browser client, which the sample pages load
 ```
 
@@ -210,7 +210,7 @@ The steps of GitHub Actions, with the commit of Paqvilo pinned:
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     repository: maksii/paqvilo
-    ref: be508dcc931b23d096f02c769551ca4c693170f4   # a commit of its branch 1.0.0
+    ref: 8f178231149f92b64f9d4d53ec61e74dfda6bc56   # a commit of its branch 1.0.0
     path: .portaqor/paqvilo
     persist-credentials: false
 # --force: Paqvilo names the one Node.js and npm of its developers; the lock file still decides what is installed.
