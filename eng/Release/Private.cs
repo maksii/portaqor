@@ -25,10 +25,15 @@ public static partial class Copies
     private static readonly HashSet<string> OfMicrosoft = new(StringComparer.OrdinalIgnoreCase) { "627090ff-40a3-4053-8790-584edc5be201" };
 
     /// <summary>The package containing the Paqvilo CLI used by the tests, or null.</summary>
-    public static string? FindPaqvilo(string root)
+    public static string? FindPaqvilo(string root, string? program = null)
     {
-        if (Environment.GetEnvironmentVariable("PORTAQOR_PAQVILO") is { Length: > 0 } program)
+        program ??= Environment.GetEnvironmentVariable("PORTAQOR_PAQVILO");
+        if (!string.IsNullOrEmpty(program))
+        {
+            // Test runners can change the working directory to the assembly folder.
+            if (!Path.IsPathRooted(program) && !File.Exists(program)) program = Path.Combine(root, program);
             return File.Exists(program) ? Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(program))) : null;
+        }
         return Repo.Above(root).Select(folder => Path.Combine(folder, ".portaqor", "simulator", "node_modules", "paqvilo"))
             .FirstOrDefault(folder => File.Exists(Path.Combine(folder, "bin", "paqvilo.mjs")));
     }

@@ -38,11 +38,24 @@ public sealed class ReleaseCheckTests : IDisposable
         Write("repo/tests/cli.mjs", code);
 
         var directory = Path.GetFullPath(Folder(package));
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PORTAQOR_PAQVILO")))
-            Assert.Equal(directory, Copies.FindPaqvilo(Folder("repo/tests")));
+        Assert.Equal(directory, Copies.FindPaqvilo(Folder("repo/tests"), ""));
         var found = Assert.Single(Copies.Find(Folder("repo"), ["tests/cli.mjs"], directory));
         Assert.Equal("tests/cli.mjs", found.File);
         Assert.Contains("whole file", found.What, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_explicit_Paqvilo_path_never_falls_back_to_the_default_package()
+    {
+        const string program = "other/bin/paqvilo.mjs";
+        Write("repo/.portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs", "");
+        Write($"repo/{program}", "");
+        var root = Folder("repo");
+        var expected = Path.Combine(root, "other");
+        Assert.Equal(expected, Copies.FindPaqvilo(root, program));
+        Assert.Equal(expected, Copies.FindPaqvilo(root, Path.Combine(root, program)));
+        Assert.Equal(expected, Copies.FindPaqvilo(root, Path.GetRelativePath(Environment.CurrentDirectory, Path.Combine(root, program))));
+        Assert.Null(Copies.FindPaqvilo(root, "missing/bin/paqvilo.mjs"));
     }
 
     [Fact]
