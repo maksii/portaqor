@@ -38,7 +38,7 @@ internal interface IJobAccess
 }
 
 /// <summary>A job as it is stored.</summary>
-/// <remarks><c>Wire</c>: What a page may see: <c>id, type, state, version, percent, step, data, result,
+/// <remarks>Only a page read or list includes <c>Wire</c> with <c>id, type, state, version, percent, step, data, result,
 /// failures, waitingFor, deadline, code, message, reference</c>.</remarks>
 internal sealed record JobView(Guid Id, string Type, string State, SiteRuntime Site, Originator Originator, bool IsFinished, JsonElement Wire)
 {

@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using Npgsql;
 using Portaqor.Calls;
+using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
 using Portaqor.Traverse;
@@ -137,6 +139,44 @@ public sealed class AccessTests(PostgresFixture postgres)
         Assert.Equal("yes", await AskAsync(instance, instance.Call(key: key), job, JobAction.Watch));
         await lab.ExecuteAsync("UPDATE portaqor.job SET finished_at = now() - $2 WHERE id = $1", job, instance.Settings.Retention.VisitorJobKeys + TimeSpan.FromMinutes(1));
         Assert.Equal("Denied", await AskAsync(instance, instance.Call(key: key), job, JobAction.Watch));
+    }
+
+    [Fact]
+    public async Task Checking_access_does_not_fetch_the_result_of_a_job()
+    {
+        var result = new string('x', 32 * 1024);
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("form").WithoutRecord("test").Allow(Rule.Custom<Evaluator>()).StartableByPages().Input<Note>("go")
+            .Public(new PublicLimits(64, 30, 10, 10), input => input.Text).Handle((_, _, _) => Task.FromResult(new Answer(result))));
+        // Only the page instance goes through the counter. Its background loops never start.
+        var bytes = 0;
+        await using var counter = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer => Interlocked.Add(ref bytes, answer.Length),
+        };
+        var page = lab.Add(new JobInstanceOptions { Port = counter.Port });
+        var worker = await lab.StartAsync();
+        var key = RandomNumberGenerator.GetBytes(32);
+        var job = await worker.StartJobAsync("form", new Note(""), worker.Call(key: key));
+        await lab.WaitForAsync(job, "succeeded");
+
+        var access = Get<JobAccess>(page);
+        var visitor = page.Call(key: key);
+        var view = await access.FindAsync(visitor, job, JobAction.Watch, null, TimeSpan.Zero, JobLab.Token);
+        Assert.Equal(result, view.Wire.GetProperty("result").GetProperty("text").GetString());
+        Assert.True(Interlocked.Exchange(ref bytes, 0) >= result.Length);
+
+        var answers = await access.DecideManyAsync(visitor, [job], TimeSpan.Zero, JobLab.Token);
+        Assert.Equal(ScopeAnswer.Allowed, Assert.Single(answers).Answer);
+        var stream = Interlocked.Exchange(ref bytes, 0);
+        await access.RequireKeyAsync(visitor, job, JobLab.Token);
+        var precheck = Interlocked.Exchange(ref bytes, 0);
+        Assert.True((await access.FindAsync(visitor, job, JobAction.Cancel, null, TimeSpan.Zero, JobLab.Token)).IsFinished);
+        var cancel = Interlocked.Exchange(ref bytes, 0);
+        Assert.True((await access.FindAsync(visitor, job, JobAction.Input, "go", TimeSpan.Zero, JobLab.Token)).IsFinished);
+        var input = Interlocked.Exchange(ref bytes, 0);
+
+        TestContext.Current.TestOutputHelper!.WriteLine($"PostgreSQL sent {stream} bytes for the stream, {precheck} for the key, {cancel} for cancellation and {input} for input.");
+        Assert.All(new[] { stream, precheck, cancel, input }, count => Assert.InRange(count, 1, result.Length - 1));
     }
 
     [Fact]

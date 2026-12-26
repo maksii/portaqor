@@ -43,6 +43,61 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task A_first_stream_counts_its_topics_once_and_ignores_the_contact_for_the_limit()
+    {
+        var settings = _model.Settings with { Live = _model.Settings.Live with { TopicsPerContact = 1 } };
+        var streams = new LiveStreams(settings, _model.Sites, new NoRedactor(), _time, NullLogger<LiveStreams>.Instance);
+        await streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var call = Call(_contact);
+        var first = Question.AboutScope(_scope, new ScopeKey("a"));
+        var second = Question.AboutScope(_scope, new ScopeKey("b"));
+
+        LiveStream Follow(params Question[] questions) =>
+            streams.Open(NewPage(false).Http, call, [.. questions.Select(question => new FollowedTopic(question))], null);
+
+        Assert.Equal(ErrorCode.Limited, Assert.Throws<PortaqorException>(() => Follow(first, second)).Code);
+        Assert.Equal(0, streams.Count);
+        var one = Follow(Question.AboutContact, first);
+        var two = Follow(first);
+        Assert.Equal(ErrorCode.Limited, Assert.Throws<PortaqorException>(() => Follow(second)).Code);
+        streams.Remove(one);
+        streams.Remove(two);
+        streams.Remove(Follow(second));
+        Assert.Equal(0, streams.Count);
+    }
+
+    [Theory]
+    [InlineData("main/customers/contact/11111111-1111-1111-1111-111111111111", "message", """{"type":"note","data":{"n":1}}""")]
+    [InlineData("main/customers/broadcast", "message", """{"type":"note","data":{"n":1}}""")]
+    [InlineData("main/*/scope/topic/key", "others", """{"type":"note","scope":"topic","key":"key","data":{"n":1}}""")]
+    [InlineData("main/customers/scope/topic/key", "self", """{"type":"note","scope":"topic","key":"key","data":{"n":1}}""")]
+    public void A_message_has_the_same_data_in_a_poll_and_in_a_stream_with_or_without_a_position(string topic, string kind, string expected)
+    {
+        var stored = new StoredEvent(Start, topic, kind, "note", null, """{"n":1}"""u8.ToArray());
+        var frame = Frame.Of(stored, Mark, NullLogger.Instance, new NoRedactor());
+
+        Assert.NotNull(frame);
+        var body = $"event: message\ndata: {expected}\n\n";
+        Assert.Equal(expected, Encoding.UTF8.GetString(frame.Data));
+        Assert.Equal(body, Encoding.UTF8.GetString(frame.BytesWithoutId));
+        Assert.Equal($"id: {Start.ToText(Mark)}\n{body}", Encoding.UTF8.GetString(frame.Bytes));
+    }
+
+    [Fact]
+    public async Task A_fresh_stream_flushes_only_the_ready_frame_before_waiting()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var output = new Nowhere();
+        var page = NewPage(isFrozen: false, output);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], null);
+        page.Begin(stream, _streams.Begin(stream, Allowed(), null, []));
+
+        Assert.Equal(1, output.Flushes);
+        await page.EndAsync(_streams);
+        Assert.Equal(2, output.Flushes);
+    }
+
+    [Fact]
     public async Task Every_stream_gets_a_sign_of_life_each_fifteen_seconds()
     {
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
@@ -354,7 +409,13 @@ public sealed class LiveStreamsTests
             Receiver = stream.Receiver;
             Run = stream.RunAsync(opening, (target, missed) =>
             {
-                if (missed.Topics.Length > 0 && missed.From != missed.To) _pipe.Writer.Write(Encoding.UTF8.GetBytes($"event: missed\ndata: {{\"data\":\"missed {Short(missed.From)}-{Short(missed.To)}\"}}\n\n"));
+                if (missed.Topics.Length > 0 && missed.From != missed.To)
+                {
+                    var body = Encoding.UTF8.GetBytes($"\"missed {Short(missed.From)}-{Short(missed.To)}\"");
+                    var stored = new StoredEvent(missed.To, missed.Topics[0], EventKinds.Message, "test", null, body);
+                    target.Write(Frame.Of(stored, missed.Mark, NullLogger.Instance, new NoRedactor())!);
+                }
+
                 return Task.CompletedTask;
             }, CancellationToken.None);
 
@@ -406,7 +467,13 @@ public sealed class LiveStreamsTests
 
         public override Span<byte> GetSpan(int sizeHint = 0) => Buffer;
 
-        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) => default;
+        public int Flushes { get; private set; }
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+        {
+            Flushes++;
+            return default;
+        }
 
         public override void CancelPendingFlush() { }
 

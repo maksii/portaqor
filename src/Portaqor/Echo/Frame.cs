@@ -77,7 +77,7 @@ internal sealed class Frame : StreamItem
             using (var json = new Utf8JsonWriter(data))
             {
                 json.WriteStartObject();
-                if (!Write(json, stored, stored.Topic.Split('/'))) return null;
+                if (!Write(json, stored)) return null;
                 json.WriteEndObject();
             }
 
@@ -96,12 +96,16 @@ internal sealed class Frame : StreamItem
     }
 
     /// <summary>Only the fields that are documented. A topic has the form <c>environment/site/kind/key</c>, see <see cref="Topics"/>.</summary>
-    private static bool Write(Utf8JsonWriter json, StoredEvent stored, string[] topic)
+    private static bool Write(Utf8JsonWriter json, StoredEvent stored)
     {
+        // Keep the fields as spans into the address. The last range takes any extra fields in a malformed row.
+        var topic = stored.Topic.AsSpan();
+        Span<Range> ranges = stackalloc Range[6];
+        var fields = ranges[..topic.Split(ranges, '/')];
         switch (stored.Kind)
         {
             case EventKinds.Job:
-                json.WriteString("id", topic[3]);
+                json.WriteString("id", topic[fields[3]]);
                 using (var payload = JsonDocument.Parse(stored.Payload))
                 {
                     Copy(json, payload.RootElement, "state");
@@ -112,17 +116,17 @@ internal sealed class Frame : StreamItem
 
                 return true;
             case EventKinds.Changed:
-                WriteScope(json, topic);
+                WriteScope(json, topic, fields);
                 return true;
             case EventKinds.State:
                 json.WriteString("name", stored.Subject);
-                WriteScope(json, topic);
+                WriteScope(json, topic, fields);
                 return true;
             case EventKinds.Self:
             case EventKinds.Others:
             case EventKinds.Message:
                 json.WriteString("type", stored.Subject);
-                if (topic[2] == "scope") WriteScope(json, topic);
+                if (topic[fields[2]].SequenceEqual("scope")) WriteScope(json, topic, fields);
                 json.WritePropertyName("data");
                 json.WriteRawValue(stored.Payload, skipInputValidation: true);
                 return true;
@@ -131,10 +135,10 @@ internal sealed class Frame : StreamItem
         }
     }
 
-    private static void WriteScope(Utf8JsonWriter json, string[] topic)
+    private static void WriteScope(Utf8JsonWriter json, ReadOnlySpan<char> topic, ReadOnlySpan<Range> fields)
     {
-        json.WriteString("scope", topic[3]);
-        json.WriteString("key", topic[4]);
+        json.WriteString("scope", topic[fields[3]]);
+        json.WriteString("key", topic[fields[4]]);
     }
 
     private static void Copy(Utf8JsonWriter json, JsonElement from, string name)

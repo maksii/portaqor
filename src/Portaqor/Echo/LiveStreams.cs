@@ -92,8 +92,10 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             var key = (call.Site, OriginatorText.Of(call));
             if (!_receivers.TryGetValue(key, out var receiver)) receiver = new Receiver(call.Site, call.Originator, call.Start.VisitorKeyHash);
             if (receiver.Streams.Count >= Limits.StreamsPerContact) throw Refuse(ErrorCode.Limited, "The caller has too many open streams.");
-            if (receiver.Streams.SelectMany(stream => stream.Topics).Concat(topics).Select(topic => topic.Question).Where(question => question != Question.AboutContact).Distinct().Count()
-                > Limits.TopicsPerContact)
+            // The first tab usually fits even before excluding the contact and repeated questions.
+            if ((receiver.Streams.Count > 0 || topics.Count > Limits.TopicsPerContact)
+                && receiver.Streams.SelectMany(stream => stream.Topics).Concat(topics).Select(topic => topic.Question)
+                    .Where(question => question != Question.AboutContact).Distinct().Count() > Limits.TopicsPerContact)
                 throw Refuse(ErrorCode.Limited, "The caller follows too many topics.");
 
             var now = time.GetTimestamp();
@@ -296,6 +298,11 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
 
     private void ThrowIfFull(SiteRuntime site, IPAddress? visitor)
     {
+        if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
+        // A busy site must leave places for the others. Below its share no signed-in caller needs a count.
+        var siteLimit = sites.Sites.Count > 1 ? Share(75) : Limits.StreamsPerInstance;
+        if (visitor is null && _streams.Count < siteLimit) return;
+
         var (ofSite, ofVisitors, ofAddress) = (0, 0, 0);
         foreach (var stream in _streams)
         {
@@ -305,9 +312,7 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             if (stream.Visitor.Equals(visitor)) ofAddress++;
         }
 
-        if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
-        // One busy portal must leave places for the others, as with jobs.
-        if (sites.Sites.Count > 1 && ofSite >= Share(75)) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
+        if (ofSite >= siteLimit) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
         if (visitor is null) return;
         if (ofAddress >= Limits.StreamsPerVisitorAddress) throw Refuse(ErrorCode.Limited, "The address of the visitor has too many open streams.");
         if (ofVisitors >= Share(settings.Limits.PublicCapacityPercent)) throw Refuse(ErrorCode.Unavailable, "Visitors have too many open streams.");
@@ -349,7 +354,9 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
 
         var from = allowed.Min(topic => topic.HeldFrom!.Value);
         foreach (var topic in allowed) Follow(stream, topic);
-        Send(stream, CatchUpOf(stream, [.. allowed.SelectMany(topic => topic.Addresses)], from, isFirst));
+        // A fresh page has no history to fetch. The queue still needs the safe position.
+        string[] addresses = isFirst && from == _state!.Position ? [] : [.. allowed.SelectMany(topic => topic.Addresses)];
+        Send(stream, CatchUpOf(stream, addresses, from, isFirst));
     }
 
     private void Hold(Receiver receiver)

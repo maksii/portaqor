@@ -123,11 +123,13 @@ internal sealed class LiveStream
     /// <summary>Sends what is written, and waits until the page has taken most of it. False when the page is gone. Only as <see cref="Write"/>.</summary>
     public async ValueTask<bool> FlushAsync()
     {
-        _unflushed = 0;
+        if (_unflushed == 0) return true;
         _isWriting = true;
         try
         {
-            return !(await _output.FlushAsync(CancellationToken.None)).IsCompleted;
+            if ((await _output.FlushAsync(CancellationToken.None)).IsCompleted) return false;
+            _unflushed = 0;
+            return true;
         }
         finally
         {
