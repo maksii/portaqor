@@ -6,6 +6,37 @@ namespace Portaqor.Tests.Performance;
 
 public sealed class OverloadTests
 {
+    private static IReadOnlyDictionary<string, string> Defaults => CallScenarios.All.Single(scenario => scenario.Name == "overload").Settings;
+
+    [Fact]
+    public void A_paired_control_uses_the_product_rates_and_keeps_its_own_settings()
+    {
+        var options = new Dictionary<string, string> { ["mix"] = "ping:1", ["target"] = "bare" };
+        var ordinary = Settings.Create(Defaults, options);
+        options["productcapacity"] = "5056";
+        var paired = Settings.Create(Defaults, options);
+
+        Assert.DoesNotContain("productcapacity", ordinary.All.Keys);
+        Assert.Equal("5056", paired.All["productcapacity"]);
+        Assert.Equal(("7000", "30000"), CallScenarios.OverloadRates(ordinary, measured: 10000));
+        Assert.Equal(("3539", "15168"), CallScenarios.OverloadRates(paired, measured: 10000));
+        options["productcapacity"] = "5056.9";
+        Assert.Equal(CallScenarios.OverloadRates(ordinary, measured: 5056.9), CallScenarios.OverloadRates(Settings.Create(Defaults, options), measured: 10000));
+    }
+
+    [Theory]
+    [InlineData("product", "ping:1", "0", "5056")]
+    [InlineData("bare", "read:1", "0", "5056")]
+    [InlineData("bare", "ping:1", "5", "5056")]
+    [InlineData("bare", "ping:1", "0", "1")]
+    [InlineData("bare", "ping:1", "0", "NaN")]
+    [InlineData("bare", "ping:1", "0", "1000000000")]
+    public void A_paired_rate_requires_an_arrival_rate_control_and_valid_capacity(string target, string mix, string callers, string capacity) =>
+        Assert.Throws<ArgumentException>(() => Settings.Create(Defaults, new Dictionary<string, string>
+        {
+            ["productcapacity"] = capacity, ["target"] = target, ["mix"] = mix, ["callers"] = callers,
+        }));
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -22,7 +53,9 @@ public sealed class OverloadTests
               "status_503": {"values":{"count":4}},
               "status_500": {"values":{"count":2}},
               "status_other": {"values":{"count":1}},
-              "transport_1050": {"values":{"count":6}},
+              "transport_1050": {"values":{"count":3}},
+              "transport_eaddrnotavail": {"values":{"count":2}},
+              "transport_1213": {"values":{"count":1}},
               "transport_1220": {"values":{"count":1}},
               "transport_other": {"values":{"count":1}},
               "iterations": {"values":{"count":100}},
@@ -51,7 +84,10 @@ public sealed class OverloadTests
             Assert.Equal(2, Count("refused.without.pause"));
             Assert.Equal(11, Count("errors"));
             Assert.Equal(Count("errors"), Count("closed") + Count("errors.500") + Count("errors.other"));
-            Assert.Equal(Count("closed"), Count("transport.1050") + Count("transport.1220") + Count("transport.other"));
+            Assert.Equal(2, Count("transport.eaddrnotavail"));
+            Assert.Equal(1, Count("transport.1213"));
+            Assert.Equal(1, Count("transport.1220"));
+            Assert.Equal(Count("closed"), Count("transport.1050") + Count("transport.1220") + Count("transport.1213") + Count("transport.eaddrnotavail") + Count("transport.other"));
             Assert.DoesNotContain($"{phase}.errors.0", measured.Keys);
             Assert.Equal(100, Count("iterations"));
             Assert.Equal(101, Count("http.requests"));

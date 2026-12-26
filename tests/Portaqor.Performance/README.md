@@ -52,12 +52,25 @@ For both `normal` and `over`, `errors` includes calls without an HTTP response (
 unexpected HTTP responses (`errors.<status>` or `errors.other`). The `transport.*` counts break down
 `closed` by [k6 error code](https://grafana.com/docs/k6/latest/javascript-api/error-codes/), with
 `other` for unlisted or absent codes. A call can time out (1050), fail to connect (1210 to 1213)
-or lose a connection to a reset (1220). The separate `refused` count covers 429 and 503 responses.
+or lose a connection to a reset (1220). If k6 reports `cannot assign requested address`, the call
+counts once under `transport.eaddrnotavail` instead of its numeric code. The report stores no error text.
+The separate `refused` count covers 429 and 503 responses.
 `refused.without.pause` counts refusals missing `Retry-After`.
 
 Compare `iterations`, `http.requests` and `not.sent` with the scheduled load. The report includes
 peak active and maximum available callers, plus the [k6 timings](https://grafana.com/docs/k6/latest/using-k6/metrics/reference/)
 for waiting for a connection, establishing it and waiting for the first response byte.
+
+To compare the bare server at the same arrival rates, take `capacity` from a product run and supply
+it as `productcapacity`. For example, if the half-core product run measured 5,056 calls/s, use
+
+```bash
+dotnet run -c Release --project tests/Portaqor.Performance -- run overload duration=2m warmup=60s mix=ping:1 cpus=0.5 delay=20 times=recorded target=bare productcapacity=5056
+```
+
+The control measures its own capacity and uses the supplied value for the normal and overload phases
+(3,539 and 15,168 calls/s here). This optional setting is recorded for comparison and requires
+`callers=0`. The standard `final` runs still derive both rates from each target's own capacity.
 
 ### Site broadcasts
 

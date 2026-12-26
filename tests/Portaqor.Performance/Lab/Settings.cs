@@ -42,6 +42,9 @@ internal sealed class Settings
     /// <summary>Milliseconds that the host adds on purpose to every operation, or null.</summary>
     public string? Slow { get; }
 
+    /// <summary>For a separate bare control at the rates of an earlier product run.</summary>
+    public double? ProductCapacity { get; private init; }
+
     public string this[string name] => _values[name];
 
     public int Number(string name) => int.Parse(_values[name], CultureInfo.InvariantCulture);
@@ -82,12 +85,19 @@ internal sealed class Settings
         {
             if (name.StartsWith("env.", StringComparison.Ordinal)) instance[name["env.".Length..]] = value;
             else if (name == "slow") slow = value;
+            else if (name == "productcapacity" && scenario.ContainsKey("target")) values[name] = value;
             // pg.NAME is a setting of PostgreSQL, dv.NAME of the fake Dataverse.
             else if (values.ContainsKey(name) || name.StartsWith("pg.", StringComparison.Ordinal) || name.StartsWith("dv.", StringComparison.Ordinal)) values[name] = value;
             else throw new ArgumentException($"There is no setting '{name}'. This scenario has: {string.Join(", ", values.Keys)}, env.NAME and slow.");
         }
 
         if (Duration(values["duration"]) > TimeSpan.FromHours(1)) throw new ArgumentException("No run is longer than one hour.");
-        return new Settings(values, instance, slow);
+        if (!values.TryGetValue("productcapacity", out var text)) return new Settings(values, instance, slow);
+        if (values["target"] != "bare" || values["mix"] != "ping:1" || values["callers"] != "0")
+            throw new ArgumentException("productcapacity requires overload with target=bare, mix=ping:1 and callers=0.");
+        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var capacity)
+            || !double.IsFinite(capacity) || capacity * 0.7 < 1 || capacity * 3 > int.MaxValue)
+            throw new ArgumentException("productcapacity must give positive normal and overload arrival rates that fit in an integer.");
+        return new Settings(values, instance, slow) { ProductCapacity = capacity };
     }
 }

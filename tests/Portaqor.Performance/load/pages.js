@@ -48,6 +48,7 @@ if (overload) {
   for (const status of [413, 415, 422, 429, 503, 'other']) counters[`status_${status}`] = new Counter(`status_${status}`);
   // k6 error codes for HTTP timeout and TCP errors. Never retain the error text.
   for (const code of [1000, 1050, 1200, 1201, 1202, 1210, 1211, 1212, 1213, 1220, 'other']) counters[`transport_${code}`] = new Counter(`transport_${code}`);
+  counters.transport_eaddrnotavail = new Counter('transport_eaddrnotavail');
 }
 if (warm) {
   for (const status of [...statuses, 413, 415, 422, 429, 503, 'other']) counters[`cold_status_${status}`] = new Counter(`cold_status_${status}`);
@@ -148,7 +149,11 @@ export function signed() {
   } else {
     counters.errors.add(1);
     (counters[`status_${status}`] ?? counters.status_other)?.add(1);
-    if (overload && status === 0) (counters[`transport_${response.error_code}`] ?? counters.transport_other).add(1);
+    if (overload && status === 0) {
+      // k6 groups several dial errors under 1213. Count the Linux address error separately.
+      if (response.error?.includes('cannot assign requested address')) counters.transport_eaddrnotavail.add(1);
+      else (counters[`transport_${response.error_code}`] ?? counters.transport_other).add(1);
+    }
     if (status === 0 && __ENV.PATIENT === 'true') sleep(1 + Math.random());
   }
 

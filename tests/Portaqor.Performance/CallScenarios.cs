@@ -336,6 +336,12 @@ internal static class CallScenarios
         return Math.Round(Value(metrics, "ok", "count") / duration.TotalSeconds, 1);
     }
 
+    internal static (string Normal, string Over) OverloadRates(Settings settings, double measured)
+    {
+        var capacity = settings.ProductCapacity ?? measured;
+        return (Number(Math.Floor(capacity * 0.7)), Number(Math.Floor(capacity * 3)));
+    }
+
     private static async Task OverloadAsync(Containers containers, Settings settings, Report report)
     {
         string? bases = null;
@@ -350,7 +356,7 @@ internal static class CallScenarios
         double capacity = 0;
         await containers.MeasureAsync(report, async () => capacity = await CapacityAsync(containers, settings, bases ?? string.Join(',', containers.Instances), TimeSpan.FromSeconds(20)), "capacity.");
         report.Add(new Metric("capacity", capacity, "1/s", Better.Higher));
-        var (normal, over) = (Number(Math.Floor(capacity * 0.7)), Number(Math.Floor(capacity * 3)));
+        var (normal, over) = OverloadRates(settings, capacity);
         var before = await AtRateAsync(containers, settings, report, normal, "normal.", bases);
         var callers = settings.Number("callers");
         var isTimePromised = settings["times"] == "promised";
