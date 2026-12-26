@@ -15,7 +15,7 @@ function question(kind) {
 
 // ---------------------------------------------------------------- list
 
-let shown = [], pages = 1, query = '', listUpdates;
+let shown = [], pages = 1, query = '', listUpdates, followed = [];
 
 const withKey = (key, button) => { button.dataset.key = key; return button; };
 
@@ -57,9 +57,12 @@ async function askList() {
 /** A page can follow 50 topics, so the first 49 rows are live and one topic is left for the dialog. */
 async function showList() {
   await readList();
-  listUpdates?.close();
   if (element('app').hidden) return;
   const scopes = shown.slice(0, 49).map((row) => ({ name: 'case', key: row.smp_caseid }));
+  // A refresh can bring another case into view. Keep the subscription when its own ready event reads the same rows.
+  if (scopes.length === followed.length && scopes.every((scope, i) => scope.key === followed[i].key)) return;
+  listUpdates?.close();
+  followed = scopes;
   usePreviewRow(scopes[0]);
   if (!scopes.length) return;
   // One reconnect can refuse many scopes at once. Read the list once for the whole answer.
@@ -67,9 +70,12 @@ async function showList() {
   const refresh = () => {
     if (queued) return;
     queued = true;
-    queueMicrotask(() => { queued = false; readList(); });
+    queueMicrotask(() => { queued = false; showList(); });
   };
-  listUpdates = portaqor.follow({ scopes }, { onReady: refresh, onChanged: refresh, onReset: refresh, onRefused: refresh });
+  listUpdates = portaqor.follow({ scopes }, {
+    onReady: refresh, onChanged: refresh, onReset: refresh, onRefused: refresh,
+    onEnd() { followed = []; },
+  });
 }
 
 // Live changes must use the last submitted filter, even while another search is being typed.
@@ -161,7 +167,7 @@ function unavailable() {
   form.reset();
   for (const name of ['files', 'comments']) element(name).replaceChildren();
   dialog.close();
-  readList();
+  showList();
 }
 
 async function readCase() {

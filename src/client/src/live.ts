@@ -126,6 +126,8 @@ export class Live {
     follower.closed.abort();
     this.#followers.delete(follower);
     if (this.#followers.size === 0) {
+      // A page can follow again before this round unwinds, even from a handler. That starts a new visit.
+      this.#position = null;
       this.#round.abort();
     }
   }
@@ -268,8 +270,9 @@ export class Live {
           }
           if (event.event === 'ready') {
             clearInterval(this.#behind);
+            const opening = !this.#open;
             this.#opened(asked, data['refused'], 'live');
-            this.#announce(resetEarly, first);
+            this.#announce(resetEarly, opening && first);
             resetEarly = false;
           } else if (event.event === 'reset') {
             if (data['reason'] === 'position') {
@@ -288,6 +291,7 @@ export class Live {
           } else {
             this.#deliver(event.event, data);
           }
+          signal.throwIfAborted();
           if (event.id !== undefined) {
             this.#position = event.id;
           }
@@ -324,13 +328,16 @@ export class Live {
       signal.throwIfAborted();
       throw error instanceof PortaqorError ? error : new PortaqorError('network');
     }
+    signal.throwIfAborted();
     this.#heard = now();
     this.#opened(asked, answer['refused'], 'polling');
     this.#announce(typeof answer['reset'] === 'string', first);
     for (const item of Array.isArray(answer['events']) ? answer['events'] : []) {
+      signal.throwIfAborted();
       const { event, data } = asRecord(item);
       this.#deliver(event, asRecord(data));
     }
+    signal.throwIfAborted();
     this.#position = typeof answer['position'] === 'string' ? answer['position'] : null;
   }
 
@@ -357,11 +364,14 @@ export class Live {
       if (topic) {
         this.#carried?.delete('job' in topic ? topic.job : scopeId(topic));
         this.#refuse(topic);
+        // A refusal handler may have replaced the entire subscription.
+        this.#round.signal.throwIfAborted();
       }
     }
     this.#open = true;
     this.#host.accepted();
     this.#setMode(mode);
+    this.#round.signal.throwIfAborted();
   }
 
   #refuse(topic: RefusedTopic): void {

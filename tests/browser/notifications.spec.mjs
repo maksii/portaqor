@@ -1,5 +1,7 @@
 import path from 'node:path';
-import { caseId } from '../../samples/environment/mirage/model.mjs';
+import { accountId, caseId } from '../../samples/environment/mirage/model.mjs';
+import { changeSet, loadRows } from '../../samples/environment/tools.mjs';
+import { unique, update } from './data.mjs';
 import { reflow } from './reflow.mjs';
 import { askStatus, backend, calls, expect, openCase, portals, scan, test } from './pw.mjs';
 
@@ -45,6 +47,59 @@ async function noticeViews(page, name) {
     }
   }
 }
+
+test('Show more leaves a topic for the dialog as the reader moves beyond the first 49 cases', async ({ open }) => {
+  const name = unique();
+  const cases = Array.from({ length: 51 }, (_, i) => ({
+    smp_caseid: crypto.randomUUID(), smp_number: `L-${name}-${101 + i}`, smp_title: `List ${name} item ${101 + i}`,
+    smp_accountid: accountId(2),
+  }));
+  // Populate the fixture before opening the page, without queuing 51 creation webhooks during the test.
+  await loadRows('smp_case', cases);
+  try {
+    const publisher = await open('ada', '/orders');
+    const page = await open('bram', '/orders');
+    const requests = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/events')) requests.push(request.postDataJSON().scopes);
+    });
+    await page.goto(portals.customers + '/cases');
+    const search = page.locator('#search input[name=search]');
+    const more = page.getByRole('button', { name: 'Show more' });
+    await search.fill(`List ${name}`);
+    await search.press('Enter');
+    const rows = page.locator('#cases tr');
+    await expect(rows).toHaveCount(25);
+    await expect(rows.first()).toContainText(cases[0].smp_number);
+    await more.click();
+    await expect(rows).toHaveCount(50);
+    await more.click();
+    await expect(rows).toHaveCount(51);
+    await expect(more).toBeHidden();
+    const followed = () => requests.at(-1)?.map(scope => scope.key).sort();
+    const list = cases.slice(0, 49).map(row => row.smp_caseid);
+    await expect.poll(followed).toEqual([...list].sort());
+    const last = cases[50], previous = cases[49];
+    const dialog = await visit(page, last.smp_number);
+    await expect.poll(followed).toEqual([...list, last.smp_caseid].sort());
+    await update(`smp_cases(${cases[48].smp_caseid})`, { smp_title: `List ${name} updated` });
+    await expect(rows.nth(48)).toContainText(`List ${name} updated`, { timeout: 30_000 });
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await visit(page, previous.smp_number);
+    await expect.poll(followed).toEqual([...list, previous.smp_caseid].sort());
+    // A maintenance message after the old visit confirms it has passed the reader's stream.
+    expect(await run(publisher, 'case.opened', { caseId: last.smp_caseid, visitId: crypto.randomUUID() })).toEqual({});
+    await run(publisher, 'maintenance.announce', { minutes: 10 });
+    await expect(dialog.locator('[data-maintenance]')).toHaveText(maintenance);
+    await expect(dialog.locator('#opened')).toBeEmpty();
+    expect(await run(publisher, 'case.opened', { caseId: previous.smp_caseid, visitId: crypto.randomUUID() })).toEqual({});
+    await expect(dialog.locator('#opened')).toHaveText(opened);
+    expect(requests.every(scopes => scopes.length <= 50)).toBe(true);
+    await page.close();
+  } finally {
+    await changeSet('main', cases.map(row => ({ method: 'DELETE', path: `smp_cases(${row.smp_caseid})` })));
+  }
+});
 
 test('a delayed opening response cannot block a later visitor on the live stream', async ({ open }) => {
   const ada = await open('ada');

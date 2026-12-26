@@ -187,3 +187,43 @@ test('a search stays live when somebody changes a case while its answer is on th
     await update(`smp_cases(${caseId(2)})`, { smp_title: second });
   }
 });
+
+test('a live refresh follows the new row that replaces one leaving the page', async ({ open }) => {
+  const page = await open('ada', '/orders');
+  const titles = await rows(`smp_cases?$select=smp_title,smp_caseid&$filter=smp_caseid eq ${caseId(1)} or smp_caseid eq ${caseId(2)}`);
+  const title = (number) => titles.find((row) => row.smp_caseid === caseId(number)).smp_title;
+  const rename = (number, text) => update(`smp_cases(${caseId(number)})`, { smp_title: text });
+  // Give this fixture a one-row page. The first case leaves the result when renamed.
+  const followed = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/events')) followed.push(request.postDataJSON().scopes);
+  });
+  const removed = unique(), replacement = unique();
+  let reads = 0;
+  await page.route(`${backend}/**/operations/case.list`, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const response = await route.fetch();
+    const answer = await response.json();
+    const items = answer.items.filter((row) => ['C-1001', 'C-1002'].includes(row.smp_number) && row.smp_title !== removed);
+    await route.fulfill({ response, json: { ...answer, items: items.slice(0, 1), nextToken: null } });
+    reads++;
+  });
+  await page.goto(new URL('/cases', page.url()).href);
+  const button = page.locator('#cases button');
+  await expect(button).toHaveText(title(1));
+  // The second read follows the first scope grant.
+  await expect.poll(() => reads).toBeGreaterThanOrEqual(2);
+  await button.focus();
+  try {
+    await rename(1, removed);
+    await expect(button).toHaveText(title(2), { timeout: 30_000 });
+    await expect(button).toBeFocused();
+    await expect.poll(() => followed.at(-1)).toEqual([{ name: 'case', key: caseId(2) }]);
+    await rename(2, replacement);
+    await expect(button).toHaveText(replacement, { timeout: 30_000 });
+    await expect(button).toBeFocused();
+  } finally {
+    await rename(1, title(1));
+    await rename(2, title(2));
+  }
+});
