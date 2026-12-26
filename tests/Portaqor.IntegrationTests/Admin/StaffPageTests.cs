@@ -167,6 +167,9 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
         var audit = (await browser.OpenAsync($"/admin/audit?job={StoredWorld.Failed}")).Text;
         Assert.Contains("AVD1-T001", audit, StringComparison.Ordinal);
         Assert.Contains("FA1K-ED01", audit, StringComparison.Ordinal);
+        var unknown = (await browser.OpenAsync($"/admin/audit?job={StoredWorld.Failed}&unknown=1")).Text;
+        Assert.Contains("FA1K-ED01", unknown, StringComparison.Ordinal);
+        Assert.DoesNotContain("AVD1-T001", unknown, StringComparison.Ordinal);
         foreach (var filter in new[] { "job=bad", $"job={StoredWorld.Running}" })
             Assert.Contains("No entries match.", (await browser.OpenAsync($"/admin/audit?{filter}")).Text, StringComparison.Ordinal);
 

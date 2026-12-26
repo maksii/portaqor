@@ -97,8 +97,8 @@ internal sealed class AdminQueries(IDatabase database)
            AND ($6::uuid IS NULL OR contact_id = $6)
            AND ($7::text IS NULL OR reference = $7 OR
                 (operation = 'staff job.resubmit' AND outcome = 'succeeded'
-                 AND job_id IN (SELECT id FROM portaqor.job WHERE reference = $7 AND resubmitted_from IS NOT NULL)))
-           AND (NOT $8::boolean OR outcome IS NULL AND due_at < now())
+                 AND job_id = ANY(ARRAY(SELECT id FROM portaqor.job WHERE reference = $7 AND resubmitted_from IS NOT NULL))))
+           AND ($8::boolean IS NOT TRUE OR outcome IS NULL AND due_at < now())
            -- One successful staff action belongs to the original job and to its new job.
            AND ($9::uuid IS NULL OR job_id = $9 OR
                 (operation = 'staff job.resubmit' AND outcome = 'succeeded'
@@ -201,7 +201,7 @@ internal sealed class AdminQueries(IDatabase database)
                        job_id, intended_at, outcome, outcome_at, outcome IS NULL AND due_at < now() AS unknown, detail, erased_at
                   FROM portaqor.audit_entry
                  WHERE reference = $1 OR (operation = 'staff job.resubmit' AND outcome = 'succeeded'
-                       AND job_id IN (SELECT id FROM portaqor.job WHERE reference = $1 AND resubmitted_from IS NOT NULL))
+                       AND job_id = ANY(ARRAY(SELECT id FROM portaqor.job WHERE reference = $1 AND resubmitted_from IS NOT NULL)))
                  ORDER BY id LIMIT 100
                 """) { Parameters = { Text(reference) } },
             new("""
