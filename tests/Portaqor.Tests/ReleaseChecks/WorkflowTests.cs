@@ -29,10 +29,27 @@ public sealed partial class WorkflowTests
     [Fact]
     public void Every_tool_that_is_downloaded_has_a_checksum()
     {
-        var downloads = File.ReadLines(Repository.PathOf("eng", "install-tools.sh")).Where(line => line.StartsWith("get https://", StringComparison.Ordinal)).ToList();
+        var downloads = File.ReadLines(Repository.PathOf("eng", "install-tools.sh")).Select(line => line.TrimStart())
+            .Where(line => line.StartsWith("get https://", StringComparison.Ordinal)).ToList();
 
         Assert.NotEmpty(downloads);
         Assert.All(downloads, line => Assert.Matches("^get \\S+ \\S+ (sha256:[0-9a-f]{64}|sha512:[A-Za-z0-9+/]{86}==)$", line));
+    }
+
+    [Theory]
+    [InlineData("Darwin-arm64", "darwin_arm64", "macOS-ARM64", "darwin-arm64", "osx-arm64")]
+    [InlineData("Darwin-x86_64", "darwin_amd64", "macOS-64bit", "darwin-amd64", "osx-x64")]
+    [InlineData("Linux-x86_64", "linux_amd64", "Linux-64bit", "linux-amd64", "linux-x64")]
+    public void The_installer_downloads_native_tools(string platform, string syft, string trivy, string cosign, string bicep)
+    {
+        var script = File.ReadAllText(Repository.PathOf("eng", "install-tools.sh"));
+        var branch = script.Split(platform + ")", StringSplitOptions.None);
+        Assert.Equal(2, branch.Length);
+        var downloads = branch[1].Split(";;", StringSplitOptions.None)[0];
+        Assert.Contains($"_{syft}.tar.gz syft.tar.gz", downloads, StringComparison.Ordinal);
+        Assert.Contains($"_{trivy}.tar.gz trivy.tar.gz", downloads, StringComparison.Ordinal);
+        Assert.Contains($"/cosign-{cosign} cosign", downloads, StringComparison.Ordinal);
+        Assert.Contains($"/bicep-{bicep} bicep", downloads, StringComparison.Ordinal);
     }
 
     /// <summary>

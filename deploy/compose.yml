@@ -215,7 +215,7 @@ services:
       POSTGRES_DB: portaqor
     volumes:
       - postgres:/var/lib/postgresql
-      - ./postgres/service-role.sh:/docker-entrypoint-initdb.d/service-role.sh:ro
+      - ./postgres/service-role.sql:/docker-entrypoint-initdb.d/service-role.sql:ro
     restart: unless-stopped
     healthcheck:
       # Over TCP: the server that sets up an empty database listens only on its socket.

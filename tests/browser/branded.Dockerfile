@@ -1,6 +1,6 @@
 # The branded Google Chrome and Microsoft Edge, on top of Playwright's image. Built only for tests, never installed on a
 # developer's machine:
-#   docker build -t pq-browser-branded:1.66.1 -f tests/browser/branded.Dockerfile tests/browser
+#   docker build --platform linux/amd64 -t pq-browser-branded:1.66.1 -f tests/browser/branded.Dockerfile tests/browser
 # Both packages come from their makers' own package servers. Their files are only unpacked: the scripts of the packages would
 # register desktop menus with xdg-utils, which a browser under test never needs, and nothing is taken from another server.
 ARG PLAYWRIGHT_VERSION=1.66.1

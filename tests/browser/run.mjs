@@ -57,7 +57,7 @@ if (!env.PORTAQOR_PACKAGES) {
 
 const withBranded = spawnSync('docker', ['image', 'inspect', branded], { stdio: 'ignore' }).status === 0;
 if (!withBranded)
-  console.log(`NOT CHECKED Chrome and Edge: there is no image ${branded}. Build it with: docker build -t ${branded} -f tests/browser/branded.Dockerfile tests/browser`);
+  console.log(`NOT CHECKED Chrome and Edge: there is no image ${branded}. Build it with: docker build --platform linux/amd64 -t ${branded} -f tests/browser/branded.Dockerfile tests/browser`);
 if (!process.env.PORTAQOR_TESTS_AXE) console.log('NOT CHECKED accessibility of the sample pages: set PORTAQOR_TESTS_AXE to a folder with axe.min.js.');
 
 const compose = ['compose', '-p', project, '-f', path.join(root, 'deploy/compose.yml'), '-f', path.join(here, 'compose.yml'),

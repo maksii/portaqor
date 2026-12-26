@@ -5,7 +5,7 @@
 #   bash eng/release-build.sh [tag]     with a tag such as v1.2.3 the version of everything must be 1.2.3
 # It needs Docker, Git, Node 26, the .NET SDK of global.json, and syft, trivy, cosign and the image registry:2 (eng/README.md).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
 tag=${1:-}
 # The tag, the files that carry the version and the change log agree, or nothing is built (site/release-version.mjs).
 version=$(node site/release-version.mjs "$tag")

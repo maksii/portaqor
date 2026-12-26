@@ -7,6 +7,9 @@ belong to the applications that use it.
 
 You need the .NET SDK of `global.json`, Node.js 26.13.1 or later in the 26.x line, Docker and Git.
 
+On macOS, follow the [Mac setup](eng/README.md#macos) for the full checks. For a first build and the client unit tests
+you can run `/bin/bash eng/check.sh client-build build client-unit` without Docker.
+
 ```bash
 bash eng/check.sh
 ```

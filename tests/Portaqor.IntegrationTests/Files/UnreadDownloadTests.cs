@@ -2,8 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
-using Microsoft.Extensions.DependencyInjection;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Files;
@@ -14,13 +12,7 @@ public sealed class UnreadDownloadTests(PostgresFixture postgres)
     [Fact]
     public async Task Downloads_that_nobody_reads_hold_no_more_than_the_share_of_their_caller()
     {
-        await using var world = await NoteWorld.StartAsync(
-            postgres, services: all => all.Configure<SocketTransportOptions>(options => options.CreateBoundListenSocket = endpoint =>
-            {
-                var listening = SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint);
-                listening.SendBufferSize = 0;
-                return listening;
-            }));
+        await using var world = await NoteWorld.StartAsync(postgres, services: Product.SmallSendBuffer);
         var uploaded = await world.UploadAsync(world.Ada, "large.pdf", TestContent.Pdf(2_900_000));
         Assert.True(uploaded.Status == 200, uploaded.Text);
         var file = (await world.RunAsync("list", world.Ada, new { recordId = world.Case })).Json.GetProperty("items")[0].GetProperty("id").GetGuid();

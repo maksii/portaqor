@@ -1,7 +1,5 @@
 using System.Net.Sockets;
 using System.Text;
-using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
-using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Hosting;
 using Portaqor.TestKit;
 
@@ -19,7 +17,7 @@ public sealed class UnreadAnswerTests(PostgresFixture postgres)
     private static void Register(PortaqorBuilder p)
     {
         p.Operation<Empty, Text>("long.text").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly()
-            .Handle((_, _, _) => Task.FromResult(new Text(new string('x', 300_000))));
+            .Handle((_, _, _) => Task.FromResult(new Text(new string('x', OperatingSystem.IsMacOS() ? 768 << 10 : 300_000))));
         p.Operation<Empty, OutgoingFile>("large.file").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly()
             .Handle((_, _, _) => Task.FromResult(new OutgoingFile("large.bin", "application/octet-stream", new MemoryStream(new byte[8 << 20]))));
     }
@@ -34,13 +32,7 @@ public sealed class UnreadAnswerTests(PostgresFixture postgres)
         {
             Prepare = site => site.Dataverse.Add("contact", contact, new { fullname = "Ada" }),
             Settings = new Dictionary<string, string?> { ["Portaqor:Live:SlowReader"] = "00:00:01" },
-            // No send buffer of the kernel, which else takes much of an answer that nobody reads.
-            Services = all => all.Configure<SocketTransportOptions>(options => options.CreateBoundListenSocket = endpoint =>
-            {
-                var listening = SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint);
-                listening.SendBufferSize = 0;
-                return listening;
-            }),
+            Services = Product.SmallSendBuffer,
         });
         using var client = product.Client(contact);
         var head = $"POST /v1/{product.Site.Name}/operations/{operation} HTTP/1.1\r\nHost: {product.Url.Authority}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n"

@@ -6,6 +6,14 @@ namespace Portaqor.Tests.Performance;
 /// <summary>How the performance lab judges a run. The measurements are the commands of <c>tests/Portaqor.Performance</c>.</summary>
 public sealed class JudgementTests
 {
+    [Fact]
+    public void The_lab_can_read_the_processor_times_of_this_machine()
+    {
+        var (busy, total) = Machines.Times();
+        Assert.True(total > 0);
+        Assert.InRange(busy, 0, total);
+    }
+
     private static Result Run(double p95 = 10, double calls = 200, double failed = 0, string rate = "200", string cpu = "A processor", string? slow = null) => new()
     {
         Scenario = "smoke",

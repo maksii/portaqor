@@ -16,10 +16,11 @@ public sealed class ReleaseScriptTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_folder, "eng"));
         Directory.CreateDirectory(Path.Combine(_folder, "tests", "browser"));
         File.Copy(Repository.PathOf("eng", "check.sh"), Path.Combine(_folder, "eng", "check.sh"));
-        File.WriteAllText(Path.Combine(_folder, "tests", "browser", "run.mjs"), "console.log('NOT CHECKED something: a tool is missing.');\n");
+        File.WriteAllText(Path.Combine(_folder, "tests", "browser", "run.mjs"), "console.log('Total: 7'); console.log('NOT CHECKED something: a tool is missing.');\n");
 
         var (code, output) = Check("pages");
         Assert.True(code == 0, output);
+        Assert.Contains("Total: 7", output, StringComparison.Ordinal);
         Assert.Contains("not everything was checked", output, StringComparison.Ordinal);
 
         (code, output) = Check("--release", "pages");

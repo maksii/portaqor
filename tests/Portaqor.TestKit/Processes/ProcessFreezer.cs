@@ -29,7 +29,9 @@ internal static partial class ProcessFreezer
     /// </summary>
     public static Process[] Tree(int root)
     {
-        var candidates = Process.GetProcesses().Select(process => (Process: process, Parent: ParentOf(process))).ToList();
+        var parents = OperatingSystem.IsMacOS() ? MacParents() : null;
+        var candidates = Process.GetProcesses().Select(process => (Process: process,
+            Parent: parents is null ? ParentOf(process) : parents.GetValueOrDefault(process.Id))).ToList();
         List<Process> found = [Process.GetProcessById(root)];
         for (var next = 0; next < found.Count; next++)
         {
@@ -39,6 +41,21 @@ internal static partial class ProcessFreezer
         }
         foreach (var (process, _) in candidates.Where(candidate => !found.Contains(candidate.Process))) process.Dispose();
         return [.. found];
+    }
+
+    // macOS has no /proc. Ask for the two numeric columns once, without names or command lines.
+    private static Dictionary<int, int> MacParents()
+    {
+        using var ps = Process.Start(new ProcessStartInfo("/bin/ps", ["-axo", "pid=,ppid="]) { RedirectStandardOutput = true })!;
+        var parents = new Dictionary<int, int>();
+        while (ps.StandardOutput.ReadLine() is { } line)
+        {
+            var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            parents[int.Parse(fields[0], CultureInfo.InvariantCulture)] = int.Parse(fields[1], CultureInfo.InvariantCulture);
+        }
+        ps.WaitForExit();
+        if (ps.ExitCode != 0) throw new InvalidOperationException("ps could not list process parents.");
+        return parents;
     }
 
     /// <summary>Null when it cannot be asked, for example a process of another user.</summary>

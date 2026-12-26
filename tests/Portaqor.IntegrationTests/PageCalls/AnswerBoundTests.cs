@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
-using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Portaqor.IntegrationTests.Admin;
@@ -73,7 +72,7 @@ public sealed class AnswerBoundTests(PostgresFixture postgres)
     /// Much more than the web server holds. Some forms are one write, which has a second more for each 32 KB of it, so not larger than a test
     /// can wait for.
     /// </summary>
-    private const int Large = 512 << 10;
+    private static readonly int Large = OperatingSystem.IsMacOS() ? 768 << 10 : 512 << 10;
 
     private static readonly Dictionary<string, Func<IResult>> Forms = new()
     {
@@ -297,18 +296,13 @@ public sealed class AnswerBoundTests(PostgresFixture postgres)
     });
 
     /// <summary>
-    /// No send buffer of the kernel, which else takes much of an answer that nobody reads. And without the minimum data rate of Kestrel, which
+    /// A small send buffer, so the kernel cannot take the whole answer. And without the minimum data rate of Kestrel, which
     /// breaks off some answers of HTTP/1.1 by itself, so that only the bound of the product is seen here.
     /// </summary>
     private static void SmallSendBuffer(IServiceCollection services)
     {
         services.Configure<KestrelServerOptions>(options => options.Limits.MinResponseDataRate = null);
-        services.Configure<SocketTransportOptions>(options => options.CreateBoundListenSocket = endpoint =>
-        {
-            var listening = SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint);
-            listening.SendBufferSize = 0;
-            return listening;
-        });
+        Product.SmallSendBuffer(services);
     }
 
     private static int BrokenOff(Product product) => product.Logs.ToString()!.Split("did not read").Length - 1;
@@ -343,8 +337,13 @@ public sealed class AnswerBoundTests(PostgresFixture postgres)
                     return;
                 }
 
-                // More than the web server holds, and little enough that all of them together have room.
-                if (http.Features.Get<IHttpResponseBodyFeature>() is AnswerBody) await http.Response.Body.WriteAsync(new byte[150_000], http.RequestAborted);
+                // Keep each write small enough for all endpoints to have room together. The Mac loopback buffers several writes.
+                if (http.Features.Get<IHttpResponseBodyFeature>() is AnswerBody)
+                {
+                    var block = new byte[150_000];
+                    var writes = OperatingSystem.IsMacOS() ? 5 : 1;
+                    for (var i = 0; i < writes; i++) await http.Response.Body.WriteAsync(block, http.RequestAborted);
+                }
             });
             next(app);
         };
