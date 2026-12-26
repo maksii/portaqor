@@ -102,6 +102,9 @@ internal interface IDataverseConnection
 /// </remarks>
 internal interface IApplicationConnection
 {
+    /// <summary>Other internal requests in this lane are waiting for capacity and further requests may still queue.</summary>
+    bool HasQueue(EnvironmentRuntime environment, DataversePurpose purpose) => false;
+
     /// <summary>All rows of a query, read to the end. A page that fails fails the whole call.</summary>
     Task<IReadOnlyList<Row>> QueryAsync(EnvironmentRuntime environment, FetchQuery query, DataversePurpose purpose, CancellationToken cancellationToken);
 
