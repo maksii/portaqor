@@ -200,14 +200,29 @@ internal sealed class CheckedList(IDataverseConnection connection, IAccessContro
     /// <summary>The oldest decision for another page of a long list.</summary>
     private static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
 
-    public async Task<Page<T>> QueryAsync<T>(FetchQuery query, PageRequest page, CancellationToken cancellationToken) where T : class
+    public async Task<Page<T>> QueryAsync<T>(FetchQuery query, PageRequest page, CancellationToken cancellationToken) where T : class =>
+        (await ReadPageAsync<T>(query, page, cancellationToken)).Page;
+
+    private async Task<(Page<T> Page, RowAccess Access)> ReadPageAsync<T>(FetchQuery query, PageRequest page, CancellationToken cancellationToken) where T : class
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(page);
-        await call.Gate.PassAsync(cancellationToken);
-        var allowed = call.Decision?.Access ?? throw new PortaqorException(ErrorCode.Denied, $"{call.Name} has no decision about rows.");
-        var rows = await connection.QueryAsync(call, allowed, WriteReport.RulesOf(call), query.ForResult<T>(), page, cancellationToken);
-        return new Page<T>([.. rows.Items.Select(RowMapper<T>.Read)], rows.NextToken);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await call.Gate.PassAsync(cancellationToken);
+            var allowed = call.Decision?.Access ?? throw new PortaqorException(ErrorCode.Denied, $"{call.Name} has no decision about rows.");
+            var rows = await connection.QueryAsync(call, allowed, WriteReport.RulesOf(call), query.ForResult<T>(), page, cancellationToken);
+
+            // Traverse can hold the gate or replace the filter during the read. Discard an obsolete answer before calling consumer constructors.
+            await call.Gate.PassAsync(cancellationToken);
+            if (!StillAllowed(allowed)) continue;
+            var result = new Page<T>([.. rows.Items.Select(RowMapper<T>.Read)], rows.NextToken);
+            await call.Gate.PassAsync(cancellationToken);
+            if (!StillAllowed(allowed)) throw AccessChanged();
+            return (result, allowed);
+        }
+
+        throw AccessChanged();
     }
 
     public async IAsyncEnumerable<T> QueryAllAsync<T>(FetchQuery query, [EnumeratorCancellation] CancellationToken cancellationToken) where T : class
@@ -223,12 +238,34 @@ internal sealed class CheckedList(IDataverseConnection connection, IAccessContro
                 call.Renew(await access.DecideAsync(request, cancellationToken));
             }
 
-            var page = await QueryAsync<T>(query, new PageRequest(token, 500), cancellationToken);
-            foreach (var row in page.Items) yield return row;
+            var (page, allowed) = await ReadPageAsync<T>(query, new PageRequest(token, 500), cancellationToken);
+            foreach (var row in page.Items)
+            {
+                // Once a row has been handed out, replaying the page could duplicate or skip rows.
+                await call.Gate.PassAsync(cancellationToken);
+                if (!StillAllowed(allowed)) throw AccessChanged();
+                yield return row;
+            }
+
             token = page.NextToken;
         }
         while (token is not null);
     }
+
+    private bool StillAllowed(RowAccess previous)
+    {
+        var current = call.Decision?.Access;
+        if (ReferenceEquals(previous, current)) return true;
+        return (previous, current) switch
+        {
+            (RowAccess.Application a, RowAccess.Application b) => a.Where.Key == b.Where.Key,
+            (RowAccess.Mapped a, RowAccess.Mapped b) => a.User == b.User && a.Where.Key == b.Where.Key && a.Beside.Key == b.Beside.Key,
+            (RowAccess.Refused, RowAccess.Refused) => true,
+            _ => false,
+        };
+    }
+
+    private static PortaqorException AccessChanged() => new(ErrorCode.Unavailable, "Access changed while reading a list.");
 }
 
 /// <summary>New rows of the declared table.</summary>
