@@ -222,6 +222,11 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
         var wrongIssuer = _portal.Create(new PortalContact(reviewer)).With(t => t.Claims["iss"] = "other.example.test").Sign();
         var wrongAudience = _portal.Create(new PortalContact(reviewer)).With(t => (t.Claims["aud"], t.Claims["appid"]) = ("other-client", "other-client")).Sign();
 
+        // After readiness the PostgreSQL listener invalidates the startup permission snapshot.
+        // Wait for the second site read before measuring requests made by the preview endpoint.
+        await Eventually.TrueAsync(() => _dataverse.Requests.All.Count(request =>
+            request.Finished.IsCompleted && request.Parts.Any(part => part.Table == "adx_website")) >= 2,
+            TimeSpan.FromSeconds(30), "the first site permission refresh");
         _dataverse.Requests.Clear();
         await PreviewAsync(null, HttpStatusCode.Unauthorized);
         await PreviewAsync(refused, HttpStatusCode.Unauthorized);
