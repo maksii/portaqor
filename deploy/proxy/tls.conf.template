@@ -1,3 +1,10 @@
+# Each worker keeps up to 256 idle connections to the host. Opening a new connection for each call in a burst can exhaust the local ports
+# while the old connections are still in TIME_WAIT. Active requests and streams do not count towards this pool.
+upstream portaqor_host {
+    server ${PROXY_UPSTREAM};
+    keepalive 256;
+}
+
 # One address cannot take every connection: at most 1,000 requests of it are served at a time, streams included, and a connection that has not
 # said what it wants is closed soon. Over HTTP/2 each request that runs counts, not each connection.
 limit_conn_zone $binary_remote_addr zone=per_address:10m;
@@ -23,7 +30,7 @@ server {
     client_max_body_size 0;
 
     location / {
-        proxy_pass http://${PROXY_UPSTREAM};
+        proxy_pass http://portaqor_host;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $http_host;

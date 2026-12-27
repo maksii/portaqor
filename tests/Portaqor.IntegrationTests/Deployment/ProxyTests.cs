@@ -68,6 +68,44 @@ public sealed class ProxyTests : IDisposable
         Assert.Equal("127.0.0.1:8443|https|HTTP/1.1|2", answer);
     }
 
+    /// <summary>Reusing just a few connections still burns through local ports when calls arrive in bursts.</summary>
+    [Fact]
+    public async Task The_TLS_proxy_reuses_connections_to_the_host_without_reusing_request_headers()
+    {
+        if (!await PostgresServer.IsDockerAvailableAsync()) Requirement.Missing("Docker does not run, so there is no proxy.");
+        // The second server identifies the connection it received each request on. For the burst it answers gradually, so that
+        // the proxy needs many connections to the host at once, even on a fast machine.
+        var echo = Path.Combine(_folder, "echo.conf");
+        await File.WriteAllTextAsync(echo, """
+            limit_req_zone $binary_remote_addr zone=slow:1m rate=20r/s;
+            server {
+                listen 127.0.0.1:9000;
+                location / { return 200 "$connection|$uri|$http_cookie|$http_x_caller|$http_x_forwarded_for\n"; }
+                location /burst/ { limit_req zone=slow burst=120; empty_gif; }
+            }
+            """, TestContext.Current.CancellationToken);
+        await StartAsync(isSingleHost: true, upstream: "127.0.0.1:9000", "-v", $"{echo}:/etc/nginx/conf.d/echo.conf:ro");
+
+        const string Address = "https://127.0.0.1:8443";
+        var answer = await Task.Run(() => Succeed([
+            "exec", _container, "curl", "-fsk", "--http2", "-H", "Cookie: test=one", "-H", "X-Caller: one", "-H", "X-Forwarded-For: 192.0.2.1", $"{Address}/first",
+            "--next", "-fsk", "--http2", "-H", "X-Caller: two", $"{Address}/second",
+        ]), TestContext.Current.CancellationToken);
+        var connection = answer.Split('|')[0];
+        Assert.NotEmpty(connection);
+        Assert.Equal($"{connection}|/first|test=one|one|127.0.0.1\n{connection}|/second||two|127.0.0.1", answer);
+
+        var statuses = await Task.Run(() => Succeed([
+            "exec", _container, "curl", "-sk", "--http2", "--parallel", "--parallel-max", "120", "-o", "/dev/null", "-w", "%{http_code}", $"{Address}/burst/[1-120]",
+        ]), TestContext.Current.CancellationToken);
+        Assert.Equal(string.Concat(Enumerable.Repeat("200", 120)), statuses);
+        // The callers have gone. Count established sockets to 127.0.0.1:9000, excluding those in TIME_WAIT. Even if the two
+        // workers split the burst evenly, a pool of 32 per worker could keep only 64 connections between them.
+        var sockets = Succeed(["exec", _container, "cat", "/proc/net/tcp"]);
+        var idle = sockets.Split('\n').Count(line => line.Contains(" 0100007F:2328 01 ", StringComparison.Ordinal));
+        Assert.True(idle > 64, $"Only {idle} connections to the host were kept for the next burst.");
+    }
+
     /// <summary>
     /// The host bounds what waits for a caller. A proxy that keeps a large answer for a slow caller, in memory or in a file, takes it from the
     /// host at once, and the host has no bound on it any more.
