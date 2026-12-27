@@ -9,6 +9,12 @@ upstream portaqor_host {
 # said what it wants is closed soon. Over HTTP/2 each request that runs counts, not each connection.
 limit_conn_zone $binary_remote_addr zone=per_address:10m;
 
+# Give a caller turned away here time to retry. A response from the host keeps its own headers.
+map $limit_conn_status $address_retry_after {
+    default "";
+    REJECTED 5;
+}
+
 server {
     listen ${PROXY_PORT} ssl;
     ${PROXY_LISTEN_IPV6}
@@ -25,6 +31,7 @@ server {
     client_header_timeout 10s;
     limit_conn per_address 1000;
     limit_conn_status 429;
+    add_header Retry-After $address_retry_after always;
     # No limit here: the product refuses a body that is larger than the call takes, with an answer that the page can read, whatever
     # Portaqor:Files:MaxMb says. Nothing is stored here, because request buffering is off below.
     client_max_body_size 0;
