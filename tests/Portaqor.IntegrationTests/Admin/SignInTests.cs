@@ -54,6 +54,45 @@ public sealed class SignInTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Changing_the_staff_tenant_invalidates_existing_sessions()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        await site.Source.ExecuteAsync("UPDATE portaqor.staff_session SET tenant_id = $1", Guid.NewGuid());
+
+        Assert.Equal(HttpStatusCode.Redirect, (await browser.GetAsync("/admin")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await browser.PostAsync("/admin/api/sign-out")).Status);
+        Assert.Equal(1, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.staff_session"));
+    }
+
+    [Fact]
+    public async Task Signing_out_while_the_role_is_checked_ends_access_to_the_page()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var other = site.Browser();
+        other.Session = browser.Session;
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(6));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        site.Dataverse.Faults.Add(Fault.Until(resume.Task), request =>
+            (request.Table == "systemuser" || request.Parts.Any(part => part.Table == "systemuser")) && started.TrySetResult(), times: 1);
+
+        var page = browser.GetAsync("/admin");
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            Assert.Equal(HttpStatusCode.OK, (await other.PostAsync("/admin/api/sign-out")).Status);
+        }
+        finally
+        {
+            resume.SetResult();
+        }
+
+        Assert.Equal(HttpStatusCode.Redirect, (await page).StatusCode);
+    }
+
+    [Fact]
     public async Task A_new_sign_in_replaces_the_session_and_signing_out_ends_it_everywhere()
     {
         await using var site = await StaffSite.StartAsync(postgres);

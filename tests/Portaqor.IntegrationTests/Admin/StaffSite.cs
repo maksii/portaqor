@@ -115,6 +115,7 @@ internal sealed class StaffSite : IAsyncDisposable
         portaqor.Operation<Note, Note>("case.update").WithoutRecord("A sample.").Allow(Rule.SignedIn()).Handle((_, input, _) => Task.FromResult(input));
         portaqor.Operation<Note, Note>("case.archive").WithoutRecord("A sample that no visitor may call.").Allow(Rule.Systems()).Handle((_, input, _) => Task.FromResult(input));
         portaqor.Job<Note, None>("import").WithoutRecord("A sample.").Allow(Rule.Any(Rule.SignedIn(), Rule.Systems())).Resubmittable().Handle((_, _, _) => Task.FromResult(None.Value));
+        portaqor.Job<None, None>("profile").OnRecord("contact", _ => StoredWorld.Contact, Privilege.Read).Allow(Rule.SignedIn()).Resubmittable().Handle((_, _, _) => Task.FromResult(None.Value));
         portaqor.Schedule("nightly", "0 2 * * *", "Europe/Berlin").OnSites("customers").Starts("import", new Note("all"));
         portaqor.Webhook<OrderChanged>("order.changed");
     }

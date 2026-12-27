@@ -55,6 +55,84 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.OK, (await later.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 })).Status);
     }
 
+    [Theory]
+    [InlineData(61, HttpStatusCode.ServiceUnavailable)]
+    [InlineData(6, HttpStatusCode.OK)]
+    public async Task A_failed_role_check_uses_the_current_role_and_its_age(int minutes, HttpStatusCode expected)
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(59));
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = PauseUserLookupAsync(site, resume.Task);
+        site.Dataverse.Faults.Add(Fault.Error(403, "0x80040220", "Cannot read roles."), request => request.Address.Contains("RetrieveAadUserRoles", StringComparison.Ordinal));
+
+        var page = browser.OpenAsync("/admin");
+        try
+        {
+            await started.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await site.Source.ExecuteAsync("UPDATE portaqor.staff_session SET role = 'viewer', role_checked_at = now() - $1", TimeSpan.FromMinutes(minutes));
+        }
+        finally
+        {
+            resume.SetResult();
+        }
+
+        var (status, _, text) = await page;
+        Assert.Equal(expected, status);
+        if (status is HttpStatusCode.OK)
+        {
+            Assert.Contains("Viewer", text, StringComparison.Ordinal);
+            Assert.Contains("nothing can be changed right now", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_delayed_admin_answer_cannot_restore_a_role_another_instance_already_changed()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        await using var second = await site.Product.StartAnotherAsync();
+        var other = site.Browser(second);
+        other.Session = browser.Session;
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(6));
+
+        // The first instance already has the admin role but still waits for the enabled user.
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = PauseUserLookupAsync(site, resume.Task);
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        site.Dataverse.Faults.Add(Fault.ChangedBody(body =>
+        {
+            read.SetResult();
+            return body;
+        }), request => request.Address.Contains("RetrieveAadUserRoles", StringComparison.Ordinal), times: 1);
+
+        var page = browser.OpenAsync("/admin");
+        try
+        {
+            await Task.WhenAll(started, read.Task).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            var user = site.Dataverse.Rows("systemuser").Single(row => row["azureactivedirectoryobjectid"] is Guid id && id == StaffSite.Ana.ObjectId).Id;
+            site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Admin").Id);
+            site.Dataverse.Link("systemuserroles_association", user, site.Dataverse.Role("Portaqor Viewer").Id);
+            Assert.Contains("Viewer", (await other.OpenAsync("/admin")).Text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            resume.SetResult();
+        }
+
+        Assert.Contains("Viewer", (await page).Text, StringComparison.Ordinal);
+        Assert.Equal("viewer", await site.Source.ScalarAsync<string>("SELECT role FROM portaqor.staff_session"));
+    }
+
+    private static Task PauseUserLookupAsync(StaffSite site, Task resume)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        site.Dataverse.Faults.Add(Fault.Until(resume), request =>
+            (request.Table == "systemuser" || request.Parts.Any(part => part.Table == "systemuser")) && started.TrySetResult(), times: 1);
+        return started.Task;
+    }
+
     /// <summary>Ending a session needs the database only. Somebody who leaves a shared computer must be able to, whatever else is away.</summary>
     [Fact]
     public async Task Staff_can_sign_out_however_long_dataverse_is_away()
