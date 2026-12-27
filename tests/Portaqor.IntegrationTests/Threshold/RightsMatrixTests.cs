@@ -13,10 +13,10 @@ using Reference = Portaqor.TestKit.Reference;
 namespace Portaqor.IntegrationTests.Threshold;
 
 /// <summary>
-/// Every kind of work on a row and on a job about it under every kind of rule, on every permission model: the entitled contact may, a stranger may
-/// not. A new rule or model belongs in this table.
+/// Row and job access under every kind of rule on every permission model, for contacts and for system callers.
+/// A new rule or model belongs in this table.
 /// </summary>
-/// <remarks>Public registrations take only custom rules (PublicTests), and the file operations are in the note tests.</remarks>
+/// <remarks>PublicTests covers visitor access through custom rules. The note tests cover file operations.</remarks>
 public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
 {
     private const string Path = "mine";
@@ -42,21 +42,28 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         ["anyBaselineCustom"] = Rule.Any(Rule.Baseline(), Rule.Custom<Evaluator>()),
     };
 
+    private static readonly Dictionary<string, Rule> SystemKinds = new()
+    {
+        ["systems"] = Rule.Systems(),
+        ["callers"] = Rule.Callers("warehouse", "billing"),
+    };
+
     /// <summary>Site of each permission model.</summary>
     private static readonly string[] Sites = ["standard", "application", "portaluser"];
 
-    public static TheoryData<string, string> Cells
-    {
-        get
-        {
-            var cells = new TheoryData<string, string>();
-            foreach (var site in Sites)
-            {
-                foreach (var kind in Kinds.Keys) cells.Add(site, kind);
-            }
+    public static TheoryData<string, string> Cells => CellsFor(Kinds.Keys);
 
-            return cells;
+    public static TheoryData<string, string> SystemCells => CellsFor(SystemKinds.Keys);
+
+    private static TheoryData<string, string> CellsFor(IEnumerable<string> kinds)
+    {
+        var cells = new TheoryData<string, string>();
+        foreach (var site in Sites)
+        {
+            foreach (var kind in kinds) cells.Add(site, kind);
         }
+
+        return cells;
     }
 
     public async ValueTask InitializeAsync()
@@ -75,6 +82,10 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
                     p.Job<RowInput, Answer>($"own-{key}").OnRecord("smp_case", input => input.Id, Privilege.Write).Allow(rule).Input<Note>("go").OnSites(Sites)
                         .Handle((_, _, _) => Task.FromResult(new Answer("")));
                 }
+
+                foreach (var (name, rule) in SystemKinds)
+                    p.Job<RowInput, Answer>(name).OnRecord("smp_case", input => input.Id, Privilege.Write).Allow(rule).Writes("smp_title").OnSites(Sites)
+                        .Handle((_, _, _) => Task.FromResult(new Answer("")));
             },
             [
                 new PortalPlan("standard"),
@@ -132,13 +143,41 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
     [Fact]
     public void Every_kind_of_rule_and_of_site_is_in_the_table()
     {
-        // Systems: RuleTests. Owner: only for jobs, asked in the jobs without rules of their own.
-        Rule[] elsewhere = [Rule.Systems(), Rule.Owner()];
+        // Jobs without their own watch, cancel and input rules use Owner.
         Assert.Equal(
             typeof(Rule).Assembly.GetTypes().Where(type => type.IsSubclassOf(typeof(Rule))).Select(type => type.Name).Order(),
-            Kinds.Values.Concat(elsewhere).Select(rule => rule.GetType().Name).Distinct().Order());
+            Kinds.Values.Concat(SystemKinds.Values).Append(Rule.Owner()).Select(rule => rule.GetType().Name).Distinct().Order());
         Assert.Equal(["Standard", "Enhanced"], Enum.GetNames<PermissionModel>());
         Assert.Equal(["Application", "PortalUser"], Enum.GetNames<ActAs>());
+    }
+
+    [Theory]
+    [MemberData(nameof(SystemCells))]
+    public async Task Only_an_allowed_system_or_schedule_may_work_on_the_row(string site, string kind)
+    {
+        var job = _world.Get<Registrations>().Jobs[kind];
+        var access = _world.Get<AttemptAccess>();
+        var input = new RowInput(Case(_ada));
+        var row = new RowReference("smp_case", input.Id);
+        await CheckAsync(new Originator(OriginatorKind.System, Name: "warehouse"), true);
+        await CheckAsync(new Originator(OriginatorKind.System, Name: "billing"), true);
+        await CheckAsync(new Originator(OriginatorKind.System, Name: "other"), kind == "systems");
+        await CheckAsync(new Originator(OriginatorKind.Schedule, Name: "warehouse"), kind == "systems");
+        await CheckAsync(new Originator(OriginatorKind.Contact, _ada), false);
+        await CheckAsync(new Originator(OriginatorKind.Visitor), false);
+
+        async Task CheckAsync(Originator who, bool allowed)
+        {
+            var call = _world.Call(kind, null, input, site, CallKind.Job, who);
+            var decision = await access.DecideAsync(call, job, input, row, fresh: true, AccessWorld.Token);
+            Assert.Equal(allowed, decision.IsAllowed);
+            if (!allowed) return;
+            call.Allow(decision);
+            Assert.Equal(input.Id, call.Row!.Id);
+            var change = await _world.Access.CheckUpdateAsync(call, job.Data, call.Row, RowValues.From(new { smp_title = "changed" }), AccessWorld.Token);
+            Assert.IsType<RowAccess.Application>(change.Row.Access);
+            Assert.True((await access.DecideAgainAsync(call, job, input, row, AccessWorld.Token)).IsAllowed);
+        }
     }
 
     [Theory]

@@ -72,7 +72,8 @@ public sealed class RuleTests : IAsyncLifetime
 
     [Fact]
     public void There_is_no_negation_in_the_public_API() =>
-        Assert.Equal(["Advised", "All", "Any", "Baseline", "Custom", "Owner", "Path", "Roles", "SignedIn", "Systems"], typeof(Rule).GetMethods().Where(method => method.IsStatic).Select(method => method.Name).Order());
+        Assert.Equal(["Advised", "All", "Any", "Baseline", "Callers", "Custom", "Owner", "Path", "Roles", "SignedIn", "Systems"],
+            typeof(Rule).GetMethods().Where(method => method.IsStatic).Select(method => method.Name).Order());
 
     [Fact]
     public async Task An_evaluator_works_alone_and_combined()
@@ -165,7 +166,7 @@ public sealed class RuleTests : IAsyncLifetime
         _site.Permission("for visitors", "smp_case", Scope.Global, Rights.Read, [_site.AnonymousUsers]);
         var custom = Rule.Custom<Evaluator>();
         _evaluator.Gives(AccessAnswer.Deny("wrong postcode"));
-        foreach (var rule in new[] { Rule.Baseline(), Rule.SignedIn(), Rule.Roles("Agent"), Rule.Roles("Anonymous Users"), Rule.Owner(), Rule.Systems(), custom })
+        foreach (var rule in new[] { Rule.Baseline(), Rule.SignedIn(), Rule.Roles("Agent"), Rule.Roles("Anonymous Users"), Rule.Owner(), Rule.Systems(), Rule.Callers("warehouse"), custom })
         {
             Assert.False(await _world.MayAsync(Privilege.Read, null, _mine, rule));
             Assert.False(await _world.MayAsync(Privilege.Read, null, _mine, Rule.Any(rule, custom)));
@@ -187,6 +188,10 @@ public sealed class RuleTests : IAsyncLifetime
         Assert.True(await MayAsync(Rule.Systems(), system));
         Assert.True(await MayAsync(Rule.Systems(), new Originator(OriginatorKind.Schedule, Name: "night")));
         Assert.False(await MayAsync(Rule.Systems(), new Originator(OriginatorKind.Contact, _ada)));
+        var warehouse = Rule.Callers("warehouse");
+        Assert.True(await MayAsync(Rule.All(Rule.Systems(), warehouse), system));
+        Assert.False(await MayAsync(warehouse, system with { Name = "Warehouse" }));
+        Assert.False(await MayAsync(warehouse, new Originator(OriginatorKind.Schedule, Name: "warehouse")));
         Assert.False(await MayAsync(Rule.SignedIn(), system));
         Assert.False(await MayAsync(Rule.Baseline(), system));
         Assert.False(await MayAsync(Rule.Owner(), system));

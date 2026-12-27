@@ -99,9 +99,31 @@ public sealed class RegistrationTests
 
         Assert.NotEmpty(problems);
         Assert.All(problems, problem => Assert.StartsWith("operation a: ", problem, StringComparison.Ordinal));
+        if (name != "owner") Assert.Contains("Callers", Assert.Single(problems), StringComparison.Ordinal);
     }
 
     public static TheoryData<string> RulesForSignedIn() => ["baseline", "roles", "signed-in", "owner"];
+
+    [Fact]
+    public void Named_callers_can_share_a_public_job_that_still_needs_a_custom_rule_for_visitors()
+    {
+        static void Register(PortaqorBuilder p, Rule rule) => p.Job<None, None>("report").WithoutRecord("test").Allow(rule)
+            .StartableByPages().Public(Limits, _ => "x").Handle(Nothing);
+
+        var caller = Rule.Callers("warehouse");
+        TestModel.Valid(p => Register(p, Rule.Any(caller, Rule.Custom<Evaluator>())));
+        Assert.Contains("needs a Custom", TestModel.OneProblem(p => Register(p, caller)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_list_job_can_use_a_named_caller_rule_without_a_single_record()
+    {
+        static void Register(PortaqorBuilder p, Rule watch) => p.Job<None, None>("report").OnList("smp_case").Allow(Rule.Systems())
+            .Watch(watch).Handle((_, _, _) => Task.FromResult(None.Value));
+
+        TestModel.Valid(p => Register(p, Rule.Callers("warehouse")));
+        Assert.Contains("Callers", TestModel.OneProblem(p => Register(p, Rule.Baseline())), StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Owner_is_possible_only_for_an_existing_job()

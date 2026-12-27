@@ -213,7 +213,7 @@ internal sealed partial class RegistrationsBuilder
     {
         if (rule is null) return;
         if (draft.Target is TargetKind.List or TargetKind.Create && (rule.Contains<BaselineRule>() || rule.Contains<PathRule>()))
-            _problems.Add($"{label}: Baseline and Path need one record, and this job has none. Use Owner, Roles, SignedIn, Systems or Custom.");
+            _problems.Add($"{label}: Baseline and Path need one record, and this job has none. Use Owner, Roles, SignedIn, Systems, Callers or Custom.");
         else RuleFits(label, rule, draft.Target ?? TargetKind.None, draft.Table, ownerAllowed: true);
     }
 
@@ -306,7 +306,7 @@ internal sealed partial class RegistrationsBuilder
         {
             RuleFits(label, rule, target, draft.Table);
             if (draft.PublicLimits is not null && rule.SelfAndParts().Any(part => part is BaselineRule or PathRule or RolesRule or SignedInRule))
-                _problems.Add($"{label}: a public registration can use only Custom and Systems rules, because nothing is known about a visitor.");
+                _problems.Add($"{label}: a public registration can use only Custom, Systems and Callers rules, because nothing is known about a visitor.");
             if (draft.PublicLimits is not null && !rule.Contains<CustomRule>()) _problems.Add($"{label}: a public registration needs a Custom rule.");
         }
 
