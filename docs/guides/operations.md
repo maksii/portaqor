@@ -122,14 +122,24 @@ After changing settings or portal keys, restart one instance at a time.
 
 ## Under load
 
-Add instances before the CPU saturates. If Dataverse cannot keep up, Portaqor returns 503 with
-`Retry-After`. Check the [Dataverse limits](../performance.md) before adding more workers.
+Limit request rates and open connections at the proxy. Add instances before the CPU saturates.
+Test peak traffic with one instance offline. The remaining instances need room for both calls and
+reconnecting live streams. Dataverse throttling can also cause 503 responses. Check the
+[Dataverse limits](../performance.md#size-your-deployment) before adding workers.
 
-By default the connection limit is one per 96 KiB available to the .NET runtime, with a minimum of 1,024.
-Half serve requests, including live streams. For example, if the runtime can use 768 MiB of a 1 GiB
-container, 4,096 connections can serve requests. Reserve room for calls by setting
-`Portaqor:Live:StreamsPerInstance` below that number (default 5,000). Allow 10 seconds for health
-checks and several consecutive failures before restarting an instance.
+By default, Portaqor sets the Kestrel connection limit to one per 96 KiB available to the .NET runtime,
+with a minimum of 1,024 connections. Half can serve requests. For example, if the runtime can use
+768 MiB of a 1 GiB container, that gives 8,192 connections in total and 4,096 for requests.
+
+Set `Portaqor:Live:StreamsPerInstance` to at most three quarters of the connections that serve requests.
+In this example, set it to 3,072 or less to leave at least 1,024 for calls. The default of 5,000
+triggers a startup warning here. Portaqor leaves the setting unchanged.
+
+Watch `portaqor.connections.refused` and dropped connections at the proxy. When all 4,096 connections
+for requests are in use, a new plain HTTP/1.x connection to Kestrel can receive 503 with `Retry-After`.
+Portaqor closes new TLS and HTTP/2 connections without a response. Above the total limit, Kestrel drops
+new connections. Respect `Retry-After` when retrying a call.
+Allow 10 seconds for health checks and several consecutive failures before restarting an instance.
 
 ## When something is down
 
