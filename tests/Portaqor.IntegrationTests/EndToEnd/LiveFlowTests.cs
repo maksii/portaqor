@@ -19,6 +19,7 @@ public sealed class LiveFlowTests(PostgresFixture postgres)
             Register = p => p.Add<Sample.Cases.CaseModule>(),
         });
         var second = await world.AddInstanceAsync();
+        await EchoWorld.IsReadingAsync(second);
         await using var list = await world.OpenAsync(Ada, cases: [OfBram]);
         var viewers = new { caseId = OfBram };
         Assert.Equal(0, await CountAsync());
