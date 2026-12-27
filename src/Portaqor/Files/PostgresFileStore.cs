@@ -216,13 +216,14 @@ internal sealed class PostgresFileStore(IDatabase database) : ITemporaryFileStor
     private sealed class PieceStream(PostgresFileStore store, short slot, Guid id, int pieces) : ForwardStream
     {
         // Not from a pool: whoever disposes the stream during a read would give away an array that is still written to.
-        private readonly byte[] _buffer = GC.AllocateUninitializedArray<byte>(PieceSize);
+        private byte[] _buffer = [];
         private int _next;
         private int _position;
         private int _length;
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            if (buffer.IsEmpty) return 0;
             if (_position == _length && _next < pieces)
             {
                 (_position, _length) = (0, 0);
@@ -238,14 +239,17 @@ internal sealed class PostgresFileStore(IDatabase database) : ITemporaryFileStor
 
         private async Task<int> ReadPieceAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
         {
-            await using var command = new NpgsqlCommand($"SELECT bytes FROM {Table(slot)} WHERE file_id = $1 AND number = $2", connection)
+            await using var command = new NpgsqlCommand($"SELECT octet_length(bytes), bytes FROM {Table(slot)} WHERE file_id = $1 AND number = $2", connection)
             {
                 Parameters = { Id(id), new NpgsqlParameter<int> { TypedValue = _next } },
             };
             await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess | CommandBehavior.SingleRow, cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return 0;
-            await using var bytes = await reader.GetStreamAsync(0, cancellationToken);
-            return await bytes.ReadAtLeastAsync(_buffer, PieceSize, throwOnEndOfStream: false, cancellationToken);
+            // A longer piece must not pass verification just because its first 512 KB still match.
+            var length = Math.Min(reader.GetInt32(0), PieceSize + 1);
+            if (_buffer.Length < length) _buffer = GC.AllocateUninitializedArray<byte>(length);
+            await using var bytes = await reader.GetStreamAsync(1, cancellationToken);
+            return await bytes.ReadAtLeastAsync(_buffer.AsMemory(0, length), length, throwOnEndOfStream: false, cancellationToken);
         }
     }
 }

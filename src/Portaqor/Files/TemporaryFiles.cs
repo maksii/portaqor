@@ -123,7 +123,8 @@ internal sealed partial class TemporaryFiles(
     public async Task MarkCleanAsync(Guid id, CancellationToken cancellationToken)
     {
         var isMarked = await ChangeAsync(
-            "UPDATE portaqor.temporary_file SET scan = 'clean' WHERE id = $1 AND scan IN ('pending', 'clean') RETURNING id", [PostgresFileStore.Id(id)], cancellationToken);
+            "UPDATE portaqor.temporary_file SET scan = 'clean' WHERE id = $1 AND scan IN ('pending', 'clean') AND delete_after > now() RETURNING id",
+            [PostgresFileStore.Id(id)], cancellationToken);
         if (!isMarked) throw new PortaqorException(ErrorCode.Unavailable, "A temporary file ended while it was scanned.");
     }
 
@@ -157,8 +158,16 @@ internal sealed partial class TemporaryFiles(
     /// <param name="file">From <see cref="FindAsync"/> or just stored.</param>
     /// <param name="lost">Makes the exception when the content turns out to be incomplete.</param>
     /// <param name="cancellationToken">Ends waiting.</param>
-    public async Task<Stream?> OpenAsync(StoredContent file, Func<Exception> lost, CancellationToken cancellationToken) =>
-        await (file.Slot is null ? store : slots).OpenReadAsync(file.Id, cancellationToken) is { } content ? new VerifiedStream(content, file.Size, file.Hash, lost) : null;
+    public async Task<Stream?> OpenAsync(StoredContent file, Func<Exception> lost, CancellationToken cancellationToken)
+    {
+        // The built-in store checks expiry on every open. A replacement knows only the ID and may still have the bytes until the next sweep.
+        if (file.Slot is null && (UsesSlots || !await QueryAsync(
+            "SELECT 1 FROM portaqor.temporary_file WHERE id = $1 AND slot IS NULL AND completed_at IS NOT NULL AND delete_after > now()",
+            [PostgresFileStore.Id(file.Id)], reader => reader.ReadAsync(cancellationToken), cancellationToken))) return null;
+
+        var content = await (file.Slot is null ? store : slots).OpenReadAsync(file.Id, cancellationToken);
+        return content is null ? null : new VerifiedStream(content, file.Size, file.Hash, lost);
+    }
 
     /// <summary>
     /// Ends a file at once and deletes its content. It never throws: what does not work now is done by the sweep.
