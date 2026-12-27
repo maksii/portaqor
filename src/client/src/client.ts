@@ -138,11 +138,10 @@ export class Client extends EventTarget {
     limits.signal?.throwIfAborted();
     this.#transport.validateKey(key);
     const request: Request = { path: `/jobs/${checkName(type)}`, json: encodeInput(input ?? {}), key, file };
-    const save = remember === undefined ? undefined : this.#saved.starting(remember);
+    const save = remember === undefined ? undefined : this.#saved.starting(remember, key);
     let start: { type: string; key: string } | undefined;
     if (save) request.sending = key => {
-      start = { type, key };
-      save(undefined, start);
+      start = save(undefined, { type, key });
     };
     let job: Job<TResult> | undefined;
     try {

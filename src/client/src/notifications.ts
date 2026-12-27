@@ -199,7 +199,7 @@ export class Notifications {
     this.#running.set(id, lease);
     this.#leases.set(lease, value);
     if (previous) return;
-    void this.#deliver(message).then(success => {
+    void this.#deliver(message, value.expired).then(success => {
       const current = this.#running.get(id)!;
       this.#running.delete(id);
       const pending = this.#leases.get(current);
@@ -210,7 +210,7 @@ export class Notifications {
     });
   }
 
-  async #deliver(message: Message & { deliveryId: string }): Promise<boolean> {
+  async #deliver(message: Message & { deliveryId: string }, expired: () => boolean): Promise<boolean> {
     const { type, scope, key, deliveryId } = message;
     let complete = true;
     const owners = () => {
@@ -234,7 +234,7 @@ export class Notifications {
       if (!seen) this.#seen.set(handler, seen = new Set());
       if (seen.has(deliveryId)) return true;
       // An earlier callback may have moved focus, hidden the page or closed this component.
-      if (!this.#eligible() || this.#paused || this.#offline || (signal.aborted && !owners().has(handler))) return false;
+      if (expired() || !this.#eligible() || this.#paused || this.#offline || (signal.aborted && !owners().has(handler))) return false;
       try {
         const result: unknown = handler(structuredClone(message));
         if (result) {

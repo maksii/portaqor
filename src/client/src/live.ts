@@ -474,6 +474,8 @@ export class Live {
       if (followed) {
         this.#release(follower, id);
         tell(follower, 'onRefused', [{ ...topic }]);
+        // Pending deliveries must recheck their owners even when this view keeps other scopes.
+        if (follower.ready && !('job' in topic)) this.#subscribe(follower, true);
         if (!follower.messages && follower.jobs.size + follower.scopes.size === 0) {
           this.#remove(follower);
         }
@@ -504,10 +506,16 @@ export class Live {
     const first = !follower.ready;
     follower.ready = true;
     tell(follower, 'onReady');
-    if (first && follower.notifications.length && !follower.closed.signal.aborted) {
-      this.#host.subscribe?.(follower.notifications, () => [...follower.scopes.values()], follower.handlers, follower.closed.signal);
-    }
+    if (first) this.#subscribe(follower);
     this.#readJobs(follower, true);
+  }
+
+  #subscribe(follower: Follower, replace = false): void {
+    const { notifications, closed, scopes, handlers } = follower;
+    if (!notifications.length || closed.signal.aborted) return;
+    if (replace) follower.closed = new AbortController();
+    this.#host.subscribe?.(notifications, () => [...scopes.values()], handlers, follower.closed.signal);
+    if (replace) closed.abort();
   }
 
   #deliver(event: unknown, data: Record<string, unknown>): void {

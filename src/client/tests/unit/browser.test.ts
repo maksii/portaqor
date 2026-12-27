@@ -401,3 +401,49 @@ for (const stage of ['lookup', 'display']) {
     assert.deepEqual(settled('acknowledge'), [item.lease]);
   });
 }
+
+test('retrying failed sign-out cleanup cannot clear a replacement account’s badge', async () => {
+  const first = connect();
+  let failed = false;
+  Object.assign(navigator, {
+    async clearAppBadge() {
+      if (!failed) {
+        failed = true;
+        throw new Error('Unavailable');
+      }
+      badges.push('clear');
+    },
+  });
+  const options = { describe, badge: true, native: false, fallback() {}, onEnd() {} };
+  enqueue();
+  const previous = followNotifications(first, topics, options);
+  await until(() => badges.length);
+  first.endSession();
+  await until(() => failed);
+  fake.user = bram;
+  enqueue();
+  const current = followNotifications(connect(), topics, options);
+  await until(() => badges.length === 2);
+  await previous.clearBadge();
+  assert.deepEqual(badges, ['set', 'set']);
+  await current.clearBadge();
+  assert.deepEqual(badges, ['set', 'set', 'clear']);
+});
+
+test('focusing a window can end the session before its click handler runs', async t => {
+  const client = connect();
+  Object.assign(globalThis, { window: { focus() { client.endSession(); } } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  enqueue();
+  let clicks = 0;
+  const binding = followNotifications(client, topics, {
+    describe, onClick() { clicks++; }, fallback: () => assert.fail(), onEnd() {},
+  });
+  await until(() => notices.length);
+  const banner = notices[0]!;
+  banner.dispatchEvent(new Event('show'));
+  await until(() => settled('acknowledge').length);
+  banner.dispatchEvent(new Event('click'));
+  assert.ok(binding.signal.aborted);
+  assert.equal(clicks, 0);
+});

@@ -523,3 +523,39 @@ test('after reaching capacity, busy filters give the next widget a turn', async 
   await until(() => reads().length >= 5);
   assert.deepEqual(reads()[4]?.json.subscriptions[0], { type });
 });
+
+test('a blocking callback cannot dispatch the rest of an expired claim', async t => {
+  const before = Date.now;
+  let elapsed = 0;
+  t.mock.method(Date, 'now', () => before() + elapsed);
+  const items = [make(), make()];
+  const seen: string[] = [];
+  fake.onNotifications = call => reply(call.json.subscriptions ? items.splice(0) : []);
+  const client = connect();
+  client.follow(topics, { onMessage() { seen.push('first'); elapsed += 31_000; } });
+  client.follow(topics, { onMessage() { seen.push('second'); } });
+  await until(() => seen.length);
+  assert.deepEqual(seen, ['first']);
+});
+
+test('refusing one scope releases pending work for it without cancelling the other scopes', async () => {
+  const refused = { ...make(), scope: scope.name, key: scope.key };
+  const allowed = { ...make(), scope: scope.name, key: 'other' };
+  const items = [refused, allowed];
+  fake.onNotifications = call => reply(call.json.subscriptions ? items.splice(0) : [], 1);
+  let started = 0;
+  const gate = hold();
+  connect().follow({ ...topics, scopes: [scope, { ...scope, key: allowed.key }] }, {
+    async onMessage() { started++; await gate.promise; },
+  });
+  await until(() => started === 2);
+  fake.onStream = stream => stream.send('ready', { refused: [0] }, '2');
+  fake.lastStream.end('time');
+  await until(() => actions('renew').includes(allowed.lease));
+  assert.deepEqual(actions('release'), [refused.lease]);
+  assert.deepEqual(actions('renew'), [allowed.lease]);
+  gate.resolve();
+  await until(() => actions('acknowledge').length);
+  assert.deepEqual(actions('acknowledge'), [allowed.lease]);
+  assert.equal(started, 2);
+});

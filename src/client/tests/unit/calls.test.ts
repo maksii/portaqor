@@ -447,3 +447,13 @@ test('a short timeout retries independently while an equal call succeeds and a j
   assert.equal(calls().length, 3);
   assert.equal(new Set(calls().map(call => call.headers['idempotency-key'])).size, 1);
 });
+
+test('an outcome_unknown answer to an automatic retry settles the key for the next intended change', async () => {
+  const client = connect();
+  fake.operations['x'] = answers({ drop: true }, problem(409, 'outcome_unknown'), { json: 1 });
+  await assert.rejects(client.run('x'), fails('outcome_unknown'));
+  assert.equal(await client.run('x'), 1);
+  const keys = fake.calls.map(call => call.headers['idempotency-key']);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[1], keys[2]);
+});

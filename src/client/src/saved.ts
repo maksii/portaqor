@@ -31,9 +31,10 @@ export class SavedJobs {
 
   /**
    * Only the latest start may replace the slot, even if an earlier answer arrives last.
-   * Record its key before dispatch, then finish the turn with a job or release it without an answer.
+   * Before dispatch, return only the new pending start that this call can clear on refusal.
+   * Finish the turn with a job or release it without an answer.
    */
-  starting(name: string): (job?: Job, start?: Start) => void {
+  starting(name: string, explicitKey?: string): (job?: Job, start?: Start) => Start | undefined {
     if (typeof name !== 'string') throw new PortaqorError('invalid', 'A saved job needs a name.');
     this.#starting.get(name)?.();
     const turn = Symbol();
@@ -57,9 +58,15 @@ export class SavedJobs {
       const other = this.#load();
       if (other !== undefined && other !== previous) return;
       if (start) {
-        this.#jobs.set(name, { ...this.#jobs.get(name), start });
+        // A refusal of a retry cannot settle a start that was already pending before this call.
+        const handle = this.#jobs.get(name);
+        if (explicitKey && sameStart(handle?.start, start)) return;
+        this.#jobs.set(name, { ...handle, start });
         this.#save(false);
-      } else if (job) this.#confirm(name, job);
+        return start;
+      }
+      if (job) this.#confirm(name, job);
+      return;
     };
   }
 
@@ -74,7 +81,7 @@ export class SavedJobs {
   /** A lookup may finish after a replacement, a forget or another successful lookup. */
   resolved(name: string, start: Start, job?: Job): void {
     const handle = this.get(name);
-    if (handle?.start?.key !== start.key || handle.start.type !== start.type) return;
+    if (!handle || !sameStart(handle.start, start)) return;
     if (job) this.#confirm(name, job);
     else {
       delete handle.start;
@@ -205,4 +212,8 @@ export class SavedJobs {
     try { this.#onError?.(new PortaqorError(code, 'The saved jobs in this tab could not be used.')); }
     catch (error) { reportError(error); }
   }
+}
+
+function sameStart(previous: Start | undefined, start: Start): boolean {
+  return previous?.key === start.key && previous.type === start.type;
 }

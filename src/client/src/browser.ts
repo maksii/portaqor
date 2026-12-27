@@ -82,6 +82,8 @@ type Active = { message: Message; registration?: ServiceWorkerRegistration; desk
 
 // Finish a previous view's badge cleanup before its replacement sets a new dot.
 let updating = Promise.resolve();
+// A failed clear can be retried only until another view sets the badge.
+let badgeOwner: symbol | undefined;
 
 // A tag may already belong to a newer attempt in another tab. Close only our own instances.
 async function dismiss(registration: ServiceWorkerRegistration, ids: Set<string>): Promise<void> {
@@ -111,16 +113,16 @@ export function followNotifications(
   });
 
   // App badges are shared. Do not clear one we never set, even if the page closes during setAppBadge.
-  let marked = false;
+  const owner = Symbol();
   function mark(show: boolean): Promise<void> {
     if (options.badge && browserCapabilities().badge) {
       updating = updating.then(async () => {
         if (show && !signal.aborted) {
           await navigator.setAppBadge();
-          marked = true;
-        } else if (marked) {
+          badgeOwner = owner;
+        } else if (badgeOwner === owner) {
           await navigator.clearAppBadge();
-          marked = false;
+          badgeOwner = undefined;
         }
       }).catch(() => { /* An optional badge never affects acknowledgement. */ });
       return updating;
@@ -137,6 +139,7 @@ export function followNotifications(
     if (item.desktop) {
       item.desktop.close();
       try { window.focus(); } catch { /* Focus is best effort. */ }
+      if (signal.aborted) return; // A focus listener may have closed this view.
     }
     void (async () => options.onClick?.(item.message))().catch(error => {
       if (!signal.aborted) return (onError ?? reportError)(error);

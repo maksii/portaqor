@@ -474,3 +474,20 @@ test('storage filling up after dispatch preserves a recoverable start and unrela
   assert.equal((await next.resumeJob('first'))?.id, existing.id);
   assert.equal((await next.resumeJob('second'))?.id, job.id);
 });
+
+test('a refused explicit retry after reload cannot discard the pending start for that key', async () => {
+  const { jobStorage } = tab();
+  const options = { jobStorage };
+  const page = connect(options);
+  const key = crypto.randomUUID();
+  const start = { remember: 'slot', key };
+  fake.onStart = () => ({ drop: true });
+  await assert.rejects(page.startJob('report', {}, start), { code: 'network' });
+  page.close();
+  const retry = connect(options);
+  fake.onStart = () => problem(401, 'sign_in');
+  await assert.rejects(retry.startJob('report', {}, start), { code: 'sign_in' });
+  const id = crypto.randomUUID();
+  fake.onLookup = call => call.headers['idempotency-key'] === key ? { json: { id } } : { status: 204 };
+  assert.equal((await retry.resumeJob('slot'))?.id, id);
+});

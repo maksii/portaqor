@@ -73,14 +73,16 @@ export class Transport {
     limits.signal?.throwIfAborted();
     this.validateKey(request.key, request.jobKey);
     const open = request.json !== undefined && request.key === undefined ? this.#takeKey(request) : undefined;
-    let failed = false;
+    let settled = true;
     try {
       request.key ??= open?.key;
       return await this.#repeat(request, limits, read);
     } catch (error) {
-      failed = true;
+      // Even after a lost response, outcome_unknown is final for this key.
+      const code = !limits.signal?.aborted && error instanceof PortaqorError ? error.code : undefined;
+      settled = code === 'outcome_unknown';
       if (open && !request.sending) {
-        if (request.uncertain || limits.signal?.aborted || !(error instanceof PortaqorError) || uncertainCodes.has(error.code)) {
+        if (request.uncertain || !code || uncertainCodes.has(code)) {
           open.uncertain = true;
         }
         request.uncertain = open.uncertain || open.running > 1;
@@ -88,7 +90,7 @@ export class Transport {
       throw error;
     } finally {
       if (open) {
-        this.#releaseKey(open, failed);
+        this.#releaseKey(open, settled);
       }
     }
   }
@@ -248,12 +250,12 @@ export class Transport {
     return call;
   }
 
-  #releaseKey(call: OpenCall, failed: boolean): void {
+  #releaseKey(call: OpenCall, settled: boolean): void {
     call.running--;
     call.touched = now();
-    // A success settles the work. A refusal says nothing about a sibling still running
+    // A refusal says nothing about a sibling still running
     // or interrupted, no matter which response arrived first.
-    if (!failed || (!call.running && !call.uncertain)) {
+    if (settled || (!call.running && !call.uncertain)) {
       this.#open = this.#open.filter(other => other !== call);
     }
   }
