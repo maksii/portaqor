@@ -127,6 +127,27 @@ async function integrationLinks(page, label) {
   assert.deepEqual(links.filter(link => !link.visible || link.clipped), [], label);
 }
 
+// Inspect the built SVG directly. Two resting screenshots cannot detect a stalled dash offset.
+async function checkFlow(page, url) {
+  await page.goto(url);
+  assert.equal(await page.evaluate(() => document.getAnimations().length), 0, 'reduced motion');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const trails = await page.evaluate(() => document.getAnimations().map(animation => {
+    animation.pause();
+    const { duration, endTime } = animation.effect.getComputedTiming();
+    const offsets = [0, .25, .5, .75].map(fraction => {
+      animation.currentTime = duration * fraction;
+      return parseFloat(getComputedStyle(animation.effect.target).strokeDashoffset);
+    });
+    return { offsets, endTime };
+  }));
+  assert.ok(trails.length > 0, 'expected flowing connections');
+  for (const { offsets, endTime } of trails) {
+    assert.ok(endTime <= 5000, 'motion should settle within five seconds');
+    assert.ok(offsets.slice(1).every((offset, i) => offset < offsets[i]), 'the light must move along the path');
+  }
+}
+
 const browser = await chromium.launch();
 try {
   const errors = [];
@@ -160,7 +181,9 @@ try {
       if (route === 'index') {
         await integrationLinks(page, label);
         await dashboard(page, label);
+        const diagram = await page.locator('.home-figure img').evaluate(image => image.src);
         await search(page, label);
+        if (width === 305) await checkFlow(page, diagram);
         searches += 2;
       }
       assert.deepEqual(errors, [], label);

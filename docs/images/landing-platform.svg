@@ -58,7 +58,7 @@
       @media (prefers-reduced-motion: no-preference) {
         .pulse { animation: travel 2.4s linear 2; }
         @keyframes travel {
-          from { stroke-dashoffset: calc(var(--rest) + 100); }
+          from { stroke-dashoffset: calc(var(--rest) + 100px); }
           to { stroke-dashoffset: var(--rest); }
         }
       }
@@ -78,11 +78,11 @@
     <use href="#flow" stroke-width="15" opacity=".045"/>
     <use href="#flow" stroke-width="8" opacity=".09"/>
     <use href="#flow" stroke-width="2.5" opacity=".69"/>
-    <use href="#flow" class="pulse" style="--rest:-22" stroke-dasharray="42 58" stroke-width="3" opacity=".55"/>
-    <use href="#flow" class="pulse" style="--rest:-38" stroke-dasharray="26 74" stroke-width="4" opacity=".8"/>
-    <use href="#flow" class="pulse" style="--rest:-53" stroke-dasharray="11 89" stroke-width="9" opacity=".24"/>
-    <use href="#flow" class="pulse" style="--rest:-58" stroke-dasharray="6 94" stroke-width="6"/>
-    <g class="pulse" style="--rest:-61" stroke-dasharray="3 97" stroke="#f4ffff" stroke-width="3.5">
+    <use href="#flow" class="pulse" style="--rest:-22px" stroke-dasharray="42 58" stroke-width="3" opacity=".55"/>
+    <use href="#flow" class="pulse" style="--rest:-38px" stroke-dasharray="26 74" stroke-width="4" opacity=".8"/>
+    <use href="#flow" class="pulse" style="--rest:-53px" stroke-dasharray="11 89" stroke-width="9" opacity=".24"/>
+    <use href="#flow" class="pulse" style="--rest:-58px" stroke-dasharray="6 94" stroke-width="6"/>
+    <g class="pulse" style="--rest:-61px" stroke-dasharray="3 97" stroke="#f4ffff" stroke-width="3.5">
       <use href="#incoming"/>
       <use href="#outgoing"/>
     </g>
