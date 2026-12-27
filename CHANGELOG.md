@@ -12,6 +12,12 @@ export and erasure tools after enabling audience targeting, presence or notifica
 
 ### Changes
 
+- Receive typed events from a trusted Dataverse plug-in with `DataversePlugin<TEvent>`. Portaqor checks
+  the organization and detects repeated request IDs per initiating user. Your job authorizes the work for that user.
+- [Request an order review from Power Apps](docs/guides/power-platform.md) using JavaScript in a model-driven app
+  or Power Fx in a canvas app. The sample plug-in calls Portaqor with a managed identity or API key.
+- Notify the Order Desk from [Power Pages Server Logic](samples/power-platform/server-logic/README.md).
+  The site checks the contact’s access to the order and Portaqor runs the job as a registered system caller.
 - Verify portal identity in your own routes and use portal permission checks in custom rules.
 - Receive unbound Dataverse custom API calls, set scheduling deadlines and let staff retry or resubmit jobs.
 - See traffic, errors, connections and job queues on the [staff dashboard](docs/guides/operations.md#read-the-dashboard).

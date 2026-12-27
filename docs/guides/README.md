@@ -20,6 +20,7 @@
 | [Browser integration](browser-integration.md) | Mount a form with the classic script or the typed module for code apps |
 | [Files](files.md) | Handle attachments and imports |
 | [Integrations](integrations.md) | Connect webhooks, Power Automate and other systems |
+| [Power Platform](power-platform.md) | Request a review from a model-driven or canvas app, or notify a role from Power Pages Server Logic |
 | [Local testing with Paqvilo](paqvilo.md) | Test against simulated portals and Dataverse |
 
 ## Run the service

@@ -190,8 +190,9 @@ Inputs and results use camelCase JSON properties. Enums serialize as strings.
 
 - Constructor parameters without a default are required. A nullable parameter can accept an explicit
   `null` and still require the field to be present. Give it a default if the caller may omit it.
-- Page requests reject unknown, repeated or mistyped fields, nulls for non-nullable fields, empty GUIDs and U+0000.
-  Incoming event bodies and stored input ignore unknown fields. The other checks still apply.
+- Page requests and [typed plug-in events](#dataverse-plug-in-events) reject unknown, repeated or mistyped fields,
+  nulls for non-nullable fields, empty GUIDs and U+0000. Ordinary `Event<T>` bodies and stored input ignore
+  unknown fields. The other checks still apply.
 - Data annotations and `IValidatableObject` checks also apply to nested types.
 - Declare every field. Using `object`, `JsonElement`, `JsonNode` or extension data prevents startup.
 - `None` as input or result is `{}`. `OutgoingFile` as result sends a file, always as a download.
@@ -1047,8 +1048,9 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
   one hour by default. A duplicate gets the original reference. A suppressed Dataverse change gets a new
   reference without storing an event or starting a job.
 - **Event ID.** Select it with `EventId` or `EventIdHeader`. Portaqor recognizes a repeated ID for
-  [30 days by default](#database-limits-and-retention). Standard Webhooks and Dataverse webhooks provide
-  their own IDs. Choose a non-secret identifier. Portaqor stores it with the job and rejects
+  [30 days by default](#database-limits-and-retention). Standard Webhooks, Dataverse webhooks and
+  [plug-in events](#dataverse-plug-in-events) supply their own IDs. Choose a non-secret identifier.
+  Portaqor stores it with the job and rejects
   `Authorization`, `Proxy-Authorization`, `Cookie` and the caller's API key header as `EventIdHeader`.
 - **With `HmacSha256`, an ID header counts only when `SignedPrefix` holds its value.** Otherwise the signed content is the
   ID, and a sender that signs each retry anew starts the handler again.
@@ -1069,7 +1071,7 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 - `DataverseAction<T>("review", "smp_RequestReview")` receives an [unbound action](guides/integrations.md#custom-apis-and-plug-ins).
   Only keys matching JSON property names of `T` in `InputParameters` are projected. The event ID combines the
   organization, operation (or request), step and exact message name. A new execution has its own ID.
-- All three Dataverse registrations require an API key and check the organization against the caller's environment.
+- All three native Dataverse webhook registrations require an API key and check the organization against the caller's environment.
   Direct changes by the application users are ignored unless `ignoreOwnChanges: false`. With `ActAs: PortalUser`
   some can still arrive.
 
@@ -1078,9 +1080,31 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 | 202 | Stored now or before, or ignored as a direct change by the application user |
 | 400 | The body does not fit, the event ID is missing, or the address has a query |
 | 401 | Wrong credential, or unknown caller or event |
-| 403 | A Dataverse webhook of another organization |
+| 403 | A Dataverse webhook or plug-in event from another organization |
 | 413, 415 | Body too large, or sent with a `Content-Encoding`. The content type is not checked |
 | 503 | Too many calls, too many bodies in memory, or no database. Send it again after `Retry-After` |
+
+### Dataverse plug-in events
+
+`CallerBuilder.DataversePlugin<T>(name)` accepts a JSON object from a trusted plug-in. Use
+`CallerSignIn.ApiKey(header)` or `CallerSignIn.OAuth()` with a dedicated application identity.
+End the registration with `Handle` or `Starts`, as for [other events](#incoming-calls).
+
+`T` must be a reference type implementing `IDataversePluginEvent` with three nonempty `Guid` properties.
+
+| Property | Source |
+| --- | --- |
+| `OrganizationId` | Dataverse execution context. Must match the caller's environment |
+| `InitiatingUserId` | The Dataverse system user who started the operation, from the execution context |
+| `RequestId` | A distinct ID for each request, kept across retries |
+
+Declare any additional fields on `T`. Portaqor derives the event ID from the three GUIDs and rechecks
+the ID and organization when the event runs. Omit `EventId` and `EventIdHeader`. For the same environment,
+caller and event, changing only a business field such as the order ID still counts as a duplicate.
+
+The registered system remains the originator. Anyone with its credential can assert a user ID.
+`Rule.Callers` checks the system only. [Authorize the user and row](guides/power-platform.md#adapt-the-job)
+in your application. Portaqor never treats the initiating user as a portal contact.
 
 ### Catch-up
 

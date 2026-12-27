@@ -156,7 +156,8 @@ in the case and order forms after updating every host.
 New [incoming event](../contracts.md#incoming-calls) jobs record the kind of registration in the job
 version. Versions 2 through 5 identify ordinary events, Dataverse row events, single-table events and
 unbound actions respectively for `Handle`. Versions 6 through 9 identify the same four kinds for `Starts`
-and record the destination job. A worker denies a job if the kind, table, action or stored destination
+and record the destination job. A [Dataverse plug-in](power-platform.md) uses version 10 for `Handle` and
+11 for `Starts`. A worker denies a job if the kind, table, action or stored destination
 has changed. Use a new event name for a different registration and keep the old one until its jobs finish.
 
 Before converting an event from `Handle` to `Starts`, drain the original queue, including failed jobs
@@ -198,7 +199,8 @@ recognize a type or version leaves it queued. Before returning to 1.0.0, let ver
 
 Stop sending incoming events to the new receivers. If they accepted no new events, you can return to the
 original registrations immediately. Otherwise use the [query above](#incoming-events) and keep a new worker
-until versions 6 through 9 finish. Before returning to 1.0.0, drain versions 2 through 5 as well.
+until versions 6 through 11 finish. For the plug-in sample, disable the steps and drain both
+`hook:workforce:order.review` and `workforce.review`. Before returning to 1.0.0, drain versions 2 through 5 as well.
 Older workers leave unsupported versions queued even if released while paused.
 If you have already rolled back, restore a matching new worker to drain them. Keep the stored versions intact.
 

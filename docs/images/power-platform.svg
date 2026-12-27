@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="384" height="236" viewBox="0 0 384 236" role="img"
+     aria-labelledby="title description" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="15" fill="#14171D">
+  <title id="title">Who can request and receive a review</title>
+  <desc id="description">The plug-in supplies a system credential and a Dataverse user ID. The job requires both the workforce caller and the current order owner. Portal contacts need the Order Desk role and access to the order to receive the notice.</desc>
+  <style>@media (prefers-color-scheme: dark) {
+    svg { fill: #F6F7FB }
+    .card { fill: #14171D; stroke: #AEB8CD }
+    .rule { fill: #152549; stroke: #92AFFF }
+    .connector { stroke: #B8C8FA }
+  }</style>
+  <g stroke-width="1.5">
+    <g class="card" fill="#F4F6FA" stroke="#4D5667">
+      <rect x="4" y="4" width="180" height="56" rx="8"/>
+      <rect x="200" y="4" width="180" height="56" rx="8"/>
+      <rect x="4" y="176" width="376" height="56" rx="8"/>
+    </g>
+    <rect class="rule" x="4" y="90" width="376" height="56" rx="8" fill="#E8EEFF" stroke="#1949E8"/>
+    <path class="connector" d="M94 61v24m-5-6 5 6 5-6M290 61v24m-5-6 5 6 5-6M192 147v24m-5-6 5 6 5-6"
+          fill="none" stroke="#1949E8" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+  </g>
+  <g text-anchor="middle">
+    <g font-weight="650">
+      <text x="94" y="26">Plug-in credential</text>
+      <text x="290" y="26">Dataverse user ID</text>
+      <text x="192" y="112">Review job</text>
+      <text x="192" y="198">Power Pages recipients</text>
+    </g>
+    <text x="94" y="47">Proves the caller</text>
+    <text x="290" y="47">Names the initiator</text>
+    <text x="192" y="133">Checks the caller and current order owner</text>
+    <text x="192" y="219">Order Desk members following this order</text>
+  </g>
+</svg>

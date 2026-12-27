@@ -6,7 +6,7 @@ and which fields the page receives.
 
 - [Call an API from a page](#call-an-external-api-from-power-pages) for a result the user needs now.
 - [Receive an event](#incoming-calls) from another system and process it in a worker.
-- [Start a job from a plug-in](#custom-apis-and-plug-ins) or [notify a web role](#order-changes) from a flow or external API.
+- [Request a review from Power Apps](power-platform.md) or [notify a web role](#order-changes) from a flow or external API.
 - [Call a service from a job](#calls-going-out) or [send a webhook](#outgoing-webhooks) in the background.
 
 ## Call an external API from Power Pages
@@ -81,21 +81,16 @@ configures `dataverse`, `dataverse-second` and `erp`. The [sample registrations]
 enable the other callers only when you configure them, on the primary environment's sites. Configure every
 host that accepts or processes these events.
 
-| Sample version | Incoming integrations |
-| --- | --- |
-| 1.0.0 | Generic events, Dataverse row webhooks and the optional `flow` caller for case notes |
-| 1.1.0-rc.2 | Adds table-specific webhooks, unbound actions and the optional `plugin` and `reviews` callers. The review handler queues its job with `context.Jobs.StartAsync` inside a saved step |
-| [1.1.0](../../CHANGELOG.md) | Adds `EventBuilder.Starts`, `Rule.Callers` and `LiveAudience`, plus the `orderflow`, `flowapp` and `warehouse` notification examples |
-
-Before upgrading an existing review integration, pause both senders and
-[drain the queued events](upgrade.md#incoming-events). Version 1.1.0 changes the review registrations
-from `Handle` to `Starts`. A worker denies a pending event if its registered job destination changes.
+Upgrading from 1.0.0? [Drain pending Dataverse events](upgrade.md#incoming-events) with the original
+workers. Also drain any registration you plan to change from `Handle` to `Starts`.
 
 | Sender | Registration | Sample |
 | --- | --- | --- |
 | Dataverse row webhook | `DataverseTableEvent` | [Refresh an open case](../../samples/Sample.Host/Integration/Background.cs) |
 | Unbound Dataverse custom API | `DataverseAction<T>` | [Queue an order review](#custom-apis-and-plug-ins) |
-| Plug-in or HTTP client | `Event<T>` | [Send the same request directly](#custom-apis-and-plug-ins) |
+| Dataverse plug-in with an initiating user | `DataversePlugin<T>` | [Check the order owner and notify the Order Desk](power-platform.md) |
+| Plug-in or HTTP client acting as a system | `Event<T>` | [Request the review directly](#direct-plug-in) |
+| Power Pages Server Logic | `Event<T>` | [Ask the Order Desk to refresh](power-platform.md#notify-a-role-from-power-pages) |
 | Power Automate | `Event<T>` | [Add a note](#power-automate) or [queue a notification](#order-changes) |
 | Third-party service | `Event<T>` | [Record a signed shipment](../../samples/Sample.Host/Integration/Erp.cs) or [notify a role](#order-changes) |
 
@@ -163,7 +158,10 @@ Dataverse retries only after 502, 503 or 504. Add a [catch-up](#catch-up) to rec
 
 ## Custom APIs and plug-ins
 
-The [review sample](../../samples/Sample.Host/Integration/OrderReview.cs) accepts one order ID and one request ID.
+Use `smp_RequestReview` when you trust the **system** to request a review. To check the initiating
+Dataverse user's access again in the worker, use [`smp_SubmitReview` from Power Apps](power-platform.md).
+
+The [system review sample](../../samples/Sample.Host/Integration/OrderReview.cs) accepts one order ID and one request ID.
 It starts the system job `order.review` in a saved step. The job checks the caller again and calls
 `ExecuteAsync<None>("smp_ReviewOrder", ...)` as the jobs application user. The [Dataverse solution](../../deploy/dataverse-solution/README.md)
 provides security roles only. To use the example, define two [global actions](https://learn.microsoft.com/power-apps/developer/data-platform/custom-api)

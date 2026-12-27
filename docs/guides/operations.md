@@ -43,12 +43,14 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 
 ## The staff page
 
-[Add it to your host](installation.md#12-the-staff-page), then open `/admin` and sign in with Entra ID.
+[Add the staff page to your host](installation.md#12-the-staff-page), then open `/admin` and sign in with
+Entra ID. Both `Portaqor Viewer` and `Portaqor Admin` can inspect jobs and the dashboard. Only a
+confirmed `Portaqor Admin` can make changes.
 
 | Page | What it shows and does |
 | --- | --- |
-| [Overview](#read-the-dashboard) | Service health, traffic, connected contacts, jobs, bottlenecks and recommended checks |
-| Jobs | Filter by job ID, state, type, contact or reference. Open a job for its worker, progress, steps, log and audit |
+| [Overview](#read-the-dashboard) | Service health, traffic, queue delays and recommended checks |
+| [Jobs](#follow-a-job) | Filter by job ID, state, type, contact or reference |
 | Schedules | Next and last runs. An Admin can run one now |
 | Problems, Find a reference | Denied and failed calls, and everything with one reference |
 | Audit | Who did what |
@@ -56,29 +58,36 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 | Temporary data | Temporary files and events for pages |
 | Detailed logging | Switch it on and off |
 
-Both `Portaqor Viewer` and `Portaqor Admin` can see the dashboard and inspect jobs. Only a confirmed
-`Portaqor Admin` can make changes.
-After each start, check **Notices** on **Overview** for each instance. If work is paused, follow the
+After startup, check **Notices** on **Overview** for each instance. If work is paused, follow the
 [recovery steps](backup-and-restore.md#after-a-restore) before releasing any group of jobs.
 
 ### Read the dashboard
 
-On **Overview**, filter by environment or site. Follow the links under **What to check** to investigate.
-Recommendations make no changes.
+On **Overview**, filter by environment or site. Follow the links under **What to check** to investigate
+without changing anything.
 
-- **Action needed** flags failed dependency checks, unsupported job versions or paused webhook receivers.
-- **Needs review** covers notices, paused work and warnings. For a 5xx in the latest five minutes,
-  [trace a reference](#logs-and-the-reference-number). If ready jobs are waiting and all slots are busy,
-  check [Dataverse limits](../performance.md#size-your-deployment) before adding workers.
+- **Action needed** flags a failed dependency check, an unsupported job version or a paused webhook receiver.
+- **Needs review** covers notices, paused work and warnings. If ready jobs are waiting and all slots are
+  busy, check [Dataverse limits](../performance.md#size-your-deployment) before adding workers.
 
-| What you see | How to read it |
+For a 5xx in the last five minutes, select **Recent server errors** to open **Problems** and
+[trace the reference](#logs-and-the-reference-number).
+
+![Activity flow on api-1. Of 337 portal requests, six returned server errors. All 337 used Dataverse and external services, and 176 used PostgreSQL.](../images/overview-flow.webp)
+
+If a job stalls, select **Compare instances** under **Connections** and check **Last seen** for each
+worker. In the [desktop screenshot](../images/overview-desktop.webp) and
+[mobile screenshot](../images/overview-mobile.webp) of the sample dashboard, `api-1` can reach Dataverse
+while `worker-1` reports it unavailable.
+
+| Measure | What it counts |
 | --- | --- |
-| Active contacts | Signed-in contacts with an open stream on this instance count once per site across tabs. **Live connections** counts every stream, including visitors. |
-| Activity flow | Each request counts once per branch with measured time outside authorization. Highlights show traffic this minute. |
-| Request history | Totals and averages cover completed portal calls, including event polls, notification requests and calls that returned 4xx or 5xx. They exclude event streams, disconnects and pre-sign-in refusals. |
-| Job attempts | Completed attempts on this instance, including retries, incoming events and webhook deliveries. These count separately from requests. |
+| Active contacts | Each signed-in contact with an open stream on this instance counts once per site across tabs. **Live connections** counts every stream, including visitors. |
+| Activity flow | A request counts once on each branch where it spent time outside authorization. Highlights show traffic this minute. |
+| Request history | Completed portal calls include event polls, notification requests and 4xx or 5xx responses. Totals and averages exclude event streams, disconnects and refusals before sign-in. |
+| Job attempts | Completed attempts on this instance, including retries, incoming events and webhook deliveries. They count separately from requests. |
 | Jobs | Running, queued and waiting jobs across instances. Queue wait starts when an attempt is due. |
-| Refused requests | Pre-sign-in refusals and rejected incoming events across instances. The top 100 groups by site and reason cover the current UTC hour and the previous 23 hours. |
+| Refused requests | Refusals before sign-in and rejected incoming events across instances. The top 100 groups by site and reason cover the current UTC hour and the previous 23 hours. |
 
 Flow and history cover up to 30 minutes on the serving instance. The first and current minutes can be
 partial. Restarts clear the counts. A load balancer can switch instances between refreshes.
