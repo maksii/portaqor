@@ -86,7 +86,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     /// Takes a place for a stream, before any query. <see cref="ErrorCode.Limited"/> when the caller has too many, and
     /// <see cref="ErrorCode.Unavailable"/> when the instance has.
     /// </summary>
-    public LiveStream Open(HttpContext http, CallState call, IReadOnlyList<FollowedTopic> topics, DateTimeOffset? expiresAt)
+    public LiveStream Open(HttpContext http, CallState call, IReadOnlyList<FollowedTopic> topics, DateTimeOffset? expiresAt, bool notices = false)
     {
         var visitor = call.IsPublic ? VisitorAddress.Of(call) : null;
         var lifetime = expiresAt - time.GetUtcNow() is { } rest && rest < Limits.StreamDuration ? rest : Limits.StreamDuration;
@@ -111,7 +111,13 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                 receiver.CheckAt = now + Ticks(CheckEvery * Random.Shared.NextDouble());
             }
 
-            var stream = new LiveStream(this, http, receiver, topics, visitor) { CheckedAt = now, EndsAt = now + Ticks(lifetime), Beat = _streams.Count % BeatEvery };
+            var stream = new LiveStream(this, http, receiver, topics, visitor)
+            {
+                Notices = notices && call.Originator.ContactId.HasValue,
+                CheckedAt = now,
+                EndsAt = now + Ticks(lifetime),
+                Beat = _streams.Count % BeatEvery,
+            };
             receiver.Streams.Add(stream);
             _streams.Add(stream);
             _bySite[call.Site] = _bySite.GetValueOrDefault(call.Site) + 1;
@@ -232,12 +238,13 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                 _state = _state! with { Position = stored.Position };
                 mark = _state.Mark;
                 if (followers is null or { Count: 0 }) continue;
+                var interested = stored.Kind == EventKinds.Notice ? followers.Where(stream => stream.Notices) : followers;
                 receivers = stored.RecipientFilter switch
                 {
-                    EventKinds.Audience => stored.Audience is { } audience ? [.. followers.Where(audience.Recipients.Includes)] : [],
-                    EventKinds.Others or EventKinds.Self => [.. followers.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact
+                    EventKinds.Audience => stored.Audience is { } audience ? [.. interested.Where(audience.Recipients.Includes)] : [],
+                    EventKinds.Others or EventKinds.Self => [.. interested.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact
                         && (stored.RecipientFilter == EventKinds.Self ? contact == sender : contact != sender))],
-                    _ => [.. followers],
+                    _ => [.. interested],
                 };
             }
 

@@ -37,6 +37,9 @@ internal sealed class LiveStream
 
     public Receiver Receiver { get; }
 
+    /// <summary>Only a signed-in page that requested wake-up hints uses queue space for them.</summary>
+    public bool Notices { get; init; }
+
     /// <summary>Until the stream has begun also those that will be refused, because they count for the limits.</summary>
     public IReadOnlyList<FollowedTopic> Topics { get; set; }
 

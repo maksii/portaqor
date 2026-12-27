@@ -81,6 +81,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                 SELECT x.* FROM portaqor.event x
                  CROSS JOIN LATERAL (VALUES (CASE WHEN x.kind = 'notice' THEN x.subject ELSE x.kind END)) AS route(kind)
                  WHERE x.topic = t.topic AND (x.tx, x.seq) > (coalesce(t.tx, $2), coalesce(t.seq, $3)) AND (x.tx, x.seq) <= ($4, $5)
+                   AND ($12::boolean OR x.kind <> 'notice')
                    AND (route.kind <> 'others' OR x.contact_id <> $8)
                    AND (route.kind <> 'self' OR x.contact_id = $8)
                    AND (route.kind <> 'audience' OR ($8 IS NOT NULL AND
@@ -147,7 +148,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
     /// given out, or more than <see cref="Most"/> events or <see cref="MostBytes"/> bytes of content follow it. Without a database it throws <see cref="ErrorCode.Unavailable"/>.
     /// </summary>
     public async Task<IReadOnlyList<StoredEvent>?> ReadMissedAsync(
-        string[] topics, EventPosition[] starts, EventPosition after, EventPosition upTo, Guid? contactId, string[] roles, CancellationToken cancellationToken)
+        string[] topics, EventPosition[] starts, EventPosition after, EventPosition upTo, Guid? contactId, string[] roles, bool notices, CancellationToken cancellationToken)
     {
         await _places.WaitAsync(cancellationToken);
         try
@@ -164,6 +165,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                     Parameters.Texts(roles),
                     Parameters.Transactions(Array.ConvertAll(starts, position => position.Transaction)),
                     Parameters.Numbers(Array.ConvertAll(starts, position => position.Number)),
+                    new NpgsqlParameter<bool> { TypedValue = notices && contactId.HasValue },
                 },
             });
             batch.BatchCommands.Add(new NpgsqlBatchCommand(IsComplete)

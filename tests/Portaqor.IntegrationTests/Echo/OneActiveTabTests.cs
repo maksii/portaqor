@@ -1,6 +1,7 @@
 using System.Buffers.Text;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using Portaqor.Echo;
 using Portaqor.Pipeline;
 using Portaqor.TestKit;
 
@@ -27,22 +28,70 @@ public sealed class OneActiveTabTests(PostgresFixture postgres)
     private static object Reminders => new { subscriptions = new[] { new { type = "reminder" } } };
 
     [Fact]
+    public async Task A_job_and_form_view_without_notification_subscriptions_receives_only_ordinary_updates()
+    {
+        await using var world = await StartAsync();
+        var job = Guid.CreateVersion7();
+        world.Rules.AddJob(job, "customers", _reader);
+        object[] scopes = [new { name = "topic", key = "page" }];
+        await using var stream = await world.OpenAsync(_reader, scopes, [job]);
+        await stream.UntilAsync("ready");
+        var before = stream.Position;
+        var live = world.System().Live;
+        await live.SendToContactAsync(_reader, new Reminder("private"), Token);
+        await live.SendAsync("topic", "page", new Review("page"), Token);
+        await live.BroadcastAsync(new Announcement("site"), Token);
+        await live.ChangedAsync("topic", "page", Token);
+        await live.SendToContactAsync(_reader, new Greeting("ordinary"), Token);
+
+        const string Changed = """changed {"scope":"topic","key":"page"}""";
+        const string Ordinary = """message {"type":"greeting","data":{"text": "ordinary"}}""";
+        await stream.ShowsAsync(Changed, Ordinary);
+        await using var replay = await world.OpenAsync(_reader, scopes, [job], before);
+        await replay.ShowsAsync(Changed, Ordinary);
+        var (_, poll) = await world.AskAsync(_reader, scopes, [job], before);
+        Assert.Equal(["changed", "message"], poll.GetProperty("events").EnumerateArray().Select(item => item.GetProperty("event").GetString()));
+    }
+
+    [Fact]
+    public async Task Unrequested_hints_never_consume_the_replay_budget_for_ordinary_messages()
+    {
+        await using var world = await StartAsync();
+        var before = (await world.AskAsync(_reader)).Body.GetProperty("position").GetString();
+        await world.ExecuteAsync($$"""
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id)
+            SELECT 'main', 'customers', 'main/customers/contact/{{_reader}}', 'notice', 'notice', '{{_reader}}'
+              FROM generate_series(1, {{EventStore.Most + 1}})
+            """);
+        await world.System().Live.SendToContactAsync(_reader, new Greeting("ordinary"), Token);
+        await Eventually.PassesAsync(async () =>
+        {
+            var (_, poll) = await world.AskAsync(_reader, after: before);
+            Assert.Null(poll.GetProperty("reset").GetString());
+            Assert.Equal("greeting", Assert.Single(poll.GetProperty("events").EnumerateArray()).GetProperty("data").GetProperty("type").GetString());
+        });
+        await using var replay = await world.OpenAsync(_reader, after: before);
+        await replay.ShowsAsync("""message {"type":"greeting","data":{"text": "ordinary"}}""");
+        Assert.Equal("position", (await world.AskAsync(_reader, after: before, notices: true)).Body.GetProperty("reset").GetString());
+    }
+
+    [Fact]
     public async Task Both_tabs_see_only_a_hint_but_exactly_one_can_claim_across_hosts()
     {
         await using var world = await StartAsync();
         var second = await world.AddInstanceAsync();
-        await using var first = await world.OpenAsync(_reader);
-        await using var tab = await world.OpenAsync(_reader, on: second);
+        await using var first = await world.OpenAsync(_reader, notices: true);
+        await using var tab = await world.OpenAsync(_reader, on: second, notices: true);
         await first.UntilAsync("ready");
         await tab.UntilAsync("ready");
         var before = first.Position;
         await world.System().Live.SendToContactAsync(_reader, new Reminder("private"), Token);
         await world.System().Live.SendToContactAsync(_reader, new Greeting("ordinary"), Token);
 
-        await using var replay = await world.OpenAsync(_reader, after: before, on: second);
+        await using var replay = await world.OpenAsync(_reader, after: before, on: second, notices: true);
         foreach (var page in new[] { first, tab, replay })
             await page.ShowsAsync("notice {}", """message {"type":"greeting","data":{"text": "ordinary"}}""");
-        var (_, poll) = await world.AskAsync(_reader, after: before);
+        var (_, poll) = await world.AskAsync(_reader, after: before, notices: true);
         Assert.Collection(poll.GetProperty("events").EnumerateArray(),
             hint =>
             {
@@ -75,15 +124,15 @@ public sealed class OneActiveTabTests(PostgresFixture postgres)
         world.Rules.Roles[_other] = ["Desk"];
         world.Rules.Refuse(denied, "topic/page");
         object[] scopes = [new { name = "topic", key = "page" }];
-        await using var byRole = await world.OpenAsync(_reader, scopes);
-        await using var overlap = await world.OpenAsync(_other, scopes);
-        await using var outside = await world.OpenAsync(excluded, scopes);
-        await using var refused = await world.OpenAsync(denied, scopes);
+        await using var byRole = await world.OpenAsync(_reader, scopes, notices: true);
+        await using var overlap = await world.OpenAsync(_other, scopes, notices: true);
+        await using var outside = await world.OpenAsync(excluded, scopes, notices: true);
+        await using var refused = await world.OpenAsync(denied, scopes, notices: true);
         var job = Guid.CreateVersion7();
         var key = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
         world.Rules.AddJob(job, "customers", RequestKeys.HashOfVisitor(key));
         using var visitor = world.Client(null);
-        await using var publicJob = await PageStream.OpenAsync(visitor, "customers", new { jobs = new[] { job } }, key);
+        await using var publicJob = await PageStream.OpenAsync(visitor, "customers", new { jobs = new[] { job }, notices = true }, key);
         foreach (var stream in new[] { byRole, overlap, outside, refused, publicJob }) await stream.UntilAsync("ready");
         var before = byRole.Position;
         var audience = new LiveAudience(roles: ["Desk"], contacts: [_other, denied]);
@@ -99,11 +148,13 @@ public sealed class OneActiveTabTests(PostgresFixture postgres)
         await outside.ShowsAsync(Hint, End);
         await refused.ShowsAsync(Hint, End);
         await publicJob.ShowsAsync(End);
+        var (_, visitorPoll) = await world.AskAsync(null, jobs: [job], after: before, jobKey: key, notices: true);
+        Assert.Equal("message", Assert.Single(visitorPoll.GetProperty("events").EnumerateArray()).GetProperty("event").GetString());
 
         world.Rules.Roles[_reader] = [];
         world.Rules.Roles[_other] = [];
-        await using var revoked = await world.OpenAsync(_reader, scopes, after: before);
-        await using var named = await world.OpenAsync(_other, scopes, after: before);
+        await using var revoked = await world.OpenAsync(_reader, scopes, after: before, notices: true);
+        await using var named = await world.OpenAsync(_other, scopes, after: before, notices: true);
         await revoked.ShowsAsync(Hint, End);
         await named.ShowsAsync(Hint, Hint, End);
         Assert.Equal(["notice", "message"], await EventsAsync(_reader));
@@ -111,7 +162,7 @@ public sealed class OneActiveTabTests(PostgresFixture postgres)
         Assert.Equal(["notice", "message"], await EventsAsync(denied));
 
         async Task<string?[]> EventsAsync(Guid contact) =>
-            [.. (await world.AskAsync(contact, scopes, after: before)).Body.GetProperty("events").EnumerateArray()
+            [.. (await world.AskAsync(contact, scopes, after: before, notices: true)).Body.GetProperty("events").EnumerateArray()
                 .Select(item => item.GetProperty("event").GetString())];
     }
 

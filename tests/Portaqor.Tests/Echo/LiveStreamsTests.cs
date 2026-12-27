@@ -67,7 +67,7 @@ public sealed class LiveStreamsTests
     {
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
         var page = NewPage(isFrozen: false);
-        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutContact)], null);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutContact)], null, notices: notice);
         var opening = _streams.Begin(stream, Answers(["A"]), null, []);
         var message = new StoredEvent(new EventPosition(1001, 1), "main/customers/audience",
             notice ? EventKinds.Notice : EventKinds.Audience, notice ? EventKinds.Audience : "private", null,
@@ -137,19 +137,21 @@ public sealed class LiveStreamsTests
     {
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
         const string Address = "main/customers/audience";
-        var first = OpenFor(_contact, ["Agent"]);
-        var second = OpenFor(Guid.CreateVersion7(), ["Admin"]);
+        var first = OpenFor(_contact, ["Agent"], notices: true);
+        var second = OpenFor(Guid.CreateVersion7(), ["Admin"], notices: true);
+        var ordinary = OpenFor(_contact, ["Agent"], notices: false);
         var payload = route == "audience" ? """{"roles":["Agent"],"contacts":[],"data":{}}"""u8.ToArray() : null;
         var notice = new StoredEvent(new EventPosition(1001, 1), Address, "notice", route, null, payload) { ContactId = _contact };
         await _streams.DeliverAsync([notice], TestContext.Current.CancellationToken);
         _streams.EndAll();
         Assert.Equal(sender, (await first.EndAsync(_streams)).Contains("event: notice", StringComparison.Ordinal));
         Assert.Equal(other, (await second.EndAsync(_streams)).Contains("event: notice", StringComparison.Ordinal));
+        Assert.DoesNotContain("event: notice", await ordinary.EndAsync(_streams), StringComparison.Ordinal);
 
-        Page OpenFor(Guid contact, string[] roles)
+        Page OpenFor(Guid contact, string[] roles, bool notices)
         {
             var page = NewPage(isFrozen: false);
-            var stream = _streams.Open(page.Http, Call(contact), [new FollowedTopic(Question.AboutContact)], null);
+            var stream = _streams.Open(page.Http, Call(contact), [new FollowedTopic(Question.AboutContact)], null, notices);
             var answers = new Dictionary<Question, TopicAnswer>
             {
                 [Question.AboutContact] = new TopicAnswer(ScopeAnswer.Allowed, $"contact/{contact:D}", Audience: Address, Roles: roles),

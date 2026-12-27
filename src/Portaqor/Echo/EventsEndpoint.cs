@@ -18,7 +18,8 @@ namespace Portaqor.Echo;
 /// <param name="Jobs">IDs of jobs.</param>
 /// <param name="Scopes">Scopes with their keys.</param>
 /// <param name="After">The position of the last event that the page has seen.</param>
-internal sealed record FollowRequest(IReadOnlyList<Guid>? Jobs = null, IReadOnlyList<FollowedScope>? Scopes = null, string? After = null);
+/// <param name="Notices">A signed-in page with notification handlers wants wake-up hints.</param>
+internal sealed record FollowRequest(IReadOnlyList<Guid>? Jobs = null, IReadOnlyList<FollowedScope>? Scopes = null, string? After = null, bool Notices = false);
 
 /// <summary>A scope as the page names it. The server builds the topic.</summary>
 internal sealed record FollowedScope(string Name, string Key);
@@ -83,7 +84,7 @@ internal sealed class EventsEndpoint(
     {
         var (http, call) = (caller.Http, caller.Call);
         var requested = QuestionsOf(call, asked).ToArray();
-        var stream = streams.Open(http, call, [.. questions.TopicsOf(requested)], caller.ExpiresAt);
+        var stream = streams.Open(http, call, [.. questions.TopicsOf(requested)], caller.ExpiresAt, request.Notices);
         try
         {
             var answers = await questions.AskAsync(call, requested, OpenLimit, cancellationToken);
@@ -110,7 +111,7 @@ internal sealed class EventsEndpoint(
             IReadOnlyList<StoredEvent>? events;
             try
             {
-                events = await store.ReadMissedAsync(missed.Topics, missed.Starts, missed.From, missed.To, call.Originator.ContactId, missed.Roles, cancellationToken);
+                events = await store.ReadMissedAsync(missed.Topics, missed.Starts, missed.From, missed.To, call.Originator.ContactId, missed.Roles, target.Notices, cancellationToken);
             }
             catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
             {
@@ -166,7 +167,7 @@ internal sealed class EventsEndpoint(
             string[] topics = [.. questions.TopicsOf(answers.Keys).Select(topic => topic.Grant(call.Site, answers[topic.Question], contact))
                 .Where(answer => answer.Answer is ScopeAnswer.Allowed).SelectMany(answer => answer.Addresses)];
             events = EventPosition.TryRead(after, state.Mark, out var from)
-                ? await store.ReadMissedAsync(topics, [], from.Value, position, call.Originator.ContactId, contact.Roles ?? [], cancellationToken)
+                ? await store.ReadMissedAsync(topics, [], from.Value, position, call.Originator.ContactId, contact.Roles ?? [], request.Notices, cancellationToken)
                 : null;
             // Another instance can be some moments ahead.
             if (events is not null && from > position) position = from.Value;

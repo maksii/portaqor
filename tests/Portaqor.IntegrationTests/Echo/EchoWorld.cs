@@ -115,15 +115,20 @@ internal sealed class EchoWorld : IAsyncDisposable
     }
 
     public Task<PageStream> OpenAsync(
-        Guid contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", HttpClient? client = null) =>
-        PageStream.OpenAsync(client ?? Client(contact, site, on), site, new { jobs = jobs ?? [], scopes = scopes ?? [], after });
+        Guid contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", HttpClient? client = null,
+        bool notices = false) =>
+        PageStream.OpenAsync(client ?? Client(contact, site, on), site, Follow(jobs ?? [], scopes ?? [], after, notices));
+
+    private static object Follow(Guid[] jobs, object[] scopes, string? after, bool notices) =>
+        notices ? new { jobs, scopes, after, notices } : new { jobs, scopes, after };
 
     /// <summary>The same question with <c>Accept: application/json</c>.</summary>
     public async Task<(int Status, JsonElement Body)> AskAsync(
-        Guid? contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", string? jobKey = null, bool polling = false)
+        Guid? contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", string? jobKey = null,
+        bool polling = false, bool notices = false)
     {
         using var client = Client(contact, site, on);
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/{site}/events") { Content = JsonContent.Create(new { jobs = jobs ?? [], scopes = scopes ?? [], after }) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/{site}/events") { Content = JsonContent.Create(Follow(jobs ?? [], scopes ?? [], after, notices)) };
         request.Headers.Accept.ParseAdd(polling ? "application/json; presence=1" : "application/json");
         if (jobKey is not null) request.Headers.Add("Portaqor-Job-Key", jobKey);
         using var response = await client.SendAsync(request);
