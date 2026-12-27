@@ -285,6 +285,7 @@ test('a hidden tab closes its stream after 30 seconds and continues when it is s
   await until(() => fake.lastStream.closed, true, 45_000);
   await show('visible');
   await until(() => fake.streams.length, 2);
+  await until(log, ['live', 'ready', 'paused', 'live', 'reset']);
   assert.equal(fake.lastStream.call.json.after, '1');
 });
 
@@ -302,7 +303,7 @@ test('a second tab with another user stops the first one', async () => {
     await open(clientPage());
     assert.equal(await code(), 'ok');
     await command('POST', '/window', { handle: first });
-    await until(log, ['live', 'ready', 'end other_user', 'otheruser']);
+    await until(log, ['live', 'ready', 'paused', 'end other_user', 'otheruser']);
     await until(() => firstStream.closed, true);
     assert.equal(await code(), 'other_user');
   } finally {
