@@ -105,6 +105,21 @@ public sealed class JobStartTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Recovering_a_start_rechecks_access_before_returning_its_id()
+    {
+        await using var world = await StartAsync(instances: 2);
+        var key = NewKey();
+        Assert.Equal(202, (await world.StartJobAsync(Ada, "report", new Input("one"), key)).Status);
+        world.Access.Refused[Ada] = true;
+        using var client = world.Client(Ada, on: world.Second);
+        client.DefaultRequestHeaders.Add("Idempotency-Key", key);
+        using var body = new StringContent("{}", Encoding.UTF8, "application/json");
+        var answer = await PageAnswer.ReadAsync(await client.PostAsync(new Uri("/v1/customers/job-starts/report", UriKind.Relative), body, Token));
+        Assert.Equal("403 denied", answer.Outcome);
+        Assert.Equal(1L, await CountAsync(world, "job"));
+    }
+
+    [Fact]
     public async Task A_started_job_can_be_read_at_once_on_another_instance()
     {
         await using var world = await StartAsync(instances: 2);

@@ -54,14 +54,41 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
     /// <summary>How a visitor's key is stored and compared.</summary>
     public static byte[] HashOfVisitor(string key) => SHA256.HashData(Encoding.ASCII.GetBytes(key));
 
-    public RequestKey Read(PageCaller caller, byte[] content)
+    public RequestKey Read(PageCaller caller, byte[] content) => new(Hash(caller, caller.Call.Name), content, Guid.NewGuid());
+
+    private static byte[] Hash(PageCaller caller, string operation)
     {
         var call = caller.Call;
         var header = caller.Http.Request.Headers[PageHeaders.RequestKey];
         if (header.Count != 1 || !IsKey(header[0], call.IsPublic))
             throw PortaqorException.InvalidField(PageHeaders.RequestKey, call.IsPublic ? "Send 32 random bytes as 43 Base64url characters." : "Send 16 to 128 letters, digits, '-' or '_'.");
         var who = call.Originator.ContactId is { } contact ? $"contact:{contact:D}" : "public";
-        return new RequestKey(KeyHash.Of(call.Site.Environment.Name, call.Site.Name, who, call.Name, header[0]!), content, Guid.NewGuid());
+        return KeyHash.Of(call.Site.Environment.Name, call.Site.Name, who, operation, header[0]!);
+    }
+
+    public async Task<Guid?> FindStartedJobAsync(PageCaller caller, string label, TimeSpan retention, CancellationToken cancellationToken)
+    {
+        var hash = Hash(caller, label);
+        if (caller.Call.IsPublic && caller.Http.Request.Headers[PageHeaders.JobKey] != caller.Http.Request.Headers[PageHeaders.RequestKey])
+            throw PortaqorException.InvalidField(PageHeaders.JobKey, "Supply the original start key in both headers.");
+        using var measured = caller.Call.Timings.Measure(CallPart.Database);
+        try
+        {
+            await using var connection = await database.OpenAsync(cancellationToken);
+            await using var command = new NpgsqlCommand("""
+                SELECT job_id FROM portaqor.request_key
+                 WHERE key_hash = $1 AND state = 'done' AND status = 202 AND NOT record_deleted
+                   AND created_at >= now() - $2
+                """, connection)
+            {
+                Parameters = { Value(NpgsqlDbType.Bytea, hash), Value(NpgsqlDbType.Interval, retention) },
+            };
+            return await command.ExecuteScalarAsync(cancellationToken) is Guid id ? id : null;
+        }
+        catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
+        {
+            throw translated;
+        }
     }
 
     public async Task<StoredAnswer?> ClaimAsync(CallState call, RequestKey key, TimeSpan limit, Action<UnitOfWork>? with, CancellationToken cancellationToken)

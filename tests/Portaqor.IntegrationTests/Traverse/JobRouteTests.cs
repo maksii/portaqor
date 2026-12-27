@@ -58,6 +58,48 @@ public sealed class JobRouteTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Reload_can_find_an_accepted_start_on_another_host_without_starting_or_reading_the_job_again()
+    {
+        await using var world = await StartAsync();
+        var key = PageWorld.NewKey();
+        Task<PageAnswer> RecoverAsync(Guid user, string type = "approve", string site = "customers") =>
+            world.PostAsync(user, $"job-starts/{type}", new { }, site, key: key, on: world.Second);
+
+        Assert.Equal(204, (await RecoverAsync(Ada)).Status);
+        var started = await world.PostAsync(Ada, "jobs/approve", new Note("one"), key: key);
+        Assert.Equal(202, started.Status);
+        var recovered = await RecoverAsync(Ada);
+        Assert.Equal(200, recovered.Status);
+        Assert.Equal(started.Json.GetProperty("id").GetGuid(), recovered.Json.GetProperty("id").GetGuid());
+        Assert.Equal(["id"], recovered.Json.EnumerateObject().Select(member => member.Name));
+        Assert.Equal(204, (await RecoverAsync(Ben)).Status);
+        Assert.Equal(204, (await RecoverAsync(Ada, "long")).Status);
+        Assert.Equal(204, (await RecoverAsync(Ada, site: "partners")).Status);
+        Assert.Equal(400, (await world.PostAsync(Ada, "job-starts/approve", new { text = "unexpected" }, key: key)).Status);
+        Assert.Equal(1L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.job"));
+        Assert.Equal(1L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.request_key"));
+        await world.QueryAsync<int>("UPDATE portaqor.request_key SET created_at = now() - interval '2 days' RETURNING 1");
+        Assert.Equal(204, (await RecoverAsync(Ada)).Status);
+    }
+
+    [Fact]
+    public async Task Visitor_recovery_needs_the_job_key_and_does_not_repeat_the_public_form()
+    {
+        await using var world = await StartAsync();
+        var key = PageWorld.NewKey();
+        var started = await world.PostAsync(null, "jobs/form", new Form("report", "right"), key: key);
+        Assert.Equal(202, started.Status);
+        const string path = "job-starts/form";
+        Assert.Equal(401, (await world.PostAsync(null, path, new { }, key: key)).Status);
+        Assert.Equal(400, (await world.PostAsync(null, path, new { }, jobKey: PageWorld.NewKey(), key: key)).Status);
+        var recovered = await world.PostAsync(null, path, new { }, jobKey: key, key: key, on: world.Second);
+        Assert.Equal(200, recovered.Status);
+        Assert.Equal(started.Json.GetProperty("id").GetGuid(), recovered.Json.GetProperty("id").GetGuid());
+        Assert.Equal(204, (await world.PostAsync(Ada, path, new { }, key: key)).Status);
+        Assert.Equal(1L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.job"));
+    }
+
+    [Fact]
     public async Task A_page_starts_follows_and_answers_a_job()
     {
         await using var world = await StartAsync();

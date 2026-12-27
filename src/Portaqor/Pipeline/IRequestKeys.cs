@@ -21,6 +21,9 @@ internal interface IRequestKeys
     /// </remarks>
     RequestKey Read(PageCaller caller, byte[] content);
 
+    /// <summary>Finds only a completed start on this site under this caller's key. Never reserves a key or starts work.</summary>
+    Task<Guid?> FindStartedJobAsync(PageCaller caller, string label, TimeSpan retention, CancellationToken cancellationToken);
+
     /// <summary>
     /// Claims the key before a handler runs, together with what <paramref name="with"/> adds, for example the audit intention. When
     /// another call has the key: a different content throws <see cref="ErrorCode.KeyReused"/>, a running call
