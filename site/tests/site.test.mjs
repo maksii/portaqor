@@ -72,6 +72,22 @@ test('a picture from another server fails', () => {
   assert.match(run({ 'docs/a.md': '# A\n\n![badge](https://img.example.com/x.svg)\n' }).problems[0], /picture from another server/);
 });
 
+test('a guide embeds the preview and links to a local full-size screenshot', () => {
+  const { problems, read } = run({
+    'docs/b.md': '# B\n\n![Dashboard](images/preview.webp)\n\n[Desktop](images/desktop.webp)\n',
+    'docs/images/preview.webp': 'small',
+    'docs/images/desktop.webp': 'large',
+    'docs/images/unused.webp': 'unused',
+  }, [page('index', 'docs/a.md'), page('guides/b', 'docs/b.md')]);
+  assert.deepEqual(problems, []);
+  const text = read('guides/b.md');
+  assert.ok(text.includes('![Dashboard](../_images/docs/images/preview.webp)'));
+  assert.ok(text.includes('[Desktop](/images/desktop.webp)'));
+  assert.equal(read('_images/docs/images/preview.webp'), 'small');
+  assert.equal(read('public/images/desktop.webp'), 'large');
+  assert.throws(() => read('public/images/unused.webp'), { code: 'ENOENT' });
+});
+
 test('a document without a place in the menu fails', () => {
   assert.match(run({ 'docs/new.md': '# New\n' }).problems[0], /docs\/new\.md: the document has no page/);
 });
@@ -153,6 +169,7 @@ test('the public build catches broken search, social, accessibility and size reg
   for (const [changed, why] of [
     [{ 'index.html': html.replace(url, 'https://example.com/') }, /canonical/],
     [{ 'index.html': html.replace('</head>', '<meta name="robots" content="noindex"></head>') }, /noindex/],
+    [{ 'index.html': html.replace('T | Portaqor', 'Stale title | Portaqor') }, /og:title/],
     [{ 'index.html': html.replace('About', 'Other') }, /og:description/],
     [{ 'index.html': html.replace('social.png', 'absent.png') }, /og:image/],
     [{ 'social.png': 'broken' }, /social.png/],

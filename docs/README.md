@@ -2,72 +2,25 @@
 
 <!--home:hero-->
 
-# Securely call any service from **Power Pages**
+# A .NET backend for **Power Pages**
 
-Your own .NET backend calls an ERP or internal API without using Dataverse as a proxy. Portaqor verifies the
-ID token from the Microsoft Power Pages [OAuth 2.0 implicit grant flow](guides/implicit-grant.md)
-to identify the signed-in contact, then checks permissions for each operation. Your business logic and service
-credentials stay on the server.
+Call an ERP or internal API without copying its data into Dataverse. Portaqor verifies the
+[Power Pages ID token](guides/implicit-grant.md) and checks access to each operation before your
+C# handler runs. Service credentials stay on your server.
+
+<!--home:actions-->
 
 [Try it locally](guides/try.md) [Connect your portal](guides/installation.md)
 
-[Version <!--version-->1.1.0<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE)
+<!--/home-->
+
+[Version <!--version-->1.1.0<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE) · [How it works](architecture.md)
 
 <!--/home-->
 
 <!--home:figure-->
 
-![Power Pages calls a named operation on your .NET backend. Portaqor checks access. Your handler can call an ERP, an internal API or Dataverse.](images/portal-call.svg)
-
-<!--/home-->
-
-<!--/home-->
-
-<!--home:example-->
-
-<!--home:client-->
-
-## Count open orders
-
-Add `orders.summary` to your own backend to show a customer their open order count.
-The [browser client](../src/client/README.md#call-an-operation) adds the portal token.
-
-```js
-const { openOrders } =
-  await api.run('orders.summary', {});
-```
-
-Portaqor checks the **Order Desk** web role on the `customers` site. Your handler gets the contact ID from the verified identity.
-The server selects the ERP address and adds the API key. The page receives only the count.
-
-In the Docker sample, [look up a price in a simulated ERP](guides/integrations.md#read-an-order-price) with `order.price`.
-
-[Connect an external service](guides/implicit-grant.md#call-an-external-service)
-
-<!--/home-->
-
-<!--home:backend-->
-
-```csharp
-p.Service("erp", ServiceSignIn.ApiKey("x-api-key"));
-
-p.Operation<None, OrderSummary>("orders.summary")
-    .WithoutRecord("The caller's ERP order count.")
-    .OnSites("customers")
-    .Allow(Rule.Roles("Order Desk"))
-    .ReadOnly()
-    .Handle(async (context, _, cancel) =>
-    {
-        var id = context.Originator.ContactId!.Value;
-        var summary = await context.Service("erp")
-            .GetFromJsonAsync<OrderSummary>(
-                $"orders/{id:D}/summary", cancel);
-        return summary ?? throw new InvalidOperationException(
-            "Missing order summary.");
-    });
-
-public sealed record OrderSummary(int OpenOrders);
-```
+![For an order price, Portaqor checks access to the Dataverse order and calls the ERP directly from your .NET backend.](images/landing-order.svg)
 
 <!--/home-->
 
@@ -75,16 +28,62 @@ public sealed record OrderSummary(int OpenOrders);
 
 <!--home:guides-->
 
-## Guides
+## Build with Portaqor
 
-- **[Permissions](guides/permissions.md)** Decide which records a contact can read or change.
-- **[Background jobs](guides/jobs.md)** Run an import after the user closes the page.
-- **[Live updates](guides/live-updates.md)** Refresh an open case when someone edits it.
-- **[Files](guides/files.md)** Upload and download Dataverse attachments.
-- **[Integrations](guides/integrations.md)** Call an ERP, receive a webhook or run a Power Automate flow.
-- **[Staff page](guides/operations.md)** Find a failed request by its reference number.
+- **[Call an external service](guides/implicit-grant.md#call-an-external-service)** Use a web role to decide who can read data from your API.
+- **[Stream live updates](guides/live-updates.md#follow-a-case)** Refresh an open case when another user saves a change.
+- **[Send a notification](guides/live-updates.md#notify-one-active-tab)** Send a reminder to one active tab per contact, even across devices.
+- **[Run a background job](guides/jobs.md)** Keep an import running after the page closes and resume it after a failure.
+- **[Connect Power Apps](guides/power-platform.md)** Request an order review from a canvas or model-driven app through Dataverse.
+- **[Use the staff dashboard](guides/operations.md#read-the-dashboard)** Check service health, spot queue delays and trace a failed request by reference.
 
-[Build your first service](guides/tutorial.md) · [All guides](guides/README.md) · [How it works](architecture.md) · [Configuration](contracts.md#configuration) · [Troubleshooting](guides/troubleshooting.md)
+[All guides](guides/README.md) · [Permissions](guides/permissions.md) · [Files](guides/files.md) · [Active forms](guides/presence.md) · [Webhooks and Power Automate](guides/integrations.md)
+
+<!--/home-->
+
+<!--home:example-->
+
+<!--home:setup-->
+
+## Look up an order price
+
+[Start the Docker sample](guides/try.md#start) and sign in as `ada` at
+`http://127.0.0.1:8101/orders`. Run this in the browser console.
+
+<!--/home-->
+
+<!--home:code-->
+
+```js
+const { portaqor } =
+  await import('/sample.js');
+const orderId =
+  '04de4000-0000-4000-8000-' +
+  '000000000001';
+await portaqor.run(
+  'order.price', { orderId }
+);
+```
+
+The [C# operation](../samples/Sample.Host/Integration/Erp.cs) requires both permission to read the order
+and the ERP’s approval to show prices for that account.
+
+<!--/home-->
+
+<!--home:result-->
+
+For **SO-1001** you’ll get `{ amount: 501 }`. Change the last digit of the order ID to `3` and run it
+again. That order belongs to another account, so the call fails with `403 denied`.
+
+[Trace the denied request](guides/integrations.md#find-the-denied-request)
+
+<!--/home-->
+
+<!--/home-->
+
+<!--home:more-->
+
+[Build your first service](guides/tutorial.md) · [Browser client](../src/client/README.md) · [.NET reference](contracts.md) · [Configuration](contracts.md#configuration) · [Troubleshooting](guides/troubleshooting.md)
 
 <!--/home-->
 

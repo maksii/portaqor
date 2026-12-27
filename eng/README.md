@@ -17,6 +17,9 @@ The Dataverse setup tests use PowerShell 7 (`pwsh`). The plug-in tests need .NET
 Run `bash eng/check.sh build dataverse-plugin power-platform` to build the solution and test the plug-in
 and Power Platform samples locally. These tests use no live environment.
 
+`bash eng/check.sh client-build site site-browser` builds the website and checks layout, navigation
+and search in Chromium. Set `PORTAQOR_TESTS_AXE` to include accessibility checks, as CI does.
+
 The full suite runs [Paqvilo Mirage](../docs/guides/paqvilo.md#get-it) both as a separate Node.js process and in Docker.
 From the repository root, install the CLI and pull the image before running the checks.
 

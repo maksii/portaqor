@@ -33,6 +33,21 @@ program() { echo "tests/$1/bin/Release/net11.0/$1$exe"; }
 client() { (cd src/client && npm run "$1"); }
 # The website, from the documentation: every link leads somewhere, every page has its place, nothing is loaded from elsewhere. site/README.md.
 site() { (cd site && npm ci --ignore-scripts --prefer-offline --no-audit --no-fund && npm test && npm run build); }
+# Exercise the exact static output with the browser client's Chromium image, without network access.
+site_browser() {
+  local version args=()
+  version=$(node -p "require('./src/client/package.json').devDependencies['@playwright/test']") || return 1
+  if [ -n "${PORTAQOR_TESTS_AXE:-}" ]; then
+    args=(-v "$PORTAQOR_TESTS_AXE:/axe:ro" -e PORTAQOR_TESTS_AXE=/axe)
+  elif [ -n "$strict" ]; then
+    echo "Set PORTAQOR_TESTS_AXE for the release accessibility checks."
+    return 1
+  fi
+  docker run --rm --init --network none --shm-size=1g -w /project \
+    -v "$PWD/site:/project/site:ro" -v "$PWD/tests/browser:/project/tests/browser:ro" \
+    -v "$PWD/src/client:/project/src/client:ro" -v "$PWD/artifacts/site:/project/artifacts/site:ro" \
+    "${args[@]}" "mcr.microsoft.com/playwright:v$version-noble" node site/browser.mjs
+}
 prepare() { (cd src/client && npm ci --ignore-scripts --prefer-offline && npm run build &&
   node scripts/cdn.mjs --check && npm run pack:check); }
 # CI makes a restore that differs from the lock files an error.
@@ -99,6 +114,7 @@ step dataverse-plugin plugin
 step power-platform adapters
 step compose compose
 step site site
+step site-browser site_browser
 step paqvilo paqvilo
 
 # The Compose tests build images. They restore from this folder, so that nothing is downloaded from nuget.org a second time.

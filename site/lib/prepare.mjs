@@ -65,6 +65,7 @@ export function prepare({ root, out, pages, repository, files = repositoryFiles(
   };
 
   const images = new Set();
+  const screenshots = new Set();
   const target = (from, page, link, isImage) => {
     const fail = why => { problems.push(`${from}: the link ${link} ${why}`); return link; };
     const github = new RegExp(`^${repository.replaceAll('.', '\\.')}/(?:blob|tree)/main/([^#?]*)(#.*)?$`).exec(link);
@@ -86,6 +87,12 @@ export function prepare({ root, out, pages, repository, files = repositoryFiles(
     if (!files.has(file) && !folders.has(file)) return fail('leads to no file');
     if (anchor !== undefined && file.endsWith('.md') && !anchorsOf(file).has(anchor)) return fail('leads to no heading');
     if (isImage) { images.add(file); return path.posix.relative(path.posix.dirname(`x/${page.route}`), `x/_images/${file}`); }
+    // Keep full-size screenshots on this site, loading them only when the reader follows a link.
+    if (files.has(file) && file.startsWith('docs/images/') && file.endsWith('.webp')) {
+      const address = file.slice('docs/'.length);
+      screenshots.add(address);
+      return `/${address}`;
+    }
     if (folders.has(file) && sources.has(`${file}/README.md`)) file = `${file}/README.md`;
     if (sources.has(file)) {
       const to = pageOf(file, anchor);
@@ -130,6 +137,11 @@ export function prepare({ root, out, pages, repository, files = repositoryFiles(
       mkdirSync(path.dirname(to), { recursive: true });
       writeFileSync(to, `${front.join('\n')}\n\n${body}\n`);
     }
+  }
+  for (const address of screenshots) {
+    const to = path.join(out, 'public', address);
+    mkdirSync(path.dirname(to), { recursive: true });
+    copyFileSync(path.join(root, 'docs', address), to);
   }
   for (const image of images) {
     const to = path.join(out, '_images', image);

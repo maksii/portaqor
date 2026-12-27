@@ -51,6 +51,7 @@ async function check(page, label) {
     }
     return {
       overflow: document.documentElement.scrollWidth - innerWidth,
+      brokenImages: [...document.querySelectorAll('main img')].filter(img => img.complete && !img.naturalWidth).map(img => img.src),
       wideTable: tables.some(table => table.scrollWidth > table.clientWidth),
       split, missingLabels,
       clipped: [...bar.children].some(child => {
@@ -60,7 +61,7 @@ async function check(page, label) {
       prefetched: document.querySelectorAll('link[rel=prefetch]').length,
     };
   });
-  assert.deepEqual(layout, { overflow: 0, wideTable: false, split: [], missingLabels: [], clipped: false, prefetched: 0 }, label);
+  assert.deepEqual(layout, { overflow: 0, brokenImages: [], wideTable: false, split: [], missingLabels: [], clipped: false, prefetched: 0 }, label);
   if (!axe) return;
   if (!await page.evaluate(() => !!window.axe)) await page.addScriptTag({ path: path.join(axe, 'axe.min.js') });
   const issues = await page.evaluate(async () => (await window.axe.run()).violations.map(v => [v.id, v.nodes.map(n => n.target)]));
@@ -85,27 +86,35 @@ async function search(page, label) {
   await page.locator('[role="combobox"]:focus').waitFor();
   await page.keyboard.press('Escape');
   await page.locator('main a[href$="/try.html"]:focus').waitFor();
-  await page.keyboard.press('Control+k');
-  await field.fill('implicit grant');
-  const selected = page.getByRole('option', { selected: true });
-  await selected.waitFor();
-  const url = pageUrl('guides/implicit-grant');
-  assert.equal((await selected.getAttribute('href')).split('#')[0], new URL(url).pathname, label);
-  await check(page, label + ' search results');
-  await page.keyboard.press('Enter');
-  await page.waitForURL(local + 'guides/implicit-grant.html#*');
-  await field.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => !!document.getElementById(decodeURIComponent(location.hash.slice(1))));
-  assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'), url, label);
-  assert.equal(await page.locator('meta[property="og:url"]').getAttribute('content'), url, label);
-  assert.doesNotMatch(await page.locator('meta[name=robots]').getAttribute('content'), /noindex|none/i, label);
+  for (const [query, route] of [['implicit grant', 'guides/implicit-grant'], ['Power Platform', 'guides/power-platform']]) {
+    await page.keyboard.press('Control+k');
+    await field.fill(query);
+    const selected = page.getByRole('option', { selected: true });
+    await selected.waitFor();
+    const url = pageUrl(route);
+    assert.equal((await selected.getAttribute('href')).split('#')[0], new URL(url).pathname, label);
+    await check(page, label + ' search results for ' + query);
+    await page.keyboard.press('Enter');
+    await page.waitForURL(local + route + '.html#*');
+    await field.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => !!document.getElementById(decodeURIComponent(location.hash.slice(1))));
+    assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'), url, label);
+    assert.equal(await page.locator('meta[property="og:url"]').getAttribute('content'), url, label);
+    assert.equal(await page.locator('meta[property="og:title"]').getAttribute('content'), pages.find(p => p.route === route).title, label);
+    assert.doesNotMatch(await page.locator('meta[name=robots]').getAttribute('content'), /noindex|none/i, label);
+  }
 }
 
 const browser = await chromium.launch();
 try {
   const errors = [];
   let checked = 0;
-  for (const [width, colorScheme] of [[320, 'light'], [1440, 'dark'], [768, 'light'], [820, 'dark'], [320, 'dark'], [1440, 'light']]) {
+  const tablet = ['index', 'guides/implicit-grant', 'guides/power-platform', 'guides/operations'];
+  for (const [width, colorScheme, routes] of [
+    [320, 'light'], [1440, 'dark'], [768, 'light', tablet], [820, 'dark', tablet], [320, 'dark'], [1440, 'light'],
+    // At these widths the table changes layout and the sidebar first appears.
+    [641, 'light', ['setup']], [960, 'dark', ['setup']],
+  ]) {
     const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' });
     page.setDefaultTimeout(8000);
     page.on('pageerror', error => errors.push(error.message));
@@ -118,7 +127,7 @@ try {
       return route.abort();
     });
     for (const { route } of pages) {
-      if ((width === 768 || width === 820) && !['index', 'guides/implicit-grant'].includes(route)) continue;
+      if (routes && !routes.includes(route)) continue;
       const label = `${route} at ${width}px in ${colorScheme} mode`;
       const response = await page.goto(pageUrl(route).replace(website.href, local));
       assert.equal(response.status(), 200, label);
@@ -129,7 +138,7 @@ try {
     }
     await page.close();
   }
-  console.log(`site: ${checked} page checks and 6 keyboard searches passed ${axe ? 'with axe' : 'without axe'}`);
+  console.log(`site: ${checked} page checks and 12 keyboard searches passed ${axe ? 'with axe' : 'without axe'}`);
 } finally {
   await browser.close();
 }

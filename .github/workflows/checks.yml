@@ -33,7 +33,7 @@ jobs:
       matrix:
         include:
           - group: static
-            steps: client-build build licences vulnerabilities private bicep azure-smoke azure-metrics dataverse-plugin power-platform compose site paqvilo unit kit client-unit browser packages sign image leaks
+            steps: client-build build licences vulnerabilities private bicep azure-smoke azure-metrics dataverse-plugin power-platform compose site site-browser paqvilo unit kit client-unit browser packages sign image leaks
           - group: pages
             steps: client-build build pages pages-slow leaks
           - group: live

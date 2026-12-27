@@ -12,8 +12,8 @@ export const sections = [
   {
     text: 'Start',
     pages: [
-      page('index', 'docs/README.md', 'Home', 'Securely call any service from Microsoft Power Pages',
-        'Use your own .NET backend to verify the caller, check permissions and call external APIs. Keep service credentials off the page.',
+      page('index', 'docs/README.md', 'Home', 'A .NET backend for Microsoft Power Pages',
+        'Call external APIs, run background jobs and send live updates from your own .NET backend. Portaqor verifies the contact and checks access to each operation.',
         { front: ['pageClass: landing', 'sidebar: false', 'aside: false', 'prev: false', 'next: false', 'outline: false'] }),
       page('try', 'docs/guides/try.md', 'Try it locally', 'Run the sample portal with Docker',
         'Explore a service desk with two users, live updates and file imports. Run the portal and simulated Dataverse locally without a Microsoft account.'),
@@ -46,6 +46,8 @@ export const sections = [
         'Upload and download files on portal records, restrict access to private notes and pass a file to a background job.'),
       page('guides/integrations', 'docs/guides/integrations.md', 'Integrations', 'External APIs, webhooks and Power Automate',
         'Call external services from .NET handlers and receive events from Dataverse, Power Automate or other systems.'),
+      page('guides/power-platform', 'docs/guides/power-platform.md', 'Power Platform', 'Start a .NET job from Power Platform',
+        'Request an order review from a model-driven or canvas app through a Dataverse plug-in. Send a notice from Power Pages Server Logic.'),
       page('guides/operations', 'docs/guides/operations.md', 'Operations', 'Monitor and operate your backend',
         'Check service health, trace a failed call in the staff page and monitor logs, metrics and load.'),
       page('guides/certificates', 'docs/guides/certificate-replacement.md', 'Certificate replacement', 'Certificate and secret replacement',
