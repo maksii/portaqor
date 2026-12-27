@@ -131,7 +131,9 @@ public sealed class LimitTests
     {
         Assert.True(ClientVersions.IsSupported($"1.1.{patch}"));
         Assert.True(ClientVersions.IsSupported($"1.0.{patch}"));
-        Assert.False(ClientVersions.IsSupported($"0.9.{patch}"));
+        // Synthetic versions exercise major and minor boundaries independently of published artifacts.
+        foreach (var minor in new[] { 0, 1, 9, 99 })
+            Assert.False(ClientVersions.IsSupported($"0.{minor}.{patch}"));
         Assert.False(ClientVersions.IsSupported($"1.2.{patch}"));
     }
 
