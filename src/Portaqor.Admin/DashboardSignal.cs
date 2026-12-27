@@ -33,7 +33,7 @@ internal sealed record DashboardSignal(bool Critical, string Title, string Advic
             signals.Add(new(false, "Temporary files at 90% or more", "Inspect old uploads and check that expired files are being removed.", "/admin/temporary"));
         if (data.FailingReceivers > 0)
             signals.Add(new(false, "Webhook retries", "Check recent delivery errors and the next retry time for affected receivers.", "/admin/webhooks#receivers"));
-        if (data.Activity.Skip(data.Activity.Count - 5).Any(minute => minute.Errors > 0))
+        if (data.Activity.Any(minute => data.At - minute.LastError < TimeSpan.FromMinutes(5)))
             signals.Add(new(false, "Recent server errors", "Find recent 5xx responses in Problems and follow a reference to inspect related logs.", "/admin/problems"));
         return signals;
     }

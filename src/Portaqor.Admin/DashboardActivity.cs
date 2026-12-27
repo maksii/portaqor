@@ -5,7 +5,8 @@ namespace Portaqor.Admin;
 
 /// <summary>Completed portal requests and job attempts. A request can spend time on several dependencies.</summary>
 internal readonly record struct ActivityMinute(
-    DateTimeOffset Start, long Requests, long Errors, long Rejected, long Attempts, long Dataverse, long Database, long Services, double? AverageMs);
+    DateTimeOffset Start, long Requests, long Errors, long Rejected, long Attempts, long Dataverse, long Database, long Services,
+    double? AverageMs, DateTimeOffset? LastError);
 
 /// <summary>
 /// One fixed ring per configured site on this instance. Never groups by a name from a request. No database or timer:
@@ -23,7 +24,8 @@ internal sealed class DashboardActivity(SiteRegistry sites, TimeProvider time) :
         if (status is 499 || !_history.TryGetValue(site, out var history)) return;
         lock (history)
         {
-            var minute = Minute(time.GetUtcNow());
+            var now = time.GetUtcNow();
+            var minute = Minute(now);
             ref var counts = ref history[minute % Minutes];
             if (counts.Stamp != minute) counts = new Counts { Stamp = minute };
             if (status is null)
@@ -33,7 +35,11 @@ internal sealed class DashboardActivity(SiteRegistry sites, TimeProvider time) :
             }
 
             counts.Requests++;
-            if (status >= 500) counts.Errors++;
+            if (status >= 500)
+            {
+                counts.Errors++;
+                counts.LastError = now;
+            }
             else if (status >= 400) counts.Rejected++;
             counts.ElapsedMs += parts.Total.TotalMilliseconds;
             if (parts.Dataverse > TimeSpan.Zero) counts.Dataverse++;
@@ -59,6 +65,7 @@ internal sealed class DashboardActivity(SiteRegistry sites, TimeProvider time) :
                     ref var sum = ref totals[sample.Stamp - first];
                     sum.Requests += sample.Requests;
                     sum.Errors += sample.Errors;
+                    if (sample.LastError > sum.LastError) sum.LastError = sample.LastError;
                     sum.Rejected += sample.Rejected;
                     sum.Attempts += sample.Attempts;
                     sum.Dataverse += sample.Dataverse;
@@ -71,7 +78,8 @@ internal sealed class DashboardActivity(SiteRegistry sites, TimeProvider time) :
 
         return [.. totals.Select((sum, index) => new ActivityMinute(
             new DateTimeOffset((first + index) * TimeSpan.TicksPerMinute, TimeSpan.Zero), sum.Requests, sum.Errors, sum.Rejected, sum.Attempts,
-            sum.Dataverse, sum.Database, sum.Services, sum.Requests == 0 ? null : sum.ElapsedMs / sum.Requests))];
+            sum.Dataverse, sum.Database, sum.Services, sum.Requests == 0 ? null : sum.ElapsedMs / sum.Requests,
+            sum.Errors == 0 ? null : sum.LastError))];
     }
 
     private static long Minute(DateTimeOffset at) => at.UtcTicks / TimeSpan.TicksPerMinute;
@@ -79,6 +87,7 @@ internal sealed class DashboardActivity(SiteRegistry sites, TimeProvider time) :
     private struct Counts
     {
         public long Stamp, Requests, Errors, Rejected, Attempts, Dataverse, Database, Services;
+        public DateTimeOffset LastError;
         public double ElapsedMs;
     }
 }

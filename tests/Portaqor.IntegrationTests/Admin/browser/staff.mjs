@@ -250,8 +250,15 @@ const checks = {
     assert.ok(await running.evaluate(element => element === document.activeElement));
     await other.getByRole('button', { name: 'Sign out' }).click();
     await other.getByRole('heading', { name: 'Signed out' }).waitFor();
-    await page.getByRole('button', { name: 'Refresh now' }).press('Enter');
+    const last = Promise.withResolvers();
+    await page.route(page.url(), route => { last.resolve(route); }, { times: 1 });
+    await refresh.press('Enter');
+    const finalRequest = await last.promise;
+    const progress = await state.innerText();
+    await finalRequest.continue();
     await state.filter({ hasText: 'Session ended' }).waitFor();
+    const focus = await page.evaluate(() => document.activeElement.id);
+    assert.deepEqual({ progress, focus }, { progress: 'Updating', focus: 'sign-in-again' });
     assert.equal(await page.locator('#dashboard').textContent(), '');
     assert.ok(await page.locator('#sign-in-again').isVisible());
     assert.equal(await page.locator('#sign-in-again').getAttribute('href'), '/admin?site=customers');

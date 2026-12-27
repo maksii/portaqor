@@ -230,22 +230,30 @@ if (dashboard) {
     request.setRequestHeader('X-Portaqor-Staff', '1');
     request.responseType = 'document';
     request.timeout = 20_000;
+    if (manual) state('Updating', 'quiet');
     refresh.setAttribute('aria-disabled', 'true');
     request.onloadend = () => {
       pending = null;
       refresh.removeAttribute('aria-disabled');
       schedule();
-      if (busy || document.hidden) return;
+      if (busy || document.hidden) {
+        state(paused ? 'Paused' : 'On hold', 'quiet');
+        return;
+      }
       if (request.status === 401) {
         clearTimeout(timer);
         ended = true;
         state('Session ended', 'bad');
+        // Move focus only if the control being used is about to disappear.
+        const account = document.querySelector('.account');
+        const moveFocus = [tools, dashboard, account].some(area => area.contains(document.activeElement));
         pause.hidden = refresh.hidden = true;
         dashboard.replaceChildren();
-        document.querySelector('.account').remove();
+        account.remove();
         const signIn = document.getElementById('sign-in-again');
         signIn.href = '/admin' + location.search;
         signIn.hidden = false;
+        if (moveFocus) signIn.focus();
         return;
       }
       const next = request.response?.getElementById('dashboard');

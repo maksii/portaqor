@@ -7,6 +7,34 @@ namespace Portaqor.Tests.Admin;
 public sealed class DashboardActivityTests
 {
     [Fact]
+    public void The_server_error_warning_lasts_five_minutes_from_the_latest_failure_in_the_selection()
+    {
+        var sites = TestModel.Create(settings: TestModel.Named()).Require().Sites;
+        var time = new FakeTimeProvider();
+        var activity = new DashboardActivity(sites, time);
+        var customers = sites.Find("customers")!;
+        activity.Record(customers, 500, default);
+        time.Advance(TimeSpan.FromSeconds(59));
+        activity.Record(customers, 503, default);
+        time.Advance(TimeSpan.FromMinutes(4));
+        activity.Record(sites.Find("partners")!, 500, default);
+        time.Advance(TimeSpan.FromSeconds(59));
+        Assert.True(Warned("customers"));
+        time.Advance(TimeSpan.FromSeconds(2));
+        Assert.False(Warned("customers"));
+        Assert.True(Warned(null));
+
+        bool Warned(string? site)
+        {
+            var at = time.GetUtcNow();
+            var space = new AdminRow(new Dictionary<string, int>(StringComparer.Ordinal) { ["file_slots_used"] = 0, ["file_slots"] = 1 }, [0, 10]);
+            var snapshot = new DashboardSnapshot(at, [], [], [], [], space, [], new Dictionary<string, bool>(StringComparer.Ordinal),
+                0, 0, 0, 0, 0, false, activity.Read("main", site, at));
+            return DashboardSignal.Find(snapshot, 100, TimeSpan.FromMinutes(1)).Any(signal => signal.Link == "/admin/problems");
+        }
+    }
+
+    [Fact]
     public void Request_totals_and_times_belong_to_the_selected_sites_and_exclude_disconnections_and_job_attempts()
     {
         var sites = TestModel.Create(settings: TestModel.Named()).Require().Sites;
