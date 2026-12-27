@@ -221,6 +221,9 @@ public sealed class ReleaseCheckTests : IDisposable
         Assert.Contains(Check(without).Problems, problem => problem.Contains("no list", StringComparison.Ordinal));
         Assert.Contains(Check(wrong).Problems, problem => problem.Contains("differs from the lock file", StringComparison.Ordinal));
         Assert.Empty(Check(right).Problems);
+        var incomplete = Package("incomplete.nupkg", expected.ToJsonString(), readme: null, icon: false);
+        Assert.Contains(Check(incomplete).Problems, problem => problem.Contains("README.md", StringComparison.Ordinal));
+        Assert.Contains(Check(incomplete).Problems, problem => problem.Contains("icon", StringComparison.Ordinal));
         Assert.Contains("no text of its licence", Assert.Single(Check(Package("unlicensed.nupkg", expected.ToJsonString(), licence: false)).Problems), StringComparison.Ordinal);
 
         Report Check(string path)
@@ -614,7 +617,7 @@ public sealed class ReleaseCheckTests : IDisposable
     private static string Lock(params string[] packages) =>
         $$"""{ "version": 2, "dependencies": { "net11.0": { {{string.Join(',', packages.Select(name => $"\"{name}\": {{ \"type\": \"Direct\", \"resolved\": \"1.0.0\" }}"))}} } } }""";
 
-    private string Package(string name, string? list, bool licence = true, string? readme = null, string id = "Thing", string dependencies = "")
+    private string Package(string name, string? list, bool licence = true, string? readme = "# Thing", string id = "Thing", string dependencies = "", bool icon = true)
     {
         var path = Folder(name);
         using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
@@ -622,6 +625,11 @@ public sealed class ReleaseCheckTests : IDisposable
             <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
               <metadata>
                 <license type="expression">MIT</license>
+                <readme>README.md</readme>
+                <icon>icon.png</icon>
+                <projectUrl>https://example.org/</projectUrl>
+                <description>Example project</description>
+                <tags>example</tags>
                 <repository type="git" url="https://github.com/example/thing" commit="abc123" />
                 <dependencies><group targetFramework="net11.0">{dependencies}</group></dependencies>
               </metadata>
@@ -629,6 +637,7 @@ public sealed class ReleaseCheckTests : IDisposable
             """);
         if (list is not null) Add($"{Packages.Manifest}/{id}.cdx.json", list);
         if (licence) Add("LICENSE", "text");
+        if (icon) Add("icon.png", "image");
         if (readme is not null) Add("README.md", readme);
         return path;
 

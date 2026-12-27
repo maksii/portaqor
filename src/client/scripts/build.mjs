@@ -7,9 +7,9 @@ import { build } from 'esbuild';
 import { times } from '../src/time.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const { version, exports, jsdelivr, dependencies } = JSON.parse(await readFile(`${root}package.json`, 'utf8'));
+const { name, version, exports, jsdelivr, dependencies } = JSON.parse(await readFile(`${root}package.json`, 'utf8'));
 const licence = await readFile(`${root}LICENSE`, 'utf8');
-const banner = `/*!\n * @portaqor/client ${version}\n *\n${licence.trim().replaceAll(/^/gm, ' * ').replaceAll(/ +$/gm, '')}\n */`;
+const banner = `/*!\n * ${name} ${version}\n *\n${licence.trim().replaceAll(/^/gm, ' * ').replaceAll(/ +$/gm, '')}\n */`;
 const base = `portaqor-client-${version}`;
 
 // Publish the module namespace directly, without a CommonJS wrapper or a second list of exports.

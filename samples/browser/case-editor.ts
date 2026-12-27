@@ -1,4 +1,4 @@
-import { PortaqorError, type Client, type Message } from '@portaqor/client';
+import { PortaqorError, type Client, type Message } from 'portaqor';
 
 type CaseRow = { smp_title?: string; smp_description?: string; '@version': string };
 type Draft = { title: string; description: string };

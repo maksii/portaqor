@@ -206,6 +206,7 @@ test('a source build keeps the numeric candidate number and one dev identifier',
 
 /** Where a version is written again, because the tool that reads the file cannot take it from the one place. */
 const copies = [
+  'docs/guides/browser-integration.md',
   'src/client/package.json', 'src/client/package-lock.json', 'src/client/src/version.ts', 'src/client/README.md',
   'docs/guides/installation.md', 'deploy/dataverse-solution/Other/Solution.xml', 'deploy/power-automate/portaqor.swagger.json', 'README.md', 'docs/README.md',
 ];
@@ -268,6 +269,9 @@ test('between releases the install and upgrade guides use the last documented re
     assert.ok(!guide.includes(version), file);
   }
   const setup = sync('docs/guides/installation.md');
+  assert.ok(setup.includes('version=2.0.0-rc.2\nmkdir -p release'));
+  assert.ok(setup.includes('npm pack "portaqor@$version" --ignore-scripts --pack-destination release'));
+  assert.ok(sync('docs/guides/browser-integration.md').includes('npm install portaqor@2.0.0-rc.2'));
   assert.ok(setup.includes('version=2.0.0-rc.2\ngh release download v$version'));
   assert.ok(setup.includes('tar -xzf release/portaqor-client-2.0.0-rc.2.tgz package/dist/portaqor-client-2.0.0-rc.2.js'));
   assert.ok(setup.includes("from '/portaqor-client-2.0.0-rc.2.js'"));
@@ -346,13 +350,15 @@ test('sync writes the exact npm version of Paqvilo into every document that name
 test('a reused Compose volume serves the package entry even when a previous client sorts last', () => {
   const module = 'portaqor-client-1.1.0-rc.2.dev.js';
   const previous = 'portaqor-client-1.1.0-rc.2.js';
-  const root = folder({
+  const volume = name => folder({
     [previous]: 'old flat volume',
-    'package.json': JSON.stringify({ name: '@portaqor/client', exports: { '.': { default: './dist/' + module } } }),
+    'package.json': JSON.stringify({ name, exports: { '.': { default: './dist/' + module } } }),
     ['dist/' + previous]: 'previous',
     ['dist/' + module]: 'current',
   });
+  const root = volume('portaqor');
   assert.equal(readClient(root), 'current');
+  assert.equal(readClient(volume('@portaqor/client')), 'current');
   assert.throws(() => readClient(path.join(root, 'dist')), /Several browser clients/);
   assert.equal(readClient(path.join(root, 'dist', previous)), 'previous');
   assert.equal(readClient(folder({ [previous]: 'release', 'portaqor-client-2.0.0.browser.js': 'helper' })), 'release');
@@ -372,6 +378,14 @@ test('CI pulls the pinned Compose image for the same release as the npm package'
   assert.equal(pull[2], paqvilo);
   for (const file of ['samples/environment/compose.mirage.yml', 'deploy/compose.yml', 'deploy/compose.single-host.mirage.yml'])
     assert.ok(source(file).includes('${SAMPLE_PAQVILO_IMAGE:-' + pull[1] + '}'), file);
+});
+
+test('the home pages, setup guide and release notes link to all three public packages', () => {
+  const notes = releaseNotes({ version: '1.1.1', changes: 'Changes' }, 'https://github.com/maksii/portaqor');
+  for (const text of [source('README.md'), source('docs/README.md'), source('docs/guides/installation.md'), notes]) {
+    for (const url of ['www.nuget.org/packages/Portaqor', 'www.nuget.org/packages/Portaqor.Admin', 'www.npmjs.com/package/portaqor'])
+      assert.ok(text.includes(`](https://${url})`), url);
+  }
 });
 
 test('the tutorial and installation guide reserve Portaqor package names for the local feed', () => {

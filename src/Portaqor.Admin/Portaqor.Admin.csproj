@@ -2,12 +2,15 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Portaqor.Admin</PackageId>
-    <Description>Optional administration page for Portaqor: jobs, refused requests, audit, deliveries and health.</Description>
+    <Description>Add a staff dashboard to your Portaqor ASP.NET Core host for Microsoft Power Pages. Monitor service health, trace failed requests, inspect audit records and retry jobs.</Description>
+    <PackageProjectUrl>https://maksii.github.io/portaqor/guides/operations.html</PackageProjectUrl>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReleaseNotes>https://github.com/maksii/portaqor/releases/tag/v$(Version)</PackageReleaseNotes>
     <Authors>Portaqor contributors</Authors>
     <Copyright>Copyright (c) 2026 Portaqor contributors</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>power-pages;dataverse;administration</PackageTags>
+    <PackageTags>power-pages;dataverse;power-platform;aspnetcore;administration;dashboard;monitoring</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -26,7 +29,8 @@
     </ItemGroup>
   </Target>
   <ItemGroup>
-    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="../../docs/images/mark.png" Pack="true" PackagePath="icon.png" />
     <EmbeddedResource Include="Assets/**/*" />
     <EmbeddedResource Include="../../docs/images/mark.svg" LogicalName="Portaqor.Admin.Assets.icon.svg" />
     <InternalsVisibleTo Include="Portaqor.IntegrationTests" />

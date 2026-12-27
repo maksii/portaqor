@@ -173,7 +173,7 @@ export function readClient(client) {
   if (stat(client)?.isFile()) return fs.readFileSync(client, 'utf8');
   const manifest = path.join(client, 'package.json');
   const pkg = stat(manifest)?.isFile() && JSON.parse(fs.readFileSync(manifest, 'utf8'));
-  if (pkg?.name === '@portaqor/client') {
+  if (pkg?.name === 'portaqor' || pkg?.name === '@portaqor/client') {
     const entry = pkg.exports?.['.']?.default;
     if (!/^\.\/dist\/portaqor-client-\d[\w.-]*\.js$/.test(entry)) throw new Error(`Invalid browser client entry in ${manifest}.`);
     const file = path.join(client, entry);

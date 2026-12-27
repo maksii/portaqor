@@ -14,7 +14,7 @@ your access rules. Power Apps users can start jobs through a Dataverse plug-in.
 
 <!--/home-->
 
-[Version <!--version-->1.1.0<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE) · [How it works](architecture.md)
+[Version <!--version-->1.1.1<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE) · [How it works](architecture.md)
 
 <!--/home-->
 
@@ -93,6 +93,8 @@ related jobs, audit entries and logs.
 <!--/home-->
 
 <!--home:more-->
+
+[NuGet core](https://www.nuget.org/packages/Portaqor) · [NuGet Admin](https://www.nuget.org/packages/Portaqor.Admin) · [npm client](https://www.npmjs.com/package/portaqor) · [Install the packages](guides/installation.md#6-your-host)
 
 [All guides](guides/README.md) · [Build your first service](guides/tutorial.md) · [JavaScript client](../src/client/README.md) · [.NET reference](contracts.md) · [Troubleshooting](guides/troubleshooting.md)
 

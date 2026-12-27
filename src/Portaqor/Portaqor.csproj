@@ -2,12 +2,15 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Portaqor</PackageId>
-    <Description>Backend framework for Microsoft Power Pages: verified contacts, permission checks, Dataverse access, jobs, live updates and integrations.</Description>
+    <Description>Build ASP.NET Core APIs for Microsoft Power Pages and Power Apps. Verify contacts, enforce portal permissions, access Dataverse and run background jobs with live updates.</Description>
+    <PackageProjectUrl>https://maksii.github.io/portaqor/</PackageProjectUrl>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReleaseNotes>https://github.com/maksii/portaqor/releases/tag/v$(Version)</PackageReleaseNotes>
     <Authors>Portaqor contributors</Authors>
     <Copyright>Copyright (c) 2026 Portaqor contributors</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>power-pages;dataverse;power-platform;jobs;webhooks</PackageTags>
+    <PackageTags>power-pages;dataverse;power-platform;power-apps;aspnetcore;jobs;webhooks;live-updates</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -23,6 +26,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../docs/images/mark.png" Pack="true" PackagePath="icon.png" />
     <EmbeddedResource Include="Storage/Migrations/*.sql" />
     <InternalsVisibleTo Include="Portaqor.Admin" />
     <InternalsVisibleTo Include="Portaqor.IntegrationTests" />

@@ -15,6 +15,8 @@ const npm = (args, cwd) => node(process.env.npm_execpath, args, cwd);
 
 try {
   const [packed] = Object.values(JSON.parse(npm(['pack', '--json', '--pack-destination', folder], root)));
+  assert.equal(packed.name, 'portaqor');
+  assert.equal(packed.version, version);
   const names = packed.files.map(file => file.path);
   const base = `portaqor-client-${version}`;
   const files = [base, base + '.browser'].flatMap(entry => [`${entry}.js`, `${entry}.classic.js`]);
@@ -26,13 +28,17 @@ try {
 
   await writeFile(join(folder, 'package.json'), '{ "private": true, "type": "module" }');
   npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(folder, packed.filename)]);
+  const manifest = JSON.parse(await readFile(join(folder, 'node_modules/portaqor/package.json'), 'utf8'));
+  assert.ok(manifest.description.includes('Power Pages'));
+  assert.ok(manifest.keywords.includes('power-pages'));
+  assert.equal(manifest.homepage, 'https://maksii.github.io/portaqor/guides/browser-integration.html');
   for (const file of ['case-editor.ts', 'case-board-app.ts', 'case-board.js']) {
     await copyFile(join(root, '../../samples/browser', file), join(folder, file));
   }
   await writeFile(
     join(folder, 'page.ts'),
-    `import { createClient, isFinal, PortaqorError, saveFile, type ClientOptions, type Job, type JobState, type TokenRequest } from '@portaqor/client';
-import { followNotifications } from '@portaqor/client/browser';
+    `import { createClient, isFinal, PortaqorError, saveFile, type ClientOptions, type Job, type JobState, type TokenRequest } from 'portaqor';
+import { followNotifications } from 'portaqor/browser';
 declare function tokenForPortal(request: TokenRequest): Promise<string | null>;
 declare const storage: ReturnType<NonNullable<ClientOptions['jobStorage']>>;
 const compatible: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = storage;
@@ -72,8 +78,8 @@ if (new PortaqorError('denied').code === 'denied') console.log(title, rows);
 `,
   );
   await writeFile(join(folder, 'classic.ts'), `
-declare const Portaqor: typeof import('@portaqor/client');
-declare const PortaqorBrowser: typeof import('@portaqor/client/browser');
+declare const Portaqor: typeof import('portaqor');
+declare const PortaqorBrowser: typeof import('portaqor/browser');
 const client = Portaqor.createClient({ url: 'https://api.example.com', site: 'customers' });
 PortaqorBrowser.browserCapabilities();
 PortaqorBrowser.requestNotificationPermission();
@@ -81,7 +87,7 @@ client.close();
 `);
   // Service workers have their own global types. A worker cannot rely on the page's DOM declarations.
   await writeFile(join(folder, 'worker.ts'), `
-import { installNotificationClicks } from '@portaqor/client/browser';
+import { installNotificationClicks } from 'portaqor/browser';
 installNotificationClicks();
 `);
   for (const [module, moduleResolution] of [['ESNext', 'Bundler'], ['NodeNext', 'NodeNext']]) {
@@ -97,13 +103,13 @@ for (const name of ['fetch', 'BroadcastChannel', 'setTimeout', 'setInterval']) {
   globalThis[name] = function () { throw Error('Import used ' + name); };
 }
 const globals = Object.getOwnPropertyNames(globalThis);
-const client = await import('@portaqor/client');
-const browser = await import('@portaqor/client/browser');
-assert.equal(client, await import('@portaqor/client'));
-assert.equal(browser, await import('@portaqor/client/browser'));
+const client = await import('portaqor');
+const browser = await import('portaqor/browser');
+assert.equal(client, await import('portaqor'));
+assert.equal(browser, await import('portaqor/browser'));
 assert.deepEqual(Object.getOwnPropertyNames(globalThis), globals);
 async function checkClassic(file, global, api) {
-  const path = './node_modules/@portaqor/client/dist/' + file;
+  const path = './node_modules/portaqor/dist/' + file;
   await import(path);
   const classic = globalThis[global];
   assert.deepEqual(Object.keys(classic).sort(), Object.keys(api).sort());
@@ -124,7 +130,7 @@ console.log(Object.keys(client).sort().join());
   // Importing helpers alone should leave the transport, token, storage and live code out of an app.
   const { outputFiles: [helpers] } = await build({
     stdin: {
-      contents: "export { isFinal, newKey, PortaqorError, saveFile, version } from '@portaqor/client';",
+      contents: "export { isFinal, newKey, PortaqorError, saveFile, version } from 'portaqor';",
       resolveDir: folder,
     },
     write: false, bundle: true, minify: true, legalComments: 'none', platform: 'browser', format: 'esm', target: 'es2022',
@@ -133,11 +139,11 @@ console.log(Object.keys(client).sort().join());
   // Both entry points for the browser tests must come from the very same installed archive.
   const examples = process.env.PORTAQOR_BROWSER_EXAMPLES;
   if (examples) {
-    await copyFile(join(folder, 'node_modules/@portaqor/client/dist', base + '.classic.js'), join(examples, 'portaqor-client.classic.js'));
-    await copyFile(join(folder, 'node_modules/@portaqor/client/dist', base + '.browser.classic.js'), join(examples, 'portaqor-browser.classic.js'));
+    await copyFile(join(folder, 'node_modules/portaqor/dist', base + '.classic.js'), join(examples, 'portaqor-client.classic.js'));
+    await copyFile(join(folder, 'node_modules/portaqor/dist', base + '.browser.classic.js'), join(examples, 'portaqor-browser.classic.js'));
     await writeFile(join(folder, 'app.ts'), `
-export { createClient } from '@portaqor/client';
-export * as alerts from '@portaqor/client/browser';
+export { createClient } from 'portaqor';
+export * as alerts from 'portaqor/browser';
 export { mountCase } from './case-editor.ts';
 export { mountBoard } from './case-board-app.ts';
 `);

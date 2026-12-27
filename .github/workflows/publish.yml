@@ -48,6 +48,12 @@ jobs:
             gh attestation verify "$file" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
               --source-ref "refs/tags/$TAG" --source-digest "$commit"
           done
+      - name: Verify the npm package name and version before either push
+        if: inputs.registry != 'nuget'
+        run: |
+          set -euo pipefail
+          tar -xOf "portaqor-client-${TAG#v}.tgz" package/package.json |
+            jq -e --arg version "${TAG#v}" '.name == "portaqor" and .version == $version' >/dev/null
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: inputs.registry != 'nuget'
         with:
