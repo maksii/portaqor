@@ -24,9 +24,11 @@ public sealed partial class MigrationTests
     {
         (string Name, string Checksum)[] released =
         [
+            // v1.0.0
             ("0001_initial.sql", "C74831ADE1A70C7A1E8953D5A65C44FD146B0D9380432FEC62934BEEC543FE5A"),
             ("0002_job_input_id.sql", "03B67AED95FF9EB042E333D26D0E5EE7D4B14319C800C6543A054D54B512D3F2"),
             ("0003_job_input_id_index.sql", "AD57D21EAB062F885A7BAFE735C0DDE3B853C2304D20C14E16328B4DC0BDF27A"),
+            // v1.1.0-rc.2
             ("0004_audit_job_index.sql", "85D9DFFE1260979932310D56E7ECFE406BC685CF7B3711A38D5078FAAF570129"),
             ("0005_job_resubmission.sql", "05D0F897C1F2547C011E39DBE491B69CF05C66D6094A3A0D4A02F16BBA9D2CAF"),
         ];

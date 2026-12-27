@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using Portaqor.Pipeline;
 using Portaqor.Release;
 using Portaqor.TestKit;
 
@@ -136,6 +138,34 @@ public sealed partial class WorkflowTests
     }
 
     private static string Checks => File.ReadAllText(Repository.PathOf(".github", "workflows", "checks.yml")).ReplaceLineEndings("\n");
+
+    [Fact]
+    public void Local_release_commands_default_to_the_public_package_repository()
+    {
+        var client = JsonElement.Parse(File.ReadAllText(Repository.PathOf("src", "client", "package.json")));
+        var url = client.GetProperty("repository").GetProperty("url").GetString()!;
+        Assert.StartsWith("git+https://github.com/", url, StringComparison.Ordinal);
+        Assert.EndsWith(".git", url, StringComparison.Ordinal);
+        var program = File.ReadAllText(Repository.PathOf("eng", "Release", "Program.cs"));
+        var image = File.ReadAllText(Repository.PathOf("eng", "release-build.sh"));
+        Assert.Contains(url["git+".Length..], program, StringComparison.Ordinal);
+        Assert.Contains("GITHUB_REPOSITORY:-" + url["git+https://github.com/".Length..^4], image, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Deployment_checks_use_the_pinned_previous_release_without_a_skip_switch()
+    {
+        var setup = File.ReadAllText(Repository.PathOf(".github", "actions", "setup", "action.yml"));
+        Assert.DoesNotContain("PORTAQOR_BASELINE=none", setup + Checks, StringComparison.Ordinal);
+        Assert.Contains("baseline deploy", Checks, StringComparison.Ordinal);
+        var script = File.ReadAllText(Repository.PathOf("eng", "check.sh"));
+        Assert.Contains("step baseline bash eng/install-baseline.sh", script, StringComparison.Ordinal);
+        var release = JsonElement.Parse(File.ReadAllText(Repository.PathOf("eng", "upgrade-baseline.json")));
+        var version = release.GetProperty("version").GetString();
+        Assert.Equal(ClientVersions.Previous + ".0", version);
+        Assert.Matches(@"^ghcr\.io/maksii/portaqor@sha256:[0-9a-f]{64}$", release.GetProperty("image").GetString());
+        Assert.Matches("^[0-9a-f]{64}$", release.GetProperty("clientSha256").GetString());
+    }
 
     /// <summary>The build server runs check.sh in groups: together they are the whole of it.</summary>
     [Fact]

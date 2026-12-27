@@ -18,7 +18,8 @@ public sealed partial class ComposeTests : IDisposable
 {
     private static readonly string Name = (Environment.GetEnvironmentVariable("PORTAQOR_TESTS_NAME") ?? "tests").ToLowerInvariant();
     /// <summary>The first digits of the ports: 81, or the next ones when another run or system on the machine has some of them.</summary>
-    private static readonly string Ports = Environment.GetEnvironmentVariable("PORTAQOR_TESTS_PORTS") is { Length: > 0 } ports ? ports : FreePorts();
+    private static readonly Lazy<string> SelectedPorts = new(() => SelectPorts(Environment.GetEnvironmentVariable("PORTAQOR_TESTS_PORTS"), IsFree));
+    private static string Ports => SelectedPorts.Value;
     internal const string ReleasedMirage = "ghcr.io/maksii/paqvilo:1.0.0-slim@sha256:c976b3bbbc3f3be931ab68ac93a09b44506073412be7fe343fe0ad494fe4c7ef";
     private static readonly string Mirage = Environment.GetEnvironmentVariable("SAMPLE_PAQVILO_IMAGE") is { Length: > 0 } image ? image : ReleasedMirage;
 
@@ -206,8 +207,21 @@ public sealed partial class ComposeTests : IDisposable
     }
 
     /// <summary>The ports that the compose files publish end with these digits.</summary>
-    private static string FreePorts() => Enumerable.Range(81, 19).Select(prefix => prefix.ToString(CultureInfo.InvariantCulture))
-        .First(prefix => ((string[])["00", "01", "02", "03", "05", "10", "11", "21", "30", "88"]).All(end => IsFree(int.Parse(prefix + end, CultureInfo.InvariantCulture))));
+    internal static string SelectPorts(string? configured, Func<int, bool> available)
+    {
+        // Mirage shares the network of host-a and host-b. The host machine cannot see their listeners.
+        const int Reserved = 90;
+        if (configured is { Length: > 0 })
+        {
+            if (int.TryParse(configured, CultureInfo.InvariantCulture, out var prefix) && prefix == Reserved)
+                throw new ArgumentException("PORTAQOR_TESTS_PORTS=90 puts the portals on the hosts' ports 9001 and 9002.", nameof(configured));
+            return configured;
+        }
+
+        int[] offsets = [0, 1, 2, 3, 5, 10, 11, 21, 30, 88];
+        return Enumerable.Range(81, 19).First(prefix => prefix != Reserved && offsets.All(offset => available(prefix * 100 + offset)))
+            .ToString(CultureInfo.InvariantCulture);
+    }
 
     private static bool IsFree(int port)
     {

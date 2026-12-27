@@ -35,7 +35,7 @@ function inTab(work) {
 async function follow(job, mine) {
   const say = (text) => { if (mine === questions) answer(text); };
   try {
-    // The preview's job.finished has no message callback. Use one subscription for progress and public notices.
+    // The 1.0 client's job.finished has no message callback. One subscription carries progress and public notices.
     const end = await new Promise((resolve, reject) => {
       const subscription = portaqor.follow({ jobs: [job] }, {
         onMessage: maintenance,

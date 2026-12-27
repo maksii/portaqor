@@ -118,16 +118,22 @@ const approve = (id) => approver.evaluate((id) => window.load.call('approve', ()
 const states = () => importer.evaluate(() => window.load.states);
 const unfinished = async (ids) => { const all = await states(); return ids.filter((id) => !['succeeded', 'partly_succeeded', 'failed', 'cancelled', 'denied'].includes(all[id])); };
 
-// Imports that wait from before the first change until after the last one.
+// One import resumes on the new hosts. Three others wait until after rollback.
+const crossing = await startImport(3);
+if (!crossing) throw new Error('Could not start the import that must resume on the new hosts.');
 const held = [await startImport(3), await startImport(3), await startImport(3)].filter(Boolean);
 const flowing = [];
 const due = [];
-console.log('ready');
+console.log(`ready ${crossing}`);
 
 let bursts = 0, last = 0;
 while (!fs.existsSync(signal('stop'))) {
   const current = phase();
   for (const page of pages) await page.evaluate((current) => { window.load.phase = current; }, current);
+  if (fs.existsSync(signal('approve'))) {
+    fs.rmSync(signal('approve'));
+    if (!await approve(crossing)) throw new Error('Could not approve the import on the new hosts.');
+  }
   const open = await unfinished(flowing);
   if (fs.existsSync(signal('burst'))) {
     // Two of them run and the rest waits for a slot: each contact has two running jobs at most. The simulation is not a Dataverse and writes fast, so
@@ -148,7 +154,7 @@ while (!fs.existsSync(signal('stop'))) {
 for (const page of pages) await page.evaluate(async () => { window.load.phase = 'end'; window.load.stop = true; await window.load.writing; });
 for (const { id } of due) await approve(id);
 for (const id of held) await approve(id);
-const all = [...held, ...flowing];
+const all = [crossing, ...held, ...flowing];
 let unfinishedAtEnd = [];
 try {
   await until('every import finished', async () => (await unfinished(all)).length === 0, 180);

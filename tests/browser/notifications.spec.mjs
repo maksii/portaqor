@@ -9,9 +9,14 @@ import { askStatus, backend, calls, expect, openCase, portals, scan, test } from
 async function listen(page, scopes = []) {
   return page.evaluate(async (scopes) => {
     const { portaqor } = await import('/sample.js');
+    const { version } = await import('/portaqor-client.js');
+    // Client 1.0 can receive a broadcast while following a scope, including on an otherwise empty page.
+    const topics = version.startsWith('1.0.')
+      ? { scopes: scopes.length ? scopes : [{ name: 'page', key: 'notices' }] }
+      : { messages: true, scopes };
     window.received = [];
     return new Promise((resolve, reject) => {
-      portaqor.follow({ messages: true, scopes }, {
+      portaqor.follow(topics, {
         onReady: () => resolve('ready'), onRefused: () => resolve('refused'), onEnd: reject,
         onMessage: (message) => window.received.push(message),
       });

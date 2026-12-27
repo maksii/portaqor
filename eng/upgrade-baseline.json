@@ -1,0 +1,5 @@
+{
+  "version": "1.0.0",
+  "image": "ghcr.io/maksii/portaqor@sha256:60c6a238ba2ff977f895fb8bfeae3b6e00fe394142a83765ce6e55670903481b",
+  "clientSha256": "5d9ddf96a312458fc01ad0e16272863d52dfe13b00d4a953f5ffaae3423e5895"
+}

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Npgsql;
 using Portaqor.Storage;
 using Portaqor.TestKit;
+using Portaqor.Traverse;
 
 namespace Portaqor.IntegrationTests.Storage;
 
@@ -36,9 +37,8 @@ public sealed class MigratorTests(PostgresFixture postgres)
         Assert.Null(await test.ScalarAsync("SELECT to_regclass('portaqor.more')::text"));
     }
 
-    /// <summary>A database of the preview, with a job that waits and an input of its service, is brought to this version.</summary>
     [Fact]
-    public async Task A_database_of_the_preview_is_upgraded_and_the_old_service_goes_on()
+    public async Task Inputs_from_schema_0001_survive_the_addition_of_input_ids()
     {
         using var test = new TestDatabase(await postgres.CreateDatabaseAsync());
         await RunAsync(test, [Migration.All[0]]);
@@ -47,14 +47,14 @@ public sealed class MigratorTests(PostgresFixture postgres)
             INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, max_failures, reference, state, wait_name, wait_deadline)
             VALUES ('{job}', 'main', 'site', 'work', 1, 'application', 'erp', 3, 'ABCD-EFGH', 'waiting', 'approval', now() + interval '1 day')
             """);
-        // As the service of the preview stores an input: it does not know the column.
+        // The insert for schema 0001 omits the ID column.
         var old = $"INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, originator_name) VALUES ('{job}', 'approval', '1', 'application', 'erp')";
         await test.ExecuteAsync(old);
 
         await RunAsync(test, Migration.All);
         await test.ExecuteAsync(old);
 
-        // What was there stays, and each input of the old service after the upgrade has an ID of its own.
+        // The existing input keeps its null ID. The same insert now gets an ID by default.
         Assert.Equal("2/1", await test.ScalarAsync("SELECT count(*) || '/' || count(id) FROM portaqor.job_input"));
         // The new service stores an input once, also when its commit is sent again.
         var again = $"""
@@ -66,8 +66,37 @@ public sealed class MigratorTests(PostgresFixture postgres)
         Assert.Equal(3L, await test.ScalarAsync("SELECT count(*) FROM portaqor.job_input"));
         Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.audit_entry_job'::regclass"));
         Assert.Equal(true, await test.ScalarAsync("SELECT resubmitted_as IS NULL AND resubmitted_from IS NULL FROM portaqor.job"));
-        // The service of the preview still runs on this schema.
         Assert.Equal(1, await test.ScalarAsync("SELECT compatible_from FROM portaqor.schema_version ORDER BY version DESC LIMIT 1"));
+    }
+
+    [Fact]
+    public async Task A_job_from_1_0_0_can_be_retried_after_the_audit_and_resubmission_upgrades()
+    {
+        using var test = new TestDatabase(await postgres.CreateDatabaseAsync());
+        // v1.0.0 shipped migrations 0001 through 0003. MigrationTests pins their checksums.
+        await RunAsync(test, [.. Migration.All.Take(3)]);
+        Assert.Equal(3, await test.ScalarAsync("SELECT max(version) FROM portaqor.schema_version"));
+        var job = Guid.CreateVersion7();
+        var audit = Guid.CreateVersion7();
+        await test.ExecuteAsync($"""
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, reference, state, finished_at)
+            VALUES ('{job}', 'main', 'site', 'work', 1, 'system', 'erp', 'ABCD-EFGH', 'failed', now());
+            INSERT INTO portaqor.audit_entry (id, environment, site, originator_kind, originator_name, operation, reference, job_id, due_at)
+            VALUES ('{audit}', 'main', 'site', 'system', 'erp', 'work', 'ABCD-EFGH', '{job}', now())
+            """);
+
+        await RunAsync(test, Migration.All);
+
+        Assert.Equal(2L, await test.ScalarAsync("SELECT count(*) FROM portaqor.schema_version WHERE version IN (4, 5) AND compatible_from <= 3"));
+        Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.audit_entry_job'::regclass"));
+        Assert.Equal(audit, await test.ScalarAsync($"SELECT id FROM portaqor.audit_entry WHERE job_id = '{job}'"));
+        Assert.Equal(true, await test.ScalarAsync($"SELECT resubmitted_as IS NULL AND resubmitted_from IS NULL FROM portaqor.job WHERE id = '{job}'"));
+
+        // The retry statement is shared with v1.0.0. The new constraint must still allow a retry of an existing job.
+        Assert.Equal(job, await test.ScalarAsync(JobSql.Retry, new NpgsqlParameter<Guid> { TypedValue = job }, new NpgsqlParameter<string> { TypedValue = "staff" }));
+        Assert.Equal("queued", await test.ScalarAsync($"SELECT state FROM portaqor.job WHERE id = '{job}'"));
+        var failure = await Assert.ThrowsAsync<PostgresException>(() => test.ExecuteAsync($"UPDATE portaqor.job SET resubmitted_as = gen_random_uuid() WHERE id = '{job}'"));
+        Assert.Equal("job_resubmitted_finished", failure.ConstraintName);
     }
 
     [Fact]

@@ -33,11 +33,11 @@ jobs:
       matrix:
         include:
           - group: static
-            steps: client-build build licences vulnerabilities private bicep compose site paqvilo unit kit client-unit browser packages sign image leaks
+            steps: client-build build licences vulnerabilities private bicep azure-smoke azure-metrics compose site paqvilo unit kit client-unit browser packages sign image leaks
           - group: pages
             steps: client-build build pages pages-slow leaks
           - group: live
-            steps: client-build build deploy flows echo threshold tether leaks
+            steps: client-build build baseline deploy flows echo threshold tether leaks
           - group: service
             steps: client-build build staff rest jobs files hooks leaks
     steps:

@@ -1,6 +1,6 @@
 // Case list with live updates, and one case in a dialog: form, files and comments.
 import { saveFile } from '/portaqor-client.js';
-import { accountOptions, create, element, explain, followPage, once, portaqor, renew, signedIn, submit, usePreviewRow } from '/sample.js';
+import { accountOptions, create, element, explain, followPage, once, portaqor, renew, signedIn, submit, useNoticeScope } from '/sample.js';
 
 const dialog = element('case'), form = element('case-form'), search = element('search');
 
@@ -63,7 +63,7 @@ async function showList() {
   if (scopes.length === followed.length && scopes.every((scope, i) => scope.key === followed[i].key)) return;
   listUpdates?.close();
   followed = scopes;
-  usePreviewRow(scopes[0]);
+  useNoticeScope(scopes[0]);
   if (!scopes.length) return;
   // One reconnect can refuse many scopes at once. Read the list once for the whole answer.
   let queued = false;

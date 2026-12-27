@@ -64,12 +64,17 @@ paqvilo() { local folder=$PWD/eng image result=0
 
 step client-build prepare
 step build build
+# A named deployment run needs the same verified release as a full run.
+if wanted deploy && ! wanted baseline; then only="$only baseline"; fi
+step baseline bash eng/install-baseline.sh
 if [ -e "$failed" ]; then echo "Stopped: see $D"; exit 1; fi
 
 step licences release licences
 step vulnerabilities release vulnerabilities
 step private release private
 step bicep release bicep
+step azure-smoke node --test deploy/azure/smoke.test.mjs
+step azure-metrics bash tests/Portaqor.Performance/azure/collect.test.sh
 step compose compose
 step site site
 step paqvilo paqvilo

@@ -13,6 +13,31 @@ public sealed class DeploymentFileTests : IDisposable
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
+    [Fact]
+    public void The_portals_leave_the_ports_of_both_hosts_free_inside_the_shared_network()
+    {
+        Assert.Equal("91", ComposeTests.SelectPorts(null, port => port >= 9000));
+    }
+
+    [Fact]
+    public void An_explicit_port_prefix_cannot_collide_with_the_hosts()
+    {
+        Assert.Equal("93", ComposeTests.SelectPorts("93", _ => false));
+        var error = Assert.Throws<ArgumentException>(() => ComposeTests.SelectPorts("90", _ => true));
+        Assert.Contains("PORTAQOR_TESTS_PORTS", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_search_checks_every_published_port_of_the_sample()
+    {
+        var checkedPorts = new HashSet<int>();
+        var prefix = ComposeTests.SelectPorts(null, checkedPorts.Add);
+        var services = Services("compose.yml", ("SAMPLE_PORTS", prefix));
+        var published = services.SelectMany(service => service.Value!["ports"]?.AsArray().ToList() ?? [])
+            .Select(port => int.Parse((string)port!["published"]!, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(published.Order(), checkedPorts.Order());
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("local/paqvilo:offline")]
