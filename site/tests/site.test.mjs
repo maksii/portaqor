@@ -339,7 +339,13 @@ test('a reused Compose volume serves the package entry even when a previous clie
   assert.throws(() => readClient(path.join(root, 'dist')), /Several browser clients/);
   assert.equal(readClient(path.join(root, 'dist', previous)), 'previous');
   assert.equal(readClient(folder({ [previous]: 'release', 'portaqor-client-2.0.0.browser.js': 'helper' })), 'release');
-  assert.match(source('deploy/compose.yml'), /cp, -r, \/client\/dist, \/client\/package\.json, \/out\//);
+  const compose = source('deploy/compose.yml');
+  assert.match(compose, /cp, -r, \/client\/dist, \/client\/package\.json, \/out\//);
+  // A second "compose up" must refresh both the image that fills the volume
+  // and the simulator that reads it once at startup.
+  const client = compose.split('\n  client:\n')[1].split('\n\n')[0];
+  assert.match(client, /pull_policy: build/);
+  assert.match(compose, /client: \{ condition: service_completed_successfully, restart: true \}/);
 });
 
 test('CI pulls the pinned Compose image for the same release as the npm package', () => {

@@ -28,9 +28,14 @@ docker compose up -d --wait
 - Traces, metrics and logs are at `http://127.0.0.1:8188`.
 - `docker compose down -v` removes everything.
 
+Running `docker compose up -d --wait` again rebuilds the host and browser client from the checkout.
+When Compose replaces the client container, Mirage restarts to load the new script. Restarting Mirage
+resets its simulated Dataverse records. The PostgreSQL volume stays in place.
+
 `SAMPLE_PORTS` sets the first two digits of the ports. To build without nuget.org, set `PORTAQOR_PACKAGES` to a NuGet
-package folder. The browser client still needs the npm registry once. From `deploy`, run
-`docker compose -f compose.yml -f compose.offline.yml up -d --wait` to run without a way out
+package folder. The browser client still needs the npm registry once. After building and starting
+the system once while connected, run
+`docker compose -f compose.yml -f compose.offline.yml up --no-build -d --wait` to reuse the images without a way out
 of Docker. This file needs [Docker Engine 28 or later](https://docs.docker.com/engine/release-notes/28/) for an isolated
 bridge with no host address.
 

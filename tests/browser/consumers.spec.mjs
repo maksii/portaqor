@@ -324,6 +324,26 @@ test('a typed save reaches a dirty Power Pages form even when its first refresh 
     await expect(status).toContainText('Session or access ended');
     await expect(field).toHaveValue('');
     await expect(field).toBeDisabled();
+    // The typed form must also notify its owner that the edit session ended, and still reject the save.
+    const refused = await page.evaluate(async ({ backend, caseId }) => {
+      const { createClient, mountCase } = await import('/app.js');
+      const client = createClient({ url: backend, site: 'customers', clientId: 'portaqor' });
+      const loaded = Promise.withResolvers();
+      let ended = 0;
+      const view = mountCase(client, caseId, {
+        render: loaded.resolve, edited() {}, refreshFailed: loaded.reject,
+        unavailable() { ended++; loaded.reject(new Error('Case unavailable')); },
+      });
+      try {
+        const row = await loaded.promise;
+        const code = await view.save(row, row.version).catch(error => error.code);
+        return { code, ended, closed: view.signal.aborted };
+      } finally {
+        view.close();
+        client.close();
+      }
+    }, { backend, caseId });
+    expect(refused).toEqual({ code: 'denied', ended: 1, closed: true });
     await page.close();
     await app.close();
   } finally {

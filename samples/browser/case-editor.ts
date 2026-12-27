@@ -23,6 +23,13 @@ function edit(message: Message) {
 /** Mount once per component and case. The parent owns the client and the unsaved draft. */
 export function mountCase(client: Client, caseId: string, editor: Editor) {
   let ready = false;
+  function endIfDenied(error: unknown) {
+    if (view.signal.aborted) return true;
+    if (!(error instanceof PortaqorError && ['denied', 'sign_in', 'other_user'].includes(error.code))) return false;
+    view.close();
+    editor.unavailable();
+    return true;
+  }
   const view = client.mount({ scopes: [{ name: 'case', key: caseId }, { name: 'case-form', key: caseId }] }, {
     async read(signal): Promise<Snapshot> {
       const [row, presence] = await Promise.all([
@@ -46,11 +53,7 @@ export function mountCase(client: Client, caseId: string, editor: Editor) {
       editor.render(data);
     },
     onError(error) {
-      if (view.signal.aborted) return;
-      if (error instanceof PortaqorError && ['denied', 'sign_in', 'other_user'].includes(error.code)) {
-        view.close();
-        editor.unavailable();
-      } else editor.refreshFailed(error);
+      if (!endIfDenied(error)) editor.refreshFailed(error);
     },
     onRefused: () => editor.unavailable(),
     onEnd: () => editor.unavailable(),
@@ -66,11 +69,14 @@ export function mountCase(client: Client, caseId: string, editor: Editor) {
     refresh: view.refresh,
     // Use the version the person edited, even if a newer snapshot has since arrived.
     save({ title, description }: Draft, version: string) {
-      return view.once('save', async signal => {
+      const saving = view.once('save', async signal => {
         if (!ready) throw new Error('Wait for a fresh case before saving.');
         await client.run('case.form.save', { caseId, title, description, version }, { signal });
         view.refresh();
       });
+      // Close after settlement so callers still receive the original refusal and share one promise.
+      void saving.catch(endIfDenied).catch(reportError);
+      return saving;
     },
   };
 }

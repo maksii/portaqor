@@ -60,11 +60,23 @@
         if (ready) review.textContent = 'Review requested.';
       }
 
+      function hideCase() {
+        if (ready) draft = input.value;
+        ready = false;
+        actions.disabled = true;
+        input.value = '';
+        comments.replaceChildren();
+        for (const node of [title, viewers, price, message, progress, siteNotice, review]) node.textContent = '';
+        loading.hidden = false;
+      }
+
+      let recheck = false;
       const view = this.#view = client.mount({
         scopes: [{ name: 'case', key: caseId }, { name: 'case-form', key: caseId }],
         notifications: browserAlerts ? ['comment', 'maintenance'] : ['comment', 'maintenance', 'board.review'],
       }, {
         async read(signal) {
+          recheck = false;
           loading.hidden = false;
           if (!quote) void loadPrice(signal);
           const [row, presence, board] = await Promise.all([
@@ -76,6 +88,7 @@
           return { row, presence, board };
         },
         onData({ row, presence, board }) {
+          if (recheck) return; // A read already in flight when posting was refused.
           if (!ready) input.value = draft;
           ready = true;
           if (deferred) void resume(deferred);
@@ -91,14 +104,8 @@
         },
         onMode(mode) {
           if (mode !== 'paused') return;
-          if (ready) draft = input.value;
-          ready = false;
           quote = undefined;
-          actions.disabled = true;
-          input.value = '';
-          comments.replaceChildren();
-          for (const node of [title, viewers, price, message, progress, siteNotice, review]) node.textContent = '';
-          loading.hidden = false;
+          hideCase();
         },
         onMessage(notice) {
           // Comments are all-tab hints. Read the actual message list under this contact's permissions.
@@ -138,7 +145,17 @@
       const post = button('Post', async signal => {
         const text = input.value.trim();
         if (!text) return;
-        await client.run('case.comment', { caseId, text }, { signal });
+        try {
+          await client.run('case.comment', { caseId, text }, { signal });
+        } catch (error) {
+          if (signal.aborted || error.code !== 'denied') throw error;
+          // Losing permission to post doesn't always mean losing permission to read.
+          recheck = true;
+          hideCase();
+          message.textContent = 'Posting is not allowed.';
+          view.refresh();
+          return;
+        }
         if (signal.aborted) return;
         if (input.value.trim() === text) input.value = '';
         if (draft.trim() === text) draft = '';
