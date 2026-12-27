@@ -29,6 +29,22 @@ public sealed partial class WorkflowTests
     }
 
     [Fact]
+    public void The_registry_job_promotes_only_verified_release_packages()
+    {
+        var publish = File.ReadAllText(Repository.PathOf(".github", "workflows", "publish.yml")).ReplaceLineEndings("\n");
+        Assert.Contains("if: github.ref == 'refs/heads/main'", publish, StringComparison.Ordinal);
+        Assert.Contains("environment: registries", publish, StringComparison.Ordinal);
+        Assert.Contains("id-token: write", publish, StringComparison.Ordinal);
+        Assert.Equal(["actions/setup-node", "NuGet/login"], Uses().Matches(publish).Select(action => action.Groups[1].Value.Split('@')[0]));
+        Assert.Contains("--signer-workflow \"$repo/.github/workflows/release.yml\"", publish, StringComparison.Ordinal);
+        Assert.Contains("--source-ref \"refs/tags/$TAG\" --source-digest \"$commit\"", publish, StringComparison.Ordinal);
+        var verify = publish.IndexOf("gh attestation verify", StringComparison.Ordinal);
+        foreach (var command in new[] { "NuGet/login@", "dotnet nuget push", "npm publish" })
+            Assert.InRange(verify, 0, publish.IndexOf(command, StringComparison.Ordinal) - 1);
+        Assert.Contains("--ignore-scripts --access public", publish, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Every_tool_that_is_downloaded_has_a_checksum()
     {
         var downloads = File.ReadLines(Repository.PathOf("eng", "install-tools.sh")).Select(line => line.TrimStart())

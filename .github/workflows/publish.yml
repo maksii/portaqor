@@ -1,0 +1,72 @@
+# Promote the files signed by release.yml. Never build or check out code with publishing rights.
+name: Publish packages
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable GitHub release tag (vX.Y.Z)
+        required: true
+        type: string
+      registry:
+        description: Destination
+        required: true
+        type: choice
+        options: [both, nuget, npm]
+
+permissions: {}
+concurrency:
+  group: publish-packages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    environment: registries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Verify the release and the provenance of each package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          repo="$GITHUB_REPOSITORY"
+          version="${TAG#v}"
+          test "$(gh release view "$TAG" -R "$repo" --json isDraft,isPrerelease,tagName --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')" = "$TAG"
+          commit=$(gh api "repos/$repo/commits/refs/tags/$TAG" --jq .sha)
+          files=("portaqor-client-$version.tgz" "Portaqor.$version.nupkg" "Portaqor.Admin.$version.nupkg"
+                 "Portaqor.$version.snupkg" "Portaqor.Admin.$version.snupkg")
+          for file in "${files[@]}"; do
+            gh release download "$TAG" -R "$repo" --pattern "$file"
+            gh attestation verify "$file" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$TAG" --source-digest "$commit"
+          done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.registry != 'nuget'
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        if: inputs.registry != 'npm'
+        id: nuget
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push core, Admin and their symbols
+        if: inputs.registry != 'npm'
+        env:
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          for id in Portaqor Portaqor.Admin; do
+            dotnet nuget push "$id.${TAG#v}.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+          done
+      - name: Publish the public browser client
+        if: inputs.registry != 'nuget'
+        run: npm publish "./portaqor-client-${TAG#v}.tgz" --ignore-scripts --access public --registry=https://registry.npmjs.org

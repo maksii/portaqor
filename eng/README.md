@@ -166,10 +166,29 @@ cosign verify ghcr.io/<owner>/<repository>:<version> \
 
 ### Push to NuGet.org and npm
 
-From the files of the release, after verifying them:
+After a stable release, run [Publish packages](../.github/workflows/publish.yml) on `main`.
+Supply the release tag, such as `v1.1.0`, and choose `both`, `nuget` or `npm`. The job checks
+the provenance of the five published archives against the tag, commit and release workflow.
+It publishes those files without rebuilding them or executing package scripts. Use a single
+registry to finish a partial release. Never reuse a version for different files.
+
+Set up trusted publishing once per repository.
+
+1. Limit the GitHub environment `registries` to the `main` branch. Set its variable `NUGET_USER`
+   to the NuGet.org username that owns the publishing policy.
+2. In [NuGet.org trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing),
+   select the package owner and allow publishing `Portaqor` and `Portaqor.Admin`.
+3. For [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), configure
+   `@portaqor/client` for GitHub Actions and allow direct publishing. If the package does
+   not exist yet, an owner of the scope must publish the first verified archive below.
+4. On both registries use the GitHub owner and repository of this project, workflow filename
+   `publish.yml` and environment `registries`. No long-lived registry tokens are needed in GitHub.
+
+For a manual upload, verify the downloaded files before either push:
 
 ```sh
 gh release download v<version> --repo <owner>/<repository> --dir release
+# Follow "Verify what you download" above before publishing.
 dotnet nuget push "release/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key <key>
 npm publish release/portaqor-client-<version>.tgz --access public             # a release
 npm publish release/portaqor-client-<version>.tgz --access public --tag next  # or a pre-release
