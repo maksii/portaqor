@@ -164,7 +164,11 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
         await CountsAsync($"?job={StoredWorld.Id(42)}", 1);
         await CountsAsync($"?job={StoredWorld.Id(42)}&state=failed", 0);
         await CountsAsync("?job=bad", 0);
-        await CountsAsync("?state=failed&environment=other", 24);
+        // A link may have been saved before the service moved. Never silently widen a stale filter.
+        await CountsAsync("?state=failed&environment=main", 24);
+        await CountsAsync("?state=failed&environment=main&site=customers", 24);
+        await CountsAsync("?state=failed&environment=other", 0);
+        await CountsAsync("?state=failed&site=other", 0);
         await CountsAsync("?state=unknown", 0);
         // A mistyped filter must not show the rows of everybody.
         await CountsAsync("?contact=0c000000", 0);
