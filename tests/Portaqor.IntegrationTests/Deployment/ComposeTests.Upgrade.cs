@@ -121,7 +121,7 @@ public sealed partial class ComposeTests
         Assert.Contains($"@portaqor/client {ReleasedVersion}", await ComposeAsync(TimeSpan.FromMinutes(1), "exec", "-T", "mirage", "sh", "-c", "head -c 200 /client/portaqor-client-*.js"), StringComparison.Ordinal);
 
         // The status specs are left out: they read the logs of the services, which the browser in its container cannot.
-        await BrowseAsync("journey.spec", "import.spec", "work.spec");
+        await BrowseAsync("journey.spec", "import.spec", "work.spec", "notifications.spec");
     }
 
     /// <summary>

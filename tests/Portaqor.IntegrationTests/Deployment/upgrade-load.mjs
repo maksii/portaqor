@@ -41,7 +41,7 @@ async function open(person, name, address) {
   await page.waitForURL((url) => url.pathname.replace(/\/$/, '') === address);
   await page.evaluate(async ([who, run]) => {
     const { portaqor } = await import('/sample.js');
-    const load = window.load = { who, run, portaqor, phase: 'start', calls: {}, failures: [], titles: [], comments: [], jobs: [], states: {}, events: [], stop: false };
+    const load = window.load = { who, run, portaqor, phase: 'start', calls: {}, failures: [], titles: [], comments: [], jobs: [], states: {}, stop: false };
     load.call = async (name, work) => {
       try {
         const result = await work();
@@ -71,7 +71,12 @@ for (const page of writers) {
   await page.evaluate((shared) => {
     const load = window.load, { portaqor, who, run } = load;
     portaqor.follow({ scopes: [{ name: 'case', key: shared }] }, {
-      onMessage: () => load.events.push(Date.now()), onChanged: () => load.events.push(Date.now()), onReset: () => {},
+      async onMessage({ type, scope, key }) {
+        if (!load.expectedComment || type !== 'comment' || scope !== 'case' || key !== shared) return;
+        // The released host sends only the author's ID. Read the text with this reader's own rights.
+        const read = await load.call('case.comments', () => portaqor.run('case.comments', { caseId: shared }));
+        if (read?.result.items.some((item) => !item.mine && item.smp_text === load.expectedComment)) load.stillLive = true;
+      },
       onEnd: (error) => load.failures.push({ who, name: 'follow', phase: load.phase, code: error.code, message: error.message }),
       onRefused: () => load.failures.push({ who, name: 'follow', phase: load.phase, code: 'refused' }),
     });
@@ -121,7 +126,12 @@ const unfinished = async (ids) => { const all = await states(); return ids.filte
 // One import resumes on the new hosts. Three others wait until after rollback.
 const crossing = await startImport(3);
 if (!crossing) throw new Error('Could not start the import that must resume on the new hosts.');
-const held = [await startImport(3), await startImport(3), await startImport(3)].filter(Boolean);
+const held = [await startImport(3), await startImport(3), await startImport(3)];
+if (held.some((id) => !id)) throw new Error('Could not start all three imports that must wait until rollback.');
+await until('all four imports waiting for approval', async () => {
+  const current = await states();
+  return [crossing, ...held].every((id) => current[id] === 'waiting');
+}, 60);
 const flowing = [];
 const due = [];
 console.log(`ready ${crossing}`);
@@ -163,11 +173,15 @@ try {
 }
 
 // The stream that was opened before the first change still delivers after the last one.
-const heard = await writers[0].evaluate(() => window.load.events.length);
-await writers[1].evaluate((shared) => window.load.call('case.comment', () => window.load.portaqor.run('case.comment', { caseId: shared, text: `Comment ${window.load.run} last` })), shared);
+const lastComment = `Comment ${tag} last`;
+await writers[0].evaluate((text) => { window.load.expectedComment = text; }, lastComment);
+await writers[1].evaluate(async ([caseId, text]) => {
+  const load = window.load;
+  if (await load.call('case.comment', () => load.portaqor.run('case.comment', { caseId, text }))) load.comments.push(text);
+}, [shared, lastComment]);
 let stillLive = true;
 try {
-  await until('the last comment on the other page', async () => await writers[0].evaluate(() => window.load.events.length) > heard, 60);
+  await until('the last comment on the other page', () => writers[0].evaluate(() => window.load.stillLive), 60);
 } catch {
   stillLive = false;
 }

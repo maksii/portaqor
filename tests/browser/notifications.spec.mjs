@@ -39,7 +39,13 @@ async function visit(page, number) {
 }
 const opened = 'Someone else opened this page.';
 const maintenance = /^Planned maintenance starts at .+\. Please save your work\.$/;
-const shot = (page, name) => page.screenshot({ fullPage: true, path: path.join(import.meta.dirname, '../../artifacts/browser/shots', `${name}.png`) });
+// The deployment rehearsal mounts the checkout read-only and writes Playwright output under /tmp.
+const shot = (page, name) => page.screenshot({
+  fullPage: true,
+  path: process.env.PORTAQOR_TESTS_LOCAL === '1'
+    ? test.info().outputPath(`${name}.png`)
+    : path.join(import.meta.dirname, '../../artifacts/browser/shots', `${name}.png`),
+});
 
 async function noticeViews(page, name) {
   for (const colorScheme of ['light', 'dark']) {
