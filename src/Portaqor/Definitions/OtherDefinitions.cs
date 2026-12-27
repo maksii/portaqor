@@ -5,9 +5,13 @@ using Portaqor.Configuration;
 
 namespace Portaqor.Definitions;
 
+internal enum PresenceMode { Off, Counts, Viewers }
+
 /// <summary>Something pages can follow.</summary>
 internal sealed class ScopeDefinition
 {
+    public PresenceMode Presence { get; init; }
+
     public required string Name { get; init; }
 
     /// <summary>With a table the key is the ID of a row, checked with Read.</summary>
@@ -26,7 +30,7 @@ internal sealed class ScopeDefinition
 
 /// <summary>A message for pages.</summary>
 /// <remarks><c>Scopes</c>: Empty for broadcasts and for messages to one contact.</remarks>
-internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast);
+internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast, LiveDelivery Delivery);
 
 /// <summary>Temporary shared state.</summary>
 internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition Scope, TimeSpan ExpiresAfter);
@@ -55,6 +59,8 @@ internal sealed class EventDefinition
 
     public required bool IsDataverse { get; init; }
 
+    public bool IsPlugin { get; init; }
+
     public string? Table { get; init; }
 
     public DataverseActionDefinition? Action { get; init; }
@@ -71,16 +77,20 @@ internal sealed class EventDefinition
 
     public string JobType => WorkNames.Hook(Caller, Name);
 
-    // Version 1 had no record of which checks the receiver made. Older workers cannot claim these versions.
-    public const int LatestJobVersion = 5;
+    /// <summary>The job selected by Starts. Null for a regular event handler.</summary>
+    public string? Starts { get; init; }
 
-    public int JobVersion => this switch
+    // Versions 2–5 distinguish receipt checks. Versions 6–9 also pin the destination so older workers cannot claim them.
+    // Plug-in envelopes have their own receipt checks, with and without a pinned destination.
+    public const int LatestJobVersion = 11;
+
+    public int JobVersion => IsPlugin ? (Starts is null ? 10 : 11) : (Starts is null ? 0 : 4) + (this switch
     {
         { IsDataverse: false } => 2,
         { Action: not null } => 5,
         { Table: not null } => 4,
         _ => 3,
-    };
+    });
 }
 
 /// <summary>An outside service.</summary>

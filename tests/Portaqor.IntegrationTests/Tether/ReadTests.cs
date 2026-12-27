@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Portaqor.Calls;
 using Portaqor.Tether;
 using Portaqor.TestKit;
@@ -44,6 +45,48 @@ public sealed class ReadTests : IAsyncLifetime
     }
 
     public ValueTask DisposeAsync() => _world.DisposeAsync();
+
+    internal sealed record Summary(string Smp_Number, [property: JsonPropertyName("smp_kind@label")] string Kind,
+        [property: JsonPropertyName("region.smp_name")] string Region);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Without_a_selection_the_result_type_names_the_columns(bool declared)
+    {
+        var call = _world.Call("case.list");
+        call.Renew(Decision.Allowed(new AuthorizationInfo("test", []), Everything));
+        var query = FetchQuery.Parse($"""
+            <fetch><entity name="smp_case">
+                <link-entity name="smp_region" from="smp_regionid" to="smp_regionid" alias="region"/>
+            </entity></fetch>
+            """);
+        var page = declared ? await call.List.QueryAsync<Summary>(query, new PageRequest(), Token)
+            : await call.AsApplication("test").QueryAsync<Summary>(query, new PageRequest(), Token);
+        Assert.Equal(new Summary("C-1", "Return", "Coast"), Assert.Single(page.Items));
+        if (!declared)
+        {
+            var all = new List<Summary>();
+            await foreach (var item in call.AsApplication("test").QueryAllAsync<Summary>(query, Token)) all.Add(item);
+            Assert.Equal(page.Items, all);
+        }
+
+        Assert.Empty(query.Root.Columns);
+        Assert.Empty(query.Root.Links.Single().Columns);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => call.List.QueryAsync<Summary>(query.Select("smp_number"), new PageRequest(), Token));
+        var other = _world.Call("case.other");
+        other.Renew(Decision.Allowed(new AuthorizationInfo("test", []), Everything));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => other.List.QueryAsync<WriteTests.CaseRow>(FetchQuery.From("smp_case"), new PageRequest(), Token));
+    }
+
+    [Fact]
+    public async Task An_inferred_column_needs_a_matching_join_even_when_the_result_is_empty()
+    {
+        var call = _world.Call("case.list");
+        var query = FetchQuery.From("smp_case").Where("smp_number", Comparison.Equal, "missing");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => call.AsApplication("test").QueryAsync<Summary>(query, new PageRequest(), Token));
+        Assert.Contains("region", error.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public async Task The_log_line_of_a_read_without_a_call_names_its_environment()

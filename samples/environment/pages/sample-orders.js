@@ -130,6 +130,10 @@ async function start() {
   } catch (error) { element('jobs-message').textContent = explain(error); }
 }
 if (signedIn) {
-  followPage({ name: 'page', key: 'orders' }, 'orders.opened', {});
+  followPage({ name: 'page', key: 'orders' }, 'orders.opened', {}, {
+    onMessage({ type }) {
+      if (type === 'orders.changed') element('order-alert').textContent = 'An order changed. Check your order data before importing.';
+    },
+  });
   start();
 }

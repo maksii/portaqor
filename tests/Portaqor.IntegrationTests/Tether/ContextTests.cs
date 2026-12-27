@@ -5,6 +5,7 @@ using Portaqor.Calls;
 using Portaqor.IntegrationTests.Threshold;
 using Portaqor.Tether;
 using Portaqor.TestKit;
+using Portaqor.Threshold;
 using Reference = Portaqor.TestKit.Reference;
 using Scope = Portaqor.TestKit.Scope;
 
@@ -318,7 +319,131 @@ public sealed class ContextTests : IAsyncLifetime
         Assert.Equal("reviewed", Dataverse.Find("smp_case", _mine)!["smp_title"]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_record_read_must_use_the_current_mapped_user(bool cached)
+    {
+        await _world.DisposeAsync();
+        await StartAsync(null, "PortalUser");
+        var (call, first) = await _world.DecideAsync("case.read", _ada, new IdInput(_mine), "partners");
+        var (_, next) = await _world.DecideAsync("case.read", _bob, new IdInput(_mine), "partners");
+        var before = Assert.IsType<RowAccess.Mapped>(first.Access);
+        var after = Assert.IsType<RowAccess.Mapped>(next.Access);
+        Assert.NotEqual(before.User, after.User);
+        var record = call.Record;
+        if (!cached) await record.ReadAsync<Title>(Token);
+        Dataverse.Requests.Clear();
+        if (cached) call.Renew(next);
+        else Dataverse.Faults.On("smp_case", Fault.ChangedBody(body =>
+        {
+            call.Renew(next);
+            return body;
+        }), times: 1);
+
+        Assert.Equal("mine", (await record.ReadAsync<Title>(Token)).Smp_Title);
+        Guid[] expected = cached ? [after.User.Id] : [before.User.Id, after.User.Id];
+        Assert.Equal(expected, Dataverse.Requests.For("smp_case").Select(request => request.ActingUser));
+    }
+
+    [Fact]
+    public async Task Closing_the_gate_during_a_record_read_withholds_the_answer()
+    {
+        var (call, _) = await _world.DecideAsync("case.read", _ada, new IdInput(_mine));
+        await call.Record.ReadAsync<Title>(Token);
+        Dataverse.Faults.On("smp_case", Fault.ChangedBody(body =>
+        {
+            call.Gate.Close(new PortaqorException(ErrorCode.Denied, "Access ended."));
+            return body;
+        }), times: 1);
+        await DeniedAsync(() => call.Record.ReadAsync<Title>(Token));
+    }
+
     // Long lists -------------------------------------------------------------------------------------------------------
+
+    private CallState JobList()
+    {
+        var call = _world.Call("case.list", _ada, new ListInput(null), kind: CallKind.Job);
+        call.Allow(Decision.Allowed(call.Authorization, new RowAccess.Application(RowPredicate.Equal("smp_accountid", _north))));
+        return call;
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_job_discards_a_page_if_its_filter_changed_during_the_read(int changes)
+    {
+        var call = JobList();
+        var reads = 0;
+        Dataverse.Faults.On("smp_case", Fault.ChangedBody(body =>
+        {
+            reads++;
+            var narrower = changes == 1 || (changes == 2 && reads == 1);
+            var filter = narrower ? RowPredicate.Equal("smp_caseid", _mine) : RowPredicate.Equal("smp_accountid", _north);
+            call.Renew(Decision.Allowed(call.Authorization, new RowAccess.Application(filter)));
+            return body;
+        }), times: 2);
+
+        var page = call.List.QueryAsync<Row>(FetchQuery.From("smp_case").Select("smp_title"), new PageRequest(), Token);
+        if (changes == 2) await RefusedAsync(ErrorCode.Unavailable, () => page);
+        else if (changes == 1) Assert.Equal(_mine, Assert.Single((await page).Items).Id);
+        else Assert.Equal(2, (await page).Items.Count);
+        Assert.Equal(changes == 0 ? 1 : 2, reads);
+    }
+
+    [Fact]
+    public async Task A_new_mapped_user_requires_a_fresh_read_even_for_the_same_filter()
+    {
+        await _world.DisposeAsync();
+        await StartAsync(null, "PortalUser");
+        var (call, first) = await _world.DecideAsync("case.list", _ada, new ListInput(null), "partners");
+        var (_, next) = await _world.DecideAsync("case.list", _bob, new ListInput(null), "partners");
+        var before = Assert.IsType<RowAccess.Mapped>(first.Access);
+        var after = Assert.IsType<RowAccess.Mapped>(next.Access);
+        Assert.Equal(before.Where.Key, after.Where.Key);
+        Assert.NotEqual(before.User, after.User);
+        Dataverse.Requests.Clear();
+        Dataverse.Faults.On("smp_case", Fault.ChangedBody(body =>
+        {
+            call.Renew(next);
+            return body;
+        }), times: 1);
+
+        await call.List.QueryAsync<Row>(FetchQuery.From("smp_case").Select("smp_title"), new PageRequest(), Token);
+        Assert.Equal([before.User.Id, after.User.Id], Dataverse.Requests.For("smp_case").Select(request => request.ActingUser));
+    }
+
+    [Fact]
+    public async Task A_job_waits_for_a_held_gate_before_returning_a_page()
+    {
+        var call = JobList();
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Dataverse.Faults.On("smp_case", Fault.ChangedBody(body =>
+        {
+            call.Gate.Hold();
+            call.Gate.Check = () => { checking.TrySetResult(); return null; };
+            return body;
+        }), times: 1);
+
+        var page = call.List.QueryAsync<Row>(FetchQuery.From("smp_case").Select("smp_title"), new PageRequest(), Token);
+        await Task.WhenAny(page, checking.Task).WaitAsync(Token);
+        var waiting = !page.IsCompleted;
+        call.Gate.Open();
+        Assert.Equal(2, (await page).Items.Count);
+        Assert.True(waiting);
+    }
+
+    [Fact]
+    public async Task A_job_cannot_continue_a_buffered_page_after_access_changed()
+    {
+        var call = JobList();
+        var rows = call.List.QueryAllAsync<Row>(FetchQuery.From("smp_case").Select("smp_title"), Token);
+        await using var iterator = rows.GetAsyncEnumerator(Token);
+        Assert.True(await iterator.MoveNextAsync());
+        call.Renew(Decision.Allowed(call.Authorization, new RowAccess.Application(RowPredicate.Equal("smp_accountid", _south))));
+        await RefusedAsync(ErrorCode.Unavailable, () => iterator.MoveNextAsync().AsTask());
+    }
 
     [Fact]
     public async Task A_long_list_is_decided_again_and_ends_with_the_right()

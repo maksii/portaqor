@@ -23,9 +23,6 @@ internal sealed class Receiver(SiteRuntime site, Originator originator, byte[]? 
     public long CheckAt { get; set; }
 
     public bool IsChecking { get; set; }
-
-    /// <summary>Beginning of the last check that has ended. The permissions known from it count for a limited time.</summary>
-    public long AnsweredAt { get; set; }
 }
 
 /// <summary>Whom a limit for visitors counts.</summary>

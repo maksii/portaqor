@@ -38,6 +38,8 @@ internal static class FileOperationDefinitions
     {
         var name = $"{files.Name}.{action.ToString().ToLowerInvariant()}";
         var takesFile = action is FileActions.Upload or FileActions.Replace;
+        var readOnly = action is FileActions.List or FileActions.Download;
+        var changeScope = readOnly ? null : draft.ChangeScope;
         return new OperationDefinition
         {
             Name = name,
@@ -65,8 +67,13 @@ internal static class FileOperationDefinitions
             Input = new InputContract(typeof(TInput)),
             Result = new OutputContract(typeof(TResult)),
             Handler = async (context, input, cancellationToken) =>
-                await run(context.Call.Services.GetRequiredService<IFileOperations>(), context, (TInput)input, cancellationToken),
-            ReadOnly = action is FileActions.List or FileActions.Download,
+            {
+                var result = await run(context.Call.Services.GetRequiredService<IFileOperations>(), context, (TInput)input, cancellationToken);
+                // Save the hint with the result of the operation. Replaying a request key skips this handler.
+                if (changeScope is not null) await context.Live.ChangedAsync(changeScope, recordId((TInput)input), cancellationToken);
+                return result;
+            },
+            ReadOnly = readOnly,
             IsFileAction = true,
             ExpectsVersion = null,
         };

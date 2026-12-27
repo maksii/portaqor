@@ -11,19 +11,17 @@ namespace Portaqor.Rift;
 /// The outermost handler of a service client, made for one call. It keeps the request at the registered address, decides whether it may be repeated,
 /// and says <see cref="ErrorCode.Unavailable"/> for a service that cannot answer.
 /// </summary>
-internal sealed partial class ServiceHandler(ServiceChannel channel, CallState call, IRedactor redactor, ILogger logger, HttpMessageHandler inner) : DelegatingHandler(inner)
+internal sealed partial class ServiceHandler(ServiceChannel channel, CallState call, IRedactor redactor, ILogger logger, HttpMessageHandler inner, ServiceConnection connection) : DelegatingHandler(inner)
 {
-    /// <summary>Makes a request that is no GET safe to repeat, as <see cref="StepContext.IdempotencyKey"/> is meant.</summary>
-    private const string IdempotencyKey = "Idempotency-Key";
-
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         channel.Target.Check(request);
-        var effect = ServiceEffect.Of(call, request);
-        request.Options.Set(ServiceEffect.Key, effect);
+        var effect = new ServiceEffect(call, request);
+        var previous = connection.Current.Value;
+        connection.Current.Value = effect;
         try
         {
-            var pipeline = CanRepeat(request) ? channel.Repeated : channel.Once;
+            var pipeline = effect.CanRepeat ? channel.Repeated : channel.Once;
             var response = await pipeline.ExecuteAsync(static async (state, token) => await state.Handler.PassOnAsync(state.Request, token), (Handler: this, Request: request), cancellationToken);
             // The status codes with which a service or the proxy before it says that it cannot answer now.
             if (response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)) return response;
@@ -42,16 +40,13 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
         }
         finally
         {
+            connection.Current.Value = previous;
             effect.End();
         }
     }
 
     /// <summary>A body that comes from a stream is gone after the first time.</summary>
     internal static bool HasLastingBody(HttpRequestMessage request) => request.Content is null or ByteArrayContent or ReadOnlyMemoryContent or System.Net.Http.Json.JsonContent;
-
-    private static bool CanRepeat(HttpRequestMessage request) => HasLastingBody(request)
-        && (request.Method == HttpMethod.Get || request.Method == HttpMethod.Head
-            || (request.Headers.TryGetValues(IdempotencyKey, out var keys) && keys.Any(key => !string.IsNullOrWhiteSpace(key))));
 
     private Task<HttpResponseMessage> PassOnAsync(HttpRequestMessage request, CancellationToken cancellationToken) => base.SendAsync(request, cancellationToken);
 
@@ -60,23 +55,57 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
 }
 
 /// <summary>Whether a request may have changed something at the service. Reported once, however often it is sent.</summary>
-/// <remarks><c>effects</c>: Null for a request that is no effect.</remarks>
-internal sealed class ServiceEffect(CallEffects? effects)
+internal sealed class ServiceEffect
 {
-    public static readonly HttpRequestOptionsKey<ServiceEffect> Key = new("Portaqor.Effect");
-
+    private readonly CallEffects? _effects;
+    private readonly HttpMethod _method;
+    private readonly string? _retryKey;
+    private string? _retryPath;
     private bool _hasBegun;
     private bool _mayHaveArrived;
 
-    /// <summary>Reading is no effect, and neither is a question of a rule, such as the POST to a CAPTCHA provider.</summary>
-    public static ServiceEffect Of(CallState call, HttpRequestMessage request) =>
-        new(call.IsCheck || request.Method == HttpMethod.Get || request.Method == HttpMethod.Head ? null : call.Effects);
+    public ServiceEffect(CallState call, HttpRequestMessage request)
+    {
+        _method = request.Method;
+        var reads = _method == HttpMethod.Get || _method == HttpMethod.Head;
+        // A rule can ask a question by POST, for example of a CAPTCHA provider.
+        if (!reads && !call.IsCheck) _effects = call.Effects;
+        if (!reads) _retryKey = RetryKey(request);
+        CanRepeat = ServiceHandler.HasLastingBody(request) && (reads || _retryKey is not null);
+    }
+
+    public bool CanRepeat { get; }
+
+    // A sign-in handler runs after the choice of retry policy, before each attempt.
+    public void Check(HttpRequestMessage request)
+    {
+        if (request.Method != _method) throw new InvalidOperationException("The sign-in handler changed the HTTP method.");
+        // A worker can rerun a step even when this client can send its stream only once.
+        if (_retryKey is not null && RetryKey(request) != _retryKey) throw new InvalidOperationException("The sign-in handler changed the Idempotency-Key.");
+        if (!CanRepeat) return;
+        if (!ServiceHandler.HasLastingBody(request)) throw new InvalidOperationException("The sign-in handler supplied a body that cannot be sent again.");
+        if (_retryKey is null) return;
+        // A service may scope a key to the method and path. A handler can rewrite that path once and refresh the query on every attempt.
+        var path = request.RequestUri!.AbsolutePath;
+        _retryPath ??= path;
+        if (path != _retryPath) throw new InvalidOperationException("The sign-in handler changed the service path between attempts.");
+    }
+
+    private static string? RetryKey(HttpRequestMessage request)
+    {
+        if (!request.Headers.TryGetValues("Idempotency-Key", out var keys)) return null;
+        using var values = keys.GetEnumerator();
+        if (!values.MoveNext()) return null;
+        var key = values.Current;
+        // Multiple header values may already have been combined into one line.
+        return !values.MoveNext() && !string.IsNullOrWhiteSpace(key) && !key.Contains(',', StringComparison.Ordinal) ? key : null;
+    }
 
     /// <summary>Directly before sending. Throws in a read-only operation.</summary>
     public void Begin(string service)
     {
-        if (effects is null || _hasBegun) return;
-        effects.Begin($"call of the service '{service}'");
+        if (_effects is null || _hasBegun) return;
+        _effects.Begin($"call of the service '{service}'");
         _hasBegun = true;
     }
 
@@ -89,7 +118,7 @@ internal sealed class ServiceEffect(CallEffects? effects)
 
     public void End()
     {
-        if (_hasBegun && !_mayHaveArrived) effects!.Refused();
+        if (_hasBegun && !_mayHaveArrived) _effects!.Refused();
     }
 }
 
@@ -102,7 +131,8 @@ internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState cal
         {
             request.Headers.Remove(header);
             // Read again for each request, so a replaced key works at once.
-            if (!request.Headers.TryAddWithoutValidation(header, channel.Settings.Key.Value))
+            var value = channel.Settings.Key.Value;
+            if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsControl) || !request.Headers.TryAddWithoutValidation(header, value))
                 throw new InvalidOperationException($"{channel.Settings.Key.Path} cannot be sent in the header '{header}'.");
         }
 
@@ -131,14 +161,18 @@ internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState cal
 /// <summary>The end of the chain of one call: gate, slot, time limit, size limit.</summary>
 internal sealed class ServiceConnection(ServiceChannel channel, CallState call, TimeProvider time) : HttpMessageHandler
 {
+    // One client can have concurrent requests, and a sign-in handler can forward a copy without the original message options.
+    public AsyncLocal<ServiceEffect?> Current { get; } = new();
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         // Again, because the consumer's own sign-in handler can have changed the request.
         channel.Target.Check(request);
+        var effect = Current.Value ?? throw new InvalidOperationException("No service request is active.");
+        effect.Check(request);
         await call.Gate.PassAsync(cancellationToken);
         if (!channel.Slots.Wait(0, CancellationToken.None)) throw channel.Unavailable($"has {channel.Settings.MaxParallel} calls running, which is its limit.", retryAfter: TimeSpan.FromSeconds(1));
         var exchange = new ServiceExchange(channel.Slots, channel.Settings.Timeout, time, cancellationToken);
-        var effect = request.Options.TryGetValue(ServiceEffect.Key, out var known) ? known : ServiceEffect.Of(call, request);
         try
         {
             effect.Begin(channel.Name);

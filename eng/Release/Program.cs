@@ -27,7 +27,7 @@ switch (check)
         report = PrivateCheck.Check(root);
         break;
     case "packages":
-        report = Packages.Build(root, Option("--repository") ?? "https://github.com/example/portaqor.git");
+        report = Packages.Build(root, Option("--repository") ?? "https://github.com/maksii/portaqor.git");
         break;
     case "sign":
         var variable = Option("--password-variable");

@@ -17,7 +17,7 @@ locked=$(mktemp -d); trap 'rm -rf "$locked"' EXIT
 case $(uname -s) in MINGW*|MSYS*|CYGWIN*) locked=$(cygpath -m "$locked");; esac
 dotnet run --project eng/Release -c Release -- locked-packages "$locked"
 docker build --file deploy/Dockerfile --build-context packages="$locked" \
-  --label "org.opencontainers.image.source=${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-example/portaqor}" \
+  --label "org.opencontainers.image.source=${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-maksii/portaqor}" \
   --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --label "org.opencontainers.image.version=$version" \
   --label "org.opencontainers.image.created=$(git log -1 --format=%cI)" \
   --label "org.opencontainers.image.title=Portaqor sample host" \

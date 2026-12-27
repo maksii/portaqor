@@ -18,7 +18,7 @@ public sealed class RuleTests
     public void Advice_needs_a_supported_non_recursive_rule()
     {
         Assert.Throws<ArgumentNullException>(() => Rule.Advised<Check>(null!));
-        foreach (var rule in new[] { Rule.SignedIn(), Rule.Systems(), Rule.Owner(), Rule.Custom<Check>(), Rule.Advised<Check>(Rule.Baseline()), Rule.All(Rule.Baseline()) })
+        foreach (var rule in new[] { Rule.SignedIn(), Rule.Systems(), Rule.Callers("warehouse"), Rule.Owner(), Rule.Custom<Check>(), Rule.Advised<Check>(Rule.Baseline()), Rule.All(Rule.Baseline()) })
             Assert.Throws<ArgumentException>(() => Rule.Advised<Check>(rule));
         var advised = Rule.Advised<Check>(Rule.Path("branch"));
         Assert.True(advised.Contains<CustomRule>());

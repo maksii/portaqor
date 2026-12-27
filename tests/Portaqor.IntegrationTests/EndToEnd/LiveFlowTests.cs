@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Portaqor.IntegrationTests.Echo;
 using Portaqor.TestKit;
 using static Portaqor.IntegrationTests.EndToEnd.DeskWorld;
@@ -9,6 +10,69 @@ namespace Portaqor.IntegrationTests.EndToEnd;
 public sealed class LiveFlowTests(PostgresFixture postgres)
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task A_form_save_notifies_its_viewers_once_and_counts_contacts_instead_of_tabs_or_list_rows()
+    {
+        await using var world = await StartAsync(postgres, new DeskOptions
+        {
+            Register = p => p.Add<Sample.Cases.CaseModule>(),
+        });
+        var second = await world.AddInstanceAsync();
+        await EchoWorld.IsReadingAsync(second);
+        await using var list = await world.OpenAsync(Ada, cases: [OfBram]);
+        var viewers = new { caseId = OfBram };
+        Assert.Equal(0, await CountAsync());
+        await using var first = await FormAsync(Ada, OfBram, world.First);
+        await using var anotherTab = await FormAsync(Ada, OfBram, second);
+        await using var otherCase = await FormAsync(Ada, OfAda, second);
+        await using var refused = await FormAsync(Cleo, OfBram, second);
+        Assert.Equal("403 denied", (await world.RunAsync(Cleo, "case.viewers", viewers)).Outcome);
+        await Eventually.PassesAsync(async () => Assert.Equal(1, await CountAsync()));
+        await using (var editor = await FormAsync(Bram, OfBram, second))
+        {
+            await Eventually.PassesAsync(async () => Assert.Equal(2, await CountAsync()));
+            var version = (await world.RunAsync(Bram, "case.read", new { id = OfBram })).Json.GetProperty("@version").GetString();
+            var input = new { caseId = OfBram, title = "Repaired", description = "Private edit", version };
+            const string Key = "form-edit-00000001";
+            Assert.Equal(200, (await world.RunAsync(Bram, "case.form.save", input, key: Key, on: second)).Status);
+            Assert.Equal(200, (await world.RunAsync(Bram, "case.form.save", input, key: Key)).Status);
+            Assert.Equal("409 conflict", (await world.RunAsync(Bram, "case.form.save", input)).Outcome);
+            await list.ShowsAsync($$"""changed {"scope":"case","key":"{{OfBram}}"}""");
+            await first.UntilAsync("message");
+            var data = JsonElement.Parse(first.Events.Single(e => e.Event == "message").Data).GetProperty("data");
+            var eventId = data.GetProperty("eventId").GetGuid();
+            Assert.NotEqual(Guid.Empty, eventId);
+            foreach (var form in new[] { first, anotherTab, editor })
+            {
+                await form.UntilAsync("message");
+                var message = JsonElement.Parse(Assert.Single(form.Events, e => e.Event == "message").Data);
+                Assert.Equal("case.edited", message.GetProperty("type").GetString());
+                Assert.Equal("case-form", message.GetProperty("scope").GetString());
+                Assert.Equal(OfBram, message.GetProperty("key").GetGuid());
+                var payload = message.GetProperty("data");
+                Assert.Equal(["count", "eventId"], payload.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+                Assert.Equal(2, payload.GetProperty("count").GetInt32());
+                Assert.Equal(eventId, payload.GetProperty("eventId").GetGuid());
+            }
+            foreach (var page in new[] { otherCase, refused }) Assert.Single(page.Events);
+        }
+        await Eventually.PassesAsync(async () => Assert.Equal(1, await CountAsync()));
+
+        async Task<int> CountAsync()
+        {
+            var answer = await world.RunAsync(Ada, "case.viewers", viewers);
+            Assert.Equal(200, answer.Status);
+            return answer.Json.GetProperty("count").GetInt32();
+        }
+
+        async Task<PageStream> FormAsync(Guid user, Guid id, Product instance)
+        {
+            var page = await PageStream.OpenAsync(world.Client(user, on: instance), "customers", new { scopes = new[] { new { name = "case-form", key = id } } });
+            await page.UntilAsync("ready");
+            return page;
+        }
+    }
 
     [Fact]
     public async Task Two_contacts_on_two_instances_talk_about_a_case()

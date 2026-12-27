@@ -155,20 +155,22 @@ internal sealed partial class HookEndpoints : IEndpointModule
         if (id is null || id.Length is 0 or > LongestId || id.Any(char.IsControl)) throw new PortaqorException(ErrorCode.Invalid, "The event has no ID with 1 to 200 characters.");
         byte[]? content = null;
         string? message = null;
-        if (proof.SignedPrefix is { } prefix)
+        // Standard Webhooks signs the message ID. Other signatures prove only the signed bytes.
+        if (proof.MessageId is { } own) message = $"id:{own}";
+        else if (proof.SignedPrefix is { } prefix)
         {
-            // The ID of Standard Webhooks is of the message. Every other signature says nothing but what it signed.
-            content = SHA256.HashData([.. prefix, .. body.Span]);
-            message = proof.MessageId is { } own ? $"id:{own}" : $"body:{Convert.ToHexStringLower(content)}";
-            if (definition.IdHeader is null) content = null;
-        }
-
-        if (content is not null)
-        {
-            // A provider that signs only the body does not sign this header, and somebody could send an old call with a new ID. Even an ID that
-            // stands in the signed text can be another part of it, so the content is remembered as well.
-            if (!Encoding.UTF8.GetString(proof.SignedPrefix!).Contains(id, StringComparison.Ordinal))
-                return new IncomingEvent(definition, $"body:{Convert.ToHexStringLower(content)}", definition.Input.Write(input), SignedMessage: message);
+            // Avoid a second copy of the entire request.
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash.AppendData(prefix);
+            hash.AppendData(body.Span);
+            var digest = hash.GetHashAndReset();
+            message = $"body:{Convert.ToHexStringLower(digest)}";
+            if (definition.IdHeader is not null)
+            {
+                // An unsigned header cannot distinguish events. Even an ID in the signed text could be another part of it, so remember the content too.
+                if (Encoding.UTF8.GetString(prefix).Contains(id, StringComparison.Ordinal)) content = digest;
+                else id = message;
+            }
         }
 
         return new IncomingEvent(definition, id, definition.Input.Write(input), ContentHash: content, SignedMessage: message);
@@ -177,6 +179,16 @@ internal sealed partial class HookEndpoints : IEndpointModule
     /// <summary>Null for a change that Portaqor made itself.</summary>
     private async Task<IncomingEvent?> ReadDataverseAsync(CallerDefinition caller, EventDefinition definition, ReadOnlyMemory<byte> body, IServiceProvider services, CancellationToken cancellationToken)
     {
+        if (definition.IsPlugin)
+        {
+            var plugin = (IDataversePluginEvent)definition.Input.Read(body, services);
+            if (plugin.InitiatingUserId == Guid.Empty || plugin.RequestId == Guid.Empty || plugin.OrganizationId == Guid.Empty)
+                throw new PortaqorException(ErrorCode.Invalid, "The plug-in request needs an organization, an initiator and a request ID.");
+            var identity = await _dataverse.WhoAmIAsync(caller.Sites[0].Environment, cancellationToken);
+            if (plugin.OrganizationId != identity.OrganizationId)
+                throw new HookRefusedException(RefusalReason.Caller, new PortaqorException(ErrorCode.Denied, "The plug-in ran in another Dataverse organization."));
+            return new IncomingEvent(definition, DataverseMessage.PluginId(plugin), definition.Input.Write(plugin));
+        }
         var message = DataverseMessage.Read(body, definition);
         var own = await _dataverse.WhoAmIAsync(caller.Sites[0].Environment, cancellationToken);
         // A copy of the environment sends to this address as well, with the same key.

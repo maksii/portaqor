@@ -33,26 +33,26 @@ Dataverse applies its size limit to the Base64-encoded attachment. The default 5
 
 ## Tell other pages
 
-File operations do not send live updates. To refresh other tabs, register a separate operation and call
-it after a successful upload, replacement or deletion.
+To refresh other tabs, register a [live scope](live-updates.md) for the record and add `AnnounceChanges` to
+the file registration. The scope must cover the same table and every site where the file operations are available.
 
 ```csharp
 p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
 
-p.Operation<FilesChanged, None>("case.announce-files")
-    .OnRecord("smp_case", input => input.RecordId, Privilege.Read)
+p.Files("case.files", "smp_case")
     .Allow(Rule.Baseline())
-    .Handle(async (context, input, cancel) =>
-    {
-        await context.Live.ChangedAsync("case", input.RecordId, cancel);
-        return None.Value;
-    });
-
-public sealed record FilesChanged(Guid RecordId);
+    .Notes(Rule.Baseline())
+    .Can(FileActions.All)
+    .Accepts(10, ".pdf", ".png", ".txt")
+    .AnnounceChanges("case");
 ```
 
-The [browser example](../../src/client/README.md#files-of-a-record) calls `case.announce-files` after upload.
-If that call fails, the upload has still succeeded. Refresh the list before offering another upload.
+Each successful upload, replacement or deletion sends one `changed` event for the case. Retrying the same request
+with its original key sends no second event. Without `AnnounceChanges`, file operations send no events.
+
+The [browser example](../../src/client/README.md#files-of-a-record) follows `case` with the record ID as the key.
+The scope rule controls who learns that the record changed, including on shared sites. The event carries no file
+details. Each page calls `case.files.list` again, which checks access to the case and its notes.
 
 ## Files for jobs
 

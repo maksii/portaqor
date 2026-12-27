@@ -41,6 +41,9 @@ internal sealed record JobStart
     /// <summary>Hash of the key with which a visitor can follow the job.</summary>
     public byte[]? VisitorKeyHash { get; init; }
 
+    /// <summary>A signed-in contact can also use a public job. Only visitors have a key.</summary>
+    public bool? PublicStart { get; init; }
+
     public required string Reference { get; init; }
 
     public string? TraceId { get; init; }
@@ -54,6 +57,9 @@ internal sealed record JobStart
     public Guid? FileId { get; init; }
 
     public string? EventId { get; init; }
+
+    /// <summary>The destination of a declarative job trigger at receipt, absent for ordinary handlers.</summary>
+    public string? EventJob { get; init; }
 
     /// <summary>
     /// Key of a row of <c>incoming_event</c> that the same unit of work adds before. The job is then stored only when that row names
@@ -75,9 +81,10 @@ internal sealed record JobStart
         Type = job.Name,
         Version = job.Version,
         MaxFailures = job.MaxFailures,
-        Sites = call.Sites,
+        Sites = call.Sites.Count == 1 ? call.Sites : [.. call.Sites.Where(job.Sites.Contains)],
         Originator = call.Originator,
         VisitorKeyHash = call.Start.VisitorKeyHash,
+        PublicStart = call.Originator.Kind is OriginatorKind.Contact ? job.Public is not null : null,
         Reference = call.Reference,
         TraceId = System.Diagnostics.Activity.Current?.TraceId.ToHexString(),
         Input = job.Input.Write(input),

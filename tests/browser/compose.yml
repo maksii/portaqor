@@ -8,10 +8,11 @@ services:
       - "127.0.0.1:${SAMPLE_PORTS:-81}40:3000"
       - "127.0.0.1:${SAMPLE_PORTS:-81}41:3001"
 
-  # run.mjs enables the flow caller for these tests only. Both hosts receive the hash.
+  # run.mjs enables the flow callers for these tests only. Both hosts receive the hashes.
   host-a:
     environment: &flow
       - Portaqor__Callers__flow__KeyHashes__0
+      - Portaqor__Callers__orderflow__KeyHashes__0
   host-b:
     environment: *flow
 

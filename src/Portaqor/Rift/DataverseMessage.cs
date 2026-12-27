@@ -3,6 +3,7 @@ using System.Collections.Frozen;
 using System.Globalization;
 using System.Text.Json;
 using Portaqor.Definitions;
+using Portaqor.Pipeline;
 using Portaqor.Tether;
 
 namespace Portaqor.Rift;
@@ -25,6 +26,10 @@ internal sealed record DataverseMessage(Guid OrganizationId, string EventId, int
     /// proved to be an own one: a handler must tolerate an extra event, and could not know of a missing one.
     /// </summary>
     public bool IsOwn(ApplicationIdentity own) => Depth == 1 && (InitiatingUserId == own.PagesUserId || InitiatingUserId == own.JobsUserId);
+
+    // Keep the initiating system user's ID out of the longer-lived duplicate register.
+    public static string PluginId(IDataversePluginEvent input) =>
+        Convert.ToHexStringLower(KeyHash.Of(input.OrganizationId.ToByteArray(), input.InitiatingUserId.ToByteArray(), input.RequestId.ToByteArray()));
 
     /// <summary>Throws <see cref="ErrorCode.Invalid"/>.</summary>
     public static DataverseMessage Read(ReadOnlyMemory<byte> body, EventDefinition? definition = null)

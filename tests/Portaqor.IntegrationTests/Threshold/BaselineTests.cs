@@ -100,12 +100,16 @@ public sealed class BaselineTests : IAsyncLifetime
     [Fact]
     public async Task A_role_name_that_exists_twice_refuses_and_is_reported()
     {
+        _site.Permission("cases", "smp_case", Scope.Global, Rights.Read, [_role]);
         Assert.True(await _world.MayAsync(Privilege.Read, _ada, _mine, Rule.Roles("Agent")));
         Assert.False(await _world.MayAsync(Privilege.Read, _ada, _mine, Rule.Roles("agent")));
 
         _site.Role(" AGENT");
         _world.Get<AccessFacts>().ClearAll();
         Assert.False(await _world.MayAsync(Privilege.Read, _ada, _mine, Rule.Roles("Agent")));
+        var decision = await _world.DecideAsync(Ask.Rules(Rule.Baseline(), Privilege.Read), _ada, _mine);
+        Assert.True(decision.IsAllowed);
+        Assert.Equal(["Authenticated Users"], decision.Authorization.Roles);
         Assert.Contains(_world.Get<Notices>().Current, notice => notice.Source == "permissions/customers" && notice.Text.Contains("AGENT", StringComparison.Ordinal));
     }
 

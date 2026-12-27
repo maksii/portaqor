@@ -1,11 +1,9 @@
-# Power Pages implicit grant flow
-
-Call any HTTP service from Microsoft Power Pages through your own .NET backend. For example, a customer can
-[check their open orders](#call-an-external-service) without seeing the ERP API key or choosing whose orders to read.
+# Power Pages OAuth 2.0 implicit grant flow
 
 Power Pages uses the [OAuth 2.0 implicit grant flow](https://learn.microsoft.com/en-us/power-pages/security/oauth-implicit-grant-flow)
-to issue a signed **ID token** for the current session. Your backend verifies the caller, checks access and runs
-your business logic. The service address and credentials stay on the server.
+to issue a signed **ID token** for the current session. Portaqor verifies the contact and checks access
+before your C# handler runs. You can [call an external API](#call-an-external-service) or
+[verify the token in an existing ASP.NET Core endpoint](#if-you-already-have-an-aspnet-core-endpoint).
 
 ## What happens on a call
 

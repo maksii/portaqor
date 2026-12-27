@@ -137,6 +137,7 @@ public sealed class PostgresStoreTests(PostgresFixture postgres) : TemporaryFile
     [InlineData("DELETE FROM {0} WHERE number = 1")]
     [InlineData("DELETE FROM {0} WHERE number = 2")]
     [InlineData("UPDATE {0} SET bytes = set_byte(bytes, 5, get_byte(bytes, 5) # 1) WHERE number = 1")]
+    [InlineData("UPDATE {0} SET bytes = bytes || decode('01', 'hex') WHERE number = 1")]
     [InlineData("TRUNCATE {0}")]
     public async Task A_file_with_lost_or_changed_content_is_never_taken_for_whole(string damage)
     {

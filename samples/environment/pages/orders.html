@@ -21,6 +21,7 @@
         <p role="status" id="opened" data-private></p>
         <form id="import-form" class="panel"{% unless user.roles contains 'Order Desk' %} hidden{% endunless %}>
           <h2>New import</h2>
+          <p role="status" id="order-alert" data-private></p>
           <label>Account <select name="account" required data-private><option value="">Loading accounts…</option></select></label>
           <div id="account-pages" hidden data-private></div>
           <label>File <input name="file" type="file" accept=".csv,.xlsx" required aria-describedby="order-help"></label>

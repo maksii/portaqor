@@ -34,11 +34,22 @@ public sealed class SettingsTests
         Assert.Equal(TimeSpan.FromDays(30), settings.Retention.Jobs);
         Assert.Equal(TimeSpan.FromHours(24), settings.Retention.RequestKeys);
         Assert.Equal(TimeSpan.FromMinutes(10), settings.Retention.StreamEvents);
+        Assert.Equal(TimeSpan.FromDays(1), settings.Retention.Notifications);
         Assert.Equal(TimeSpan.FromHours(24), settings.Retention.TemporaryFiles);
         Assert.Equal((25, 10, 5000), (settings.Files.MaxMb, settings.Live.StreamsPerContact, settings.Live.StreamsPerInstance));
         Assert.Equal(TimeSpan.FromSeconds(200), settings.Live.StreamDuration);
         Assert.Equal(TimeSpan.FromSeconds(60), settings.MaxDecisionAge);
         Assert.False(settings.Paused);
+    }
+
+    [Fact]
+    public void Notification_retention_is_independent_of_stream_replay()
+    {
+        const string key = "Portaqor:Retention:Notifications";
+        var settings = TestModel.Create(changes: [(key, "3.00:00:00")]).Settings;
+        Assert.Equal(TimeSpan.FromDays(3), settings.Retention.Notifications);
+        Assert.Equal(TimeSpan.FromMinutes(10), settings.Retention.StreamEvents);
+        Assert.Contains(TestModel.Create(changes: [(key, "00:00:00")]).Problems, problem => problem.Contains(key, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -162,6 +173,21 @@ public sealed class SettingsTests
         })
         {
             Assert.False(site.HasOrigin(other), other);
+        }
+    }
+
+    [Fact]
+    public void Neither_configured_origins_nor_origin_headers_can_contain_another_url_component()
+    {
+        var site = Assert.Single(TestModel.Create().Require().Sites.Sites);
+        foreach (var origin in new[]
+        {
+            "https://other@portal.example.com", "https://portal.example.com#other", "https://portal.example.com/.",
+            "https://portal.example.com/other/..", "https://portal.example.com:", "https://portal.example.com ",
+        })
+        {
+            Assert.False(site.HasOrigin(origin), origin);
+            Assert.Contains("Portaqor:Site:Origin", TestModel.OneProblem(changes: ("Portaqor:Site:Origin", origin)), StringComparison.Ordinal);
         }
     }
 

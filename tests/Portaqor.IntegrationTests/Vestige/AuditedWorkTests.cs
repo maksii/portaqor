@@ -17,6 +17,36 @@ public sealed class AuditedWorkTests(PostgresFixture postgres)
     public sealed record Change(Guid RecordId, string Text);
 
     [Fact]
+    public async Task Audit_notes_hide_credentials_even_across_the_length_limit()
+    {
+        const string credential = "invented-client-credential";
+        await using var world = await NoteWorld.StartAsync(
+            postgres,
+            register: p => p.Operation<Change, None>("case.inspect")
+                .OnRecord("smp_case", input => input.RecordId, Privilege.Read).Allow(Rule.Baseline()).ReadOnly().RequireAudit()
+                .Handle((context, _, _) =>
+                {
+                    context.AddAuditNote(new string('a', 490) + credential);
+                    context.AddAuditNote("Portaqor-Job-Key: private-job-credential");
+                    context.AddAuditNote("Idempotency-Key: private-request-credential");
+                    return Task.FromResult(None.Value);
+                }),
+            settings: [
+                ("Admin:ClientId", "staff"), ("Admin:ClientSecret", credential),
+                ("Admin:TenantId", "11111111-1111-1111-1111-111111111111"), ("Admin:PublicUrl", "https://staff.example.com"),
+            ]);
+
+        using var response = await world.PostAsync("operations/case.inspect", world.Ada, NoteWorld.Json(new Change(world.Case, "read")));
+        Assert.True(response.IsSuccessStatusCode);
+        var stored = await world.QueryAsync<string>("SELECT detail::text FROM portaqor.audit_entry WHERE operation = 'operation case.inspect'");
+        Assert.Contains(new string('a', 490) + "[removed]", stored, StringComparison.Ordinal);
+        Assert.Contains("Portaqor-Job-Key: [removed]", stored, StringComparison.Ordinal);
+        Assert.Contains("Idempotency-Key: [removed]", stored, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-", stored, StringComparison.Ordinal);
+        Assert.DoesNotContain("invented", stored, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task The_audit_has_the_ids_of_contacts_and_neither_names_nor_addresses()
     {
         await using var world = await NoteWorld.StartAsync(

@@ -1,7 +1,7 @@
 // Runs the examples of README.md as they are, so that they stay correct.
 import { readFile } from 'node:fs/promises';
 import { ada, problem } from '../fake-server.ts';
-import { expect, test, version } from './portal.ts';
+import { expect, test, version, type Portal } from './portal.ts';
 
 const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
 
@@ -15,7 +15,7 @@ function example(heading: string): string {
 
 const hostile = '<img src=x onerror="document.title=1">';
 
-test('the page of the tutorial lists the cases, follows their changes and asks a visitor to sign in', async ({ page, portal }) => {
+async function openTutorial(portal: Portal) {
   const tutorial = await readFile(new URL('../../../../docs/guides/tutorial.md', import.meta.url), 'utf8');
   const html = tutorial.split('## 7. A page in the portal')[1]?.split('```html')[1]?.split('```')[0];
   if (!html) {
@@ -24,9 +24,14 @@ test('the page of the tutorial lists the cases, follows their changes and asks a
   const { fake } = portal;
   // The simulator serves the client under this name, and the service of the tutorial is at this address.
   fake.pages['/portaqor-client.js'] = fake.pages[`/portaqor-client-${version}.js`]!;
+  await portal.open(html.replaceAll('http://127.0.0.1:8100', 'https://api.example.com'), { address: '/my-page' });
+}
+
+test('the page of the tutorial lists the cases, follows their changes and asks a visitor to sign in', async ({ page, portal }) => {
+  const { fake } = portal;
   const items = [{ id: ada, number: 'C-1001', title: hostile }];
   fake.operations['case.list'] = () => ({ json: { items, nextToken: null } });
-  await portal.open(html.replaceAll('http://127.0.0.1:8100', 'https://api.example.com'), { address: '/my-page' });
+  await openTutorial(portal);
   await expect(page.getByRole('listitem')).toHaveText([`C-1001 ${hostile}`]);
   await expect.poll(() => fake.streams.length).toBe(1);
   items[0]!.title = 'Changed by staff';
@@ -83,7 +88,6 @@ test('a second click while a button works sends nothing, and the button keeps th
   expect(fake.callsTo('operations/case.update')).toHaveLength(1);
 
   fake.operations['case.files.list'] = () => ({ json: { items: [] } });
-  fake.operations['case.announce-files'] = () => ({ json: {} });
   release = held('case.files.upload');
   await portal.open(example('Files of a record'), { address: `/files?id=${ada}` });
   await page.locator('#file').setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('plan') });
@@ -109,7 +113,10 @@ test('jobs: progress, stop and the end state', async ({ page, portal }) => {
   await expect.poll(() => fake.jobs.size).toBe(1);
   const [id] = [...fake.jobs.keys()] as [string];
   await expect.poll(() => fake.streams.length).toBe(1);
-  fake.lastStream.send('job', { id, state: 'running', version: 2, percent: 40, step: hostile }, '2');
+  await expect(page.getByRole('status')).toHaveText('Waiting…');
+  const running = { id, state: 'running', version: 2, percent: 40, step: hostile };
+  fake.jobs.set(id, { ...running, type: 'case.import' });
+  fake.lastStream.send('job', running, '2');
   await expect(page.getByRole('status')).toHaveText(hostile);
   await expect(page.locator('#bar')).toHaveJSProperty('value', 40);
   await page.getByRole('button', { name: 'Stop the import' }).click();
@@ -134,7 +141,7 @@ test('live updates: the page reads the record again after a change', async ({ pa
   expect(portal.problems).toEqual([]);
 });
 
-test('files of a record: list, upload, announce, follow and download', async ({ page, portal }) => {
+test('files of a record: one upload call, live refresh and download', async ({ page, portal }) => {
   const { fake } = portal;
   const files: { id: string; name: string }[] = [{ id: 'f1', name: hostile }];
   fake.operations['case.files.list'] = () => ({ json: { items: files } });
@@ -142,7 +149,6 @@ test('files of a record: list, upload, announce, follow and download', async ({ 
     files.push({ id: 'f2', name: 'plan.txt' });
     return { json: files[1] };
   };
-  fake.operations['case.announce-files'] = () => ({ json: {} });
   fake.operations['case.files.download'] = () => ({
     headers: { 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="plan.txt"' },
     text: 'plan',
@@ -153,7 +159,8 @@ test('files of a record: list, upload, announce, follow and download', async ({ 
   await page.getByRole('button', { name: 'Upload' }).click();
   await expect(page.getByRole('listitem')).toHaveText([hostile, 'plan.txt']);
   await expect(page.getByRole('status')).toHaveText('Uploaded.');
-  expect(fake.callsTo('operations/case.announce-files').map(call => call.json)).toEqual([{ recordId: ada }]);
+  expect(fake.callsTo('operations/case.files.upload')).toHaveLength(1);
+  expect(fake.callsTo('operations/case.announce-files')).toHaveLength(0);
   // Somebody else adds a file.
   await expect.poll(() => fake.streams.length).toBe(1);
   files.push({ id: 'f3', name: 'added.txt' });
@@ -189,16 +196,13 @@ test('sign-out: a page of a signed-out user offers the sign-in', async ({ page, 
 test('the page of the tutorial does not show an answer that comes late as the newest one', async ({ page, portal }) => {
   const { fake } = portal;
   // The page of the tutorial: the read that "onReady" asks for answers after the one of a change.
-  const tutorial = await readFile(new URL('../../../../docs/guides/tutorial.md', import.meta.url), 'utf8');
-  const html = tutorial.split('## 7. A page in the portal')[1]!.split('```html')[1]!.split('```')[0]!;
-  fake.pages['/portaqor-client.js'] = fake.pages[`/portaqor-client-${version}.js`]!;
   const list = (title: string) => ({ items: [{ id: ada, number: 'C-1001', title }], nextToken: null });
   let letGo = () => {};
   const gate = new Promise<{ json: object }>(resolve => (letGo = () => resolve({ json: list('old') })));
   let reads = 0;
   fake.operations['case.list'] = () => (++reads === 2 ? gate : { json: list(reads === 1 ? 'first' : 'new') });
   const streams = fake.streams.length;
-  await portal.open(html.replaceAll('http://127.0.0.1:8100', 'https://api.example.com'), { address: '/my-page' });
+  await openTutorial(portal);
   await expect.poll(() => reads).toBe(2);
   await expect.poll(() => fake.streams.length).toBe(streams + 1);
   fake.lastStream.send('changed', { scope: 'case', key: ada }, '2');
@@ -236,7 +240,6 @@ test('files of a record: a list that cannot be read does not say that the upload
   let uploaded = false;
   fake.operations['case.files.list'] = () => (uploaded ? problem(500, 'failed') : { json: { items: [] } });
   fake.operations['case.files.upload'] = () => ((uploaded = true), { json: {} });
-  fake.operations['case.announce-files'] = () => ({ json: {} });
   await portal.open(example('Files of a record'), { address: `/files?id=${ada}` });
   await page.locator('#file').setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('plan') });
   const button = page.getByRole('button', { name: 'Upload' });
@@ -244,4 +247,71 @@ test('files of a record: a list that cannot be read does not say that the upload
   await expect.poll(() => fake.callsTo('operations/case.files.list').length).toBeGreaterThan(1);
   await expect(button).not.toHaveAttribute('aria-disabled');
   await expect(page.getByRole('status')).toHaveText('Uploaded.');
+});
+
+test('the tutorial removes previous cases when sign-in ends during a refresh', async ({ page, portal }) => {
+  const { fake } = portal;
+  const items = [{ id: ada, number: 'C-1001', title: 'Private' }];
+  fake.operations['case.list'] = () => ({ json: { items } });
+  await openTutorial(portal);
+  await expect(page.getByRole('listitem')).toHaveText(['C-1001 Private']);
+  await expect.poll(() => fake.callsTo('operations/case.list').length).toBe(2);
+  fake.user = null;
+  fake.expireTokens();
+  fake.lastStream.send('changed', { scope: 'case', key: ada }, '2');
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  await expect(page.locator('#cases')).toBeEmpty();
+  expect(portal.problems).toEqual([]);
+});
+
+test('the live example clears a refused record and ignores any delayed answer', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.operations['case.read'] = () => ({ json: { title: 'Private' } });
+  await portal.open(example('Live updates'), { address: `/case?id=${ada}` });
+  await expect(page.getByRole('heading')).toHaveText('Private');
+  let release = () => {};
+  fake.operations['case.read'] = () => new Promise(resolve => (release = () => resolve({ json: { title: 'Late' } })));
+  fake.lastStream.send('changed', { scope: 'case', key: ada }, '2');
+  await expect.poll(() => fake.callsTo('operations/case.read').length).toBe(2);
+  fake.lastStream.send('ready', { refused: [0] }, '3');
+  await expect.poll(() => fake.lastStream.closed).toBe(true);
+  const answered = page.waitForResponse(response => response.url().endsWith('operations/case.read'));
+  release();
+  await (await answered).finished();
+  await expect(page.locator('#title')).toBeEmpty();
+  await expect(page.getByRole('status')).toContainText('unavailable');
+  expect(portal.problems).toEqual([]);
+});
+
+test('the save example advises checking the record when the outcome is uncertain', async ({ page, portal }) => {
+  portal.fake.operations['case.update'] = () => problem(409, 'outcome_unknown');
+  await portal.open(example('Call an operation'), { address: `/form?id=${ada}` });
+  await page.getByLabel('Title').fill('Pump');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('status')).toContainText('Check the case');
+  expect(portal.problems).toEqual([]);
+});
+
+test('the live example clears an error after the next successful refresh', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.operations['case.read'] = () => problem(500, 'failed');
+  await portal.open(example('Live updates'), { address: `/case?id=${ada}` });
+  await expect(page.getByRole('status')).toContainText('unavailable');
+  fake.operations['case.read'] = () => ({ json: { title: 'Recovered' } });
+  fake.lastStream.send('changed', { scope: 'case', key: ada }, '2');
+  await expect(page.getByRole('heading')).toHaveText('Recovered');
+  await expect(page.getByRole('status')).toHaveText('live');
+  expect(portal.problems).toEqual([]);
+});
+
+test('the file example removes private names when a refresh is denied', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.operations['case.files.list'] = () => ({ json: { items: [{ id: 'f1', name: 'Private' }] } });
+  await portal.open(example('Files of a record'), { address: `/files?id=${ada}` });
+  await expect(page.getByRole('listitem')).toHaveText('Private');
+  fake.operations['case.files.list'] = () => problem(403, 'denied');
+  fake.lastStream.send('changed', { scope: 'case', key: ada }, '2');
+  await expect(page.locator('#files')).toBeEmpty();
+  await expect(page.getByText('File list unavailable.')).toBeVisible();
+  expect(portal.problems).toEqual([]);
 });

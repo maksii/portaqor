@@ -127,13 +127,13 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         string? released = null;
         (byte[] Value, Originator From)? received = null;
         var work = services.Units.Begin(Lease);
-        Reports.AddLast(work);
+        var progress = Reports.ForWait();
         work.Add(WorkPhase.Write, JobSql.WaitTake, [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait)]);
         work.Add(WorkPhase.Write, JobSql.WaitRead, [DbValue.Of(Lease.JobId), DbValue.Of(wait)], async (reader, token) =>
             received = await reader.ReadAsync(token) ? (reader.GetFieldValue<byte[]>(0), ReadSender((NpgsqlDataReader)reader)) : null);
         work.Add(
-            WorkPhase.Write, JobSql.Wait,
-            [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds)],
+            WorkPhase.Write, progress.Length == 0 ? JobSql.Wait : JobSql.WaitWithProgress,
+            [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds), .. progress],
             async (reader, token) => released = await reader.ReadAsync(token) ? reader.GetString(1) : null);
         work.VerifyWith(async (connection, token) =>
         {

@@ -64,11 +64,14 @@ export class FakeStream {
     if (reason !== undefined) {
       this.send('end', { reason });
     }
+    // Two scheduled callbacks can run before Node emits close.
+    this.closed = true;
     this.#response.end();
   }
 
   /** Breaks the connection off. */
   drop(): void {
+    this.closed = true;
     this.#response.destroy();
   }
 }
@@ -77,13 +80,14 @@ const base64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toStrin
 
 export class Fake {
   // The portal
-  user: string | null = ada;
+  /** A test with independent browser sessions can resolve the user from the portal cookie. */
+  user: string | null | ((call: Call) => string | null) = ada;
   /** Seconds that a token lives. */
   lifetime = 900;
   /** Seconds by which the clock of the server is ahead of the visitor's. */
   skew = 0;
   tokenRequests: URLSearchParams[] = [];
-  tokenAnswer: ((form: URLSearchParams) => Answer | undefined) | undefined;
+  tokenAnswer: ((form: URLSearchParams) => Answer | undefined | Promise<Answer | undefined>) | undefined;
   tokenDelay = 0;
   /** Paths that were asked from the portal. */
   visits: string[] = [];
@@ -99,8 +103,12 @@ export class Fake {
   /** Answers a request for events that must not be a stream, or replaces the stream when it returns something. */
   onPoll: Handler = () => ({ json: { events: [], position: '1', reset: null, refused: [] } });
   onOpen: Handler | undefined;
+  /** Replaces the default empty notification inbox. */
+  onNotifications: Handler | undefined;
   /** Replaces the answer to a read of a job when it returns something. */
   onRead: Handler | undefined;
+  onStart: Handler | undefined;
+  onLookup: Handler | undefined;
   streams: FakeStream[] = [];
   /** Permission checks of the browser (CORS). */
   preflights = 0;
@@ -200,19 +208,20 @@ export class Fake {
     if (this.tokenDelay) {
       await new Promise(done => setTimeout(done, this.tokenDelay));
     }
-    const special = this.tokenAnswer?.(form);
+    const special = await this.tokenAnswer?.(form);
     if (special) {
       return special;
     }
     if (call.method !== 'POST' || call.headers['x-requested-with'] !== 'XMLHttpRequest') {
       return { status: 302, headers: { Location: '/SignIn' } };
     }
-    if (this.user === null) {
+    const user = typeof this.user === 'function' ? this.user(call) : this.user;
+    if (user === null) {
       return { headers: { 'Content-Type': 'text/html', 'X-Responded-JSON': '{"status":401}' }, text: '' };
     }
     return {
       headers: { 'Content-Type': 'application/jwt', state: form.get('state') ?? '', expires_in: String(this.lifetime) },
-      text: this.token(this.user, form),
+      text: this.token(user, form),
     };
   };
 
@@ -242,12 +251,16 @@ export class Fake {
     if (kind === 'operations') {
       return (this.operations[name] ?? (() => problem(403, 'denied')))(call);
     }
+    if (kind === 'notifications') {
+      if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
+      return this.onNotifications?.(call) ?? { json: { notifications: [], leaseSeconds: 30 } };
+    }
     if (kind === 'events') {
       const special = await this.onOpen?.(call);
       if (special) {
         return special;
       }
-      if (call.headers['accept'] === 'application/json') {
+      if (call.headers['accept'] === 'application/json; presence=1') {
         return this.onPoll(call);
       }
       const stream = new FakeStream(call, response);
@@ -263,7 +276,9 @@ export class Fake {
       const job = this.jobs.get(name);
       return name === '' ? { json: { items: [...this.jobs.values()] } } : job ? { json: job } : problem(403, 'denied');
     }
+    if (kind === 'job-starts' && call.method === 'POST') return this.onLookup?.(call) ?? { status: 204 };
     if (kind === 'jobs' && action === undefined) {
+      if (this.onStart) return this.onStart(call);
       const id = randomUUID();
       this.jobs.set(id, { id, type: name, state: 'queued', version: 1 });
       return { status: 202, json: { id } };

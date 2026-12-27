@@ -40,12 +40,17 @@ test('signing out in another tab stops the first one, which then shows nothing',
   try {
     const first = await open('ada');
     await expect(first.locator('#cases tr').filter({ hasText: 'C-1001' })).toBeVisible();
+    const dialog = await openCase(first, 'C-1001');
+    await expect(dialog.getByRole('link', { name: 'View case notes' })).toBeVisible();
     const second = await open(null, '/status', { context: first.context() });
     await second.getByRole('link', { name: 'Sign out' }).click();
     await expect(second.locator('#visitor')).toContainText('Not signed in');
 
     await expect(first.getByRole('heading', { name: 'You are signed out' })).toBeVisible({ timeout: 90_000 });
     await expect(first.locator('#cases tr')).toHaveCount(0);
+    await expect(first.locator('#case')).toBeHidden();
+    await expect(first.locator('#case-notes a[href]')).toHaveCount(0);
+    await expect(first.locator('#new')).toBeHidden();
     await expect(first.locator('#visitor')).toHaveText('Not signed in.');
     await expect(first.locator('#sign-in')).toBeFocused();
     expect(await first.content()).not.toContain('Leaking valve');

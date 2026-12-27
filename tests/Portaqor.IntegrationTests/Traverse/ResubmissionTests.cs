@@ -138,6 +138,7 @@ public sealed class ResubmissionTests(PostgresFixture postgres)
     [Theory]
     [InlineData("job_type = 'normal'")]
     [InlineData("job_version = 2")]
+    [InlineData("context = jsonb_set(context, '{publicStart}', 'true')")]
     [InlineData("input = '{}'")]
     [InlineData("file_id = gen_random_uuid()")]
     [InlineData("state = 'cancelled'")]

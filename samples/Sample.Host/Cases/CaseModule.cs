@@ -12,7 +12,14 @@ public sealed class CaseModule : IPortaqorModule
         // Every write of a case records who asked for it, which Dataverse does not know: the application user writes.
         p.StampOriginator("smp_case", onCreate: "smp_requestedbyid", onUpdate: "smp_lastchangedbyid");
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
-        p.Files("case.files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All).Accepts(3, ".txt", ".pdf", ".png");
+        // A row in the search results is not an open form. Only the editor follows this second scope.
+        p.Scope("case-form").OnRecord("smp_case").Allow(Rule.Baseline()).TrackPresence();
+        p.Message<CaseEdited>("case.edited", "case-form");
+        p.Operation<CaseKey, ViewerCount>("case.viewers").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+            .Allow(Rule.Baseline()).ReadOnly()
+            .Handle(async (context, input, cancel) => new ViewerCount(await context.Live.Presence.CountAsync("case-form", input.CaseId, cancel)));
+        p.Files("case.files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All)
+            .Accepts(3, ".txt", ".pdf", ".png").AnnounceChanges("case");
         p.Webhook<CaseChanged>("case.changed");
 
         p.Operation<CaseSearch, Page<CaseLine>>("case.list").OnList("smp_case").Allow(Rule.Baseline()).Reads("smp_number", "smp_title", "statuscode").ReadOnly()
@@ -43,11 +50,16 @@ public sealed class CaseModule : IPortaqorModule
         // The version that the page read protects the change of somebody else: an old one gives "conflict".
         p.Operation<CaseChange, None>("case.update").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Allow(Rule.Baseline())
             .Writes("smp_title", "smp_description").ExpectsVersion(input => input.Version)
-            .Handle(async (context, input, cancellationToken) =>
+            .Handle(UpdateAsync);
+
+        // The collaborative editor also tells everyone on this form how many contacts have it open.
+        p.Operation<CaseChange, None>("case.form.save").OnRecord("smp_case", input => input.CaseId, Privilege.Read | Privilege.Write)
+            .Allow(Rule.Baseline()).Writes("smp_title", "smp_description").ExpectsVersion(input => input.Version)
+            .Handle(async (context, input, cancel) =>
             {
-                await context.Record.UpdateAsync(new { smp_title = input.Title, smp_description = input.Description }, cancellationToken);
-                await context.Live.ChangedAsync("case", input.CaseId, cancellationToken);
-                await context.Webhooks.SendAsync(new CaseChanged(input.CaseId), cancellationToken);
+                var count = await context.Live.Presence.CountAsync("case-form", input.CaseId, cancel);
+                await UpdateAsync(context, input, cancel);
+                await context.Live.SendAsync("case-form", input.CaseId, new CaseEdited(Guid.CreateVersion7(), count), cancel);
                 return None.Value;
             });
 
@@ -103,7 +115,19 @@ public sealed class CaseModule : IPortaqorModule
                 return None.Value;
             });
     }
+
+    private static async Task<None> UpdateAsync(RecordContext context, CaseChange input, CancellationToken cancel)
+    {
+        await context.Record.UpdateAsync(new { smp_title = input.Title, smp_description = input.Description }, cancel);
+        await context.Live.ChangedAsync("case", input.CaseId, cancel);
+        await context.Webhooks.SendAsync(new CaseChanged(input.CaseId), cancel);
+        return None.Value;
+    }
 }
+
+public sealed record ViewerCount(int Count);
+
+public sealed record CaseEdited(Guid EventId, int Count);
 
 public sealed record CaseSearch([StringLength(50)] string Search = "", string? Page = null);
 

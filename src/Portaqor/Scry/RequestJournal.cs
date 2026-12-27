@@ -11,8 +11,15 @@ using Portaqor.Vestige;
 
 namespace Portaqor.Scry;
 
+/// <summary>Optional local totals for staff. No identifiers, operation names or payloads.</summary>
+internal interface IRequestActivity
+{
+    void Record(SiteRuntime site, int? status, CallParts parts);
+}
+
 /// <inheritdoc cref="IRequestJournal"/>
-internal sealed partial class RequestJournal(JournalQueue queue, IRedactor redactor, TimeProvider time, ILogger<RequestJournal> logger) : IRequestJournal
+internal sealed partial class RequestJournal(
+    JournalQueue queue, IRedactor redactor, TimeProvider time, ILogger<RequestJournal> logger, IRequestActivity? activity = null) : IRequestJournal
 {
     private const int LongestReason = 500;
 
@@ -31,6 +38,7 @@ internal sealed partial class RequestJournal(JournalQueue queue, IRedactor redac
             var parts = CallParts.Of(call);
             var outcome = code ?? (status is ClientClosed ? "client_closed" : AuditOutcome.Succeeded);
             Measure(call, parts, status, outcome);
+            if (!call.IsEventStream) activity?.Record(call.Site, status, parts);
             Log(call, parts, status, outcome, error);
             if (status is not >= 400 || code is null) return;
             // One page that calls too fast must not push out everything else.
@@ -73,7 +81,7 @@ internal sealed partial class RequestJournal(JournalQueue queue, IRedactor redac
         // The name of a request without a registration comes from its address.
         var work = call.Definition is null && call.Kind is CallKind.Operation ? "unknown" : call.Name;
         // How long a page stays open says nothing about the service.
-        if (call.Kind is not CallKind.Stream || status is >= 400)
+        if (!call.IsEventStream || status is >= 400)
         {
             ScryMetrics.Duration.Record(
                 parts.Total.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "outcome", outcome } });
@@ -128,8 +136,8 @@ internal sealed partial class RequestJournal(JournalQueue queue, IRedactor redac
     private string? Reason(CallState call, Exception? error) => error switch
     {
         null => null,
-        PostgresException postgres => $"{nameof(PostgresException)} {DatabaseErrors.Describe(postgres)}",
-        _ when error is PortaqorException or PermanentJobException || call.IsDetailed => Line(error.Message),
+        PostgresException postgres => Line($"{nameof(PostgresException)} {DatabaseErrors.Describe(postgres)}"),
+        _ when error is PortaqorException or PermanentJobException || call.IsDetailed => Line(Redactor.ExceptionMessage(error)),
         _ => error.GetType().Name,
     };
 

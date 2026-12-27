@@ -32,6 +32,46 @@ public sealed class LostAuditTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_time_limit_while_a_committed_wait_is_being_acknowledged_preserves_its_audit()
+    {
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Input<Note>("approval").RequireAudit().TimeLimit(TimeSpan.FromSeconds(1))
+            .Handle(async (c, _, token) =>
+            {
+                using var registration = token.Register(() => stopped.TrySetResult());
+                return new Answer((await c.WaitForAsync<Note>("approval", TimeSpan.FromMinutes(1), token)).Value.Text);
+            }));
+        var api = lab.Add();
+        var job = await api.StartJobAsync("order", new Note("chairs"), Ada);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        await using var proxy = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer =>
+            {
+                if (answer.IndexOf("waiting"u8) >= 0 && blocked.TrySetResult()) release.Wait(JobLab.Token);
+            },
+        };
+        var options = Unaware(proxy.Port);
+        var worker = await lab.StartAsync(options with { Times = options.Times with { PollEvery = TimeSpan.FromMinutes(1) } });
+        try
+        {
+            await blocked.Task.WaitAsync(TimeSpan.FromSeconds(5), JobLab.Token);
+            Assert.Equal("waiting", await lab.StateAsync(job));
+            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), JobLab.Token);
+            await Task.Delay(JobLab.Short.Grace * 2, JobLab.Token);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await worker.StopAsync();
+        Assert.Equal(["job order waiting"], await lab.ListAsync(Entries, job));
+    }
+
+    [Fact]
     public async Task A_cancellation_after_a_wait_does_not_change_the_waiting_attempts_audit_when_its_answer_is_lost()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn())

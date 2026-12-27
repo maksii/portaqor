@@ -47,10 +47,10 @@ export function checkOutput({ dist, website, base = website?.pathname, routes, r
     const resources = new Set([file]);
     const head = html.split('</head>', 1)[0];
     const meta = [...head.matchAll(/<meta\b[^>]*>/g)].map(m => attributes(m[0]));
-    if (website) checkPage(file, html, head, meta, website, problems);
+    const title = decode(/<title>([^<]*)<\/title>/.exec(head)?.[1].trim() ?? '');
+    if (website) checkPage(file, html, head, title, meta, website, problems);
     if (route !== '404') {
       if (!routes.includes(route)) problems.push(`${file}: the page has no place in the menu`);
-      const title = /<title>([^<]*)<\/title>/.exec(html)?.[1].trim();
       if (!title || title === 'Portaqor') problems.push(`${file}: the page has no title`);
       else if (titles.has(title)) problems.push(`${file}: the title is that of ${titles.get(title)}`);
       else titles.set(title, file);
@@ -111,7 +111,7 @@ export function checkOutput({ dist, website, base = website?.pathname, routes, r
   return problems;
 }
 
-function checkPage(file, html, head, meta, website, problems) {
+function checkPage(file, html, head, title, meta, website, problems) {
   const complain = reason => problems.push(`${file}: ${reason}`);
   const canonical = [...head.matchAll(/<link\b[^>]*>/g)].map(m => attributes(m[0])).filter(a => a.rel === 'canonical');
   const noindex = meta.some(a => a.name === 'robots' && /\b(noindex|none)\b/i.test(a.content));
@@ -124,7 +124,8 @@ function checkPage(file, html, head, meta, website, problems) {
   if (canonical.length !== 1 || canonical[0].href !== url) complain('expected one canonical link to ' + url);
   const value = key => meta.find(tag => (tag.property ?? tag.name) === key)?.content;
   if (value('og:url') !== url) complain('og:url differs from the public address');
-  if (!value('og:title') || value('og:description') !== value('description')) complain('missing og:title or inconsistent og:description');
+  if (!value('og:title') || title !== `${value('og:title')} | Portaqor`) complain('og:title differs from the page title');
+  if (value('og:description') !== value('description')) complain('og:description differs from the page description');
   if (value('og:image') !== new URL('social.png', website).href || !value('og:image:alt') ||
       value('og:image:width') !== '1200' || value('og:image:height') !== '630' || value('twitter:card') !== 'summary_large_image')
     complain('incomplete og:image or sharing card');

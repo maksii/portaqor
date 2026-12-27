@@ -1,0 +1,137 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.DataProtection;
+using Npgsql;
+using Portaqor.Calls;
+using Portaqor.Definitions;
+using Portaqor.Storage;
+using Portaqor.Threshold;
+
+namespace Portaqor.Echo;
+
+/// <summary>Reads short leases on the primary site of a call. Even a shared scope has a separate audience on each site.</summary>
+internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessControl access, IDatabase database, IDataProtectionProvider protection) : ILivePresence
+{
+    private const string Filter = """
+        FROM portaqor.live_presence
+         WHERE environment = $1 AND site = $2 AND scope = $3 AND expires_at > now()
+        """;
+
+    public async Task<int> CountAsync(string scope, ScopeKey key, CancellationToken cancellationToken)
+    {
+        var definition = Find(scope);
+        CallScopes.CheckKey(definition, key);
+        await scopes.AllowAsync(definition, key, cancellationToken);
+        var counts = await ReadAsync(scope, $"SELECT count(DISTINCT contact_id)::int {Filter} AND scope_key = $4",
+            reader => reader.GetInt32(0), cancellationToken, Parameters.Text(key.Value));
+        return counts.Single();
+    }
+
+    public async Task<Page<Guid>> ViewersAsync(string scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken)
+    {
+        var definition = Find(scope);
+        if (definition.Presence != PresenceMode.Viewers) throw new InvalidOperationException($"The scope '{scope}' does not expose viewer IDs.");
+        CallScopes.CheckKey(definition, key);
+        await scopes.AllowAsync(definition, key, cancellationToken);
+        var cursor = Cursor(scope, key.Value, page);
+        var after = Position(cursor, page) is { } position ? Guid.Parse(position) : (Guid?)null;
+        var viewers = await ReadAsync(scope, $"""
+            SELECT DISTINCT contact_id {Filter} AND scope_key = $4 AND (contact_id > $5 OR $5 IS NULL) ORDER BY contact_id LIMIT $6
+            """, reader => reader.GetGuid(0), cancellationToken, Parameters.Text(key.Value), Parameters.Id(after), Parameters.Number(page.Size + 1));
+        string? next = null;
+        if (viewers.Count > page.Size)
+        {
+            viewers.RemoveAt(page.Size);
+            next = cursor.Protect(viewers[^1].ToString("D"));
+        }
+
+        return new Page<Guid>(viewers, next);
+    }
+
+    public async Task<Page<ActiveScope>> ActiveAsync(string scope, PageRequest page, CancellationToken cancellationToken)
+    {
+        var definition = Find(scope);
+        var cursor = Cursor(scope, "", page);
+        var found = await ReadAsync(scope, $"""
+            SELECT scope_key, count(DISTINCT contact_id)::int {Filter} AND scope_key > $4 GROUP BY scope_key ORDER BY scope_key LIMIT $5
+            """, reader => new ActiveScope(reader.GetString(0), reader.GetInt32(1)), cancellationToken,
+            Parameters.Text(Position(cursor, page) ?? ""), Parameters.Number(page.Size + 1));
+
+        // Bound the permission work even if the caller cannot see a single key. The continuation must not reveal the last skipped key.
+        string? next = null;
+        if (found.Count > page.Size)
+        {
+            found.RemoveAt(page.Size);
+            next = cursor.Protect(found[^1].Key);
+        }
+
+        if (found.Count > 0 && call.Originator.Kind == OriginatorKind.Contact)
+        {
+            var answers = await access.DecideScopesAsync(call, [.. found.Select(row => (definition, new ScopeKey(row.Key)))], TimeSpan.Zero, cancellationToken);
+            if (answers.Contains(ScopeAnswer.Unknown)) throw new PortaqorException(ErrorCode.Unavailable, "Presence permissions could not be checked.");
+            found = [.. found.Where((_, index) => answers[index] == ScopeAnswer.Allowed)];
+        }
+
+        await call.Gate.PassAsync(cancellationToken);
+        return new Page<ActiveScope>(found, next);
+    }
+
+    private ScopeDefinition Find(string name)
+    {
+        if (call.IsPublic) throw new PortaqorException(ErrorCode.Denied, "Visitors cannot read presence.");
+        var definition = scopes.Find(name);
+        if (!definition.IsOn(call.Site)) throw new PortaqorException(ErrorCode.Denied, "The scope is not available on this site.");
+        if (definition.Presence == PresenceMode.Off) throw new InvalidOperationException($"The scope '{name}' does not track presence.");
+        return definition;
+    }
+
+    private IDataProtector Cursor(string scope, string key, PageRequest page)
+    {
+        if (page.Size is < 1 or > 100) throw new PortaqorException(ErrorCode.Invalid, "A presence page has 1 to 100 entries.");
+        return protection.CreateProtector("Portaqor.Presence.v1", call.Site.Environment.Name, call.Site.Name, OriginatorText.Of(call), call.Name,
+            scope, key, page.Size.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static string? Position(IDataProtector cursor, PageRequest page)
+    {
+        if (page.Token is null) return null;
+        if (page.Token.Length <= 1024)
+        {
+            try
+            {
+                return cursor.Unprotect(page.Token);
+            }
+            catch (Exception exception) when (exception is CryptographicException or FormatException)
+            {
+                // All invalid continuations have the same answer.
+            }
+        }
+
+        throw new PortaqorException(ErrorCode.Invalid, "Invalid presence page token.");
+    }
+
+    private async Task<List<T>> ReadAsync<T>(string scope, string sql, Func<NpgsqlDataReader, T> read, CancellationToken cancellationToken, params NpgsqlParameter[] values)
+    {
+        await call.Gate.PassAsync(cancellationToken);
+        var rows = new List<T>();
+        try
+        {
+            using var measurement = call.Timings.Measure(CallPart.Database);
+            await using var connection = await database.OpenAsync(cancellationToken);
+            await using var command = new NpgsqlCommand(sql, connection)
+            {
+                Parameters = { Parameters.Text(call.Site.Environment.Name), Parameters.Text(call.Site.Name), Parameters.Text(scope) },
+            };
+            command.Parameters.AddRange(values);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) rows.Add(read(reader));
+        }
+        catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
+        {
+            throw translated;
+        }
+
+        await call.Gate.PassAsync(cancellationToken);
+        return rows;
+    }
+}

@@ -70,3 +70,10 @@ export function sleep(milliseconds: number, signal: AbortSignal): Promise<void> 
   });
   return orAborted(elapsed, signal).finally(() => clearTimeout(timer));
 }
+
+/** Retry-After can exceed the largest delay a browser timer accepts. */
+export async function sleepUntil(deadline: number, signal: AbortSignal): Promise<void> {
+  while (performance.now() < deadline) {
+    await sleep(Math.min(2_147_483_647, Math.ceil(deadline - performance.now())), signal);
+  }
+}

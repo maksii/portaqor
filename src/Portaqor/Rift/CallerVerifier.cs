@@ -70,6 +70,7 @@ internal sealed class CallerVerifier(CallerTokens tokens, TimeProvider time)
             throw new CallerRefusedException("The timestamp is no number of seconds.");
         CheckAge(DateTimeOffset.FromUnixTimeSeconds(seconds));
         var signatures = WebhookSignature.Read(signature);
+        if (signatures.Count == 0) throw new CallerRefusedException("No usable Standard Webhooks signature was supplied.");
         var prefix = WebhookSignature.Prefix(id, timestamp);
         return body => IsSigned(secrets.Values.Where(SettingsLoader.IsWebhookSecret).Select(WebhookSignature.Key), prefix, body.Span, signatures) ? new CallerProof(prefix, id)
             : throw new CallerRefusedException("The signature is wrong.");

@@ -88,6 +88,10 @@ public sealed class StaffRolesTests
         public Task<IReadOnlyList<IReadOnlyList<Row>>> QueryManyAsync(
             EnvironmentRuntime environment, IReadOnlyList<FetchQuery> queries, DataversePurpose purpose, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+        public Task<IReadOnlyList<Row>?> FindRowsAsync(
+            EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public Task<IReadOnlyList<Guid>?> FindIdsAsync(
             EnvironmentRuntime environment, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) => throw new NotSupportedException();
 

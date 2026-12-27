@@ -173,7 +173,8 @@ test('a hidden tab closes its stream after 30 seconds and continues when it is s
   await show('visible');
   await expect.poll(() => portal.fake.streams.length).toBe(2);
   expect(portal.fake.lastStream.call.json.after).toBe('1');
-  await expect.poll(() => readLog(page)).toEqual(['live', 'ready', 'paused', 'live']);
+  await expect.poll(() => readLog(page)).toEqual(['live', 'ready', 'paused', 'live', 'reset']);
+  expect(portal.fake.tokenRequests).toHaveLength(2);
 });
 
 test('nobody at the page for 30 minutes: no more tokens until there is input', async ({ page, portal }) => {
@@ -192,7 +193,7 @@ test('nobody at the page for 30 minutes: no more tokens until there is input', a
   await page.waitForTimeout(300);
   expect(portal.fake.tokenRequests).toHaveLength(requests);
   await page.keyboard.press('Shift');
-  await expect.poll(async () => (await readLog(page)).slice(-2)).toEqual(['active', 'live']);
+  await expect.poll(async () => (await readLog(page)).slice(-3)).toEqual(['active', 'live', 'reset']);
   expect(portal.fake.tokenRequests).toHaveLength(requests + 1);
 });
 
@@ -214,7 +215,7 @@ test('a second tab with another user stops the first one', async ({ page, portal
   fake.user = bram;
   await portal.open(clientPage(), { page: second });
   await second.evaluate(() => portaqor.run('x'));
-  await expect.poll(() => readLog(page)).toEqual(['live', 'ready', 'end other_user', 'otheruser']);
+  await expect.poll(() => readLog(page)).toEqual(['live', 'ready', 'paused', 'end other_user', 'otheruser']);
   await expect.poll(() => first.closed).toBe(true);
   expect(await page.evaluate(() => portaqor.run('x').catch((error: { code: string }) => error.code))).toBe('other_user');
 });

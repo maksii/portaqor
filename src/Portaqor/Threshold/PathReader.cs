@@ -32,8 +32,9 @@ internal sealed class PathReader(IApplicationConnection dataverse, TimeProvider 
             var table = level.Link.Own;
             if (i == levels - 1) before = ids;
             RowPredicate[] always = [.. level.Where.Where(condition => !condition.DependsOnTime).Select(condition => condition.At(default))];
-            ids = await dataverse.FindIdsAsync(environment, table.Name, RowPredicate.AllOf([level.Link.Where(In(level.Link.Up, ids)), .. always]), MostIds, purpose, cancellationToken);
-            if (ids is { Count: > 0 } && level.DependsOnTime) (ids, notAfter) = await ValidNowAsync(level, environment, ids, notAfter, purpose, cancellationToken);
+            var where = RowPredicate.AllOf([level.Link.Where(In(level.Link.Up, ids)), .. always]);
+            if (level.DependsOnTime) (ids, notAfter) = await ValidNowAsync(level, environment, where, notAfter, purpose, cancellationToken);
+            else ids = await dataverse.FindIdsAsync(environment, table.Name, where, MostIds, purpose, cancellationToken);
             if (ids is { Count: > 0 } && level.Hierarchy is not null) ids = await dataverse.FindWithDescendantsAsync(environment, table.Name, ids, MostIds, purpose, cancellationToken);
             if (ids is null)
             {
@@ -50,17 +51,18 @@ internal sealed class PathReader(IApplicationConnection dataverse, TimeProvider 
     public static RowPredicate In(TableInfo table, IReadOnlyCollection<Guid> ids) => RowPredicate.In(table.PrimaryKey, [.. ids.Select(id => (object)id)]);
 
     /// <summary>
-    /// Judges the dates here, also those of grants that start later, because they end the entry. All conditions are judged again with them: between
-    /// the two requests somebody can have changed role and dates of a grant, and that mixture never existed.
+    /// Read dates with the relationship and role conditions in the same query. A reassignment between separate reads could otherwise
+    /// give a contact another contact's grant. Future dates also limit how long the answer can be kept.
     /// </summary>
-    private async Task<(IReadOnlyCollection<Guid> Ids, DateTimeOffset? NotAfter)> ValidNowAsync(
-        PathLevel level, EnvironmentRuntime environment, IReadOnlyCollection<Guid> ids, DateTimeOffset? notAfter, DataversePurpose purpose, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyCollection<Guid>? Ids, DateTimeOffset? NotAfter)> ValidNowAsync(
+        PathLevel level, EnvironmentRuntime environment, RowPredicate where, DateTimeOffset? notAfter, DataversePurpose purpose, CancellationToken cancellationToken)
     {
-        var table = level.Link.Own;
-        var query = FetchQuery.From(table.Name).Select([table.PrimaryKey, .. level.Where.Select(condition => condition.Column)]).Where(table.PrimaryKey, Comparison.In, [.. ids.Select(id => (object)id)]);
+        var columns = level.Where.Select(condition => condition.Column).Distinct().ToArray();
+        var rows = await dataverse.FindRowsAsync(environment, level.Link.Own.Name, columns, where, MostIds, purpose, cancellationToken);
+        if (rows is null) return (null, notAfter);
         var now = time.GetUtcNow();
         var valid = new List<Guid>();
-        foreach (var row in await dataverse.QueryAsync(environment, query, purpose, cancellationToken))
+        foreach (var row in rows)
         {
             if (level.Where.All(condition => condition.Holds(row.Values[condition.Column], now))) valid.Add(row.Id);
             foreach (var condition in level.Where)

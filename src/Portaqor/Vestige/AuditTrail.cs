@@ -29,7 +29,10 @@ internal sealed class AuditTrail(IRedactor redactor) : IAuditTrail
 
     public void AddOutcome(UnitOfWork work, Guid id, string outcome, IReadOnlyList<string> notes) => work.Add(
         WorkPhase.Write,
-        "UPDATE portaqor.audit_entry SET outcome = $2, outcome_at = clock_timestamp(), detail = $3 WHERE id = $1 AND outcome IS NULL",
+        """
+        UPDATE portaqor.audit_entry SET outcome = $2, outcome_at = clock_timestamp(), detail = CASE WHEN erased_at IS NULL THEN $3::jsonb END
+         WHERE id = $1 AND outcome IS NULL
+        """,
         [Value(NpgsqlDbType.Uuid, id), Value(NpgsqlDbType.Text, outcome), Detail(notes)]);
 
     public void AddComplete(UnitOfWork work, AuditEntry entry, string outcome, IReadOnlyList<string> notes) => work.Add(

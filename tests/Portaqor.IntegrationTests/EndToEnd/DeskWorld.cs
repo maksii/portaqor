@@ -15,6 +15,9 @@ namespace Portaqor.IntegrationTests.EndToEnd;
 
 internal sealed record DeskOptions
 {
+    /// <summary>Exercise a real application module against this test environment instead of the test desk.</summary>
+    public Action<PortaqorBuilder>? Register { get; init; }
+
     public Dictionary<string, string?> Settings { get; init; } = [];
 
     /// <summary>Default: a new one. An address that a test can cut has to lead to it.</summary>
@@ -97,7 +100,7 @@ internal sealed class DeskWorld : IAsyncDisposable
         try
         {
             await world.PrepareAsync(options);
-            world._instances.Add(await Product.StartAsync(postgres, Register, world.Options(options)));
+            world._instances.Add(await Product.StartAsync(postgres, options.Register ?? Register, world.Options(options)));
             // Not through an address that a test cuts.
             world._database = options.Settings.GetValueOrDefault("Test:Database") ?? world.First.Database;
             world._source = NpgsqlDataSource.Create(world._database);
@@ -269,7 +272,7 @@ internal sealed class DeskWorld : IAsyncDisposable
         Database = options.Database,
         IsTokenServiceAway = options.IsTokenServiceAway,
         Sites = [.. _portals.Select(entry => new ProductSite(entry.Key, entry.Key == "shop" ? Other : Dataverse, entry.Value.Website, entry.Value.Portal))],
-        Settings = new Dictionary<string, string?>(Systems(Erp, Receiver))
+        Settings = new Dictionary<string, string?>(options.Register is null ? Systems(Erp, Receiver) : [])
         {
             ["Portaqor:Admin:PublicUrl"] = StaffSite.PublicUrl.AbsoluteUri,
             ["Portaqor:Admin:TenantId"] = _identity.TenantId.ToString("D"),

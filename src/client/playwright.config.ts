@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
+// This test pairs the Chromium fixture with a second browser it launches itself.
+const crossEngine = '**/cross-engine.spec.ts';
+
 export default defineConfig({
   testDir: 'tests/browser',
   outputDir: 'artifacts/playwright',
@@ -11,7 +14,7 @@ export default defineConfig({
   reporter: 'list',
   projects: [
     { name: 'chromium', use: devices['Desktop Chrome'] },
-    { name: 'firefox', use: devices['Desktop Firefox'] },
-    { name: 'webkit', use: devices['Desktop Safari'] },
+    { name: 'firefox', use: devices['Desktop Firefox'], testIgnore: crossEngine },
+    { name: 'webkit', use: devices['Desktop Safari'], testIgnore: crossEngine },
   ],
 });

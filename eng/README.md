@@ -1,9 +1,9 @@
 # Checks and release
 
 ```bash
-bash eng/check.sh                        # every check and test, about 15 minutes
+bash eng/check.sh                        # standard checks and tests
 bash eng/check.sh --release              # a check that could not run fails the run
-bash eng/check.sh build licences sign    # only the named steps
+bash eng/check.sh build licences packages sign    # only the named steps
 ```
 
 Logs are in `artifacts/checks`, packages in `artifacts/packages` and `artifacts/signed`, image contents in `artifacts/sbom`.
@@ -11,7 +11,14 @@ Logs are in `artifacts/checks`, packages in `artifacts/packages` and `artifacts/
 ## What you need
 
 Use Docker with Compose, Node.js 26.13.1 or later in the 26.x line, the .NET SDK of `global.json`, Git and OpenSSL.
-On Windows, use Git Bash.
+The Dataverse setup tests use PowerShell 7 (`pwsh`). The plug-in tests need .NET Framework 4.6.2 or later on Windows, or Mono on Linux and macOS
+(`sudo apt-get install mono-devel` on Ubuntu, `brew install mono` on macOS). On Windows, use Git Bash.
+
+Run `bash eng/check.sh build dataverse-plugin power-platform` to build the solution and test the plug-in
+and Power Platform samples locally. These tests use no live environment.
+
+`bash eng/check.sh client-build site site-browser` builds the website and checks layout, navigation
+and search in Chromium. Set `PORTAQOR_TESTS_AXE` to include accessibility checks, as CI does.
 
 The full suite runs [Paqvilo Mirage](../docs/guides/paqvilo.md#get-it) both as a separate Node.js process and in Docker.
 From the repository root, install the CLI and pull the image before running the checks.
@@ -37,8 +44,22 @@ shows as `NOT CHECKED`.
 | --- | --- |
 | Tests in Chrome and Edge | The image `pq-browser-branded` of [branded.Dockerfile](../tests/browser/branded.Dockerfile) |
 | Accessibility tests | `PORTAQOR_TESTS_AXE`: a folder with `axe.min.js` of [axe-core](https://github.com/dequelabs/axe-core) 4.14.1 |
-| Upgrade tests | The image and client of `0.9.0-preview.1` in `.portaqor/baseline` or `PORTAQOR_BASELINE`; `none` skips them |
+| Upgrade tests | [Portaqor 1.0.0](https://github.com/maksii/portaqor/releases/tag/v1.0.0) host image and client, fetched automatically for `deploy` |
 | Private names | One name per line in `.portaqor/private-names.txt` or the file of `PORTAQOR_PRIVATE_NAMES` |
+
+### Upgrade and rollback
+
+Run `bash eng/check.sh client-build build deploy leaks` to exercise the published host and client.
+The `baseline` step pulls the image by digest and checks the client archive against the SHA-256 in
+[upgrade-baseline.json](upgrade-baseline.json). It runs before `deploy` both locally and in CI.
+For a machine that will be offline, run `bash eng/install-baseline.sh` while connected. The host image
+stays in Docker and the client archive in `.portaqor/baseline`. To use another cache, set
+`PORTAQOR_BASELINE` to its absolute path for both installation and tests. A missing download or
+checksum mismatch fails the check. If a cached archive is corrupt, remove that archive and run the installer again.
+
+The test starts two 1.0.0 hosts with schema 0003, applies migrations 0004 through 0012 under load, replaces
+one host at a time and rolls both back on the upgraded schema. A second test runs the released client
+against the new hosts. The release files stay separate from the current build.
 
 ## macOS
 
@@ -55,7 +76,7 @@ The [offline system](../deploy/README.md#the-complete-system) uses an isolated b
 docker pull registry:2
 ```
 
-Chrome and Edge use x64 Linux packages. On Apple silicon this one image needs Docker's amd64 emulation.
+Chrome, Edge and the published Portaqor 1.0.0 image need Docker's amd64 emulation on Apple silicon.
 The other browsers run natively. Build the image once to include Chrome and Edge.
 
 ```bash
@@ -63,12 +84,10 @@ version=$(node -p "require('./src/client/package.json').devDependencies['@playwr
 docker build --platform linux/amd64 -t "pq-browser-branded:$version" --build-arg PLAYWRIGHT_VERSION="$version" -f tests/browser/branded.Dockerfile tests/browser
 ```
 
-For each shell, set the path to axe-core. If you have neither the unpublished upgrade preview nor a private names list,
-declare that as the public build does. Leave out the corresponding assignment when you have either one.
+For each shell, set the path to axe-core. Set `PORTAQOR_PRIVATE_NAMES=none` only if you have no private names list.
 
 ```bash
 export PORTAQOR_TESTS_AXE="$PWD/.portaqor/tools/bin/axe"
-export PORTAQOR_BASELINE=none
 export PORTAQOR_PRIVATE_NAMES=none
 /bin/bash eng/check.sh
 ```
@@ -85,9 +104,14 @@ Logs for each step are in `artifacts/checks/logs`.
 | `vulnerabilities` | A dependency has a known vulnerability |
 | `private` | A file holds a private name, something copied from Paqvilo, or an internal number or paper |
 | `bicep`, `compose` | A template or Compose file is invalid or has a warning |
+| `azure-smoke` | The Azure smoke script mishandles simulated job and stream responses |
+| `azure-metrics` | The metrics collector requests the wrong time window or misreports simulated CPU usage |
+| `dataverse-plugin` | The .NET Framework plug-in test program fails to build or run |
+| `power-platform` | A model-driven app, Server Logic or canvas app sample test fails, or any of the three folders runs no tests |
+| `baseline`, `deploy` | The previous release cannot be verified or a Compose, browser compatibility, upgrade or rollback test fails |
 | `paqvilo` | The [CLI installer](../docs/guides/paqvilo.md#get-it) fails |
 | `site` | The [website](../site/README.md) does not build |
-| `packages` | Two builds of a package differ, or its contents list, symbols or SourceLink are missing |
+| `packages` | Two builds differ, required contents or symbols are missing, Admin allows a different core version, or a clean ASP.NET Core host cannot install and register the packages |
 | `sign` | Signing or verifying a package fails |
 | `image` | An image fails its contents, licence, vulnerability or signing check |
 | `leaks` | A log or output of the run holds a token, a secret or an invented person's name |
@@ -100,12 +124,20 @@ The long tests run only when named: `bash eng/check.sh build outages-long` or `b
 
 1. Set `<Version>` in [Directory.Build.props](../Directory.Build.props) and write the release notes under a heading
    such as `## [1.2.3]` in [the change log](../CHANGELOG.md). GitHub shows this section with the image digest and verification instructions.
-2. Run `npm ci` and `npm run sync` in `site/`, then commit.
-3. Run `bash eng/check.sh --release` on a computer with the upgrade baseline; the build server has none.
+2. Run `npm ci` and `npm run sync` in `site/`. Rebuild the [CDN files](../cdn/README.md) with
+   `cd src/client && npm ci && npm run build && node scripts/cdn.mjs --write` from the repository root.
+   Commit the version changes, scripts and integrity manifest together. The `client-build` check compares
+   the four CDN scripts and all hashes against a fresh build.
+3. Run `bash eng/check.sh --release`. CI also tests the upgrade from the pinned release.
 4. Push the tag `v1.2.3`. `release.yml` checks, builds, publishes the image to `ghcr.io`, makes a GitHub release and publishes the website.
 
 For a new major or minor version, also update `ClientVersions` in `src/Portaqor/Pipeline`.
+When the previous supported line changes, update the version, published image digest and client archive
+checksum in `eng/upgrade-baseline.json` and the schema assertions in `ComposeTests.Upgrade.cs`.
 Add the checksums of any new migrations to `MigrationTests` before tagging.
+For a concurrent index, follow migration 0004. Use one `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS`
+statement on a `portaqor` table with unquoted names and the default btree method. Match the keys and
+predicate to the output of `pg_get_indexdef(indexrelid, 0, true)` so an upgrade can verify an existing index.
 
 For a release candidate, use a version such as `1.2.3-rc.1` and a tag such as `v1.2.3-rc.1`.
 The workflow signs the same files and versioned image, marks the GitHub release as a pre-release,

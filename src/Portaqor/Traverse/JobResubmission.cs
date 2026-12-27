@@ -14,6 +14,7 @@ internal sealed class JobResubmission(
     private const string Eligible = """
         id = $1 AND revision = $2 AND state IN ('succeeded', 'failed') AND resubmitted_as IS NULL
         AND originator_kind = 'contact' AND contact_id IS NOT NULL AND NOT is_public AND file_id IS NULL
+        AND (context->>'publicStart')::boolean IS NOT TRUE
         AND input IS NOT NULL AND (record_table IS NULL) = (record_id IS NULL)
         """;
 
@@ -54,7 +55,7 @@ internal sealed class JobResubmission(
         if (sources is not [var source] || sites.Find(source.Site) is not { } site || site.Environment.Name != source.Environment
             || !registrations.Jobs.TryGetValue(source.Type, out var job) || !job.Resubmittable || !job.Sites.Contains(site)
             || job.Version != source.Version || job.Public is not null || job.File is not null
-            || (job.Data.Target is TargetKind.Record or TargetKind.FoundRecord) != source.Record.HasValue) throw Ineligible();
+            || !job.MatchesTarget(source.Record)) throw Ineligible();
 
         await using var scope = scopes.CreateAsyncScope();
         var call = calls.Create(new CallStart

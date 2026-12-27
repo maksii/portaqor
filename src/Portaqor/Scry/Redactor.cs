@@ -9,7 +9,7 @@ using Portaqor.Storage;
 namespace Portaqor.Scry;
 
 /// <inheritdoc cref="IRedactor"/>
-internal sealed class Redactor(PortaqorSettings settings) : IRedactor
+internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
 {
     /// <summary>Longest result of <see cref="IRedactor.Redact"/>.</summary>
     public const int LongestText = 4000;
@@ -31,11 +31,38 @@ internal sealed class Redactor(PortaqorSettings settings) : IRedactor
     // Tokens in three or five parts, headers with credentials, and secrets of webhooks.
     private static readonly Regex Tokens = new(@"\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_.-]*|\b(Bearer|Basic)\s+[a-z0-9._~+/=-]{8,}|\bwhsec_[a-z0-9+/=_-]+", Options);
 
+    // A visitor's idempotency key also opens the public job and its stream.
+    private const string SecretName = @"password|passwd|pwd|passphrase|(shared)?access[_-]?(key|token|signature)|(account|api|idempotency|job|portaqor)[_-]?key|portaqor-job-key|__host-portaqor-staff"
+        + @"|(client|app)?[_-]?secret|((id|refresh|request)[_-]?)?token|sig";
+
+    // Quoted values can contain escaped or doubled quotes. Inside another JSON string the delimiter
+    // itself is escaped, so discard the rest rather than guessing which quote ends the value.
+    private const string SecretValue = """
+        (?:\\+(?:["']|u0022)[\s\S]*|"(?:[^"\\]|\\[\s\S]|"")*(?:"|\\?\z)|'(?:[^'\\]|\\[\s\S]|'')*(?:'|\\?\z)|[^\s;"'<>]+)
+        """;
     private static readonly Regex Named = new(
-        @"\b(?<name>password|passwd|pwd|passphrase|(shared)?access[_-]?(key|token|signature)|account[_-]?key|api[_-]?key|(client|app)?[_-]?secret|(id|refresh|request)[_-]?token|sig)(?<sign>[""']?\s*[=:]\s*)(""[^""]*""|'[^']*'|[^\s;""'<>]+)",
+        @"(?:\b|\\+u0022)(?<name>" + SecretName + @")(?<sign>(?:\\*[""']|\\+u0022)?\s*[=:]\s*)" + SecretValue,
         Options | RegexOptions.ExplicitCapture);
 
+    private static readonly Regex SecretTemplate = new(@"\b((Bearer|Basic)\s+|(authorization|" + SecretName + @")[""']?\s*[=:]\s*[""']?)\{", Options);
+
     private volatile KnownSecrets? _known;
+
+    // This bounded pattern runs once per structured field on every log entry.
+    [GeneratedRegex(@"^(?:x-)?(authorization|" + SecretName + @")\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SecretField();
+
+    // A provider gets the arguments separately, even when the rendered message has been cleaned.
+    public static bool IsSecretField(string key, object? value) =>
+        key == "{OriginalFormat}" ? value is string template && SecretTemplate.IsMatch(template) : SecretField().IsMatch(key);
+
+    public static string ExceptionMessage(Exception exception) => exception switch
+    {
+        // The message of PostgreSQL can repeat a stored value, and an aggregate repeats the messages of its causes.
+        PostgresException postgres => DatabaseErrors.Describe(postgres),
+        AggregateException => "several causes",
+        _ => exception.Message,
+    };
 
     public string Redact(string text) => Redact(text, LongestText);
 
@@ -52,13 +79,7 @@ internal sealed class Redactor(PortaqorSettings settings) : IRedactor
     {
         if (depth > 0) text.Append("\nCaused by ");
         text.Append(exception.GetType().FullName).Append(": ");
-        text.Append(exception switch
-        {
-            // The message of PostgreSQL can repeat a stored value, and this one repeats the messages of its causes.
-            PostgresException postgres => DatabaseErrors.Describe(postgres),
-            AggregateException => "several causes",
-            _ => exception.Message,
-        });
+        text.Append(ExceptionMessage(exception));
         if (exception.StackTrace is { } stack) text.Append('\n').Append(stack.AsSpan(0, Math.Min(stack.Length, LongestStack)));
         if (depth == MostCauses) return;
         if (exception is AggregateException several)

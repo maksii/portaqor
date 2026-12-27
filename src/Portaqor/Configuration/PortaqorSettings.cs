@@ -149,6 +149,9 @@ internal sealed record RetentionSettings
     /// <summary>Events for pages.</summary>
     public required TimeSpan StreamEvents { get; init; }
 
+    /// <summary>Active-tab notifications and their per-contact receipts, independent of stream replay.</summary>
+    public required TimeSpan Notifications { get; init; }
+
     public required TimeSpan TemporaryFiles { get; init; }
 
     /// <summary>How long a visitor's key opens a job after the job has ended.</summary>

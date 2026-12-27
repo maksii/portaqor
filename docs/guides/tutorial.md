@@ -10,18 +10,21 @@ You don't need a Microsoft account. To use a real site, [connect Power Pages to 
 Install the [.NET SDK 11](https://dotnet.microsoft.com/download), Git, [Docker](https://docs.docker.com/get-started/get-docker/)
 and [Node.js](https://nodejs.org) 26.13.1 or later in the 26.x line.
 
-To get a fresh checkout, run `git clone https://github.com/maksii/portaqor`. If you ran the [Docker sample](try.md#stop-the-sample),
-stop it first to free its ports. Open three Bash terminals in the repository root (Git Bash on Windows).
-You'll use curl to test the API.
+To get a fresh checkout, run `git clone https://github.com/maksii/portaqor`. This gets the default branch.
+If you're following a tag or another branch, check out that revision in `portaqor` first. Use the commands in
+`docs/guides/tutorial.md` from the same checkout so the package versions match the code.
+
+If you ran the [Docker sample](try.md#stop-the-sample), stop it first to free its ports. Open three Bash
+terminals in the repository root (Git Bash on Windows). You'll use curl to test the API.
 
 **Terminal 1 (backend).** Create an empty `workshop` folder next to the repository. Build the local packages and browser
 client. Keep this terminal open for step 3 so that `WORK`, `REPO` and `VERSION` stay set.
 
 ```bash
-export REPO="$PWD"
-mkdir ../workshop && cd ../workshop &&
+export REPO="$(pwd -P)"
+mkdir ../workshop && cd -P ../workshop &&
 export WORK="$PWD" &&
-export VERSION=1.1.0-rc.2-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
+export VERSION=1.1.0-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
 dotnet pack "$REPO/src/Portaqor/Portaqor.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 dotnet pack "$REPO/src/Portaqor.Admin/Portaqor.Admin.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 (cd "$REPO/src/client" && npm ci && npm run build)
@@ -50,12 +53,24 @@ The [sample contacts](paqvilo.md#people) have different rights.
 
 ## 3. An operation
 
-**Terminal 1.** Create an ASP.NET Core project. Install Portaqor from the local packages and Azure.Identity from NuGet.
+**Terminal 1.** Create an ASP.NET Core project. Map Portaqor to the local packages and use NuGet.org for
+Azure.Identity and the other dependencies.
 
 ```bash
 cd "$WORK"
-dotnet new nugetconfig
-dotnet nuget add source packages --name workshop --configfile nuget.config
+cat > nuget.config <<'EOF'
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="workshop" value="packages" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+    <packageSource key="workshop"><package pattern="Portaqor" /><package pattern="Portaqor.*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+EOF
 dotnet new web -o ServiceDesk
 cd ServiceDesk
 dotnet add package Portaqor --version $VERSION
@@ -451,11 +466,31 @@ reads the first page of cases and follows each of those records.
 
   let reads = 0;
 
+  function failed(error) {
+    ++reads;
+    element('cases').replaceChildren();
+    if (error.code === 'sign_in') {
+      element('message').textContent = '';
+      element('sign-in').hidden = false;
+    } else {
+      element('message').textContent = `This did not work (${error.code}). Reference: ${error.reference ?? 'none'}`;
+    }
+  }
+
+  portaqor.addEventListener('otheruser', () => location.reload());
+
   async function read() {
     const mine = ++reads;
-    const { items } = await portaqor.run('case.list');
+    let result;
+    try {
+      result = await portaqor.run('case.list');
+    } catch (error) {
+      if (mine === reads) failed(error);
+      return [];
+    }
     // Changes can come faster than answers: an older list must not replace a newer one.
-    if (mine !== reads) return items;
+    if (mine !== reads) return [];
+    const { items } = result;
     element('cases').replaceChildren(...items.map(item => {
       const row = document.createElement('li');
       // Always textContent: the text comes from data.
@@ -466,20 +501,13 @@ reads the first page of cases and follows each of those records.
     return items;
   }
 
-  try {
-    const items = await read();
-    // A page can follow 50 topics, and there is nothing to follow without cases.
-    const scopes = items.slice(0, 50).map(item => ({ name: 'case', key: item.id }));
-    // onReady reads once more: a change made before the stream was there is not announced.
-    if (scopes.length) portaqor.follow({ scopes }, { onReady: read, onChanged: read, onReset: read });
-  } catch (error) {
-    if (error.code === 'sign_in') {
-      element('message').textContent = '';
-      element('sign-in').hidden = false;
-    } else {
-      element('message').textContent = `This did not work (${error.code}). Reference: ${error.reference ?? 'none'}`;
-    }
-  }
+  const items = await read();
+  // A page can follow 50 topics, and there is nothing to follow without cases.
+  const scopes = items.slice(0, 50).map(item => ({ name: 'case', key: item.id }));
+  // onReady reads once more: a change made before the stream was there is not announced.
+  if (scopes.length) portaqor.follow({ scopes }, {
+    onReady: read, onChanged: read, onReset: read, onRefused: read, onEnd: failed,
+  });
 </script>
 ```
 

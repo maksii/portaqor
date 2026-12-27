@@ -106,6 +106,9 @@ internal sealed record AccessRequest
 
     public required DataRules Rules { get; init; }
 
+    /// <summary>A job needs a row grant even when a handler starts it from an operation or event.</summary>
+    public bool IsJob { get; private init; }
+
     /// <summary>The row, for <see cref="TargetKind.Record"/>.</summary>
     public Guid? RecordId { get; init; }
 
@@ -132,6 +135,7 @@ internal sealed record AccessRequest
     {
         Call = call,
         Rules = definition.Data,
+        IsJob = definition is JobDefinition,
         RecordId = definition.RecordId?.Invoke(input),
         Input = definition is OperationDefinition { IsFileAction: true } ? null : input,
         MaxAge = definition.MaxDecisionAge,

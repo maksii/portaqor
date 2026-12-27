@@ -2,6 +2,24 @@
   "allowed": ["MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "PostgreSQL"],
   "reviewed": [
     {
+      "package": "Microsoft.CrmSdk.CoreAssemblies",
+      "version": "9.0.2.60",
+      "project": "samples/DataversePlugin",
+      "reason": "Microsoft Power Apps and Dynamics 365 SDK terms at https://go.microsoft.com/fwlink/?linkid=2108407. Used to build and test the sample. Dataverse supplies the SDK at runtime."
+    },
+    {
+      "package": "Microsoft.NETFramework.ReferenceAssemblies",
+      "version": "1.0.3",
+      "project": "samples/DataversePlugin",
+      "reason": "The package links to the MIT licence at https://github.com/microsoft/dotnet/blob/main/LICENSE. Build-time references only."
+    },
+    {
+      "package": "Microsoft.NETFramework.ReferenceAssemblies.net462",
+      "version": "1.0.3",
+      "project": "samples/DataversePlugin",
+      "reason": "The package links to the MIT licence at https://github.com/microsoft/dotnet/blob/main/LICENSE. Build-time references for .NET Framework 4.6.2 only."
+    },
+    {
       "package": "System.Security.Cryptography.ProtectedData",
       "version": "4.5.0",
       "project": "samples/Sample.Host",

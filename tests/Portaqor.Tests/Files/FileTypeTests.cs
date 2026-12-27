@@ -63,10 +63,24 @@ public sealed class FileTypeTests
     [InlineData("xl/workbook", false, "[Content_Types].xml")]
     [InlineData("xl/workbook", false, "[Content_Types].xml", "word/document.xml")]
     [InlineData("xl/workbook", false, "[Content_Types].xml", "a/xl/workbook.xml")]
+    [InlineData("xl/workbook", false, "[Content_Types].xml", "xl/workbook.xml.bak")]
+    [InlineData("xl/workbook", false, "[Content_Types].xml", "xl/workbook2.xml")]
+    [InlineData("word/document", false, "[Content_Types].xml", "word/document.bin")]
+    [InlineData("ppt/presentation", true, "[Content_Types].xml", "ppt/presentation.xml")]
     [InlineData("xl/workbook", false, "[Content_Types].xml.txt", "xl/workbook.xml")]
     [InlineData("word/document", true, "[Content_Types].xml", "word/document.xml")]
     public void An_Office_file_has_the_parts_of_its_kind(string mainPart, bool expected, params string[] names) =>
         Assert.All(Blocks, block => Assert.Equal(expected, IsComplete(mainPart, Zip([.. names]), block)));
+
+    [Fact]
+    public void Entries_outside_the_declared_ZIP_directory_do_not_count()
+    {
+        var workbook = Zip("[Content_Types].xml", "xl/workbook.xml");
+        // The size in the final directory record now excludes the entries.
+        workbook.AsSpan(workbook.Length - 10, 4).Clear();
+
+        Assert.All(Blocks, block => Assert.False(IsComplete("xl/workbook", workbook, block)));
+    }
 
     [Fact]
     public void Parts_of_a_file_inside_the_file_do_not_count()

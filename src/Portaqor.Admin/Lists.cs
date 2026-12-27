@@ -21,9 +21,11 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
 
     public ListRequest Sites(SiteRegistry sites, bool withSite = true)
     {
-        // With one environment there is nothing to choose.
-        if (sites.Environments.Count > 1) Filter = Filter with { Environment = Choice("environment", "Environment", sites.Environments.Select(environment => (environment.Name, environment.Name))) };
-        if (withSite && sites.Sites.Count > 1) Filter = Filter with { Site = Choice("site", "Site", sites.Sites.Select(site => (site.Name, site.Name))) };
+        // Even a single configured site can share a list with records from a former one.
+        if (sites.Environments.Count > 1 || request.Query("environment") is not null)
+            Filter = Filter with { Environment = Choice("environment", "Environment", sites.Environments.Select(environment => (environment.Name, environment.Name))) };
+        if (withSite && (sites.Sites.Count > 1 || request.Query("site") is not null))
+            Filter = Filter with { Site = Choice("site", "Site", sites.Sites.Select(site => (site.Name, site.Name))) };
         return this;
     }
 

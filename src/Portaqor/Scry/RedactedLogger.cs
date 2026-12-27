@@ -25,32 +25,46 @@ internal class RedactedLogger(ILogger inner, IRedactor redactor) : ILogger
         foreach (var logger in asked.Distinct()) services.AddSingleton(logger, typeof(RedactedLogger<>).MakeGenericType(logger.GetGenericArguments()));
     }
 
-    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => state switch
-    {
-        // Portaqor makes it from IDs and registered names, and the capture for the staff page finds the call by it.
-        LogScope => inner.BeginScope(state),
-        IEnumerable<KeyValuePair<string, object?>> named => inner.BeginScope(new State(Line(state.ToString() ?? ""), Clean(named))),
-        IEnumerable<KeyValuePair<string, string>> texts => inner.BeginScope(
-            new State(Line(state.ToString() ?? ""), Clean(texts.Select(pair => new KeyValuePair<string, object?>(pair.Key, pair.Value))))),
-        _ => inner.BeginScope(Line(state.ToString() ?? "")),
-    };
+    // The capture for the staff page needs Portaqor's own scope to identify its call.
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull =>
+        state is LogScope ? inner.BeginScope(state) : inner.BeginScope(Clean(state, state.ToString() ?? ""));
 
     public bool IsEnabled(LogLevel logLevel) => inner.IsEnabled(logLevel);
 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
         if (!inner.IsEnabled(logLevel)) return;
-        var values = state is IEnumerable<KeyValuePair<string, object?>> named ? Clean(named) : [];
         var cleaned = exception switch
         {
             null or RedactedException => exception,
-            _ => new RedactedException($"{exception.GetType().Name}: {Line(exception.Message)}", redactor.Describe(exception)),
+            _ => new RedactedException($"{exception.GetType().Name}: {Line(Redactor.ExceptionMessage(exception))}", redactor.Describe(exception)),
         };
-        inner.Log(logLevel, eventId, new State(Line(formatter(state, exception)), values), cleaned, Format);
+        inner.Log(logLevel, eventId, Clean(state, formatter(state, cleaned)), cleaned, Format);
     }
 
-    private List<KeyValuePair<string, object?>> Clean(IEnumerable<KeyValuePair<string, object?>> named) =>
-        [.. named.Select(pair => new KeyValuePair<string, object?>(pair.Key, IsPlain(pair.Value) ? pair.Value : Line(pair.Value!.ToString() ?? "")))];
+    private State Clean<TState>(TState state, string message)
+    {
+        if (state is Exception error) return new State(Line(redactor.Describe(error)), []);
+        var named = state switch
+        {
+            IEnumerable<KeyValuePair<string, object?>> fields => fields,
+            IEnumerable<KeyValuePair<string, string>> texts => texts.Select(pair => new KeyValuePair<string, object?>(pair.Key, pair.Value)),
+            _ => null,
+        };
+        var values = new List<KeyValuePair<string, object?>>();
+        if (named is not null)
+        {
+            foreach (var (key, value) in named)
+            {
+                // A custom formatter can place this value anywhere in the line.
+                if (Redactor.IsSecretField(key, value)) return new State("[removed]", []);
+                if (value is Exception cause) return new State(Line(redactor.Describe(cause)), []);
+                values.Add(new(key, IsPlain(value) ? value : Line(value!.ToString() ?? "")));
+            }
+        }
+
+        return new State(Line(message), values);
+    }
 
     /// <summary>These cannot hold a secret, and telemetry can compare them.</summary>
     private static bool IsPlain(object? value) =>

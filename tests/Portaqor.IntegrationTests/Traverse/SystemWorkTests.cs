@@ -23,6 +23,62 @@ public sealed class SystemWorkTests(PostgresFixture postgres)
     private sealed record Closed(string Text);
 
     [Theory]
+    [InlineData(false, "denied")]
+    [InlineData(true, "succeeded")]
+    public async Task A_queued_child_needs_its_caller_and_cannot_reach_new_sites(bool keepCaller, string expected)
+    {
+        var seen = new ConcurrentQueue<string>();
+        Action<PortaqorBuilder> Register(params string[] sites) => p =>
+        {
+            if (sites.Length > 0) JobCaller.Register(p, "billing", sites);
+            p.Job<Note, None>("report").WithoutRecord("Report for billing.").Allow(Rule.Systems()).Handle((context, _, _) =>
+            {
+                seen.Enqueue($"{context.Originator.Name} {string.Join(' ', context.Sites.Select(site => site.Name))}");
+                return Task.FromResult(None.Value);
+            });
+        };
+
+        await using var lab = await JobLab.CreateAsync(postgres, Register("customers"));
+        var options = new JobInstanceOptions { Settings = JobCaller.Settings("billing") };
+        var old = lab.Add(options);
+        var call = old.Call(originator: new Originator(OriginatorKind.System, Name: "billing"));
+        var child = await call.Jobs.StartAsync("report", new Note("invoice"), JobLab.Token);
+
+        await lab.StartAsync(keepCaller ? options with { Register = Register("customers", "partners") } : new JobInstanceOptions { Register = Register() });
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE id = $1 AND finished_at IS NOT NULL", child)));
+        Assert.Equal(expected, await lab.StateAsync(child));
+        if (keepCaller) Assert.Equal(["billing customers"], seen);
+        else Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task A_system_job_and_its_children_only_reach_sites_allowed_to_the_parent()
+    {
+        var seen = new ConcurrentQueue<string>();
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            JobCaller.Register(p, "billing", "customers", "partners");
+            p.Job<Note, None>("parent").WithoutRecord("Customers only.").Allow(Rule.Systems()).OnSites("customers").Handle(async (context, input, stop) =>
+            {
+                seen.Enqueue(string.Join(' ', context.Sites.Select(site => site.Name)));
+                await context.StepAsync("child", (_, token) => context.Jobs.StartAsync("child", input, token), stop);
+                return None.Value;
+            });
+            p.Job<Note, None>("child").WithoutRecord("Send the notice.").Allow(Rule.Systems()).Handle((context, _, _) =>
+            {
+                seen.Enqueue(string.Join(' ', context.Sites.Select(site => site.Name)));
+                return Task.FromResult(None.Value);
+            });
+        });
+        var instance = lab.Add(new JobInstanceOptions { Settings = JobCaller.Settings("billing") });
+        var call = instance.Call(originator: new Originator(OriginatorKind.System, Name: "billing"));
+        await instance.StartJobAsync("parent", new Note("invoice"), call, start => start with { Sites = instance.Registrations.Callers["billing"].Sites });
+        await instance.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(2L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'succeeded'")));
+        Assert.Equal(["customers", "customers"], seen);
+    }
+
+    [Theory]
     // One system with two events, on one site.
     [InlineData(8, 1, 2, 1, 4)]
     // Two systems with three events each, on two sites; then on one of them.

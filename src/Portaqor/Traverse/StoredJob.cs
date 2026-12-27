@@ -6,12 +6,13 @@ namespace Portaqor.Traverse;
 /// <summary>What a rule needs to know about a job and what a page may see. Both come in one round trip, so check the rule before anything leaves.</summary>
 internal sealed record StoredJob
 {
-    private const int AccessColumnCount = 13;
+    private const int AccessColumnCount = 14;
 
     /// <summary>$1 is how long a visitor's key opens a finished job.</summary>
     private const string AccessColumns = """
         id, site, job_type, job_version, originator_kind, contact_id, originator_name, public_key_hash, record_table, record_id,
-        state, finished_at IS NOT NULL AS finished, coalesce(finished_at < now() - $1, false) AS key_ended
+        state, finished_at IS NOT NULL AS finished, coalesce(finished_at < now() - $1, false) AS key_ended,
+        (context->>'publicStart')::boolean AS public_start
         """;
 
     /// <summary>
@@ -65,6 +66,8 @@ internal sealed record StoredJob
     /// <summary>The job ended so long ago that its key opens nothing any more.</summary>
     public required bool KeyEnded { get; init; }
 
+    public required bool? PublicStart { get; init; }
+
     public required RowReference? Record { get; init; }
 
     public required string State { get; init; }
@@ -87,6 +90,7 @@ internal sealed record StoredJob
             Originator = ReadOriginator(reader, 4),
             VisitorKeyHash = reader.Get<byte[]>(7),
             KeyEnded = reader.GetBoolean(12),
+            PublicStart = reader.IsDBNull(13) ? null : reader.GetBoolean(13),
             Record = reader.Get<string>(8) is { } table ? new RowReference(table, reader.GetGuid(9)) : null,
             State = state,
             IsFinished = isFinished,
@@ -116,18 +120,18 @@ internal sealed record StoredJob
             writer.WriteString("id", reader.GetGuid(0));
             writer.WriteString("type", reader.GetString(2));
             writer.WriteString("state", state);
-            writer.WriteNumber("version", reader.GetInt32(13));
-            if (!reader.IsDBNull(14)) writer.WriteNumber("percent", reader.GetInt16(14));
-            Text("step", 15);
-            Json("data", 16);
-            Json("result", 17);
-            Json("failures", 18);
-            Text("waitingFor", 19);
-            if (!reader.IsDBNull(20)) writer.WriteString("deadline", reader.GetFieldValue<DateTimeOffset>(20));
+            writer.WriteNumber("version", reader.GetInt32(AccessColumnCount));
+            if (!reader.IsDBNull(AccessColumnCount + 1)) writer.WriteNumber("percent", reader.GetInt16(AccessColumnCount + 1));
+            Text("step", AccessColumnCount + 2);
+            Json("data", AccessColumnCount + 3);
+            Json("result", AccessColumnCount + 4);
+            Json("failures", AccessColumnCount + 5);
+            Text("waitingFor", AccessColumnCount + 6);
+            if (!reader.IsDBNull(AccessColumnCount + 7)) writer.WriteString("deadline", reader.GetFieldValue<DateTimeOffset>(AccessColumnCount + 7));
             // The code of an attempt that is repeated would look like an end.
-            if (isFinished) Text("code", 21);
-            Text("message", 23);
-            writer.WriteString("reference", reader.GetString(22));
+            if (isFinished) Text("code", AccessColumnCount + 8);
+            Text("message", AccessColumnCount + 10);
+            writer.WriteString("reference", reader.GetString(AccessColumnCount + 9));
             writer.WriteEndObject();
 
             void Text(string name, int ordinal)

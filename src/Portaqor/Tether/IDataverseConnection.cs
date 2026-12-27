@@ -124,6 +124,10 @@ internal interface IApplicationConnection
     Task<IReadOnlyList<Guid>?> FindIdsAsync(
         EnvironmentRuntime environment, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken);
 
+    /// <summary>Like <see cref="FindIdsAsync"/>, with the columns needed to check the same rows. Null when there are too many.</summary>
+    Task<IReadOnlyList<Row>?> FindRowsAsync(
+        EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken);
+
     /// <summary>
     /// The IDs of these rows and of all rows below them in the hierarchy of the table, each once and read to the end. No root gives
     /// no ID, without a request.

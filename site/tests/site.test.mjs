@@ -13,6 +13,7 @@ import { checkOutput } from '../lib/output.mjs';
 import { prepare } from '../lib/prepare.mjs';
 import { apply, marked, projectOf, releaseNotes, releaseProblems } from '../lib/status.mjs';
 import { pages, pageUrl, website } from '../pages.mjs';
+import { readClient } from '../../samples/environment/mirage/sources.mjs';
 
 const folders = [];
 after(() => folders.forEach(folder => rmSync(folder, { recursive: true, force: true })));
@@ -69,6 +70,22 @@ test('a dead link fails: a file, a heading, and a file on GitHub', () => {
 
 test('a picture from another server fails', () => {
   assert.match(run({ 'docs/a.md': '# A\n\n![badge](https://img.example.com/x.svg)\n' }).problems[0], /picture from another server/);
+});
+
+test('a guide embeds the preview and links to a local full-size screenshot', () => {
+  const { problems, read } = run({
+    'docs/b.md': '# B\n\n![Dashboard](images/preview.webp)\n\n[Desktop](images/desktop.webp)\n',
+    'docs/images/preview.webp': 'small',
+    'docs/images/desktop.webp': 'large',
+    'docs/images/unused.webp': 'unused',
+  }, [page('index', 'docs/a.md'), page('guides/b', 'docs/b.md')]);
+  assert.deepEqual(problems, []);
+  const text = read('guides/b.md');
+  assert.ok(text.includes('![Dashboard](../_images/docs/images/preview.webp)'));
+  assert.ok(text.includes('[Desktop](/images/desktop.webp)'));
+  assert.equal(read('_images/docs/images/preview.webp'), 'small');
+  assert.equal(read('public/images/desktop.webp'), 'large');
+  assert.throws(() => read('public/images/unused.webp'), { code: 'ENOENT' });
 });
 
 test('a document without a place in the menu fails', () => {
@@ -152,6 +169,7 @@ test('the public build catches broken search, social, accessibility and size reg
   for (const [changed, why] of [
     [{ 'index.html': html.replace(url, 'https://example.com/') }, /canonical/],
     [{ 'index.html': html.replace('</head>', '<meta name="robots" content="noindex"></head>') }, /noindex/],
+    [{ 'index.html': html.replace('T | Portaqor', 'Stale title | Portaqor') }, /og:title/],
     [{ 'index.html': html.replace('About', 'Other') }, /og:description/],
     [{ 'index.html': html.replace('social.png', 'absent.png') }, /og:image/],
     [{ 'social.png': 'broken' }, /social.png/],
@@ -172,12 +190,16 @@ test('Paqvilo is installed with the same command everywhere', () => {
   }
 });
 
-test('a build from source carries the version of the packages in front of its own', () => {
+test('a source build keeps the numeric candidate number and one dev identifier', () => {
   const project = { version: '2.0.0-rc.1', released: true };
   const source = 'export VERSION=1.0.0-dev.g$(git -C x rev-parse --short HEAD)\ndotnet add package Portaqor --version $VERSION\n';
   for (const file of ['docs/guides/installation.md', 'docs/guides/tutorial.md', 'docs/guides/upgrade.md']) {
     assert.ok(marked.includes(file), file);
-    assert.equal(apply(file, source, project), source.replace('1.0.0-dev', '2.0.0-rc.1-dev'));
+    const candidate = apply(file, source, project);
+    assert.equal(candidate, source.replace('1.0.0-dev', '2.0.0-rc.1.dev'));
+    assert.equal(apply(file, candidate, { version: '2.0.0-rc.1.dev' }), candidate);
+    assert.equal(apply(file, candidate, { version: '2.0.0-dev' }), source.replace('1.0.0-dev', '2.0.0-dev'));
+    assert.equal(apply(file, candidate, { version: '1.0.0', released: true }), source);
   }
   assert.equal(apply('README.md', 'Version <!--version-->1.0.0<!--/-->.', project), 'Version <!--version-->2.0.0-rc.1<!--/-->.');
 });
@@ -193,7 +215,7 @@ test('the version is set in one place, and sync writes it into everything that c
   const project = projectOf(root);
   assert.match(source('Directory.Build.props'), new RegExp(`<Version>${project.version}</Version>`));
   for (const file of ['src/Portaqor/Portaqor.csproj', 'src/Portaqor.Admin/Portaqor.Admin.csproj']) assert.doesNotMatch(source(file), /<Version>/);
-  const next = { ...project, version: '9.8.7-rc.6' };
+  const next = { ...project, version: '9.8.7-rc.6', released: true };
   const written = Object.fromEntries(copies.map(file => [file, apply(file, source(file), next)]));
   for (const file of copies) {
     assert.ok(marked.includes(file), file);
@@ -202,6 +224,8 @@ test('the version is set in one place, and sync writes it into everything that c
   const json = file => JSON.parse(written[file]);
   assert.equal(json('src/client/package.json').version, next.version);
   assert.equal(json('src/client/package.json').exports['.'].default, './dist/portaqor-client-9.8.7-rc.6.js');
+  assert.equal(json('src/client/package.json').exports['./browser'].default, './dist/portaqor-client-9.8.7-rc.6.browser.js');
+  assert.equal(json('src/client/package.json').jsdelivr, './dist/portaqor-client-9.8.7-rc.6.classic.js');
   assert.equal(json('src/client/package-lock.json').version, next.version);
   assert.equal(json('src/client/package-lock.json').packages[''].version, next.version);
   assert.match(written['src/client/src/version.ts'], /version = '9\.8\.7-rc\.6';/);
@@ -210,7 +234,57 @@ test('the version is set in one place, and sync writes it into everything that c
   assert.equal(json('deploy/power-automate/portaqor.swagger.json').info.version, next.version);
   for (const file of ['README.md', 'docs/README.md']) assert.match(written[file], /<!--version-->9\.8\.7-rc\.6<!--\/-->/, file);
   for (const file of ['src/client/README.md', 'docs/guides/installation.md'])
-    for (const name of written[file].match(/portaqor-client-\d[\w.-]*?(?=(\.classic)?\.(js|tgz))/g) ?? []) assert.equal(name, 'portaqor-client-9.8.7-rc.6', file);
+    for (const name of written[file].match(/portaqor-client-\d[\w.-]*?(?=(\.browser)?(\.classic)?\.(js|tgz))/g) ?? []) assert.equal(name, 'portaqor-client-9.8.7-rc.6', file);
+});
+
+test('switching from a development build to a release and back keeps the browser helper suffixes', () => {
+  const scripts = version => `portaqor-client-${version}.browser.js portaqor-client-${version}.browser.classic.js`;
+  const released = apply('src/client/README.md', scripts('2.0.0-rc.1.dev'), { version: '2.0.0' });
+  assert.equal(released, scripts('2.0.0'));
+  assert.equal(apply('src/client/README.md', released, { version: '2.0.1-dev' }), scripts('2.0.1-dev'));
+});
+
+test('between releases the install and upgrade guides use the last documented release and the tutorial uses the checkout', () => {
+  const version = '2.0.0-rc.3.dev';
+  const files = {
+    'Directory.Build.props': `<Version>${version}</Version>`,
+    'eng/paqvilo/package.json': source('eng/paqvilo/package.json'),
+    'CHANGELOG.md': '## [Unreleased]\nNew work.\n\n## [2.0.0-rc.2] - 2026-01-15\nCandidate.\n\n## [1.0.0]\nFirst.\n',
+  };
+  const project = projectOf(folder(files));
+  assert.equal(project.released, false);
+  assert.equal(project.changes, undefined);
+  const first = projectOf(folder({ ...files, 'CHANGELOG.md': '## [Unreleased]\nNew work.\n' }));
+  const sync = file => {
+    const text = apply(file, source(file), project);
+    assert.equal(apply(file, text, project), text, file);
+    return text;
+  };
+  for (const file of ['docs/guides/installation.md', 'docs/guides/upgrade.md']) {
+    assert.ok(apply(file, source(file), first).includes('git -C portaqor checkout origin/main &&'), file);
+    const guide = sync(file);
+    assert.ok(guide.includes('git -C portaqor checkout v2.0.0-rc.2 &&'), file);
+    assert.ok(guide.includes('version=2.0.0-rc.2.dev.g$(git'), file);
+    assert.ok(!guide.includes(version), file);
+  }
+  const setup = sync('docs/guides/installation.md');
+  assert.ok(setup.includes('version=2.0.0-rc.2\ngh release download v$version'));
+  assert.ok(setup.includes('tar -xzf release/portaqor-client-2.0.0-rc.2.tgz package/dist/portaqor-client-2.0.0-rc.2.js'));
+  assert.ok(setup.includes("from '/portaqor-client-2.0.0-rc.2.js'"));
+  const tutorial = sync('docs/guides/tutorial.md');
+  assert.ok(tutorial.includes(`export VERSION=${version}.g$(git`));
+  const home = landing(sync('docs/README.md'), project);
+  assert.ok(home.includes(`[In development <!--version-->${version}<!--/-->](../CHANGELOG.md)`));
+  const next = { ...project, released: true, version: '2.0.0-rc.4' };
+  assert.ok(sync('src/client/README.md').includes(`portaqor-client-${version}.classic.js`));
+  for (const file of ['src/client/README.md', 'src/client/package.json']) {
+    const dev = sync(file);
+    assert.ok(dev.includes(`portaqor-client-${version}.js`));
+    const released = apply(file, dev, next);
+    assert.ok(released.includes('portaqor-client-2.0.0-rc.4.js'));
+    assert.ok(!released.includes(version));
+  }
+  assert.ok(apply('docs/guides/tutorial.md', tutorial, next).includes('export VERSION=2.0.0-rc.4.dev.g$(git'));
 });
 
 test('a tag releases only the version that everything carries and that the change log has a heading for', () => {
@@ -269,6 +343,28 @@ test('sync writes the exact npm version of Paqvilo into every document that name
   }
 });
 
+test('a reused Compose volume serves the package entry even when a previous client sorts last', () => {
+  const module = 'portaqor-client-1.1.0-rc.2.dev.js';
+  const previous = 'portaqor-client-1.1.0-rc.2.js';
+  const root = folder({
+    [previous]: 'old flat volume',
+    'package.json': JSON.stringify({ name: '@portaqor/client', exports: { '.': { default: './dist/' + module } } }),
+    ['dist/' + previous]: 'previous',
+    ['dist/' + module]: 'current',
+  });
+  assert.equal(readClient(root), 'current');
+  assert.throws(() => readClient(path.join(root, 'dist')), /Several browser clients/);
+  assert.equal(readClient(path.join(root, 'dist', previous)), 'previous');
+  assert.equal(readClient(folder({ [previous]: 'release', 'portaqor-client-2.0.0.browser.js': 'helper' })), 'release');
+  const compose = source('deploy/compose.yml');
+  assert.match(compose, /cp, -r, \/client\/dist, \/client\/package\.json, \/out\//);
+  // A second "compose up" must refresh both the image that fills the volume
+  // and the simulator that reads it once at startup.
+  const client = compose.split('\n  client:\n')[1].split('\n\n')[0];
+  assert.match(client, /pull_policy: build/);
+  assert.match(compose, /client: \{ condition: service_completed_successfully, restart: true \}/);
+});
+
 test('CI pulls the pinned Compose image for the same release as the npm package', () => {
   const { paqvilo } = projectOf(fileURLToPath(new URL('../..', import.meta.url)));
   const pull = /^ +docker pull (ghcr\.io\/maksii\/paqvilo:([\d.]+)-slim@sha256:[0-9a-f]{64})$/m.exec(source('.github/actions/setup/action.yml'));
@@ -278,7 +374,17 @@ test('CI pulls the pinned Compose image for the same release as the npm package'
     assert.ok(source(file).includes('${SAMPLE_PAQVILO_IMAGE:-' + pull[1] + '}'), file);
 });
 
-// A pasted block goes on after a command that fails, so each one of these two hangs on the one before.
+test('the tutorial and installation guide reserve Portaqor package names for the local feed', () => {
+  for (const [file, feed, key] of [['tutorial.md', 'packages', 'workshop'], ['installation.md', 'release', 'portaqor']]) {
+    const config = source('docs/guides/' + file).match(/<configuration>[^]*?<\/configuration>/)?.[0];
+    assert.ok(config, file);
+    assert.ok(config.includes(`<add key="${key}" value="${feed}" />`), file);
+    assert.ok(config.includes(`<packageSource key="${key}"><package pattern="Portaqor" /><package pattern="Portaqor.*" /></packageSource>`), file);
+    assert.ok(config.includes('<packageSource key="nuget.org"><package pattern="*" /></packageSource>'), file);
+  }
+});
+
+// Each command in a pasted block must depend on the success of the one before it.
 test('the commands that update a build from source work before and after the first release, and stop at the first error', () => {
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, stdio: 'pipe' }).toString().trim();
   for (const file of ['docs/guides/installation.md', 'docs/guides/upgrade.md']) {
@@ -299,8 +405,11 @@ test('the commands that update a build from source work before and after the fir
       }
       if (released) git(upstream, 'tag', 'v1.1.0');
       const text = apply(file, source(file), { version: '1.1.0', released });
-      const block = [...text.matchAll(/^ *```bash\n([^]*?)^ *```/gm)].map(found => found[1]).find(code => /git -C portaqor checkout/.test(code));
+      const blocks = [...text.matchAll(/^ *```bash\n([^]*?)^ *```/gm)].map(found => found[1]);
+      const block = blocks.find(code => /git -C portaqor checkout/.test(code));
       assert.ok(block, file);
+      // On macOS, packing through /tmp and its physical path /private/tmp can split the restore graph.
+      assert.ok(block.trimStart().startsWith('cd -P . &&'), file);
       if (!installing) {
         // Build the client from the upgraded checkout. Restore together so that the old Admin package
         // never has to resolve against a new, possibly lower, development version of the library.
@@ -308,11 +417,18 @@ test('the commands that update a build from source work before and after the fir
         const client = commands.indexOf('(cd portaqor/src/client');
         assert.ok(client > commands.findIndex(command => command.startsWith('git -C portaqor checkout')));
         assert.deepEqual(commands.slice(client + 1, client + 3), ['npm ci', 'npm run build)']);
-        assert.deepEqual(commands.slice(-3), [
+        const update = [
+          '(cd ServiceDesk',
           'dotnet add package Portaqor --version $version --no-restore',
           'dotnet add package Portaqor.Admin --version $version --no-restore',
-          'dotnet restore)',
-        ]);
+          'dotnet restore',
+          'dotnet build -c Release --no-restore)',
+        ];
+        assert.deepEqual(commands.slice(client + 3), update);
+        // A downloaded release needs exactly the same host update without a checkout or source build.
+        const downloaded = blocks.filter(code => code.trimStart().startsWith('(cd ServiceDesk'));
+        assert.equal(downloaded.length, 1);
+        assert.deepEqual(downloaded[0].split('&&').map(command => command.trim()), update);
       }
       const lines = block.split('\n').map(line => line.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean);
       assert.deepEqual(lines.slice(0, -1).filter(line => !line.endsWith('&&')), [], `${file}: every command but the last ends with &&`);

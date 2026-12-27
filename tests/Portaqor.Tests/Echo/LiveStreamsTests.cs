@@ -43,6 +43,51 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task An_older_check_on_another_tab_cannot_restore_revoked_web_roles()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var call = Call(_contact);
+        var first = _streams.Open(NewPage(false).Http, call, [new FollowedTopic(Question.AboutContact)], null);
+        var older = new Dictionary<Question, TopicAnswer> { [Question.AboutContact] = new(ScopeAnswer.Allowed, "contact", Roles: ["Agent"]) };
+        _streams.Begin(first, older, null, []);
+        var askedAt = _time.GetTimestamp();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var recent = _streams.Open(NewPage(false).Http, call, [new FollowedTopic(Question.AboutContact)], null);
+        _streams.Begin(recent, new Dictionary<Question, TopicAnswer> { [Question.AboutContact] = new(ScopeAnswer.Allowed, "contact", Roles: []) }, null, []);
+        _streams.Apply(first.Receiver, older, askedAt);
+        Assert.Empty(recent.AudienceRoles!);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_queued_audience_frame_is_checked_again_before_the_queue_drains(bool revoke, bool notice)
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = NewPage(isFrozen: false);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutContact)], null, notices: notice);
+        var opening = _streams.Begin(stream, Answers(["A"]), null, []);
+        var message = new StoredEvent(new EventPosition(1001, 1), "main/customers/audience",
+            notice ? EventKinds.Notice : EventKinds.Audience, notice ? EventKinds.Audience : "private", null,
+            """{"roles":["A"],"contacts":[],"data":{"text":"hidden"}}"""u8.ToArray());
+        await _streams.DeliverAsync([message], TestContext.Current.CancellationToken);
+        if (revoke) _streams.Apply(stream.Receiver, Answers([]), _time.GetTimestamp());
+        else _streams.EndAll();
+        page.Begin(stream, opening);
+        var text = await page.EndAsync(_streams);
+        Assert.Equal(notice && !revoke, text.Contains("event: notice", StringComparison.Ordinal));
+        if (revoke || notice) Assert.DoesNotContain("hidden", text, StringComparison.Ordinal);
+        else Assert.Contains("hidden", text, StringComparison.Ordinal);
+
+        static Dictionary<Question, TopicAnswer> Answers(string[] roles) => new()
+        {
+            [Question.AboutContact] = new TopicAnswer(ScopeAnswer.Allowed, "contact", Audience: "main/customers/audience", Roles: roles),
+        };
+    }
+
+    [Fact]
     public async Task A_first_stream_counts_its_topics_once_and_ignores_the_contact_for_the_limit()
     {
         var settings = _model.Settings with { Live = _model.Settings.Live with { TopicsPerContact = 1 } };
@@ -81,6 +126,79 @@ public sealed class LiveStreamsTests
         Assert.Equal(expected, Encoding.UTF8.GetString(frame.Data));
         Assert.Equal(body, Encoding.UTF8.GetString(frame.BytesWithoutId));
         Assert.Equal($"id: {Start.ToText(Mark)}\n{body}", Encoding.UTF8.GetString(frame.Bytes));
+    }
+
+    [Theory]
+    [InlineData("self", true, false)]
+    [InlineData("others", false, true)]
+    [InlineData("audience", true, false)]
+    [InlineData("notice", true, true)]
+    public async Task A_notice_wakes_only_the_effective_audience(string route, bool sender, bool other)
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        const string Address = "main/customers/audience";
+        var first = OpenFor(_contact, ["Agent"], notices: true);
+        var second = OpenFor(Guid.CreateVersion7(), ["Admin"], notices: true);
+        var ordinary = OpenFor(_contact, ["Agent"], notices: false);
+        var payload = route == "audience" ? """{"roles":["Agent"],"contacts":[],"data":{}}"""u8.ToArray() : null;
+        var notice = new StoredEvent(new EventPosition(1001, 1), Address, "notice", route, null, payload) { ContactId = _contact };
+        await _streams.DeliverAsync([notice], TestContext.Current.CancellationToken);
+        _streams.EndAll();
+        Assert.Equal(sender, (await first.EndAsync(_streams)).Contains("event: notice", StringComparison.Ordinal));
+        Assert.Equal(other, (await second.EndAsync(_streams)).Contains("event: notice", StringComparison.Ordinal));
+        Assert.DoesNotContain("event: notice", await ordinary.EndAsync(_streams), StringComparison.Ordinal);
+
+        Page OpenFor(Guid contact, string[] roles, bool notices)
+        {
+            var page = NewPage(isFrozen: false);
+            var stream = _streams.Open(page.Http, Call(contact), [new FollowedTopic(Question.AboutContact)], null, notices);
+            var answers = new Dictionary<Question, TopicAnswer>
+            {
+                [Question.AboutContact] = new TopicAnswer(ScopeAnswer.Allowed, $"contact/{contact:D}", Audience: Address, Roles: roles),
+            };
+            page.Begin(stream, _streams.Begin(stream, answers, null, []));
+            return page;
+        }
+    }
+
+    [Fact]
+    public async Task An_empty_contact_cannot_restrict_a_message_by_sender()
+    {
+        var call = Call(Guid.Empty);
+        var scopes = new CallScopes(call, _model.Registrations, null!, TimeSpan.Zero);
+        var live = new Live(call, _model.Registrations, scopes, null!) { Presence = null! };
+        var cancel = TestContext.Current.CancellationToken;
+        var self = await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToSelfAsync("topic", new ScopeKey("a"), new object(), cancel));
+        var others = await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToOthersAsync("topic", new ScopeKey("a"), new object(), cancel));
+        Assert.Contains("Only a contact", self.Message, StringComparison.Ordinal);
+        Assert.Contains("Only a contact", others.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("self")]
+    [InlineData("others")]
+    [InlineData("audience")]
+    [InlineData("unknown")]
+    [InlineData(null)]
+    public void A_notice_with_incomplete_routing_is_ignored(string? route)
+    {
+        var stored = new StoredEvent(Start, "main/customers/audience", EventKinds.Notice, route, null, null);
+        Assert.Null(Frame.Of(stored, Mark, NullLogger.Instance, new NoRedactor()));
+    }
+
+    [Fact]
+    public void A_notice_never_exposes_message_or_recipient_details_even_if_present_in_storage()
+    {
+        var stored = new StoredEvent(Start, "main/customers/audience/topic/key", "notice", "notice", null, """{"data":"private"}"""u8.ToArray())
+        {
+            ContactId = _contact,
+        };
+        var frame = Frame.Of(stored, Mark, NullLogger.Instance, new NoRedactor());
+        Assert.NotNull(frame);
+        Assert.Equal("notice", frame.Name);
+        Assert.Equal("{}", Encoding.UTF8.GetString(frame.Data));
+        Assert.Equal("event: notice\ndata: {}\n\n", Encoding.UTF8.GetString(frame.BytesWithoutId));
+        Assert.Null(frame.Recipients);
     }
 
     [Fact]
@@ -144,6 +262,69 @@ public sealed class LiveStreamsTests
         await DeliverAsync(4);
         // The third event was held, so it is read from the database at the place before the fourth.
         Assert.Equal(["ready", "1", "2", "missed (1002, 1002)-(1003, 1003)", "4"], await page.EventsAsync(5));
+    }
+
+    [Fact]
+    public async Task A_late_watch_cannot_extend_a_permission_or_skip_the_first_held_event()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = Open();
+        _time.Advance(LiveStreams.MostAge);
+        await DeliverAsync(1);
+        _streams.Apply(page.Receiver, Allowed(), _time.GetTimestamp());
+        await DeliverAsync(2);
+
+        Assert.Equal(["ready", "missed (1000, 0)-(1001, 1001)", "2"], await page.EventsAsync(3));
+    }
+
+    [Fact]
+    public async Task An_answer_that_arrives_after_its_own_deadline_cannot_release_held_events()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = Open();
+        var askedAt = _time.GetTimestamp();
+        Seconds(30);
+        await DeliverAsync(1);
+        _streams.Apply(page.Receiver, Allowed(), askedAt);
+        await DeliverAsync(2);
+        _streams.Apply(page.Receiver, Allowed(), _time.GetTimestamp());
+        await DeliverAsync(3);
+
+        Assert.Equal(["ready", "missed (1000, 0)-(1002, 1002)", "3"], await page.EventsAsync(3));
+    }
+
+    [Fact]
+    public async Task A_token_that_expires_during_the_first_check_allows_neither_replay_nor_live_events()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = NewPage(isFrozen: false);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], _time.GetUtcNow().AddSeconds(1));
+        await DeliverAsync(1);
+        _time.Advance(TimeSpan.FromSeconds(2));
+        page.Begin(stream, _streams.Begin(stream, Allowed(), Start.ToText(Mark), []));
+        await DeliverAsync(2);
+        _streams.Tick();
+
+        Assert.Equal($"id: {Start.ToText(Mark)}\nevent: ready\ndata: {{\"refused\":[]}}\n\nevent: end\ndata: {{\"reason\":\"time\"}}\n\n", await page.EndAsync(_streams));
+    }
+
+    [Fact]
+    public async Task Aborting_during_replay_stops_the_queue_before_the_next_live_event()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = NewPage(isFrozen: false);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], null);
+        await DeliverAsync(1);
+        var opening = _streams.Begin(stream, Allowed(), Start.ToText(Mark), []);
+        await DeliverAsync(2);
+        await stream.RunAsync(opening, (target, _) =>
+        {
+            target.TryAbort();
+            return Task.CompletedTask;
+        }, TestContext.Current.CancellationToken);
+
+        Assert.True(page.IsAborted);
+        Assert.DoesNotContain("event: message", page.Text, StringComparison.Ordinal);
     }
 
     [Fact]

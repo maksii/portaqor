@@ -21,9 +21,6 @@ runs:
       run: |
         bash eng/install-paqvilo.sh
         docker pull ghcr.io/maksii/paqvilo:1.0.0-slim@sha256:c976b3bbbc3f3be931ab68ac93a09b44506073412be7fe343fe0ad494fe4c7ef
-    # The frozen preview that the upgrade tests start from is not published, so the build server has none.
-    - shell: bash
-      run: echo "PORTAQOR_BASELINE=none" >> "$GITHUB_ENV"
     # The registry of the signing rehearsal.
     - shell: bash
       run: |

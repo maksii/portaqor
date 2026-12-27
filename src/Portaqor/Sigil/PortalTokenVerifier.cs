@@ -52,8 +52,8 @@ internal sealed class PortalTokenVerifier(PortalKeys keys, TimeProvider time) : 
 
         var now = time.GetUtcNow();
         if (pinned.First(key => key.Fingerprint == jwt.SigningKey.KeyId).EndsAt <= now) return Refused(TokenFailure.KeyEnded);
-        if (!HasEachClaimOnce(jwt.EncodedPayload)) return Refused(TokenFailure.Malformed);
-        if (jwt.Audiences.Count() != 1 || !jwt.TryGetPayloadValue<string>("appid", out var application) || application != site.Settings.ClientId) return Refused(TokenFailure.Client);
+        if (!HasUniqueNames(token.AsSpan(0, token.IndexOf('.'))) || !HasUniqueNames(jwt.EncodedPayload)) return Refused(TokenFailure.Malformed);
+        if (!jwt.Audiences.SequenceEqual([site.Settings.ClientId]) || !jwt.TryGetPayloadValue<string>("appid", out var application) || application != site.Settings.ClientId) return Refused(TokenFailure.Client);
         if (!Guid.TryParseExact(jwt.Subject, "D", out var contact) || contact == Guid.Empty) return Refused(TokenFailure.Subject);
         return new TokenResult.Accepted(contact, new DateTimeOffset(jwt.ValidTo, TimeSpan.Zero));
     }
@@ -79,6 +79,7 @@ internal sealed class PortalTokenVerifier(PortalKeys keys, TimeProvider time) : 
     {
         var now = time.GetUtcNow().UtcDateTime;
         if (expires is null) throw new SecurityTokenNoExpirationException();
+        if (notBefore >= expires) return false;
         if (expires < now - ClockDifference) throw new SecurityTokenExpiredException();
         if (notBefore > now + ClockDifference) throw new SecurityTokenNotYetValidException();
         return true;
@@ -99,9 +100,9 @@ internal sealed class PortalTokenVerifier(PortalKeys keys, TimeProvider time) : 
     };
 
     /// <summary>Of two equal names the handler takes the last one, and another reader may take the first.</summary>
-    private static bool HasEachClaimOnce(string payload)
+    private static bool HasUniqueNames(ReadOnlySpan<char> encoded)
     {
-        var reader = new Utf8JsonReader(Base64Url.DecodeFromChars(payload));
+        var reader = new Utf8JsonReader(Base64Url.DecodeFromChars(encoded));
         var names = new HashSet<string>(StringComparer.Ordinal);
         while (reader.Read())
         {

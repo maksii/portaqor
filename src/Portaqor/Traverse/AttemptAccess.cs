@@ -7,8 +7,8 @@ namespace Portaqor.Traverse;
 
 /// <summary>Whether a job may run now: before each attempt and again while it runs. Singleton.</summary>
 /// <remarks>
-/// A public rule runs only when the job is started, because a code or a CAPTCHA answer works once. Such a job then keeps the row that it was
-/// started for, and a contact who started it must still be active.
+/// A visitor or contact who passed a public rule at the start keeps the original row because a code or CAPTCHA answer works once.
+/// A contact must still be active. A system or schedule always needs a fresh decision.
 /// </remarks>
 internal sealed class AttemptAccess(IAccessControl access, ITableCatalog tables, IDataverseConnection dataverse, EngineTimes times)
 {
@@ -17,16 +17,15 @@ internal sealed class AttemptAccess(IAccessControl access, ITableCatalog tables,
     public async Task<Decision> DecideAsync(CallState call, JobDefinition job, object input, RowReference? record, bool fresh, CancellationToken cancellationToken)
     {
         // A converter or a changed registration may read another ID out of the same input. Nobody has checked that one.
-        if (job.RecordId is { } id && record != new RowReference(job.Data.Table!, id(input))) return Refused(job, "the input names another row than the job was started for");
-        if (job.Public is not null) return await DecidePublicAsync(call, job, record, cancellationToken);
+        if (!job.MatchesTarget(record) || job.RecordId is { } id && record?.Id != id(input)) return Refused(job, "the input or registration no longer matches the original row");
+        if (UsedPublicRule(call, job)) return await DecidePublicAsync(call, job, record, cancellationToken);
         return Same(job, record, await access.DecideAsync(AccessRequest.For(call, job, input) with { MaxAge = fresh ? TimeSpan.Zero : MaxAge(job) }, cancellationToken));
     }
 
     /// <summary>The same question for a job that runs. Its answer replaces the decision of the call.</summary>
     public async Task<Decision> DecideAgainAsync(CallState call, JobDefinition job, object input, RowReference? record, CancellationToken cancellationToken)
     {
-        // A public rule runs only at the start.
-        if (job.Public is not null) return await FindInactiveAsync(call, job, cancellationToken) ?? call.Decision!;
+        if (UsedPublicRule(call, job)) return await FindInactiveAsync(call, job, cancellationToken) ?? call.Decision!;
         if (!call.RecordDeleted)
             return Same(job, record, await access.DecideAsync(AccessRequest.For(call, job, input) with { MaxAge = MaxAge(job) }, cancellationToken));
         // A row that the job itself has deleted cannot be asked for any more. Everything that needs no row still is.
@@ -56,14 +55,17 @@ internal sealed class AttemptAccess(IAccessControl access, ITableCatalog tables,
         }
     }
 
+    private static bool UsedPublicRule(CallState call, JobDefinition job) =>
+        job.Public is not null && call.Originator.Kind is OriginatorKind.Contact or OriginatorKind.Visitor;
+
     private static Decision Refused(JobDefinition job, string reason) => Decision.Denied(new AuthorizationInfo(job.Data.Rule.ToString()!, []), $"{job.Label}: {reason}.");
 
     private static Decision Same(JobDefinition job, RowReference? record, Decision decision)
     {
         if (!decision.IsAllowed) return decision;
         if (!decision.AllowsJob()) return Decision.Denied(decision.Authorization, $"{job.Label}: the originator may not see any row.");
-        // A rule that finds the row itself can find another one than at the start.
-        return job.Data.Target is TargetKind.FoundRecord && (decision.Row is not { } row || record != new RowReference(row.Table, row.Id))
+        // Either a rule that finds a row or a mutable handler input can name a different row at the next check.
+        return job.Data.Target is TargetKind.Record or TargetKind.FoundRecord && (decision.Row is not { } row || record != new RowReference(row.Table, row.Id))
             ? Decision.Denied(decision.Authorization, $"{job.Label}: the rule finds another row than the job was started for.")
             : decision;
     }

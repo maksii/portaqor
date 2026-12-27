@@ -26,19 +26,21 @@ function packageVersion(text, version) {
 
 /** The names of the files of the browser client carry its version. */
 function clientFiles(text, version) {
-  return text.replace(/portaqor-client-\d+\.\d+\.\d+(?:-(?:preview|rc|alpha|beta)\.\d+)?(?=(?:\.classic)?\.(?:js|tgz))/g, `portaqor-client-${version}`);
+  return text.replace(/portaqor-client-\d+\.\d+\.\d+(?:-[\w.-]+?)?(?=(?:\.browser)?(?:\.classic)?\.(?:js|tgz)\b)/g, `portaqor-client-${version}`);
 }
 
-/** The two versions and the change log entry for Portaqor, if it exists. */
+/** The checkout and its release notes, plus the first versioned heading for downloads between releases. */
 export function projectOf(root) {
   const read = file => readFileSync(path.join(root, file), 'utf8');
   const version = /<Version>([^<]+)<\/Version>/.exec(read('Directory.Build.props'))[1];
   const heading = new RegExp(`^\\[?v?${RegExp.escape(version)}\\]?(\\s|$)`);
-  const section = read('CHANGELOG.md').split(/^## /m).slice(1).find(text => heading.test(text));
+  const log = read('CHANGELOG.md');
+  const section = log.split(/^## /m).slice(1).find(text => heading.test(text));
   return {
     version,
     paqvilo: JSON.parse(read('eng/paqvilo/package.json')).devDependencies.paqvilo,
     released: section !== undefined,
+    latestRelease: /^## \[?v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)\]?(?:\s|$)/m.exec(log)?.[1],
     changes: section?.split('\n').slice(1).join('\n').trim(),
   };
 }
@@ -61,18 +63,23 @@ Verify \`SHA256SUMS\` with its Sigstore bundle before running \`sha256sum -c SHA
 
 export function apply(file, text, project) {
   if (carriers[file]) return carriers[file](text, project.version);
+  // The installation and upgrade guides build the same tag that readers can download.
+  // The tutorial builds the current checkout. Before the first release all three use main.
+  const release = project.released ? project.version : project.latestRelease;
+  const guide = file === 'docs/guides/installation.md' || file === 'docs/guides/upgrade.md';
+  const version = guide && release ? release : project.version;
+  // Keep the candidate number numeric so rc.2.dev sorts before rc.3.
+  const development = /[.-]dev$/.test(version) ? version : version + (version.includes('-') ? '.dev' : '-dev');
   let next = text
     .replace(/(<!--version-->)[^<]*(?=<!--\/-->)/g, `$1${project.version}`)
-    // The version of a build from source: the number of the packages, then "-dev" and the commit.
-    .replace(/(version=)\d\S*?(?=-dev\.g\$\()/gi, `$1${project.version}`)
-    // What a build from source checks out. Before the first release there is no tag.
-    .replace(/(git -C portaqor checkout )(?:origin\/main|v\d\S*)/g, `$1${project.released ? `v${project.version}` : 'origin/main'}`);
+    .replace(/(version=)\d\S*?[.-]dev(?=\.g\$\()/gi, `$1${development}`)
+    .replace(/(git -C portaqor checkout )(?:origin\/main|v\d\S*)/g, `$1${release ? `v${release}` : 'origin/main'}`);
   if (file === 'src/client/README.md') next = clientFiles(next, project.version);
   if (project.paqvilo) next = next.replace(/`paqvilo@[^`\s]+`/g, '`paqvilo@' + project.paqvilo + '`');
   if (file === 'docs/guides/installation.md')
-    next = clientFiles(next, project.version)
-      .replace(/^version=\S+$/gm, `version=${project.version}`)
-      .replace(/(dotnet add package Portaqor(?:\.Admin)? --version )\d\S*/g, `$1${project.version}`);
+    next = clientFiles(next, version)
+      .replace(/^version=\S+$/gm, `version=${version}`)
+      .replace(/(dotnet add package Portaqor(?:\.Admin)? --version )\d\S*/g, `$1${version}`);
   return next;
 }
 

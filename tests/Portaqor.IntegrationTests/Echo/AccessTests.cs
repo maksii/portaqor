@@ -198,6 +198,50 @@ public sealed class AccessTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Audience_messages_already_delivered_are_not_repeated_when_two_holds_end_together()
+    {
+        _world.Rules.HoldScopes = true;
+        await using var stream = await _world.OpenAsync(_contact, Scopes);
+        await stream.UntilAsync("ready");
+        var live = _world.System().Live;
+        var audience = new LiveAudience(contacts: [_contact]);
+        await live.SendAsync("topic", _key, audience, new Comment("held"), Token);
+        await live.SendAsync(audience, new Greeting("first"), Token);
+        await stream.UntilAsync("message");
+        const string First = """message {"type":"greeting","data":{"text": "first"}}""";
+        await stream.ShowsAsync(First);
+        _world.Rules.IsDown = true;
+        _world.Rules.HoldScopes = false;
+        await WaitAsync(40);
+        await live.SendAsync(audience, new Greeting("second"), Token);
+        _world.Rules.IsDown = false;
+        await stream.UntilAsync(() => stream.Raw.Contains("second", StringComparison.Ordinal), "the second greeting");
+        await stream.ShowsAsync(First, $$$"""message {"type":"comment.added","scope":"topic","key":"{{{_key}}}","data":{"text": "held", "number": 0}}""",
+            """message {"type":"greeting","data":{"text": "second"}}""");
+    }
+
+    [Fact]
+    public async Task A_scoped_audience_waits_for_contact_access_and_uses_the_roles_on_recovery()
+    {
+        _world.Rules.HoldContact = true;
+        _world.Rules.Roles[_contact] = ["A"];
+        await using var stream = await _world.OpenAsync(_contact, Scopes);
+        await stream.UntilAsync("ready");
+        var live = _world.System().Live;
+        await live.SendAsync("topic", _key, new LiveAudience(["A"]), new Comment("old", 1), Token);
+        await live.SendAsync("topic", _key, new LiveAudience(["B"]), new Comment("new", 2), Token);
+        await live.SendAsync("topic", _key, new LiveAudience(contacts: [_contact]), new Comment("contact", 3), Token);
+        await live.SendAsync("topic", _key, new Comment("ordinary", 4), Token);
+        await stream.UntilAsync(() => Numbers(stream).Contains(4), "the ordinary message");
+        Assert.Equal([4], Numbers(stream));
+        Assert.Null(stream.Events[^1].Id);
+        _world.Rules.Roles[_contact] = ["B"];
+        _world.Rules.HoldContact = false;
+        await stream.UntilAsync(() => Numbers(stream).Contains(3), "the direct message");
+        Assert.Equal([4, 2, 3], Numbers(stream));
+    }
+
+    [Fact]
     public async Task A_page_never_gets_a_position_behind_an_event_that_is_held()
     {
         object[] scopes = [.. Scopes, new { name = "topic", key = "clear" }];

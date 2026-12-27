@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { claimPrefix, describe, local, portsOf } from './environment.mjs';
 import { organizations, portals, signingKeys } from './model.mjs';
-import { writePortal, writeSolution } from './sources.mjs';
+import { readClient, writePortal, writeSolution } from './sources.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { values: args } = parseArgs({ options: {
@@ -48,17 +48,8 @@ const keyFile = (portal, name) => path.join(work, 'keys', `${portal}-${name}.pem
 for (const [key, portal] of withOwnKeys) {
   environment.organizations[key].portals[portal].publicKeys = makeKeys(portal);
 }
-const client = readClient();
+const client = readClient(args.client);
 const page = args.page ? fs.readFileSync(args.page, 'utf8') : null;
-
-function readClient() {
-  const newest = (folder) => fs.readdirSync(folder).filter((name) => /^portaqor-client-\d.*\.js$/.test(name) && !name.endsWith('.classic.js')).sort().map((name) => path.join(folder, name)).at(-1);
-  const isFolder = (name) => fs.statSync(name, { throwIfNoEntry: false })?.isDirectory();
-  const file = [args.client, path.join(args.client, 'dist')].map((name) => (isFolder(name) ? newest(name) : name)).find((name) => name && fs.existsSync(name));
-  if (file) return fs.readFileSync(file, 'utf8');
-  console.warn(`There is no built browser client in ${args.client}. The pages Cases, Orders and Status will not work.`);
-  return null;
-}
 
 /** The private keys of a portal are made at the first start and kept. Returns the public ones. */
 function makeKeys(portal) {

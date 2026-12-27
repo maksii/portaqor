@@ -123,6 +123,20 @@ public sealed class LimitTests
         Assert.NotEqual(KeyHash.Of("a", ""), KeyHash.Of("a"));
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("7")]
+    [InlineData("0-preview.1")]
+    public void Only_the_current_and_previous_client_lines_are_supported(string patch)
+    {
+        Assert.True(ClientVersions.IsSupported($"1.1.{patch}"));
+        Assert.True(ClientVersions.IsSupported($"1.0.{patch}"));
+        // Synthetic versions exercise major and minor boundaries independently of published artifacts.
+        foreach (var minor in new[] { 0, 1, 9, 99 })
+            Assert.False(ClientVersions.IsSupported($"0.{minor}.{patch}"));
+        Assert.False(ClientVersions.IsSupported($"1.2.{patch}"));
+    }
+
     /// <summary>The numbers move with every release. This fails when somebody forgets the constant.</summary>
     [Fact]
     public void The_client_of_this_repository_is_supported()

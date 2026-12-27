@@ -22,6 +22,24 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     public sealed record Order(string Text);
 
     [Fact]
+    public async Task The_first_event_position_is_not_enough_while_an_environment_check_is_pending()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        var startup = product.Services.GetRequiredService<Hosting.StartupState>();
+        startup.Complete(product.Services.GetRequiredService<Configuration.SiteRegistry>().Environments);
+        var ready = EchoWorld.IsReadingAsync(product);
+        await using var early = await OpenAsync(product, _ada, _case);
+        Assert.Equal(System.Net.HttpStatusCode.ServiceUnavailable, early.Status);
+        Assert.False(ready.IsCompleted);
+
+        startup.Complete([]);
+        await ready;
+        await using var stream = await OpenAsync(product, _ada, _case);
+        await stream.UntilAsync("ready");
+        Assert.Equal("""{"refused":[]}""", stream.Events[0].Data);
+    }
+
+    [Fact]
     public async Task Only_the_contact_with_the_permission_follows_a_record()
     {
         await using var product = await StartAsync(TimeProvider.System);
@@ -45,6 +63,60 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         var refusal = await Assert.ThrowsAsync<PortaqorException>(() =>
             EchoWorld.Call(product, new Originator(OriginatorKind.Contact, _ben), "customers").Live.SendAsync("case", _case, new Comment("x"), Token));
         Assert.Equal(ErrorCode.Denied, refusal.Code);
+    }
+
+    [Fact]
+    public async Task A_notification_for_a_role_and_a_named_contact_still_requires_current_record_permission()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        var live = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers").Live;
+        var agents = new LiveAudience(roles: ["Agent"], contacts: [_ben]);
+        await live.SendAsync("case", _case, agents, new Visit(_case), Token);
+        await live.SendAsync("case", _otherCase, agents, new Visit(_otherCase), Token);
+        var subscriptions = new[] { _case, _otherCase }.Select(id => new { type = "visit", scope = "case", key = $"{id}" });
+        var ada = Assert.Single(await ExchangeAsync(product, _ada, new { subscriptions }));
+        Assert.Equal(_case, ada.GetProperty("data").GetProperty("visitId").GetGuid());
+        Assert.Empty(await ExchangeAsync(product, _ada, new { release = new[] { ada.GetProperty("lease").GetGuid() } }));
+
+        // A fresh instance asks Dataverse again. Even a direct recipient cannot read the other contact's case.
+        product.Site.Website.Unassign(_ada, _role);
+        await using var second = await product.StartAnotherAsync();
+        await EchoWorld.IsReadingAsync(second);
+        Assert.Empty(await ExchangeAsync(second, _ada, new { subscriptions }));
+        var ben = Assert.Single(await ExchangeAsync(second, _ben, new { subscriptions }));
+        Assert.Equal(_otherCase, ben.GetProperty("data").GetProperty("visitId").GetGuid());
+
+        static async Task<JsonElement[]> ExchangeAsync(Product instance, Guid contact, object body)
+        {
+            using var client = instance.Client(contact);
+            using var response = await client.PostAsJsonAsync("/v1/customers/notifications", body, Token);
+            response.EnsureSuccessStatusCode();
+            return [.. (await response.Content.ReadFromJsonAsync<JsonElement>(Token)).GetProperty("notifications").EnumerateArray()];
+        }
+    }
+
+    [Fact]
+    public async Task Audience_delivery_uses_current_web_roles_even_on_a_stream_without_scopes()
+    {
+        await using var product = await StartAsync(_time);
+        await using var ada = await OpenAsync(product, _ada);
+        await using var ben = await OpenAsync(product, _ben, _case);
+        await ada.UntilAsync("ready");
+        await ben.UntilAsync("ready");
+        var live = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers").Live;
+        var agents = new LiveAudience(roles: ["Agent"]);
+        await live.SendAsync("case", _case, agents, new Comment("private"), Token);
+        await live.SendAsync(agents, new Greeting("one"), Token);
+        const string First = """message {"type":"greeting","data":{"text": "one"}}""";
+        await ada.ShowsAsync(First);
+        await ben.ShowsAsync(First);
+
+        product.Site.Website.Unassign(_ada, _role);
+        await Task.Delay(TimeSpan.FromSeconds(65.0 / Factor), Token);
+        await live.SendAsync(agents, new Greeting("two"), Token);
+        await live.SendAsync(new LiveAudience(contacts: [_ada]), new Greeting("direct"), Token);
+        await ada.ShowsAsync(First, """message {"type":"greeting","data":{"text": "direct"}}""");
+        await ben.ShowsAsync(First, """message {"type":"greeting","data":{"text": "two"}}""");
     }
 
     [Fact]
@@ -194,7 +266,6 @@ public sealed class RealRulesTests(PostgresFixture postgres)
             Services = services => services.AddSingleton(time),
             Settings = new Dictionary<string, string?> { ["Portaqor:Live:SlowReader"] = "00:01:00", ["Portaqor:Live:StreamDuration"] = "00:30:00" },
         });
-        // Until the first position is known the answer is 503, and a real page tries again.
         await EchoWorld.IsReadingAsync(product);
         return product;
     }
@@ -203,6 +274,8 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     {
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
         p.Message<Comment>("comment.added", "case");
+        p.Message<Visit>("visit", LiveDelivery.OneActiveTab, "case");
+        p.Message<Greeting>("greeting");
         p.Broadcast<Maintenance>("maintenance");
         p.Job<Order, Order>("order").WithoutRecord("Invented for tests.").Allow(Rule.Custom<Everybody>()).StartableByPages().Public(new PublicLimits(10, 100, 1000, 1000), input => input.Text)
             .Handle(async (context, input, cancellationToken) =>

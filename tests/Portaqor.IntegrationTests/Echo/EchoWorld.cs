@@ -24,6 +24,10 @@ public sealed record Visit(Guid VisitId);
 /// <summary>A message to one contact.</summary>
 public sealed record Greeting(string Text);
 
+public sealed record FormEdit(int Viewers);
+
+public sealed record ReviewDue(string Day);
+
 /// <summary>Public notice for site streams.</summary>
 public sealed record Maintenance(int Minutes);
 
@@ -32,6 +36,18 @@ public sealed record PublicNotice(string Text);
 
 /// <summary>Shared state of the tests.</summary>
 public sealed record Presence(string Status);
+
+/// <summary>Moves an in-flight access decision past its deadline without waiting for wall time.</summary>
+internal sealed class PollClock : TimeProvider
+{
+    private int _seconds;
+
+    public void Advance(int seconds) => Volatile.Write(ref _seconds, seconds);
+
+    public override DateTimeOffset GetUtcNow() => base.GetUtcNow().AddSeconds(Volatile.Read(ref _seconds));
+
+    public override long GetTimestamp() => base.GetTimestamp() + Volatile.Read(ref _seconds) * TimestampFrequency;
+}
 
 /// <summary>
 /// The product with one database, any number of instances and rules that the test controls. Sites: <c>customers</c> and <c>partners</c> in the
@@ -53,7 +69,7 @@ internal sealed class EchoWorld : IAsyncDisposable
 
     public static async Task<EchoWorld> StartAsync(
         PostgresFixture postgres, Dictionary<string, string?>? settings = null, TimeProvider? time = null, bool oneSite = false, string? database = null,
-        Action<IServiceCollection>? services = null)
+        Action<IServiceCollection>? services = null, IReadOnlyCollection<Type?>? without = null, Action<PortaqorBuilder>? register = null)
     {
         var world = new EchoWorld { Time = time ?? TimeProvider.System };
         var main = await new FakeDataverse("main").StartAsync();
@@ -66,10 +82,15 @@ internal sealed class EchoWorld : IAsyncDisposable
             sites.AddRange([await world.SiteAsync("partners", main), await world.SiteAsync("shop", other)]);
         }
 
-        world._instances.Add(await Product.StartAsync(postgres, p => Register(p, oneSite), new ProductOptions
+        world._instances.Add(await Product.StartAsync(postgres, p =>
+        {
+            Register(p, oneSite);
+            register?.Invoke(p);
+        }, new ProductOptions
         {
             Sites = sites,
             Database = database,
+            Without = without ?? [],
             // Some tests open the streams of one contact again and again. The product itself allows 60 in a minute.
             Settings = new Dictionary<string, string?>(settings ?? []) { ["Portaqor:Limits:PerMinute"] = "10000" },
             Services = all =>
@@ -94,16 +115,21 @@ internal sealed class EchoWorld : IAsyncDisposable
     }
 
     public Task<PageStream> OpenAsync(
-        Guid contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", HttpClient? client = null) =>
-        PageStream.OpenAsync(client ?? Client(contact, site, on), site, new { jobs = jobs ?? [], scopes = scopes ?? [], after });
+        Guid contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", HttpClient? client = null,
+        bool notices = false) =>
+        PageStream.OpenAsync(client ?? Client(contact, site, on), site, Follow(jobs ?? [], scopes ?? [], after, notices));
+
+    private static object Follow(Guid[] jobs, object[] scopes, string? after, bool notices) =>
+        notices ? new { jobs, scopes, after, notices } : new { jobs, scopes, after };
 
     /// <summary>The same question with <c>Accept: application/json</c>.</summary>
     public async Task<(int Status, JsonElement Body)> AskAsync(
-        Guid? contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", string? jobKey = null)
+        Guid? contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", string? jobKey = null,
+        bool polling = false, bool notices = false)
     {
         using var client = Client(contact, site, on);
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/{site}/events") { Content = JsonContent.Create(new { jobs = jobs ?? [], scopes = scopes ?? [], after }) };
-        request.Headers.Accept.ParseAdd("application/json");
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/{site}/events") { Content = JsonContent.Create(Follow(jobs ?? [], scopes ?? [], after, notices)) };
+        request.Headers.Accept.ParseAdd(polling ? "application/json; presence=1" : "application/json");
         if (jobKey is not null) request.Headers.Add("Portaqor-Job-Key", jobKey);
         using var response = await client.SendAsync(request);
         return ((int)response.StatusCode, await response.Content.ReadFromJsonAsync<JsonElement>());
@@ -156,9 +182,13 @@ internal sealed class EchoWorld : IAsyncDisposable
     {
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
         p.Scope("topic").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn());
+        p.Scope("page").WithoutRecord("A page with counts only.").Allow(Rule.SignedIn()).TrackPresence();
+        p.Scope("form").WithoutRecord("A form with viewers.").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true);
         p.Message<Comment>("comment.added", "case", "topic");
         p.Message<Visit>("visit.started", "topic");
         p.Message<Greeting>("greeting");
+        p.Message<FormEdit>("form.edited", "form");
+        p.Message<ReviewDue>("review.due", "form");
         p.Broadcast<Maintenance>("maintenance");
         p.Broadcast<PublicNotice>("notice");
         p.State<Presence>("presence", "topic", TimeSpan.FromSeconds(30));
@@ -178,7 +208,11 @@ internal sealed class EchoWorld : IAsyncDisposable
         return new ProductSite(name, dataverse, dataverse.Site(name, DataModel.Standard), portal);
     }
 
-    /// <summary>Waits until an instance can open streams.</summary>
-    public static Task IsReadingAsync(Product instance) =>
-        Eventually.TrueAsync(() => instance.Services.GetRequiredService<LiveStreams>().State is not null, TimeSpan.FromSeconds(30), "the first position");
+    /// <summary>The reader can have a position while pages still get 503 for an environment awaiting a startup retry.</summary>
+    public static Task IsReadingAsync(Product instance)
+    {
+        var startup = instance.Services.GetRequiredService<Hosting.StartupState>();
+        var streams = instance.Services.GetRequiredService<LiveStreams>();
+        return Eventually.TrueAsync(() => startup.IsAllChecked && streams.State is not null, TimeSpan.FromSeconds(30), "all environment checks and the first event position");
+    }
 }

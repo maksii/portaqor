@@ -199,6 +199,57 @@ public sealed class ScheduleTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_scheduled_deadline_notice_and_its_follow_up_commit_once_across_retries()
+    {
+        var assignee = Guid.NewGuid();
+        Action<PortaqorBuilder> Register(params string[] sites) => p =>
+        {
+            p.Message<Note>("case.deadline");
+            p.Job<Note, None>("follow-up").WithoutRecord("Track delivery of the reminder.").Allow(Rule.Systems())
+                .Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Job<Note, None>("remind").WithoutRecord("Daily case deadline reminder.").Allow(Rule.Systems()).Handle(async (context, notice, stop) =>
+            {
+                await context.StepAsync("notify", async (_, token) =>
+                {
+                    var recipients = new LiveAudience(roles: ["Case Manager", "Supervisor"], contacts: [assignee]);
+                    await context.Live.SendAsync(recipients, notice, token);
+                    await context.Jobs.StartAsync("follow-up", notice, token);
+                    if (context.Attempt == 1) throw new PermanentJobException("Stopped before saving.");
+                }, stop);
+                if (context.Attempt == 2) throw new PermanentJobException("Stopped after saving.");
+                return None.Value;
+            });
+            p.Schedule("deadlines", "0 9 * * *", "UTC").OnSites(sites).Starts("remind", new Note("Cases are due today."));
+        };
+
+        await using var lab = await JobLab.CreateAsync(postgres, Register("customers"));
+        await AddClockAsync(lab, "2027-05-05T08:59Z");
+        var options = new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" };
+        var first = await lab.StartAsync(options);
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T09:00:01Z'");
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'failed'")));
+        var job = await lab.ScalarAsync<Guid>("SELECT last_job_id FROM portaqor.schedule");
+        await first.StopAsync();
+        Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.event WHERE subject = 'case.deadline'"));
+        Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE job_type = 'follow-up'"));
+
+        // A newly added portal must not see a reminder queued for customers.
+        var second = await lab.StartAsync(options with { Register = Register("customers", "partners") });
+        foreach (var state in new[] { "failed", "succeeded" })
+        {
+            var work = second.Units.Begin();
+            second.Services.GetRequiredService<IJobControl>().Retry(work, job, "staff:1");
+            await work.CommitAsync(JobLab.Token);
+            await lab.WaitForAsync(job, state);
+        }
+
+        await Eventually.PassesAsync(async () => Assert.Equal(["customers succeeded"], await lab.ListAsync("SELECT site, state FROM portaqor.job WHERE job_type = 'follow-up'")));
+        Assert.Equal(["main customers audience Cases are due today."], await lab.ListAsync(
+            "SELECT environment, site, kind, payload->'data'->>'text' FROM portaqor.event WHERE subject = 'case.deadline'"));
+    }
+
+    [Fact]
     public async Task A_scheduled_job_keeps_its_original_due_time_on_retry_and_distinguishes_manual_runs()
     {
         var runs = new System.Collections.Concurrent.ConcurrentQueue<ScheduleRun?>();
@@ -446,6 +497,7 @@ public sealed class ScheduleTests(PostgresFixture postgres)
         var seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
         await using var lab = await JobLab.CreateAsync(postgres, p =>
         {
+            JobCaller.Register(p, "billing", "customers");
             p.Job<Note, Answer>("any").WithoutRecord("test").Allow(Rule.Any(Rule.SignedIn(), Rule.Systems())).Handle(Show);
             p.Job<Note, Answer>("form").WithoutRecord("test").Allow(Rule.Custom<QueueTests.Evaluator>()).StartableByPages().Public(new PublicLimits(64, 30, 10, 10), input => input.Text).Handle(Show);
             p.Schedule("often", "* * * * *", "Etc/UTC").Starts("any", new Note("schedule")).OnSites("customers", "partners");
@@ -457,7 +509,7 @@ public sealed class ScheduleTests(PostgresFixture postgres)
             }
         });
         await AddClockAsync(lab, "2027-05-05T10:00:30Z");
-        var instance = await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" });
+        var instance = await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog", Settings = JobCaller.Settings("billing") });
         var contact = Guid.NewGuid();
         await instance.StartJobAsync("any", new Note("contact"), contact);
         await instance.StartJobAsync("any", new Note("system"), instance.Call(originator: new Originator(OriginatorKind.System, Name: "billing")));

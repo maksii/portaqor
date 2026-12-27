@@ -99,9 +99,31 @@ public sealed class RegistrationTests
 
         Assert.NotEmpty(problems);
         Assert.All(problems, problem => Assert.StartsWith("operation a: ", problem, StringComparison.Ordinal));
+        if (name != "owner") Assert.Contains("Callers", Assert.Single(problems), StringComparison.Ordinal);
     }
 
     public static TheoryData<string> RulesForSignedIn() => ["baseline", "roles", "signed-in", "owner"];
+
+    [Fact]
+    public void Named_callers_can_share_a_public_job_that_still_needs_a_custom_rule_for_visitors()
+    {
+        static void Register(PortaqorBuilder p, Rule rule) => p.Job<None, None>("report").WithoutRecord("test").Allow(rule)
+            .StartableByPages().Public(Limits, _ => "x").Handle(Nothing);
+
+        var caller = Rule.Callers("warehouse");
+        TestModel.Valid(p => Register(p, Rule.Any(caller, Rule.Custom<Evaluator>())));
+        Assert.Contains("needs a Custom", TestModel.OneProblem(p => Register(p, caller)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_list_job_can_use_a_named_caller_rule_without_a_single_record()
+    {
+        static void Register(PortaqorBuilder p, Rule watch) => p.Job<None, None>("report").OnList("smp_case").Allow(Rule.Systems())
+            .Watch(watch).Handle((_, _, _) => Task.FromResult(None.Value));
+
+        TestModel.Valid(p => Register(p, Rule.Callers("warehouse")));
+        Assert.Contains("Callers", TestModel.OneProblem(p => Register(p, Rule.Baseline())), StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Owner_is_possible_only_for_an_existing_job()
@@ -378,6 +400,25 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_scheduled_record_job_must_name_its_row_before_the_worker_checks_access()
+    {
+        var input = new CaseInput(Guid.NewGuid(), null, null);
+        var problem = TestModel.OneProblem(p =>
+        {
+            p.Job<CaseInput, None>("review").OnRecord("smp_case", Privilege.Read)
+                .Allow(Rule.All(Rule.Systems(), Rule.Custom<Evaluator>())).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Schedule("daily", "0 3 * * *", "UTC").Starts("review", input);
+        });
+        Assert.Contains("OnRecord", problem, StringComparison.Ordinal);
+        TestModel.Valid(p =>
+        {
+            p.Job<CaseInput, None>("review").OnRecord("smp_case", i => i.CaseId, Privilege.Read)
+                .Allow(Rule.All(Rule.Systems(), Rule.Custom<Evaluator>())).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Schedule("daily", "0 3 * * *", "UTC").Starts("review", input);
+        });
+    }
+
+    [Fact]
     public void Files_become_operations_with_the_right_privileges()
     {
         var registrations = TestModel.Valid(p => p.Files("case.files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All).Accepts(5, ".pdf"));
@@ -433,6 +474,19 @@ public sealed class RegistrationTests
         Assert.NotNull(typeof(CallerBuilder).GetMethod(nameof(CallerBuilder.DataverseEvent)));
     }
 
+    [Theory]
+    [InlineData("X-Key")]
+    [InlineData("aUthorization")]
+    [InlineData("Proxy-Authorization")]
+    [InlineData("Cookie")]
+    public void Stored_event_ids_cannot_come_from_credential_headers(string header)
+    {
+        var problem = TestModel.OneProblem(p =>
+            p.Caller("erp", CallerSignIn.ApiKey("x-key")).Event<Approval>("changed").EventIdHeader(header).Handle((_, _, _) => Task.CompletedTask),
+            null, ("Portaqor:Callers:erp:KeyHashes:0", "sha256:" + new string('a', 64)));
+        Assert.Contains("credential", problem, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_dataverse_action_names_one_message_and_its_inputs_and_owns_the_event_id()
     {
@@ -482,6 +536,30 @@ public sealed class RegistrationTests
         Assert.Contains("'case' is not registered", TestModel.OneProblem(p => p.State<Approval>("s", "case", TimeSpan.FromSeconds(30))), StringComparison.Ordinal);
         Assert.Contains("Use one type for each", TestModel.OneProblem(p => p.Message<Approval>("m").Message<Approval>("n")), StringComparison.Ordinal);
         Assert.Contains("exactly one of OnRecord", TestModel.OneProblem(p => p.Scope("x").OnRecord("smp_case").WithoutRecord("r").Allow(Rule.Baseline())), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Messages_and_broadcasts_keep_their_delivery_mode_and_original_registration_constraints()
+    {
+        var defaults = TestModel.Valid(p => p.Message<Approval>("old", []).Broadcast<CaseResult>("public")).Messages;
+        Assert.All(defaults.Values, message => Assert.Equal(LiveDelivery.AllTabs, message.Delivery));
+        var registered = TestModel.Valid(p =>
+        {
+            p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
+            p.Message<Approval>("scoped", LiveDelivery.OneActiveTab, "case")
+                .Message<CaseInput>("direct", LiveDelivery.OneActiveTab)
+                .Broadcast<CaseResult>("announcement", LiveDelivery.OneActiveTab);
+        }).Messages;
+
+        Assert.All(registered.Values, message => Assert.Equal(LiveDelivery.OneActiveTab, message.Delivery));
+        Assert.Equal("case", Assert.Single(registered["scoped"].Scopes));
+        Assert.False(registered["direct"].IsBroadcast);
+        Assert.True(registered["announcement"].IsBroadcast);
+        Assert.Contains("'missing' is not registered", TestModel.OneProblem(p => p.Message<Approval>("note", LiveDelivery.OneActiveTab, "missing")), StringComparison.Ordinal);
+        Assert.Contains("Use one type for each", TestModel.OneProblem(p => p.Message<Approval>("note").Broadcast<Approval>("other", LiveDelivery.OneActiveTab)), StringComparison.Ordinal);
+        Assert.Contains("delivery", TestModel.OneProblem(p => p.Message<Approval>("note", (LiveDelivery)42)), StringComparison.Ordinal);
+        Assert.Contains("delivery", TestModel.OneProblem(p => p.Broadcast<Approval>("note", (LiveDelivery)42)), StringComparison.Ordinal);
+        Assert.Throws<ArgumentNullException>(() => TestModel.Create(p => p.Message<Approval>("note", null!)));
     }
 
     [Fact]

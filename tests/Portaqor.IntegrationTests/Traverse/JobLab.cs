@@ -22,6 +22,17 @@ using Portaqor.Traverse;
 
 namespace Portaqor.IntegrationTests.Traverse;
 
+/// <summary>Registers the system originator of a job that a test queues directly.</summary>
+internal static class JobCaller
+{
+    public static void Register(PortaqorBuilder p, string name, params string[] sites) =>
+        p.Caller(name, CallerSignIn.ApiKey("X-Key")).OnSites(sites).Event<Note>("requested").EventId(input => input.Text)
+            .Handle((_, _, _) => Task.CompletedTask);
+
+    public static Dictionary<string, string?> Settings(string name) =>
+        new() { [$"Portaqor:Callers:{name}:KeyHashes"] = $"sha256:{new string('a', 64)}" };
+}
+
 /// <summary>
 /// One database with any number of instances of the job engine in this process. The engine, the schedules and the audit are the real ones.
 /// Permissions, files and the doorbell are small fakes that a test can script.

@@ -9,9 +9,14 @@ import { askStatus, backend, calls, expect, openCase, portals, scan, test } from
 async function listen(page, scopes = []) {
   return page.evaluate(async (scopes) => {
     const { portaqor } = await import('/sample.js');
+    const { version } = await import('/portaqor-client.js');
+    // Client 1.0 can receive a broadcast while following a scope, including on an otherwise empty page.
+    const topics = version.startsWith('1.0.')
+      ? { scopes: scopes.length ? scopes : [{ name: 'page', key: 'notices' }] }
+      : { messages: true, scopes };
     window.received = [];
     return new Promise((resolve, reject) => {
-      portaqor.follow({ messages: true, scopes }, {
+      portaqor.follow(topics, {
         onReady: () => resolve('ready'), onRefused: () => resolve('refused'), onEnd: reject,
         onMessage: (message) => window.received.push(message),
       });
@@ -34,7 +39,13 @@ async function visit(page, number) {
 }
 const opened = 'Someone else opened this page.';
 const maintenance = /^Planned maintenance starts at .+\. Please save your work\.$/;
-const shot = (page, name) => page.screenshot({ fullPage: true, path: path.join(import.meta.dirname, '../../artifacts/browser/shots', `${name}.png`) });
+// The deployment rehearsal mounts the checkout read-only and writes Playwright output under /tmp.
+const shot = (page, name) => page.screenshot({
+  fullPage: true,
+  path: process.env.PORTAQOR_TESTS_LOCAL === '1'
+    ? test.info().outputPath(`${name}.png`)
+    : path.join(import.meta.dirname, '../../artifacts/browser/shots', `${name}.png`),
+});
 
 async function noticeViews(page, name) {
   for (const colorScheme of ['light', 'dark']) {

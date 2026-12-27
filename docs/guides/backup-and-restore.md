@@ -15,7 +15,8 @@ pg_dump --no-unlogged-table-data -Fc -f portaqor.dump <database>
 ```
 
 `--no-unlogged-table-data` excludes temporary upload contents. Disk snapshots can still contain them.
-Protect backups as carefully as the database. They contain contact IDs, job inputs and Data Protection keys.
+Protect backups as carefully as the database. They contain contact IDs, job inputs, retained notifications,
+their audiences and receipts, and Data Protection keys.
 
 ## Restore
 
@@ -32,6 +33,8 @@ Protect backups as carefully as the database. They contain contact IDs, job inpu
 3. With the role that owns the schema, run `upgrade --service-role portaqor_service`.
 4. Start every instance with `Portaqor__Paused=true`. Automatic schedules stop. Workers can run only jobs
    that have been released, including outgoing webhook deliveries. Pages still work and can submit new jobs.
+   If you need to review [retained notifications](live-updates.md#notify-one-active-tab) first, keep
+   page traffic off the restored hosts. `Paused` does not block notification claims.
 
 ## After a restore
 
@@ -64,3 +67,8 @@ Automatic schedules resume and every remaining unfinished job becomes eligible t
 PostgreSQL changes since the restore point are lost. Ask senders to resend missing events or use a
 [catch-up](integrations.md#catch-up) for Dataverse row changes. Jobs whose temporary files are missing
 need fresh uploads.
+
+A restore can also lose notifications sent after the restore point or undo acknowledgements. A
+notification that was already handled can become available again. Check the business record before
+repeating an action. Reapply [contact erasures](personal-data.md#erase-a-contacts-data) made since
+the restore point before reopening access.

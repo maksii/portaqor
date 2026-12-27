@@ -101,6 +101,7 @@ internal sealed class EventStore(WorkUnits units, IJobStarter jobs)
             TraceId = System.Diagnostics.Activity.Current?.TraceId.ToHexString(),
             Input = received.Input,
             EventId = received.Id,
+            EventJob = definition.Starts,
             EventKeyHash = key,
         });
         // All statements know their own job, so they can be sent again after a lost answer.

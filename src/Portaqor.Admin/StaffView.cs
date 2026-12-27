@@ -5,7 +5,7 @@ using Portaqor.Configuration;
 namespace Portaqor.Admin;
 
 /// <summary>What a page shows between header and footer.</summary>
-internal sealed record PageContent(string Title, Html Body, int Status = StatusCodes.Status200OK);
+internal sealed record PageContent(string Title, Html Body, int Status = StatusCodes.Status200OK, Html Tools = default);
 
 /// <summary>Files of the page. They come from the assembly, so nothing depends on the folder or the static files of the host.</summary>
 internal sealed record StaffAsset(string Name, string ContentType, byte[] Content)
@@ -83,6 +83,7 @@ internal sealed class StaffView(PortaqorSettings settings)
         {Html.If(staff is not null, () => Html.Of($"""<noscript><p class="note warn">Times are in UTC. You can view and filter records. {(staff is { Role: StaffRole.Admin, IsConfirmed: true } ? "Enable JavaScript to make changes or sign out." : "Enable JavaScript to sign out.")}</p></noscript>"""))}
         <div class="heading">
         <h1>{content.Title}</h1>
+        {content.Tools}
         {Html.If(staff is not null, () => Html.Of($"""<span class="timezone">{Icon("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2")}<span id="zone">UTC</span></span>"""))}
         </div>
         {content.Body}
@@ -116,7 +117,7 @@ internal sealed class StaffView(PortaqorSettings settings)
     private static Html Links((string Path, string Name, string Icon)[] items, string path) => Html.Join(items, item => Html.Of(
         $"""<li><a href="{item.Path}"{Current(item.Path, path)}>{Icon(item.Icon)}{item.Name}</a></li>"""));
 
-    private static Html Icon(string drawing) => Html.Of(
+    internal static Html Icon(string drawing) => Html.Of(
         $"""<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="{drawing}"/></svg>""");
 
     private static Html Current(string item, string path) =>

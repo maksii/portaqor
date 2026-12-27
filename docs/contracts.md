@@ -190,8 +190,9 @@ Inputs and results use camelCase JSON properties. Enums serialize as strings.
 
 - Constructor parameters without a default are required. A nullable parameter can accept an explicit
   `null` and still require the field to be present. Give it a default if the caller may omit it.
-- Page requests reject unknown, repeated or mistyped fields, nulls for non-nullable fields, empty GUIDs and U+0000.
-  Incoming event bodies and stored input ignore unknown fields. The other checks still apply.
+- Page requests and [typed plug-in events](#dataverse-plug-in-events) reject unknown, repeated or mistyped fields,
+  nulls for non-nullable fields, empty GUIDs and U+0000. Ordinary `Event<T>` bodies and stored input ignore
+  unknown fields. The other checks still apply.
 - Data annotations and `IValidatableObject` checks also apply to nested types.
 - Declare every field. Using `object`, `JsonElement`, `JsonNode` or extension data prevents startup.
 - `None` as input or result is `{}`. `OutgoingFile` as result sends a file, always as a download.
@@ -290,6 +291,7 @@ the handler. **A caller rule alone leaves every row open to anyone who passes it
 | `Rule.Roles(names)` | Caller | A contact with one of these web roles on this site |
 | `Rule.SignedIn()` | Caller | Every signed-in, active contact |
 | `Rule.Systems()` | Caller | Registered systems and schedules |
+| `Rule.Callers("plugin", "reviews")` | Caller | Incoming systems with one of these exact names. Excludes schedules, contacts and visitors |
 | `Rule.Owner()` | Caller | Only for watching, cancelling and answering a job: who has started it and still passes its start rule |
 | `Rule.All(rules)` | Both | What every part allows |
 | `Rule.Any(rules)` | Both | What at least one part allows |
@@ -348,7 +350,9 @@ check one `Rule.Path(name)` or `Rule.Roles(names)`. Combine the resulting rule w
 Only an active contact reaches this evaluator. Jobs and live subscriptions check the contact again when they reauthorize.
 
 `AccessQuestion` gives you the contact in `Originator.ContactId`, the site, the requested privileges and the target.
-`WebRoles` lists role names for context. Use `Rule.Roles` to check a name because duplicate names are ambiguous.
+`WebRoles` and `Authorization.Roles` now omit ambiguous names. If active roles on the site differ only in case or
+surrounding spaces, none of those names count. `Rule.Roles` requires the exact name of a unique active role.
+Table permissions still use role IDs.
 `Advice` is null in ordinary custom rules. In an advised rule, `Advice.Rule` identifies the check and `Advice.Outcome`
 reports its result.
 
@@ -400,11 +404,49 @@ Mark non-column properties with `[JsonIgnore]`. With `Row`, read values by name 
 numbers, `Guid`, `RowReference`, `DateTimeOffset`, `DateOnly`, enums, and `int[]` for several choices. A date-and-time
 column takes a `DateTimeOffset`, a *Date only* column a `DateOnly`.
 
-An update is checked before and after the change. A change by somebody else in between ends the call as `conflict`.
+`context.Record.UpdateAsync` checks permission before and after the change. A change by somebody else in
+between ends the call as `conflict`.
 
 The contact's sign-in columns are not read or written, also not by `AsApplication`. Its `ExecuteAsync` and `GetTokenAsync`
 are limited only by the application user's security roles. Tables with web roles, permissions, invitations and site
 settings cannot be registered or joined. `systemuser` and `team` can only be joined, for the name.
+
+### Update a related row as the application
+
+Suppose a customer can request a review of a case they can read. Only staff can see its internal parent.
+The page sends the child's ID. The handler takes the parent from a lookup that only trusted staff can set
+and writes a fixed flag.
+
+This example extends `smp_case` with two columns beyond the [Docker sample](../samples/environment/mirage/model.mjs).
+Use `smp_parentcaseid` for a lookup to another `smp_case` and `smp_urgent` for a Yes/No column.
+Set the lookup on the child and keep both columns out of portal forms and the portal Web API field list.
+If you use different logical names, update both the registration and the handler.
+
+```csharp
+p.Operation<Review, None>("case.review").OnRecord("smp_case", input => input.Id, Privilege.Read)
+    .Allow(Rule.Baseline()).Reads("smp_parentcaseid").RequireAudit()
+    .Handle(async (context, _, stop) =>
+    {
+        var row = await context.Record.ReadAsync<Row>(stop);
+        if (row.Get<Guid?>("smp_parentcaseid") is not { } parent)
+            throw new PortaqorException(ErrorCode.Denied, "This case has no internal parent.");
+        await context.AsApplication("request review of the linked internal case")
+            .UpdateAsync("smp_case", parent, new { smp_urgent = true }, stop);
+        return None.Value;
+    });
+
+public sealed record Review(Guid Id);
+```
+
+For your own authorization policy, replace `Rule.Baseline()` with [`Rule.Custom<Owner>()`](#custom-rules).
+The signed-in contact must still be active. Have the evaluator verify the contact's relationship to the
+requested case and grant only that ID. A rule or bot check can read through `question.AsApplication`.
+Dataverse writes, actions and token requests during a check throw `InvalidOperationException`.
+
+The application user needs permission to update the parent. This update uses its rights, so keep the table,
+target selection and changed fields under server control. Never accept a parent ID or a bag of changes
+from the page. The [working module and tests](../tests/Portaqor.IntegrationTests/Tether/ApplicationUpdateTests.cs)
+cover both rules, rejected requests and retries with the same idempotency key.
 
 ### Editing and deleting a case
 
@@ -533,7 +575,9 @@ p.Files("case.files", "smp_case")
 - `Can` takes `List`, `Download`, `Upload`, `Replace`, `Delete` or `All`.
 - Lists have 50 files a page, newest first. [Which notes are files](architecture.md#files).
 - Only the uploader can replace or delete a file.
-- To refresh other pages after a file change, [send an explicit notice](guides/files.md#tell-other-pages).
+- Optionally add [`AnnounceChanges("case")`](guides/files.md#tell-other-pages) to send a `changed` event for
+  the record after each successful upload, replacement or deletion. The scope must follow rows of this table
+  on every site where the files are available.
 - The extension must be accepted and, for common types, the first bytes must fit. Dataverse's limits also apply.
 - An `IFileScanner` in the host's services scans every upload. A refused file is `wrong_type`.
 - [Job](#jobs) files wait in PostgreSQL, or in your `ITemporaryFileStore`.
@@ -690,14 +734,21 @@ handler.
   result. Outside a step, these changes take effect immediately and can repeat on the next attempt.
   `State.TrySetAsync` always takes effect immediately.
 - An interrupted step runs again. Give `step.IdempotencyKey` to the other system, or store it in a key column.
+  The key includes the step name. To send it as an HTTP header, use step names made of ASCII letters,
+  digits, hyphens and underscores. Recipients can trim trailing spaces or split values at commas.
 - `ReportAsync` stores progress at most once a second: percent, a text, and up to 4 KB of data.
 - `PartlySucceeded(failures)` ends the job as `partly_succeeded`.
 - `context.File` is the job's file, deleted when the job ends.
-- Access is checked before every attempt and every 30 seconds. A public job's rule runs only at the start.
+- Access is checked before every attempt and every 30 seconds. A public job started by a contact or
+  visitor checks its rule only at the start because a challenge answer may work just once.
+  Incoming callers and schedules still undergo the regular checks for the same job.
   If a contact started it, the contact must remain active. If the job targets a row, the original row
   must still exist. A changed registration or input conversion cannot redirect the job to another row.
 
 ### Waiting for input
+
+This example adds a `case.close` job. It assumes your table has an `smp_closereason` column.
+The [sample job](guides/jobs.md) uses `case.checklist`.
 
 ```csharp
 p.Job<CloseCase, None>("case.close", version: 2)
@@ -869,11 +920,14 @@ public sealed record Editing(Guid? Contact);
 | `Scope(name).OnRecord(table)` | One row for each key. The rule is asked with Read, for each receiver |
 | `Scope(name).WithoutRecord(reason)` | Your own keys: 1 to 64 letters, digits, `_` or `-`. A custom rule finds the key in `ScopeKey` |
 | `OnSites`, `SharedWith` | Where the scope exists, and other sites of the environment that also get its events |
-| `Message<T>(name, scopes)` | A message for these scopes. Without a scope it can go only to one contact. Each type once |
+| `Message<T>(name, scopes)` | A message for these scopes. Omit scopes to address signed-in contacts or web roles across the site. Register each type once |
+| `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
+| `TrackPresence(includeContactIds: false)` | Opt a scope into distinct contact counts and discovery. Set the flag to true only if handlers need to list identities |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
+| `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |
 | `State<T>(name, scope, expiresAfter)` | Shared values that end by themselves after 1 second to 1 day |
 
-| In a handler | Effect |
+| In a handler | Effect with the default `LiveDelivery.AllTabs` |
 | --- | --- |
 | `Live.ChangedAsync(scope, key)` | Tells pages to read the row again. Usual after every save |
 | `Live.SendAsync(scope, key, message)` | Sends a message to the pages that follow the scope |
@@ -881,11 +935,25 @@ public sealed record Editing(Guid? Contact);
 | `Live.SendToSelfAsync(scope, key, message)` | As `SendAsync`, limited to the sending contact's tabs that follow this key. Requires a contact |
 | `Live.BroadcastAsync(message)` | Sends a registered broadcast to all current streams of the sites of this call. Visitors cannot send |
 | `Live.SendToContactAsync(contactId, message)` | Sends a message to all open pages of one contact |
+| `Live.SendAsync(audience, message)` | Sends to signed-in contacts who match any contact ID or web role in a `LiveAudience` |
+| `Live.SendAsync(scope, key, audience, message)` | Restricts the audience to authorized subscribers of this key on the sending sites |
+| `Live.Presence.CountAsync(scope, key)` | Counts distinct contacts following this key on the current site |
+| `Live.Presence.ActiveAsync(scope, page)` | Lists active keys visible to the caller with a contact count for each |
+| `Live.Presence.ViewersAsync(scope, key, page)` | Lists contact IDs for an authorized key when identity tracking is explicitly enabled |
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
 | `State.TrySetAsync` | Sets an entry unless somebody else holds it. It informs people and does not protect data |
 
 A handler that runs for a contact reaches only keys that the scope's rule allows them. A message or value has at most
-64 KB, and messages can arrive twice.
+64 KB. Give a `LiveAudience` up to 64 exact role names and up to 256 contact IDs. Supply at least one recipient.
+With `AllTabs` the union selects a stream once even when both the contact and several roles match. Separate tabs each receive
+the notice. A replay or a second call can deliver it again. See [targeting](guides/live-updates.md),
+[active forms](guides/presence.md) and [browser integration](guides/browser-integration.md).
+
+With [`OneActiveTab`](guides/live-updates.md#notify-one-active-tab), use the same send methods.
+Portaqor stores the message for the destination site and sends an empty hint over the stream.
+Each eligible signed-in contact can [claim the notification](#claim-and-acknowledge-notifications) from
+one tab at a time. Membership of several selected roles gives the contact one claim. Separate sends
+create separate notifications. Row changes, shared state and job progress keep their normal behavior.
 
 ### Page opens and site notices
 
@@ -926,7 +994,9 @@ a reset or a later visit, read the current maintenance plan from an operation on
 ### Incoming calls
 
 An external system posts to `/v1/hooks/{caller}/{event}`. A credential authorizes all events registered
-for that caller. Use a separate caller for each system. See [integration examples](guides/integrations.md)
+for that caller. Use a separate caller and credential for each system. Reusing an API key, signing
+secret or OAuth client with the same issuer and audience grants access to both sets of events.
+See [integration examples](guides/integrations.md)
 and [caller settings](#callers).
 
 ```csharp
@@ -978,18 +1048,30 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
   one hour by default. A duplicate gets the original reference. A suppressed Dataverse change gets a new
   reference without storing an event or starting a job.
 - **Event ID.** Select it with `EventId` or `EventIdHeader`. Portaqor recognizes a repeated ID for
-  [30 days by default](#database-limits-and-retention). Standard Webhooks and Dataverse webhooks provide
-  their own IDs.
+  [30 days by default](#database-limits-and-retention). Standard Webhooks, Dataverse webhooks and
+  [plug-in events](#dataverse-plug-in-events) supply their own IDs. Choose a non-secret identifier.
+  Portaqor stores it with the job and rejects
+  `Authorization`, `Proxy-Authorization`, `Cookie` and the caller's API key header as `EventIdHeader`.
 - **With `HmacSha256`, an ID header counts only when `SignedPrefix` holds its value.** Otherwise the signed content is the
   ID, and a sender that signs each retry anew starts the handler again.
 - A signed message counts once for a caller, even when sent to two events.
 - Signatures with a time are refused after 5 minutes.
+- End an event registration with `Handle` for custom work or `Starts("order.review")` to queue a named job
+  with the event as input. Use `Starts("review", change => new Review(change.Row.Id))` to map the input.
+  Keep the mapping free of side effects. Portaqor checks the destination, input type, caller sites and
+  start rule at startup. The job must accept input without a file. The worker validates the mapped
+  value and evaluates the full job rule, including custom checks, for the original caller.
+- `Starts` saves the child job and the event's `queue` step together. The two jobs share a reference.
+  A `202` confirms receipt before either job runs. See the [order notification example](guides/integrations.md#order-changes).
+- A queued event remembers its `Starts` destination. If you change the job name or switch between
+  `Handle` and `Starts`, a worker with the changed registration denies pending events. Drain the queue
+  before changing a registration, or use a new event name and keep the old registration until it finishes.
 - `DataverseTableEvent("order.changed", "smp_order")` accepts row webhooks for one table. Use
   `DataverseEvent("order.changed")` to receive changes across tables. `DataverseChange` holds column names. Read the row to get current values.
 - `DataverseAction<T>("review", "smp_RequestReview")` receives an [unbound action](guides/integrations.md#custom-apis-and-plug-ins).
   Only keys matching JSON property names of `T` in `InputParameters` are projected. The event ID combines the
   organization, operation (or request), step and exact message name. A new execution has its own ID.
-- All three Dataverse registrations require an API key and check the organization against the caller's environment.
+- All three native Dataverse webhook registrations require an API key and check the organization against the caller's environment.
   Direct changes by the application users are ignored unless `ignoreOwnChanges: false`. With `ActAs: PortalUser`
   some can still arrive.
 
@@ -998,9 +1080,31 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 | 202 | Stored now or before, or ignored as a direct change by the application user |
 | 400 | The body does not fit, the event ID is missing, or the address has a query |
 | 401 | Wrong credential, or unknown caller or event |
-| 403 | A Dataverse webhook of another organization |
+| 403 | A Dataverse webhook or plug-in event from another organization |
 | 413, 415 | Body too large, or sent with a `Content-Encoding`. The content type is not checked |
 | 503 | Too many calls, too many bodies in memory, or no database. Send it again after `Retry-After` |
+
+### Dataverse plug-in events
+
+`CallerBuilder.DataversePlugin<T>(name)` accepts a JSON object from a trusted plug-in. Use
+`CallerSignIn.ApiKey(header)` or `CallerSignIn.OAuth()` with a dedicated application identity.
+End the registration with `Handle` or `Starts`, as for [other events](#incoming-calls).
+
+`T` must be a reference type implementing `IDataversePluginEvent` with three nonempty `Guid` properties.
+
+| Property | Source |
+| --- | --- |
+| `OrganizationId` | Dataverse execution context. Must match the caller's environment |
+| `InitiatingUserId` | The Dataverse system user who started the operation, from the execution context |
+| `RequestId` | A distinct ID for each request, kept across retries |
+
+Declare any additional fields on `T`. Portaqor derives the event ID from the three GUIDs and rechecks
+the ID and organization when the event runs. Omit `EventId` and `EventIdHeader`. For the same environment,
+caller and event, changing only a business field such as the order ID still counts as a duplicate.
+
+The registered system remains the originator. Anyone with its credential can assert a user ID.
+`Rule.Callers` checks the system only. [Authorize the user and row](guides/power-platform.md#adapt-the-job)
+in your application. Portaqor never treats the initiating user as a portal contact.
 
 ### Catch-up
 
@@ -1076,7 +1180,13 @@ public sealed record OrderNumber(string Smp_Number);
 - Use relative addresses under the configured base URL. Keep destinations, methods and authentication
   headers in server code. Portaqor checks the destination and does not follow redirects.
 - Reuse the client provided by `context.Service(name)`. Do not dispose it.
-- GET, HEAD and calls with `Idempotency-Key` are repeated twice after a lost connection, a timeout, 408, 429 or 5xx.
+- Portaqor can retry GET, HEAD and calls with one nonblank `Idempotency-Key` up to twice after a lost connection,
+  a timeout, 408, 429 or 5xx. It needs a body it can send again. Streams are sent once.
+  Use a key without commas. Portaqor treats a comma as a separator between values and sends the write once.
+- A custom sign-in handler must preserve the method and idempotency key, even for streams.
+  On a retry, keep the same resource and body.
+  Portaqor checks the path of keyed writes and whether it can send the body again. Your handler must keep
+  the data and the meaning of any query parameters the same.
 - A service that stays unreachable gives `unavailable`, and a job tries again later.
 - In a `ReadOnly` operation the handler can only use GET and HEAD.
 
@@ -1217,6 +1327,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Retention:EventKeys` | `30.00:00:00` | How long a repeated event is recognized |
 | `Retention:RequestKeys` | `1.00:00:00` | How long a repeated call gets the first result |
 | `Retention:StreamEvents` | `00:10:00` | How long a page can replay missed live events |
+| `Retention:Notifications` | `1.00:00:00` | How long a `OneActiveTab` notification remains available for a claim, from 1 second to 3,650 days |
 | `Retention:TemporaryFiles` | `1.00:00:00` | Longest life of a temporary file. Cannot be longer |
 | `Retention:VisitorJobKeys` | `1.00:00:00` | How long a visitor can open a finished job |
 | `Paused` | `false` | Pauses automatic schedules. Workers process only [released jobs](guides/backup-and-restore.md#after-a-restore), including webhook deliveries |
@@ -1285,8 +1396,8 @@ and `Portaqor:Services:erp:Key`. The browser calls your operation and never need
 | --- | --- | --- |
 | `KeyHashes` | | For `ApiKey`: `sha256:` and the SHA-256 of the key in hex. Never the key itself |
 | `Secrets` | Secret | For signatures. Standard Webhooks need `whsec_` and Base64 of 24 to 64 bytes |
-| `Issuer`, `Audience`, `ClientIds` | | For `OAuth`. All are required |
-| `TenantId` | From the issuer | For `OAuth` with Entra ID, when the issuer does not contain it |
+| `Issuer`, `Audience`, `ClientIds` | | For `OAuth`. All are required. Client IDs are case-sensitive except for GUIDs |
+| `TenantId` | From the issuer | For `OAuth` with Entra ID, when the issuer does not contain it. Case-sensitive except for GUIDs |
 | `PublicKeys` | From the issuer | For `OAuth` without access to the issuer |
 | `BodyKb` | 1024 | Largest body |
 | `PerMinute` | 6000 | Calls for each instance |
@@ -1388,6 +1499,8 @@ A condition compares one column of the table:
 | `or`, for the same column | `smp_enddate is null or smp_enddate > now` |
 
 - A value is a number (for a choice its number), a GUID, `'text'`, `true`, `false`, a UTC date or time, or `now`.
+- Use `is null` only on a readable column without column security. A hidden value can look empty.
+  For example, hiding an expiry date could make an expired grant appear permanent.
 - `create` allows new rows below a parent that the path reaches. Name the parent with `Under`.
 - A path has at most 15 joins. A hierarchy with more than 900 rows is refused.
 - In .NET's `Development`, call `POST /v1/{site}/explain/{operation}` in place of `/operations/` to see which part of the
@@ -1403,8 +1516,8 @@ A condition compares one column of the table:
 | `TenantId`, `ClientId` | Required | App registration in Entra ID |
 | `ClientSecret`, or `Certificate:File` and `Certificate:KeyFile` | Secret | Exactly one of them |
 | `Authority` | Entra ID of the tenant | Another issuer, for tests |
-| `Scopes` | `openid`, `profile` | Requested at the sign-in |
-| `TelemetryUrl` | None | Link to your telemetry, with `{trace}` or `{reference}` |
+| `Scopes` | `openid`, `profile` | Requested at sign-in. Include `openid` for the ID token |
+| `TelemetryUrl` | None | Link to your telemetry, with `{trace}` or `{reference}`. Leave credentials out of the URL |
 | `AdminRoleId`, `ViewerRoleId` | Roles of Portaqor's solution | IDs of the Dataverse roles for staff, from the [solution](../deploy/dataverse-solution/README.md) |
 
 ## Commands and health
@@ -1451,11 +1564,13 @@ use the configured site name in the path. See [idempotency keys](#repeated-reque
 | --- | --- |
 | `POST /v1/{site}/operations/{name}` | Runs an operation. Answers 200 with the result |
 | `POST /v1/{site}/jobs/{name}` | Starts a job. Answers 202 with `{ "id": "…" }` |
+| `POST /v1/{site}/job-starts/{type}` | [Looks up an earlier start](#recover-a-job-start) by its original key without starting another job |
 | `GET /v1/{site}/jobs` | Jobs of the contact as `{ "items": [ … ] }`: unfinished ones and those of the last 24 hours, newest first, at most 50 |
 | `GET /v1/{site}/jobs/{id}` | [State](#job-states) of a job |
 | `POST /v1/{site}/jobs/{id}/cancel` | Asks a job to stop. The body is `{}`. Answers 202, also when it has ended |
 | `POST /v1/{site}/jobs/{id}/input` | Sends `{ "name": "approval", "value": { … } }` to a job. Answers 202, or `conflict` when it has ended |
 | `POST /v1/{site}/events` | Opens the [live stream](#live-stream) |
+| `POST /v1/{site}/notifications` | [Claims notifications or settles leases](#claim-and-acknowledge-notifications) for the signed-in contact |
 | `POST /v1/hooks/{caller}/{event}` | [Incoming call](#incoming-calls) of a system |
 
 ### Request headers and body
@@ -1468,7 +1583,7 @@ POST /v1/customers/operations/case.update HTTP/1.1
 Host: api.example.com
 Origin: https://portal.example.com
 Authorization: Bearer <portal token>
-Portaqor-Client: 1.1.0-rc.2
+Portaqor-Client: 1.1.0
 Idempotency-Key: 5f0d8c1e-2b7a-4c93-a6e1-9d3b7f2c8a40
 Content-Type: application/json
 
@@ -1478,8 +1593,8 @@ Content-Type: application/json
 | Header | Needed | Content |
 | --- | --- | --- |
 | `Authorization` | By contacts | `Bearer` and the token of the portal. Never in the address, a cookie or the body |
-| `Portaqor-Client` | Always | Version of the client. The service accepts 1.1.x, 1.0.x and 0.9.x, including pre-releases |
-| `Idempotency-Key` | For everything that is not `ReadOnly`, also cancel and input | Contacts: 16 to 128 letters, digits, `-` or `_`. Visitors: 32 random bytes as 43 characters of Base64url |
+| `Portaqor-Client` | Always | Version of the client. The service accepts 1.1.x and 1.0.x, including pre-releases |
+| `Idempotency-Key` | For operations that write and for job start, recovery, cancel and input | Contacts: 16 to 128 letters, digits, `-` or `_`. Visitors: 32 random bytes as 43 characters of Base64url |
 | `Portaqor-Job-Key` | By visitors, for their job | The idempotency key that started the job. It opens only this job, and never together with a token |
 | `Portaqor-Info` | No | [Declared fields](#context) as a JSON object of texts, at most 2 KB. Characters beyond ASCII as `\uXXXX` |
 
@@ -1502,6 +1617,10 @@ Generate one `Idempotency-Key` for each intended change. If the connection drops
 with the same key, fields and file. A write can finish after the page disconnects. A fresh key would let
 the handler run again.
 
+For uploads, keep the same file name and bytes on a retry. Operations that read the full file and jobs
+registered with `Public` compare the file bytes. Renaming a file alone can return the original result.
+Other jobs also compare the stored file name and reject a different one with `key_reused`.
+
 Portaqor tracks a key per site, contact and operation for [24 hours by default](#database-limits-and-retention).
 For public visitors the random key itself distinguishes requests.
 
@@ -1516,10 +1635,26 @@ For public visitors the random key itself distinguishes requests.
 | Failed or stopped after something could have changed | `outcome_unknown`. Nothing is repeated |
 | Had other content | `key_reused` |
 
-- For a contact, permission is checked before the stored result is given. For a visitor the rule and the bot check do
-  not run again.
+- Portaqor checks a contact's permission before returning a stored result. For public operations and
+  job starts it checks that the contact is still active. Neither contacts nor visitors have to pass
+  the public rule or bot check a second time.
 - On `outcome_unknown`, check the current record and original reference before deciding whether another write is safe.
 - `already_done` has the members of an error: `type`, `title` (`OK`), `status`, `code` and `reference`.
+
+#### Recover a job start
+
+If the page lost the response to `POST /v1/{site}/jobs/{type}`, send `POST /v1/{site}/job-starts/{type}`
+with the same registered job type, the original `Idempotency-Key` and a JSON body of `{}`.
+A signed-in contact sends the portal token. A visitor sends the same starting key in both
+`Idempotency-Key` and `Portaqor-Job-Key`, without a token. Keep these values out of URLs and logs.
+The lookup requires neither the input nor the uploaded file and never starts a job.
+
+The server checks whether the caller can still watch the job. An authorized lookup of a committed
+start returns `200` with `{ "id": "…" }`. A `204` response has no body and means no matching
+start was found for this caller, site and type. The start may still be in progress or its key may have
+expired under [`Retention:RequestKeys`](#database-limits-and-retention), normally after 24 hours.
+Check the outcome before starting new work. The [browser client](../src/client/README.md#resume-a-job)
+uses this lookup for a saved pending start.
 
 ### Errors
 
@@ -1573,7 +1708,10 @@ closes it. The request has not run.
 Keep the most recent event `id` as the stream position. Supply it as `after` on reconnection.
 Without a position, the stream starts at the reader's current position.
 A signed-in page can send empty job and scope lists to follow only contact messages and site broadcasts.
-A visitor follows exactly one job, with its key, and no scope. An allowed visitor job also receives site broadcasts.
+Include `"notices": true` to receive empty wake-up events for active-tab delivery, including on JSON polls.
+Omitting this flag keeps those hints out of live delivery and replay. The browser client sets it automatically
+while at least one view has a nonempty `notifications` list.
+A visitor follows exactly one job, with its key, and no scope. An allowed visitor job also receives `AllTabs` broadcasts.
 The answer is a stream of [server-sent
 events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 
@@ -1585,6 +1723,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
 | `message` | `type`, `scope`, `key`, `data` | A registered message. Contact messages and site broadcasts omit `scope` and `key` |
+| `notice` | `{}` | Check for [pending notifications](#claim-and-acknowledge-notifications). The hint contains no message or audience data |
 | `end` | `reason`: `time`, `permission` or `restart` | The stream ends. Open the next one with the last position |
 
 The server sends an `: alive` comment every 15 seconds and rechecks access about every 30 seconds.
@@ -1608,6 +1747,65 @@ If a proxy buffers the stream, send `Accept: application/json` for an immediate 
   "refused": []
 }
 ```
+
+### Claim and acknowledge notifications
+
+Send `POST /v1/{site}/notifications` with the signed-in contact's portal token and the
+[usual JSON headers](#request-headers-and-body). A visitor job key cannot claim a notification.
+Only claim while the page is visible and focused. Check when the stream is ready, on a `notice` hint
+and on return to the page. Check periodically as well, since the hint can fall outside stream history.
+
+```json
+{
+  "subscriptions": [
+    { "type": "inbox.reminder" },
+    { "type": "review.due", "scope": "case", "key": "0197a3c2-77d0-7e02-b1c4-90e5d2a8f613" }
+  ]
+}
+```
+
+List at most 50 subscriptions. Give the registered type name, plus both `scope` and `key` for a scoped
+notification. The server ignores unmatched combinations and checks the current audience and scope
+permissions before granting a lease. A scope it cannot verify is omitted. Each successful request
+returns `200` with at most eight notifications. An empty `notifications` array means nothing is
+available to this request.
+
+```json
+{
+  "notifications": [
+    {
+      "deliveryId": "0197a3c2-7f02-7d01-81e7-4964ee37e201",
+      "lease": "0197a3c2-8000-7b11-87f0-81d6a11b5421",
+      "type": "inbox.reminder",
+      "data": { "unread": 2 }
+    }
+  ],
+  "leaseSeconds": 30
+}
+```
+
+Scoped items also include `scope` and `key`. A `deliveryId` identifies the notification and can be
+the same for multiple recipients. To recognize a repeated delivery, keep it per site and contact.
+Use the current `lease` UUID for the following requests to the same endpoint. For example, after
+handling the reminder, send this body.
+
+```json
+{ "acknowledge": ["0197a3c2-8000-7b11-87f0-81d6a11b5421"] }
+```
+
+| Optional array | Effect for the current lease on this site and contact |
+| --- | --- |
+| `acknowledge` | Mark handling complete for this contact |
+| `release` | Allow another claim before the lease would expire |
+| `renew` | Extend the lease while a handler is still working |
+
+Use at most 50 nonzero lease UUIDs across the three arrays together, with no duplicates.
+Exceeding either limit or repeating a lease returns `400`.
+The server checks that the contact is active and settles leases before claiming more work.
+Omit `subscriptions` to settle leases only. An expired, released or acknowledged lease cannot
+affect a new claim. If a response is lost, the lease can expire and the same notification
+can return with a new lease. Check for duplicate effects in the application. Notifications expire
+independently of stream replay, after 24 hours by default.
 
 ## Large answers
 

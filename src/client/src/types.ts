@@ -1,6 +1,13 @@
 import type { PortaqorError } from './errors.ts';
 import type { Job } from './job.ts';
 
+// Workers that import the notification helper have no DOM Storage declaration.
+interface JobStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
 /** Settings of {@link createClient}. */
 export interface ClientOptions {
   /** Address of Portaqor, for example `https://api.example.com`. */
@@ -12,8 +19,26 @@ export interface ClientOptions {
    * Leave it out on a page for visitors who are not signed in: the client then never asks for a token.
    */
   clientId?: string | undefined;
+  /** Supply a Power Pages token from a trusted host instead of the local portal endpoint. Requires clientId. */
+  tokenProvider?: ((request: TokenRequest) => Promise<string | null>) | undefined;
+  /** Isolate sign-in checks and saved jobs for apps sharing one API, site and client ID. Use a stable, non-secret app name. */
+  sessionScope?: string | undefined;
   /** Additional information that the server has declared, such as page or language. At most 2 KB. */
   information?: Readonly<Record<string, string>> | undefined;
+  /** Opt in to resuming named jobs in this tab after reload. By default handles stay in memory. */
+  jobStorage?: (() => JobStorage) | undefined;
+  /** The tab could not store jobs, or saved data was corrupt. The job still runs. */
+  onStorageError?: (error: PortaqorError) => void;
+}
+
+/** Request to the host's token provider. Return null if signed out and throw on a temporary failure. */
+export interface TokenRequest {
+  /** The audience configured for this Power Pages site. */
+  clientId: string;
+  /** Stop when the client ends or the token request expires. */
+  signal: AbortSignal;
+  /** Recheck the session and obtain a fresh token, including after a server refusal. */
+  forceRefresh: boolean;
 }
 
 /** Options of every call. */
@@ -90,6 +115,11 @@ export interface Scope {
 export interface Topics {
   /** Keep receiving contact messages and site broadcasts even without jobs or scopes. Signed-in pages only. */
   messages?: boolean | undefined;
+  /**
+   * A nonempty list filters all messages by type and claims matching OneActiveTab notifications
+   * while visible and focused. Requires a signed-in client and an onMessage handler.
+   */
+  notifications?: readonly string[] | undefined;
   /** Jobs, as IDs or as {@link Job}. A visitor's job must be a {@link Job} with its key, and followed alone. */
   jobs?: readonly (string | Job)[] | undefined;
   /** Scopes, at most 50 topics for a whole page together with the jobs, unless the server is set otherwise. */
@@ -112,6 +142,8 @@ export interface StateChange extends Change {
 
 /** A message that the consumer's server code has sent. It can arrive twice. */
 export interface Message<TData = unknown> {
+  /** Stable across delivery attempts of a OneActiveTab notification. Absent for ordinary messages. */
+  deliveryId?: string;
   /** Registered name of the message type. */
   type: string;
   /** Name of the scope, absent for contact messages and site broadcasts. */
@@ -131,7 +163,7 @@ export type RefusedTopic = { job: string } | Scope;
  */
 export type LiveMode = 'connecting' | 'live' | 'polling' | 'paused';
 
-/** Functions of the page that {@link Client.follow} calls. All are optional. */
+/** Functions of the page that {@link Client.follow} calls. Only notification subscriptions require onMessage. */
 export interface FollowHandlers {
   /** Every later change will arrive. Read the current state of the scopes now. */
   onReady?: () => void;
@@ -143,7 +175,7 @@ export interface FollowHandlers {
   onChanged?: (change: Change) => void;
   /** Temporary shared state has changed. */
   onState?: (change: StateChange) => void;
-  /** A message of the consumer's server code. */
+  /** Return a promise for asynchronous handling. Only successful OneActiveTab deliveries are acknowledged. */
   onMessage?: (message: Message) => void;
   /** The way in which updates arrive has changed. */
   onMode?: (mode: LiveMode) => void;
@@ -157,4 +189,37 @@ export interface FollowHandlers {
 export interface Subscription {
   /** Stops it. No handler is called afterwards. */
   close(): void;
+}
+
+/** One screen's work. Each view shares the client but has its own lifecycle. */
+export interface View extends Subscription {
+  /** Aborted on close, refusal, session loss or cancellation by the parent. */
+  readonly signal: AbortSignal;
+  /** Request a fresh read. Repeated requests during a read share a single follow-up read. */
+  refresh(): void;
+  /** Concurrent submits under one name share the first promise. Use one result type per name. */
+  once<T>(name: string, work: (signal: AbortSignal) => Promise<T>): Promise<T>;
+}
+
+/** A mounted view needs every requested topic. Any refusal ends the view. */
+export interface MountOptions<T> extends FollowHandlers {
+  /** Unmount the view when this signal is aborted. */
+  signal?: AbortSignal | undefined;
+  /** Read application data on ready, change, reset and explicit refresh. Pass the signal to the call. */
+  read?: (signal: AbortSignal) => Promise<T>;
+  /** Reads arrive in order, never after close. */
+  onData?: (value: T) => void;
+  /**
+   * Deduplicate ordinary messages by the last 256 distinct keys in this view. Return undefined for unkeyed messages.
+   * OneActiveTab notifications use deliveryId automatically after a successful callback.
+   */
+  messageKey?: (message: Message) => string | undefined;
+  /** Read failures and any refusals or terminal errors without their own handlers. */
+  onError?: (error: unknown) => void;
+}
+
+/** Options of a new job. */
+export interface JobOptions extends WorkOptions {
+  /** Save the handle under this name for resumeJob. Nothing is saved by default. */
+  remember?: string | undefined;
 }

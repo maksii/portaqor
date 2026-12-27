@@ -50,6 +50,21 @@ public abstract class TemporaryFileTests(PostgresFixture postgres) : IAsyncLifet
     }
 
     [Fact]
+    public async Task An_opened_file_cannot_be_reopened_after_expiry_even_before_the_sweep()
+    {
+        await using var files = Create();
+        var stored = await StoreAsync(files, 10);
+        var job = await files.AttachAsync(stored.Id);
+        var file = await files.Incoming.OpenAsync(files.JobCall(job), stored.Id, Token);
+
+        await files.EndJobAsync(job);
+
+        await Assert.ThrowsAsync<PermanentJobException>(() => file.OpenReadAsync(Token));
+        await files.Temporary.SweepAsync(Token);
+        await AssertNothingIsLeftAsync(files);
+    }
+
+    [Fact]
     public async Task An_empty_file_is_a_file()
     {
         await using var files = Create();
@@ -307,6 +322,21 @@ public abstract class TemporaryFileTests(PostgresFixture postgres) : IAsyncLifet
                 () => files.Incoming.ReceiveAsync(files.Call(Contact), rule, "a.pdf", null, new MemoryStream(body), Token))).Code);
             await AssertNothingIsLeftAsync(files);
         }
+    }
+
+    [Fact]
+    public async Task A_file_that_expires_during_scanning_is_refused_and_removed()
+    {
+        await using var files = Create(new TestScanner(async (_, _) =>
+        {
+            await Database.ExecuteAsync("UPDATE portaqor.temporary_file SET delete_after = now()");
+            return true;
+        }));
+
+        var refusal = await Assert.ThrowsAsync<PortaqorException>(() => StoreAsync(files, 10));
+
+        Assert.Equal(ErrorCode.Unavailable, refusal.Code);
+        await AssertNothingIsLeftAsync(files);
     }
 
     [Fact]

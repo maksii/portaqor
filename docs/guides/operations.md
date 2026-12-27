@@ -43,12 +43,14 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 
 ## The staff page
 
-[Add it to your host](installation.md#12-the-staff-page), then open `/admin` and sign in with Entra ID.
+[Add the staff page to your host](installation.md#12-the-staff-page), then open `/admin` and sign in with
+Entra ID. Both `Portaqor Viewer` and `Portaqor Admin` can inspect jobs and the dashboard. Only a
+confirmed `Portaqor Admin` can make changes.
 
 | Page | What it shows and does |
 | --- | --- |
-| Overview | Warnings, queue, connections, instances, refused calls |
-| Jobs | Filter by job ID, state, type, contact or reference. Open a job for its worker, progress, steps, log and audit |
+| [Overview](#read-the-dashboard) | Service health, traffic, queue delays and recommended checks |
+| [Jobs](#follow-a-job) | Filter by job ID, state, type, contact or reference |
 | Schedules | Next and last runs. An Admin can run one now |
 | Problems, Find a reference | Denied and failed calls, and everything with one reference |
 | Audit | Who did what |
@@ -56,8 +58,49 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 | Temporary data | Temporary files and events for pages |
 | Detailed logging | Switch it on and off |
 
-Both staff roles can inspect jobs. Only a confirmed `Portaqor Admin` can make changes.
-Read the warnings on Overview after every start.
+After startup, check **Notices** on **Overview** for each instance. If work is paused, follow the
+[recovery steps](backup-and-restore.md#after-a-restore) before releasing any group of jobs.
+
+### Read the dashboard
+
+On **Overview**, filter by environment or site. Follow the links under **What to check** to investigate
+without changing anything.
+
+- **Action needed** flags a failed dependency check, an unsupported job version or a paused webhook receiver.
+- **Needs review** covers notices, paused work and warnings. If ready jobs are waiting and all slots are
+  busy, check [Dataverse limits](../performance.md#size-your-deployment) before adding workers.
+
+For a 5xx in the last five minutes, select **Recent server errors** to open **Problems** and
+[trace the reference](#logs-and-the-reference-number).
+
+![Activity flow on api-1. Of 337 portal requests, six returned server errors. All 337 used Dataverse and external services, and 176 used PostgreSQL.](../images/overview-flow.webp)
+
+If a job stalls, select **Compare instances** under **Connections** and check **Last seen** for each
+worker. In the [desktop screenshot](../images/overview-desktop.webp) and
+[mobile screenshot](../images/overview-mobile.webp) of the sample dashboard, `api-1` can reach Dataverse
+while `worker-1` reports it unavailable.
+
+| Measure | What it counts |
+| --- | --- |
+| Active contacts | Each signed-in contact with an open stream on this instance counts once per site across tabs. **Live connections** counts every stream, including visitors. |
+| Activity flow | A request counts once on each branch where it spent time outside authorization. Highlights show traffic this minute. |
+| Request history | Completed portal calls include event polls, notification requests and 4xx or 5xx responses. Totals and averages exclude event streams, disconnects and refusals before sign-in. |
+| Job attempts | Completed attempts on this instance, including retries, incoming events and webhook deliveries. They count separately from requests. |
+| Jobs | Running, queued and waiting jobs across instances. Queue wait starts when an attempt is due. |
+| Refused requests | Refusals before sign-in and rejected incoming events across instances. The top 100 groups by site and reason cover the current UTC hour and the previous 23 hours. |
+
+Flow and history cover up to 30 minutes on the serving instance. The first and current minutes can be
+partial. Restarts clear the counts. A load balancer can switch instances between refreshes.
+Use [metrics and alerts](#metrics-and-alerts) for longer trends across instances.
+
+**Capacity** covers all sites. Streams are local. Worker slots, file slots and database size span the
+deployment. Dependency checks cover all environments. Instances report about every 15 seconds and reuse
+dashboard queries and checks for up to five seconds.
+
+With JavaScript, the visible page refreshes every 10 seconds. Updates go **On hold** while you select text,
+focus a dashboard link or read **Minute breakdown**. Use **Pause updates** to freeze the view and
+**Refresh now** for one update. **Stale** means a refresh failed. Check the **Updated** time.
+**Session ended** clears the figures.
 
 ### Follow a job
 
@@ -84,7 +127,7 @@ Read the warnings on Overview after every start.
   requires an opted-in job such as the sample `case.checklist`, the current job version and an eligible
   successful or failed run. The service checks access again. A job can have only one direct resubmission.
   Follow **Original job** or **Resubmitted as** between the two pages. Both job audits show the single
-  resubmission entry, which names the administrator and links to the new job. It uses the original
+  resubmission entry, which shows the administrator's Entra object ID and links to the new job. It uses the original
   reference. You can find it by either reference while both jobs are retained.
 
 On **Schedules**, **Run now** adds a run between scheduled times. Check the last job first. The
@@ -150,5 +193,11 @@ Allow 10 seconds for health checks and several consecutive failures before resta
 | An external service | Calls that need it answer 503, jobs wait |
 | A webhook receiver | Retried for three days, then failed. A receiver that keeps failing is paused |
 | One instance | Jobs continue on another, pages reconnect |
+
+[Notifications for one active tab](live-updates.md#notify-one-active-tab) use the same PostgreSQL
+database on every instance. A replacement instance can use the existing receipts. Until PostgreSQL
+is reachable, pages cannot claim, renew or acknowledge. A lost acknowledgement or a failover that loses
+recent commits can cause another delivery. An offline page can claim only while the notification is
+still retained. Keep important deadlines and decisions in the application's records.
 
 See [host commands and health responses](../contracts.md#commands-and-health) and [troubleshooting](troubleshooting.md).

@@ -47,6 +47,19 @@ public sealed class AuditTrailTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_outcome_after_erasure_cannot_restore_the_contacts_notes()
+    {
+        var entry = Entry();
+        await StoreAsync(work => _audit.AddIntention(work, entry));
+        await _database.ExecuteAsync("UPDATE portaqor.audit_entry SET erased_at = now(), contact_id = NULL, record_id = NULL, detail = NULL");
+
+        await StoreAsync(work => _audit.AddOutcome(work, entry.Id, AuditOutcome.Succeeded, ["personal note"]));
+
+        Assert.Equal(AuditOutcome.Succeeded, await _database.ScalarAsync<string>("SELECT outcome FROM portaqor.audit_entry"));
+        Assert.Null(await _database.ScalarAsync<string>("SELECT detail::text FROM portaqor.audit_entry"));
+    }
+
+    [Fact]
     public async Task An_intention_without_outcome_is_unknown_after_its_time()
     {
         var entry = Entry() with { Due = TimeSpan.FromSeconds(-1) };

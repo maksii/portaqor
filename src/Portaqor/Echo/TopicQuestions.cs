@@ -9,16 +9,33 @@ using Portaqor.Traverse;
 namespace Portaqor.Echo;
 
 /// <summary>The answer about one topic, with its address when it is allowed.</summary>
-internal readonly record struct TopicAnswer(ScopeAnswer Answer, string? Address, string? Broadcast = null)
+internal readonly record struct TopicAnswer(ScopeAnswer Answer, string? Address, string? Broadcast = null, string? Audience = null, string[]? Roles = null)
 {
     // A broadcast follows exactly the same grant, hold, replay and revocation as the underlying permission.
-    public string[] Addresses => Broadcast is null ? [Address!] : [Address!, Broadcast];
+    public string[] Addresses => (Broadcast, Audience) switch
+    {
+        (null, null) => [Address!],
+        ({ } broadcast, { } audience) => [Address!, broadcast, audience],
+        _ => [Address!, (Broadcast ?? Audience)!],
+    };
 }
 
 /// <summary>Asks who may follow what, for the opening of a stream, for a question without a stream, and every 30 seconds. Singleton.</summary>
 internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Registrations registrations, IRedactor redactor, ILogger<TopicQuestions> logger)
 {
-    private readonly bool _broadcasts = registrations.Messages.Values.Any(message => message.IsBroadcast);
+    private readonly bool _broadcasts = registrations.Messages.Values.Any(message => message.IsBroadcast && message.Delivery is LiveDelivery.AllTabs);
+    private readonly bool _audiences = registrations.Messages.Values.Any(message => message.Scopes.Count == 0 && (!message.IsBroadcast || message.Delivery is LiveDelivery.OneActiveTab));
+    private readonly HashSet<string> _audienceScopes = registrations.Messages.Values.SelectMany(message => message.Scopes).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>A scoped audience has its own hold position. A temporary contact lookup failure must not hold ordinary scope events.</summary>
+    public IEnumerable<FollowedTopic> TopicsOf(IEnumerable<Question> questions)
+    {
+        foreach (var question in questions)
+        {
+            yield return new FollowedTopic(question);
+            if (question.Scope is { } scope && _audienceScopes.Contains(scope.Name)) yield return new FollowedTopic(question) { IsAudience = true };
+        }
+    }
 
     /// <summary>Together with the time between two checks this is the promise that access ends within 60 seconds.</summary>
     private static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
@@ -87,7 +104,8 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
     {
         var decision = await access.DecideAsync(new AccessRequest { Call = call, Rules = SignedIn, MaxAge = MaxAge }, cancellationToken);
         return [new TopicAnswer(decision.IsAllowed ? ScopeAnswer.Allowed : ScopeAnswer.Refused, Topics.Contact(call.Site, call.Originator.ContactId!.Value),
-            _broadcasts ? Topics.Broadcast(call.Site) : null)];
+            _broadcasts ? Topics.Broadcast(call.Site) : null, _audiences ? Topics.Audience(call.Site) : null,
+            decision.IsAllowed && (_audiences || _audienceScopes.Count > 0) ? [.. decision.Authorization.Roles] : null)];
     }
 
     private static string AddressOf(SiteRuntime site, Question question) =>

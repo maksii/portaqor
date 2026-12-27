@@ -6,8 +6,12 @@ same transaction as the result of the request that started it.
 
 ## Start a job from a page
 
-Register a handler and call `.StartableByPages()`. This example checks that the contact can write to the case
-and saves the reason for closing it in a named step.
+Register a handler and call `.StartableByPages()`. The example below defines a new `case.close` job. It
+assumes a text column named `smp_closereason` on `smp_case`. The job checks that the contact can write to
+the case and saves the reason for closing it in a named step.
+
+To try a job in the [local sample](try.md) without adding a column or handler, use
+[`case.checklist`](../../samples/Sample.Host/Cases/CaseModule.cs) with `{ caseId, checks: 2, seconds: 1 }`.
 
 ```csharp
 p.Job<CloseCase, None>("case.close")
@@ -39,6 +43,24 @@ Starting the job gives the page a handle. `finished` reports progress and waits 
 Save `job.id` to reopen it later with `portaqor.job(id)`. A .NET handler can also start a job with
 [`context.Jobs.StartAsync`](../contracts.md#jobs).
 
+If a page can reload before it gets the job ID, opt in to [named job storage](../../src/client/README.md#resume-a-job)
+with `jobStorage`. Start the job with `{ remember: 'close' }` and call `await portaqor.resumeJob('close')`
+when the page loads. For a pending start the client [looks up the original key](../contracts.md#recover-a-job-start)
+without submitting the input or file again. Recovery depends on the saved key and its retention period.
+Pass a callback to distinguish a pending start from an empty slot.
+
+```js
+let pending = false;
+const restored = await portaqor.resumeJob('close', () => { pending = true; });
+if (restored) showProgress(await restored.state());
+else if (pending) showWaitingForConfirmation();
+```
+
+While confirmation is pending, keep the submit button disabled and retry the lookup with a delay.
+The [case board](../../samples/browser/case-board.js) shows how to stop retrying on unmount.
+An empty result does not prove that the original start failed. Check the business record before
+forgetting an unresolved start or submitting another job.
+
 ## Schedule a job
 
 Queue a report at 08:00 on weekdays in Berlin. Use the scheduled time to choose the reporting date so a
@@ -64,6 +86,10 @@ p.Schedule("weekday-report", "0 8 * * MON-FRI", "Europe/Berlin")
 
 public sealed record ReportDate(DateOnly Day);
 ```
+
+For a job that works on one record, include its ID in the scheduled input and use
+`OnRecord("smp_case", input => input.CaseId, Privilege.Read)`. The scheduler saves the row
+when it queues the job, before the worker runs any custom access checks.
 
 ### Missed runs
 
@@ -93,6 +119,49 @@ expression and time zone keeps the next due time. The first site in [`OnSites`](
 owns the schedule. Keep it first across deployments. Changing the owner creates a different schedule, so stop the
 old workers and finish outstanding runs before switching.
 
+### Notify case managers on a schedule
+
+This example sends a weekday reminder to the `Case Manager` and `Supervisor` web roles on the
+`customers` site. Use the exact web role names from your portal. A stream matching both roles receives
+one message. The page can use it to reload the contact's pending cases through an authorized operation.
+
+```csharp
+p.Message<CaseReminder>("case.deadline");
+p.Job<None, None>("case.remind")
+    .WithoutRecord("Remind managers to review upcoming deadlines.")
+    .Allow(Rule.Systems())
+    .OnSites("customers")
+    .Handle(async (context, _, cancel) =>
+    {
+        var audience = new LiveAudience(roles: ["Case Manager", "Supervisor"]);
+        await context.StepAsync("notify", (_, stop) => context.Live.SendAsync(
+            audience, new CaseReminder("Review upcoming case deadlines."), stop), cancel);
+        return None.Value;
+    });
+p.Schedule("case-reminders", "0 9 * * MON-FRI", "Europe/Berlin")
+    .OnSites("customers")
+    .Starts("case.remind", None.Value);
+
+public sealed record CaseReminder(string Text);
+```
+
+For a reminder about one person's pending work, use `new LiveAudience(contacts: [assigneeId])` with
+the contact ID from a trusted lookup. Combining roles and contacts reaches anyone matching either.
+Keep sensitive case details out of the notice. Default [live updates](live-updates.md) reach connected streams
+and support short reconnects. For a reminder that can wait for the next visit, register
+`p.Message<CaseReminder>("case.deadline", LiveDelivery.OneActiveTab)` instead and
+[subscribe to the type](live-updates.md#notify-one-active-tab). Keep pending work in your application
+so the page can still load it after the reminder expires.
+
+Portaqor stores the message and any child jobs started in the same step together with the step result.
+A retry skips a saved step. A new scheduled occurrence or a manual run can send a new notice.
+
+For jobs started by [incoming events](integrations.md) or schedules, the job's first site must still
+belong to the caller or schedule. Updated workers use only sites allowed both when the job was queued
+and by the current registrations. A child job can narrow that set with `OnSites`. Jobs stored before
+Portaqor recorded their sites use the current registrations. Older workers ignore the saved sites,
+so finish the [upgrade](upgrade.md) before relying on these restrictions.
+
 ## Write a safe handler
 
 Workers can run your handler more than once. After a restart, retry or wait, execution begins at the top.
@@ -119,7 +188,7 @@ See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays 
 
 | Staff action | When to use it | What carries over |
 | --- | --- | --- |
-| **Retry failed job** | You fixed the cause of a failure | Same job ID, input and saved steps |
+| **Retry failed job** | You fixed the cause of a [retryable failure](operations.md#intervene-in-a-job) | Same job ID, input and saved steps |
 | **Resubmit as new job** | You can safely repeat all the work, such as rebuilding a report | Same input and contact, new ID and step keys. Previous answers stay with the original job |
 
 Add `.Resubmittable()` before `.Handle(...)` to offer the second action to staff.
@@ -137,9 +206,16 @@ host from requeuing an original that already has a replacement.
 A signed-out visitor needs the [job key](../contracts.md#http-api) to open the job. By default the key expires
 one day after the job ends. Keep it out of URLs and logs.
 
-The public rule runs only when the job starts. After that, `context.List` on a public `OnList` job returns
-no rows and raises no error. Use `OnRecord` or filter every row yourself if you use `context.AsApplication`,
-which bypasses the contact's permissions.
+When a visitor or signed-in contact starts a public job, Portaqor checks the public rule only once.
+The contact must stay active. On these jobs, `context.List` returns no rows and raises no error.
+Use `OnRecord` or filter every row yourself if you use `context.AsApplication`, which bypasses the
+contact's permissions. When a system or schedule starts the same job, the worker checks its rule
+before every attempt and while the job runs.
+
+Use a new job name when adding or removing `Public`. Keep the old registration until those jobs
+finish and their results are no longer needed. Updated workers and APIs reject a visitor's job if
+the registration no longer accepts visitors. For contact jobs they compare the saved `Public`
+setting with the current one. Older contact jobs have no saved setting and use the current registration.
 
 ## Limits
 

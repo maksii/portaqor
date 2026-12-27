@@ -30,7 +30,7 @@ internal enum CallKind
     /// <summary>An attempt to send an outgoing webhook. No consumer code runs, so there is no context.</summary>
     Webhook,
 
-    /// <summary>A live stream.</summary>
+    /// <summary>A live stream, event poll or notification request.</summary>
     Stream,
 }
 
@@ -82,6 +82,9 @@ internal sealed class CallState
 
     /// <summary>The sender left the service waiting for the body, or broke it off.</summary>
     public bool IsBodyUnsent { get; set; }
+
+    /// <summary>True once the call starts serving events, so the stream's lifetime is excluded from response times.</summary>
+    public bool IsEventStream { get; set; }
 
     /// <summary>What is known from the beginning.</summary>
     public CallStart Start { get; }
@@ -211,13 +214,22 @@ internal sealed class CallState
         return _factory.Dataverse.CreateApplication(this, reason);
     }
 
+    /// <summary>Checks share the handler's effects and request budget, but can run before any access was granted.</summary>
+    public void BeginDataverseEffect(string what)
+    {
+        if (IsCheck) throw new InvalidOperationException($"An access check can only read Dataverse. Move the {what} to the authorized handler.");
+        Effects.Begin(what);
+    }
+
     public void AddAuditNote(string text)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         lock (_auditNotes)
         {
-            // The audit is not a place for documents.
-            if (_auditNotes.Count < 20) _auditNotes.Add(text.Length > 500 ? text[..500] : text);
+            if (_auditNotes.Count >= 20) return;
+            // After a cut the audit writer could no longer recognize a configured secret spanning the boundary.
+            var clean = _factory.Redactor?.Redact(text) ?? text;
+            _auditNotes.Add(clean.Length > 500 ? clean[..(char.IsHighSurrogate(clean[499]) ? 499 : 500)] : clean);
         }
     }
 

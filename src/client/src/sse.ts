@@ -8,6 +8,7 @@ export interface StreamEvent {
 /** Splits a stream of text into events, as the HTML standard defines them. Comments and unknown fields are skipped. */
 export class EventParser {
   #rest = '';
+  #endedWithCR = false;
   #id: string | undefined;
   #event = '';
   #data: string[] = [];
@@ -15,18 +16,24 @@ export class EventParser {
   /** Takes the next piece, cut anywhere, and returns the events it completes. */
   push(text: string): StreamEvent[] {
     const events: StreamEvent[] = [];
-    const buffered = this.#rest + text;
-    // A carriage return at the very end may be the first half of a line break, so it waits for the next piece.
-    const lines = buffered.split(/\r\n|\n|\r(?!$)/);
+    if (!text) return events;
+    // A bare CR ends a line immediately. Swallow the LF if the next piece completes a CRLF.
+    if (this.#endedWithCR && text.startsWith('\n')) text = text.slice(1);
+    this.#endedWithCR = text.endsWith('\r');
+    // Split only the new text. A long line may arrive in hundreds of pieces.
+    const lines = text.split(/\r\n|\n|\r/);
+    if (this.#rest) lines[0] = this.#rest + lines[0];
     this.#rest = lines.pop() ?? '';
     for (const line of lines) {
       if (line !== '') {
         this.#field(line);
-      } else if (this.#data.length > 0) {
-        events.push({ id: this.#id, event: this.#event, data: this.#data.join('\n') });
-        this.#clear();
       } else {
-        this.#clear();
+        if (this.#data.length > 0) {
+          events.push({ id: this.#id, event: this.#event, data: this.#data.join('\n') });
+        }
+        this.#id = undefined;
+        this.#event = '';
+        this.#data.length = 0;
       }
     }
     return events;
@@ -43,11 +50,5 @@ export class EventParser {
     } else if (name === 'data') {
       this.#data.push(value);
     }
-  }
-
-  #clear(): void {
-    this.#id = undefined;
-    this.#event = '';
-    this.#data = [];
   }
 }

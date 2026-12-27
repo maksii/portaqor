@@ -5,7 +5,7 @@ import { times } from '../../src/time.ts';
 import { Fake } from '../fake-server.ts';
 
 const events = new EventTarget();
-export const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+export const page = Object.assign(new EventTarget(), { visibilityState: 'visible', hasFocus: () => true });
 /** Errors that the browser would show in its console. */
 export const reported: unknown[] = [];
 
@@ -66,4 +66,9 @@ export async function until(condition: () => unknown, what = condition.toString(
 
 export function wait(milliseconds: number): Promise<void> {
   return new Promise(done => setTimeout(done, milliseconds));
+}
+
+/** Simulate a browser saving or restoring the page without unloading its JavaScript. */
+export function navigation(type: 'pagehide' | 'pageshow', persisted = true): void {
+  events.dispatchEvent(Object.assign(new Event(type), { persisted }));
 }

@@ -42,6 +42,127 @@ scope access and rechecks about every 30 seconds. For changes made outside your 
 You can also [send messages and keep shared state](../contracts.md#live-updates), such as who is typing.
 Treat that state as a hint. It gives no access rights and doesn't lock the row.
 
+## Notify contacts and web roles
+
+Register one message type for a site notice and another for a case page.
+
+```csharp
+p.Message<Deadline>("case.deadline");
+p.Message<Editing>("case.editing", "case");
+
+public sealed record Deadline(DateTimeOffset Due);
+public sealed record Editing(int Editors);
+```
+
+Pass `context.Live` from an authorized handler and choose recipients from trusted application data. A message can target
+up to 64 exact web role names, up to 256 contact IDs, or both. Include the audience in the 64 KB message budget.
+
+```csharp
+public static class CaseNotifications
+{
+    public static Task RemindAsync(ILive live, Guid ownerId, DateTimeOffset due, CancellationToken cancel)
+    {
+        var reviewers = new LiveAudience(roles: ["Case Manager", "Reviewer"], contacts: [ownerId]);
+        return live.SendAsync(reviewers, new Deadline(due), cancel);
+    }
+
+    public static Task NotifyOwnerAsync(ILive live, Guid ownerId, Guid caseId, int editors, CancellationToken cancel)
+    {
+        var owner = new LiveAudience(contacts: [ownerId]);
+        return live.SendAsync("case", caseId, owner, new Editing(editors), cancel);
+    }
+}
+```
+
+The deadline reaches each matching signed-in stream once, even if the owner holds both roles.
+Each open tab has its own stream. The editing notice reaches only the owner's tabs following this case
+with permission to see it. Omit `owner` in the second call to notify everyone following the case.
+Use [presence](presence.md) to count distinct contacts on a form.
+
+The server checks the sender's access to the case and the subscribers' access independently.
+Visitors cannot send or receive audience messages. Even for a shared scope, a targeted message stays
+on the sending sites. Role names are case-sensitive and must identify a single role on that site.
+The browser receives an ordinary `onMessage` event without the contact list or web role names.
+
+Live delivery uses the regular access rechecks. Reconnects and polling use the recipient's current
+permissions, so someone who gains a role can receive a retained notice during replay. Keep sensitive
+details behind a read operation. A retry or reconnect can repeat an event. Include a stable application
+ID in the message when displaying it twice would matter.
+
+Upgrade every instance, including workers and staff tools, before sending to audiences.
+Older versions cannot deliver these events or handle the recipient list during contact export and erasure.
+
+## Notify one active tab
+
+Use the default `LiveDelivery.AllTabs` to keep every open view up to date. Use `LiveDelivery.OneActiveTab`
+for a reminder that should appear in one focused tab per signed-in contact on a site, even when the
+contact has several devices. Select the delivery mode when you register the message.
+
+```csharp
+p.Message<ReviewDue>("review.due", LiveDelivery.OneActiveTab, "case");
+p.Message<InboxReminder>("inbox.reminder", LiveDelivery.OneActiveTab);
+p.Broadcast<OfficeClosure>("office.closure", LiveDelivery.OneActiveTab);
+
+public sealed record ReviewDue(DateTimeOffset Due);
+public sealed record InboxReminder(int Unread);
+public sealed record OfficeClosure(DateTimeOffset StartsAt);
+```
+
+Use the same send methods as above. For example, an authorized handler can call
+`await context.Live.SendAsync("case", caseId, reviewers, new ReviewDue(due), cancel)`.
+Omit `reviewers` to reach any authorized subscriber to that case. Use `SendToContactAsync` or an audience
+for `InboxReminder` and `BroadcastAsync` for `OfficeClosure`. A broadcast in this mode reaches signed-in
+contacts only. Visitors following a public job can still receive ordinary broadcasts.
+
+Opt in to each type on the pages where the reminder makes sense. Use `notifications` with `follow`
+or [`mount`](browser-integration.md). Here `showReminder` updates the page and returns a promise that
+resolves when the update finishes.
+
+```js
+portaqor.follow({
+  scopes: [{ name: 'case', key: caseId }],
+  notifications: ['review.due', 'inbox.reminder', 'office.closure']
+}, {
+  async onMessage(message) {
+    if (message.deliveryId) await showReminder(message.deliveryId, message.type, message.data);
+  }
+});
+```
+
+The contact must still qualify for the audience and have access to the case when the page claims
+`review.due`. A role gained after the send can qualify while the notification is retained.
+`inbox.reminder` and `office.closure` need no case scope. A `notifications` list also filters ordinary
+`AllTabs` messages by type for this view. For example, use a separate subscription for `case.editing`
+if the form also needs those messages. This lets two forms on one page listen for different types.
+Each distinct matching handler in the client runs once for the delivery attempt.
+
+- **While away.** A hidden, unfocused or offline page does not claim new notifications. On return,
+  the client checks for pending notifications after the live connection is ready. It checks again
+  on a `notice` hint and about every 30 seconds while eligible. The default window is 24 hours
+  from the send, even if the event has expired from the stream. Set
+  [`Retention:Notifications`](../contracts.md#database-limits-and-retention) to change it.
+- **During delivery.** The server grants one 30-second lease per notification and contact on a site.
+  The client renews it while handling the notification in a visible, focused tab and acknowledges it after all matching
+  callbacks succeed. A rejected promise releases it for retry. The client remembers the last 256
+  successful deliveries per handler in memory. That history does not survive reloading the page.
+- **Slow handlers.** The client claims up to eight notifications per request and handles at most 32
+  at once. It continues to renew and acknowledge existing work while waiting for capacity. Give
+  external calls a timeout so an unresponsive service cannot occupy every slot. Independent jobs,
+  live updates and calls can continue during that wait.
+- **After an interruption.** A closed tab, lost acknowledgement or failed renewal can lead to another
+  delivery. Use the site, contact and `deliveryId` together to recognize a retry across tabs and devices.
+  For business actions, make the operation safe to repeat and give it a business key that also
+  covers separate sends.
+  Delivery cannot guarantee that an action happens exactly once or that a person read a reminder.
+
+The [sample case board](../../samples/browser/case-board.js) combines both modes. A comment refreshes
+every open board. **Request review** shows a banner on one active board per eligible contact.
+The [backend](../../samples/Sample.Host/Integration/Notifications.cs) requires the sender to have
+the **Notice Publisher** role and read access to that case.
+
+[Upgrade the hosts and browser client](upgrade.md#check-compatibility) before enabling this mode.
+For another client, see the [notification protocol](../contracts.md#claim-and-acknowledge-notifications).
+
 ## Page visits and maintenance notices
 
 [Try these notices in two windows](try.md#notify-other-pages). The
@@ -59,11 +180,16 @@ The notice reports a visit and skips all tabs of the sender. It can't tell you w
 
 **Maintenance.** Only the **Notice Publisher** web role can call `maintenance.announce`. Use `BroadcastAsync` for public information only.
 It reaches connected pages on the caller's site, including visitors following a report with its key. The [shared script](../../samples/environment/pages/sample.js)
-uses `follow({ messages: true }, …)` for signed-in visitors even when they have no rows or jobs. The 0.9 preview client
-requires a topic, so the sample follows a signed-in page scope or reuses a visible case scope with that client.
+uses `follow({ messages: true }, …)` for signed-in visitors even when they have no rows or jobs.
 The [public page](../../samples/environment/pages/sample-status.js) listens for progress and notices on the same subscription
 only during the report. **Notice sent** confirms publication. A reconnect can replay a missed notice,
 but the sample hides it if maintenance has already started.
+
+**Upgrading from 1.0.0.** [Upgrade every API instance](upgrade.md#check-compatibility) before enabling visits and
+maintenance notices. The 1.0.0 server has no handlers for them. The 1.0.0 browser client can still receive messages
+from the upgraded server when following a scope or job. The sample uses the signed-in `page` scope with key `notices`
+or reuses a visible case scope to stay within the topic limit. For public reports it uses `follow({ jobs: [job] }, …)`
+with `onJob` and `onMessage`. Message-only subscriptions and the `onMessage` option on `job.finished` require client 1.1.
 
 The [header](../../samples/environment/pages/header.html) gets the current UTC time from Liquid on each page load.
 The script adds elapsed time since navigation, so changing the device clock won't hide a warning or revive an expired one.
@@ -86,6 +212,8 @@ node tests/browser/run.mjs notifications.spec.mjs
 - Leave room for reconnects. If three instances each serve 5,000 streams and one stops, the other two are already full.
 - A visitor can follow one job, with its key.
 - After more than 10 minutes away or too many missed events, expect `reset`. Read the current state again.
+  The new client also refreshes on [return from suspension](../../src/client/README.md#tabs-browsers-and-long-absences)
+  when the server can still replay events.
 - Budget for the periodic Dataverse access check per contact, even on an idle page. It counts against your [request limits](https://learn.microsoft.com/power-apps/developer/data-platform/api-limits).
 
 The settings are under [`Live`](../contracts.md#workers-live-updates-and-files).

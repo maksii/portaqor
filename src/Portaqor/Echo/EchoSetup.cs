@@ -15,9 +15,13 @@ internal static class EchoSetup
         services.AddSingleton<LiveStreams>();
         services.AddSingleton<TopicQuestions>();
         services.AddSingleton<IEndpointModule, EventsEndpoint>();
+        services.AddSingleton<IEndpointModule, NotificationsEndpoint>();
+        services.AddSingleton<NotificationStore>();
+        services.AddSingleton<IRetentionTask>(services => services.GetRequiredService<NotificationStore>());
         services.AddSingleton<IRetentionTask, EventRetention>();
         services.AddSingleton<IRetentionTask, StateSweep>();
         services.AddHostedService<EventReader>();
         services.AddHostedService<StreamWatch>();
+        services.AddHostedService<PresenceWriter>();
     }
 }

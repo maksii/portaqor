@@ -18,6 +18,13 @@
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
     <ProjectReference Include="../Portaqor/Portaqor.csproj" />
   </ItemGroup>
+  <!-- Admin uses Portaqor internals. NuGet normally turns a project reference into a minimum version.
+       Keep the exact version, including any prerelease suffix, and verify the resulting nuspec in eng/Release. -->
+  <Target Name="RequireMatchingPortaqor" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions Condition="'%(Filename)' == 'Portaqor'" ProjectVersion="[%(_ProjectReferencesWithVersions.ProjectVersion)]" />
+    </ItemGroup>
+  </Target>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <EmbeddedResource Include="Assets/**/*" />

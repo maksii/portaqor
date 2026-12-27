@@ -21,7 +21,7 @@ param settings = {
   Portaqor__Admin__ClientId: '00000000-0000-4000-8000-0000000000a3'
   Portaqor__Admin__PublicUrl: 'https://portaqor.contoso.example'
   Portaqor__Admin__Certificate__File: '/keys/staff.pem'
-  // The sample host reads the sign-in of the portals from here; see samples/Sample.Host.
+  // The sample host uses this certificate for data protection. app.bicep sets Sample__SignIn__* separately.
   Sample__DataProtection__CertificateFile: '/keys/data-protection.pem'
 }
 

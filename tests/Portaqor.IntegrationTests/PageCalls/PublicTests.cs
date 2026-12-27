@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
@@ -66,6 +67,12 @@ public sealed class PublicTests(PostgresFixture postgres)
         public TaskCompletionSource? Hold { get; set; }
     }
 
+    public sealed class Once(Counts counts) : IBotCheck
+    {
+        public Task<bool> PassesAsync(string answer, AccessQuestion question, CancellationToken cancellationToken) =>
+            Task.FromResult(Interlocked.Increment(ref counts.BotChecks) == 1);
+    }
+
     private readonly Counts _counts = new();
 
     private async Task<(PageWorld World, FakeService Provider)> StartAsync(
@@ -88,7 +95,7 @@ public sealed class PublicTests(PostgresFixture postgres)
         settings["Portaqor:Proxy:None"] = null;
         settings["Portaqor:Proxy:KnownNetworks:0"] = "127.0.0.0/8";
         var world = await PageWorld.StartAsync(postgres, Register, settings, instances: instances, database: database, services: services =>
-            Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton(services, _counts));
+            services.AddSingleton(_counts));
         return (world, provider);
 
         void Register(PortaqorBuilder p)
@@ -180,6 +187,43 @@ public sealed class PublicTests(PostgresFixture postgres)
         // Another visitor with another key, and a contact with the same one, get nothing of it.
         Assert.Equal("403 denied", (await world.RunAsync(null, "request", input)).Outcome);
         Assert.Equal("403 denied", (await world.RunAsync(Ada, "request", input, key)).Outcome);
+    }
+
+    [Theory]
+    [InlineData("operations/request", 200)]
+    [InlineData("jobs/report", 202)]
+    public async Task A_signed_in_repeat_needs_an_active_contact_but_no_second_code(string path, int status)
+    {
+        await using var product = await Product.StartAsync(postgres, p =>
+        {
+            p.Operation<Lookup, Found>("request").WithoutRecord("test").Allow(Rule.Custom<PostcodeRule>()).Public(Wide, input => input.Number)
+                .BotCheck<Once>(input => input.Captcha).Handle((_, _, _) => Task.FromResult(new Found("Private", Interlocked.Increment(ref _counts.Runs))));
+            p.Job<Lookup, None>("report").WithoutRecord("test").Allow(Rule.Custom<PostcodeRule>()).StartableByPages().Public(Wide, input => input.Number)
+                .BotCheck<Once>(input => input.Captcha).Handle((_, _, _) => Task.FromResult(None.Value));
+        }, new ProductOptions
+        {
+            Prepare = new CaseWorld().Prepare,
+            Services = services => services.AddSingleton(_counts),
+            Settings = new Dictionary<string, string?> { ["Portaqor:Workers:Roles:0"] = "Api", ["Portaqor:Decisions:MaxAge"] = "00:00:00" },
+        });
+        var portal = product.Site.Portal;
+        var request = new PageCall(product.Url, product.Site.Name, portal.Url, portal.Token(CaseWorld.Ada), path, new Lookup("CAS-1", "1011AB", "once")) { Key = NewKey() };
+        var first = await request.SendAsync();
+        Assert.Equal(status, first.Status);
+        await AssertRepeatedAsync();
+
+        product.Dataverse.Update("contact", CaseWorld.Ada, new { statecode = 1 });
+        Assert.Equal("403 denied", (await request.SendAsync()).Outcome);
+        product.Dataverse.Update("contact", CaseWorld.Ada, new { statecode = 0 });
+        await AssertRepeatedAsync();
+        Assert.Equal((1, 1, status == 200 ? 1 : 0), (_counts.Rules, _counts.BotChecks, _counts.Runs));
+
+        async Task AssertRepeatedAsync()
+        {
+            var repeated = await request.SendAsync();
+            Assert.Equal(status, repeated.Status);
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(first.Text), JsonNode.Parse(repeated.Text)));
+        }
     }
 
     [Fact]

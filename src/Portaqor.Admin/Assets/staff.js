@@ -16,11 +16,14 @@ const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 const zone = document.getElementById('zone');
 if (zone) zone.textContent = clock.resolvedOptions().timeZone;
-for (const time of document.querySelectorAll('time[datetime]')) {
-  const value = new Date(time.dateTime);
-  // A narrow column breaks between the two, and not inside the date.
-  time.textContent = `${day.format(value).replaceAll(' ', '\u00a0')} ${clock.format(value)}`;
+function localTimes(container) {
+  for (const time of container.querySelectorAll('time[datetime]')) {
+    const value = new Date(time.dateTime);
+    // A narrow column breaks between the two, and not inside the date.
+    time.textContent = time.closest('.short-time') ? clock.format(value) : `${day.format(value).replaceAll(' ', '\u00a0')} ${clock.format(value)}`;
+  }
 }
+localTimes(document);
 
 // Preserve native paste, editing and Enter submission. Show the complete ID only when the input clips it.
 for (const preview of document.querySelectorAll('.id-preview')) {
@@ -169,8 +172,8 @@ dialog?.addEventListener('click', event => {
   if (!(event.target instanceof HTMLButtonElement)) return;
   dialog.close();
   if (event.target.value === 'yes') {
-    const { post, state, attempt, revision, schedule } = asked.dataset;
-    send(post, revision === undefined ? { schedule } : { state, attempt: Number(attempt), revision: Number(revision) });
+    const { post, state, attempt, revision, schedule, environment } = asked.dataset;
+    send(post, revision === undefined ? { schedule, environment } : { state, attempt: Number(attempt), revision: Number(revision) });
   }
 });
 document.addEventListener('submit', event => {
@@ -183,3 +186,119 @@ for (const control of controls) control.disabled = false;
 window.addEventListener('pageshow', event => {
   if (event.persisted && busy) location.reload();
 });
+
+// Use the same signed-in, server-rendered page as an ordinary visit. The browser
+// returns a document, so there is no HTML string to interpret or script to run.
+const dashboard = document.getElementById('dashboard');
+if (dashboard) {
+  const update = document.getElementById('update-state');
+  const pause = document.getElementById('pause-updates');
+  const refresh = document.getElementById('refresh');
+  const tools = document.getElementById('updates');
+  let paused = false;
+  let ended = false;
+  let pending;
+  let timer;
+
+  const state = (text, tone) => {
+    if (update.textContent !== text) update.textContent = text;
+    update.className = 'state ' + tone;
+    dashboard.classList.toggle('live', tone === 'good');
+  };
+  const ready = () => paused ? state('Paused', 'quiet') : state('Live · 10 s', 'good');
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!document.hidden && !paused && !ended) timer = setTimeout(() => read(false), 10_000);
+  };
+  // Do not move a keyboard user, interrupt copying, or close an open breakdown.
+  const reading = (replaceOpen = false) => dashboard.contains(document.activeElement) ||
+    !document.getSelection().isCollapsed || (!replaceOpen && dashboard.querySelector('details[open]'));
+
+  function read(manual) {
+    if (pending || ended || document.hidden) return;
+    if (busy || (!manual && reading())) {
+      state('On hold', 'quiet');
+      schedule();
+      return;
+    }
+
+    clearTimeout(timer);
+    // Refresh now may replace an already open breakdown, but leave one opened during the wait alone.
+    const replaceOpen = manual && !!dashboard.querySelector('details[open]');
+    const request = pending = new XMLHttpRequest();
+    request.open('GET', '/admin' + location.search);
+    request.setRequestHeader('X-Portaqor-Staff', '1');
+    request.responseType = 'document';
+    request.timeout = 20_000;
+    if (manual) state('Updating', 'quiet');
+    refresh.setAttribute('aria-disabled', 'true');
+    request.onloadend = () => {
+      pending = null;
+      refresh.removeAttribute('aria-disabled');
+      schedule();
+      if (busy || document.hidden) {
+        state(paused ? 'Paused' : 'On hold', 'quiet');
+        return;
+      }
+      if (request.status === 401) {
+        clearTimeout(timer);
+        ended = true;
+        state('Session ended', 'bad');
+        // Move focus only if the control being used is about to disappear.
+        const account = document.querySelector('.account');
+        const moveFocus = [tools, dashboard, account].some(area => area.contains(document.activeElement));
+        pause.hidden = refresh.hidden = true;
+        dashboard.replaceChildren();
+        account.remove();
+        const signIn = document.getElementById('sign-in-again');
+        signIn.href = '/admin' + location.search;
+        signIn.hidden = false;
+        if (moveFocus) signIn.focus();
+        return;
+      }
+      const next = request.response?.getElementById('dashboard');
+      if (request.status !== 200 || !next || request.responseURL !== location.origin + '/admin' + location.search) {
+        state('Stale', 'bad');
+        return;
+      }
+      // A change of role or account also changes the navigation and notices.
+      if (next.dataset.confirmed !== dashboard.dataset.confirmed ||
+          request.response.querySelector('.who')?.textContent !== document.querySelector('.who').textContent) {
+        location.reload();
+        return;
+      }
+      if (reading(replaceOpen)) {
+        state(paused ? 'Paused' : 'On hold', 'quiet');
+        return;
+      }
+      localTimes(next);
+      dashboard.replaceChildren(...next.childNodes);
+      ready();
+    };
+    request.send();
+  }
+
+  pause.addEventListener('click', () => {
+    paused = !paused;
+    pause.querySelector('span').textContent = paused ? 'Resume updates' : 'Pause updates';
+    pause.classList.toggle('paused', paused);
+    pending?.abort();
+    if (paused) {
+      ready();
+      clearTimeout(timer);
+    } else {
+      state('Updating', 'quiet');
+      read(false);
+    }
+  });
+  refresh.addEventListener('click', () => read(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearTimeout(timer);
+      pending?.abort();
+    } else if (!paused) read(false);
+  });
+  tools.hidden = false;
+  ready();
+  schedule();
+}

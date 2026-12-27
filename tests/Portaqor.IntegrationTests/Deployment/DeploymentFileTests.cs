@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json.Nodes;
+using Npgsql;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Deployment;
@@ -11,6 +12,31 @@ public sealed class DeploymentFileTests : IDisposable
     private readonly string _folder = Directory.CreateTempSubdirectory("pq-deploy-").FullName;
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
+
+    [Fact]
+    public void The_portals_leave_the_ports_of_both_hosts_free_inside_the_shared_network()
+    {
+        Assert.Equal("91", ComposeTests.SelectPorts(null, port => port >= 9000));
+    }
+
+    [Fact]
+    public void An_explicit_port_prefix_cannot_collide_with_the_hosts()
+    {
+        Assert.Equal("93", ComposeTests.SelectPorts("93", _ => false));
+        var error = Assert.Throws<ArgumentException>(() => ComposeTests.SelectPorts("90", _ => true));
+        Assert.Contains("PORTAQOR_TESTS_PORTS", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_search_checks_every_published_port_of_the_sample()
+    {
+        var checkedPorts = new HashSet<int>();
+        var prefix = ComposeTests.SelectPorts(null, checkedPorts.Add);
+        var services = Services("compose.yml", ("SAMPLE_PORTS", prefix));
+        var published = services.SelectMany(service => service.Value!["ports"]?.AsArray().ToList() ?? [])
+            .Select(port => int.Parse((string)port!["published"]!, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(published.Order(), checkedPorts.Order());
+    }
 
     [Theory]
     [InlineData("")]
@@ -54,6 +80,25 @@ public sealed class DeploymentFileTests : IDisposable
         var script = Assert.Single(files, volume => (string?)volume!["target"] == "/docker-entrypoint-initdb.d/service-role.sql");
         Assert.True((bool)script!["read_only"]!);
         Assert.True(File.Exists((string)script["source"]!));
+    }
+
+    [Fact]
+    public void One_host_has_room_for_both_pools_and_the_listener_beside_reserved_connections()
+    {
+        var services = Services("compose.single-host.yml", ("POSTGRES_PASSWORD", "a"), ("PORTAQOR_SERVICE_PASSWORD", "b"));
+        var connection = new NpgsqlConnectionStringBuilder((string)services["host"]!["environment"]!["ConnectionStrings__Portaqor"]!);
+        var command = services["postgres"]!["command"]!.AsArray().Select(value => (string)value!);
+        var configured = Assert.Single(command, option => option.StartsWith("max_connections=", StringComparison.Ordinal));
+        var maximum = int.Parse(configured.Split('=')[1], System.Globalization.CultureInfo.InvariantCulture);
+        // PostgresDatabase caps its file pool at 20. The listener has a dedicated connection. PostgreSQL reserves three for superusers.
+        Assert.True(maximum >= connection.MaxPoolSize + Math.Min(20, connection.MaxPoolSize) + 1 + 3);
+    }
+
+    [Fact]
+    public void The_proxy_resolves_the_host_again_when_compose_replaces_it()
+    {
+        var services = Services("compose.single-host.yml", ("POSTGRES_PASSWORD", "a"), ("PORTAQOR_SERVICE_PASSWORD", "b"));
+        Assert.True((bool?)services["proxy"]!["depends_on"]!["host"]!["restart"]);
     }
 
     [Fact]
@@ -130,6 +175,8 @@ public sealed class DeploymentFileTests : IDisposable
             "samples/Sample.Host/appsettings.local.json", "samples/Sample.Host/appsettings.Staging.local.json", "samples/Sample.Host/appsettings.Production.json",
             "samples/Sample.Host/.env", "samples/Sample.Host/.env.production", "samples/Sample.Host/keys/pages.pem", "samples/Sample.Host/certificates/tls.crt",
             "samples/Sample.Host/tls.pem", "src/Portaqor/signing.pfx", "src/Portaqor/signing.p12", "src/Portaqor/private.key",
+            "src/client/.npmrc", "src/client/request.har", "src/Portaqor/build.binlog", "samples/Sample.Host/startup.log",
+            "src/client/.playwright-mcp/session.json", "samples/Sample.Host/.portaqor/settings.json",
         ];
         string[] source = ["samples/Sample.Host/appsettings.json", "samples/Sample.Host/Program.cs", "src/Portaqor/Portaqor.csproj", "docs/images/mark.svg"];
         var context = Path.Combine(_folder, "context");

@@ -17,6 +17,9 @@ internal static class AdminSetup
     {
         RedactedLogger.Register(services, typeof(AdminSetup).Assembly);
         services.AddSingleton<AdminQueries>();
+        services.AddSingleton<DashboardData>();
+        services.AddSingleton<DashboardActivity>();
+        services.AddSingleton<IRequestActivity>(provider => provider.GetRequiredService<DashboardActivity>());
         services.AddSingleton<StaffRoles>();
         services.AddSingleton<StaffSessions>();
         services.AddSingleton<StaffSignIn>();

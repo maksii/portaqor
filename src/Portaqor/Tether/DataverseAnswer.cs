@@ -83,7 +83,7 @@ internal sealed class DataverseAnswer : IDisposable
                 EntityId = response.Headers.TryGetValues("OData-EntityId", out var ids) ? ids.FirstOrDefault() : null,
                 RetryAfter = Wait(response.Headers.RetryAfter, time),
             };
-            answer.Parse(response.Content.Headers.ContentType);
+            answer.Parse(response.Content.Headers.ContentType, time);
             return answer;
         }
         catch
@@ -107,7 +107,7 @@ internal sealed class DataverseAnswer : IDisposable
         return wait is { } value ? TimeSpan.FromTicks(Math.Clamp(value.Ticks, 0, TimeSpan.TicksPerHour)) : null;
     }
 
-    private void Parse(MediaTypeHeaderValue? type)
+    private void Parse(MediaTypeHeaderValue? type, TimeProvider time)
     {
         if (_body.IsEmpty) return;
         switch (type?.MediaType)
@@ -124,12 +124,12 @@ internal sealed class DataverseAnswer : IDisposable
 
                 break;
             case "multipart/mixed" when type.Parameters.FirstOrDefault(parameter => parameter.Name.Equals("boundary", StringComparison.OrdinalIgnoreCase))?.Value is { } boundary:
-                (Parts, IsBroken) = Split(Encoding.ASCII.GetBytes($"--{boundary.Trim('"')}"));
+                (Parts, IsBroken) = Split(Encoding.ASCII.GetBytes($"--{boundary.Trim('"')}"), time);
                 break;
         }
     }
 
-    private (List<DataverseAnswer> Parts, bool IsBroken) Split(ReadOnlySpan<byte> boundary)
+    private (List<DataverseAnswer> Parts, bool IsBroken) Split(ReadOnlySpan<byte> boundary, TimeProvider time)
     {
         var parts = new List<DataverseAnswer>();
         var at = _body.Span.IndexOf(boundary);
@@ -139,7 +139,7 @@ internal sealed class DataverseAnswer : IDisposable
             // The last boundary ends with two hyphens. Without it the answer was cut.
             if (_body.Span[at..].StartsWith("--"u8)) return (parts, false);
             var length = _body.Span[at..].IndexOf(boundary);
-            if (length < 0 || ReadPart(_body.Slice(at, length)) is not { } part) break;
+            if (length < 0 || ReadPart(_body.Slice(at, length), time) is not { } part) break;
             parts.Add(part);
             at += length;
         }
@@ -148,7 +148,7 @@ internal sealed class DataverseAnswer : IDisposable
     }
 
     /// <summary>A part has headers of its own, then a complete HTTP answer.</summary>
-    private static DataverseAnswer? ReadPart(ReadOnlyMemory<byte> part)
+    private static DataverseAnswer? ReadPart(ReadOnlyMemory<byte> part, TimeProvider time)
     {
         var start = part.Span.IndexOf("HTTP/1.1 "u8);
         if (start < 0) return null;
@@ -156,8 +156,12 @@ internal sealed class DataverseAnswer : IDisposable
         var end = answer.Span.IndexOf("\r\n\r\n"u8);
         if (end < 0 || end < 3 || !int.TryParse(answer.Span[..3], NumberStyles.None, CultureInfo.InvariantCulture, out var status)) return null;
         var headers = Encoding.UTF8.GetString(answer.Span[..end]);
-        var result = new DataverseAnswer((HttpStatusCode)status, answer[(end + 4)..].TrimEnd("\r\n"u8)) { EntityId = Header("OData-EntityId"), RetryAfter = Seconds(Header("Retry-After")) };
-        result.Parse(result._body.IsEmpty || Header("Content-Type") is not { } type || !MediaTypeHeaderValue.TryParse(type, out var parsed) ? null : parsed);
+        var result = new DataverseAnswer((HttpStatusCode)status, answer[(end + 4)..].TrimEnd("\r\n"u8))
+        {
+            EntityId = Header("OData-EntityId"),
+            RetryAfter = RetryConditionHeaderValue.TryParse(Header("Retry-After"), out var retry) ? Wait(retry, time) : null,
+        };
+        result.Parse(result._body.IsEmpty || Header("Content-Type") is not { } type || !MediaTypeHeaderValue.TryParse(type, out var parsed) ? null : parsed, time);
         return result;
 
         string? Header(string name)
@@ -169,7 +173,5 @@ internal sealed class DataverseAnswer : IDisposable
 
             return null;
         }
-
-        static TimeSpan? Seconds(string? text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ? TimeSpan.FromSeconds(Math.Min(seconds, 3600)) : null;
     }
 }

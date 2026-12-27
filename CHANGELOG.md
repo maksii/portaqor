@@ -1,5 +1,54 @@
 # Change log
 
+## [1.1.0]
+
+### Upgrading from 1.0.0
+
+Back up the database and [apply migrations 0004 through 0012](docs/guides/upgrade.md) before replacing
+hosts. [Drain version 1 webhook jobs](docs/guides/upgrade.md#incoming-events) with the original workers.
+If the sample host receives Power Automate notes, [prepare the comment key](deploy/power-automate/README.md#the-sample-comment-key)
+before starting a new worker. Keep the 1.0 client until all API hosts run 1.1. Use the updated contact
+export and erasure tools after enabling audience targeting, presence or notifications, including during rollback.
+
+### Changes
+
+- Receive typed events from a trusted Dataverse plug-in with `DataversePlugin<TEvent>`. Portaqor checks
+  the organization and detects repeated request IDs per initiating user. Your job authorizes the work for that user.
+- [Request an order review from Power Apps](docs/guides/power-platform.md) using JavaScript in a model-driven app
+  or Power Fx in a canvas app. The sample plug-in calls Portaqor with a managed identity or API key.
+- Notify the Order Desk from [Power Pages Server Logic](samples/power-platform/server-logic/README.md).
+  The site checks the contact’s access to the order and Portaqor runs the job as a registered system caller.
+- Verify portal identity in your own routes and use portal permission checks in custom rules.
+- Receive unbound Dataverse custom API calls, set scheduling deadlines and let staff retry or resubmit jobs.
+- See traffic, errors, connections and job queues on the [staff dashboard](docs/guides/operations.md#read-the-dashboard).
+- Choose [jsDelivr or self-hosting](docs/guides/browser-integration.md#cdn-or-self-hosting) for both browser formats.
+  Add [native notifications](src/client/README.md#browser-notifications), click handling and app badges with an optional helper.
+- Choose `LiveDelivery.OneActiveTab` per message or broadcast for signed-in delivery across browsers.
+  The default remains `AllTabs`. Upgrade every host, privacy
+  tool and participating client before enabling the new mode. Review [delivery and retries](docs/guides/live-updates.md).
+- Combine independent actions, presence, comments and alerts on a [case board](docs/guides/browser-integration.md#combine-independent-features-on-one-page).
+  Recover the ID of an accepted named job after a reload interrupts its start response.
+- Target a [live message](docs/guides/live-updates.md) to contacts, web roles or both, optionally on a specific
+  form. Count distinct viewers and find active forms across servers with [opt-in presence](docs/guides/presence.md).
+  File operations can announce changes on their record scope.
+- Mount a [Power Pages form or typed component](docs/guides/browser-integration.md) with subscription cleanup,
+  refresh on reconnect and duplicate handling. Signed-in jobs can resume from a caller-supplied store.
+- Map authenticated [incoming events](docs/guides/integrations.md) to jobs and restrict jobs to named callers.
+  Queued work keeps its original site limits. Review job, caller and schedule registrations before upgrading.
+- Access checks refuse ambiguous web roles and prevent evaluators from writing or requesting application
+  tokens. See [permissions](docs/guides/permissions.md) for audited writes after approval.
+- Test rolling upgrades and rollback against the published 1.0.0 host and client in CI.
+  The service accepts the current 1.1 and previous 1.0 client lines.
+- Existing jobs now require a matching target table when they resume. Staff sessions stay within their tenant
+  and respect sign-out during role checks. Live streams recheck access before delivering delayed messages.
+- Dataverse batches respect the longest retry delay and repeat only the requests that need another attempt.
+  Typed reads infer columns from the result type, including aliased fields.
+- The browser client shares job reads across components, preserves request keys across retries and
+  refreshes after sleep or page restoration. Isolate apps with `sessionScope`. Loading the classic script
+  again preserves the original binding. Overlapping streams recheck their own access deadlines.
+- Install the same version of `Portaqor` and `Portaqor.Admin` together. Review the
+  [compatibility checks](docs/guides/upgrade.md#check-compatibility) for portal origins, event IDs and custom sign-in handlers.
+
 ## [1.1.0-rc.2]
 
 This release candidate adds new APIs and two database migrations. Test the upgrade and rollback with a copy of your data first.
@@ -29,7 +78,7 @@ in Dataverse before starting any new worker.
 [Upgrade the database](docs/guides/upgrade.md) before replacing the instances. Migration 0004 indexes job history.
 Migration 0005 links each new submission to its source. Enable resubmission and the new notifications after all
 instances have been replaced. Install the 1.1 browser client after updating the hosts. The service still
-accepts the 1.0 and 0.9 clients during the rollout.
+accepts 1.0 clients during the rollout.
 
 ## [1.0.0]
 

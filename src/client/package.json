@@ -1,6 +1,6 @@
 {
   "name": "@portaqor/client",
-  "version": "1.1.0-rc.2",
+  "version": "1.1.0",
   "description": "Browser client for Portaqor, the backend framework for Microsoft Power Pages.",
   "license": "MIT",
   "repository": {
@@ -10,10 +10,15 @@
   },
   "type": "module",
   "sideEffects": false,
+  "jsdelivr": "./dist/portaqor-client-1.1.0.classic.js",
   "exports": {
     ".": {
       "types": "./dist/types/index.d.ts",
-      "default": "./dist/portaqor-client-1.1.0-rc.2.js"
+      "default": "./dist/portaqor-client-1.1.0.js"
+    },
+    "./browser": {
+      "types": "./dist/types/browser.d.ts",
+      "default": "./dist/portaqor-client-1.1.0.browser.js"
     }
   },
   "files": [

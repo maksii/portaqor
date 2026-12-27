@@ -1,13 +1,22 @@
 import type { Client } from './client.ts';
-import { PortaqorError } from './errors.ts';
+import { asRecord, PortaqorError } from './errors.ts';
 import type { CallLimits, Read, Request } from './transport.ts';
-import { readRecord } from './transport.ts';
+import { encodeInput, isJobKey, readRecord } from './transport.ts';
 import type { CallOptions, FollowHandlers, JobState, JobStateName, WorkOptions } from './types.ts';
 
 /** How a job sends its calls. */
 export type JobCall = <T>(request: Request, limits: CallLimits, read: Read<T>) => Promise<T>;
 
-const finalStates = new Set<JobStateName>(['succeeded', 'partly_succeeded', 'failed', 'cancelled', 'denied']);
+const finalStates = new Set<string>(['succeeded', 'partly_succeeded', 'failed', 'cancelled', 'denied'] satisfies JobStateName[]);
+export const jobId = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+/** Validate the fields that identify a job and order its updates before trusting a read or a live event. */
+export function isJobState(value: unknown): value is JobState {
+  const { id, version, state } = asRecord(value);
+  return typeof id === 'string' && jobId.test(id)
+    && typeof version === 'number' && Number.isSafeInteger(version) && version >= 0
+    && typeof state === 'string' && (state === 'queued' || state === 'running' || state === 'waiting' || finalStates.has(state));
+}
 
 /** True when a job in this state never changes again by itself. */
 export function isFinal(state: JobStateName): boolean {
@@ -25,11 +34,15 @@ export class Job<TResult = unknown> {
   readonly key: string | undefined;
   readonly #client: Client;
   readonly #call: JobCall;
+  #slot: string | undefined;
 
   /** @internal */
   constructor(client: Client, call: JobCall, id: string, key: string | undefined) {
-    if (!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) {
-      throw new PortaqorError('invalid', 'This is not a job ID.');
+    if (typeof id !== 'string' || !jobId.test(id)) {
+      throw new PortaqorError('invalid', 'Invalid job ID.');
+    }
+    if (key !== undefined && !isJobKey(key)) {
+      throw new PortaqorError('invalid', 'Invalid visitor job key.');
     }
     this.#client = client;
     this.#call = call;
@@ -37,10 +50,34 @@ export class Job<TResult = unknown> {
     this.key = key;
   }
 
+  /** @internal A visitor's key must never be forwarded to another client's backend. */
+  belongsTo(client: Client): boolean {
+    return this.#client === client;
+  }
+
+  /** @internal A refused job may have expired while the page was away. */
+  rememberedAs(name: string): this {
+    this.#slot = name;
+    return this;
+  }
+
+  #refused(): void {
+    if (this.#slot !== undefined) this.#client.forgetJob(this.#slot, this);
+  }
+
   /** Reads the current state. */
   async state(options: CallOptions = {}): Promise<JobState<TResult>> {
-    const state = await this.#call({ path: `/jobs/${this.id}`, jobKey: this.key }, options, readRecord);
-    return state as unknown as JobState<TResult>;
+    let state: unknown;
+    try {
+      state = await this.#call({ path: `/jobs/${this.id}`, jobKey: this.key }, options, readRecord);
+    } catch (error) {
+      if (!options.signal?.aborted && error instanceof PortaqorError && error.code === 'denied') this.#refused();
+      throw error;
+    }
+    if (!isJobState(state) || state.id !== this.id) {
+      throw new PortaqorError('failed', 'Unexpected job.');
+    }
+    return state as JobState<TResult>;
   }
 
   /** Answers a job that waits for this input. An answer that comes early is kept. */
@@ -75,11 +112,12 @@ export class Job<TResult = unknown> {
               end();
               resolve(current);
             }
-            onState?.(current);
+            return onState?.(current);
           },
           onRefused: () => {
             end();
-            reject(new PortaqorError('denied', 'This job cannot be followed.', { status: 403 }));
+            this.#refused();
+            reject(new PortaqorError('denied', 'Cannot follow this job.', { status: 403 }));
           },
           onEnd: error => {
             end();
@@ -102,7 +140,7 @@ export class Job<TResult = unknown> {
   async #send(action: string, input: unknown, options: Omit<WorkOptions, 'file'>): Promise<void> {
     const { key, ...limits } = options;
     const path = `/jobs/${this.id}/${action}`;
-    await this.#call({ path, json: JSON.stringify(input), jobKey: this.key, key }, limits, async response => {
+    await this.#call({ path, json: encodeInput(input), jobKey: this.key, key }, limits, async response => {
       await response.body?.cancel();
     });
   }

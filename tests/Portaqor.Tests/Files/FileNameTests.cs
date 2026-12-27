@@ -23,6 +23,9 @@ public sealed class FileNameTests
     [InlineData("com1.tar.gz", "_com1.tar.gz")]
     [InlineData("nul", "_nul")]
     [InlineData("LPT9 .txt", "_LPT9 .txt")]
+    [InlineData("LPT¹.txt", "_LPT¹.txt")]
+    [InlineData("com² .txt", "_com² .txt")]
+    [InlineData("COM³", "_COM³")]
     [InlineData("console.pdf", "console.pdf")]
     [InlineData(".pdf", ".pdf")]
     [InlineData("smile\U0001F600.pdf", "smile\U0001F600.pdf")]
@@ -52,6 +55,24 @@ public sealed class FileNameTests
         Assert.Equal(expected, name.Length);
         Assert.EndsWith(letter + extension, name, StringComparison.Ordinal);
         Assert.DoesNotContain(name.EnumerateRunes(), rune => rune == System.Text.Rune.ReplacementChar);
+    }
+
+    [Theory]
+    [InlineData(".pdf")]
+    [InlineData(".exe")]
+    public void Shortening_a_name_cannot_expose_an_earlier_extension(string earlier)
+    {
+        var name = new string('a', 200 - earlier.Length) + earlier + "." + new string('z', 40);
+
+        Assert.EndsWith("." + new string('z', 40), FileNames.Clean(name), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Shortening_a_name_cannot_create_a_device_name()
+    {
+        var name = "CON" + new string(' ', 200) + "fidential.pdf";
+
+        Assert.StartsWith("_CON", FileNames.Clean(name), StringComparison.Ordinal);
     }
 
     [Theory]

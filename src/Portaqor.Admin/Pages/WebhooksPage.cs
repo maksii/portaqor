@@ -73,10 +73,11 @@ internal sealed class WebhooksPage(AdminQueries queries, SiteRegistry sites, Por
 
     private Html Resume(AdminRow row)
     {
-        var (site, name) = (row.Text("site")!, row.Text("name")!);
+        var (environment, site, name) = (row.Text("environment")!, row.Text("site")!, row.Text("name")!);
         if (row.Time("paused_at") is null) return Parts.None;
-        return sites.Find(site) is null ? Html.Of($"Site not configured") : Parts.Button(
+        return sites.Find(site)?.Environment.Name != environment ? Html.Of($"Site not configured in this environment") : Parts.Button(
             "Resume", $"/admin/api/endpoints/{Uri.EscapeDataString(site)}/{Uri.EscapeDataString(name)}/resume",
-            $"Resume deliveries to {name} for {site}? All queued messages for this receiver become eligible for delivery immediately.", "Confirm resume", "primary", $"Resume {name} for {site}");
+            $"Resume deliveries to {name} for {site} in {environment}? All queued messages for this receiver become eligible for delivery immediately.",
+            "Confirm resume", "primary", $"Resume {name} for {site}", environment: environment);
     }
 }

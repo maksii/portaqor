@@ -97,6 +97,8 @@ internal static class LogContexts
         "PostgresDatabase.LogWorks",
         "PostgresDatabase.LogReplaced",
         "PostgresDatabase.LogRefused",
+        // A batch can span sites and contacts. Shutdown removes all leases for the instance.
+        "PresenceWriter.LogFailure",
         "RetentionRunner.LogFailed",
         "ScheduleRunner.LogFailed",
         "ServiceChannel.LogBreak",

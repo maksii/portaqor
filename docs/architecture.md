@@ -72,8 +72,9 @@ A [job](guides/jobs.md) runs after the page closes. PostgreSQL saves it in the t
 request result. If a worker stops, another can take over once the lease expires, after about a minute.
 
 A worker can run the handler more than once. Save changes in named steps so a retry skips completed work.
-Portaqor checks access before each attempt and about every 30 seconds during execution. For public jobs,
-the public rule runs only at the start.
+Portaqor checks access before each attempt and about every 30 seconds during execution. When a visitor
+or contact starts a public job, its one-use challenge runs only at the start. Schedules and incoming
+callers still undergo the regular checks.
 
 - [Schedules](guides/jobs.md#schedule-a-job) queue at most one job per due time. A handler can read that
   time, the number of earlier runs skipped and whether staff started the job manually.
@@ -90,8 +91,22 @@ The [browser client](guides/live-updates.md) shares a stream among subscriptions
 changes, the page reads it again with the contact's permissions. A page can also tell other contacts
 following the same row that someone opened it, excluding every tab of the sender.
 
-A maintenance notice reaches every authorized stream on the selected sites, including visitors following
+A default maintenance broadcast reaches every authorized stream on the selected sites, including visitors following
 a job. Use only public information in these messages.
+
+For private notices, a handler can select contacts and web roles together and restrict them to a particular
+scope and key. By default each matching stream gets one copy per send even if several roles match. A reconnect
+can replay a message, so give each business event a stable ID.
+
+For a [notification in one active tab](guides/live-updates.md#notify-one-active-tab), PostgreSQL stores the
+message and its audience. The stream carries only a hint to check for work. A focused tab requests matching
+notifications with the contact's current permissions. A database lease lets instances agree which tab can
+handle each notification for that contact on that site. If the tab disappears before acknowledging it,
+another tab can claim it after the lease expires.
+
+[Presence](guides/presence.md) counts distinct signed-in contacts following an opted-in scope across
+instances. Give the editor its own scope so that seeing a case in a list does not count as opening it.
+Presence is an estimate based on authorized subscriptions. It never grants access or locks a record.
 
 The stream carries a position for reconnecting. If the client cannot recover missed events, it receives
 `reset` and should reread the current state. Portaqor rechecks access about every 30 seconds.
@@ -112,7 +127,7 @@ with `--no-unlogged-table-data`. Limit the unpacked size if your code opens a ZI
 | Where | What |
 | --- | --- |
 | Dataverse | Business records, contacts, roles, permissions and notes |
-| PostgreSQL, schema `portaqor` | Jobs, events, request keys, audit, denied and failed calls, temporary files and Data Protection keys |
+| PostgreSQL, schema `portaqor` | Jobs, events, notifications and their delivery records, short-lived presence records, request keys, audit, denied and failed calls, temporary files and Data Protection keys |
 | Instance memory | Cached roles and permissions |
 
 [Retention periods](contracts.md#database-limits-and-retention) are configurable. The audit uses contact

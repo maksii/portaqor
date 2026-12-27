@@ -1,4 +1,6 @@
 using System.Net;
+using Npgsql;
+using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Admin;
@@ -37,6 +39,30 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         await StaffChanges.ConflictAsync(site.Source, browser, StaffSite.Ana.ObjectId);
 
         async Task<(Guid, string)> JobOfAsync(string action) => await site.Source.AuditAsync(action) is var entry ? (entry.Job!.Value, entry.Reference!) : default;
+    }
+
+    [Fact]
+    public async Task Resuming_a_receiver_stays_in_the_environment_shown_when_the_page_opened()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.webhook_endpoint (environment, site, name, failing_since, failures, paused_at)
+            VALUES ('former', 'customers', 'erp', now() - interval '4 days', 24, now() - interval '1 day');
+            """);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        const string address = "/admin/api/endpoints/customers/erp/resume";
+        var page = (await browser.OpenAsync("/admin/webhooks")).Text;
+        Assert.Contains("former / customers", page, StringComparison.Ordinal);
+        Assert.Single(page.Split('"'), value => value == address);
+        Assert.Contains($"data-post=\"{address}\" data-environment=\"main\"", page, StringComparison.Ordinal);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await browser.PostAsync(address, new { environment = "former" })).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await browser.PostAsync(address)).Status);
+        Assert.Equal(2L, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.webhook_endpoint WHERE paused_at IS NOT NULL"));
+
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync(address, new { environment = "main" })).Status);
+        Assert.Equal("former", await site.Source.ScalarAsync<string>("SELECT environment FROM portaqor.webhook_endpoint WHERE paused_at IS NOT NULL"));
     }
 
     [Theory]
@@ -136,8 +162,88 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{id}/retry", new { revision = 1 })).Status);
         Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", id));
         await site.Source.ExecuteAsync("UPDATE portaqor.job SET finished_at = now() WHERE id = $1", id);
-        Assert.Contains("Retry failed job", (await browser.OpenAsync($"/admin/jobs/{id}")).Text, StringComparison.Ordinal);
+        var active = (await browser.OpenAsync($"/admin/jobs/{id}")).Text;
+        Assert.Contains("Retry failed job", active, StringComparison.Ordinal);
+        Assert.DoesNotContain("Resubmit as new job", active, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{id}/resubmit", new { revision = 1 })).Status);
         Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{id}/retry", new { revision = 1 })).Status);
+    }
+
+    [Fact]
+    public async Task A_visitor_key_can_expire_while_retry_waits_for_the_job_lock()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(await Schema.CreateDatabaseAsync(postgres)) { SearchPath = "fake,pg_catalog" };
+        await using var site = await StaffSite.StartAsync(postgres, database: connection.ConnectionString);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var id = StoredWorld.Failed;
+        await site.Source.ExecuteAsync("""
+            CREATE SCHEMA fake;
+            CREATE TABLE fake.clock (value timestamptz NOT NULL);
+            INSERT INTO fake.clock VALUES (now());
+            CREATE FUNCTION fake.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT value FROM fake.clock';
+            """);
+        await site.Source.ExecuteAsync("""
+            UPDATE portaqor.job SET is_public = true, public_key_hash = decode('01', 'hex'), originator_kind = 'visitor',
+                                    contact_id = NULL, finished_at = now() WHERE id = $1
+            """, id);
+
+        var token = TestContext.Current.CancellationToken;
+        await using var owner = await site.Source.OpenConnectionAsync(token);
+        await using var transaction = await owner.BeginTransactionAsync(token);
+        await using (var hold = new NpgsqlCommand("SELECT 1 FROM portaqor.job WHERE id = $1 FOR NO KEY UPDATE", owner, transaction))
+        {
+            hold.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+            await hold.ExecuteScalarAsync(token);
+        }
+
+        var retry = browser.PostAsync($"/admin/api/jobs/{id}/retry", new { revision = 1 });
+        await Eventually.TrueAsync(() => site.Source.ScalarAsync<bool>("""
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))
+            """, owner.ProcessID));
+        await site.Source.ExecuteAsync("UPDATE fake.clock SET value = now() + interval '2 days'");
+        await transaction.CommitAsync(token);
+        Assert.Equal(HttpStatusCode.Conflict, (await retry).Status);
+        Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", id));
+        Assert.Equal("failed", (await site.Source.AuditAsync("job.retry")).Outcome);
+    }
+
+    [Fact]
+    public async Task Resubmission_remembers_a_public_start_by_a_signed_in_contact_after_the_job_becomes_private()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var id = StoredWorld.Succeeded;
+        var page = $"/admin/jobs/{id}";
+        var action = $"/admin/api/jobs/{id}/resubmit";
+        const string start = "UPDATE portaqor.job SET context = jsonb_build_object('information', '{}'::jsonb, 'publicStart', $2) WHERE id = $1";
+
+        // Legacy contact jobs have no marker and remain eligible.
+        Assert.Contains("Resubmit as new job", (await browser.OpenAsync(page)).Text, StringComparison.Ordinal);
+        await site.Source.ExecuteAsync(start, id, true);
+        var original = (await browser.OpenAsync(page)).Text;
+        Assert.DoesNotContain("Resubmit as new job", original, StringComparison.Ordinal);
+        Assert.DoesNotContain("Resubmitting repeats every step", original, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync(action, new { revision = 1 })).Status);
+
+        await site.Source.ExecuteAsync(start, id, false);
+        Assert.Contains("Resubmit as new job", (await browser.OpenAsync(page)).Text, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync(action, new { revision = 1 })).Status);
+    }
+
+    [Fact]
+    public async Task Resubmission_requires_the_original_table_even_when_the_record_id_matches()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var id = StoredWorld.Succeeded;
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET job_type = 'profile', input = '{}', record_id = $2, record_table = 'account' WHERE id = $1", id, StoredWorld.Contact);
+        Assert.DoesNotContain("Resubmit as new job", (await browser.OpenAsync($"/admin/jobs/{id}")).Text, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{id}/resubmit", new { revision = 1 })).Status);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET record_table = 'contact' WHERE id = $1", id);
+        Assert.Contains("Resubmit as new job", (await browser.OpenAsync($"/admin/jobs/{id}")).Text, StringComparison.Ordinal);
     }
 
     [Fact]

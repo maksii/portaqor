@@ -73,6 +73,15 @@ public abstract class Rule
     /// <summary>Registered systems and schedules. Used for jobs that they start, cancel or answer.</summary>
     public static Rule Systems() => new SystemsRule();
 
+    /// <summary>Only these named incoming callers. Schedules, contacts and visitors cannot satisfy this rule.</summary>
+    public static Rule Callers(params string[] names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        if (names.Length == 0 || names.Any(name => !Names.IsRegistration(name) || name == Definitions.WorkNames.WebhookOriginator))
+            throw new ArgumentException("Supply at least one valid incoming caller name.", nameof(names));
+        return new CallersRule([.. names]);
+    }
+
     /// <summary>
     /// Only for watching, cancelling or answering a job: the contact who started it and still passes the start rule, or the
     /// visitor who holds the job key.
@@ -181,7 +190,7 @@ public class AccessQuestion
     /// <summary>Result for <see cref="Rule.Advised{TEvaluator}"/>. Null for ordinary evaluators and bot checks.</summary>
     public virtual RuleAdvice? Advice { get; }
 
-    /// <summary>Web role names of the active contact for this evaluation. Use Rule.Roles to check names for ambiguity.</summary>
+    /// <summary>Unambiguous web role names of the active contact on this site, as matched by <see cref="Rule.Roles"/>.</summary>
     public virtual IReadOnlyList<string> WebRoles { get; } = [];
 
     /// <summary>Who asks.</summary>
@@ -220,7 +229,10 @@ public class AccessQuestion
     /// <inheritdoc cref="PortaqorContext.Service"/>
     public virtual HttpClient Service(string name) => Call.CreateClient(name);
 
-    /// <inheritdoc cref="PortaqorContext.AsApplication"/>
+    /// <summary>
+    /// Reads Dataverse with the application user's rights. The reason is logged. During a check, writes,
+    /// actions and token requests throw <see cref="InvalidOperationException"/>. Make changes in the authorized handler.
+    /// </summary>
     public virtual IDataverse AsApplication(string reason) => Call.AsApplication(reason);
 }
 

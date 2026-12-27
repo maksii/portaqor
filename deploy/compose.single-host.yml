@@ -66,7 +66,8 @@ services:
         ipv4_address: ${PORTAQOR_PROXY_ADDRESS:-172.28.200.250}
     restart: unless-stopped
     depends_on:
-      host: { condition: service_healthy }
+      # nginx resolves host at startup. Compose may assign a new address when it replaces the host.
+      host: { condition: service_healthy, restart: true }
     healthcheck:
       test: [CMD-SHELL, "curl -sfk -o /dev/null https://127.0.0.1:443/health/ready"]
       interval: 10s
@@ -82,6 +83,9 @@ services:
       - postgres
       - -c
       - recovery_init_sync_method=syncfs
+      # The host can use 80 regular connections, 20 for files and one listener. Leave room for administration.
+      - -c
+      - max_connections=120
       # The log of the server would else receive the values of statements, which are personal data.
       - -c
       - log_parameter_max_length=0

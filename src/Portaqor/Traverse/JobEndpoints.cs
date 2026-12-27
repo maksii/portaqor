@@ -29,6 +29,7 @@ internal sealed class JobEndpoints(
     {
         endpoints.MapGet("/v1/{site}/jobs", (HttpContext http) => edge.RunAsync(http, new PageRoute(CallKind.JobRequest, "jobs"), Bounded(ListAsync)));
         endpoints.MapGet("/v1/{site}/jobs/{id}", (HttpContext http) => edge.RunAsync(http, Route("job.read"), Bounded(ReadAsync)));
+        endpoints.MapPost("/v1/{site}/job-starts/{type}", (HttpContext http) => edge.RunAsync(http, Route("job.recover"), Bounded(RecoverAsync)));
         endpoints.MapPost("/v1/{site}/jobs/{id}/cancel", (HttpContext http) => edge.RunAsync(http, Route("job.cancel"), Bounded(CancelAsync)));
         endpoints.MapPost("/v1/{site}/jobs/{id}/input", (HttpContext http) => edge.RunAsync(
             http, Route("job.input") with { BodyLimit = settings.Limits.BodyKb * 1024, VisitorBodyLimit = settings.Limits.BodyKb * 1024 }, Bounded(AnswerAsync)));
@@ -54,6 +55,25 @@ internal sealed class JobEndpoints(
     };
 
     private static PageRoute Route(string name) => new(CallKind.JobRequest, name, AllowVisitors: true);
+
+    /// <summary>A reload can lose the answer to an accepted job. Recovery never replays input, uploads, or the start itself.</summary>
+    private async Task RecoverAsync(PageCaller caller, CancellationToken cancellationToken)
+    {
+        await caller.ReadAsync(CancelBody, cancellationToken);
+        var call = caller.Call;
+        if (caller.Http.GetRouteValue("type") is not string type || !registrations.Jobs.TryGetValue(type, out var definition)
+            || !definition.StartableByPages || !definition.Sites.Contains(call.Site)
+            || await keys.FindStartedJobAsync(caller, definition.Label, settings.Retention.RequestKeys, cancellationToken) is not { } id)
+        {
+            caller.Http.Response.StatusCode = StatusCodes.Status204NoContent;
+            return;
+        }
+
+        var job = await access.FindAsync(call, id, JobAction.Watch, null, settings.MaxDecisionAge, cancellationToken);
+        if (job.Type != type || job.Site != call.Site)
+            throw new PortaqorException(ErrorCode.Denied, "This job cannot be recovered here.");
+        await WriteAsync(caller, StatusCodes.Status200OK, JsonSerializer.SerializeToUtf8Bytes(new { id }), cancellationToken);
+    }
 
     private async Task ListAsync(PageCaller caller, CancellationToken cancellationToken)
     {

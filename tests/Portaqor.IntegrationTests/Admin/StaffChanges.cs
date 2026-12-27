@@ -19,7 +19,7 @@ internal static class StaffChanges
         ($"/admin/api/jobs/{StoredWorld.Succeeded}/resubmit", new { revision = 1 }, "job.resubmit"),
         ("/admin/api/schedules/nightly/run", null, "schedule.run"),
         ($"/admin/api/deliveries/{StoredWorld.Delivery}/send", new { }, "webhook.send_again"),
-        ("/admin/api/endpoints/customers/erp/resume", new { }, "webhook.resume"),
+        ("/admin/api/endpoints/customers/erp/resume", new { environment = "main" }, "webhook.resume"),
         ("/admin/api/logging", new { kind = "contact", value = StoredWorld.Contact.ToString("D"), hours = "4" }, "log.detail"),
         ($"/admin/api/logging/{StoredWorld.Id(50)}/end", new { }, "log.end"),
     ];

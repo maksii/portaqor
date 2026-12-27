@@ -23,12 +23,27 @@ internal static class LocalCompare
         string text when string.IsNullOrWhiteSpace(text) => false,
         int[] { Length: 0 } => false,
         // A number is rounded to the precision of the column, which is not known here: the answer must be the same below and above it.
-        decimal number => Holds(condition, number) && Holds(condition, decimal.Floor(number)) && Holds(condition, decimal.Ceiling(number)),
-        double number => ToDecimal(number) is { } exact && HoldsAfterWrite(condition, exact),
+        decimal number => HoldsAtAnyPrecision(condition, number),
+        double number => ToDecimal(number) is { } exact && (double)exact == number && HoldsAtAnyPrecision(condition, exact),
         // Dataverse keeps whole seconds.
         DateTimeOffset time => Holds(condition, time) && Holds(condition, time.AddTicks(-(time.Ticks % TimeSpan.TicksPerSecond))),
         _ => Holds(condition, value),
     };
+
+    private static bool HoldsAtAnyPrecision(Compare condition, decimal number)
+    {
+        if (!Holds(condition, number)) return false;
+        if (decimal.IsInteger(number)) return true;
+        if (!Holds(condition, decimal.Floor(number)) || !Holds(condition, decimal.Ceiling(number))) return false;
+        // A list can contain both ends of this interval and still omit a rounded value between them.
+        if (condition.Operator is CompareOperator.In)
+        {
+            for (var scale = 1; scale < number.Scale; scale++)
+                if (!Holds(condition, decimal.Round(number, scale)) || !Holds(condition, decimal.Round(number, scale, MidpointRounding.AwayFromZero))) return false;
+        }
+
+        return true;
+    }
 
     private static bool Fits(CompareOperator @operator, int order) => @operator switch
     {

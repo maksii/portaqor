@@ -1,10 +1,11 @@
 // Installs the package like a consumer does, and checks its files, its types and that it loads. Run it with npm run pack:check.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
@@ -15,38 +16,136 @@ const npm = (args, cwd) => node(process.env.npm_execpath, args, cwd);
 try {
   const [packed] = Object.values(JSON.parse(npm(['pack', '--json', '--pack-destination', folder], root)));
   const names = packed.files.map(file => file.path);
-  const files = [`portaqor-client-${version}.js`, `portaqor-client-${version}.classic.js`];
-  for (const name of ['LICENSE', 'README.md', 'dist/types/index.d.ts', ...files.flatMap(file => [`dist/${file}`, `dist/${file}.map`])]) {
+  const base = `portaqor-client-${version}`;
+  const files = [base, base + '.browser'].flatMap(entry => [`${entry}.js`, `${entry}.classic.js`]);
+  const declarations = ['dist/types/index.d.ts', 'dist/types/browser.d.ts'];
+  for (const name of ['LICENSE', 'README.md', ...declarations, ...files.flatMap(file => [`dist/${file}`, `dist/${file}.map`])]) {
     assert.ok(names.includes(name), `${name} is missing in the package.`);
   }
   assert.deepEqual(names.filter(name => !/^(LICENSE|README\.md|package\.json|dist\/.*)$/.test(name)), []);
 
   await writeFile(join(folder, 'package.json'), '{ "private": true, "type": "module" }');
-  npm(['install', '--offline', '--no-audit', '--no-fund', join(folder, packed.filename)]);
+  npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(folder, packed.filename)]);
+  for (const file of ['case-editor.ts', 'case-board-app.ts', 'case-board.js']) {
+    await copyFile(join(root, '../../samples/browser', file), join(folder, file));
+  }
   await writeFile(
     join(folder, 'page.ts'),
-    `import { createClient, isFinal, PortaqorError, saveFile, type Job, type JobState } from '@portaqor/client';
-const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+    `import { createClient, isFinal, PortaqorError, saveFile, type ClientOptions, type Job, type JobState, type TokenRequest } from '@portaqor/client';
+import { followNotifications } from '@portaqor/client/browser';
+declare function tokenForPortal(request: TokenRequest): Promise<string | null>;
+declare const storage: ReturnType<NonNullable<ClientOptions['jobStorage']>>;
+const compatible: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = storage;
+const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor', jobStorage: () => sessionStorage });
+const app = createClient({
+  url: 'https://api.example.com', site: 'customers', clientId: 'portaqor', sessionScope: 'account-editor',
+  tokenProvider: ({ clientId, signal, forceRefresh }) => tokenForPortal({ clientId, signal, forceRefresh }),
+  jobStorage: () => compatible,
+});
+app.endSession();
 portaqor.addEventListener('signedout', event => event.preventDefault());
 const result = await portaqor.run<{ title: string }>('case.update', { id: 1 }, { file: new Blob([]) });
 const title: string | undefined = result?.title;
-const job: Job<{ rows: number }> = await portaqor.startJob<{ rows: number }>('case.import');
+const job: Job<{ rows: number }> = await portaqor.startJob<{ rows: number }>('case.import', {}, { remember: 'import' });
+const resumed = await portaqor.resumeJob<{ rows: number }>('import');
+if (resumed) portaqor.forgetJob('import', resumed);
 const end: JobState<{ rows: number }> = await job.finished(state => isFinal(state.state));
 const rows: number | undefined = end.result?.rows;
 portaqor.follow({ messages: true }, { onMessage: ({ type }) => type.trim() }).close();
 await job.finished(undefined, { onMessage: ({ type }) => type.trim() });
 saveFile(await portaqor.download('case.file'));
 portaqor.follow({ jobs: [job], scopes: [{ name: 'case', key: '1' }] }, { onChanged: ({ key }) => key.trim() }).close();
+const view = portaqor.mount({ scopes: [{ name: 'case', key: '1' }], notifications: ['comment', 'board.review'] }, {
+  read: signal => portaqor.run<{ title: string }>('case.read', { id: '1' }, { signal }),
+  onData: row => row?.title.trim(),
+  onMessage: message => { message.deliveryId?.trim(); },
+});
+const saved: Promise<void | undefined> = view.once('save', signal => portaqor.run<void>('case.update', {}, { signal }));
+view.refresh();
+view.close();
+followNotifications(portaqor, { notifications: ['case.deadline'] }, {
+  describe: message => ({ title: message.type }),
+  fallback: (message, notice) => { console.log(message.deliveryId, notice.title); },
+}).close();
+portaqor.close();
 if (new PortaqorError('denied').code === 'denied') console.log(title, rows);
 `,
   );
+  await writeFile(join(folder, 'classic.ts'), `
+declare const Portaqor: typeof import('@portaqor/client');
+declare const PortaqorBrowser: typeof import('@portaqor/client/browser');
+const client = Portaqor.createClient({ url: 'https://api.example.com', site: 'customers' });
+PortaqorBrowser.browserCapabilities();
+PortaqorBrowser.requestNotificationPermission();
+client.close();
+`);
+  // Service workers have their own global types. A worker cannot rely on the page's DOM declarations.
+  await writeFile(join(folder, 'worker.ts'), `
+import { installNotificationClicks } from '@portaqor/client/browser';
+installNotificationClicks();
+`);
   for (const [module, moduleResolution] of [['ESNext', 'Bundler'], ['NodeNext', 'NodeNext']]) {
-    node(join(root, 'node_modules/typescript/bin/tsc'), [
-      '--noEmit', '--strict', '--target', 'ES2022', '--lib', 'ES2022,DOM', '--types', '', '--module', module, '--moduleResolution', moduleResolution, 'page.ts',
-    ]);
+    const tsc = join(root, 'node_modules/typescript/bin/tsc');
+    const flags = ['--noEmit', '--strict', '--target', 'ES2022', '--types', '', '--module', module, '--moduleResolution', moduleResolution];
+    node(tsc, [...flags, '--lib', 'ES2022,DOM', 'page.ts', 'classic.ts', 'case-editor.ts', 'case-board-app.ts']);
+    node(tsc, [...flags, '--lib', 'ES2022,WebWorker', 'worker.ts']);
   }
-  await writeFile(join(folder, 'load.js'), `import * as client from '@portaqor/client'; console.log(Object.keys(client).sort().join());`);
+  // Server-rendered apps import before there is a page. Only constructing a client should start work.
+  await writeFile(join(folder, 'load.js'), `
+import assert from 'node:assert/strict';
+for (const name of ['fetch', 'BroadcastChannel', 'setTimeout', 'setInterval']) {
+  globalThis[name] = function () { throw Error('Import used ' + name); };
+}
+const globals = Object.getOwnPropertyNames(globalThis);
+const client = await import('@portaqor/client');
+const browser = await import('@portaqor/client/browser');
+assert.equal(client, await import('@portaqor/client'));
+assert.equal(browser, await import('@portaqor/client/browser'));
+assert.deepEqual(Object.getOwnPropertyNames(globalThis), globals);
+async function checkClassic(file, global, api) {
+  const path = './node_modules/@portaqor/client/dist/' + file;
+  await import(path);
+  const classic = globalThis[global];
+  assert.deepEqual(Object.keys(classic).sort(), Object.keys(api).sort());
+  for (const name of Object.keys(api)) assert.equal(typeof classic[name], typeof api[name]);
+  await import(path + '?again');
+  assert.equal(globalThis[global], classic);
+}
+await checkClassic('${base}.browser.classic.js', 'PortaqorBrowser', browser);
+assert.equal('Portaqor' in globalThis, false);
+await checkClassic('${base}.classic.js', 'Portaqor', client);
+assert.equal(globalThis.Portaqor.version, client.version);
+assert.deepEqual(Object.keys(browser).sort(), [
+  'browserCapabilities', 'followNotifications', 'installNotificationClicks', 'requestNotificationPermission',
+]);
+console.log(Object.keys(client).sort().join());
+`);
   assert.equal(node('load.js', []).trim(), 'PortaqorError,createClient,isFinal,newKey,saveFile,version');
+  // Importing helpers alone should leave the transport, token, storage and live code out of an app.
+  const { outputFiles: [helpers] } = await build({
+    stdin: {
+      contents: "export { isFinal, newKey, PortaqorError, saveFile, version } from '@portaqor/client';",
+      resolveDir: folder,
+    },
+    write: false, bundle: true, minify: true, legalComments: 'none', platform: 'browser', format: 'esm', target: 'es2022',
+  });
+  assert.ok(helpers.contents.length <= 1536, `Helpers alone bundled to ${helpers.contents.length} bytes.`);
+  // Both entry points for the browser tests must come from the very same installed archive.
+  const examples = process.env.PORTAQOR_BROWSER_EXAMPLES;
+  if (examples) {
+    await copyFile(join(folder, 'node_modules/@portaqor/client/dist', base + '.classic.js'), join(examples, 'portaqor-client.classic.js'));
+    await copyFile(join(folder, 'node_modules/@portaqor/client/dist', base + '.browser.classic.js'), join(examples, 'portaqor-browser.classic.js'));
+    await writeFile(join(folder, 'app.ts'), `
+export { createClient } from '@portaqor/client';
+export * as alerts from '@portaqor/client/browser';
+export { mountCase } from './case-editor.ts';
+export { mountBoard } from './case-board-app.ts';
+`);
+    await build({
+      entryPoints: [join(folder, 'app.ts')], bundle: true, platform: 'browser', format: 'esm',
+      outfile: join(examples, 'app.js'), target: 'es2022',
+    });
+  }
   console.log(`${packed.filename}: ${names.length} files, ${packed.size} bytes`);
 } catch (error) {
   // The compiler writes its messages to the standard output.

@@ -1,6 +1,7 @@
 # Adds to compose.yml: no way out of Docker. Docker then publishes no ports, so the browser cannot reach it: use a container that joins the
 # network of the service "net", such as docker run --network container:<project>-net-1. Build the images first, which needs the internet once.
-#   docker compose -f compose.yml -f compose.offline.yml up -d --wait
+#   docker compose -f compose.yml -f compose.offline.yml config --quiet
+#   docker compose -f compose.yml -f compose.offline.yml up --no-build -d --wait
 services:
   net:
     ports: !reset []

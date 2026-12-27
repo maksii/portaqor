@@ -27,3 +27,11 @@ src/client/dist
 **/*.key
 **/keys
 **/certificates
+# Registry credentials, local sessions, HTTP captures and logs can contain tokens or build settings.
+**/.npmrc
+**/.portaqor
+**/.paqvilo
+**/.playwright-mcp
+**/*.har
+**/*.log
+**/*.binlog

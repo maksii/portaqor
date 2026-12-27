@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
+using Portaqor.Traverse;
 
 namespace Portaqor.Admin.Pages;
 
@@ -42,7 +43,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ? Html.Of($"""<p class="note warn"><a href="#sending">Review this delivery</a>. {(request.CanChange ? "Before using Send again, check whether the receiver already processed the message." : "Check with the receiver before asking an administrator to resend the message.")}</p>""")
                 : Html.Of($"""<p class="note warn">This job no longer has a linked delivery. Check <a href="/admin/webhooks">Webhooks</a> for a later attempt.</p>"""))}
             {Html.If(running && job.Time("lease_until") < observed, () => Html.Of($"""<p class="note warn">The worker lease has expired. Check <a href="/admin#instances">Instances</a> and refresh this job to see whether another worker took over.</p>"""))}
-            {Html.If(settings.Paused && job.Text("state") == "queued" && !job.Is("released"), () => Html.Of($"""<p class="note warn">Jobs are paused after a restore. To resume processing, run <span class="code">work release</span>.</p>"""))}
+            {(settings.Paused && job.Text("state") == "queued" && !job.Is("released") ? Parts.Paused : default)}
             {Parts.Sections(("about", "Details", true), ("timeline", "Timeline", true), ("steps", "Steps", steps.Count > 0),
                 ("inputs", "Inputs", inputs.Count > 0), ("sending", "Webhook", sending.Count > 0), ("log", "Log", true))}
             <section aria-labelledby="about"><h2 id="about">About this job</h2>
@@ -132,9 +133,10 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
 
     private bool CanResubmit(AdminRow job) =>
         job.Text("state") is "succeeded" or "failed" && job.Text("originator_kind") == "contact" && job.Id("contact_id") is not null && !job.Is("is_public")
-        && job.Number("input_bytes") is not null && registrations.Jobs.TryGetValue(job.Text("job_type")!, out var definition) && definition.Resubmittable
+        && !job.Is("public_start") && job.Number("input_bytes") is not null
+        && registrations.Jobs.TryGetValue(job.Text("job_type")!, out var definition) && definition.Resubmittable
         && (job.Text("record_table") is null) == (job.Id("record_id") is null)
-        && (definition.Data.Target is TargetKind.Record or TargetKind.FoundRecord) == (job.Id("record_id") is not null)
+        && definition.MatchesTarget(job.Id("record_id") is { } id ? new RowReference(job.Text("record_table")!, id) : null)
         && definition.Version == job.Number("job_version") && definition.File is null && definition.Public is null
         && definition.Sites.Any(site => site.Name == job.Text("site") && site.Environment.Name == job.Text("environment"));
 

@@ -40,6 +40,8 @@ internal sealed class CallFactory(
 
     public TimeProvider Time { get; } = time;
 
+    public IRedactor? Redactor { get; } = redactor;
+
     /// <summary>What handlers write to. Dependency injection always supplies the redactor, only a test can leave it out.</summary>
     public ILogger HandlerLogger { get; } = redactor is null ? loggers.CreateLogger("Portaqor.Handler") : new RedactedLogger(loggers.CreateLogger("Portaqor.Handler"), redactor);
 

@@ -56,12 +56,28 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
     protected async Task<StoredAnswer?> PassPublicStepsAsync(object input, TimeSpan limit, CancellationToken cancellationToken)
     {
         if (definition.Public is not { } rule) return null;
-        if (Key is not null && await Services.Keys.FindAsync(Call, Key, cancellationToken) is { } stored) return stored;
-        await Services.PublicCalls.CountReferenceAsync(Call, input, cancellationToken);
-        if (Key is not null)
+        var stored = Key is null ? null : await Services.Keys.FindAsync(Call, Key, cancellationToken);
+        if (stored is null)
         {
-            if (await Services.Keys.ClaimAsync(Call, Key, limit, null, cancellationToken) is { } finished) return finished;
-            HasClaimed = true;
+            await Services.PublicCalls.CountReferenceAsync(Call, input, cancellationToken);
+            if (Key is not null)
+            {
+                stored = await Services.Keys.ClaimAsync(Call, Key, limit, null, cancellationToken);
+                HasClaimed = stored is null;
+            }
+        }
+
+        if (stored is not null)
+        {
+            // A contact must still be active, even if another request finished while this one was claiming the key.
+            if (!Call.IsPublic)
+            {
+                var active = new DataRules { Label = definition.Label, Rule = Rule.SignedIn(), Target = TargetKind.None };
+                Call.Allow(await Services.Access.DecideAsync(
+                    new AccessRequest { Call = Call, Rules = active, MaxAge = definition.MaxDecisionAge }, cancellationToken));
+            }
+
+            return stored;
         }
 
         if (rule.BotCheck is { } check) await CheckBotAsync(check, input, cancellationToken);

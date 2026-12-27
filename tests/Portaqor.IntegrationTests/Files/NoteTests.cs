@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Portaqor.Files;
+using Portaqor.IntegrationTests.Echo;
 using Portaqor.IntegrationTests.PageCalls;
 using Portaqor.TestKit;
 
@@ -40,6 +42,99 @@ public sealed class NoteTests(PostgresFixture postgres)
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Only_a_viewer_of_the_record_can_replay_its_file_change()
+    {
+        await using var world = await NoteWorld.StartAsync(postgres, register: p =>
+        {
+            p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
+            p.Files("changes", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline())
+                .Can(FileActions.Upload).Accepts(1, ".txt").AnnounceChanges("case");
+        });
+        await EchoWorld.IsReadingAsync(world.Product);
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var position = (await FollowAsync(world.Bob, world.Case)).GetProperty("position").GetString();
+        Assert.NotNull(position);
+        Assert.Equal(200, (await world.UploadAsync(world.Ada, "invoice.txt", "contents"u8.ToArray(), "changes")).Status);
+
+        await Eventually.PassesAsync(async () =>
+        {
+            var replay = await FollowAsync(world.Bob, world.Case, position);
+            Assert.Empty(replay.GetProperty("refused").EnumerateArray());
+            var change = Assert.Single(replay.GetProperty("events").EnumerateArray());
+            Assert.Equal("changed", change.GetProperty("event").GetString());
+            var data = change.GetProperty("data");
+            Assert.Equal(["key", "scope"], data.EnumerateObject().Select(field => field.Name).Order(StringComparer.Ordinal));
+            Assert.Equal("case", data.GetProperty("scope").GetString());
+            Assert.Equal(world.Case, data.GetProperty("key").GetGuid());
+        });
+
+        var unrelated = await FollowAsync(world.Bob, world.OtherCase, position);
+        Assert.Empty(unrelated.GetProperty("events").EnumerateArray());
+        Assert.Empty(unrelated.GetProperty("refused").EnumerateArray());
+        var refused = await FollowAsync(world.Eve, world.Case, position);
+        Assert.Empty(refused.GetProperty("events").EnumerateArray());
+        Assert.Equal(0, Assert.Single(refused.GetProperty("refused").EnumerateArray()).GetInt32());
+
+        async Task<JsonElement> FollowAsync(Guid contact, Guid record, string? after = null)
+        {
+            using var request = world.Request(world.Product.Url, contact, "events", NoteWorld.Json(new { scopes = new[] { new { name = "case", key = record } }, after }));
+            request.Headers.Add("Accept", "application/json");
+            var answer = await PageAnswer.ReadAsync(await client.SendAsync(request, Token));
+            Assert.Equal(200, answer.Status);
+            return answer.Json;
+        }
+    }
+
+    [Fact]
+    public async Task Only_a_successful_file_change_announces_the_record_once_without_sending_the_file()
+    {
+        await using var database = await TestDatabase.CreateAsync(postgres);
+        const string set = "shared.files";
+        await using var world = await NoteWorld.StartAsync(postgres, database: database.ConnectionString, register: p =>
+        {
+            p.Files(set, "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline())
+                .Can(FileActions.All).Accepts(1, ".txt").AnnounceChanges("case");
+            p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
+        });
+        var bytes = "first"u8.ToArray();
+        Assert.Equal(200, (await world.UploadAsync(world.Ada, "quiet.txt", bytes)).Status);
+        Assert.Equal(403, (await world.UploadAsync(world.Eve, "denied.txt", bytes, set)).Status);
+        await CheckAsync(0);
+
+        var uploaded = await world.UploadAsync(world.Ada, "report.txt", bytes, set);
+        Assert.Equal(200, uploaded.Status);
+        var input = new { recordId = world.Case, fileId = uploaded.Json.GetProperty("id").GetGuid() };
+        Assert.Contains("report.txt", await world.NamesAsync(world.Bob, set: set));
+        Assert.Equal(200, (await world.RunAsync("download", world.Bob, input, set: set)).Status);
+        Assert.Equal(403, (await world.RunAsync("delete", world.Bob, input, set: set)).Status);
+        await CheckAsync(1);
+        Assert.Equal(200, (await world.RunAsync("replace", world.Ada, input, ("new.txt", "second"u8.ToArray()), set)).Status);
+        await CheckAsync(2);
+
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var key = PageWorld.NewKey();
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var request = world.Request(world.Product.Url, world.Ada, $"operations/{set}.delete", NoteWorld.Json(input));
+            request.Headers.Remove("Idempotency-Key");
+            request.Headers.Add("Idempotency-Key", key);
+            using var answer = await client.SendAsync(request, Token);
+            Assert.Equal(200, (int)answer.StatusCode);
+            await CheckAsync(3);
+        }
+
+        async Task CheckAsync(int count)
+        {
+            Assert.Equal(count, await database.ScalarAsync<int>("SELECT count(*)::int FROM portaqor.event"));
+            Assert.Equal(count, await database.ScalarAsync<int>("""
+                SELECT count(*)::int FROM portaqor.event
+                 WHERE kind = 'changed' AND subject = 'case' AND payload IS NULL
+                   AND topic = $1 AND contact_id = $2 AND environment = 'main' AND site = 'customers'
+                """, $"main/customers/scope/case/{world.Case:D}", world.Ada));
+        }
+    }
 
     [Theory]
     [InlineData("case.files")]

@@ -33,9 +33,44 @@ program() { echo "tests/$1/bin/Release/net11.0/$1$exe"; }
 client() { (cd src/client && npm run "$1"); }
 # The website, from the documentation: every link leads somewhere, every page has its place, nothing is loaded from elsewhere. site/README.md.
 site() { (cd site && npm ci --ignore-scripts --prefer-offline --no-audit --no-fund && npm test && npm run build); }
-prepare() { (cd src/client && npm ci --ignore-scripts --prefer-offline && npm run build && npm run pack:check); }
+# Exercise the exact static output with the browser client's Chromium image, without network access.
+site_browser() {
+  local version args=()
+  version=$(node -p "require('./src/client/package.json').devDependencies['@playwright/test']") || return 1
+  if [ -n "${PORTAQOR_TESTS_AXE:-}" ]; then
+    args=(-v "$PORTAQOR_TESTS_AXE:/axe:ro" -e PORTAQOR_TESTS_AXE=/axe)
+  elif [ -n "$strict" ]; then
+    echo "Set PORTAQOR_TESTS_AXE for the release accessibility checks."
+    return 1
+  fi
+  docker run --rm --init --network none --shm-size=1g -w /project \
+    -v "$PWD/site:/project/site:ro" -v "$PWD/tests/browser:/project/tests/browser:ro" \
+    -v "$PWD/src/client:/project/src/client:ro" -v "$PWD/artifacts/site:/project/artifacts/site:ro" \
+    "${args[@]}" "mcr.microsoft.com/playwright:v$version-noble" node site/browser.mjs
+}
+prepare() { (cd src/client && npm ci --ignore-scripts --prefer-offline && npm run build &&
+  node scripts/cdn.mjs --check && npm run pack:check); }
 # CI makes a restore that differs from the lock files an error.
 build() { CI=true dotnet build Portaqor.slnx -c Release -m:8 --nologo; }
+# The solution builds the plug-in DLL. Build the same sources with the test entry point in a separate folder.
+plugin() {
+  local program=samples/DataversePlugin/bin/Release/tests/net462/DataversePlugin.Tests.exe
+  CI=true dotnet build samples/DataversePlugin -c Release -p:PluginTests=true --nologo || return 1
+  if [ -n "$exe" ]; then "$program"; else mono "$program"; fi || return 1
+  pwsh -NoLogo -NoProfile -File samples/DataversePlugin/setup/Test-SubmitReview.ps1
+}
+adapters() {
+  local area
+  for area in model-driven server-logic canvas; do
+    echo "Testing $area"
+    # Node can succeed with no matches and counts an empty test file as a passing test named after the file.
+    node --test --test-reporter=tap "samples/power-platform/$area/*.test.mjs" | awk '
+      { print }
+      /^ok [0-9]+ - .*\.test\.mjs$/ { empty++ }
+      /^# pass / { ran = ($3 > empty) }
+      END { if (!ran) { print "No sample test ran"; exit 1 } }' || return 1
+  done
+}
 # A file that only adds to another names in its first lines how the two are used: docker compose -f first.yml -f second.yml. It is checked
 # that way, in a copy where each settings file that is made from an example exists and is empty.
 compose() { local copy file line name args other count=0
@@ -64,14 +99,22 @@ paqvilo() { local folder=$PWD/eng image result=0
 
 step client-build prepare
 step build build
+# A named deployment run needs the same verified release as a full run.
+if wanted deploy && ! wanted baseline; then only="$only baseline"; fi
+step baseline bash eng/install-baseline.sh
 if [ -e "$failed" ]; then echo "Stopped: see $D"; exit 1; fi
 
 step licences release licences
 step vulnerabilities release vulnerabilities
 step private release private
 step bicep release bicep
+step azure-smoke node --test deploy/azure/smoke.test.mjs
+step azure-metrics bash tests/Portaqor.Performance/azure/collect.test.sh
+step dataverse-plugin plugin
+step power-platform adapters
 step compose compose
 step site site
+step site-browser site_browser
 step paqvilo paqvilo
 
 # The Compose tests build images. They restore from this folder, so that nothing is downloaded from nuget.org a second time.

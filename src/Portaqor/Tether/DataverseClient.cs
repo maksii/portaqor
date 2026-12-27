@@ -130,7 +130,7 @@ internal sealed partial class DataverseClient : IDisposable
     {
         // Here, so that every request and every part of a batch carries the one caller of its sender.
         if (sender.ActsAs is { } user) request = request.ActingAs(user);
-        if (request.Effect is not null) sender.Call?.Effects.Begin(request.Effect);
+        if (request.Effect is not null) sender.Call?.BeginDataverseEffect(request.Effect);
         using var measured = sender.Call is { } call ? call.Timings.Measure(CallPart.Dataverse) : default;
         var isDetailed = sender.Call?.IsDetailed ?? _logger.IsEnabled(LogLevel.Debug);
         if (isDetailed && _logger.IsEnabled(LogLevel.Information) && request.Shape?.Invoke() is { Length: > 0 } shape) LogQuery(_logger, sender.Environment.Name, sender.Purpose, request.Table, shape);
@@ -148,7 +148,7 @@ internal sealed partial class DataverseClient : IDisposable
                 {
                     var before = mayBeDone;
                     mayBeDone = true;
-                    var (answer, failed) = await ExchangeAsync(link, budget, sender, request, token, cancellationToken);
+                    var (answer, failed) = await ExchangeAsync(link, budget, sender, request, token, attempt, cancellationToken);
                     if (failed is null)
                     {
                         if (isDetailed) LogTexts(sender, request, answer!);
@@ -172,19 +172,9 @@ internal sealed partial class DataverseClient : IDisposable
                 }
 
                 var wait = problem.RetryAfter ?? Delay(attempt, problem.Status);
-                var isPause = problem.RetryAfter is not null || problem.Status is HttpStatusCode.TooManyRequests;
-                if (isPause)
-                {
-                    LogPause(_logger, sender.Environment.Name, sender.Purpose, wait.TotalSeconds, problem.DiagnosticNumber);
-                    // The error of too many requests at once: Microsoft asks to send fewer.
-                    if (problem.ErrorNumber == "0x80072326") budget.Narrow();
-                    budget.PauseFor(wait);
-                    if (problem.Status is HttpStatusCode.TooManyRequests) link.Paused(sender.Purpose, wait);
-                }
-
                 var again = problem.IsPassing && attempt < sender.Attempts && wait <= sender.Patience && (request.IsRepeatable || problem.NothingDone);
-                if (!again) throw problem.ToException(request, mayBeDone, isPause ? wait : null);
-                if (!isPause) await Task.Delay(wait, _time, cancellationToken);
+                if (!again) throw problem.ToException(request, mayBeDone);
+                if (problem.RetryAfter is null) await Task.Delay(wait, _time, cancellationToken);
             }
         }
         catch when (request.Effect is not null && !mayBeDone)
@@ -242,7 +232,7 @@ internal sealed partial class DataverseClient : IDisposable
 
     /// <summary>One request and its answer.</summary>
     private async Task<(DataverseAnswer? Answer, DataverseProblem? Problem)> ExchangeAsync(
-        Link link, DataverseBudget budget, DataverseSender sender, DataverseRequest request, string token, CancellationToken cancellationToken)
+        Link link, DataverseBudget budget, DataverseSender sender, DataverseRequest request, string token, int attempt, CancellationToken cancellationToken)
     {
         // Neither the address nor the query: they contain values.
         using var span = Telemetry.Source.StartActivity("dataverse", ActivityKind.Client);
@@ -256,10 +246,43 @@ internal sealed partial class DataverseClient : IDisposable
         {
             using var message = request.ToMessage(link.Api, token);
             using var response = await link.Http.SendAsync(message, either.Token);
-            if (Number(response.Headers, "x-ms-dop-hint") is > 0 and var parallel) budget.Recommend((int)Math.Min(parallel, int.MaxValue));
             if (Number(response.Headers, "x-ms-ratelimit-burst-remaining-xrm-requests") is { } remaining) budget.RemainingRequests = remaining;
             answer = await DataverseAnswer.ReadAsync(response, _time, either.Token);
             problem = answer.ProblemOf(request);
+            // Both a larger recommendation and releasing this place can start queued requests. Apply the pause first.
+            TimeSpan? pause = null;
+            string? number = null;
+            var narrow = false;
+            var throttled = false;
+            if (problem is not null) Observe(problem);
+            else if (request.ContinuesOnError)
+            {
+                // A successful batch can contain a throttle. Leave the individual results to the caller and never replay the batch.
+                foreach (var part in answer.Parts)
+                    if ((part.Status is HttpStatusCode.TooManyRequests || part.RetryAfter is not null) && part.Problem is { } failed) Observe(failed);
+            }
+
+            if (pause is { } wait)
+            {
+                budget.PauseFor(wait, narrow);
+                if (throttled) link.Paused(sender.Purpose, wait);
+                LogPause(_logger, sender.Environment.Name, sender.Purpose, wait.TotalSeconds, number);
+                if (problem is not null) problem = problem with { RetryAfter = wait };
+            }
+
+            if (Number(response.Headers, "x-ms-dop-hint") is > 0 and var parallel) budget.Recommend((int)Math.Min(parallel, int.MaxValue));
+
+            // A batch asks for one pause, as long as its most restrictive part.
+            void Observe(DataverseProblem failure)
+            {
+                if (failure.RetryAfter is null && failure.Status is not HttpStatusCode.TooManyRequests) return;
+                narrow |= failure.ErrorNumber == "0x80072326";
+                throttled |= failure.Status is HttpStatusCode.TooManyRequests;
+                var delay = failure.RetryAfter ?? Delay(attempt, failure.Status);
+                if (pause >= delay) return;
+                pause = delay;
+                number = failure.DiagnosticNumber;
+            }
         }
         catch (HttpRequestException exception)
         {

@@ -76,19 +76,70 @@ public sealed class DeliveryTests(EchoFixture fixture) : IClassFixture<EchoFixtu
     [Fact]
     public async Task Thousands_of_events_from_overlapping_transactions_arrive_once_and_in_order()
     {
-        const int Writers = 12, Rounds = 60;
+        const int Writers = 12, Rounds = 60, RoundsPerGroup = 10;
         await using var here = await World.OpenAsync(_contact, Scopes);
         await using var there = await World.OpenAsync(_contact, Scopes, on: fixture.Second);
         await here.UntilAsync("ready");
         await there.UntilAsync("ready");
-        var isWriting = true;
+        var randoms = Enumerable.Range(0, Writers).Select(writer => new Random(writer)).ToArray();
         var (moving, reopened) = (new List<PageEventText>(), 0);
-        var roaming = RoamAsync();
+        string? position = null;
 
-        await Task.WhenAll(Enumerable.Range(0, Writers).Select(writer => Task.Run(async () =>
+        // Start each group with a connected page even when all writers are faster than a few random reconnects.
+        for (var start = 0; start < Rounds; start += RoundsPerGroup)
         {
-            var random = new Random(writer);
-            for (var round = 0; round < Rounds; round++)
+            Task? writing = null;
+            try
+            {
+                do
+                {
+                    await using var stream = await OpenAsync();
+                    await stream.UntilAsync("ready");
+                    writing ??= WriteAsync(start);
+                    await Task.Delay(Random.Shared.Next(5, 150), Token);
+                    Record(stream);
+                }
+                while (!writing.IsCompleted);
+            }
+            finally
+            {
+                if (writing is not null) await writing;
+            }
+        }
+
+        var expected = await PositionsAsync();
+        Assert.True(expected.Count > 2000, $"Only {expected.Count} events were written.");
+        await using (var last = await OpenAsync())
+        {
+            await last.UntilAsync("ready");
+            await last.UntilAsync(() => last.Position == expected[^1], "the last position after reconnecting", TimeSpan.FromSeconds(30));
+            Record(last);
+        }
+
+        foreach (var stream in new[] { here, there })
+        {
+            await stream.UntilAsync(() => stream.Events.Count > expected.Count, "event of the last transaction", TimeSpan.FromSeconds(30));
+            Assert.Equal(expected, stream.Events.Skip(1).Select(received => received.Id!));
+        }
+
+        // A page that opens a new stream all the time, each time on the other instance, can get an event twice. It misses none.
+        Assert.True(reopened > 5, $"The page came back only {reopened} times.");
+        Assert.Equal(expected, moving.Where(received => received.Event == "message").Select(received => received.Id!).Distinct());
+        Assert.DoesNotContain(moving, received => received.Event == "reset");
+
+        Task<PageStream> OpenAsync() => World.OpenAsync(_contact, Scopes, after: position, on: reopened++ % 2 == 0 ? World.First : fixture.Second);
+
+        void Record(PageStream stream)
+        {
+            var received = stream.Events;
+            moving.AddRange(received);
+            position = received.LastOrDefault(item => item.Id is not null)?.Id ?? position;
+        }
+
+        Task WriteAsync(int firstRound) => Task.WhenAll(Enumerable.Range(0, Writers).Select(writer => Task.Run(async () =>
+        {
+            var random = randoms[writer];
+            for (var round = firstRound; round < Math.Min(firstRound + RoundsPerGroup, Rounds); round++)
             {
                 await using var transaction = await BeginAsync();
                 for (var count = random.Next(1, 8); count > 0; count--)
@@ -102,38 +153,6 @@ public sealed class DeliveryTests(EchoFixture fixture) : IClassFixture<EchoFixtu
                 World.First.Services.GetRequiredService<IChangeSignal>().Ring(Hints.Event);
             }
         }, Token)));
-        isWriting = false;
-        var expected = await PositionsAsync();
-        Assert.True(expected.Count > 2000, $"Only {expected.Count} events were written.");
-        await roaming;
-
-        foreach (var stream in new[] { here, there })
-        {
-            await stream.UntilAsync(() => stream.Events.Count > expected.Count, "event of the last transaction", TimeSpan.FromSeconds(30));
-            Assert.Equal(expected, stream.Events.Skip(1).Select(received => received.Id!));
-        }
-
-        // A page that opens a new stream all the time, each time on the other instance, can get an event twice. It misses none.
-        Assert.True(reopened > 5, $"The page came back only {reopened} times.");
-        Assert.Equal(expected, moving.Where(received => received.Event == "message").Select(received => received.Id!).Distinct());
-        Assert.DoesNotContain(moving, received => received.Event == "reset");
-
-        async Task RoamAsync()
-        {
-            string? position = null;
-            do
-            {
-                var last = !isWriting;
-                await using var stream = await World.OpenAsync(_contact, Scopes, after: position, on: reopened++ % 2 == 0 ? World.First : fixture.Second);
-                await stream.UntilAsync("ready");
-                await Task.Delay(last ? 3000 : Random.Shared.Next(5, 150), Token);
-                var received = stream.Events;
-                moving.AddRange(received);
-                position = received.LastOrDefault(item => item.Id is not null)?.Id ?? position;
-                if (last) return;
-            }
-            while (true);
-        }
     }
 
     [Fact]

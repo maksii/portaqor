@@ -231,6 +231,23 @@ public sealed class ReleaseCheckTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("1.2.3", "[1.2.3]", true)]
+    [InlineData("1.2.3-rc.2", "[1.2.3-rc.2]", true)]
+    [InlineData("1.2.3-rc.2", "1.2.3-rc.2", false)]
+    [InlineData("1.2.3", "[1.2.2]", false)]
+    [InlineData("1.2.3", null, false)]
+    public void Admin_requires_the_exact_core_it_was_built_with(string version, string? dependency, bool matches)
+    {
+        var expected = Sbom.Document(Sbom.Component("library", "Portaqor.Admin", version, null, null, null), []);
+        var reference = dependency is null ? "" : $"<dependency id=\"Portaqor\" version=\"{dependency}\" />";
+        var package = Package("admin.nupkg", expected.ToJsonString(), id: "Portaqor.Admin", dependencies: reference);
+        var report = new Report();
+        Packages.CheckPackage(package, "Portaqor.Admin", expected, "abc123", report);
+        if (matches) Assert.Empty(report.Problems);
+        else Assert.Contains($"[{version}]", Assert.Single(report.Problems), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Every_Dockerfile_of_deploy_is_built_and_nothing_else()
     {
@@ -490,6 +507,49 @@ public sealed class ReleaseCheckTests : IDisposable
 
         Assert.Equal(first, second);
         Assert.Equal("uncommitted", File.ReadAllText(Folder("first/source.txt")));
+        Assert.Equal("main", Packages.ReadmeRevision(Folder("first"), commit, "1.2.3"));
+    }
+
+    [Fact]
+    public void Readmes_of_untagged_packages_link_to_the_commit_of_their_source()
+    {
+        const string repository = "https://github.com/example/thing";
+        Git("repo");
+        var root = Folder("repo");
+        Write("repo/source.txt", "first");
+        Commit(root);
+        var commit = Packages.CleanCommit(root);
+        Assert.NotNull(commit);
+
+        var revision = Packages.ReadmeRevision(root, commit, "1.2.3-rc.2.dev");
+        var packed = Packages.PackedReadme("![mark](docs/images/mark.svg)", "", repository, revision);
+        var client = Packages.PackedReadme("[contract](../../docs/contracts.md#errors)", "src/client", repository, revision);
+
+        Assert.Equal($"![mark](https://raw.githubusercontent.com/example/thing/{commit}/docs/images/mark.svg)", packed);
+        Assert.Equal($"[contract]({repository}/blob/{commit}/docs/contracts.md#errors)", client);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Readmes_use_a_release_tag_only_for_its_own_commit_and_version(bool annotated)
+    {
+        Git("repo");
+        var root = Folder("repo");
+        Write("repo/source.txt", "first");
+        Commit(root);
+        var first = Packages.CleanCommit(root);
+        Assert.NotNull(first);
+        string[] options = annotated ? ["-a", "-m", "release"] : [];
+        Repo.Run("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "tag.gpgSign=false", "tag", .. options, "v1.2.3-rc.2"], root).Success();
+        Write("repo/source.txt", "second");
+        Commit(root);
+        var second = Packages.CleanCommit(root);
+        Assert.NotNull(second);
+
+        Assert.Equal("v1.2.3-rc.2", Packages.ReadmeRevision(root, first, "1.2.3-rc.2"));
+        Assert.Equal(first, Packages.ReadmeRevision(root, first, "1.2.3-rc.2.dev"));
+        Assert.Equal(second, Packages.ReadmeRevision(root, second, "1.2.3-rc.2"));
     }
 
     /// <summary>NuGet.org and npmjs.com show a packed README, and nothing that its relative links lead to is beside it there.</summary>
@@ -507,8 +567,8 @@ public sealed class ReleaseCheckTests : IDisposable
             ```
             """;
 
-        var packed = Packages.PackedReadme(readme, "", "git@github.com:example/thing.git", "1.2.3");
-        var client = Packages.PackedReadme("[contract](../../docs/contracts.md#errors)", "src/client", "https://github.com/example/thing", "1.2.3");
+        var packed = Packages.PackedReadme(readme, "", "git@github.com:example/thing.git", "v1.2.3");
+        var client = Packages.PackedReadme("[contract](../../docs/contracts.md#errors)", "src/client", "https://github.com/example/thing", "v1.2.3");
 
         Assert.Equal("[contract](https://github.com/example/thing/blob/v1.2.3/docs/contracts.md#errors)", client);
         Assert.Contains("[Tutorial](https://github.com/example/thing/blob/v1.2.3/docs/guides/tutorial.md)", packed, StringComparison.Ordinal);
@@ -554,12 +614,20 @@ public sealed class ReleaseCheckTests : IDisposable
     private static string Lock(params string[] packages) =>
         $$"""{ "version": 2, "dependencies": { "net11.0": { {{string.Join(',', packages.Select(name => $"\"{name}\": {{ \"type\": \"Direct\", \"resolved\": \"1.0.0\" }}"))}} } } }""";
 
-    private string Package(string name, string? list, bool licence = true, string? readme = null)
+    private string Package(string name, string? list, bool licence = true, string? readme = null, string id = "Thing", string dependencies = "")
     {
         var path = Folder(name);
         using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
-        Add("Thing.nuspec", """<package><metadata><license type="expression">MIT</license><repository type="git" url="https://github.com/example/thing" commit="abc123" /></metadata></package>""");
-        if (list is not null) Add($"{Packages.Manifest}/Thing.cdx.json", list);
+        Add($"{id}.nuspec", $"""
+            <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+              <metadata>
+                <license type="expression">MIT</license>
+                <repository type="git" url="https://github.com/example/thing" commit="abc123" />
+                <dependencies><group targetFramework="net11.0">{dependencies}</group></dependencies>
+              </metadata>
+            </package>
+            """);
+        if (list is not null) Add($"{Packages.Manifest}/{id}.cdx.json", list);
         if (licence) Add("LICENSE", "text");
         if (readme is not null) Add("README.md", readme);
         return path;

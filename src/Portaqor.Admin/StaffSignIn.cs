@@ -133,7 +133,7 @@ internal sealed partial class StaffSignIn(
                 else if (IdOf(context.Principal!, "oid") is null) context.Fail("The ID token has no object ID.");
                 return Task.CompletedTask;
             },
-            OnTicketReceived = context => context.HttpContext.RequestServices.GetRequiredService<StaffSignIn>().FinishAsync(context, Guid.Parse(admin.TenantId)),
+            OnTicketReceived = context => context.HttpContext.RequestServices.GetRequiredService<StaffSignIn>().FinishAsync(context),
             OnRemoteFailure = context => context.HttpContext.RequestServices.GetRequiredService<StaffSignIn>().FailAsync(context),
         };
     }
@@ -147,7 +147,7 @@ internal sealed partial class StaffSignIn(
     }
 
     /// <summary>The identity is proven. Dataverse decides whether this person may come in.</summary>
-    private async Task FinishAsync(TicketReceivedContext context, Guid tenantId)
+    private async Task FinishAsync(TicketReceivedContext context)
     {
         var http = context.HttpContext;
         context.HandleResponse();
@@ -162,7 +162,7 @@ internal sealed partial class StaffSignIn(
                 return;
             }
 
-            await sessions.BeginAsync(http, tenantId, objectId, NameOf(context.Principal!), role, http.RequestAborted);
+            await sessions.BeginAsync(http, objectId, NameOf(context.Principal!), role, http.RequestAborted);
             var originator = $"staff:{objectId:D}";
             LogSignedIn(logger, objectId, role, sites.Primary.Name, originator);
             http.Response.Redirect(ReturnPath(context.ReturnUri));

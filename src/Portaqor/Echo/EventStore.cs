@@ -11,6 +11,12 @@ internal sealed record StoredEvent(EventPosition Position, string Topic, string 
     /// <summary>For live delivery of messages to other contacts. Replay filters them in the query before counting rows.</summary>
     public Guid? ContactId { get; init; }
 
+    /// <summary>A notice keeps its recipient filter in the subject. Its kind stays unknown to servers without support for notifications.</summary>
+    public string? RecipientFilter => Kind == EventKinds.Notice ? Subject : Kind;
+
+    public AudienceMessage? Audience { get; } = (Kind == EventKinds.Notice ? Subject : Kind) == EventKinds.Audience && Payload is not null
+        ? AudienceMessage.Read(Topic, Payload) : null;
+
     /// <summary>From the commit to the moment it was read, by the clock of the database.</summary>
     public TimeSpan Age { get; init; }
 }
@@ -70,12 +76,16 @@ internal sealed class EventStore(IDatabase database) : IDisposable
           FROM (
             SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, e.payload, e.contact_id, clock_timestamp() - e.created_at AS age,
                    sum(coalesce(octet_length(e.payload::text), 0)) OVER (ORDER BY e.tx, e.seq) AS total
-              FROM unnest($1::text[]) AS t (topic)
+              FROM unnest($1::text[], $10::xid8[], $11::bigint[]) AS t (topic, tx, seq)
              CROSS JOIN LATERAL (
-                SELECT * FROM portaqor.event x
-                 WHERE x.topic = t.topic AND (x.tx, x.seq) > ($2, $3) AND (x.tx, x.seq) <= ($4, $5)
-                   AND (x.kind <> 'others' OR x.contact_id <> $8)
-                   AND (x.kind <> 'self' OR x.contact_id = $8)
+                SELECT x.* FROM portaqor.event x
+                 CROSS JOIN LATERAL (VALUES (CASE WHEN x.kind = 'notice' THEN x.subject ELSE x.kind END)) AS route(kind)
+                 WHERE x.topic = t.topic AND (x.tx, x.seq) > (coalesce(t.tx, $2), coalesce(t.seq, $3)) AND (x.tx, x.seq) <= ($4, $5)
+                   AND ($12::boolean OR x.kind <> 'notice')
+                   AND (route.kind <> 'others' OR x.contact_id <> $8)
+                   AND (route.kind <> 'self' OR x.contact_id = $8)
+                   AND (route.kind <> 'audience' OR ($8 IS NOT NULL AND
+                        ((x.payload->'contacts') ? $8::text OR (x.payload->'roles') ?| $9)))
                  ORDER BY x.tx, x.seq LIMIT $6 + 1) e
              ORDER BY e.tx, e.seq
              LIMIT $6 + 1) missed
@@ -137,7 +147,8 @@ internal sealed class EventStore(IDatabase database) : IDisposable
     /// What a page missed between two positions on its topics. Null when that cannot be told completely: the first position is too old, was never
     /// given out, or more than <see cref="Most"/> events or <see cref="MostBytes"/> bytes of content follow it. Without a database it throws <see cref="ErrorCode.Unavailable"/>.
     /// </summary>
-    public async Task<IReadOnlyList<StoredEvent>?> ReadMissedAsync(string[] topics, EventPosition after, EventPosition upTo, Guid? contactId, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<StoredEvent>?> ReadMissedAsync(
+        string[] topics, EventPosition[] starts, EventPosition after, EventPosition upTo, Guid? contactId, string[] roles, bool notices, CancellationToken cancellationToken)
     {
         await _places.WaitAsync(cancellationToken);
         try
@@ -151,6 +162,10 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                 {
                     Parameters.Texts(topics), Parameters.Transaction(after.Transaction), Parameters.Number(after.Number),
                     Parameters.Transaction(upTo.Transaction), Parameters.Number(upTo.Number), Parameters.Number(Most), Parameters.Number(MostBytes), Parameters.Id(contactId),
+                    Parameters.Texts(roles),
+                    Parameters.Transactions(Array.ConvertAll(starts, position => position.Transaction)),
+                    Parameters.Numbers(Array.ConvertAll(starts, position => position.Number)),
+                    new NpgsqlParameter<bool> { TypedValue = notices && contactId.HasValue },
                 },
             });
             batch.BatchCommands.Add(new NpgsqlBatchCommand(IsComplete)

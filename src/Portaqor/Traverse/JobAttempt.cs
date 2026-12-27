@@ -101,7 +101,7 @@ internal sealed partial class JobAttempt : IDisposable
             _ = _stop.CancelAsync();
         }
 
-        if (!isAsked) _ = AbandonLaterAsync(reason);
+        if (!isAsked) _ = AbandonLaterAsync();
     }
 
     /// <summary>The time of a shutdown is over: the handler is left alone, and the job is given back.</summary>
@@ -177,21 +177,25 @@ internal sealed partial class JobAttempt : IDisposable
     };
 
     /// <summary>
-    /// All sites of the calling system or schedule with the one of the job first. An empty list means the registration
-    /// no longer covers the stored site. Build the call for its audit, then deny it before the handler.
+    /// A retry cannot gain sites added to the caller, schedule or job since it was queued.
+    /// If the original site is no longer allowed, build the call for its audit and deny it before the handler.
     /// </summary>
     private IReadOnlyList<SiteRuntime> FindSites()
     {
         var name = _job.Originator.Name ?? "";
         var registered = _job.Originator.Kind switch
         {
-            // A schedule always needs its registration. System work also includes internal jobs such as outgoing webhooks.
             OriginatorKind.Schedule => _services.Registrations.Schedules.GetValueOrDefault(name)?.Sites ?? [],
-            OriginatorKind.System => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites,
+            // Outgoing deliveries belong to Portaqor, not to an incoming caller.
+            OriginatorKind.System when _type.Kind != CallKind.Webhook => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites ?? [],
             _ => null,
         };
         if (registered is null) return [_site];
-        return registered.Contains(_site) ? [_site, .. registered.Where(site => site != _site)] : [];
+        if (!registered.Contains(_site) || !Allowed(_site)) return [];
+        return [_site, .. registered.Where(site => site != _site && Allowed(site))];
+
+        bool Allowed(SiteRuntime site) => (_job.Context.Sites?.Contains(site.Name, StringComparer.Ordinal) ?? true)
+            && (_type.Definition?.Sites.Contains(site) ?? true);
     }
 
     private void Open(CallState call)
@@ -214,11 +218,11 @@ internal sealed partial class JobAttempt : IDisposable
         }
     }
 
-    private async Task AbandonLaterAsync(StopReason reason)
+    private async Task AbandonLaterAsync()
     {
         await Task.Delay(_services.Times.Grace, _services.Time);
-        // The gate is closed already. Let the bounded wait commit finish so its audit outcome is not discarded as lost.
-        if (reason is StopReason.Lost or StopReason.Lease) await _run.PendingWaits;
+        // A timeout or refusal can also race the acknowledgement of a committed wait. Its audit still belongs to this attempt.
+        await _run.PendingWaits;
         Abandon();
     }
 
@@ -261,7 +265,8 @@ internal sealed partial class JobAttempt : IDisposable
             if (definition.AuditRequired) await StoreIntentionAsync(call, stop);
         }
 
-        return await _type.RunAsync(new WorkAttempt(call, _job.Version, _job.Input, _job.Failures, _job.MaxFailures), stop);
+        var attempt = new WorkAttempt(call, _job.Version, _job.Input, _job.Failures, _job.MaxFailures) { EventJob = _job.Context.EventJob };
+        return await _type.RunAsync(attempt, stop);
     }
 
     /// <summary>Binds the input, decides about the access and opens the file.</summary>
@@ -269,6 +274,8 @@ internal sealed partial class JobAttempt : IDisposable
     {
         // The registration can have changed since the start. What does not exist on a site has no rule there.
         if (!definition.Sites.Contains(_site)) throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} is not registered on {_site.Name}.");
+        if (!definition.MatchesPublicStart(call.Originator.Kind, _job.Context.PublicStart))
+            throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} changed its Public setting.");
         var input = definition.ReadStored(_job.Version, _job.Input, call.Services);
         call.Input = input;
         // A replacement must not reuse the decision cached before staff queued it.

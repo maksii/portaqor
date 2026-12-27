@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
@@ -8,9 +9,14 @@ namespace Portaqor.Echo;
 
 /// <inheritdoc cref="ILiveFactory"/>
 internal sealed class LiveFactory(
-    Registrations registrations, PortaqorSettings settings, IAccessControl access, IEventPublisher events, IDatabase database, WorkUnits units) : ILiveFactory
+    Registrations registrations, PortaqorSettings settings, IAccessControl access, IEventPublisher events, IDatabase database, WorkUnits units,
+    IDataProtectionProvider protection) : ILiveFactory
 {
-    public ILive CreateLive(CallState call) => new Live(call, registrations, ScopesOf(call), events);
+    public ILive CreateLive(CallState call)
+    {
+        var scopes = ScopesOf(call);
+        return new Live(call, registrations, scopes, events) { Presence = new LivePresence(call, scopes, access, database, protection) };
+    }
 
     public ISharedState CreateState(CallState call) => new SharedState(call, registrations, ScopesOf(call), database, units);
 

@@ -33,17 +33,25 @@ internal sealed class ApplicationConnection(DataverseClient client, DataverseRea
         return [.. plans.Select(plan => plan is null ? [] : found[next++])];
     }
 
-    public async Task<IReadOnlyList<Guid>?> FindIdsAsync(
-        EnvironmentRuntime environment, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<Guid>?> FindIdsAsync(
+        EnvironmentRuntime environment, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
+        FindAsync(environment, table, [], where, most, purpose, static row => row.Id, cancellationToken);
+
+    public Task<IReadOnlyList<Row>?> FindRowsAsync(
+        EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
+        FindAsync(environment, table, columns, where, most, purpose, static row => row, cancellationToken);
+
+    private async Task<IReadOnlyList<T>?> FindAsync<T>(
+        EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, Func<Row, T> select, CancellationToken cancellationToken)
     {
         if (where is RowPredicate.NoRow) return [];
         if (where is RowPredicate.EveryRow) throw new InvalidOperationException($"All IDs of '{table}' are never read.");
-        var plan = await compiler.CompileAsync(environment, table, [], QueryUse.Internal, null, cancellationToken);
-        var found = new List<Guid>();
+        var plan = await compiler.CompileAsync(environment, table, columns, QueryUse.Internal, null, cancellationToken);
+        var found = new List<T>();
         for (QueryPage? next = FirstPage(most); next is { } page;)
         {
             var result = await reader.ReadAsync(DataverseSender.For(environment, purpose), plan, where, page, cancellationToken);
-            found.AddRange(result.Rows.Select(row => row.Id));
+            found.AddRange(result.Rows.Select(select));
             if (found.Count > most) return null;
             next = result.Next;
         }

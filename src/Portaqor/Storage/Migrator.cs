@@ -1,9 +1,10 @@
+using System.Text.RegularExpressions;
 using Npgsql;
 
 namespace Portaqor.Storage;
 
 /// <summary>Brings the database to the newest schema, while services of this version and of the one before run on it.</summary>
-internal sealed class Migrator(PostgresDatabase database, TimeProvider time)
+internal sealed partial class Migrator(PostgresDatabase database, TimeProvider time)
 {
     /// <summary>For another upgrade that runs, and for a table that is never free.</summary>
     private static readonly TimeSpan Longest = TimeSpan.FromMinutes(10);
@@ -38,7 +39,7 @@ internal sealed class Migrator(PostgresDatabase database, TimeProvider time)
                     continue;
                 }
 
-                await ApplyAsync(connection, migration, cancellationToken);
+                await ApplyAsync(connection, migration, applied.Count == 0 ? null : serviceRole, cancellationToken);
                 report($"{migration.Name} is applied.");
             }
 
@@ -100,21 +101,37 @@ internal sealed class Migrator(PostgresDatabase database, TimeProvider time)
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>An interrupted CREATE INDEX CONCURRENTLY leaves an index that costs time and is never used.</summary>
-    private static async Task DropInvalidIndexesAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
-    {
-        string[] names;
-        await using (var command = new NpgsqlCommand("""
-            SELECT coalesce(array_agg(i.indexrelid::regclass::text), ARRAY[]::text[])
-              FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-             WHERE c.relnamespace = 'portaqor'::regnamespace AND NOT i.indisvalid
-            """, connection))
-        {
-            names = (string[])(await command.ExecuteScalarAsync(cancellationToken))!;
-        }
+    // Concurrent migrations use one btree statement with unquoted names and PostgreSQL's spelling of the keys and predicate.
+    [GeneratedRegex(@"^\s*CREATE\s+(?<unique>UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+(?<name>\w+)\s+ON\s+portaqor\.(?<table>\w+)\s*(?<keys>\([^;]+);?\s*\z",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ConcurrentIndex();
 
-        // regclass has quoted the names.
-        foreach (var name in names) await ExecuteAsync(connection, $"DROP INDEX CONCURRENTLY IF EXISTS {name}", cancellationToken);
+    /// <summary>Repair only this migration's interrupted build. Another index may be marked invalid while it is being built.</summary>
+    private static async Task BuildIndexAsync(NpgsqlConnection connection, Migration migration, CancellationToken cancellationToken)
+    {
+        var index = ConcurrentIndex().Match(migration.Text);
+        if (!index.Success) throw new PortaqorException(ErrorCode.Failed, $"{migration.Name} is not a recognized concurrent index migration.");
+        var indexName = index.Groups["name"].Value;
+        await using var command = new NpgsqlCommand("""
+            SELECT indexrelid::regclass::text FROM pg_index
+             WHERE indexrelid = to_regclass('portaqor.' || $1) AND indrelid = to_regclass('portaqor.' || $2) AND NOT indisvalid
+            """, connection)
+        {
+            Parameters = { new NpgsqlParameter<string> { TypedValue = indexName }, new NpgsqlParameter<string> { TypedValue = index.Groups["table"].Value } },
+        };
+
+        if (await command.ExecuteScalarAsync(cancellationToken) is string name) await ExecuteAsync(connection, $"DROP INDEX CONCURRENTLY IF EXISTS {name}", cancellationToken);
+        await ExecuteAsync(connection, migration.Text, cancellationToken);
+
+        // IF NOT EXISTS also succeeds for a same-named relation with a different definition.
+        command.CommandText = """
+            SELECT pg_get_indexdef(indexrelid, 0, true) FROM pg_index
+             WHERE indexrelid = to_regclass('portaqor.' || $1) AND indrelid = to_regclass('portaqor.' || $2) AND indisvalid AND indisunique = $3
+            """;
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = index.Groups["unique"].Success });
+        var expected = " USING btree " + index.Groups["keys"].Value.Trim();
+        if (await command.ExecuteScalarAsync(cancellationToken) is not string definition || !definition.EndsWith(expected, StringComparison.OrdinalIgnoreCase))
+            throw new PortaqorException(ErrorCode.Failed, $"The index portaqor.{indexName} does not match {migration.Name}. Check its definition before running upgrade again.");
     }
 
     private async Task LockAsync(NpgsqlConnection connection, Action<string> report, CancellationToken cancellationToken)
@@ -129,7 +146,10 @@ internal sealed class Migrator(PostgresDatabase database, TimeProvider time)
         }
     }
 
-    private async Task ApplyAsync(NpgsqlConnection connection, Migration migration, CancellationToken cancellationToken)
+    [GeneratedRegex(@"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CreatesTable();
+
+    private async Task ApplyAsync(NpgsqlConnection connection, Migration migration, string? runningRole, CancellationToken cancellationToken)
     {
         var start = time.GetTimestamp();
         while (true)
@@ -142,13 +162,16 @@ internal sealed class Migrator(PostgresDatabase database, TimeProvider time)
                     // While an ALTER TABLE waits for its lock, every statement on that table waits behind it. This is the longest pause that an upgrade causes.
                     await ExecuteAsync(connection, "SET LOCAL lock_timeout = '1s'", cancellationToken);
                     await ExecuteAsync(connection, migration.Text, cancellationToken);
+                    // A restarting older host checks every table. Publish new tables and their grants together.
+                    // On an empty database no host can be running yet, so the final grant alone suffices.
+                    if (runningRole is not null && CreatesTable().IsMatch(migration.Text))
+                        await ServiceRole.GrantAsync(connection, runningRole, cancellationToken);
                     await RecordAsync(connection, migration, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                 }
                 else
                 {
-                    await DropInvalidIndexesAsync(connection, cancellationToken);
-                    await ExecuteAsync(connection, migration.Text, cancellationToken);
+                    await BuildIndexAsync(connection, migration, cancellationToken);
                     await RecordAsync(connection, migration, cancellationToken);
                 }
 

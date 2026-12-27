@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using Portaqor.Definitions;
 using Portaqor.Tether;
 using Portaqor.Threshold;
 using static Portaqor.Threshold.RowPredicate;
@@ -33,6 +34,17 @@ public sealed class AfterImageTests
     /// <summary>Reduces it, with an answer for the questions about other rows.</summary>
     private static RowPredicate After(RowPredicate where, Unset unset, Func<RowQuestion, bool>? isTrue, params (string Column, object? Value)[] values) =>
         new AfterImage(Case, unset, values.ToDictionary(value => value.Column, value => value.Value)).Reduce(where, isTrue ?? (_ => throw new InvalidOperationException("No question was expected.")));
+
+    [Fact]
+    public void The_handler_cannot_change_a_set_of_choices_after_it_was_checked()
+    {
+        var table = Table("case", ("choices", ColumnKind.Choices, []));
+        var rules = new DataRules { Label = "test", Target = TargetKind.Record, Rule = Rule.SignedIn(), Table = table.Name, Writes = ["choices"] };
+        int[] choices = [1, 2];
+        var values = WriteRules.Declared(null!, rules, table, new Dictionary<string, object?> { ["choices"] = choices });
+        choices[0] = 3;
+        Assert.Equal([1, 2], Assert.IsType<int[]>(values["choices"]));
+    }
 
     [Fact]
     public void A_written_value_is_judged_and_the_others_stay_in_the_query()
@@ -128,6 +140,9 @@ public sealed class AfterImageTests
             (new("a", CompareOperator.LessThan, [10m]), 9.4m, false), (new("a", CompareOperator.LessThan, [10m]), 8.9m, true), (new("a", CompareOperator.GreaterThan, [9m]), 9.4m, false), (new("a", CompareOperator.Equal, [9m]), 9.4m, false),
             (new("a", CompareOperator.Equal, [9m]), 9m, true), (new("a", CompareOperator.GreaterThan, [time]), time.AddMilliseconds(500), false), (new("a", CompareOperator.GreaterThan, [time]), time.AddSeconds(1), true),
             (new("a", CompareOperator.Equal, [9]), double.NaN, false), (new("a", CompareOperator.LessThan, [9]), double.PositiveInfinity, false),
+            (new("a", CompareOperator.Equal, [1m]), 1.0000000000000002, false),
+            (new("a", CompareOperator.In, [1m, 1.23m, 2m]), 1.23m, false),
+            (new("a", CompareOperator.In, [1m, 1.2m, 1.23m, 2m]), 1.23m, true),
             ((Compare)IsNull("a"), "", false), ((Compare)IsNotNull("a"), " ", false), ((Compare)IsNotNull("a"), "x", true), ((Compare)IsNull("a"), null, true), ((Compare)IsNotNull("a"), Array.Empty<int>(), false), ((Compare)IsNull("a"), Array.Empty<int>(), false),
         ];
         foreach (var (condition, value, holds) in cases) Assert.True(holds == LocalCompare.HoldsAfterWrite(condition, value), $"{condition.Operator} {string.Join(' ', condition.Values)}, {value}");

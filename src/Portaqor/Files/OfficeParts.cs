@@ -12,9 +12,11 @@ internal sealed class OfficeParts(string mainPart)
 {
     private const int EntryLength = 46;
     private const int EndLength = 22;
+    private const int SuffixLength = 4;
 
     private readonly byte[] _mainPart = Encoding.ASCII.GetBytes(mainPart);
-    private readonly byte[] _rest = new byte[EntryLength + ContentTypes.Length - 1];
+    private readonly bool _isWorkbook = mainPart == "xl/workbook";
+    private readonly byte[] _rest = new byte[EntryLength + Math.Max(ContentTypes.Length, mainPart.Length + SuffixLength) - 1];
     private int _restLength;
     private long _position;
 
@@ -50,8 +52,10 @@ internal sealed class OfficeParts(string mainPart)
     public bool AreComplete()
     {
         Scan(_rest.AsSpan(0, _restLength), _restLength);
-        return _end is { } end && end.At + EndLength + end.Comment == _position + _restLength && end.ListStart + end.ListLength <= end.At
-            && _types >= end.ListStart && _types < end.At && _main >= end.ListStart && _main < end.At;
+        if (_end is not { } end || end.At + EndLength + end.Comment != _position + _restLength) return false;
+        var limit = end.ListStart + end.ListLength;
+        return limit <= end.At && _types >= end.ListStart && _types + EntryLength + ContentTypes.Length <= limit
+            && _main >= end.ListStart && _main + EntryLength + _mainPart.Length + SuffixLength <= limit;
     }
 
     /// <param name="data">What is there.</param>
@@ -69,7 +73,11 @@ internal sealed class OfficeParts(string mainPart)
                 var length = BinaryPrimitives.ReadUInt16LittleEndian(found[28..]);
                 var name = found[EntryLength..];
                 if (length == ContentTypes.Length && name.StartsWith(ContentTypes)) _types = _position + at;
-                if (length >= _mainPart.Length && name.StartsWith(_mainPart)) _main = _position + at;
+                if (length == _mainPart.Length + SuffixLength && name.StartsWith(_mainPart))
+                {
+                    var suffix = name[_mainPart.Length..];
+                    if (suffix.StartsWith(".xml"u8) || (_isWorkbook && suffix.StartsWith(".bin"u8))) _main = _position + at;
+                }
             }
             else if (found.Length >= EndLength && found.StartsWith("PK\x05\x06"u8))
             {

@@ -185,7 +185,9 @@ internal sealed partial class AccessControl(
             case TargetKind.Record or TargetKind.FoundRecord:
                 return await rows.RecordAsync(caller, request, authorization, cancellationToken);
             case TargetKind.List:
-                return await rows.ListAsync(caller, request, authorization, cancellationToken);
+                var list = await rows.ListAsync(caller, request, authorization, cancellationToken);
+                // An operation can show an empty page. A job without any row grant would be refused at its first attempt.
+                return request.IsJob && list.Access is RowAccess.Refused empty ? Decision.Denied(authorization, empty.Reason) : list;
             case TargetKind.Create:
                 var (access, reason) = await creates.DecideAsync(caller, request, cancellationToken);
                 return access is null ? Decision.Denied(authorization, reason!) : Decision.Allowed(authorization, access);

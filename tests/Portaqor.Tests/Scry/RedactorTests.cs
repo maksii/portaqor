@@ -25,10 +25,25 @@ public sealed class RedactorTests
     [InlineData("AccountName=x;AccountKey=abc+/==;EndpointSuffix=y", "AccountName=x;AccountKey=[removed];EndpointSuffix=y")]
     [InlineData("https://x.example.com/f?sv=1&sig=a%2Fb", "https://x.example.com/f?sv=1&sig=[removed]")]
     [InlineData("api-key: 12345", "api-key: [removed]")]
+    [InlineData("Idempotency-Key: visitor-credential", "Idempotency-Key: [removed]")]
+    [InlineData("portaqor-job-key: visitor-credential", "portaqor-job-key: [removed]")]
+    [InlineData("X-Portaqor-Key: caller-credential", "X-Portaqor-Key: [removed]")]
+    [InlineData("Cookie: __Host-portaqor-staff=session-credential; lang=en", "Cookie: __Host-portaqor-staff=[removed]; lang=en")]
     [InlineData("access_token=abc", "access_token=[removed]")]
     [InlineData("a -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY----- b", "a [removed] b")]
     [InlineData("-----BEGIN RSA PRIVATE KEY-----\nMIIE that was cut", "[removed]")]
     public void What_looks_like_a_secret_is_removed(string text, string expected) => Assert.Equal(expected, Plain.Redact(text));
+
+    [Theory]
+    [InlineData("""{"password":"abc\"hidden"}""")]
+    [InlineData("""{"error":"{\"clientSecret\":\"hidden\"}"}""")]
+    [InlineData("""{"error":"{\u0022api_key\u0022:\u0022hidden\u0022}"}""")]
+    [InlineData("""Password="abc""hidden";Database=x""")]
+    [InlineData("""password='abc''hidden'""")]
+    [InlineData("password=\"hidden")]
+    [InlineData("token=hidden")]
+    public void Quotes_inside_a_secret_or_a_nested_message_do_not_expose_it(string text) =>
+        Assert.DoesNotContain("hidden", Plain.Redact(text), StringComparison.Ordinal);
 
     [Theory]
     [InlineData("The rule contacts:read refused the row 5f0c1b9e-7d5a-4a53-9f5e-0c7c7f0a9b11.")]

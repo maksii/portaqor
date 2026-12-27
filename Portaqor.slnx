@@ -3,6 +3,7 @@
     <Project Path="eng/Release/Release.csproj" />
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/DataversePlugin/DataversePlugin.csproj" />
     <Project Path="samples/Sample.Host/Sample.Host.csproj" />
     <Project Path="samples/Sample.ServiceClient/Sample.ServiceClient.csproj" />
   </Folder>

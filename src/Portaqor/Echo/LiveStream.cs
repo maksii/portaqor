@@ -18,6 +18,7 @@ internal sealed class LiveStream
 
     private readonly Channel<StreamItem> _items = Channel.CreateBounded<StreamItem>(new BoundedChannelOptions(MostWaiting) { SingleReader = true });
     private readonly HttpContext _http;
+    private readonly LiveStreams _owner;
     private readonly PipeWriter _output;
     private EventPosition? _safe;
     private int _unflushed;
@@ -27,13 +28,17 @@ internal sealed class LiveStream
     private int _isAborted;
     private volatile bool _hasEnded;
 
-    public LiveStream(HttpContext http, Receiver receiver, IReadOnlyList<FollowedTopic> topics, IPAddress? visitor)
+    public LiveStream(LiveStreams owner, HttpContext http, Receiver receiver, IReadOnlyList<FollowedTopic> topics, IPAddress? visitor)
     {
+        _owner = owner;
         (_http, Receiver, Topics, Visitor) = (http, receiver, topics, visitor);
         _output = http.Response.BodyWriter;
     }
 
     public Receiver Receiver { get; }
+
+    /// <summary>Only a signed-in page that requested wake-up hints uses queue space for them.</summary>
+    public bool Notices { get; init; }
 
     /// <summary>Until the stream has begun also those that will be refused, because they count for the limits.</summary>
     public IReadOnlyList<FollowedTopic> Topics { get; set; }
@@ -43,6 +48,16 @@ internal sealed class LiveStream
 
     /// <summary>False while the first answers about the topics are awaited.</summary>
     public bool HasBegun { get; set; }
+
+    public bool HasEnded => _hasEnded;
+
+    /// <summary>First presence publication for an opted-in form. Other streams never wait for the writer.</summary>
+    public Task? PresenceReady { get; set; }
+
+    public string[]? AudienceRoles { get; set; }
+
+    /// <summary>Start of the check that supplied this stream's grants. A new tab has its own until the first shared refresh.</summary>
+    public long CheckedAt { get; set; }
 
     /// <summary>By the clock of <see cref="TimeProvider.GetTimestamp"/>.</summary>
     public long EndsAt { get; set; }
@@ -81,12 +96,16 @@ internal sealed class LiveStream
     {
         // Ends the wait below. Handing the token to the wait itself would cost memory for every event.
         await using var gone = cancellationToken.UnsafeRegister(static stream => ((LiveStream)stream!).Close(), this);
+        await LiveStreams.WaitForPublicationAsync(PresenceReady, cancellationToken);
+        if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
         foreach (var frame in opening) Write(frame);
         if (!await FlushAsync()) return;
         while (await _items.Reader.WaitToReadAsync(CancellationToken.None))
         {
             while (_items.Reader.TryRead(out var item))
             {
+                // Closing a channel still lets its reader drain the queue. An aborted replay must never advance the page past the gap.
+                if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
                 if (item is CatchUp missed)
                 {
                     // What was there before must not wait for the database.
@@ -109,6 +128,14 @@ internal sealed class LiveStream
     /// <summary>Only for the code that runs in <see cref="RunAsync"/>.</summary>
     public void Write(Frame frame)
     {
+        if (Volatile.Read(ref _isAborted) != 0) return;
+        // A replay query, or the page itself, can be slower than a recheck. Keep the last safe position and ask again.
+        if (frame.Recipients is { } audience && !_owner.MayWrite(this, audience))
+        {
+            TryAbort();
+            return;
+        }
+
         var bytes = _safe is { } safe && frame.Position is { } position && position > safe ? frame.BytesWithoutId : frame.Bytes;
         _output.Write(bytes);
         _unflushed += bytes.Length;

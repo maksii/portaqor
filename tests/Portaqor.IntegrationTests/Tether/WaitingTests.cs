@@ -38,6 +38,30 @@ public sealed class WaitingTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    public async Task A_throttle_reaches_the_queue_before_the_next_request_is_sent(int recommendation)
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var world = await WarmAsync(time);
+        var client = world.Get<DataverseClient>();
+        var budget = client.Budget(world.Environment, DataversePurpose.Pages);
+        world.Dataverse.Limits.RecommendedRequests = recommendation;
+        world.Dataverse.Limits.ConcurrentRequests = 0;
+        var wait = TimeSpan.FromSeconds(1);
+        budget.Recommend(1);
+        var place = await budget.EnterAsync(new DataverseLane("customers", false, false), wait, Token);
+        var first = client.WhoAmIAsync(DataverseSender.For(world.Call()) with { Patience = TimeSpan.Zero }, Token);
+        var queued = client.WhoAmIAsync(DataverseSender.For(world.Call(site: "partners")) with { Patience = TimeSpan.Zero }, Token);
+        await Eventually.TrueAsync(() => budget.State.Waiting == 2);
+        place.Dispose();
+
+        foreach (var read in new[] { first, queued })
+            Assert.Equal(wait, (await Assert.ThrowsAsync<PortaqorException>(() => read.WaitAsync(TimeSpan.FromSeconds(5), Token))).RetryAfter);
+        Assert.Equal(1, world.Dataverse.Requests.Count);
+    }
+
+    [Theory]
     [InlineData(429)]
     [InlineData(503)]
     [InlineData(502)]
@@ -56,6 +80,30 @@ public sealed class WaitingTests
         var waits = times.Zip(times.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a, b)).ToList();
         Assert.True(waits[0] > TimeSpan.FromSeconds(status == 429 ? 0.75 : 0.18), $"{waits[0]}");
         Assert.True(waits[1] > TimeSpan.FromSeconds(0.75), $"{waits[1]}");
+    }
+
+    [Theory]
+    [InlineData("60")]
+    [InlineData("Wed, 01 Jan 2025 00:01:00 GMT")]
+    public async Task A_throttled_part_of_a_completed_batch_pauses_the_user_without_repeating_the_batch(string after)
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var world = await WarmAsync(time);
+        var client = world.Get<DataverseClient>();
+        var call = world.Call();
+        var body = "--items\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n\r\n"
+            + $"--items\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 429 Too Many Requests\r\nRetry-After: {after}\r\n\r\n\r\n"
+            + "--items\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 503 Service Unavailable\r\nRetry-After: 30\r\n\r\n\r\n--items--\r\n";
+        world.Dataverse.Faults.Next(Fault.Raw(200, body, "multipart/mixed; boundary=items"));
+        var write = Portaqor.Tether.DataverseRequest.Post("accounts", "account", "{}"u8.ToArray()) with { Effect = "creation of a row" };
+        var batch = Portaqor.Tether.DataverseRequest.Batch([write, write, write], continueOnError: true);
+        using var answer = await client.SendAsync(DataverseSender.For(call), batch, Token);
+        Assert.Null(answer.Parts[0].Problem);
+        Assert.Equal(HttpStatusCode.TooManyRequests, answer.Parts[1].Status);
+        var refused = await Assert.ThrowsAsync<PortaqorException>(() => ReadAsync(world));
+        Assert.Equal(TimeSpan.FromMinutes(1), refused.RetryAfter);
+        Assert.Equal(1, world.Dataverse.Requests.Count);
+        Assert.Single(world.Logs.Entries, entry => entry.Contains("asked the application user", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -1,0 +1,224 @@
+# Connect a form to live updates
+
+Use the [plain Power Pages form](../../samples/browser/case-form.html) or the
+[typed component adapter](../../samples/browser/case-editor.ts) to edit a case, see how many people have
+it open and receive an edit notice. Both use the same [sample operations](../../samples/Sample.Host/Cases/CaseModule.cs).
+The client handles portal tokens, retries, subscriptions and reconnects. Your page decides when to open
+the editor, what to render and what happens to an unsaved draft.
+
+## Get the matching client
+
+Use Portaqor 1.1.0 or later for `client.mount` and the matching sample host. Build the client and host
+from the same checkout. Run these commands in Bash from the repository root.
+
+```bash
+repo="$(pwd -P)"
+cd "$repo/src/client" &&
+npm ci &&
+npm run build &&
+archive=$(npm pack --silent) &&
+package="$PWD/$archive"
+```
+
+Keep this terminal open for the package installation below. You can [run the sample](try.md) to use the
+host and a simulated portal. For a real portal, set up [sign-in and API access](installation.md) and
+register your own operations and access rules. The sample expects the service desk's tables.
+
+By default, signed-in pages request their token at
+[`/_services/auth/token`](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#token-endpoint-details)
+on their own Power Pages origin. Importing the module in an app on another host does not give it a Power Pages session.
+
+## CDN or self-hosting
+
+Use the four files in [`cdn/`](../../cdn/README.md) from the **same revision**. Choose one format.
+
+| Page | Core | Optional [browser notifications](../../src/client/README.md#browser-notifications) |
+| --- | --- | --- |
+| Classic scripts | `client.classic.js` exposes `Portaqor` | `browser.classic.js` exposes `PortaqorBrowser` |
+| Native modules | Import from `client.js` | Import from `browser.js` |
+| Typed app with a bundler | Import from `@portaqor/client` | Import from `@portaqor/client/browser` |
+
+**Self-hosting.** Copy the selected files to your own origin. Give each revision a new directory or
+file name so cached pages keep working during upgrades. The client makes no requests to a CDN.
+For an offline deployment, host all the page scripts locally.
+
+**jsDelivr.** Check out the public Portaqor commit matching the server. Run this from the repository root.
+
+```bash
+node src/client/scripts/cdn.mjs --html
+```
+
+The command reads the committed files and prints [jsDelivr URLs](https://github.com/jsdelivr/jsdelivr#usage)
+pinned to that full commit ID. It needs no package install. An unpublished local commit has no public URL.
+Use a reviewed release commit for production. Development snapshots can be tested before a release.
+
+For classic scripts, copy the tags you need before your page script, keeping `defer` on all of them.
+Keep the generated [integrity and cross-origin attributes](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Subresource_Integrity).
+For modules, use the same absolute URLs in your imports as in the optional preload hints. When the page
+requires integrity checks on every script, prefer the classic tags or bundle the verified package locally.
+Allow the chosen script source in the page's content security policy. The API still needs its own
+`connect-src` entry. Choose self-hosting when the page cannot reach external scripts.
+
+The [hashes](../../cdn/integrity.json) refer to the CDN files, which omit the package's source map
+comments. Keep the scripts, URLs and hashes together when changing versions. No npm registry
+publication is required for these URLs.
+
+## Plain Power Pages
+
+1. Upload `portaqor-client-<version>.classic.js` from `src/client/dist` and [case-form.js](../../samples/browser/case-form.js)
+   as [web files](installation.md#10-the-client-and-a-page-on-the-portal). Use versioned URLs for deployment.
+2. Copy [case-form.html](../../samples/browser/case-form.html) into a page outside any other form. Replace the
+   two script paths with your web file URLs, keeping the classic script first. Set `data-api` to your configured
+   backend. Set `data-case-id` to the HTML-escaped GUID of the record being edited. Configure the site and
+   client ID in `case-form.js`.
+3. Sign in and open **Edit case**. After a temporary read failure, **Retry** keeps the draft.
+   **Reload** discards your draft and reads the current values.
+   **Save** submits the version you started editing. If another contact edited the case, copy your draft
+   before reloading. Closing the editor ends its subscriptions and clears the fields.
+
+The form uses one client for its page. Each time it opens, it mounts a view and registers its event
+handlers with `view.signal`. Closing the view also removes those handlers, so reopening the form
+doesn't add another submit handler.
+
+Use hyphenated case GUIDs without braces. The form, typed editor and board convert them to lowercase
+for record subscriptions. Custom scope keys remain case-sensitive.
+
+## Typed JavaScript apps
+
+For a [Power Pages single-page application](https://learn.microsoft.com/power-pages/configure/create-code-sites)
+or another framework on the portal, install the archive in your app and copy the typed adapter. Replace
+the app path below. The example assumes an existing `src` directory.
+
+```bash
+cd /path/to/your-app &&
+npm install "$package" &&
+cp "$repo/samples/browser/case-editor.ts" src/
+```
+
+Create one client in the app. Each component owns its view. The following example uses your rendering
+functions to display a snapshot, report an edit and clear the component after a failure.
+
+```ts
+import { createClient } from '@portaqor/client';
+import { mountCase } from './case-editor.js';
+
+const client = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+
+function openCase(caseId: string) {
+  const view = mountCase(client, caseId, {
+    render: snapshot => showCase(snapshot),
+    paused: () => hideCaseUntilRefreshed(),
+    edited: count => showNotice(`Case edited with ${count} viewing.`),
+    refreshFailed: () => showNotice('Refresh failed. Keep your draft and retry.'),
+    unavailable: () => clearCase(),
+  });
+  return view;
+}
+```
+
+- Mount when the component opens. Save the original snapshot's `version` with the draft. A later
+  `render` can update the viewer count without replacing a draft or its version.
+- On `paused`, hide the editor and disable submission. Keep the draft in component memory until
+  `render` receives an authorized snapshot. On `unavailable`, discard private state.
+- On a temporary failure, keep the draft. Call `view.refresh()` from your retry button.
+- On submit, await `view.save({ title, description }, originalVersion)`. Disable editing until it settles.
+  Concurrent saves share the first promise. On `conflict`, let the person review the new data.
+  If a save is interrupted, check the case before submitting it again. The server may have completed it.
+- On unmount or a change of case, call `view.close()` and discard the old state. Check
+  `view.signal.aborted` before updating a component after an await. Close the shared client only when
+  tearing down the app. [Clear private data on sign-out](../../src/client/README.md#sign-out).
+
+### Power Apps code apps
+
+A [Power Apps code app](https://learn.microsoft.com/power-apps/developer/code-apps/overview) can use the
+same typed adapter. Signed-in operations require a trusted host integration that can supply a Power Pages
+ID token for the current contact. An Entra token for the app alone won't authenticate a portal contact.
+Configure the app's origin on the server and keep the Power Pages issuer and audience checks in place.
+
+If your host already provides that integration, pass its function as `tokenProvider` when you create the
+client. The function receives `clientId`, `signal` and `forceRefresh`. Honor cancellation and request
+a fresh token when asked. Return `null` for a signed-out user and throw for a temporary failure.
+Keep tokens out of URLs and storage. An app without a portal identity can call only the operations
+your server exposes to visitors.
+
+```ts
+import { createClient, type TokenRequest } from '@portaqor/client';
+
+export function connectApp(tokenForPortal: (request: TokenRequest) => Promise<string | null>) {
+  return createClient({
+    url: 'https://api.example.com', site: 'customers', clientId: 'portaqor',
+    tokenProvider: tokenForPortal,
+  });
+}
+```
+
+Pass this client to `mountCase` as above. When your host reports sign-out, call `client.endSession()`
+and clear the UI. Create a new client after the next sign-in.
+
+## Combine independent features on one page
+
+The [sample board](../../samples/browser/case-board.js) combines a case, a viewer count, a comment
+thread, an external price request, background checks and two notification policies. It uses the
+same client for foreground operations, running jobs and streaming updates. The loading indicator
+and action buttons belong to the component. Each action has its own `view.once` name.
+
+- **Classic Power Pages.** Copy [case-board.html](../../samples/browser/case-board.html) and its script.
+  Point the two script URLs at the matching classic bundle and board web file. Set the API, site,
+  portal client ID and HTML-escaped case and order GUIDs.
+- **Typed app.** Copy [case-board-app.ts](../../samples/browser/case-board-app.ts) and `case-board.js`
+  together. Import `mountBoard` in the browser. Pass an existing client created with
+  `jobStorage: () => sessionStorage`. Call the returned function on unmount.
+
+```ts
+const unmount = mountBoard(hostElement, client, { caseId, orderId });
+```
+
+For [browser alerts](../../src/client/README.md#browser-notifications) on review requests, a classic page
+can load `portaqor-client-<version>.browser.classic.js` before `case-board.js` and add the
+`data-browser-alerts` attribute to `<portaqor-case-board>`. In a typed app, pass the optional module.
+
+```ts
+import * as alerts from '@portaqor/client/browser';
+const unmount = mountBoard(hostElement, client, { caseId, orderId }, alerts);
+```
+
+The board offers an **Enable browser alerts** button when permission can be requested. It shows
+the alert on the page when native display is unavailable. Use the tab's own notification settings
+to change a previous decision.
+
+Open the same records in two authorized sessions for one contact. Post a comment and check both
+boards. As a Notice Publisher, use **Request review** and check the focused board for the alert.
+Switch focus and repeat. Start **Run checks**, then reload. The board looks up the named job and
+follows its progress. A committed start can be recovered even when the reload interrupted the
+answer. If the lookup races the commit, the board keeps the button disabled and retries the lookup
+with a delay. The browser never resubmits the start on reload. See
+[job recovery](../../src/client/README.md#resume-a-job) and
+[delivery guarantees](../../src/client/README.md#choose-which-tab-handles-a-notification).
+
+## Multiple tabs and devices
+
+Use one client per app in each tab. Use distinct `sessionScope` names when independent apps on one
+origin share a portal client ID and API. For example, use `sessionScope: 'case-editor'` on every
+page of the editor. Each browser validates its own session. A change of account can reach another
+browser later than another tab. See [tabs, browsers and long absences](../../src/client/README.md#tabs-browsers-and-long-absences).
+
+## How to verify it
+
+Open the same case as two authorized contacts. Each editor follows `case` for changes and `case-form`
+for [form presence](presence.md). Reload after both are connected. The count is a snapshot of distinct
+contacts. Two components for one contact still count as one. A list following only `case` doesn't count.
+
+Save a new title. The other editor receives a `case.edited` notice and reads the updated row under its
+own permissions. Both samples use the message's `eventId` to suppress replays within the view.
+Two edits with identical viewer counts have different IDs. Close the second form and reload the first
+after the presence count updates. The count should fall to one.
+
+Open the same form in another browser as the first contact. The count should still be one.
+Leave one tab hidden for a minute, save in the other, then return. Check the refreshed version
+and keep any unsaved draft separate. Repeat after signing out in the same browser and verify that
+the editor clears its private state.
+
+The [browser tests](../../tests/browser/consumers.spec.mjs) exercise both formats from the same
+installed package. To restore a running job after a page reload, see
+[resume a job](../../src/client/README.md#resume-a-job). Job storage is opt-in. The client keeps
+portal tokens in memory.

@@ -53,6 +53,7 @@ public static partial class Packages
             }
             foreach (var tarball in Directory.GetFiles(first.Out, "*.tgz")) CheckTarball(tarball, Sbom.ForClient(Path.Combine(first.Source, "src", "client")), report);
             if (Directory.GetFiles(first.Out, "*.tgz").Length == 0) report.Problems.Add("The browser client made no package.");
+            if (report.Problems.Count == 0) CheckConsumer(first.Source, first.Out, work, report);
 
             var target = Path.Combine(root, "artifacts", "packages");
             if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
@@ -64,6 +65,39 @@ public static partial class Packages
             Delete(work);
         }
         return report;
+    }
+
+    // Build outside the repository so the host sees no project references, central pins or previously restored Portaqor.
+    private static void CheckConsumer(string source, string output, string work, Report report)
+    {
+        var host = Directory.CreateDirectory(Path.Combine(work, "consumer")).FullName;
+        var feed = Path.Combine(work, "dependencies");
+        Image.CopyLockedPackages(source, feed);
+        File.Copy(Path.Combine(source, "global.json"), Path.Combine(host, "global.json"));
+        var version = Sbom.Identity(source, "src/Portaqor.Admin/Portaqor.Admin.csproj").Version;
+        File.WriteAllText(Path.Combine(host, "Consumer.csproj"), $"""
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Portaqor.Admin" Version="[{version}]" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(host, "Program.cs"), """
+            using Portaqor;
+            using Portaqor.Admin;
+            var builder = WebApplication.CreateBuilder(args);
+            builder.AddPortaqor(p => p.AddAdmin());
+            await using var app = builder.Build();
+            app.MapPortaqor();
+            """);
+        Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], host).Success();
+        Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();
+        report.Checked.Add($"A clean ASP.NET Core host installed Portaqor.Admin {version} and registered both packages.");
     }
 
     private static (string Source, string Out, string Commit) BuildOnce(string root, string folder, string repository, string? cleanCommit)
@@ -89,7 +123,8 @@ public static partial class Packages
         })
         {
             var readme = Path.Combine(source, folderOfReadme, "README.md");
-            File.WriteAllText(readme, PackedReadme(File.ReadAllText(readme), folderOfReadme, repository, version));
+            var revision = ReadmeRevision(source, cleanCommit, version);
+            File.WriteAllText(readme, PackedReadme(File.ReadAllText(readme), folderOfReadme, repository, revision));
         }
         foreach (var project in Sbom.PackableProjects(source))
         {
@@ -202,6 +237,13 @@ public static partial class Packages
         using var nuspecStream = (archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal))
             ?? throw new InvalidOperationException($"{name} has no nuspec.")).Open();
         var metadata = XDocument.Load(nuspecStream).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
+        if (id == "Portaqor.Admin")
+        {
+            var required = $"[{expected["metadata"]!["component"]!["version"]}]";
+            var core = metadata.Descendants(metadata.Name.Namespace + "dependency").Where(element => (string?)element.Attribute("id") == "Portaqor");
+            if (!core.Select(element => (string?)element.Attribute("version")).SequenceEqual([required]))
+                report.Problems.Add($"{name} must depend on Portaqor {required} because it uses internal APIs.");
+        }
         var licence = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "license");
         if (licence?.Value != "MIT") report.Problems.Add($"{name} does not say that its licence is MIT.");
         var repository = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "repository");
@@ -271,14 +313,24 @@ public static partial class Packages
         if (!listed) report.Problems.Add($"{name} holds no list of its contents.");
     }
 
+    /// <summary>Use the release tag only when it names the commit being packed, including for annotated tags.</summary>
+    public static string ReadmeRevision(string source, string? cleanCommit, string version)
+    {
+        // A rehearsal made from uncommitted changes has a synthetic commit only in the temporary copy.
+        if (cleanCommit is null) return "main";
+        var tag = $"v{version}";
+        var found = Repo.Run("git", ["tag", "--points-at", cleanCommit, "--list", tag], source).Success().Trim();
+        return found == tag ? tag : cleanCommit;
+    }
+
     /// <summary>
-    /// The text with each relative link made absolute, to the tag of the release on GitHub. An image gets the address of its bytes.
+    /// The text with each relative link made absolute, to the source on GitHub. An image gets the address of its bytes.
     /// </summary>
     /// <param name="text">A Markdown file of the repository.</param>
     /// <param name="folder">Its folder from the root of the repository, "" for the root.</param>
     /// <param name="repository">Address of the repository on GitHub, as Git has it.</param>
-    /// <param name="version">Version of the package; the tag is "v" and the version.</param>
-    public static string PackedReadme(string text, string folder, string repository, string version)
+    /// <param name="revision">The release tag, the source commit or main for a local rehearsal.</param>
+    public static string PackedReadme(string text, string folder, string repository, string revision)
     {
         var name = repository.Replace("git@github.com:", "https://github.com/", StringComparison.Ordinal).TrimEnd('/');
         if (name.EndsWith(".git", StringComparison.Ordinal)) name = name[..^4];
@@ -287,7 +339,7 @@ public static partial class Packages
         {
             // "Uri" resolves "../" as a browser does.
             var path = new Uri(new Uri($"https://root/{(folder.Length == 0 ? "" : folder + "/")}"), target);
-            var from = isImage ? $"https://raw.githubusercontent.com/{name}/v{version}" : $"https://github.com/{name}/blob/v{version}";
+            var from = isImage ? $"https://raw.githubusercontent.com/{name}/{revision}" : $"https://github.com/{name}/blob/{revision}";
             return from + path.PathAndQuery + path.Fragment;
         });
     }

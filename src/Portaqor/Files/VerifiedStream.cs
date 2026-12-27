@@ -15,6 +15,7 @@ internal sealed class VerifiedStream(Stream content, long size, byte[] hash, Fun
     private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
     private long _read;
     private bool _isOver;
+    private bool _disposed;
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
@@ -34,16 +35,26 @@ internal sealed class VerifiedStream(Stream content, long size, byte[] hash, Fun
 
     public override async ValueTask DisposeAsync()
     {
-        await content.DisposeAsync();
-        await base.DisposeAsync();
+        if (_disposed) return;
+        _disposed = true;
+        try
+        {
+            await content.DisposeAsync();
+        }
+        finally
+        {
+            _hash.Dispose();
+            await base.DisposeAsync();
+        }
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !_disposed)
         {
-            content.Dispose();
+            _disposed = true;
             _hash.Dispose();
+            content.Dispose();
         }
 
         base.Dispose(disposing);

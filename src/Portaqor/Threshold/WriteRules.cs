@@ -42,7 +42,7 @@ internal sealed partial class WriteRules(CallerReader callers, AccessColumns col
                 if (!Fits(column.Kind, value)) throw new InvalidOperationException($"{rules.Label}: '{name}' holds {column.Kind} and cannot be written with a {value!.GetType().Name}.{ValueWriter.Takes(column.Kind)}");
                 if (value is string text && table.Name == "annotation" && name == "notetext" && HasMarkup(text))
                     throw PortaqorException.InvalidField(name, "A note cannot contain HTML: '<' cannot be followed by a letter, '/', '!' or '?'.");
-                result.Add(name, value);
+                result.Add(name, CopyValue(value));
                 continue;
             }
 
@@ -68,6 +68,9 @@ internal sealed partial class WriteRules(CallerReader callers, AccessColumns col
 
         return result;
     }
+
+    // The only mutable value accepted by Fits. A handler or an evaluator may keep its own copy after the check.
+    public static object? CopyValue(object? value) => value is int[] choices ? choices.Clone() : value;
 
     /// <summary>
     /// The portal shows the text of a note as HTML to whoever may read the note. Refused is what starts a tag, a comment or a declaration there.

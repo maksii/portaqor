@@ -43,7 +43,13 @@ internal sealed class JobStarter(IDatabase database, PortaqorSettings settings) 
         var isPublic = originator.Kind is OriginatorKind.Visitor;
         if (isPublic && start.VisitorKeyHash is null) throw new InvalidOperationException("A visitor needs a key to start a job, or nobody could follow it.");
         if (start.CheckLimit) AddLimit(work, site, originator);
-        var context = new StoredContext(start.Information, start.EventId) { ScheduleChild = originator.Kind == OriginatorKind.Schedule };
+        var context = new StoredContext(start.Information, start.EventId)
+        {
+            PublicStart = start.PublicStart,
+            EventJob = start.EventJob,
+            ScheduleChild = originator.Kind == OriginatorKind.Schedule,
+            Sites = originator.Kind is OriginatorKind.System or OriginatorKind.Schedule ? [.. start.Sites.Select(item => item.Name)] : null,
+        };
         List<NpgsqlParameter> parameters =
         [
             DbValue.Of(start.Id), DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(start.Type), DbValue.Of(start.Version),

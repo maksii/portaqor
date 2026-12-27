@@ -102,15 +102,62 @@ test('a visitor without tab storage can still see the report on a phone', async 
 
 test('an unreadable report key leaves a visitor able to check the status again', async ({ open }) => {
   const page = await open(null, '/status', { viewport: { width: 320, height: 568 } });
-  await page.evaluate(() => sessionStorage.setItem('report', '{'));
+  const slot = await page.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    const job = await portaqor.startJob('case.report', { caseNumber: 'C-1006', postcode: '90106', captcha: 'person' }, { remember: 'report' });
+    const name = Object.keys(sessionStorage).find(key => sessionStorage.getItem(key).includes(job.id));
+    if (!name) throw new Error('The report was not saved.');
+    sessionStorage.setItem(name, '{');
+    return name;
+  });
   await page.reload();
   await expect(page.locator('#message')).toContainText('could not be reopened');
-  expect(await page.evaluate(() => sessionStorage.getItem('report'))).toBeNull();
+  expect(await page.evaluate(name => sessionStorage.getItem(name), slot)).toBeNull();
   await askStatus(page, `C-9${unique().slice(0, 4)}`, 'wrong');
   await expect(page.locator('#message')).toContainText('No matching case.');
   await expect(page.locator('#message')).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: 'Show the status' })).toBeFocused();
   await page.screenshot({ path: test.info().outputPath('no-match-320.png') });
+});
+
+test('a report still starting on reload can be checked again without a second start @every-browser', async ({ open }) => {
+  const page = await open(null, '/status');
+  // Lose the first response after dispatch. The tab stores the start key before invoking fetch.
+  await page.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    const sent = Promise.withResolvers();
+    window.fetch = () => { sent.resolve(); return new Promise(() => {}); };
+    void portaqor.startJob('case.report', { caseNumber: 'C-1006', postcode: '90106', captcha: 'person' }, { remember: 'report' });
+    await sent.promise;
+  });
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    window.starts = window.lookups = 0;
+    window.fetch = (url, options) => {
+      if (String(url).endsWith('/job-starts/case.report')) {
+        if (++window.lookups === 2) return Response.json({ code: 'unavailable' }, { status: 503, headers: { 'Retry-After': '60' } });
+        return new Response(null, { status: 204 });
+      }
+      if (String(url).endsWith('/jobs/case.report')) {
+        window.starts++;
+        return Response.json({ code: 'denied' }, { status: 403 });
+      }
+      return send(url, options);
+    };
+  });
+  await page.reload();
+  const report = page.locator('#report');
+  await expect(report).toHaveText('Check previous report');
+  await report.click();
+  await expect(page.locator('#message')).toContainText('Could not check the previous report');
+  await report.click();
+  await expect(page.locator('#message')).toContainText('Waiting for the previous report');
+  expect(await page.evaluate(() => [window.starts, window.lookups])).toEqual([0, 3]);
+  await page.getByRole('button', { name: 'Forget pending report' }).click();
+  await expect(report).toHaveText('Create a report');
+  await page.reload();
+  await expect(report).toBeEnabled();
+  expect(await page.evaluate(() => window.lookups)).toBe(0);
 });
 
 test('a report that ends late leaves the key of one that was started meanwhile', async ({ open }, testInfo) => {
@@ -120,11 +167,24 @@ test('a report that ends late leaves the key of one that was started meanwhile',
   const held = new Promise((resolve) => { release = resolve; });
   await page.route(`${backend}/**/events`, async (route) => { await held; await route.continue(); });
   await askStatus(page, number, postcode, { button: 'Create a report', path: '/jobs/case.report' });
-  const kept = () => page.evaluate(() => sessionStorage.getItem('report'));
-  await expect.poll(kept).not.toBeNull();
-  // What a second report stores, while the first one has not been seen to end.
-  await page.evaluate(() => sessionStorage.setItem('report', '["the key of another report"]'));
+  const kept = () => page.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    return (await portaqor.resumeJob('report'))?.id;
+  });
+  await expect.poll(kept).toBeTruthy();
+  const first = await kept();
+  const second = await page.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    const job = await portaqor.startJob('case.report', { caseNumber: 'C-1007', postcode: '90107', captcha: 'person' }, { remember: 'report' });
+    return job.id;
+  });
+  expect(second).not.toBe(first);
   release();
   await expect(page.locator('#message')).toHaveText(/^.+: .+$/, { timeout: 60_000 });
-  expect(await kept()).toBe('["the key of another report"]');
+  // A read proves the new job kept the right visitor key without sending that key to the test runner.
+  expect(await page.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    const job = await portaqor.resumeJob('report');
+    return (await job.state()).id;
+  })).toBe(second);
 });

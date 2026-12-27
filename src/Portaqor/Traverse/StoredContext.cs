@@ -13,6 +13,17 @@ internal sealed record StoredContext(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ScheduleRun? Schedule { get; init; }
 
+    /// <summary>The Public setting for a contact's job. Older jobs do not record it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PublicStart { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EventJob { get; init; }
+
+    /// <summary>The sites authorized when this work was queued. Older jobs have no snapshot.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? Sites { get; init; }
+
     /// <summary>A child inherits the originator but does not count as its own schedule occurrence.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ScheduleChild { get; init; }

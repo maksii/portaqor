@@ -23,6 +23,17 @@ public sealed class DatabaseCheckTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_failed_schema_query_returns_the_connection_to_the_pool()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(await postgres.CreateDatabaseAsync()) { MaxPoolSize = 1, Timeout = 1 };
+        using var test = new TestDatabase(connection.ConnectionString);
+        await test.ExecuteAsync("CREATE SCHEMA portaqor; CREATE TABLE portaqor.schema_version (version integer)");
+        await Assert.ThrowsAsync<PostgresException>(() => SchemaVersion.OpenCheckedAsync(test.Database, Token));
+
+        Assert.Equal(1, await test.ScalarAsync("SELECT 1"));
+    }
+
+    [Fact]
     public async Task An_empty_or_old_database_is_refused_and_not_changed()
     {
         using var empty = new TestDatabase(await postgres.CreateDatabaseAsync());

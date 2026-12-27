@@ -17,8 +17,12 @@ value() { # resource, metric, start, end
 printf 'scenario\tfrom\tto\twhat\taverage\tmost\n'
 # Each line of a window names its scenario: the lines of a log can arrive in another order than they were written.
 grep -oE 'WINDOW [a-z0-9-]+ [0-9TZ:-]+ [0-9TZ:-]+' "$log" | sort -k3 -u | while read -r _ scenario second third; do
-  from=$(date -u -d "$second" +%Y-%m-%dT%H:%M:00Z)
-  to=$(date -u -d "@$(($(date -u -d "$third" +%s) + 120))" +%Y-%m-%dT%H:%M:00Z)
+  from=${second%:*}:00Z
+  if [[ $OSTYPE == darwin* ]]; then
+    to=$(date -j -u -v+2M -f '%Y-%m-%dT%H:%M:%SZ' "$third" +%Y-%m-%dT%H:%M:00Z)
+  else
+    to=$(date -u -d "@$(($(date -u -d "$third" +%s) + 120))" +%Y-%m-%dT%H:%M:00Z)
+  fi
   for app in host-1 host-2 host-3 dv $(az resource list -g "$group" --query "[?starts_with(name, 'portaqor-perf-client-')].name" -o tsv | tr -d '\r' | sed 's/^portaqor-perf-//'); do
     printf '%s\t%s\t%s\t%s cores\t%s\n' "$scenario" "$second" "$third" "$app" "$(value "$base/Microsoft.App/containerApps/portaqor-perf-$app" UsageNanoCores "$from" "$to" 1000000000)"
   done

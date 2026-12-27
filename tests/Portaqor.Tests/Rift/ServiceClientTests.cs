@@ -87,6 +87,126 @@ public sealed class ServiceClientTests : IAsyncLifetime
         Assert.Empty(evil.Requests);
     }
 
+    [Fact]
+    public async Task A_sign_in_handler_cannot_turn_a_read_into_a_write()
+    {
+        var host = Host(ServiceSignIn.Handler<EditingHandler>(), services => services.AddTransient(_ => new EditingHandler(request => request.Method = HttpMethod.Post)));
+        var call = host.Call(readOnly: true);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(call).GetAsync("orders", Token));
+
+        Assert.Empty(_service.Requests);
+        Assert.False(call.Effects.Possible);
+    }
+
+    [Fact]
+    public async Task A_sign_in_handler_can_forward_a_new_message_with_the_same_retry_key()
+    {
+        _service.Script.Next(Reply.Busy(503, 0));
+        var host = Host(ServiceSignIn.Handler<CopyingHandler>(), services => services.AddTransient<CopyingHandler>());
+        var call = host.Call();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "orders");
+        request.Headers.Add("Idempotency-Key", "step-1");
+
+        using var response = await host.Client(call).SendAsync(request, Token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, _service.Requests.Count);
+        Assert.True(call.Effects.Possible);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_retry_keeps_the_first_signed_path_but_can_use_a_fresh_query(bool changePath)
+    {
+        _service.Script.Next(Reply.Busy(503, 0));
+        var attempt = 0;
+        var host = Host(ServiceSignIn.Handler<CopyingHandler>(), services => services.AddTransient(_ => new CopyingHandler(copy =>
+        {
+            var path = changePath && attempt > 0 ? "other" : "signed";
+            copy.RequestUri = new Uri(copy.RequestUri!, $"/{path}/orders?attempt={++attempt}");
+        })));
+        var call = host.Call();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "orders");
+        request.Headers.Add("Idempotency-Key", "step-1");
+
+        if (changePath)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(call).SendAsync(request, Token));
+            Assert.Equal("/signed/orders?attempt=1", Assert.Single(_service.Requests).Address);
+        }
+        else
+        {
+            using var response = await host.Client(call).SendAsync(request, Token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(["/signed/orders?attempt=1", "/signed/orders?attempt=2"], _service.Requests.Select(sent => sent.Address));
+        }
+
+        Assert.True(call.Effects.Possible);
+    }
+
+    [Fact]
+    public Task A_copy_cannot_change_the_method() => RejectEditedCopyAsync(copy => copy.Method = HttpMethod.Put);
+
+    [Fact]
+    public Task A_copy_cannot_change_the_retry_key() => RejectEditedCopyAsync(copy =>
+    {
+        copy.Headers.Remove("Idempotency-Key");
+        copy.Headers.Add("Idempotency-Key", "other-step");
+    });
+
+    [Fact]
+    public Task A_copy_cannot_replace_a_repeatable_body_with_a_stream() =>
+        RejectEditedCopyAsync(copy => copy.Content = new StreamContent(new MemoryStream("order"u8.ToArray())));
+
+    private async Task RejectEditedCopyAsync(Action<HttpRequestMessage> edit)
+    {
+        var host = Host(ServiceSignIn.Handler<CopyingHandler>(), services => services.AddTransient(_ => new CopyingHandler(edit)));
+        var call = host.Call();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "orders") { Content = new StringContent("order") };
+        request.Headers.Add("Idempotency-Key", "step-1");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(call).SendAsync(request, Token));
+
+        Assert.Empty(_service.Requests);
+        Assert.False(call.Effects.Possible);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("other-step", false)]
+    [InlineData(null, true)]
+    [InlineData("other-step", true)]
+    public async Task A_sign_in_handler_cannot_remove_or_replace_the_key_that_makes_a_retry_safe(string? replacement, bool streamed)
+    {
+        var host = Host(ServiceSignIn.Handler<EditingHandler>(), services => services.AddTransient(_ => new EditingHandler(message =>
+        {
+            message.Headers.Remove("Idempotency-Key");
+            if (replacement is not null) message.Headers.Add("Idempotency-Key", replacement);
+        })));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "orders");
+        if (streamed) request.Content = new StreamContent(new MemoryStream("order"u8.ToArray()));
+        request.Headers.Add("Idempotency-Key", streamed ? $"{Guid.NewGuid():D}/send" : "step-1");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client().SendAsync(request, Token));
+
+        Assert.Empty(_service.Requests);
+    }
+
+    [Fact]
+    public async Task A_stream_keeps_the_job_key_and_is_sent_only_once()
+    {
+        _service.Script.Next(Reply.Busy(503, 0));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "orders") { Content = new StreamContent(new MemoryStream("order"u8.ToArray())) };
+        var key = $"{Guid.NewGuid():D}/send";
+        request.Headers.Add("Idempotency-Key", key);
+
+        await FailsAsync(ErrorCode.Unavailable, () => Host().Client().SendAsync(request, Token));
+
+        Assert.Equal(key, Assert.Single(_service.Requests).Headers["Idempotency-Key"]);
+    }
+
     [Theory]
     [InlineData(301)]
     [InlineData(302)]
@@ -221,6 +341,23 @@ public sealed class ServiceClientTests : IAsyncLifetime
         Assert.Equal(3, _service.Requests.Count);
         Assert.All(_service.Requests, sent => Assert.Equal(("step-1", """{"number":5}"""), (sent.Headers["Idempotency-Key"], sent.Text)));
         Assert.Equal(1, _service.Effects);
+    }
+
+    [Theory]
+    [InlineData("step-1", "step-2")]
+    [InlineData("step-1", "step-1")]
+    [InlineData("step-1, step-2", null)]
+    [InlineData(" ", null)]
+    public async Task An_ambiguous_or_empty_idempotency_key_does_not_make_a_write_safe_to_repeat(string first, string? second)
+    {
+        _service.Script.Next(Reply.Busy(503, 0));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "orders");
+        request.Headers.Add("Idempotency-Key", first);
+        if (second is not null) request.Headers.Add("Idempotency-Key", second);
+
+        await FailsAsync(ErrorCode.Unavailable, () => Host().Client().SendAsync(request, Token));
+
+        Assert.Single(_service.Requests);
     }
 
     [Fact]
@@ -502,6 +639,26 @@ public sealed class ServiceClientTests : IAsyncLifetime
     }
 
     private sealed record OwnSecret(string Value);
+
+    private sealed class CopyingHandler(Action<HttpRequestMessage>? edit = null) : DelegatingHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            using var copy = new HttpRequestMessage(request.Method, request.RequestUri);
+            copy.Headers.Add("Idempotency-Key", request.Headers.GetValues("Idempotency-Key"));
+            edit?.Invoke(copy);
+            return await base.SendAsync(copy, cancellationToken);
+        }
+    }
+
+    private sealed class EditingHandler(Action<HttpRequestMessage> edit) : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            edit(request);
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
 
     private sealed class OwnHandler(OwnSecret secret) : DelegatingHandler
     {

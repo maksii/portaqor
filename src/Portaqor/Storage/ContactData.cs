@@ -21,6 +21,26 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     // Running instances still store log entries that they have collected.
     private static readonly TimeSpan Settle = TimeSpan.FromSeconds(5);
 
+    // Custom scope keys can embed the contact ID with or without dashes. Keep other separators in the key significant.
+    private const string EventMatch = """
+        contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
+        OR (kind IN ('audience', 'notice') AND ((payload->'contacts') ? $2::uuid::text OR strpos(lower(topic), $2::uuid::text) > 0
+            OR strpos(lower(split_part(topic, '/', 5)), replace($2::uuid::text, '-', '')) > 0))
+        """;
+
+    private const string NotificationMatch = """
+        contact_id = $2 OR exclude_contact_id = $2 OR $2 = ANY(contacts) OR strpos(lower(scope_key), $2::uuid::text) > 0
+        OR strpos(lower(scope_key), replace($2::uuid::text, '-', '')) > 0
+        """;
+
+    // A named recipient may never have had permission to follow the scope. Notice wake-ups carry routing data only.
+    internal const string EventExport = $"""
+        SELECT site, CASE WHEN kind NOT IN ('audience', 'notice') OR contact_id = $2 THEN topic END AS topic, kind,
+               CASE WHEN kind NOT IN ('audience', 'notice') OR contact_id = $2 THEN subject END AS subject,
+               CASE WHEN kind NOT IN ('audience', 'notice') THEN payload WHEN kind = 'audience' AND contact_id = $2 THEN payload->'data' END AS payload, created_at
+          FROM portaqor.event WHERE environment = $1 AND ({EventMatch}) ORDER BY tx, seq
+        """;
+
     /// <summary>Name in the export, and its rows. $1 environment, $2 contact.</summary>
     private static readonly (string Name, string Sql)[] Exports =
     [
@@ -47,9 +67,22 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
             SELECT site, operation, state, status, result, record_deleted, job_id, reference, created_at
               FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2 ORDER BY created_at
             """),
-        ("events", """
-            SELECT site, topic, kind, subject, payload, created_at
-              FROM portaqor.event WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0) ORDER BY tx, seq
+        ("events", EventExport),
+        ("notifications", $"""
+            SELECT site, CASE WHEN contact_id = $2 THEN message_type END AS message_type,
+                   CASE WHEN contact_id = $2 THEN scope END AS scope, CASE WHEN contact_id = $2 THEN scope_key END AS scope_key,
+                   CASE WHEN contact_id = $2 THEN payload END AS payload, created_at
+              FROM portaqor.notification
+             WHERE environment = $1 AND ({NotificationMatch})
+             ORDER BY site, created_at, id
+            """),
+        ("notificationReceipts", """
+            SELECT site, lease_until, acknowledged_at FROM portaqor.notification_receipt
+             WHERE environment = $1 AND contact_id = $2 ORDER BY site, notification_id
+            """),
+        ("presence", """
+            SELECT site, scope, scope_key, max(expires_at) AS expires_at FROM portaqor.live_presence
+             WHERE environment = $1 AND contact_id = $2 GROUP BY site, scope, scope_key ORDER BY 1, 2, 3
             """),
         ("sharedState", """
             SELECT site, name, scope_key, entry_key, value, changed_at, expires_at FROM portaqor.shared_state
@@ -103,11 +136,19 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         DELETE FROM portaqor.log_entry
          WHERE environment = $1 AND (contact_id = $2 OR job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))))
         """,
-        """
+        $"""
         DELETE FROM portaqor.event
-         WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
-                                     OR subject IN (SELECT portaqor.contact_jobs($1, $2)::text))
+         WHERE environment = $1 AND ({EventMatch} OR subject IN (SELECT portaqor.contact_jobs($1, $2)::text))
         """,
+        // Emptying the last recipient list would make a notification public to every signed-in contact.
+        // Narrow shared audiences first. Delete any remaining match, including exclusions, with its receipts.
+        """
+        UPDATE portaqor.notification SET contacts = array_remove(contacts, $2)
+         WHERE environment = $1 AND $2 = ANY(contacts) AND (cardinality(roles) > 0 OR cardinality(array_remove(contacts, $2)) > 0)
+        """,
+        $"DELETE FROM portaqor.notification WHERE environment = $1 AND ({NotificationMatch})",
+        "DELETE FROM portaqor.notification_receipt WHERE environment = $1 AND contact_id = $2",
+        "DELETE FROM portaqor.live_presence WHERE environment = $1 AND (contact_id = $2 OR strpos(scope_key, $2::uuid::text) > 0)",
         "DELETE FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2)))",
         """
         UPDATE portaqor.job_input i SET originator_kind = 'erased', contact_id = NULL, value = '{}'

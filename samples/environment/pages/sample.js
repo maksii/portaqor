@@ -3,7 +3,15 @@ import { createClient } from '/portaqor-client.js';
 
 const { backend, site, clientId } = document.body.dataset;
 /** Without a client ID, as on the public page, the client asks for no token. */
-export const portaqor = createClient({ url: backend, site, clientId, information: { page: location.pathname } });
+export const portaqor = createClient({
+  url: backend, site, clientId, information: { page: location.pathname },
+  // Only the visitor's report opts into recovery after a reload.
+  jobStorage: clientId ? undefined : () => sessionStorage,
+  onStorageError(error) {
+    if (error.code === 'invalid') element('message').textContent = 'The previous report could not be reopened. Enter the details from your letter to check the status.';
+    else element('report-help').textContent = 'Keep this tab open. Your browser cannot resume the report after a reload.';
+  },
+});
 
 export const element = (id) => document.getElementById(id);
 
@@ -37,28 +45,28 @@ export function maintenance({ type, data }) {
 }
 
 // Keep notices alive across searches and even before the first list arrives. Visitors follow only their report.
-let previewNotices;
+let scopedNotices;
 if (clientId && signedIn) {
   try {
     portaqor.follow({ messages: true }, { onMessage: maintenance });
   } catch (error) {
     if (error.code !== 'invalid') throw error;
-    previewNotices = followPreview();
+    scopedNotices = followNoticeScope();
   }
 }
 
-// The preview requires a topic. Reuse a row's scope to leave all 49 rows and the dialog live.
-function followPreview(row) {
+// The 1.0 client requires a topic. Reuse a row's scope to leave all 49 rows and the dialog live.
+function followNoticeScope(row) {
   return portaqor.follow({ scopes: [row ?? { name: 'page', key: 'notices' }] }, {
     onMessage: maintenance,
-    onRefused: row ? () => usePreviewRow() : undefined,
+    onRefused: row ? () => useNoticeScope() : undefined,
   });
 }
 
-export function usePreviewRow(row) {
-  if (!previewNotices) return;
-  const previous = previewNotices;
-  previewNotices = followPreview(row);
+export function useNoticeScope(row) {
+  if (!scopedNotices) return;
+  const previous = scopedNotices;
+  scopedNotices = followNoticeScope(row);
   previous.close();
 }
 

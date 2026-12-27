@@ -62,27 +62,45 @@ await status('public operation, wrong postcode', 403, `/v1/${site}/operations/ca
 const jobKey = key();
 const job = await status('public job starts', 202, `/v1/${site}/jobs/case.report`, { body: question, headers: { ...page, 'Idempotency-Key': jobKey } });
 if (job.response.status === 202) {
+  const { id } = job.json();
+  const headers = { ...page, 'Portaqor-Job-Key': jobKey };
   const started = Date.now();
   const seconds = () => (Date.now() - started) / 1000;
   const stream = await fetch(new URL(`/v1/${site}/events`, url), {
     method: 'POST',
-    headers: { ...page, Accept: 'text/event-stream', 'Portaqor-Job-Key': jobKey },
-    body: JSON.stringify({ jobs: [job.json().id] }),
+    headers: { ...headers, Accept: 'text/event-stream' },
+    body: JSON.stringify({ jobs: [id] }),
     signal: AbortSignal.timeout(300_000),
   });
   check('the live stream opens', stream.status === 200, `[${stream.status}]`);
-  let seen = '';
-  let first;
+  let pending = '', heartbeats = 0, timedOut = false;
+  let first, current;
   for await (const chunk of stream.body.pipeThrough(new TextDecoderStream())) {
-    first ??= seconds();
-    seen += chunk;
+    const frames = (pending + chunk).split(/\r?\n\r?\n/);
+    pending = frames.pop();
+    for (const frame of frames) {
+      if (frame === ': alive') heartbeats++;
+      const event = /^event: (.+)$/m.exec(frame)?.[1];
+      if (!event) continue;
+      const data = JSON.parse(/^data: (.+)$/m.exec(frame)[1]);
+      if (event === 'ready' && first === undefined) {
+        first = seconds();
+        check('the job subscription is allowed', data.refused.length === 0);
+      }
+      // The job can finish before the stream opens. Its earlier events are not replayed.
+      if ((event === 'ready' && !current) || event === 'reset') {
+        const read = await status('the visitor reads the job', 200, `/v1/${site}/jobs/${id}`, { headers });
+        if (read.response.ok) current = read.json();
+      }
+      if (event === 'job' && data.id === id && data.version > (current?.version ?? -1)) current = data;
+      if (event === 'end') timedOut = data.reason === 'time';
+    }
   }
   const lasted = seconds();
-  check('the first event comes at once', first < 5, `${first?.toFixed(2)} s`);
-  check('the job succeeded, as the stream says', seen.includes('"state":"succeeded"'));
-  const heartbeats = seen.split(': alive').length - 1;
+  check('the stream is ready at once', first < 5, `${first?.toFixed(2)} s`);
+  check('the job succeeded', current?.id === id && current.state === 'succeeded');
   check('heartbeats', heartbeats >= 10, String(heartbeats));
-  check('the stream ends by itself after about 200 s', seen.includes('"reason":"time"') && lasted > 190 && lasted < 220, `${lasted.toFixed(1)} s`);
+  check('the stream ends by itself after about 200 s', timedOut && lasted > 190 && lasted < 220, `${lasted.toFixed(1)} s`);
 }
 
 await status('a webhook of Dataverse with a wrong key', 401, '/v1/hooks/dataverse/case-changed', { body: {}, headers: { 'Content-Type': 'application/json', 'x-portaqor-key': key() } });

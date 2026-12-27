@@ -121,21 +121,35 @@ public sealed class FactCacheTests
     public async Task The_request_ends_when_nobody_waits_any_more()
     {
         var cache = Cache();
-        var ended = new TaskCompletionSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _source = async (keys, token) =>
         {
-            await using var registration = token.Register(ended.SetResult);
-            await Task.Delay(Timeout.Infinite, token);
+            var delay = Task.Delay(Timeout.Infinite, token);
+            started.SetResult();
+            try
+            {
+                await delay;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // A separate token registration could be disposed as this method unwinds before its callback runs.
+                ended.SetResult();
+                throw;
+            }
+
             return Truth(keys);
         };
         using var leaving = CancellationTokenSource.CreateLinkedTokenSource(Token);
         var callers = Enumerable.Range(0, 3).Select(_ => GetAsync(cache, token: leaving.Token)).ToList();
-        await Eventually.TrueAsync(() => _loads.Count == 1);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        Assert.Single(_loads);
         await leaving.CancelAsync();
         foreach (var caller in callers) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => caller);
         await ended.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
         _source = (keys, _) => Task.FromResult(Truth(keys));
         Assert.Equal(1, await GetAsync(cache));
+        Assert.Equal(2, _loads.Count);
     }
 
     [Fact]
@@ -184,6 +198,53 @@ public sealed class FactCacheTests
         Assert.Equal(2, await late);
         Assert.Equal(2, await waiting);
         Assert.Equal(2, await GetAsync(cache));
+    }
+
+    [Fact]
+    public async Task Recreating_an_evicted_key_cannot_revive_a_request_from_before_a_clear()
+    {
+        var cache = Cache(capacity: 10);
+        var captured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _source = async (keys, token) =>
+        {
+            var answer = Truth(keys);
+            if (captured.TrySetResult()) await release.Task.WaitAsync(token);
+            return answer;
+        };
+        var old = GetAsync(cache);
+        await captured.Task.WaitAsync(Token);
+        cache.Clear("ada");
+        _truth = 2;
+        Assert.Equal(2, await GetAsync(cache));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        for (var i = 1; i <= 10; i++) await GetAsync(cache, key: $"{i}");
+        Assert.DoesNotContain(cache.Active(), item => item.Key == "ada");
+        Assert.Equal(2, await GetAsync(cache));
+        release.SetResult();
+        Assert.Equal(2, await old);
+    }
+
+    [Fact]
+    public async Task A_failed_batch_never_publishes_a_partial_refresh()
+    {
+        var cache = Cache();
+        await GetAsync(cache);
+        await GetAsync(cache, key: "ben");
+        _source = (_, _) => Task.FromResult(new Dictionary<string, Fact<int>> { ["ada"] = new(2) });
+        await Assert.ThrowsAsync<PortaqorException>(() => cache.RefreshAsync(["ada", "ben"], Token));
+        Assert.Equal(1, await GetAsync(cache));
+    }
+
+    [Fact]
+    public async Task A_failed_first_read_leaves_no_key_to_refresh()
+    {
+        var cache = Cache();
+        _source = (_, _) => throw new PortaqorException(ErrorCode.Unavailable, "Away.");
+        await Assert.ThrowsAsync<PortaqorException>(() => GetAsync(cache));
+        _source = (keys, _) => Task.FromResult(Truth(keys));
+        await cache.RefreshAsync(["ada"], Token);
+        Assert.Single(_loads);
     }
 
     [Fact]

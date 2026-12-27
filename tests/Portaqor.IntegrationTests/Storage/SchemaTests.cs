@@ -13,6 +13,9 @@ public sealed class SchemaTests(PostgresFixture postgres)
     [InlineData("audit_entry", "environment", "originator_kind")]
     [InlineData("request_problem", "environment", "originator_kind")]
     [InlineData("shared_state", "environment", "site", "owner")]
+    [InlineData("live_presence", "environment", "site", "contact_id", "instance_id", "scope", "scope_key", "expires_at")]
+    [InlineData("notification", "id", "environment", "site", "originator_kind", "message_type", "roles", "contacts", "payload", "created_at")]
+    [InlineData("notification_receipt", "notification_id", "environment", "site", "contact_id")]
     [InlineData("incoming_event", "environment", "site", "caller")]
     [InlineData("request_key", "environment", "site")]
     [InlineData("event", "environment")]
@@ -28,5 +31,29 @@ public sealed class SchemaTests(PostgresFixture postgres)
             new NpgsqlParameter<string> { TypedValue = table }, new NpgsqlParameter<string[]> { TypedValue = columns }))!;
 
         Assert.Equal(columns.Order(), required.Order());
+    }
+
+    [Fact]
+    public async Task A_receipt_belongs_to_one_contact_at_the_notifications_site_and_dies_with_the_notification()
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
+        var recipient = Guid.NewGuid();
+        var id = await SampleRows.InsertAsync(test, "main", recipient, "notice");
+        foreach (var (environment, site) in new[] { ("other", "site"), ("main", "other") })
+        {
+            var failure = await Assert.ThrowsAsync<PostgresException>(() => test.ExecuteAsync($"""
+                INSERT INTO portaqor.notification_receipt (notification_id, environment, site, contact_id, acknowledged_at)
+                VALUES ('{id}', '{environment}', '{site}', gen_random_uuid(), now())
+                """));
+            Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, failure.SqlState);
+        }
+
+        var duplicate = await Assert.ThrowsAsync<PostgresException>(() => test.ExecuteAsync($"""
+            INSERT INTO portaqor.notification_receipt (notification_id, environment, site, contact_id, acknowledged_at)
+            VALUES ('{id}', 'main', 'site', '{recipient}', now())
+            """));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicate.SqlState);
+        await test.ExecuteAsync("DELETE FROM portaqor.notification");
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.notification_receipt"));
     }
 }

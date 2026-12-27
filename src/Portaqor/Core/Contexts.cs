@@ -319,7 +319,7 @@ public sealed record SiteInfo(string Name, string Environment, Guid WebsiteId);
 
 /// <summary>Why the work was allowed.</summary>
 /// <param name="Rule">The rule as text.</param>
-/// <param name="Roles">Active web roles of the contact on this site. Empty for others.</param>
+/// <param name="Roles">Unambiguous active web role names of the contact on this site. Empty for others.</param>
 public sealed record AuthorizationInfo(string Rule, IReadOnlyList<string> Roles);
 
 /// <summary>Progress of a job, as the page receives it.</summary>

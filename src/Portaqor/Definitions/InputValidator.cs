@@ -2,6 +2,7 @@ using System.Collections;
 using System.ComponentModel.DataAnnotations;
 using System.Reflection;
 using System.Text.Json.Serialization.Metadata;
+using Portaqor.Pipeline;
 
 namespace Portaqor.Definitions;
 
@@ -94,12 +95,20 @@ internal sealed class InputValidator
         {
             if (node.IsDictionary)
             {
-                foreach (DictionaryEntry entry in (IDictionary)value) CheckEntry(node, entry.Value, InputContract.Join(path, $"{entry.Key}"), nullable, services, errors);
+                foreach (DictionaryEntry entry in (IDictionary)value)
+                {
+                    CheckEntry(node, entry.Value, InputContract.Join(path, $"{entry.Key}"), nullable, services, errors);
+                    if (errors.Count >= MaxErrors) return;
+                }
             }
             else
             {
                 var index = 0;
-                foreach (var item in (IEnumerable)value) CheckEntry(node, item, $"{path}[{index++}]", nullable, services, errors);
+                foreach (var item in (IEnumerable)value)
+                {
+                    CheckEntry(node, item, $"{path}[{index++}]", nullable, services, errors);
+                    if (errors.Count >= MaxErrors) return;
+                }
             }
         }
 
@@ -109,17 +118,23 @@ internal sealed class InputValidator
         {
             var content = member.Get(value);
             var field = InputContract.Join(path, member.Name);
-            Run(member.Attributes, content, new ValidationContext(value, member.Name, services, null) { MemberName = member.ClrName }, [field], errors);
+            if (member.Attributes.Length > 0)
+                Run(member.Attributes, content, new ValidationContext(value, member.Name, services, null) { MemberName = member.ClrName }, field, errors);
             Check(member.Type, content, field, member.NullableEntries, services, errors);
+            if (errors.Count >= MaxErrors) return;
         }
 
         // Like ASP.NET Core: rules about the whole object run only when its fields are valid.
-        if (errors.Count > before) return;
+        if (errors.Count > before || (!node.Validatable && node.Attributes.Length == 0)) return;
         var context = new ValidationContext(value, path.Length == 0 ? "input" : path, services, null);
-        Run(node.Attributes, value, context, [path.Length == 0 ? "$" : path], errors);
+        Run(node.Attributes, value, context, path.Length == 0 ? "$" : path, errors);
         if (node.Validatable && errors.Count == before)
         {
-            foreach (var result in ((IValidatableObject)value).Validate(context)) AddResult(node, result, path, errors);
+            foreach (var result in ((IValidatableObject)value).Validate(context))
+            {
+                AddResult(node, result, path, errors);
+                if (errors.Count >= MaxErrors) return;
+            }
         }
     }
 
@@ -130,12 +145,12 @@ internal sealed class InputValidator
     }
 
     private static void Run(
-        ValidationAttribute[] attributes, object? value, ValidationContext context, string[] fields, Dictionary<string, List<string>> errors)
+        ValidationAttribute[] attributes, object? value, ValidationContext context, string field, Dictionary<string, List<string>> errors)
     {
         foreach (var attribute in attributes)
         {
             if (attribute.GetValidationResult(value, context) is not { } result) continue;
-            foreach (var field in fields) Add(errors, field, result.ErrorMessage);
+            Add(errors, field, result.ErrorMessage);
             if (attribute is RequiredAttribute) return;
         }
     }
@@ -148,13 +163,14 @@ internal sealed class InputValidator
         {
             var field = node.Members.FirstOrDefault(member => member.ClrName == name)?.Name ?? name;
             Add(errors, field.Length == 0 ? (path.Length == 0 ? "$" : path) : InputContract.Join(path, field), result.ErrorMessage);
+            if (errors.Count >= MaxErrors) return;
         }
     }
 
     private static void Add(Dictionary<string, List<string>> errors, string field, string? message)
     {
         if (!errors.TryGetValue(field, out var messages)) errors.Add(field, messages = []);
-        messages.Add(message ?? "This value is not valid.");
+        if (messages.Count < ErrorMapper.MostMessages) messages.Add(message ?? "This value is not valid.");
     }
 
     private sealed class Node

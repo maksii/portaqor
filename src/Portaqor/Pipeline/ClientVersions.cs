@@ -3,8 +3,7 @@ using System.Text.RegularExpressions;
 namespace Portaqor.Pipeline;
 
 /// <summary>
-/// Portals replace the client after updating the service. Support the current and previous clients
-/// and keep the preview line for upgrades from the frozen baseline.
+/// Portals replace the client after updating the service. Support the current and previous client releases.
 /// </summary>
 internal static partial class ClientVersions
 {
@@ -18,7 +17,7 @@ internal static partial class ClientVersions
     {
         if (version.Length > 32 || !Form().IsMatch(version)) return false;
         var release = version.AsSpan(0, version.IndexOf('.', version.IndexOf('.', StringComparison.Ordinal) + 1));
-        return release.SequenceEqual(Current) || release.SequenceEqual(Previous) || release.SequenceEqual("0.9");
+        return release.SequenceEqual(Current) || release.SequenceEqual(Previous);
     }
 
     [GeneratedRegex(@"\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z", RegexOptions.CultureInvariant)]

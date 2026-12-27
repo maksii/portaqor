@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -98,15 +99,15 @@ internal sealed class InputContract
     private Dictionary<string, string[]> Explain(ReadOnlyMemory<byte> utf8, JsonException exception)
     {
         // The path holds the names that the sender chose, of any length.
-        var path = exception.Path is { Length: > 1 } full ? ErrorMapper.Cut(full[2..], LongestName) : "$";
+        var path = exception.Path is { Length: > 1 } full ? ErrorMapper.Cut(full[(full[1] == '.' ? 2 : 1)..], LongestName) : "$";
         try
         {
             using var document = JsonDocument.Parse(utf8, new JsonDocumentOptions { MaxDepth = 32 });
-            var missing = new List<string>();
-            FindMissing(document.RootElement, _strict, "", missing);
-            // For a missing field the parser names the object around it, for every other error the field itself.
-            var here = missing.Where(name => path == "$" ? !name.Contains('.', StringComparison.Ordinal) : name.StartsWith($"{path}.", StringComparison.Ordinal)).ToList();
-            if (here.Count > 0) return here.Distinct(StringComparer.Ordinal).ToDictionary(name => name, _ => (string[])["This field is required."]);
+            // A missing field points to its containing object. Other rows of a large list can have
+            // thousands of missing fields of their own, none of which belong to this error.
+            var missing = new Dictionary<string, string[]>(StringComparer.Ordinal);
+            FindMissing(document.RootElement, _strict, "", path == "$" ? "" : path, missing);
+            if (missing.Count > 0) return missing;
         }
         catch (Exception unreadable) when (unreadable is JsonException or InvalidOperationException)
         {
@@ -116,25 +117,45 @@ internal sealed class InputContract
         return new Dictionary<string, string[]> { [path] = ["This field is unknown, repeated or has a wrong value."] };
     }
 
-    private static void FindMissing(JsonElement element, JsonTypeInfo? type, string path, List<string> missing)
+    private static void FindMissing(JsonElement element, JsonTypeInfo? type, string path, string target, Dictionary<string, string[]> missing)
     {
-        if (type is null || element.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array)) return;
+        if (type is null || element.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) || !target.StartsWith(path, StringComparison.Ordinal)) return;
+        if (path == target)
+        {
+            if (type.Kind is JsonTypeInfoKind.Object && element.ValueKind is JsonValueKind.Object)
+            {
+                foreach (var property in type.Properties)
+                {
+                    if (property.IsRequired && !element.TryGetProperty(property.Name, out _)) missing[Join(path, property.Name)] = ["This field is required."];
+                }
+            }
+
+            return;
+        }
+
         switch (type.Kind)
         {
             case JsonTypeInfoKind.Object when element.ValueKind is JsonValueKind.Object:
                 foreach (var property in type.Properties)
                 {
-                    if (element.TryGetProperty(property.Name, out var child)) FindMissing(child, type.Options.GetTypeInfo(property.PropertyType), Join(path, property.Name), missing);
-                    else if (property.IsRequired) missing.Add(Join(path, property.Name));
+                    if (element.TryGetProperty(property.Name, out var child)) FindMissing(child, type.Options.GetTypeInfo(property.PropertyType), Join(path, property.Name), target, missing);
                 }
 
                 break;
             case JsonTypeInfoKind.Enumerable when element.ValueKind is JsonValueKind.Array:
-                var index = 0;
-                foreach (var item in element.EnumerateArray()) FindMissing(item, Element(type), $"{path}[{index++}]", missing);
+                // Follow only the index named by the parser, including at the root of the input.
+                var rest = target.AsSpan(path.Length);
+                var end = rest.IndexOf(']');
+                if (rest[0] == '[' && end > 1
+                    && int.TryParse(rest[1..end], NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                    && index < element.GetArrayLength())
+                {
+                    FindMissing(element[index], Element(type), target[..(path.Length + end + 1)], target, missing);
+                }
+
                 break;
             case JsonTypeInfoKind.Dictionary when element.ValueKind is JsonValueKind.Object:
-                foreach (var entry in element.EnumerateObject()) FindMissing(entry.Value, Element(type), Join(path, entry.Name), missing);
+                foreach (var entry in element.EnumerateObject()) FindMissing(entry.Value, Element(type), Join(path, entry.Name), target, missing);
                 break;
         }
     }

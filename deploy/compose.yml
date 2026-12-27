@@ -112,11 +112,15 @@ services:
       # The browser client that the sample pages load, built from src/client.
       - client:/client:ro
     depends_on:
-      client: { condition: service_completed_successfully }
+      # Mirage reads the client once when it generates the portal pages.
+      client: { condition: service_completed_successfully, restart: true }
 
   client:
     build: { context: .., dockerfile: deploy/Dockerfile, target: client }
-    command: [cp, -r, /client/dist/., /out/]
+    # Rebuild from this checkout on "compose up", like the sample host.
+    pull_policy: build
+    # Keep the package entry point beside dist. Older builds can still be in the volume.
+    command: [cp, -r, /client/dist, /client/package.json, /out/]
     volumes: [client:/out]
     network_mode: none
 

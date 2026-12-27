@@ -51,6 +51,7 @@ async function check(page, label) {
     }
     return {
       overflow: document.documentElement.scrollWidth - innerWidth,
+      brokenImages: [...document.querySelectorAll('main img')].filter(img => img.complete && !img.naturalWidth).map(img => img.src),
       wideTable: tables.some(table => table.scrollWidth > table.clientWidth),
       split, missingLabels,
       clipped: [...bar.children].some(child => {
@@ -60,7 +61,7 @@ async function check(page, label) {
       prefetched: document.querySelectorAll('link[rel=prefetch]').length,
     };
   });
-  assert.deepEqual(layout, { overflow: 0, wideTable: false, split: [], missingLabels: [], clipped: false, prefetched: 0 }, label);
+  assert.deepEqual(layout, { overflow: 0, brokenImages: [], wideTable: false, split: [], missingLabels: [], clipped: false, prefetched: 0 }, label);
   if (!axe) return;
   if (!await page.evaluate(() => !!window.axe)) await page.addScriptTag({ path: path.join(axe, 'axe.min.js') });
   const issues = await page.evaluate(async () => (await window.axe.run()).violations.map(v => [v.id, v.nodes.map(n => n.target)]));
@@ -85,27 +86,81 @@ async function search(page, label) {
   await page.locator('[role="combobox"]:focus').waitFor();
   await page.keyboard.press('Escape');
   await page.locator('main a[href$="/try.html"]:focus').waitFor();
-  await page.keyboard.press('Control+k');
-  await field.fill('implicit grant');
-  const selected = page.getByRole('option', { selected: true });
-  await selected.waitFor();
-  const url = pageUrl('guides/implicit-grant');
-  assert.equal((await selected.getAttribute('href')).split('#')[0], new URL(url).pathname, label);
-  await check(page, label + ' search results');
-  await page.keyboard.press('Enter');
-  await page.waitForURL(local + 'guides/implicit-grant.html#*');
-  await field.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => !!document.getElementById(decodeURIComponent(location.hash.slice(1))));
-  assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'), url, label);
-  assert.equal(await page.locator('meta[property="og:url"]').getAttribute('content'), url, label);
-  assert.doesNotMatch(await page.locator('meta[name=robots]').getAttribute('content'), /noindex|none/i, label);
+  for (const [query, route] of [['implicit grant', 'guides/implicit-grant'], ['Power Platform', 'guides/power-platform']]) {
+    await page.keyboard.press('Control+k');
+    await field.fill(query);
+    const selected = page.getByRole('option', { selected: true });
+    await selected.waitFor();
+    const url = pageUrl(route);
+    assert.equal((await selected.getAttribute('href')).split('#')[0], new URL(url).pathname, label);
+    await check(page, label + ' search results for ' + query);
+    await page.keyboard.press('Enter');
+    await page.waitForURL(local + route + '.html#*');
+    await field.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => !!document.getElementById(decodeURIComponent(location.hash.slice(1))));
+    assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'), url, label);
+    assert.equal(await page.locator('meta[property="og:url"]').getAttribute('content'), url, label);
+    assert.equal(await page.locator('meta[property="og:title"]').getAttribute('content'), pages.find(p => p.route === route).title, label);
+    assert.doesNotMatch(await page.locator('meta[name=robots]').getAttribute('content'), /noindex|none/i, label);
+  }
+}
+
+async function dashboard(page, label) {
+  const preview = page.locator('.home-preview img');
+  assert.equal(await preview.getAttribute('loading'), 'lazy', label);
+  await preview.scrollIntoViewIfNeeded();
+  await preview.evaluate(image => image.decode());
+  const full = await page.locator('.home-preview a').getAttribute('href');
+  assert.equal(full, website.pathname + 'images/overview-desktop.webp', label);
+  await page.evaluate(() => window.scrollTo(0, 0));
+}
+
+async function integrationLinks(page, label) {
+  const links = await page.locator('.home-guides strong a').evaluateAll(items => items.map(link => {
+    const icon = getComputedStyle(link, '::after');
+    return {
+      label: link.textContent,
+      visible: icon.content !== 'none' && parseFloat(icon.width) > 0,
+      clipped: icon.maskImage !== 'none' && icon.clipPath !== 'none',
+    };
+  }));
+  assert.deepEqual(links.filter(link => !link.visible || link.clipped), [], label);
+}
+
+// Inspect the built SVG directly. Two resting screenshots cannot detect a stalled dash offset.
+async function checkFlow(page, url) {
+  await page.goto(url);
+  assert.equal(await page.evaluate(() => document.getAnimations().length), 0, 'reduced motion');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const trails = await page.evaluate(() => document.getAnimations().map(animation => {
+    animation.pause();
+    const { duration, endTime } = animation.effect.getComputedTiming();
+    const offsets = [0, .25, .5, .75].map(fraction => {
+      animation.currentTime = duration * fraction;
+      return parseFloat(getComputedStyle(animation.effect.target).strokeDashoffset);
+    });
+    return { offsets, endTime };
+  }));
+  assert.ok(trails.length > 0, 'expected flowing connections');
+  for (const { offsets, endTime } of trails) {
+    assert.ok(endTime <= 5000, 'motion should settle within five seconds');
+    assert.ok(offsets.slice(1).every((offset, i) => offset < offsets[i]), 'the light must move along the path');
+  }
 }
 
 const browser = await chromium.launch();
 try {
   const errors = [];
   let checked = 0;
-  for (const [width, colorScheme] of [[320, 'light'], [1440, 'dark'], [768, 'light'], [820, 'dark'], [320, 'dark'], [1440, 'light']]) {
+  let searches = 0;
+  const tablet = ['index', 'guides/implicit-grant', 'guides/power-platform', 'guides/operations'];
+  for (const [width, colorScheme, routes] of [
+    // A non-overlay scrollbar can take 15 pixels out of a narrow desktop window.
+    [305, 'light', ['index']], [753, 'dark', ['index']],
+    [320, 'light'], [1440, 'dark'], [768, 'light', tablet], [820, 'dark', tablet], [320, 'dark'], [1440, 'light'],
+    // At these widths the table changes layout and the sidebar first appears.
+    [641, 'light', ['setup']], [960, 'dark', ['setup']],
+  ]) {
     const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' });
     page.setDefaultTimeout(8000);
     page.on('pageerror', error => errors.push(error.message));
@@ -118,18 +173,25 @@ try {
       return route.abort();
     });
     for (const { route } of pages) {
-      if ((width === 768 || width === 820) && !['index', 'guides/implicit-grant'].includes(route)) continue;
+      if (routes && !routes.includes(route)) continue;
       const label = `${route} at ${width}px in ${colorScheme} mode`;
       const response = await page.goto(pageUrl(route).replace(website.href, local));
       assert.equal(response.status(), 200, label);
       await check(page, label);
-      if (route === 'index') await search(page, label);
+      if (route === 'index') {
+        await integrationLinks(page, label);
+        await dashboard(page, label);
+        const diagram = await page.locator('.home-figure img').evaluate(image => image.src);
+        await search(page, label);
+        if (width === 305) await checkFlow(page, diagram);
+        searches += 2;
+      }
       assert.deepEqual(errors, [], label);
       checked++;
     }
     await page.close();
   }
-  console.log(`site: ${checked} page checks and 6 keyboard searches passed ${axe ? 'with axe' : 'without axe'}`);
+  console.log(`site: ${checked} page checks and ${searches} keyboard searches passed ${axe ? 'with axe' : 'without axe'}`);
 } finally {
   await browser.close();
 }

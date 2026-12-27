@@ -144,11 +144,8 @@ internal static partial class SettingsLoader
 
     private static string? Origin(SettingsReader section, string text)
     {
-        if (Uri.TryCreate(text, UriKind.Absolute, out var origin) && origin.Scheme is "https" or "http" && origin.AbsolutePath == "/"
-            && origin.Query.Length + origin.Fragment.Length + origin.UserInfo.Length == 0 && !text.EndsWith('/')
-            && (origin.Scheme == "https" || origin.IsLoopback))
-            return origin.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
-        section.Problem("Origin", $"must be scheme and host, such as https://portal.example.com, without a path or slash at the end, not '{text}'.");
+        if (SiteRuntime.NormalizeOrigin(text) is { } origin) return origin;
+        section.Problem("Origin", "must be scheme and host, such as https://portal.example.com, without a path or slash at the end.");
         return null;
     }
 
@@ -190,6 +187,7 @@ internal static partial class SettingsLoader
             EventKeys = Age("EventKeys", TimeSpan.FromDays(30)),
             RequestKeys = Age("RequestKeys", Day),
             StreamEvents = Age("StreamEvents", TimeSpan.FromMinutes(10)),
+            Notifications = Age("Notifications", Day),
             TemporaryFiles = section.Duration("TemporaryFiles", Day, Second, Day),
             VisitorJobKeys = Age("VisitorJobKeys", Day),
         };
@@ -440,9 +438,12 @@ internal static partial class SettingsLoader
             ViewerRoleId = section.Id("ViewerRoleId", AdminSettings.ViewerRole),
         };
         if (settings.AdminRoleId == settings.ViewerRoleId) section.Problem("AdminRoleId", "must not be the same role as ViewerRoleId.");
-        if (tenant.Length > 0 && !Guid.TryParseExact(tenant, "D", out _)) section.Problem("TenantId", "must be the GUID of one tenant.");
+        if (tenant.Length > 0 && (!Guid.TryParseExact(tenant, "D", out var id) || id == Guid.Empty)) section.Problem("TenantId", "must be the GUID of one tenant.");
+        if (!settings.Scopes.Any(value => value.Split(' ').Contains("openid", StringComparer.Ordinal)))
+            section.Problem("Scopes", "must include openid to obtain an ID token.");
         if (settings.ClientSecret.IsSet == settings.Certificate is not null) section.Problem("ClientSecret", "or Certificate is required, and not both.");
-        if (settings.TelemetryUrl is { } link && !(Uri.TryCreate(link, UriKind.Absolute, out var parsed) && parsed.Scheme is "https" or "http")) section.Problem("TelemetryUrl", "must be an http or https address.");
+        if (settings.TelemetryUrl is { } link && (!Uri.TryCreate(link, UriKind.Absolute, out var parsed) || parsed.Scheme is not ("https" or "http") || parsed.UserInfo.Length > 0))
+            section.Problem("TelemetryUrl", "must be an http or https address without user information.");
         section.Finish();
         return settings;
     }

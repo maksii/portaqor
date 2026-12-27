@@ -20,6 +20,8 @@ The build checks titles, descriptions, canonical URLs, the sitemap, social previ
 It reports the gzip size of the home page and the largest page, including each directly linked resource once. The limits
 are 112 KiB for the home page and 160 KiB for each document. This leaves room for examples on the longest reference
 pages. The local search index loads when someone opens search. The browser does not prefetch the sidebar.
+Use Markdown images for inline previews. Link to full-size WebP screenshots in `docs/images/` with ordinary
+Markdown links so readers download them from the site only when they open them.
 
 For keyboard, layout and navigation checks, run these commands in `site/` after the build. The script uses the
 Playwright version from the browser client. Install Chromium once if it is missing.
@@ -32,8 +34,11 @@ node browser.mjs
 
 To include an accessibility scan, set `PORTAQOR_TESTS_AXE` to a folder containing `axe.min.js` before running
 `node browser.mjs`. The test serves files from `artifacts/site` through Playwright and fails on unexpected requests.
-It checks all pages at 320 and 1440 pixels in both color schemes, plus the home page and OAuth guide at 768 and 820 pixels.
-Try searching for `implicit grant` with Ctrl+K. The first result should open the guide.
+It checks all pages at 320 and 1440 pixels in both color schemes, the home page and the OAuth, Power Platform
+and operations guides at 768 and 820 pixels, and the setup guide at 641 and 960 pixels. On the home page,
+it also checks the dashboard preview, the sample links and the layout at 305 and 753 pixels to account
+for desktop scrollbars. Try searching for `implicit grant` and `Power Platform` with Ctrl+K.
+The first result should open the corresponding guide.
 
 ## Publish
 

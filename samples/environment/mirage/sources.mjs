@@ -167,6 +167,30 @@ const webFiles = ['sample.css', 'sample.js', 'sample-cases.js', 'sample-orders.j
 /** The address of the browser client on every portal. */
 export const CLIENT = 'portaqor-client.js';
 
+/** Use the package's core module even when a reused Compose volume holds several versions. */
+export function readClient(client) {
+  const stat = (name) => fs.statSync(name, { throwIfNoEntry: false });
+  if (stat(client)?.isFile()) return fs.readFileSync(client, 'utf8');
+  const manifest = path.join(client, 'package.json');
+  const pkg = stat(manifest)?.isFile() && JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  if (pkg?.name === '@portaqor/client') {
+    const entry = pkg.exports?.['.']?.default;
+    if (!/^\.\/dist\/portaqor-client-\d[\w.-]*\.js$/.test(entry)) throw new Error(`Invalid browser client entry in ${manifest}.`);
+    const file = path.join(client, entry);
+    if (stat(file)?.isFile()) return fs.readFileSync(file, 'utf8');
+  } else {
+    // A folder of extracted release files can have no package.json.
+    const modules = [client, path.join(client, 'dist')].filter(folder => stat(folder)?.isDirectory())
+      .flatMap(folder => fs.readdirSync(folder)
+        .filter(name => /^portaqor-client-\d.*\.js$/.test(name) && !/\.(classic|browser)\.js$/.test(name))
+        .map(name => path.join(folder, name)));
+    if (modules.length > 1) throw new Error(`Several browser clients in ${client}. Select a file with --client or SAMPLE_CLIENT.`);
+    if (modules.length === 1) return fs.readFileSync(modules[0], 'utf8');
+  }
+  console.warn(`There is no built browser client in ${client}. The pages Cases, Orders and Status will not work.`);
+  return null;
+}
+
 /** The records of one portal with unprefixed keys: { kind, id, name, inactive?, content }. `client` is the client's text. */
 function siteRecords(portal, settings = {}, client = null, own = null) {
   const { id } = portal;

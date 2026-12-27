@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Http;
 using Npgsql;
 using NpgsqlTypes;
+using Portaqor.Configuration;
 using Portaqor.Storage;
 
 namespace Portaqor.Admin;
@@ -22,7 +23,7 @@ internal sealed record StaffSession(Guid ObjectId, string Name, StaffRole Role, 
 /// Sessions of staff in PostgreSQL, so every instance knows them. The cookie holds 32 random bytes and nothing else, and the database only their
 /// hash: neither a copy of the database nor the keys of Data Protection open the page.
 /// </summary>
-internal sealed class StaffSessions(IDatabase database, StaffRoles roles)
+internal sealed class StaffSessions(IDatabase database, StaffRoles roles, PortaqorSettings settings)
 {
     /// <summary>The prefix makes browsers refuse it from another host and without <c>Secure</c>.</summary>
     public const string Cookie = "__Host-portaqor-staff";
@@ -31,9 +32,10 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles)
     private static readonly TimeSpan Confirmed = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan Viewing = TimeSpan.FromMinutes(60);
     private static readonly CookieOptions CookieOptions = new() { Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax, Path = "/", IsEssential = true };
+    private readonly Guid _tenantId = Guid.Parse(settings.Admin!.TenantId);
 
     /// <summary>Starts a session of at most eight hours with a new key and ends the one that this browser had.</summary>
-    public async Task BeginAsync(HttpContext http, Guid tenantId, Guid objectId, string name, StaffRole role, CancellationToken cancellationToken)
+    public async Task BeginAsync(HttpContext http, Guid objectId, string name, StaffRole role, CancellationToken cancellationToken)
     {
         var key = RandomNumberGenerator.GetBytes(KeyBytes);
         await RunAsync(
@@ -47,7 +49,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles)
                     Parameters =
                     {
                         Hash(SHA256.HashData(key)),
-                        new() { Value = tenantId, NpgsqlDbType = NpgsqlDbType.Uuid },
+                        Tenant(),
                         new() { Value = objectId, NpgsqlDbType = NpgsqlDbType.Uuid },
                         new() { Value = name, NpgsqlDbType = NpgsqlDbType.Text },
                         Role(role),
@@ -64,46 +66,60 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles)
     /// </summary>
     public async Task<StaffSession?> FindAsync(HttpContext http, CancellationToken cancellationToken)
     {
-        if (HashOf(http) is not { } hash) return null;
+        if (HashOf(http) is not { } hash || await ReadAsync(hash, cancellationToken) is not (var session, var age, var checkedAt)) return null;
+        if (age <= Confirmed) return session;
+        StaffRole? role;
+        try
+        {
+            role = await roles.FindAsync(session.ObjectId, cancellationToken);
+        }
+        catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
+        {
+            // While waiting, the hour may have passed or another instance may have changed the role.
+            if (await ReadAsync(hash, cancellationToken) is not (var current, var currentAge, _) || current.ObjectId != session.ObjectId) return null;
+            if (currentAge > Viewing) throw;
+            return current with { IsConfirmed = false };
+        }
+
+        if (role is null)
+        {
+            await RunAsync([End(hash)], cancellationToken);
+            return null;
+        }
+
+        // A sign-out, expiry or another instance's role check can race the Dataverse lookup.
+        var renewed = await RunAsync(
+            [new("""
+                UPDATE portaqor.staff_session SET role = $3, role_checked_at = clock_timestamp()
+                 WHERE key_hash = $1 AND tenant_id = $2 AND role_checked_at = $4 AND expires_at > clock_timestamp()
+                RETURNING object_id
+                """) { Parameters = { Hash(hash), Tenant(), Role(role.Value), new() { Value = checkedAt, NpgsqlDbType = NpgsqlDbType.TimestampTz } } }],
+            cancellationToken);
+        if (renewed.Count == 1) return session with { Role = role.Value };
+
+        if (await ReadAsync(hash, cancellationToken) is not (var latest, var latestAge, _) || latest.ObjectId != session.ObjectId || latestAge > Confirmed) return null;
+        return role is StaffRole.Viewer ? latest with { Role = StaffRole.Viewer } : latest;
+    }
+
+    private async Task<(StaffSession Session, TimeSpan Age, DateTime CheckedAt)?> ReadAsync(byte[] hash, CancellationToken cancellationToken)
+    {
         var rows = await RunAsync(
             [
                 new("""
-                    SELECT object_id, display_name, role, clock_timestamp() - role_checked_at AS role_age
-                      FROM portaqor.staff_session WHERE key_hash = $1 AND expires_at > now()
-                    """) { Parameters = { Hash(hash) } },
+                    SELECT object_id, display_name, role, role_checked_at, clock_timestamp() - role_checked_at AS role_age
+                      FROM portaqor.staff_session WHERE key_hash = $1 AND tenant_id = $2 AND expires_at > clock_timestamp()
+                    """) { Parameters = { Hash(hash), Tenant() } },
             ],
             cancellationToken);
         if (rows is not [var row]) return null;
-
         var session = new StaffSession(row.Id("object_id")!.Value, row.Text("display_name")!, Enum.Parse<StaffRole>(row.Text("role")!, ignoreCase: true), IsConfirmed: true);
-        var age = row.Duration("role_age")!.Value;
-        if (age <= Confirmed) return session;
-        var isGone = false;
-        try
-        {
-            if (await roles.FindAsync(session.ObjectId, cancellationToken) is not { } role)
-            {
-                // Dataverse has said it. A database that cannot delete the session changes nothing about that.
-                isGone = true;
-                await RunAsync([End(hash)], cancellationToken);
-                return null;
-            }
-
-            await RunAsync(
-                [new("UPDATE portaqor.staff_session SET role = $2, role_checked_at = clock_timestamp() WHERE key_hash = $1") { Parameters = { Hash(hash), Role(role) } }],
-                cancellationToken);
-            return session with { Role = role };
-        }
-        catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable && age <= Viewing && !isGone)
-        {
-            return session with { IsConfirmed = false };
-        }
+        return (session, row.Duration("role_age")!.Value, row.Time("role_checked_at")!.Value);
     }
 
     /// <summary>Whose session the request shows, without renewing or checking it.</summary>
     public async Task<Guid?> FindOwnerAsync(HttpContext http, CancellationToken cancellationToken) =>
         HashOf(http) is { } hash
-        && await RunAsync([new("SELECT object_id FROM portaqor.staff_session WHERE key_hash = $1 AND expires_at > now()") { Parameters = { Hash(hash) } }], cancellationToken) is [var row]
+        && await RunAsync([new("SELECT object_id FROM portaqor.staff_session WHERE key_hash = $1 AND tenant_id = $2 AND expires_at > now()") { Parameters = { Hash(hash), Tenant() } }], cancellationToken) is [var row]
             ? row.Id("object_id")
             : null;
 
@@ -122,7 +138,9 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles)
             : null;
     }
 
-    private static NpgsqlBatchCommand End(byte[] hash) => new("DELETE FROM portaqor.staff_session WHERE key_hash = $1") { Parameters = { Hash(hash) } };
+    private NpgsqlBatchCommand End(byte[] hash) => new("DELETE FROM portaqor.staff_session WHERE key_hash = $1 AND tenant_id = $2") { Parameters = { Hash(hash), Tenant() } };
+
+    private NpgsqlParameter Tenant() => new() { Value = _tenantId, NpgsqlDbType = NpgsqlDbType.Uuid };
 
     private static NpgsqlParameter Hash(byte[] hash) => new() { Value = hash, NpgsqlDbType = NpgsqlDbType.Bytea };
 

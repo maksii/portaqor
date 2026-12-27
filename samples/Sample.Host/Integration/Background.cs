@@ -10,7 +10,7 @@ namespace Sample.Integration;
 /// </summary>
 public static class Background
 {
-    public static void Register(PortaqorBuilder p, IReadOnlyList<SampleEnvironment> environments, Func<string, bool> hasCaller)
+    public static void Register(PortaqorBuilder p, IReadOnlyList<SampleEnvironment> environments, Func<string, bool> hasCaller, bool workforceOAuth = false)
     {
         foreach (var environment in environments)
         {
@@ -27,7 +27,8 @@ public static class Background
             if (hasCaller($"dataverse{environment.Suffix}")) Dataverse(p, environment);
             if (environment.Primary && hasCaller("flow")) Flow.Register(p, environment);
             if (environment.Primary && hasCaller("erp")) Erp.RegisterCaller(p, environment.Sites);
-            if (environment.Primary) OrderReview.Register(p, environment.Sites, hasCaller);
+            if (environment.Primary) OrderReview.Register(p, environment.Sites, hasCaller, workforceOAuth);
+            if (environment.Primary) OrderAlerts.Register(p, environment.Sites, hasCaller);
         }
     }
 

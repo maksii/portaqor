@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using Portaqor.Configuration;
 using Portaqor.Hosting;
 using Portaqor.Storage;
 
@@ -11,7 +12,8 @@ namespace Portaqor.Scry;
 /// Numbers that only the database knows, and the use of the limits of Dataverse. Every instance reports the same ones, so a dashboard takes the largest and not the sum.
 /// </summary>
 internal sealed partial class DatabaseMetrics(
-    IDatabase database, IEnumerable<IDependencyHealth> dependencies, StartupState startup, TimeProvider time, ILogger<DatabaseMetrics> logger) : BackgroundService
+    IDatabase database, IEnumerable<IDependencyHealth> dependencies, PortaqorSettings settings, StartupState startup, TimeProvider time,
+    ILogger<DatabaseMetrics> logger) : BackgroundService
 {
     private static readonly TimeSpan Every = TimeSpan.FromSeconds(30);
 
@@ -77,10 +79,11 @@ internal sealed partial class DatabaseMetrics(
             BatchCommands =
             {
                 new NpgsqlBatchCommand("""
-                    SELECT environment, site, job_type, count(*) AS queued, count(*) FILTER (WHERE run_after <= now()) AS ready,
-                           coalesce(extract(epoch FROM now() - min(run_after) FILTER (WHERE run_after <= now())), 0)::float8 AS oldest_ready
+                    SELECT environment, site, job_type, count(*) AS queued,
+                           count(*) FILTER (WHERE run_after <= now() AND (NOT $1 OR released)) AS ready,
+                           coalesce(extract(epoch FROM now() - min(run_after) FILTER (WHERE run_after <= now() AND (NOT $1 OR released))), 0)::float8 AS oldest_ready
                       FROM portaqor.job WHERE state = 'queued' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
-                    """),
+                    """) { Parameters = { new NpgsqlParameter<bool> { TypedValue = settings.Paused } } },
                 new NpgsqlBatchCommand("""
                     SELECT environment, site, state, count(*) AS jobs
                       FROM (SELECT environment, site, state FROM portaqor.job WHERE state = 'running'

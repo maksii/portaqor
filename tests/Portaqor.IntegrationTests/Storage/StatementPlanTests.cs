@@ -19,13 +19,15 @@ namespace Portaqor.IntegrationTests.Storage;
 public sealed partial class StatementPlanTests(PostgresFixture postgres)
 {
     private static readonly string[] Growing =
-        ["job", "job_step", "job_input", "job_timeline", "audit_entry", "event", "webhook_delivery", "incoming_event", "request_key", "request_problem", "log_entry", "schedule_run"];
+        [
+            "job", "job_step", "job_input", "job_timeline", "audit_entry", "event", "webhook_delivery", "incoming_event", "request_key", "request_problem",
+            "log_entry", "schedule_run", "notification", "notification_receipt",
+        ];
 
     /// <summary>The start of a statement that may read a whole table, and why.</summary>
     private static readonly string[] MayReadAll =
     [
         // Erasure, a command for one contact now and then. Events live ten minutes, and have no index for this on purpose.
-        "SELECT site, topic, kind, subject, payload, created_at",
         "DELETE FROM portaqor.event\n WHERE environment = $1 AND (contact_id = $2",
         // Staff page. Events live ten minutes.
         "SELECT environment, site, kind, count(*) AS events",
@@ -85,6 +87,9 @@ public sealed partial class StatementPlanTests(PostgresFixture postgres)
 
             using var document = JsonDocument.Parse(plan, new JsonDocumentOptions { MaxDepth = 500 });
             var whole = ReadWhole(document.RootElement[0].GetProperty("Plan"), partial, isLimited: false).Distinct().ToArray();
+            // The occasional contact export searches ten minutes of topics and recipient lists. Keep the two event indexes
+            // dedicated to live delivery and retention. Only this exact statement may scan the event table for an export.
+            if (whole is ["event"] && statement == ContactData.EventExport.ReplaceLineEndings("\n")) continue;
             if (whole.Length > 0 && !MayReadAll.Any(start => Flat(statement).StartsWith(Flat(start), StringComparison.Ordinal)))
                 problems.Add($"Reads a whole table: {string.Join(", ", whole)}\n{statement}");
         }
