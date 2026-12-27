@@ -4,6 +4,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
+import { times } from '../src/time.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const budget = 15 * 1024;
@@ -16,6 +17,21 @@ const classic = {
   stdin: { contents: "import * as api from './src/index.ts'; globalThis.Portaqor = api;", resolveDir: root, sourcefile: 'classic.js' },
   banner: { js: `${banner}\n;(()=>{"use strict";if("Portaqor" in globalThis||typeof Portaqor!=="undefined")return;` },
   footer: { js: '})();' },
+};
+
+// Tests shorten the delays. In both bundles they are private constants, so let esbuild
+// inline them at each use. Keep the clock helpers and their source maps from time.ts.
+const timings = {
+  name: 'timings',
+  setup({ onResolve, onLoad }) {
+    const members = Object.entries(times).map(([name, value]) => `${name} = ${value}`).join(', ');
+    onResolve({ filter: /^\.\/time\.ts$/, namespace: 'file' }, () => ({ path: 'time.ts', namespace: 'timings' }));
+    onLoad({ filter: /.*/, namespace: 'timings' }, () => ({
+      contents: `export * from './src/time.ts'; export const enum times { ${members} }`,
+      resolveDir: root,
+      loader: 'ts',
+    }));
+  },
 };
 
 function check(condition, message) {
@@ -32,6 +48,7 @@ for (const [format, name] of Object.entries(names)) {
     ...(format === 'iife' ? classic : { entryPoints: [`${root}src/index.ts`], banner: { js: banner } }),
     outfile: `${root}dist/${name}`,
     bundle: true,
+    plugins: [timings],
     minify: true,
     format,
     platform: 'browser',
