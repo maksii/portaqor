@@ -55,6 +55,22 @@ public sealed class CallerSignIn
 /// </param>
 public sealed record SignatureParts(ReadOnlyMemory<byte> Signature, string SignedPrefix = "", DateTimeOffset? SignedAt = null);
 
+/// <summary>
+/// A trusted Dataverse plug-in supplies the organization and initiating system user from its execution context.
+/// The application must authorize the work for this user. The event runs as its registered system caller.
+/// </summary>
+public interface IDataversePluginEvent
+{
+    /// <summary>The organization in which the step ran.</summary>
+    Guid OrganizationId { get; }
+
+    /// <summary>The system user who started the pipeline, independent of the step's run-as user.</summary>
+    Guid InitiatingUserId { get; }
+
+    /// <summary>A stable ID for one request. Reuse it for retries by this user.</summary>
+    Guid RequestId { get; }
+}
+
 /// <summary>A registered calling system. Keep it in a variable to register several events.</summary>
 public sealed class CallerBuilder
 {
@@ -79,6 +95,18 @@ public sealed class CallerBuilder
     public EventBuilder<TEvent> Event<TEvent>(string name) where TEvent : class
     {
         var draft = new EventDraft(_draft, name, typeof(TEvent));
+        _draft.Events.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>
+    /// Accepts a typed request from a trusted plug-in using a dedicated API key or application token.
+    /// Checks the organization against Dataverse and deduplicates per initiating user and request.
+    /// Keep the caller credential in the plug-in. Anyone holding it can assert a user.
+    /// </summary>
+    public EventBuilder<TEvent> DataversePlugin<TEvent>(string name) where TEvent : class, IDataversePluginEvent
+    {
+        var draft = new EventDraft(_draft, name, typeof(TEvent)) { IsDataverse = true, IsPlugin = true };
         _draft.Events.Add(draft);
         return new(draft);
     }

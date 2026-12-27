@@ -205,6 +205,8 @@ internal sealed class EventDraft(CallerDraft caller, string name, Type type) : D
 
     public bool IsDataverse { get; init; }
 
+    public bool IsPlugin { get; init; }
+
     public string? Table { get; init; }
 
     public string? ActionMessage { get; init; }

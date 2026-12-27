@@ -179,6 +179,16 @@ internal sealed partial class HookEndpoints : IEndpointModule
     /// <summary>Null for a change that Portaqor made itself.</summary>
     private async Task<IncomingEvent?> ReadDataverseAsync(CallerDefinition caller, EventDefinition definition, ReadOnlyMemory<byte> body, IServiceProvider services, CancellationToken cancellationToken)
     {
+        if (definition.IsPlugin)
+        {
+            var plugin = (IDataversePluginEvent)definition.Input.Read(body, services);
+            if (plugin.InitiatingUserId == Guid.Empty || plugin.RequestId == Guid.Empty || plugin.OrganizationId == Guid.Empty)
+                throw new PortaqorException(ErrorCode.Invalid, "The plug-in request needs an organization, an initiator and a request ID.");
+            var identity = await _dataverse.WhoAmIAsync(caller.Sites[0].Environment, cancellationToken);
+            if (plugin.OrganizationId != identity.OrganizationId)
+                throw new HookRefusedException(RefusalReason.Caller, new PortaqorException(ErrorCode.Denied, "The plug-in ran in another Dataverse organization."));
+            return new IncomingEvent(definition, DataverseMessage.PluginId(plugin), definition.Input.Write(plugin));
+        }
         var message = DataverseMessage.Read(body, definition);
         var own = await _dataverse.WhoAmIAsync(caller.Sites[0].Environment, cancellationToken);
         // A copy of the environment sends to this address as well, with the same key.

@@ -59,6 +59,8 @@ internal sealed class EventDefinition
 
     public required bool IsDataverse { get; init; }
 
+    public bool IsPlugin { get; init; }
+
     public string? Table { get; init; }
 
     public DataverseActionDefinition? Action { get; init; }
@@ -79,9 +81,10 @@ internal sealed class EventDefinition
     public string? Starts { get; init; }
 
     // Versions 2–5 distinguish receipt checks. Versions 6–9 also pin the destination so older workers cannot claim them.
-    public const int LatestJobVersion = 9;
+    // Plug-in envelopes have their own receipt checks, with and without a pinned destination.
+    public const int LatestJobVersion = 11;
 
-    public int JobVersion => (Starts is null ? 0 : 4) + (this switch
+    public int JobVersion => IsPlugin ? (Starts is null ? 10 : 11) : (Starts is null ? 0 : 4) + (this switch
     {
         { IsDataverse: false } => 2,
         { Action: not null } => 5,

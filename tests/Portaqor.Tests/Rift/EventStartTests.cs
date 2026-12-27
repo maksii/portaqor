@@ -5,6 +5,17 @@ public sealed class EventStartTests
 {
     private static readonly (string, string?) Key = ("Portaqor:Callers:plugin:KeyHashes", "sha256:" + new string('a', 64));
 
+    public sealed record Submission(Guid OrganizationId, Guid InitiatingUserId, Guid RequestId) : IDataversePluginEvent;
+
+    [Fact]
+    public void The_plugin_contract_supplies_its_own_id_and_does_not_accept_a_second_source()
+    {
+        TestModel.Valid(p => p.Caller("plugin", CallerSignIn.ApiKey("x-key"))
+            .DataversePlugin<Submission>("direct").Handle((_, _, _) => Task.CompletedTask), changes: Key);
+        Assert.Contains("Remove EventId", TestModel.OneProblem(p => p.Caller("plugin", CallerSignIn.ApiKey("x-key"))
+            .DataversePlugin<Submission>("direct").EventIdHeader("x-id").Handle((_, _, _) => Task.CompletedTask), changes: Key), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void The_destination_can_be_registered_later_and_mapping_waits_for_a_delivery()
     {

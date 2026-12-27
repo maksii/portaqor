@@ -632,7 +632,12 @@ internal sealed partial class RegistrationsBuilder
         Report(label, draft.Problems);
         var handler = draft.Handler ?? draft.Starts?.Handler;
         if (handler is null || (draft.Handler is not null && draft.Starts is not null)) _problems.Add($"{label}: choose exactly one of Handle or Starts.");
-        if (draft.IsDataverse && kind is not CallerSignInKind.ApiKey) _problems.Add($"{label}: a Dataverse webhook can only send a key in a header. Use CallerSignIn.ApiKey.");
+        if (draft.IsPlugin)
+        {
+            if (kind is not (CallerSignInKind.ApiKey or CallerSignInKind.OAuth))
+                _problems.Add($"{label}: DataversePlugin requires CallerSignIn.ApiKey or CallerSignIn.OAuth.");
+        }
+        else if (draft.IsDataverse && kind is not CallerSignInKind.ApiKey) _problems.Add($"{label}: a Dataverse webhook can only send a key in a header. Use CallerSignIn.ApiKey.");
         var hasOwnId = draft.IsDataverse || kind is CallerSignInKind.StandardWebhooks;
         var named = (draft.IdField is null ? 0 : 1) + (draft.IdHeader is null ? 0 : 1);
         if (hasOwnId && named > 0) _problems.Add($"{label}: the event ID is known here. Remove EventId and EventIdHeader.");
@@ -668,6 +673,7 @@ internal sealed partial class RegistrationsBuilder
             IdField = draft.IdField,
             IdHeader = draft.IdHeader,
             IsDataverse = draft.IsDataverse,
+            IsPlugin = draft.IsPlugin,
             Table = draft.Table,
             Action = action,
             IgnoresOwnChanges = draft.IgnoresOwnChanges,

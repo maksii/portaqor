@@ -54,6 +54,7 @@ sealed class Portaqor.CallerBuilder
     EventBuilder<DataverseChange> DataverseEvent(String name, Boolean ignoreOwnChanges = True)
     EventBuilder<DataverseChange> DataverseTableEvent(String name, String table, Boolean ignoreOwnChanges = True)
     EventBuilder<TEvent> DataverseAction<TEvent>(String name, String message, Boolean ignoreOwnChanges = True)
+    EventBuilder<TEvent> DataversePlugin<TEvent>(String name)
     EventBuilder<TEvent> Event<TEvent>(String name)
 sealed class Portaqor.CallerSignIn
     static CallerSignIn ApiKey(String header)
@@ -185,6 +186,10 @@ interface Portaqor.IDataverse
     abstract Task<T?> ReadAsync<T>(String table, Guid id, CancellationToken cancellationToken)
     abstract Task<TResult> ExecuteAsync<TResult>(String message, Object? parameters, CancellationToken cancellationToken)
     abstract Uri Url { get; }
+interface Portaqor.IDataversePluginEvent
+    abstract Guid InitiatingUserId { get; }
+    abstract Guid OrganizationId { get; }
+    abstract Guid RequestId { get; }
 interface Portaqor.IFileScanner
     abstract Task<Boolean> IsCleanAsync(IncomingFile file, CancellationToken cancellationToken)
 interface Portaqor.IHandler<TContext, TInput>
