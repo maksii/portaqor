@@ -145,6 +145,10 @@ Each distinct matching handler in the client runs once for the delivery attempt.
   The client renews it while handling the notification in a visible, focused tab and acknowledges it after all matching
   callbacks succeed. A rejected promise releases it for retry. The client remembers the last 256
   successful deliveries per handler in memory. That history does not survive reloading the page.
+- **Slow handlers.** The client claims up to eight notifications per request and handles at most 32
+  at once. It continues to renew and acknowledge existing work while waiting for capacity. Give
+  external calls a timeout so an unresponsive service cannot occupy every slot. Independent jobs,
+  live updates and calls can continue during that wait.
 - **After an interruption.** A closed tab, lost acknowledgement or failed renewal can lead to another
   delivery. Use the site, contact and `deliveryId` together to recognize a retry across tabs and devices.
   For business actions, make the operation safe to repeat and give it a business key that also

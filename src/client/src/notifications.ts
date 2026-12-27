@@ -86,7 +86,8 @@ export class Notifications {
     clearTimeout(this.#timer);
     if (this.#request || this.#paused || this.#offline || this.#closed.signal.aborted) return;
     const active = this.#eligible();
-    let due = active ? this.#next : Infinity;
+    // Leave room for eight more items in the next reply. Settlements still run at capacity.
+    let due = active && this.#running.size <= 24 ? this.#next : Infinity;
     for (const value of this.#leases.values()) {
       if (active || value.action !== 'renew') due = Math.min(due, value.due);
     }
@@ -115,7 +116,8 @@ export class Notifications {
         const active = this.#eligible();
         const started = now();
         // A page or scope can disappear while another batch is in flight.
-        const current = active && (filters.length || this.#next <= started.steady) ? this.#filters() : undefined;
+        const current = active && this.#running.size <= 24 && (filters.length || this.#next <= started.steady)
+          ? this.#filters() : undefined;
         if (!current) filters = [];
         else if (filters.length) filters = filters.filter(key => current.has(key));
         else {
@@ -136,7 +138,17 @@ export class Notifications {
         for (const [lease, { action }] of pending) (changes[action] ??= []).push(lease);
         const json = encodeInput(subscriptions.length ? { ...changes, subscriptions } : changes);
         const response = await this.#transport.send({ path: '/notifications', json },
-          AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+          AbortSignal.any([signal, AbortSignal.timeout(15_000)]), () => {
+            // A token renewal or 401 retry may outlive the view or its turn in the foreground.
+            if (batch.length || changes.renew) {
+              const fresh = this.#eligible() && this.#filters();
+              if (!fresh || batch.some(key => !fresh.has(key))) {
+                this.#next = 0;
+                this.#request?.abort();
+                signal.throwIfAborted();
+              }
+            }
+          });
         const answer = await readRecord(response);
         signal.throwIfAborted();
         const items = answer['notifications'] as Delivery[];
@@ -157,6 +169,10 @@ export class Notifications {
         }
         for (const item of items) this.#accept(item, { action: 'renew', due: renew, expired });
         if (items.length === 8) filters.push(...batch);
+        if (filters.length && this.#running.size > 24) {
+          this.#next = 0;
+          break;
+        }
       } while (filters.length);
     } catch (error) {
       if (!signal.aborted) {
@@ -182,7 +198,7 @@ export class Notifications {
       const current = this.#running.get(id)!;
       this.#running.delete(id);
       const pending = this.#leases.get(current);
-      if (!pending) return;
+      if (!pending) return this.#schedule();
       this.#leases.set(current, { ...pending, action: success ? 'acknowledge' : 'release', due: 0 });
       if (!success) this.#next = Math.min(this.#next, performance.now() + times.poll);
       this.#schedule();
@@ -190,47 +206,44 @@ export class Notifications {
   }
 
   async #deliver(message: Message & { deliveryId: string }): Promise<boolean> {
-    const { type, scope, key } = message;
-    const callbacks = new Map<Handler, AbortSignal[]>();
+    const { type, scope, key, deliveryId } = message;
     let complete = true;
-    for (const view of [...this.#views]) {
-      if (!view.types.includes(type)) continue;
-      if (scope !== undefined && !view.scopes().some(item => item.name === scope && item.key === key)) continue;
-      try {
-        const handler = view.handlers[original] ?? view.handlers.onMessage;
-        if (!handler) continue;
-        const owners = callbacks.get(handler) ?? [];
-        owners.push(view.signal);
-        callbacks.set(handler, owners);
-      } catch (error) {
-        reportError(error);
-        complete = false;
+    const owners = () => {
+      const current = new Map<Handler, AbortSignal>();
+      for (const view of [...this.#views]) {
+        if (!view.types.includes(type)) continue;
+        if (scope !== undefined && !view.scopes().some(item => item.name === scope && item.key === key)) continue;
+        try {
+          const handler = view.handlers[original] ?? view.handlers.onMessage;
+          if (handler && !view.signal.aborted) current.set(handler, view.signal);
+        } catch (error) {
+          reportError(error);
+          complete = false;
+        }
       }
-    }
-    const results = await Promise.all([...callbacks].map(([handler, owners]) => this.#invoke(handler, message, owners)));
-    return complete && results.length > 0 && results.every(Boolean);
-  }
+      return current;
+    };
 
-  async #invoke(handler: Handler, message: Message & { deliveryId: string }, owners: AbortSignal[]): Promise<boolean> {
-    const id = message.deliveryId;
-    let seen = this.#seen.get(handler);
-    if (!seen) this.#seen.set(handler, seen = new Set());
-    if (!seen.has(id)) {
+    const results = await Promise.all([...owners()].map(async ([handler, signal]) => {
+      let seen = this.#seen.get(handler);
+      if (!seen) this.#seen.set(handler, seen = new Set());
+      if (seen.has(deliveryId)) return true;
       // An earlier callback may have moved focus, hidden the page or closed this component.
-      const closed = () => owners.every(signal => signal.aborted);
-      if (!this.#eligible() || this.#paused || this.#offline || closed()) return false;
+      if (!this.#eligible() || this.#paused || this.#offline || (signal.aborted && !owners().has(handler))) return false;
       try {
         const result: unknown = handler(structuredClone(message));
         if (result) {
-          // Unmounting one of several views must not abandon the same work in the other views.
+          // A replacement may have mounted during the work. Continue waiting on the same promise.
           const done = Promise.resolve(result);
-          for (const signal of owners) {
+          for (;;) {
             try {
               await orAborted(done, signal);
               break;
             } catch (error) {
               if (!signal.aborted) throw error;
-              if (closed()) return false;
+              const next = owners().get(handler);
+              if (!next) return false;
+              signal = next;
             }
           }
         }
@@ -239,8 +252,9 @@ export class Notifications {
         return false;
       }
       if (seen.size >= 256) seen.delete(seen.values().next().value!);
-      seen.add(id);
-    }
-    return true;
+      seen.add(deliveryId);
+      return true;
+    }));
+    return complete && results.length > 0 && results.every(Boolean);
   }
 }

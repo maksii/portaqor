@@ -377,3 +377,111 @@ test('later batches and full-page retries exclude types unmounted during a claim
   await until(() => actions('release').length === 8);
   assert.deepEqual(reads().slice(1).map(call => call.json.subscriptions), [[{ type }]]);
 });
+
+for (const interruption of ['blur', 'unmount']) {
+  test(`a token retry does not claim after ${interruption}, and reconnect still checks for pending alerts`, async t => {
+    const gate = hold();
+    let focused = true, seen = 0;
+    t.mock.method(page, 'hasFocus', () => focused);
+    const client = connect();
+    const item = make();
+    const pending = [item];
+    fake.onNotifications = call => reply(call.json.subscriptions ? pending.splice(0) : []);
+    const view = client.mount(topics, {
+      onReady() {
+        fake.expireTokens();
+        fake.tokenAnswer = async () => { await gate.promise; return undefined; };
+      },
+      onMessage() { seen++; },
+    });
+    await until(() => fake.tokenRequests.length === 2);
+    if (interruption === 'blur') {
+      focused = false;
+      input('blur');
+    } else view.close();
+    gate.resolve();
+    await wait(50);
+    assert.equal(fake.refusedTokens, 1);
+    assert.equal(reads().length, 1);
+    assert.equal(seen, 0);
+    if (interruption === 'blur') {
+      focused = true;
+      fake.lastStream.end('time');
+    } else client.follow(topics, { onMessage() { seen++; } });
+    await until(() => actions('acknowledge').length);
+    assert.equal(seen, 1);
+    assert.deepEqual(actions('acknowledge'), [item.lease]);
+  });
+}
+
+test('a later mount sharing a running callback can keep it alive when the original leaves', async () => {
+  const item = make();
+  const gate = hold();
+  let started = 0;
+  let leased = false;
+  fake.onNotifications = call => {
+    if (call.json.release) leased = false;
+    if (leased || !call.json.subscriptions) return reply();
+    leased = true;
+    return reply([item]);
+  };
+  const client = connect();
+  const onMessage = async () => { started++; await gate.promise; };
+  const first = client.mount(topics, { onMessage });
+  await until(() => started);
+  client.mount(topics, { onMessage });
+  await until(() => reads().length === 2);
+  first.close();
+  await wait(25);
+  arrival();
+  await until(() => reads().length >= 3);
+  gate.resolve();
+  await until(() => actions('acknowledge').length);
+  assert.deepEqual(actions('release'), []);
+  assert.equal(started, 1);
+});
+
+test('slow deliveries cap outstanding claims and keep renewing until there is room for another page', async () => {
+  const pending = Array.from({ length: 69 }, make);
+  const first = hold(), rest = hold(), more = hold();
+  fake.onNotifications = call => reply(call.json.subscriptions ? pending.splice(0, 8) : [], 1);
+  let started = 0;
+  connect().follow(topics, { async onMessage() {
+    started++;
+    await (started === 1 ? first : started <= 32 ? rest : more).promise;
+  } });
+  await until(() => actions('renew').length >= 32);
+  assert.equal(started, 32);
+  assert.equal(reads().length, 4);
+  first.resolve();
+  await until(() => actions('acknowledge').length === 1);
+  assert.equal(reads().length, 4);
+  // A full page must continue on its own as soon as the backlog clears.
+  rest.resolve();
+  await until(() => started >= 64);
+  arrival();
+  await until(() => actions('renew').length >= 64);
+  assert.equal(started, 64);
+  assert.equal(reads().length, 8);
+  more.resolve();
+  await until(() => actions('acknowledge').length === 69);
+  assert.equal(started, 69);
+});
+
+test('a completed delivery can retry its acknowledgement after its last view closes', async () => {
+  const item = make();
+  const confirmed: string[] = [];
+  fake.onNotifications = call => {
+    if (call.json.subscriptions) return reply([item]);
+    confirmed.push(...call.json.acknowledge);
+    return reply();
+  };
+  const view = connect().mount(topics, { onMessage() {
+    fake.expireTokens();
+    view.close();
+  } });
+  await until(() => confirmed.length);
+  assert.equal(fake.refusedTokens, 1);
+  assert.deepEqual(confirmed, [item.lease]);
+  assert.equal(reads().length, 1);
+});
