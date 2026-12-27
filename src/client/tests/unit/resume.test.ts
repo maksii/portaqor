@@ -327,6 +327,47 @@ for (const clientId of ['portaqor', undefined]) {
   });
 }
 
+test('a refused retry after a lost response leaves the original start recoverable on reload', async () => {
+  const { jobStorage } = tab();
+  const page = connect({ jobStorage });
+  const id = crypto.randomUUID();
+  fake.onStart = () => fake.calls.length === 1 ? { drop: true } : problem(401, 'sign_in');
+  await assert.rejects(page.startJob('report', {}, { remember: 'slot' }), { code: 'sign_in' });
+  page.close();
+  const key = fake.calls[0]!.headers['idempotency-key'];
+  fake.onLookup = call => call.headers['idempotency-key'] === key ? { json: { id } } : { status: 204 };
+  assert.equal((await connect({ jobStorage }).resumeJob('slot'))?.id, id);
+  assert.equal(fake.callsTo('jobs/report').length, 3);
+});
+
+test('a failed token request before dispatch leaves no pending start after a later refusal', async () => {
+  const { jobStorage } = tab();
+  const page = connect({ jobStorage });
+  const start = () => page.startJob('report', {}, { remember: 'slot' });
+  fake.tokenAnswer = () => ({ drop: true });
+  await assert.rejects(start(), { code: 'network' });
+  assert.equal(fake.calls.length, 0);
+  fake.tokenAnswer = undefined;
+  fake.onStart = () => problem(400, 'invalid');
+  await assert.rejects(start(), { code: 'invalid' });
+  assert.equal(await page.resumeJob('slot', () => assert.fail('the only start was refused')), undefined);
+  assert.equal(fake.callsTo('job-starts/report').length, 0);
+});
+
+test('recovering a start in the same page frees its key for a fresh run of the same job', async () => {
+  const { jobStorage } = tab();
+  const page = connect({ jobStorage });
+  const start = () => page.startJob('report', {}, { remember: 'slot' });
+  const id = crypto.randomUUID();
+  fake.onStart = () => ({ drop: true });
+  await assert.rejects(start(), { code: 'network' });
+  const key = fake.calls[0]!.headers['idempotency-key'];
+  fake.onLookup = () => ({ json: { id } });
+  assert.equal((await page.resumeJob('slot'))?.id, id);
+  fake.onStart = call => ({ json: { id: call.headers['idempotency-key'] === key ? id : crypto.randomUUID() } });
+  assert.notEqual((await start()).id, id);
+});
+
 test('a refused pending replacement leaves the previous confirmed job recoverable', async () => {
   const { jobStorage } = tab();
   const options = { clientId: undefined, jobStorage };

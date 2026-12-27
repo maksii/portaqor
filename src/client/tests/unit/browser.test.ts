@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { browserCapabilities, followNotifications, installNotificationClicks, requestNotificationPermission } from '../../src/browser.ts';
+import { bram } from '../fake-server.ts';
 import { connect, fake, navigation, reported, setup, until, wait } from './page.ts';
 
 setup();
@@ -304,3 +305,99 @@ test('a late worker cannot keep renewing a lease or leave a stale duplicate', as
   finish();
   await until(() => closed);
 });
+
+test('a click handler that fails after sign-out cannot call the old view', async () => {
+  enqueue();
+  const client = connect();
+  let reject!: (error: Error) => void;
+  const errors: unknown[] = [];
+  followNotifications(client, topics, {
+    describe, fallback: () => assert.fail(), onEnd() {}, onError(error) { errors.push(error); },
+    async onClick() { await new Promise<void>((_, fail) => { reject = fail; }); },
+  });
+  await until(() => notices.length);
+  notices[0]!.dispatchEvent(new Event('show'));
+  await until(() => settled('acknowledge').length);
+  notices[0]!.dispatchEvent(new Event('click'));
+  client.endSession();
+  reject(new Error('Closed'));
+  await wait(0);
+  assert.deepEqual(errors, []);
+});
+
+test('badge cleanup from a previous account cannot clear the new account’s dot', async () => {
+  const first = connect();
+  let finish!: () => void;
+  Object.assign(navigator, {
+    async setAppBadge() {
+      badges.push('set');
+      if (badges.length === 1) await new Promise<void>(resolve => { finish = resolve; });
+    },
+  });
+  const options = { describe, badge: true, native: false, fallback() {}, onEnd() {} };
+  enqueue();
+  followNotifications(first, topics, options);
+  await until(() => badges.length);
+  first.endSession();
+  fake.user = bram;
+  const next = enqueue();
+  followNotifications(connect(), topics, options);
+  await until(() => settled('acknowledge').includes(next.lease));
+  finish();
+  await until(() => badges.length === 3);
+  assert.deepEqual(badges, ['set', 'clear', 'set']);
+});
+
+test('a worker click during presentation prevents a duplicate and a stale badge', async () => {
+  const item = enqueue();
+  let data: unknown;
+  let fail!: (error: Error) => void;
+  const registration = {
+    active: {},
+    async showNotification(_title: string, options: NotificationOptions) {
+      data = options.data;
+      await new Promise<void>((_, reject) => { fail = reject; });
+    },
+  };
+  const worker = Object.assign(new EventTarget(), { getRegistration: async () => registration });
+  Object.assign(navigator, { serviceWorker: worker });
+  let clicks = 0;
+  followNotifications(connect(), topics, {
+    describe, badge: true, fallback: () => assert.fail(), onClick() { clicks++; },
+  });
+  await until(() => data);
+  worker.dispatchEvent(new MessageEvent('message', { data }));
+  fail(new Error('Late failure'));
+  await until(() => settled('acknowledge').length || notices.length);
+  assert.equal(clicks, 1);
+  assert.equal(notices.length, 0);
+  assert.deepEqual(settled('acknowledge'), [item.lease]);
+  assert.deepEqual(badges, []);
+});
+
+for (const stage of ['lookup', 'display']) {
+  test(`native opt-out during worker ${stage} leaves only the in-page fallback`, async () => {
+    const item = enqueue();
+    let enabled = true, attempts = 0, fallback = 0;
+    const registration = {
+      active: {},
+      async showNotification() {
+        attempts++;
+        Banner.permission = 'denied';
+        throw new Error('Permission revoked');
+      },
+    };
+    Object.assign(navigator, { serviceWorker: Object.assign(new EventTarget(), {
+      async getRegistration() {
+        if (stage === 'lookup') enabled = false;
+        return registration;
+      },
+    }) });
+    followNotifications(connect(), topics, { describe, native: () => enabled, fallback() { fallback++; } });
+    await until(() => settled('acknowledge').length || notices.length);
+    assert.equal(attempts, stage === 'lookup' ? 0 : 1);
+    assert.equal(notices.length, 0);
+    assert.equal(fallback, 1);
+    assert.deepEqual(settled('acknowledge'), [item.lease]);
+  });
+}

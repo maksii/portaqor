@@ -78,7 +78,10 @@ export interface BrowserNotifications extends Subscription {
   clearBadge(): Promise<void>;
 }
 
-type Active = { message: Message; registration?: ServiceWorkerRegistration; desktop?: Notification };
+type Active = { message: Message; registration?: ServiceWorkerRegistration; desktop?: Notification; clicked?: boolean };
+
+// Finish a previous view's badge cleanup before its replacement sets a new dot.
+let updating = Promise.resolve();
 
 // A tag may already belong to a newer attempt in another tab. Close only our own instances.
 async function dismiss(registration: ServiceWorkerRegistration, ids: Set<string>): Promise<void> {
@@ -109,7 +112,6 @@ export function followNotifications(
 
   // App badges are shared. Do not clear one we never set, even if the page closes during setAppBadge.
   let marked = false;
-  let updating = Promise.resolve();
   function mark(show: boolean): Promise<void> {
     if (options.badge && browserCapabilities().badge) {
       updating = updating.then(async () => {
@@ -121,20 +123,24 @@ export function followNotifications(
           marked = false;
         }
       }).catch(() => { /* An optional badge never affects acknowledgement. */ });
+      return updating;
     }
-    return updating;
+    return Promise.resolve();
   }
 
   function clicked(id: string): void {
     const item = active.get(id);
     if (!item || signal.aborted) return;
     active.delete(id);
+    item.clicked = true;
     void mark(false);
     if (item.desktop) {
       item.desktop.close();
       try { window.focus(); } catch { /* Focus is best effort. */ }
     }
-    void (async () => options.onClick?.(item.message))().catch(onError ?? reportError).catch(reportError);
+    void (async () => options.onClick?.(item.message))().catch(error => {
+      if (!signal.aborted) return (onError ?? reportError)(error);
+    }).catch(reportError);
   }
 
   try {
@@ -173,8 +179,9 @@ export function followNotifications(
       if (signal.aborted) return;
       const handled = options.present && await options.present(message, notice, signal);
       if (!handled && !signal.aborted) {
-        const enabled = typeof native === 'function' ? native() : native;
-        const shown = enabled && browserCapabilities().notifications === 'granted' && await show(message, notice, key);
+        const item: Active = { message };
+        const shown = allowed() && await show(item, notice, key);
+        if (item.clicked) return;
         if (!shown && !signal.aborted) await options.fallback(message, notice);
       }
       if (!signal.aborted) void mark(true);
@@ -195,14 +202,20 @@ export function followNotifications(
     });
   }
 
-  async function show(message: Message, notice: BrowserNotice, key?: string): Promise<boolean> {
+  function allowed(): boolean {
+    if (signal.aborted) return false;
+    const enabled = typeof native === 'function' ? native() : native;
+    return enabled && !signal.aborted && browserCapabilities().notifications === 'granted';
+  }
+
+  async function show(item: Active, notice: BrowserNotice, key?: string): Promise<boolean> {
     let registration: ServiceWorkerRegistration | undefined;
     try {
       if (worker) registration = await bounded(worker.getRegistration());
     } catch { /* Try a window notification instead. */ }
-    if (signal.aborted || browserCapabilities().notifications !== 'granted') return false;
+    if (worker && !allowed()) return false;
     const id = crypto.randomUUID();
-    const tag = 'portaqor:' + (message.deliveryId ?? (key === undefined ? id : 'event:' + key));
+    const tag = 'portaqor:' + (item.message.deliveryId ?? (key === undefined ? id : 'event:' + key));
     const { title, body, lang, dir, silent } = notice;
     const fields: NotificationOptions = { tag };
     if (body !== undefined) fields.body = body;
@@ -218,7 +231,8 @@ export function followNotifications(
     }
     try {
       if (registration?.active && registration.showNotification) {
-        active.set(id, { message, registration });
+        item.registration = registration;
+        active.set(id, item);
         const shown = registration.showNotification(title, { ...fields, data: { portaqorClick: id } });
         await bounded(shown.then(() => {
           // The worker can finish after timeout, sign-out or a newer delivery.
@@ -228,14 +242,17 @@ export function followNotifications(
       }
     } catch {
       active.delete(id);
-      if (signal.aborted) return false;
+      delete item.registration;
+      // The worker may have delivered the click before the display promise settled.
+      if (item.clicked || !allowed()) return false;
     }
 
     // Construction alone doesn't mean the OS accepted the notification.
     const pending = new AbortController();
     try {
       const desktop = new Notification(title, fields);
-      active.set(id, { message, desktop });
+      item.desktop = desktop;
+      active.set(id, item);
       desktop.addEventListener('close', () => active.delete(id), { once: true });
       desktop.addEventListener('click', () => clicked(id), { once: true });
       await bounded(new Promise<void>((resolve, reject) => {

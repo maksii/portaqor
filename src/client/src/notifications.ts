@@ -30,6 +30,7 @@ export class Notifications {
   #offline = navigator.onLine === false;
   #paused = false;
   #next = 0;
+  #remaining: string[] = [];
 
   constructor(transport: Transport, pace: Pace) {
     this.#transport = transport;
@@ -51,6 +52,7 @@ export class Notifications {
     this.#views.add(view);
     signal.addEventListener('abort', () => {
       this.#views.delete(view);
+      if (!this.#views.size) this.#remaining = [];
       this.#schedule();
     }, { once: true });
     this.notify();
@@ -118,12 +120,13 @@ export class Notifications {
         // A page or scope can disappear while another batch is in flight.
         const current = active && this.#running.size <= 24 && (filters.length || this.#next <= started.steady)
           ? this.#filters() : undefined;
-        if (!current) filters = [];
-        else if (filters.length) filters = filters.filter(key => current.has(key));
-        else {
+        if (current && !filters.length) {
           this.#next = started.steady + 30_000;
-          filters = [...current.keys()];
+          // Resume where capacity ran out before returning to the first busy widget.
+          filters = [...new Set([...this.#remaining, ...current.keys()])];
+          this.#remaining = [];
         }
+        filters = filters.filter(key => current?.has(key));
         const batch = filters.splice(0, 50);
         const subscriptions = batch.map(key => current!.get(key));
         for (const [lease, value] of this.#leases) {
@@ -142,8 +145,9 @@ export class Notifications {
             // A token renewal or 401 retry may outlive the view or its turn in the foreground.
             if (batch.length || changes.renew) {
               const fresh = this.#eligible() && this.#filters();
-              if (!fresh || batch.some(key => !fresh.has(key))) {
-                this.#next = 0;
+              if (!fresh || batch.some(key => !fresh.has(key)) ||
+                  changes.renew?.some(lease => this.#leases.get(lease)?.action !== 'renew')) {
+                if (batch.length) this.#next = 0;
                 this.#request?.abort();
                 signal.throwIfAborted();
               }
@@ -170,6 +174,7 @@ export class Notifications {
         for (const item of items) this.#accept(item, { action: 'renew', due: renew, expired });
         if (items.length === 8) filters.push(...batch);
         if (filters.length && this.#running.size > 24) {
+          this.#remaining = filters;
           this.#next = 0;
           break;
         }

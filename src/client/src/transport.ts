@@ -18,6 +18,8 @@ export interface Request {
   defer?: (seconds: number) => void;
   /** Once, after sign-in and before the first send. */
   sending?: (key: string) => void;
+  /** A retry or sibling may already have done this work despite a refusal. */
+  uncertain?: boolean;
 }
 
 /** Reads an answer. It also gets the key that the call was sent with. */
@@ -73,11 +75,15 @@ export class Transport {
     const open = request.json !== undefined && request.key === undefined ? this.#takeKey(request) : undefined;
     let failed = false;
     try {
-      return await this.#repeat({ ...request, key: request.key ?? open?.key }, limits, read);
+      request.key ??= open?.key;
+      return await this.#repeat(request, limits, read);
     } catch (error) {
       failed = true;
-      if (open && (limits.signal?.aborted || !(error instanceof PortaqorError) || uncertainCodes.has(error.code))) {
-        open.uncertain = true;
+      if (open && !request.sending) {
+        if (request.uncertain || limits.signal?.aborted || !(error instanceof PortaqorError) || uncertainCodes.has(error.code)) {
+          open.uncertain = true;
+        }
+        request.uncertain = open.uncertain || open.running > 1;
       }
       throw error;
     } finally {
@@ -160,6 +166,8 @@ export class Transport {
         if (wait === undefined) {
           throw error;
         }
+        // A failed sign-in before the first send cannot have started a remembered job.
+        if (!request.sending) request.uncertain = true;
         if (error.code !== 'in_progress') {
           failures++;
         }
@@ -234,7 +242,8 @@ export class Transport {
       call = { id, file: request.file, key: newKey(), running: 0, uncertain: false, touched: now() };
       this.#open.push(call);
     }
-    if (!call.running) call.uncertain = false;
+    // A saved start stays unresolved until the page receives its ID or looks it up.
+    if (!call.running && !request.sending) call.uncertain = false;
     call.running++;
     return call;
   }
@@ -247,6 +256,11 @@ export class Transport {
     if (!failed || (!call.running && !call.uncertain)) {
       this.#open = this.#open.filter(other => other !== call);
     }
+  }
+
+  /** A job lookup can confirm an earlier call whose answer never reached the page. */
+  recovered(type: string, key: string): void {
+    this.#open = this.#open.filter(other => other.key !== key || !other.id.startsWith(`/jobs/${type}\n`));
   }
 }
 

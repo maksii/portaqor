@@ -152,7 +152,7 @@ export class Client extends EventTarget {
       });
       return job;
     } catch (error) {
-      if (remember !== undefined && start && !limits.signal?.aborted && error instanceof PortaqorError &&
+      if (remember !== undefined && start && !request.uncertain && !limits.signal?.aborted && error instanceof PortaqorError &&
           [400, 401, 403, 413, 415, 422].includes(error.status)) {
         this.#saved.resolved(remember, start);
       }
@@ -179,7 +179,10 @@ export class Client extends EventTarget {
         const request = { path: `/job-starts/${checkName(type)}`, json: '{}', key, jobKey };
         const id = await this.#call(request, {}, async response =>
           response.status === 204 ? undefined : String((await readRecord(response))['id']));
-        if (id !== undefined) this.#saved.resolved(name, start, this.job(id, jobKey));
+        if (id !== undefined) {
+          this.#saved.resolved(name, start, this.job(id, jobKey));
+          this.#transport.recovered(type, key);
+        }
       } catch (error) {
         if (error instanceof PortaqorError && error.code === 'denied') this.#saved.resolved(name, start);
         throw error;

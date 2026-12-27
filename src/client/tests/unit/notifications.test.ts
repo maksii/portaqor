@@ -485,3 +485,41 @@ test('a completed delivery can retry its acknowledgement after its last view clo
   assert.deepEqual(confirmed, [item.lease]);
   assert.equal(reads().length, 1);
 });
+
+test('a different widget cannot keep a renewal alive while the token is being refreshed', async () => {
+  const item = make(), gate = hold();
+  const renewed: string[] = [];
+  fake.onNotifications = call => {
+    renewed.push(...(call.json.renew ?? []));
+    return reply(call.json.subscriptions && reads().length === 1 ? [item] : [], 1);
+  };
+  const client = connect();
+  const owner = client.mount(topics, { async onMessage() {
+    fake.expireTokens();
+    fake.tokenAnswer = async () => { await gate.promise; return undefined; };
+    await new Promise(() => {});
+  } });
+  client.mount({ notifications: ['other'] }, { onMessage() {} });
+  await until(() => fake.tokenRequests.length === 2);
+  owner.close();
+  gate.resolve();
+  await until(() => actions('release').includes(item.lease));
+  assert.deepEqual(renewed, []);
+});
+
+test('after reaching capacity, busy filters give the next widget a turn', async () => {
+  const client = connect();
+  const gate = hold();
+  const busy = Array.from({ length: 200 }, (_, i) => 'type' + i);
+  let started = 0;
+  fake.onNotifications = call => {
+    const first = call.json.subscriptions?.[0]?.type;
+    return reply(first && started < 32 ? Array.from({ length: 8 }, () => ({ ...make(), type: first })) : []);
+  };
+  client.follow({ notifications: busy }, { async onMessage() { started++; await gate.promise; } });
+  client.mount(topics, { onMessage() {} });
+  await until(() => started === 32);
+  gate.resolve();
+  await until(() => reads().length >= 5);
+  assert.deepEqual(reads()[4]?.json.subscriptions[0], { type });
+});
