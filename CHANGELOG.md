@@ -20,6 +20,13 @@ This release candidate adds new APIs and two database migrations. Test the upgra
 - Opt in with `Resubmittable()` to let staff start a fresh job from a completed or failed contact job without a file.
   The new job can repeat earlier changes.
 - Recheck access before a resubmitted job starts. Reject conflicting record IDs on table-specific Dataverse webhooks.
+- Existing jobs now require a matching target table when they resume. Staff sessions stay within their tenant
+  and respect sign-out during role checks. Live streams recheck access before delivering delayed messages.
+- Dataverse batches respect the longest retry delay and repeat only the requests that need another attempt.
+  Typed reads infer columns from the result type, including aliased fields.
+- The browser client preserves request keys across retries and clears live subscriptions on sign-out.
+- Install the same version of `Portaqor` and `Portaqor.Admin` together. Review the
+  [compatibility checks](docs/guides/upgrade.md#check-compatibility) for portal origins, event IDs and custom sign-in handlers.
 - [Run the contributor checks on macOS](eng/README.md#macos). Docker Compose now pulls the
   [Paqvilo simulator](docs/guides/paqvilo.md#get-it) by digest. The standalone CLI uses the project's npm lockfile.
 

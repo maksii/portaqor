@@ -690,6 +690,8 @@ handler.
   result. Outside a step, these changes take effect immediately and can repeat on the next attempt.
   `State.TrySetAsync` always takes effect immediately.
 - An interrupted step runs again. Give `step.IdempotencyKey` to the other system, or store it in a key column.
+  The key includes the step name. To send it as an HTTP header, use step names made of ASCII letters,
+  digits, hyphens and underscores. Recipients can trim trailing spaces or split values at commas.
 - `ReportAsync` stores progress at most once a second: percent, a text, and up to 4 KB of data.
 - `PartlySucceeded(failures)` ends the job as `partly_succeeded`.
 - `context.File` is the job's file, deleted when the job ends.
@@ -979,7 +981,8 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
   reference without storing an event or starting a job.
 - **Event ID.** Select it with `EventId` or `EventIdHeader`. Portaqor recognizes a repeated ID for
   [30 days by default](#database-limits-and-retention). Standard Webhooks and Dataverse webhooks provide
-  their own IDs.
+  their own IDs. Choose a non-secret identifier. Portaqor stores it with the job and rejects
+  `Authorization`, `Proxy-Authorization`, `Cookie` and the caller's API key header as `EventIdHeader`.
 - **With `HmacSha256`, an ID header counts only when `SignedPrefix` holds its value.** Otherwise the signed content is the
   ID, and a sender that signs each retry anew starts the handler again.
 - A signed message counts once for a caller, even when sent to two events.
@@ -1076,7 +1079,13 @@ public sealed record OrderNumber(string Smp_Number);
 - Use relative addresses under the configured base URL. Keep destinations, methods and authentication
   headers in server code. Portaqor checks the destination and does not follow redirects.
 - Reuse the client provided by `context.Service(name)`. Do not dispose it.
-- GET, HEAD and calls with `Idempotency-Key` are repeated twice after a lost connection, a timeout, 408, 429 or 5xx.
+- Portaqor can retry GET, HEAD and calls with one nonblank `Idempotency-Key` up to twice after a lost connection,
+  a timeout, 408, 429 or 5xx. It needs a body it can send again. Streams are sent once.
+  Use a key without commas. Portaqor treats a comma as a separator between values and sends the write once.
+- A custom sign-in handler must preserve the method and idempotency key, even for streams.
+  On a retry, keep the same resource and body.
+  Portaqor checks the path of keyed writes and whether it can send the body again. Your handler must keep
+  the data and the meaning of any query parameters the same.
 - A service that stays unreachable gives `unavailable`, and a job tries again later.
 - In a `ReadOnly` operation the handler can only use GET and HEAD.
 
@@ -1388,6 +1397,8 @@ A condition compares one column of the table:
 | `or`, for the same column | `smp_enddate is null or smp_enddate > now` |
 
 - A value is a number (for a choice its number), a GUID, `'text'`, `true`, `false`, a UTC date or time, or `now`.
+- Use `is null` only on a readable column without column security. A hidden value can look empty.
+  For example, hiding an expiry date could make an expired grant appear permanent.
 - `create` allows new rows below a parent that the path reaches. Name the parent with `Under`.
 - A path has at most 15 joins. A hierarchy with more than 900 rows is refused.
 - In .NET's `Development`, call `POST /v1/{site}/explain/{operation}` in place of `/operations/` to see which part of the
