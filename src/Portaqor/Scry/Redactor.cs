@@ -31,7 +31,9 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
     // Tokens in three or five parts, headers with credentials, and secrets of webhooks.
     private static readonly Regex Tokens = new(@"\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_.-]*|\b(Bearer|Basic)\s+[a-z0-9._~+/=-]{8,}|\bwhsec_[a-z0-9+/=_-]+", Options);
 
-    private const string SecretName = @"password|passwd|pwd|passphrase|(shared)?access[_-]?(key|token|signature)|account[_-]?key|api[_-]?key|(client|app)?[_-]?secret|((id|refresh|request)[_-]?)?token|sig";
+    // A visitor's idempotency key also opens the public job and its stream.
+    private const string SecretName = @"password|passwd|pwd|passphrase|(shared)?access[_-]?(key|token|signature)|(account|api|idempotency|job|portaqor)[_-]?key|portaqor-job-key|__host-portaqor-staff"
+        + @"|(client|app)?[_-]?secret|((id|refresh|request)[_-]?)?token|sig";
 
     // Quoted values can contain escaped or doubled quotes. Inside another JSON string the delimiter
     // itself is escaped, so discard the rest rather than guessing which quote ends the value.

@@ -14,6 +14,41 @@ public sealed class RuleDecisionTests
     private readonly Evaluator _evaluator = new();
 
     [Fact]
+    public void Names_for_evaluators_and_notifications_match_the_roles_that_can_be_checked_by_name()
+    {
+        var site = Assert.Single(TestModel.Create().Require().Sites.Sites);
+        var manager = new WebRole(Guid.NewGuid(), "Manager", true, false, false);
+        var agent = new WebRole(Guid.NewGuid(), "Agent", true, false, false);
+        var everyone = new WebRole(Guid.NewGuid(), "Members", true, true, false);
+        var model = new SiteModel(site, SiteStorage.Standard, null,
+        [
+            manager, agent, everyone,
+            manager with { Id = Guid.NewGuid(), Name = " manager " },
+            agent with { Id = Guid.NewGuid(), Name = "AGENT", IsActive = false },
+        ], [], false);
+
+        IReadOnlySet<Guid> assigned = model.RolesOf([manager.Id, agent.Id]);
+        Assert.Contains(manager.Id, assigned); // Table permissions still refer to the ID.
+        Assert.False(model.HasRole(assigned, "Manager"));
+        Assert.False(model.HasRole(assigned, "agent"));
+        Assert.True(model.HasRole(assigned, "Agent"));
+        var names = model.NamesOf(assigned);
+        Assert.Equal(["Agent", "Members"], names);
+        if (names is IList<string> list) Assert.Throws<NotSupportedException>(() => list[0] = "Manager");
+        Assert.Equal(["Members"], model.NamesOf(model.RolesOf([])));
+    }
+
+    [Fact]
+    public void An_unreadable_role_cannot_grant_access_to_every_signed_in_contact()
+    {
+        var site = Assert.Single(TestModel.Create().Require().Sites.Sites);
+        var unreadable = new WebRole(Guid.NewGuid(), "Broken", true, true, false) { IsUnreadable = true };
+        var model = new SiteModel(site, SiteStorage.Standard, null, [unreadable], [], false);
+        Assert.Empty(model.RolesOf([]));
+        Assert.Empty(model.RolesOf([unreadable.Id]));
+    }
+
+    [Fact]
     public async Task A_broken_role_link_is_not_an_overridable_absence_of_rights()
     {
         var rule = Rule.Any(Rule.Roles("Other"), Rule.Advised<Evaluator>(Rule.Baseline()));

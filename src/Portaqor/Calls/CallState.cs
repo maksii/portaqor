@@ -211,13 +211,22 @@ internal sealed class CallState
         return _factory.Dataverse.CreateApplication(this, reason);
     }
 
+    /// <summary>Checks share the handler's effects and request budget, but can run before any access was granted.</summary>
+    public void BeginDataverseEffect(string what)
+    {
+        if (IsCheck) throw new InvalidOperationException($"An access check can only read Dataverse. Move the {what} to the authorized handler.");
+        Effects.Begin(what);
+    }
+
     public void AddAuditNote(string text)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         lock (_auditNotes)
         {
-            // The audit is not a place for documents.
-            if (_auditNotes.Count < 20) _auditNotes.Add(text.Length > 500 ? text[..500] : text);
+            if (_auditNotes.Count >= 20) return;
+            // After a cut the audit writer could no longer recognize a configured secret spanning the boundary.
+            var clean = _factory.Redactor?.Redact(text) ?? text;
+            _auditNotes.Add(clean.Length > 500 ? clean[..(char.IsHighSurrogate(clean[499]) ? 499 : 500)] : clean);
         }
     }
 

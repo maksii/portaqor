@@ -181,6 +181,25 @@ public sealed class WriteTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_access_check_can_read_but_cannot_write_or_obtain_a_token_even_on_a_command()
+    {
+        var call = await RecordCallAsync();
+        var check = call.ForCheck().AsApplication("check case ownership");
+        Assert.NotNull(await check.ReadAsync("smp_case", _case, ["smp_title"], Token));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => check.GetTokenAsync(Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => check.UpdateAsync("smp_case", _case, new { smp_title = "changed" }, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => check.CreateManyAsync("smp_plain", [new { smp_code = "one" }], Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => check.ExecuteAsync<None>("smp_CloseCase", null, Token));
+        Assert.Empty(Dataverse.Requests.Writes);
+        Assert.False(call.Effects.Possible);
+
+        await call.AsApplication("update the related account").UpdateAsync("account", _account, new { name = "North 2" }, Token);
+        Assert.True(call.Effects.Possible);
+        Assert.Equal("North 2", Dataverse.Find("account", _account)!["name"]);
+    }
+
+    [Fact]
     public async Task A_deletion_deletes_the_checked_version_and_is_remembered()
     {
         var call = await RecordCallAsync();

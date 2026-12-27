@@ -319,6 +319,46 @@ public sealed class ContextTests : IAsyncLifetime
         Assert.Equal("reviewed", Dataverse.Find("smp_case", _mine)!["smp_title"]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_record_read_must_use_the_current_mapped_user(bool cached)
+    {
+        await _world.DisposeAsync();
+        await StartAsync(null, "PortalUser");
+        var (call, first) = await _world.DecideAsync("case.read", _ada, new IdInput(_mine), "partners");
+        var (_, next) = await _world.DecideAsync("case.read", _bob, new IdInput(_mine), "partners");
+        var before = Assert.IsType<RowAccess.Mapped>(first.Access);
+        var after = Assert.IsType<RowAccess.Mapped>(next.Access);
+        Assert.NotEqual(before.User, after.User);
+        var record = call.Record;
+        if (!cached) await record.ReadAsync<Title>(Token);
+        Dataverse.Requests.Clear();
+        if (cached) call.Renew(next);
+        else Dataverse.Faults.On("smp_case", Fault.ChangedBody(body =>
+        {
+            call.Renew(next);
+            return body;
+        }), times: 1);
+
+        Assert.Equal("mine", (await record.ReadAsync<Title>(Token)).Smp_Title);
+        Guid[] expected = cached ? [after.User.Id] : [before.User.Id, after.User.Id];
+        Assert.Equal(expected, Dataverse.Requests.For("smp_case").Select(request => request.ActingUser));
+    }
+
+    [Fact]
+    public async Task Closing_the_gate_during_a_record_read_withholds_the_answer()
+    {
+        var (call, _) = await _world.DecideAsync("case.read", _ada, new IdInput(_mine));
+        await call.Record.ReadAsync<Title>(Token);
+        Dataverse.Faults.On("smp_case", Fault.ChangedBody(body =>
+        {
+            call.Gate.Close(new PortaqorException(ErrorCode.Denied, "Access ended."));
+            return body;
+        }), times: 1);
+        await DeniedAsync(() => call.Record.ReadAsync<Title>(Token));
+    }
+
     // Long lists -------------------------------------------------------------------------------------------------------
 
     private CallState JobList()

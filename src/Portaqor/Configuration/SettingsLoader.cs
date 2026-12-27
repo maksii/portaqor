@@ -437,9 +437,12 @@ internal static partial class SettingsLoader
             ViewerRoleId = section.Id("ViewerRoleId", AdminSettings.ViewerRole),
         };
         if (settings.AdminRoleId == settings.ViewerRoleId) section.Problem("AdminRoleId", "must not be the same role as ViewerRoleId.");
-        if (tenant.Length > 0 && !Guid.TryParseExact(tenant, "D", out _)) section.Problem("TenantId", "must be the GUID of one tenant.");
+        if (tenant.Length > 0 && (!Guid.TryParseExact(tenant, "D", out var id) || id == Guid.Empty)) section.Problem("TenantId", "must be the GUID of one tenant.");
+        if (!settings.Scopes.Any(value => value.Split(' ').Contains("openid", StringComparer.Ordinal)))
+            section.Problem("Scopes", "must include openid to obtain an ID token.");
         if (settings.ClientSecret.IsSet == settings.Certificate is not null) section.Problem("ClientSecret", "or Certificate is required, and not both.");
-        if (settings.TelemetryUrl is { } link && !(Uri.TryCreate(link, UriKind.Absolute, out var parsed) && parsed.Scheme is "https" or "http")) section.Problem("TelemetryUrl", "must be an http or https address.");
+        if (settings.TelemetryUrl is { } link && (!Uri.TryCreate(link, UriKind.Absolute, out var parsed) || parsed.Scheme is not ("https" or "http") || parsed.UserInfo.Length > 0))
+            section.Problem("TelemetryUrl", "must be an http or https address without user information.");
         section.Finish();
         return settings;
     }

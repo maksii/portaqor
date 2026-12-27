@@ -21,6 +21,23 @@ public sealed class PortaqorLoggerTests
 {
     private const string Token = "Bearer abcdefghijkl0123456789";
 
+    [Theory]
+    [InlineData("Idempotency-Key")]
+    [InlineData("Portaqor-Job-Key")]
+    [InlineData("X-Portaqor-Key")]
+    [InlineData("__Host-portaqor-staff")]
+    public void Secrets_that_open_public_jobs_hooks_or_staff_pages_do_not_reach_log_providers(string credential)
+    {
+        var lines = new ConcurrentQueue<string>();
+        var logger = new RedactedLogger(new Capture(lines), new Redactor(TestModel.Create().Require().Settings));
+        using (logger.BeginScope(new Dictionary<string, object?> { [credential] = "private-scope" }))
+            logger.LogWarning(new InvalidOperationException($"{credential}=private-value"), "Cannot access {Name}", "test");
+        logger.LogWarning("Portaqor-Job-Key: {Value}", "private-template");
+
+        Assert.Equal(3, lines.Count);
+        Assert.All(lines, line => Assert.DoesNotContain("private-", line, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Structured_fields_scopes_and_exception_messages_cannot_bypass_redaction()
     {

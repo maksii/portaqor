@@ -80,6 +80,7 @@ internal sealed class SiteModel
 {
     private readonly FrozenDictionary<string, TablePermission[]> _byTable;
     private readonly FrozenSet<string> _repeatedNames;
+    private readonly FrozenDictionary<string, Guid> _rolesByName;
 
     public SiteModel(SiteRuntime site, SiteStorage storage, string? refusal, IReadOnlyCollection<WebRole> roles, IReadOnlyCollection<TablePermission> permissions, bool isOnlyEnhancedSite)
     {
@@ -89,10 +90,12 @@ internal sealed class SiteModel
         Roles = roles.ToFrozenDictionary(role => role.Id);
         Permissions = permissions.ToFrozenDictionary(permission => permission.Id);
         IsOnlyEnhancedSite = isOnlyEnhancedSite;
-        SignedInRoles = roles.Where(role => role is { IsActive: true, IsForSignedIn: true }).Select(role => role.Id).ToFrozenSet();
+        SignedInRoles = roles.Where(role => role is { IsActive: true, IsForSignedIn: true, IsUnreadable: false }).Select(role => role.Id).ToFrozenSet();
         _byTable = permissions.Where(permission => permission.Counts).GroupBy(permission => permission.Table)
             .ToFrozenDictionary(group => group.Key, group => group.OrderBy(permission => permission.Id).ToArray(), StringComparer.Ordinal);
         _repeatedNames = roles.Where(role => role.IsActive).GroupBy(role => Normalize(role.Name)).Where(group => group.Count() > 1).Select(group => group.Key).ToFrozenSet(StringComparer.Ordinal);
+        _rolesByName = roles.Where(role => role.IsActive && !role.IsUnreadable && !string.IsNullOrWhiteSpace(role.Name) && !_repeatedNames.Contains(Normalize(role.Name)))
+            .ToFrozenDictionary(role => role.Name, role => role.Id, StringComparer.Ordinal);
         TooWideTables = FindTooWideTables();
         Version = Hash();
     }
@@ -134,10 +137,12 @@ internal sealed class SiteModel
         assigned.Count == 0 ? SignedInRoles
             : assigned.Where(id => Roles.TryGetValue(id, out var role) && role.IsActive && !role.IsUnreadable && (role.IsForSignedIn || !role.IsForAnonymous)).Concat(SignedInRoles).ToFrozenSet();
 
-    public IReadOnlyList<string> NamesOf(IReadOnlyCollection<Guid> roles) => [.. roles.Select(id => Roles[id].Name).Order(StringComparer.Ordinal)];
+    /// <summary>Expose only names that can identify one role, including for delivery of messages by role.</summary>
+    public IReadOnlyList<string> NamesOf(IReadOnlyCollection<Guid> roles) =>
+        [.. roles.Select(id => Roles[id].Name).Where(_rolesByName.ContainsKey).Order(StringComparer.Ordinal)];
 
     /// <summary>True when one of the roles has exactly this name and no other active role is called alike.</summary>
-    public bool HasRole(IReadOnlyCollection<Guid> roles, string name) => !_repeatedNames.Contains(Normalize(name)) && roles.Any(id => Roles[id].Name == name);
+    public bool HasRole(IReadOnlyCollection<Guid> roles, string name) => _rolesByName.TryGetValue(name, out var id) && roles.Contains(id);
 
     private static string Normalize(string name) => name.Trim().ToUpperInvariant();
 

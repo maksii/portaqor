@@ -48,6 +48,39 @@ internal static class WriteReport
     public static DataRules RulesOf(CallState call) => call.Definition?.Data ?? throw new InvalidOperationException($"{call.Name} has no declared table.");
 }
 
+/// <summary>Traverse can hold the gate or replace the filter during a read. Retry once before calling consumer constructors.</summary>
+internal static class CheckedRead
+{
+    public static async Task<(T Value, RowAccess Access)> ReadAsync<T>(CallState call, Func<RowAccess, Task<T>> read, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await call.Gate.PassAsync(cancellationToken);
+            var allowed = call.Decision?.Access ?? throw new PortaqorException(ErrorCode.Denied, $"{call.Name} has no decision about rows.");
+            var value = await read(allowed);
+            await call.Gate.PassAsync(cancellationToken);
+            if (StillAllowed(call, allowed)) return (value, allowed);
+        }
+
+        throw AccessChanged();
+    }
+
+    public static bool StillAllowed(CallState call, RowAccess previous)
+    {
+        var current = call.Decision?.Access;
+        if (ReferenceEquals(previous, current)) return true;
+        return (previous, current) switch
+        {
+            (RowAccess.Application a, RowAccess.Application b) => a.Where.Key == b.Where.Key,
+            (RowAccess.Mapped a, RowAccess.Mapped b) => a.User == b.User && a.Where.Key == b.Where.Key && a.Beside.Key == b.Beside.Key,
+            (RowAccess.Refused, RowAccess.Refused) => true,
+            _ => false,
+        };
+    }
+
+    public static PortaqorException AccessChanged() => new(ErrorCode.Unavailable, "Access changed while reading rows.");
+}
+
 /// <summary>The one row of a call. Its version, and nothing else, moves with every write.</summary>
 internal sealed class CheckedRecord : IRecord
 {
@@ -77,7 +110,7 @@ internal sealed class CheckedRecord : IRecord
 
     public string Version => _isStale ? throw new InvalidOperationException("The new version of the row is not known. Call ReadAsync first.") : _call.Row!.ETag;
 
-    /// <remarks>The first call uses what was read with the check, and every later one asks Dataverse with the same filter.</remarks>
+    /// <remarks>The first call uses what was read with the check, while its access is still current. Every later one asks Dataverse.</remarks>
     public async Task<T> ReadAsync<T>(CancellationToken cancellationToken) where T : class
     {
         var key = (await _catalog.FindAsync(_call.Site.Environment, Table, cancellationToken))?.PrimaryKey ?? "";
@@ -88,11 +121,15 @@ internal sealed class CheckedRecord : IRecord
         }
 
         await _call.Gate.PassAsync(cancellationToken);
-        var row = Interlocked.Exchange(ref _isFresh, 0) == 1 && !_isStale ? _call.Row! : await ReadAgainAsync(cancellationToken);
+        var row = _call.Row!;
+        if (Interlocked.Exchange(ref _isFresh, 0) == 0 || _isStale || !CheckedRead.StillAllowed(_call, row.Access)) row = await ReadAgainAsync(cancellationToken);
         // What only the check needed is not for the handler.
         var values = row.Values.Values.Where(value => value.Key == Row.VersionColumn || IsDeclared(value.Key.Split('@')[0])).ToDictionary(StringComparer.Ordinal);
         if (RowMapper<T>.Columns.Any(column => column.Column == key)) values[key] = Id;
-        return RowMapper<T>.Read(new Row(row.Table, row.Id, values));
+        var result = RowMapper<T>.Read(new Row(row.Table, row.Id, values));
+        await _call.Gate.PassAsync(cancellationToken);
+        if (!CheckedRead.StillAllowed(_call, row.Access)) throw CheckedRead.AccessChanged();
+        return result;
     }
 
     public async Task UpdateAsync(object values, CancellationToken cancellationToken)
@@ -186,8 +223,8 @@ internal sealed class CheckedRecord : IRecord
     {
         var old = _call.Row!;
         var columns = old.Values.Values.Keys.Where(name => !name.Contains('@', StringComparison.Ordinal)).ToList();
-        var row = await _connection.FindAsync(_call, _call.Decision?.Access ?? old.Access, Table, Id, columns, cancellationToken)
-            ?? throw new PortaqorException(ErrorCode.Denied, $"The row of '{Table}' does not exist any more, or it is not allowed any more.");
+        var (row, _) = await CheckedRead.ReadAsync(_call, allowed => _connection.FindAsync(_call, allowed, Table, Id, columns, cancellationToken), cancellationToken);
+        if (row is null) throw new PortaqorException(ErrorCode.Denied, $"The row of '{Table}' does not exist any more, or it is not allowed any more.");
         _call.Row = row;
         _isStale = false;
         return row;
@@ -207,22 +244,12 @@ internal sealed class CheckedList(IDataverseConnection connection, IAccessContro
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(page);
-        for (var attempt = 0; attempt < 2; attempt++)
-        {
-            await call.Gate.PassAsync(cancellationToken);
-            var allowed = call.Decision?.Access ?? throw new PortaqorException(ErrorCode.Denied, $"{call.Name} has no decision about rows.");
-            var rows = await connection.QueryAsync(call, allowed, WriteReport.RulesOf(call), query.ForResult<T>(), page, cancellationToken);
-
-            // Traverse can hold the gate or replace the filter during the read. Discard an obsolete answer before calling consumer constructors.
-            await call.Gate.PassAsync(cancellationToken);
-            if (!StillAllowed(allowed)) continue;
-            var result = new Page<T>([.. rows.Items.Select(RowMapper<T>.Read)], rows.NextToken);
-            await call.Gate.PassAsync(cancellationToken);
-            if (!StillAllowed(allowed)) throw AccessChanged();
-            return (result, allowed);
-        }
-
-        throw AccessChanged();
+        var (rows, allowed) = await CheckedRead.ReadAsync(call,
+            scope => connection.QueryAsync(call, scope, WriteReport.RulesOf(call), query.ForResult<T>(), page, cancellationToken), cancellationToken);
+        var result = new Page<T>([.. rows.Items.Select(RowMapper<T>.Read)], rows.NextToken);
+        await call.Gate.PassAsync(cancellationToken);
+        if (!CheckedRead.StillAllowed(call, allowed)) throw CheckedRead.AccessChanged();
+        return (result, allowed);
     }
 
     public async IAsyncEnumerable<T> QueryAllAsync<T>(FetchQuery query, [EnumeratorCancellation] CancellationToken cancellationToken) where T : class
@@ -243,7 +270,7 @@ internal sealed class CheckedList(IDataverseConnection connection, IAccessContro
             {
                 // Once a row has been handed out, replaying the page could duplicate or skip rows.
                 await call.Gate.PassAsync(cancellationToken);
-                if (!StillAllowed(allowed)) throw AccessChanged();
+                if (!CheckedRead.StillAllowed(call, allowed)) throw CheckedRead.AccessChanged();
                 yield return row;
             }
 
@@ -251,21 +278,6 @@ internal sealed class CheckedList(IDataverseConnection connection, IAccessContro
         }
         while (token is not null);
     }
-
-    private bool StillAllowed(RowAccess previous)
-    {
-        var current = call.Decision?.Access;
-        if (ReferenceEquals(previous, current)) return true;
-        return (previous, current) switch
-        {
-            (RowAccess.Application a, RowAccess.Application b) => a.Where.Key == b.Where.Key,
-            (RowAccess.Mapped a, RowAccess.Mapped b) => a.User == b.User && a.Where.Key == b.Where.Key && a.Beside.Key == b.Beside.Key,
-            (RowAccess.Refused, RowAccess.Refused) => true,
-            _ => false,
-        };
-    }
-
-    private static PortaqorException AccessChanged() => new(ErrorCode.Unavailable, "Access changed while reading a list.");
 }
 
 /// <summary>New rows of the declared table.</summary>

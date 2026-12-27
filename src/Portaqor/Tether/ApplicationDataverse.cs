@@ -31,7 +31,7 @@ internal sealed partial class ApplicationDataverse(DataverseTools tools, CallSta
     public async Task<string> GetTokenAsync(CancellationToken cancellationToken)
     {
         // From here on nobody can say what the handler changes.
-        call.Effects.Begin("use of a Dataverse token");
+        call.BeginDataverseEffect("use of a Dataverse token");
         await call.Gate.PassAsync(cancellationToken);
         return await tools.Tokens.GetAsync(call.Site.Environment, Sender.Purpose, cancellationToken);
     }

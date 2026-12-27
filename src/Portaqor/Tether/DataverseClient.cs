@@ -130,7 +130,7 @@ internal sealed partial class DataverseClient : IDisposable
     {
         // Here, so that every request and every part of a batch carries the one caller of its sender.
         if (sender.ActsAs is { } user) request = request.ActingAs(user);
-        if (request.Effect is not null) sender.Call?.Effects.Begin(request.Effect);
+        if (request.Effect is not null) sender.Call?.BeginDataverseEffect(request.Effect);
         using var measured = sender.Call is { } call ? call.Timings.Measure(CallPart.Dataverse) : default;
         var isDetailed = sender.Call?.IsDetailed ?? _logger.IsEnabled(LogLevel.Debug);
         if (isDetailed && _logger.IsEnabled(LogLevel.Information) && request.Shape?.Invoke() is { Length: > 0 } shape) LogQuery(_logger, sender.Environment.Name, sender.Purpose, request.Table, shape);

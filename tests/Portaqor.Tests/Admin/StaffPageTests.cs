@@ -82,18 +82,30 @@ public sealed class StaffPageTests
     [InlineData("Portaqor:Admin:PublicUrl", "https://backend.example.com/base", "Portaqor:Admin:PublicUrl")]
     [InlineData("Portaqor:Admin:TenantId", null, "Portaqor:Admin:TenantId")]
     [InlineData("Portaqor:Admin:TenantId", "common", "Portaqor:Admin:TenantId")]
+    [InlineData("Portaqor:Admin:TenantId", "00000000-0000-0000-0000-000000000000", "Portaqor:Admin:TenantId")]
+    [InlineData("Portaqor:Admin:Scopes:0", "profile", "Portaqor:Admin:Scopes")]
+    [InlineData("Portaqor:Admin:Scopes", "openid-other", "Portaqor:Admin:Scopes")]
     [InlineData("Portaqor:Admin:ClientId", null, "Portaqor:Admin:ClientId")]
     [InlineData("Portaqor:Admin:ClientSecret", null, "Portaqor:Admin:ClientSecret")]
     [InlineData("Portaqor:Admin:Certificate:File", "staff.pem", "Portaqor:Admin:ClientSecret")]
     [InlineData("Portaqor:Admin:AdminRoleId", "Portaqor Admin", "Portaqor:Admin:AdminRoleId")]
     [InlineData("Portaqor:Admin:ViewerRoleId", "118ea55b-5771-454f-9682-987143a58de5", "Portaqor:Admin:AdminRoleId")]
     [InlineData("Portaqor:Admin:TelemetryUrl", "javascript:alert(1)", "Portaqor:Admin:TelemetryUrl")]
+    [InlineData("Portaqor:Admin:TelemetryUrl", "https://staff:secret@logs.example.com/{trace}", "Portaqor:Admin:TelemetryUrl")]
     [InlineData("Portaqor:Admin:Typo", "x", "Portaqor:Admin:Typo")]
     public void A_sign_in_that_is_not_complete_stops_the_start(string key, string? value, string named)
     {
         var problem = TestModel.OneProblem(portaqor => portaqor.AddAdmin(), changes: [.. Settings, (key, value)]);
         Assert.Contains(named, problem, StringComparison.Ordinal);
         Assert.DoesNotContain("secret", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_staff_page_accepts_custom_scopes_and_telemetry_search_links()
+    {
+        var admin = Create(("Portaqor:Admin:Scopes", "openid profile other"), ("Portaqor:Admin:TelemetryUrl", "https://logs.example.com/?trace={trace}")).Admin!;
+        Assert.Equal("openid profile other", Assert.Single(admin.Scopes));
+        Assert.Equal("https://logs.example.com/?trace={trace}", admin.TelemetryUrl);
     }
 
     [Fact]
