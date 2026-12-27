@@ -183,12 +183,15 @@ internal sealed partial class StaffActions(
         var revision = JobNumber(body, "revision");
         // A second failure is a different decision, even if the state reads "failed" again.
         // Ended jobs lose their file. A webhook must go through the delivery lock and keep its message ID.
+        // Check the visitor key after acquiring the lock. It may expire while another transaction holds this row.
         unit.Add(WorkPhase.JobRow,
             """
-            SELECT portaqor.require((SELECT true FROM portaqor.job
-                                      WHERE id = $1 AND revision = $2 AND file_id IS NULL AND NOT starts_with(job_type, 'webhook:')
-                                        AND (NOT is_public OR finished_at >= clock_timestamp() - $3)
-                                        FOR NO KEY UPDATE), 'PQ004')
+            WITH locked AS MATERIALIZED (
+                SELECT is_public, finished_at FROM portaqor.job
+                 WHERE id = $1 AND revision = $2 AND file_id IS NULL AND NOT starts_with(job_type, 'webhook:')
+                   FOR NO KEY UPDATE
+            )
+            SELECT portaqor.require((SELECT NOT is_public OR finished_at >= clock_timestamp() - $3 FROM locked), 'PQ004')
             """,
             [DbValue.Of(id), DbValue.Of(revision), DbValue.Of(settings.Retention.VisitorJobKeys)]);
         jobs.Retry(unit, id, by);

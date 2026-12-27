@@ -27,7 +27,7 @@ internal sealed partial class ProgressReports(EngineServices services, CallState
         var data = progress.Data is { } value ? NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(value, value.GetType(), PortaqorJson.Plain)) : null;
         if (data?.Length > LargestData) throw new InvalidOperationException($"The progress data has {data.Length} bytes. At most {LargestData} are allowed.");
         var step = progress.Step?.Replace('\0', '\uFFFD');
-        if (step?.Length > LongestStep) step = step[..LongestStep];
+        if (step?.Length > LongestStep) step = step[..(char.IsHighSurrogate(step[LongestStep - 1]) ? LongestStep - 1 : LongestStep)];
         NpgsqlParameter[] parameters = [DbValue.Of(lease.JobId), DbValue.Of(progress.Percent), DbValue.Of(step), DbValue.Json(data)];
         lock (_lock)
         {
@@ -54,6 +54,12 @@ internal sealed partial class ProgressReports(EngineServices services, CallState
         if (newest is null) return;
         work.Add(WorkPhase.Write, JobSql.Progress, newest);
         work.OnCommitted(() => Stored(newest));
+    }
+
+    /// <summary>Percent, step and data for a wait. An early input keeps the attempt running, so leave the report pending.</summary>
+    public NpgsqlParameter[] ForWait()
+    {
+        lock (_lock) return _newest?[1..] ?? [];
     }
 
     /// <summary>For an end that must be stored without anything from the handler.</summary>

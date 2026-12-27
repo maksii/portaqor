@@ -294,6 +294,47 @@ public sealed class ContextTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Reading_early_inputs_does_not_bypass_the_progress_interval()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("counts").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("go")
+            .Handle(async (c, _, token) =>
+            {
+                for (var number = 1; number <= 6; number++)
+                {
+                    await c.ReportAsync(new JobProgress(number, $"row {number}"), token);
+                    await c.WaitForAsync<Note>("go", TimeSpan.FromMinutes(1), token);
+                }
+
+                return new Answer("");
+            }));
+        var instance = lab.Add(new JobInstanceOptions { Times = JobLab.Short with { ReportEvery = TimeSpan.FromMinutes(1) } });
+        var job = await instance.StartJobAsync("counts", new Note(""), Ada);
+        for (var index = 0; index < 5; index++) await instance.Call(Ada).Jobs.SendInputAsync(job, "go", new Note(""), JobLab.Token);
+        await instance.StartAsync();
+        await lab.WaitForAsync(job, "waiting");
+        Assert.Equal(["6 row 6"], await lab.ListAsync("SELECT percent, step FROM portaqor.job WHERE id = $1", job));
+        // Start, claim, at most two progress writes and the wait.
+        Assert.InRange(await lab.ScalarAsync<int>("SELECT revision FROM portaqor.job WHERE id = $1", job), 3, 5);
+    }
+
+    [Fact]
+    public async Task A_progress_label_cannot_end_with_half_a_character()
+    {
+        var text = new string('a', 499);
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("counts").WithoutRecord("test").Allow(Rule.SignedIn()).Attempts(1)
+            .Handle(async (c, _, token) =>
+            {
+                await c.ReportAsync(new JobProgress(50, text + "\U0001F4C4"), token);
+                return new Answer("");
+            }));
+        var instance = await lab.StartAsync();
+        var job = await instance.StartJobAsync("counts", new Note(""), Ada);
+        await Eventually.TrueAsync(() => lab.ScalarAsync<bool>("SELECT finished_at IS NOT NULL FROM portaqor.job WHERE id = $1", job));
+        Assert.Equal("succeeded", await lab.StateAsync(job));
+        Assert.Equal(text, await lab.ScalarAsync<string>("SELECT step FROM portaqor.job WHERE id = $1", job));
+    }
+
+    [Fact]
     public async Task Progress_is_stored_at_most_once_a_second_and_the_last_value_always()
     {
         var took = TimeSpan.Zero;

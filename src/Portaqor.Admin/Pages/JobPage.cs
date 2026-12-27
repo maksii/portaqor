@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
+using Portaqor.Traverse;
 
 namespace Portaqor.Admin.Pages;
 
@@ -134,7 +135,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
         job.Text("state") is "succeeded" or "failed" && job.Text("originator_kind") == "contact" && job.Id("contact_id") is not null && !job.Is("is_public")
         && job.Number("input_bytes") is not null && registrations.Jobs.TryGetValue(job.Text("job_type")!, out var definition) && definition.Resubmittable
         && (job.Text("record_table") is null) == (job.Id("record_id") is null)
-        && (definition.Data.Target is TargetKind.Record or TargetKind.FoundRecord) == (job.Id("record_id") is not null)
+        && definition.MatchesTarget(job.Id("record_id") is { } id ? new RowReference(job.Text("record_table")!, id) : null)
         && definition.Version == job.Number("job_version") && definition.File is null && definition.Public is null
         && definition.Sites.Any(site => site.Name == job.Text("site") && site.Environment.Name == job.Text("environment"));
 

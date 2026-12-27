@@ -382,6 +382,35 @@ public sealed class AccessTests(PostgresFixture postgres)
         await lab.WaitForAsync(ofContact, "denied");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Changing_the_target_table_does_not_transfer_access_to_an_existing_job(bool removeTarget)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+            p.Job<RowInput, Answer>("record").OnRecord("smp_case", input => input.Id, Privilege.Read).Allow(Rule.Baseline()).Input<Note>("go")
+                .Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        var old = lab.Add();
+        var id = await old.StartJobAsync("record", new RowInput(Guid.NewGuid()), Ada);
+        Assert.Equal("yes yes yes", await AskAllAsync(old, old.Call(Ada), id, "go"));
+        var current = lab.Add(new JobInstanceOptions
+        {
+            Register = p =>
+            {
+                var job = p.Job<RowInput, Answer>("record");
+                if (removeTarget) job.WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("go").Handle((_, _, _) => Task.FromResult(new Answer("")));
+                else job.OnRecord("smp_order", input => input.Id, Privilege.Read).Allow(Rule.Baseline()).Input<Note>("go").Handle((_, _, _) => Task.FromResult(new Answer("")));
+            },
+        });
+        var call = current.Call(Ada);
+        Assert.Equal("Denied Denied Denied", await AskAllAsync(current, call, id, "go"));
+        var access = Get<JobAccess>(current);
+        Assert.Empty(await access.ListAsync(call, TimeSpan.Zero, JobLab.Token));
+        Assert.Equal(ScopeAnswer.Refused, Assert.Single(await access.DecideManyAsync(call, [id], TimeSpan.Zero, JobLab.Token)).Answer);
+        await current.StartAsync();
+        await lab.WaitForAsync(id, "denied");
+    }
+
     [Fact]
     public async Task A_job_keeps_the_row_it_was_started_for()
     {
@@ -414,6 +443,10 @@ public sealed class AccessTests(PostgresFixture postgres)
         Assert.Equal("yes", await AskAsync(instance, instance.Call(Ada), record, JobAction.Watch));
         lab.Access.RefusedRows[first] = true;
         Assert.Equal("Denied", await AskAsync(instance, instance.Call(Ada), record, JobAction.Watch));
+        // A handler may have changed its input. Access to the new row cannot renew access to the original.
+        var renewed = await Get<AttemptAccess>(instance).DecideAgainAsync(
+            instance.Call(Ada), instance.Registrations.Jobs["record"], new RowInput(second), new RowReference("smp_case", first), JobLab.Token);
+        Assert.False(renewed.IsAllowed);
 
         Task<Guid> StartFoundAsync(Guid row) => instance.StartJobAsync("found", new RowInput(Guid.NewGuid()), instance.Call(Ada), start => start with { Record = new RowReference("smp_case", row) });
     }

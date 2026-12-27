@@ -132,10 +132,15 @@ internal static class JobSql
     /// the same row first, so no wake-up is lost. Without its file the job could not go on, so it waits no longer than the file is kept. A job whose
     /// cancellation was requested does not wait: it ends here. Returns the job when it was released.
     /// </summary>
-    public const string Wait = $"""
-        WITH j AS (
-            UPDATE portaqor.job
-               SET state = CASE WHEN cancel_requested_at IS NULL THEN 'waiting' ELSE 'cancelled' END,
+    public const string Wait = WaitStart + WaitEnd;
+
+    /// <summary>As <see cref="Wait"/>, with $6 percent, $7 step, $8 data. Only release of the attempt flushes progress.</summary>
+    public const string WaitWithProgress = WaitStart + "percent = $6, step = $7, progress = $8,\n" + WaitEnd;
+
+    private const string WaitStart = "WITH j AS (\n    UPDATE portaqor.job SET\n";
+
+    private const string WaitEnd = $"""
+                   state = CASE WHEN cancel_requested_at IS NULL THEN 'waiting' ELSE 'cancelled' END,
                    finished_at = CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE clock_timestamp() END,
                    wait_name = CASE WHEN cancel_requested_at IS NULL THEN $2 END,
                    wait_deadline = CASE WHEN cancel_requested_at IS NULL

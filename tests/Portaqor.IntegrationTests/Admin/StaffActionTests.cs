@@ -1,4 +1,6 @@
 using System.Net;
+using Npgsql;
+using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Admin;
@@ -138,6 +140,59 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         await site.Source.ExecuteAsync("UPDATE portaqor.job SET finished_at = now() WHERE id = $1", id);
         Assert.Contains("Retry failed job", (await browser.OpenAsync($"/admin/jobs/{id}")).Text, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{id}/retry", new { revision = 1 })).Status);
+    }
+
+    [Fact]
+    public async Task A_visitor_key_can_expire_while_retry_waits_for_the_job_lock()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(await Schema.CreateDatabaseAsync(postgres)) { SearchPath = "fake,pg_catalog" };
+        await using var site = await StaffSite.StartAsync(postgres, database: connection.ConnectionString);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var id = StoredWorld.Failed;
+        await site.Source.ExecuteAsync("""
+            CREATE SCHEMA fake;
+            CREATE TABLE fake.clock (value timestamptz NOT NULL);
+            INSERT INTO fake.clock VALUES (now());
+            CREATE FUNCTION fake.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT value FROM fake.clock';
+            """);
+        await site.Source.ExecuteAsync("""
+            UPDATE portaqor.job SET is_public = true, public_key_hash = decode('01', 'hex'), originator_kind = 'visitor',
+                                    contact_id = NULL, finished_at = now() WHERE id = $1
+            """, id);
+
+        var token = TestContext.Current.CancellationToken;
+        await using var owner = await site.Source.OpenConnectionAsync(token);
+        await using var transaction = await owner.BeginTransactionAsync(token);
+        await using (var hold = new NpgsqlCommand("SELECT 1 FROM portaqor.job WHERE id = $1 FOR NO KEY UPDATE", owner, transaction))
+        {
+            hold.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+            await hold.ExecuteScalarAsync(token);
+        }
+
+        var retry = browser.PostAsync($"/admin/api/jobs/{id}/retry", new { revision = 1 });
+        await Eventually.TrueAsync(() => site.Source.ScalarAsync<bool>("""
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))
+            """, owner.ProcessID));
+        await site.Source.ExecuteAsync("UPDATE fake.clock SET value = now() + interval '2 days'");
+        await transaction.CommitAsync(token);
+        Assert.Equal(HttpStatusCode.Conflict, (await retry).Status);
+        Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", id));
+        Assert.Equal("failed", (await site.Source.AuditAsync("job.retry")).Outcome);
+    }
+
+    [Fact]
+    public async Task Resubmission_requires_the_original_table_even_when_the_record_id_matches()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var id = StoredWorld.Succeeded;
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET job_type = 'profile', input = '{}', record_id = $2, record_table = 'account' WHERE id = $1", id, StoredWorld.Contact);
+        Assert.DoesNotContain("Resubmit as new job", (await browser.OpenAsync($"/admin/jobs/{id}")).Text, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{id}/resubmit", new { revision = 1 })).Status);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET record_table = 'contact' WHERE id = $1", id);
+        Assert.Contains("Resubmit as new job", (await browser.OpenAsync($"/admin/jobs/{id}")).Text, StringComparison.Ordinal);
     }
 
     [Fact]

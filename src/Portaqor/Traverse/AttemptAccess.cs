@@ -17,7 +17,7 @@ internal sealed class AttemptAccess(IAccessControl access, ITableCatalog tables,
     public async Task<Decision> DecideAsync(CallState call, JobDefinition job, object input, RowReference? record, bool fresh, CancellationToken cancellationToken)
     {
         // A converter or a changed registration may read another ID out of the same input. Nobody has checked that one.
-        if (job.RecordId is { } id && record != new RowReference(job.Data.Table!, id(input))) return Refused(job, "the input names another row than the job was started for");
+        if (!job.MatchesTarget(record) || job.RecordId is { } id && record?.Id != id(input)) return Refused(job, "the input or registration no longer matches the original row");
         if (job.Public is not null) return await DecidePublicAsync(call, job, record, cancellationToken);
         return Same(job, record, await access.DecideAsync(AccessRequest.For(call, job, input) with { MaxAge = fresh ? TimeSpan.Zero : MaxAge(job) }, cancellationToken));
     }
@@ -62,8 +62,8 @@ internal sealed class AttemptAccess(IAccessControl access, ITableCatalog tables,
     {
         if (!decision.IsAllowed) return decision;
         if (!decision.AllowsJob()) return Decision.Denied(decision.Authorization, $"{job.Label}: the originator may not see any row.");
-        // A rule that finds the row itself can find another one than at the start.
-        return job.Data.Target is TargetKind.FoundRecord && (decision.Row is not { } row || record != new RowReference(row.Table, row.Id))
+        // Either a rule that finds a row or a mutable handler input can name a different row at the next check.
+        return job.Data.Target is TargetKind.Record or TargetKind.FoundRecord && (decision.Row is not { } row || record != new RowReference(row.Table, row.Id))
             ? Decision.Denied(decision.Authorization, $"{job.Label}: the rule finds another row than the job was started for.")
             : decision;
     }

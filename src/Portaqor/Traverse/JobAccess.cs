@@ -112,6 +112,7 @@ internal sealed partial class JobAccess(
     /// <summary>Null when the job or its type does not exist for the site of the call. Work of Portaqor itself has no rules, so nobody finds it here.</summary>
     private (StoredJob Job, SiteRuntime Site, JobDefinition Definition)? Find(CallState call, StoredJob job) =>
         registrations.Jobs.TryGetValue(job.Type, out var definition)
+        && definition.MatchesTarget(job.Record)
         && sites.Find(job.Site) is { } site && site.Environment == call.Site.Environment
         && definition.Sites.Contains(site)
         && (call.Sites.Contains(site) || definition.SharedWith.Contains(call.Site))

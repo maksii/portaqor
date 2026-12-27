@@ -54,7 +54,7 @@ internal sealed class JobResubmission(
         if (sources is not [var source] || sites.Find(source.Site) is not { } site || site.Environment.Name != source.Environment
             || !registrations.Jobs.TryGetValue(source.Type, out var job) || !job.Resubmittable || !job.Sites.Contains(site)
             || job.Version != source.Version || job.Public is not null || job.File is not null
-            || (job.Data.Target is TargetKind.Record or TargetKind.FoundRecord) != source.Record.HasValue) throw Ineligible();
+            || !job.MatchesTarget(source.Record)) throw Ineligible();
 
         await using var scope = scopes.CreateAsyncScope();
         var call = calls.Create(new CallStart
