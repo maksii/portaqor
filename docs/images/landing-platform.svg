@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="664" height="476" viewBox="0 0 664 476"
      role="img" aria-labelledby="title description" stroke-linecap="round" stroke-linejoin="round">
   <title id="title">Portaqor in your .NET backend</title>
-  <desc id="description">Power Pages calls and Power Platform events reach Portaqor.
-    Your backend can work with Dataverse, call external APIs and send live notifications.</desc>
+  <desc id="description">Portaqor exchanges requests and responses with Power Pages and Power Platform.
+    It reads and writes Dataverse records, calls external APIs, receives webhooks and sends live notifications.</desc>
   <defs>
     <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse" x="7" y="12">
       <circle cx="11" cy="11" r="1.5" fill="#7397ef"/>
@@ -31,9 +31,17 @@
       <ellipse rx="45" ry="15" fill="#6d98ff"/>
       <path d="M21 21l9-2" stroke="#93ffe8" stroke-width="4"/>
     </g>
-    <path id="routes" d="M159 110C218 110 194 198 263 198M157 324C220 324 194 237 263 237
-                         M387 197C468 197 438 58 512 58M389 218H506M387 239C468 239 438 378 512 378"/>
-    <path id="tip" d="M-10-10 0 0-10 10" fill="none" stroke="#89f7dd" stroke-width="4.5"/>
+    <g id="exchange">
+      <path d="M181 114C206 126 202 179 235 193"/>
+      <path d="M179 320C206 308 202 255 235 242"/>
+      <path d="M420 190C461 166 448 78 496 61"/>
+      <path d="M420 218H487"/>
+    </g>
+    <path id="delivery" d="M420 246C461 270 448 358 505 377"/>
+    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="18" markerHeight="26"
+            refX="15" refY="13" orient="auto-start-reverse">
+      <path d="M4 3L15 13 4 23" fill="none" stroke="#89f7dd" stroke-width="4.5"/>
+    </marker>
   </defs>
 
   <!-- Keep the labels legible when the Markdown is viewed on a light background. -->
@@ -43,15 +51,14 @@
   <circle cx="327" cy="218" r="134" fill="none" stroke="#5b83f0" stroke-dasharray="2 8" opacity=".62"/>
   <circle cx="327" cy="218" r="113" fill="#14254a" stroke="#30477a" stroke-width="2"/>
 
-  <!-- Separate routes for portal calls and incoming events. -->
-  <g fill="none">
-    <use href="#routes" stroke="#162d50" stroke-width="15"/>
-    <use href="#routes" stroke="#80eedb" stroke-width="3.5"/>
-    <use href="#tip" transform="translate(212 158) rotate(58)"/>
-    <use href="#tip" transform="translate(212 276) rotate(-58)"/>
-    <use href="#tip" transform="translate(473 76) rotate(-52)"/>
-    <use href="#tip" x="474" y="218"/>
-    <use href="#tip" transform="translate(473 360) rotate(52)"/>
+  <!-- Each exchange gets its own pair of arrowheads. The bell represents delivery. -->
+  <g fill="none" stroke="#162d50" stroke-width="15">
+    <use href="#exchange"/>
+    <use href="#delivery"/>
+  </g>
+  <g fill="none" stroke="#80eedb" stroke-width="3.5" marker-end="url(#arrow)">
+    <use href="#exchange" marker-start="url(#arrow)"/>
+    <use href="#delivery"/>
   </g>
 
   <!-- Power Pages. -->

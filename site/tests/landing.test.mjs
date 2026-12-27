@@ -34,3 +34,16 @@ test('the landing page links each integration to its setup or working sample', (
     ['guides/operations.md#read-the-dashboard', /dashboard/i],
   ]) assert.match(links.get(url) ?? '', name, url);
 });
+
+test('the homepage and sharing card use the same diagram for two-way calls and outgoing notifications', () => {
+  const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
+  const diagram = read('../../docs/README.md').match(/!\[[^\]]*\]\((images\/[^)]+\.svg)\)/)[1];
+  assert.ok(read('../social.html').includes(`src="../docs/${diagram}"`));
+  const svg = read('../../docs/' + diagram);
+  const routes = svg.match(/<g id="exchange">([^]*?)<\/g>/)?.[1] ?? '';
+  assert.equal(routes.match(/<path\b/g)?.length, 4);
+  assert.match(svg, /<marker\b[^>]*orient="auto-start-reverse"/);
+  const outgoing = svg.match(/<g [^>]*marker-end="url\(#arrow\)"[^>]*>([^]*?)<\/g>/)?.[1] ?? '';
+  assert.match(outgoing, /<use href="#exchange" marker-start="url\(#arrow\)"/);
+  assert.match(outgoing, /<use href="#delivery"\s*\/>/);
+});

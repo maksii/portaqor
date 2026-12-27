@@ -29,7 +29,7 @@ export default defineConfig({
     ['meta', { property: 'og:image', content: new URL('social.png', website).href }],
     ['meta', { property: 'og:image:width', content: '1200' }],
     ['meta', { property: 'og:image:height', content: '630' }],
-    ['meta', { property: 'og:image:alt', content: 'Portaqor connects Power Pages and Power Apps to a .NET backend for Dataverse, external APIs and live notifications.' }],
+    ['meta', { property: 'og:image:alt', content: 'Portaqor exchanges data with Power Pages, Power Platform, Dataverse and external APIs, and sends live notifications.' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
   ],
   // Front matter updates both the pre-rendered HTML and the head after client-side navigation.

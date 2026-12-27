@@ -20,7 +20,7 @@ your access rules. Power Apps users can start jobs through a Dataverse plug-in.
 
 <!--home:figure-->
 
-![Portaqor connects portal requests and Power Platform events to Dataverse, external APIs and live notifications.](images/landing-platform.svg)
+![Portaqor exchanges data with Power Pages, Power Platform, Dataverse and external APIs, and sends live notifications.](images/landing-platform.svg)
 
 <!--/home-->
 
