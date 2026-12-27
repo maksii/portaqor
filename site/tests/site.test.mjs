@@ -172,12 +172,16 @@ test('Paqvilo is installed with the same command everywhere', () => {
   }
 });
 
-test('a build from source carries the version of the packages in front of its own', () => {
+test('a source build keeps the numeric candidate number and one dev identifier', () => {
   const project = { version: '2.0.0-rc.1', released: true };
   const source = 'export VERSION=1.0.0-dev.g$(git -C x rev-parse --short HEAD)\ndotnet add package Portaqor --version $VERSION\n';
   for (const file of ['docs/guides/installation.md', 'docs/guides/tutorial.md', 'docs/guides/upgrade.md']) {
     assert.ok(marked.includes(file), file);
-    assert.equal(apply(file, source, project), source.replace('1.0.0-dev', '2.0.0-rc.1-dev'));
+    const candidate = apply(file, source, project);
+    assert.equal(candidate, source.replace('1.0.0-dev', '2.0.0-rc.1.dev'));
+    assert.equal(apply(file, candidate, { version: '2.0.0-rc.1.dev' }), candidate);
+    assert.equal(apply(file, candidate, { version: '2.0.0-dev' }), source.replace('1.0.0-dev', '2.0.0-dev'));
+    assert.equal(apply(file, candidate, { version: '1.0.0', released: true }), source);
   }
   assert.equal(apply('README.md', 'Version <!--version-->1.0.0<!--/-->.', project), 'Version <!--version-->2.0.0-rc.1<!--/-->.');
 });
@@ -193,7 +197,7 @@ test('the version is set in one place, and sync writes it into everything that c
   const project = projectOf(root);
   assert.match(source('Directory.Build.props'), new RegExp(`<Version>${project.version}</Version>`));
   for (const file of ['src/Portaqor/Portaqor.csproj', 'src/Portaqor.Admin/Portaqor.Admin.csproj']) assert.doesNotMatch(source(file), /<Version>/);
-  const next = { ...project, version: '9.8.7-rc.6' };
+  const next = { ...project, version: '9.8.7-rc.6', released: true };
   const written = Object.fromEntries(copies.map(file => [file, apply(file, source(file), next)]));
   for (const file of copies) {
     assert.ok(marked.includes(file), file);
@@ -211,6 +215,49 @@ test('the version is set in one place, and sync writes it into everything that c
   for (const file of ['README.md', 'docs/README.md']) assert.match(written[file], /<!--version-->9\.8\.7-rc\.6<!--\/-->/, file);
   for (const file of ['src/client/README.md', 'docs/guides/installation.md'])
     for (const name of written[file].match(/portaqor-client-\d[\w.-]*?(?=(\.classic)?\.(js|tgz))/g) ?? []) assert.equal(name, 'portaqor-client-9.8.7-rc.6', file);
+});
+
+test('between releases the install and upgrade guides use the last documented release and the tutorial uses the checkout', () => {
+  const version = '2.0.0-rc.3.dev';
+  const files = {
+    'Directory.Build.props': `<Version>${version}</Version>`,
+    'eng/paqvilo/package.json': source('eng/paqvilo/package.json'),
+    'CHANGELOG.md': '## [Unreleased]\nNew work.\n\n## [2.0.0-rc.2] - 2026-01-15\nCandidate.\n\n## [1.0.0]\nFirst.\n',
+  };
+  const project = projectOf(folder(files));
+  assert.equal(project.released, false);
+  assert.equal(project.changes, undefined);
+  const first = projectOf(folder({ ...files, 'CHANGELOG.md': '## [Unreleased]\nNew work.\n' }));
+  const sync = file => {
+    const text = apply(file, source(file), project);
+    assert.equal(apply(file, text, project), text, file);
+    return text;
+  };
+  for (const file of ['docs/guides/installation.md', 'docs/guides/upgrade.md']) {
+    assert.ok(apply(file, source(file), first).includes('git -C portaqor checkout origin/main &&'), file);
+    const guide = sync(file);
+    assert.ok(guide.includes('git -C portaqor checkout v2.0.0-rc.2 &&'), file);
+    assert.ok(guide.includes('version=2.0.0-rc.2.dev.g$(git'), file);
+    assert.ok(!guide.includes(version), file);
+  }
+  const setup = sync('docs/guides/installation.md');
+  assert.ok(setup.includes('version=2.0.0-rc.2\ngh release download v$version'));
+  assert.ok(setup.includes('tar -xzf release/portaqor-client-2.0.0-rc.2.tgz package/dist/portaqor-client-2.0.0-rc.2.js'));
+  assert.ok(setup.includes("from '/portaqor-client-2.0.0-rc.2.js'"));
+  const tutorial = sync('docs/guides/tutorial.md');
+  assert.ok(tutorial.includes(`export VERSION=${version}.g$(git`));
+  const home = landing(sync('docs/README.md'), project);
+  assert.ok(home.includes(`[In development <!--version-->${version}<!--/-->](../CHANGELOG.md)`));
+  const next = { ...project, released: true, version: '2.0.0-rc.4' };
+  assert.ok(sync('src/client/README.md').includes(`portaqor-client-${version}.classic.js`));
+  for (const file of ['src/client/README.md', 'src/client/package.json']) {
+    const dev = sync(file);
+    assert.ok(dev.includes(`portaqor-client-${version}.js`));
+    const released = apply(file, dev, next);
+    assert.ok(released.includes('portaqor-client-2.0.0-rc.4.js'));
+    assert.ok(!released.includes(version));
+  }
+  assert.ok(apply('docs/guides/tutorial.md', tutorial, next).includes('export VERSION=2.0.0-rc.4.dev.g$(git'));
 });
 
 test('a tag releases only the version that everything carries and that the change log has a heading for', () => {
@@ -312,6 +359,8 @@ test('the commands that update a build from source work before and after the fir
       const blocks = [...text.matchAll(/^ *```bash\n([^]*?)^ *```/gm)].map(found => found[1]);
       const block = blocks.find(code => /git -C portaqor checkout/.test(code));
       assert.ok(block, file);
+      // On macOS, packing through /tmp and its physical path /private/tmp can split the restore graph.
+      assert.ok(block.trimStart().startsWith('cd -P . &&'), file);
       if (!installing) {
         // Build the client from the upgraded checkout. Restore together so that the old Admin package
         // never has to resolve against a new, possibly lower, development version of the library.

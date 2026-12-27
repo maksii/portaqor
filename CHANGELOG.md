@@ -1,5 +1,17 @@
 # Change log
 
+## [Unreleased]
+
+- Test rolling upgrades and rollback against the published 1.0.0 host and client in CI.
+  The service accepts the current 1.1 and previous 1.0 client lines.
+- Existing jobs now require a matching target table when they resume. Staff sessions stay within their tenant
+  and respect sign-out during role checks. Live streams recheck access before delivering delayed messages.
+- Dataverse batches respect the longest retry delay and repeat only the requests that need another attempt.
+  Typed reads infer columns from the result type, including aliased fields.
+- The browser client preserves request keys across retries and clears live subscriptions on sign-out.
+- Install the same version of `Portaqor` and `Portaqor.Admin` together. Review the
+  [compatibility checks](docs/guides/upgrade.md#check-compatibility) for portal origins, event IDs and custom sign-in handlers.
+
 ## [1.1.0-rc.2]
 
 This release candidate adds new APIs and two database migrations. Test the upgrade and rollback with a copy of your data first.
@@ -20,13 +32,6 @@ This release candidate adds new APIs and two database migrations. Test the upgra
 - Opt in with `Resubmittable()` to let staff start a fresh job from a completed or failed contact job without a file.
   The new job can repeat earlier changes.
 - Recheck access before a resubmitted job starts. Reject conflicting record IDs on table-specific Dataverse webhooks.
-- Existing jobs now require a matching target table when they resume. Staff sessions stay within their tenant
-  and respect sign-out during role checks. Live streams recheck access before delivering delayed messages.
-- Dataverse batches respect the longest retry delay and repeat only the requests that need another attempt.
-  Typed reads infer columns from the result type, including aliased fields.
-- The browser client preserves request keys across retries and clears live subscriptions on sign-out.
-- Install the same version of `Portaqor` and `Portaqor.Admin` together. Review the
-  [compatibility checks](docs/guides/upgrade.md#check-compatibility) for portal origins, event IDs and custom sign-in handlers.
 - [Run the contributor checks on macOS](eng/README.md#macos). Docker Compose now pulls the
   [Paqvilo simulator](docs/guides/paqvilo.md#get-it) by digest. The standalone CLI uses the project's npm lockfile.
 
@@ -36,7 +41,7 @@ in Dataverse before starting any new worker.
 [Upgrade the database](docs/guides/upgrade.md) before replacing the instances. Migration 0004 indexes job history.
 Migration 0005 links each new submission to its source. Enable resubmission and the new notifications after all
 instances have been replaced. Install the 1.1 browser client after updating the hosts. The service still
-accepts the 1.0 and 0.9 clients during the rollout.
+accepts 1.0 clients during the rollout.
 
 ## [1.0.0]
 

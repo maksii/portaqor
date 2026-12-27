@@ -10,9 +10,12 @@ You don't need a Microsoft account. To use a real site, [connect Power Pages to 
 Install the [.NET SDK 11](https://dotnet.microsoft.com/download), Git, [Docker](https://docs.docker.com/get-started/get-docker/)
 and [Node.js](https://nodejs.org) 26.13.1 or later in the 26.x line.
 
-To get a fresh checkout, run `git clone https://github.com/maksii/portaqor`. If you ran the [Docker sample](try.md#stop-the-sample),
-stop it first to free its ports. Open three Bash terminals in the repository root (Git Bash on Windows).
-You'll use curl to test the API.
+To get a fresh checkout, run `git clone https://github.com/maksii/portaqor`. This gets the default branch.
+If you're following a tag or another branch, check out that revision in `portaqor` first. Use the commands in
+`docs/guides/tutorial.md` from the same checkout so the package versions match the code.
+
+If you ran the [Docker sample](try.md#stop-the-sample), stop it first to free its ports. Open three Bash
+terminals in the repository root (Git Bash on Windows). You'll use curl to test the API.
 
 **Terminal 1 (backend).** Create an empty `workshop` folder next to the repository. Build the local packages and browser
 client. Keep this terminal open for step 3 so that `WORK`, `REPO` and `VERSION` stay set.
@@ -21,7 +24,7 @@ client. Keep this terminal open for step 3 so that `WORK`, `REPO` and `VERSION` 
 export REPO="$(pwd -P)"
 mkdir ../workshop && cd -P ../workshop &&
 export WORK="$PWD" &&
-export VERSION=1.1.0-rc.2-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
+export VERSION=1.1.0-rc.2.dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
 dotnet pack "$REPO/src/Portaqor/Portaqor.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 dotnet pack "$REPO/src/Portaqor.Admin/Portaqor.Admin.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 (cd "$REPO/src/client" && npm ci && npm run build)

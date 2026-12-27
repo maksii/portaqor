@@ -239,13 +239,15 @@ See [other verification methods](../../eng/README.md#verify-what-you-download).
 
 ### Build from source
 
-This creates packages with a development version tied to the Git commit. If you're modifying the source,
-commit your changes before packing so NuGet picks up the new version.
+This builds the same tag as the download above. The NuGet package versions include the Git commit.
+If you're modifying the source, commit your changes before packing so NuGet picks up the new version.
+For a different tag, follow the installation guide in that checkout so the browser filenames also match.
 
 ```bash
+cd -P . &&
 git clone https://github.com/maksii/portaqor &&
 git -C portaqor checkout v1.1.0-rc.2 &&      # the release that you build
-version=1.1.0-rc.2-dev.g$(git -C portaqor rev-parse --short HEAD) &&
+version=1.1.0-rc.2.dev.g$(git -C portaqor rev-parse --short HEAD) &&
 dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
 dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
 (cd portaqor/src/client && npm ci && npm run build && npm pack --pack-destination ../../../release)
@@ -514,7 +516,25 @@ Check the portal's health on the Overview page.
 
 ## Variants
 
-**Azure Container Apps.** Follow the [Bicep deployment guide](../../deploy/azure/README.md) and steps 1, 2, 4, 10 and 11 here.
+**Azure Container Apps.** The [Bicep deployment guide](../../deploy/azure/README.md) uses `Sample.Host` by default.
+For this walkthrough, deploy `ServiceDesk` from [step 6](#6-your-host). It registers `me.get` and needs none of
+the sample's business tables.
+
+1. Complete steps 1 and 2. Follow the Bicep guide to create the infrastructure. Use the managed identities
+   `pages` and `jobs` for the application users in step 4. Only the staff app needs registration in step 3.
+2. Complete step 6 and copy [DataverseSignIn.cs](../../samples/Sample.Host/Hosting/DataverseSignIn.cs) and
+   [KeyProtection.cs](../../samples/Sample.Host/Hosting/KeyProtection.cs) into `ServiceDesk`. Add `using Sample.Hosting;`
+   to `Program.cs`. Replace the code between `WebApplication.CreateBuilder(args);` and `builder.AddPortaqor` with
+   `var signIn = new DataverseSignIn(builder.Configuration.GetSection("Sample:SignIn"));` and
+   `builder.Services.ProtectKeys(builder.Configuration.GetSection("Sample:DataProtection"));`.
+   Replace the entire `p.DataverseToken(...);` call with `p.DataverseToken(signIn.TokenAsync);`.
+   Keep `p.Add<FirstModule>();` and `p.AddAdmin();`.
+3. Build the image using the `Dockerfile`, `.dockerignore` and build commands under **One host outside Azure** below.
+   Push that image and use it in the Bicep guide. In `app.local.bicepparam`, fill in your portal and staff settings,
+   keep the [Data Protection certificate](security.md#data-protection-keys) and omit the sample caller's
+   `settingsFromVault` block. The template supplies the managed identity settings.
+4. Finish the Bicep deployment, including the upgrade job. Continue with steps 10 and 11 using the deployed URL
+   and your configured site name.
 
 **One host outside Azure.** The [Compose file](../../deploy/README.md#one-host-outside-azure) replaces steps 5, 7, 8 and 9. Add
 this `Dockerfile` to your service folder:

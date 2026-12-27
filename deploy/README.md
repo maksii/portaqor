@@ -29,7 +29,8 @@ docker compose up -d --wait
 - `docker compose down -v` removes everything.
 
 `SAMPLE_PORTS` sets the first two digits of the ports. To build without nuget.org, set `PORTAQOR_PACKAGES` to a NuGet
-package folder; the browser client still needs the npm registry once. Add `-f compose.offline.yml` to run without a way out
+package folder. The browser client still needs the npm registry once. From `deploy`, run
+`docker compose -f compose.yml -f compose.offline.yml up -d --wait` to run without a way out
 of Docker. This file needs [Docker Engine 28 or later](https://docs.docker.com/engine/release-notes/28/) for an isolated
 bridge with no host address.
 

@@ -123,7 +123,8 @@ public static partial class Packages
         })
         {
             var readme = Path.Combine(source, folderOfReadme, "README.md");
-            File.WriteAllText(readme, PackedReadme(File.ReadAllText(readme), folderOfReadme, repository, version));
+            var revision = ReadmeRevision(source, cleanCommit, version);
+            File.WriteAllText(readme, PackedReadme(File.ReadAllText(readme), folderOfReadme, repository, revision));
         }
         foreach (var project in Sbom.PackableProjects(source))
         {
@@ -312,14 +313,24 @@ public static partial class Packages
         if (!listed) report.Problems.Add($"{name} holds no list of its contents.");
     }
 
+    /// <summary>Use the release tag only when it names the commit being packed, including for annotated tags.</summary>
+    public static string ReadmeRevision(string source, string? cleanCommit, string version)
+    {
+        // A rehearsal made from uncommitted changes has a synthetic commit only in the temporary copy.
+        if (cleanCommit is null) return "main";
+        var tag = $"v{version}";
+        var found = Repo.Run("git", ["tag", "--points-at", cleanCommit, "--list", tag], source).Success().Trim();
+        return found == tag ? tag : cleanCommit;
+    }
+
     /// <summary>
-    /// The text with each relative link made absolute, to the tag of the release on GitHub. An image gets the address of its bytes.
+    /// The text with each relative link made absolute, to the source on GitHub. An image gets the address of its bytes.
     /// </summary>
     /// <param name="text">A Markdown file of the repository.</param>
     /// <param name="folder">Its folder from the root of the repository, "" for the root.</param>
     /// <param name="repository">Address of the repository on GitHub, as Git has it.</param>
-    /// <param name="version">Version of the package; the tag is "v" and the version.</param>
-    public static string PackedReadme(string text, string folder, string repository, string version)
+    /// <param name="revision">The release tag, the source commit or main for a local rehearsal.</param>
+    public static string PackedReadme(string text, string folder, string repository, string revision)
     {
         var name = repository.Replace("git@github.com:", "https://github.com/", StringComparison.Ordinal).TrimEnd('/');
         if (name.EndsWith(".git", StringComparison.Ordinal)) name = name[..^4];
@@ -328,7 +339,7 @@ public static partial class Packages
         {
             // "Uri" resolves "../" as a browser does.
             var path = new Uri(new Uri($"https://root/{(folder.Length == 0 ? "" : folder + "/")}"), target);
-            var from = isImage ? $"https://raw.githubusercontent.com/{name}/v{version}" : $"https://github.com/{name}/blob/v{version}";
+            var from = isImage ? $"https://raw.githubusercontent.com/{name}/{revision}" : $"https://github.com/{name}/blob/{revision}";
             return from + path.PathAndQuery + path.Fragment;
         });
     }

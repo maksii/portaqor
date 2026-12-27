@@ -91,10 +91,12 @@ public sealed partial class GuideTests
         var text = File.ReadAllText(Path.Combine(Folder, guide));
 
         // NuGet keeps what it has restored once, so a second build with the same version would not be used.
-        Assert.Matches(@"\d+\.\d+\.\d+\S*-dev\.g\$\(git -C \S+ rev-parse --short HEAD\)", text);
+        // A stable version starts a suffix with -dev. A candidate keeps its numeric identifier before .dev.
+        Assert.Matches(@"(?:version|VERSION)=\d+\.\d+\.\d+-(?:[A-Za-z]+\.\d+\.)?dev\.g\$\(git -C \S+ rev-parse --short HEAD\)", text);
         Assert.DoesNotContain("nuget locals", text, StringComparison.Ordinal);
-        Assert.All(text.Split('\n').Where(line => line.StartsWith("dotnet pack ", StringComparison.Ordinal)),
-            line => Assert.Contains("-p:Version=", line, StringComparison.Ordinal));
+        var commands = text.Split('\n', StringSplitOptions.TrimEntries).Where(line => line.StartsWith("dotnet pack ", StringComparison.Ordinal)).ToArray();
+        Assert.NotEmpty(commands);
+        Assert.All(commands, line => Assert.Contains("-p:Version=", line, StringComparison.Ordinal));
         Assert.DoesNotMatch(@"dotnet add package Portaqor\S* --version \d", text);
     }
 

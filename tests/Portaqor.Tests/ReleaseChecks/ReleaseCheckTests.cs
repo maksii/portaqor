@@ -507,6 +507,49 @@ public sealed class ReleaseCheckTests : IDisposable
 
         Assert.Equal(first, second);
         Assert.Equal("uncommitted", File.ReadAllText(Folder("first/source.txt")));
+        Assert.Equal("main", Packages.ReadmeRevision(Folder("first"), commit, "1.2.3"));
+    }
+
+    [Fact]
+    public void Readmes_of_untagged_packages_link_to_the_commit_of_their_source()
+    {
+        const string repository = "https://github.com/example/thing";
+        Git("repo");
+        var root = Folder("repo");
+        Write("repo/source.txt", "first");
+        Commit(root);
+        var commit = Packages.CleanCommit(root);
+        Assert.NotNull(commit);
+
+        var revision = Packages.ReadmeRevision(root, commit, "1.2.3-rc.2.dev");
+        var packed = Packages.PackedReadme("![mark](docs/images/mark.svg)", "", repository, revision);
+        var client = Packages.PackedReadme("[contract](../../docs/contracts.md#errors)", "src/client", repository, revision);
+
+        Assert.Equal($"![mark](https://raw.githubusercontent.com/example/thing/{commit}/docs/images/mark.svg)", packed);
+        Assert.Equal($"[contract]({repository}/blob/{commit}/docs/contracts.md#errors)", client);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Readmes_use_a_release_tag_only_for_its_own_commit_and_version(bool annotated)
+    {
+        Git("repo");
+        var root = Folder("repo");
+        Write("repo/source.txt", "first");
+        Commit(root);
+        var first = Packages.CleanCommit(root);
+        Assert.NotNull(first);
+        string[] options = annotated ? ["-a", "-m", "release"] : [];
+        Repo.Run("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "tag.gpgSign=false", "tag", .. options, "v1.2.3-rc.2"], root).Success();
+        Write("repo/source.txt", "second");
+        Commit(root);
+        var second = Packages.CleanCommit(root);
+        Assert.NotNull(second);
+
+        Assert.Equal("v1.2.3-rc.2", Packages.ReadmeRevision(root, first, "1.2.3-rc.2"));
+        Assert.Equal(first, Packages.ReadmeRevision(root, first, "1.2.3-rc.2.dev"));
+        Assert.Equal(second, Packages.ReadmeRevision(root, second, "1.2.3-rc.2"));
     }
 
     /// <summary>NuGet.org and npmjs.com show a packed README, and nothing that its relative links lead to is beside it there.</summary>
@@ -524,8 +567,8 @@ public sealed class ReleaseCheckTests : IDisposable
             ```
             """;
 
-        var packed = Packages.PackedReadme(readme, "", "git@github.com:example/thing.git", "1.2.3");
-        var client = Packages.PackedReadme("[contract](../../docs/contracts.md#errors)", "src/client", "https://github.com/example/thing", "1.2.3");
+        var packed = Packages.PackedReadme(readme, "", "git@github.com:example/thing.git", "v1.2.3");
+        var client = Packages.PackedReadme("[contract](../../docs/contracts.md#errors)", "src/client", "https://github.com/example/thing", "v1.2.3");
 
         Assert.Equal("[contract](https://github.com/example/thing/blob/v1.2.3/docs/contracts.md#errors)", client);
         Assert.Contains("[Tutorial](https://github.com/example/thing/blob/v1.2.3/docs/guides/tutorial.md)", packed, StringComparison.Ordinal);

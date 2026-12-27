@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -316,9 +317,9 @@ public static partial class Image
                 using var answer = client.Send(question);
                 if (answer.IsSuccessStatusCode) return true;
             }
-            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException)
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or SocketException)
             {
-                // Not yet.
+                // A reset during connection setup can escape HttpClient as a SocketException.
             }
             Thread.Sleep(200);
         }

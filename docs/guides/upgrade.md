@@ -7,12 +7,13 @@ With at least two instances, you can keep serving requests during a rolling upgr
 
 1. Get the new packages as in [installation](installation.md#6-your-host), build your host and test it.
    Keep the old packages and page files for rollback. Download each release into an empty folder before
-   verifying it. To build from source, use the tag of the release you want. To test an unreleased change,
-   replace the tag in the checkout command with the commit that contains it. The 1.0.0 release predates
-   migrations 0004 and 0005, job resubmission and site notices.
+   verifying it. To build from source, use the upgrade guide from the tag of the release you want.
+   To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
+   The 1.0.0 release predates migrations 0004 and 0005, job resubmission and site notices.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
-   The staff page uses internal APIs that can change between releases. If you use only the core package,
+   The staff page uses internal APIs that can change between releases. The published 1.0.0 and 1.1.0-rc.2
+   packages allow a newer core, so check both versions even if NuGet restores successfully. If you use only the core package,
    omit the commands for `Portaqor.Admin`. Choose one of the following blocks and run it from the
    parent folder of `ServiceDesk`. Each sets both versions before restoring dependencies.
 
@@ -30,9 +31,10 @@ With at least two instances, you can keep serving requests during a rolling upgr
    For a **source build**, run these commands in the folder that contains `portaqor` and `ServiceDesk`.
 
    ```bash
+   cd -P . &&
    git -C portaqor fetch --tags &&
    git -C portaqor checkout v1.1.0-rc.2 &&       # the release that you upgrade to
-   version=1.1.0-rc.2-dev.g$(git -C portaqor rev-parse --short HEAD) &&
+   version=1.1.0-rc.2.dev.g$(git -C portaqor rev-parse --short HEAD) &&
    dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
    dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
    (cd portaqor/src/client && npm ci && npm run build) &&
@@ -73,6 +75,10 @@ With at least two instances, you can keep serving requests during a rolling upgr
    has stayed the same. Keep the old URL working while cached pages can still request it.
 
 ## Check compatibility
+
+The checks below include changes in the [unreleased source](../../CHANGELOG.md). The release commands
+above use the latest documented release. When building a different commit, use the browser filename
+from that checkout's `src/client/dist`.
 
 - Check each site's `Origin` against the browser's origin, including any nondefault port. Remove paths and
   trailing slashes. Match OAuth `Audience` exactly, including any trailing slash used by the issuer.

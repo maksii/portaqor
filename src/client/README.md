@@ -6,7 +6,9 @@ keeps it in memory, and repeats a call only when that is safe.
 
 ## Add it to a portal
 
-1. Take `portaqor-client-1.1.0-rc.2.js` from the package of a release, or build it with `npm ci && npm run build`.
+1. Use the module in `package/dist/` from the [release archive](https://github.com/maksii/portaqor/releases).
+   Use its actual filename in the examples below. For this checkout, `npm ci && npm run build` produces
+   `dist/portaqor-client-1.1.0-rc.2.dev.js`.
 2. Add it to the site as a [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files). Dataverse blocks
    `.js` attachments by default:
    [allow them](https://learn.microsoft.com/en-us/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
@@ -17,13 +19,13 @@ keeps it in memory, and repeats a call only when that is safe.
 
 | File | Use |
 | --- | --- |
-| `portaqor-client-1.1.0-rc.2.js` | ES module: `import { createClient } from '/portaqor-client-1.1.0-rc.2.js'` |
-| `portaqor-client-1.1.0-rc.2.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
+| `portaqor-client-1.1.0-rc.2.dev.js` | ES module: `import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js'` |
+| `portaqor-client-1.1.0-rc.2.dev.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
 | `types/` | TypeScript declarations |
 
-Upgrade all API instances before switching pages to the new script. Upload it under a new URL and keep the old URL
-available while cached pages still use it. Portaqor 1.1 accepts clients from the 1.1, 1.0 and 0.9 lines. Use the 1.1
-client for message-only subscriptions and the `onMessage` option of `job.finished`.
+When upgrading from 1.0.0, keep the 1.0 client until all API instances run 1.1. Portaqor 1.1 accepts both 1.0 and
+1.1 clients. Upload the new script under a new URL and keep the old URL available while cached pages still use it.
+Use client 1.1 for message-only subscriptions and the `onMessage` option of `job.finished`.
 
 ## Call an operation
 
@@ -36,7 +38,7 @@ In the examples, replace the address, the site and the operation names with your
   <p id="message" role="status"></p>
 </form>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const form = document.getElementById('case-form');
@@ -103,7 +105,7 @@ The job continues on the server when the page closes.
 <progress id="bar" max="100" value="0" aria-label="Progress of the import"></progress>
 <p id="step" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const [rows, start, stop, bar, step] = ['rows', 'import', 'stop', 'bar', 'step'].map(id => document.getElementById(id));
@@ -153,7 +155,7 @@ opens only this job. To follow it after a reload, keep `job.id` and `job.key`, f
 <h2 id="title"></h2>
 <p id="mode" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const caseId = new URLSearchParams(location.search).get('id');
@@ -229,7 +231,7 @@ your backend that [tells the others](../../docs/guides/files.md#tell-other-pages
 <p id="list-error" aria-live="polite"></p>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient, saveFile } from '/portaqor-client-1.1.0-rc.2.js';
+  import { createClient, saveFile } from '/portaqor-client-1.1.0-rc.2.dev.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const recordId = new URLSearchParams(location.search).get('id');
@@ -305,7 +307,7 @@ with `textContent`.
 <button id="close-case">Close the case</button>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const caseId = new URLSearchParams(location.search).get('id');
@@ -355,7 +357,7 @@ with `textContent`.
 <button id="show">Show my cases</button>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const message = document.getElementById('message');
