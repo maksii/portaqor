@@ -5,6 +5,7 @@ import { encodeInput, readRecord, type Transport } from './transport.ts';
 import type { FollowHandlers, Message, Scope } from './types.ts';
 
 type Handler = NonNullable<FollowHandlers['onMessage']>;
+type Tasks = Map<Handler, Promise<boolean>>;
 /** Keep the identity of a mounted callback outside its per-view replay filter. */
 export const original = Symbol();
 export interface Callbacks extends FollowHandlers {
@@ -23,7 +24,7 @@ export class Notifications {
   readonly #closed = new AbortController();
   readonly #views = new Set<View>();
   readonly #leases = new Map<string, Settlement>();
-  readonly #running = new Map<string, string>();
+  readonly #running = new Map<string, { lease: string; tasks: Tasks }>();
   readonly #seen = new WeakMap<Handler, Set<string>>();
   #request: AbortController | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -195,22 +196,22 @@ export class Notifications {
     const id = message.deliveryId;
     // The same delivery can get another lease if the tab slept during a callback. Only settle the current one.
     const previous = this.#running.get(id);
-    if (previous) this.#leases.delete(previous);
-    this.#running.set(id, lease);
+    if (previous) this.#leases.delete(previous.lease);
+    const tasks = previous?.tasks ?? new Map();
+    this.#running.set(id, { lease, tasks });
     this.#leases.set(lease, value);
-    if (previous) return;
-    void this.#deliver(message, value.expired).then(success => {
-      const current = this.#running.get(id)!;
+    void this.#deliver(message, value.expired, tasks).then(success => {
+      if (this.#running.get(id)?.lease !== lease) return;
       this.#running.delete(id);
-      const pending = this.#leases.get(current);
+      const pending = this.#leases.get(lease);
       if (!pending) return this.#schedule();
-      this.#leases.set(current, { ...pending, action: success ? 'acknowledge' : 'release', due: 0 });
+      this.#leases.set(lease, { ...pending, action: success ? 'acknowledge' : 'release', due: 0 });
       if (!success) this.#next = Math.min(this.#next, performance.now() + times.poll);
       this.#schedule();
     });
   }
 
-  async #deliver(message: Message & { deliveryId: string }, expired: () => boolean): Promise<boolean> {
+  async #deliver(message: Message & { deliveryId: string }, expired: () => boolean, tasks: Tasks): Promise<boolean> {
     const { type, scope, key, deliveryId } = message;
     let complete = true;
     const owners = () => {
@@ -229,7 +230,7 @@ export class Notifications {
       return current;
     };
 
-    const results = await Promise.all([...owners()].map(async ([handler, signal]) => {
+    const run = async (handler: Handler, signal: AbortSignal) => {
       let seen = this.#seen.get(handler);
       if (!seen) this.#seen.set(handler, seen = new Set());
       if (seen.has(deliveryId)) return true;
@@ -259,6 +260,15 @@ export class Notifications {
       if (seen.size >= 256) seen.delete(seen.values().next().value!);
       seen.add(deliveryId);
       return true;
+    };
+    // On reclaim, include newly mounted handlers and share work still running for the old lease.
+    const results = await Promise.all([...owners()].map(([handler, signal]) => {
+      let task = tasks.get(handler);
+      if (!task) {
+        task = run(handler, signal).finally(() => tasks.delete(handler));
+        tasks.set(handler, task);
+      }
+      return task;
     }));
     return complete && results.length > 0 && results.every(Boolean);
   }

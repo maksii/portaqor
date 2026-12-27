@@ -219,6 +219,24 @@ test('async message failures are reported without delaying the next event or ano
   assert.deepEqual(reported, [first, second]);
 });
 
+test('a throwing error handler cannot lose a refresh queued during a failed read', async () => {
+  const error = new Error('render');
+  let fail!: () => void, reads = 0, shown = 0;
+  const view = connect().mount(form, {
+    async read() {
+      if (++reads === 1) await new Promise<void>((_, reject) => { fail = () => reject(new Error('offline')); });
+      return reads;
+    },
+    onError() { throw error; },
+    onData(value) { shown = value; },
+  });
+  await until(() => reads === 1);
+  view.refresh();
+  fail();
+  await until(() => shown === 2);
+  assert.deepEqual(reported, [error]);
+});
+
 test('async render failures reach onError and errors from that handler are reported once', async () => {
   const render = new Error('render'), read = new Error('read'), handler = new Error('handler');
   const errors: unknown[] = [];

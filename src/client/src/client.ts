@@ -68,13 +68,13 @@ export class Client extends EventTarget {
     super();
     const { clientId, tokenProvider, sessionScope } = options;
     if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
-      throw new PortaqorError('invalid', 'Supply a portal client ID or omit it for visitors.');
+      throw new PortaqorError('invalid', 'Invalid portal client ID.');
     }
     if (sessionScope !== undefined && (typeof sessionScope !== 'string' || !sessionScope.trim())) {
-      throw new PortaqorError('invalid', 'A session scope must be a non-empty string.');
+      throw new PortaqorError('invalid', 'Use a nonempty session scope.');
     }
     if (tokenProvider !== undefined && (!clientId || typeof tokenProvider !== 'function')) {
-      throw new PortaqorError('invalid', 'A token provider requires the portal client ID.');
+      throw new PortaqorError('invalid', 'A token provider needs a client ID.');
     }
     const base = baseAddress(options);
     const information = informationHeader(options.information);
@@ -138,10 +138,10 @@ export class Client extends EventTarget {
     limits.signal?.throwIfAborted();
     this.#transport.validateKey(key);
     const request: Request = { path: `/jobs/${checkName(type)}`, json: encodeInput(input ?? {}), key, file };
-    const save = remember === undefined ? undefined : this.#saved.starting(remember, key);
-    let start: { type: string; key: string } | undefined;
+    const save = remember === undefined ? undefined : this.#saved.starting(remember, key ? { type, key } : undefined);
+    let refused: (() => void) | undefined;
     if (save) request.sending = key => {
-      start = save(undefined, { type, key });
+      refused = save(undefined, { type, key });
     };
     let job: Job<TResult> | undefined;
     try {
@@ -151,9 +151,9 @@ export class Client extends EventTarget {
       });
       return job;
     } catch (error) {
-      if (remember !== undefined && start && !request.uncertain && !limits.signal?.aborted && error instanceof PortaqorError &&
-          [400, 401, 403, 413, 415, 422].includes(error.status)) {
-        this.#saved.resolved(remember, start);
+      if (!request.uncertain && !limits.signal?.aborted && error instanceof PortaqorError &&
+          [400, 401, 403, 413, 415, 422, 429].includes(error.status)) {
+        refused?.();
       }
       throw error;
     } finally {
@@ -214,7 +214,7 @@ export class Client extends EventTarget {
   async jobs(options: CallOptions = {}): Promise<JobState[]> {
     const { items } = await this.#call({ path: '/jobs' }, options, readRecord);
     if (!Array.isArray(items) || !items.every(isJobState)) {
-      throw new PortaqorError('failed', 'The answer is not a list of jobs.');
+      throw new PortaqorError('failed', 'Expected a job list.');
     }
     return items;
   }
@@ -226,22 +226,22 @@ export class Client extends EventTarget {
     }
     const jobs = (topics.jobs ?? []).map(job => (typeof job === 'string' ? this.job(job) : job));
     if (jobs.some(job => !(job instanceof Job) || !job.belongsTo(this))) {
-      throw new PortaqorError('invalid', 'Use a job of this client.');
+      throw new PortaqorError('invalid', 'Job belongs to another client.');
     }
     const scopes = (topics.scopes ?? []).map(({ name, key }): Scope => ({ name: checkName(name), key: String(key) }));
     const visitorJob = jobs.find(job => job.key !== undefined);
     const key = visitorJob?.key;
     const types = topics.notifications ?? [];
     if (!Array.isArray(types) || (types.length && typeof handlers.onMessage !== 'function')) {
-      throw new PortaqorError('invalid', 'Notifications require message types and an onMessage handler.');
+      throw new PortaqorError('invalid', 'Supply notification types and onMessage.');
     }
     const notifications = [...new Set(types.map(checkName))];
     const messages = topics.messages === true || notifications.length > 0;
     if (jobs.length + scopes.length === 0 && !messages) {
-      throw new PortaqorError('invalid', 'There is nothing to follow.');
+      throw new PortaqorError('invalid', 'Nothing to follow.');
     }
     if ((key !== undefined || this.#visitor) && (key === undefined || jobs.length > 1 || scopes.length > 0 || messages)) {
-      throw new PortaqorError('invalid', 'A visitor follows one job with its key, and nothing else.');
+      throw new PortaqorError('invalid', 'Visitors need one job and its key.');
     }
     return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages, notifications);
   }
@@ -253,12 +253,12 @@ export class Client extends EventTarget {
 
   /** End this client's session and forget saved jobs. The host still signs the user out. */
   endSession(): void {
-    this.#lose(new PortaqorError('sign_in', 'The session has ended.', { status: 401 }), true);
+    this.#lose(new PortaqorError('sign_in', 'Session ended.', { status: 401 }), true);
   }
 
   /** Ends every call and subscription and removes all listeners. The client cannot be used afterwards. */
   close(): void {
-    this.#ended ??= new PortaqorError('closed', 'The client is closed.');
+    this.#ended ??= new PortaqorError('closed', 'Client closed.');
     this.#stop(this.#ended);
     this.#page.close();
     this.#tabs?.close();
@@ -382,7 +382,7 @@ function baseAddress({ url, site }: ClientOptions): string {
 /** Names become part of the address, so nothing else than a registered form may get there. */
 function checkName(name: string): string {
   if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
-    throw new PortaqorError('invalid', 'A name has 1 to 63 characters: a to z, 0 to 9, dots and hyphens.');
+    throw new PortaqorError('invalid', 'Invalid name. Use 1 to 63 characters from a-z, 0-9, . and -.');
   }
   return name;
 }
@@ -397,7 +397,7 @@ function informationHeader(information: ClientOptions['information']): string | 
     char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
   if (header.length > 2048) {
-    throw new PortaqorError('invalid', 'The additional information is longer than 2 KB.');
+    throw new PortaqorError('invalid', 'Information exceeds 2 KB.');
   }
   return header;
 }

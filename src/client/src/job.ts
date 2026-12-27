@@ -39,7 +39,7 @@ export class Job<TResult = unknown> {
   /** @internal */
   constructor(client: Client, call: JobCall, id: string, key: string | undefined) {
     if (typeof id !== 'string' || !jobId.test(id)) {
-      throw new PortaqorError('invalid', 'This is not a job ID.');
+      throw new PortaqorError('invalid', 'Invalid job ID.');
     }
     if (key !== undefined && !isJobKey(key)) {
       throw new PortaqorError('invalid', 'Invalid visitor job key.');
@@ -75,7 +75,7 @@ export class Job<TResult = unknown> {
       throw error;
     }
     if (!isJobState(state) || state.id !== this.id) {
-      throw new PortaqorError('failed', 'The answer is not the requested job.');
+      throw new PortaqorError('failed', 'Unexpected job.');
     }
     return state as JobState<TResult>;
   }
@@ -117,7 +117,7 @@ export class Job<TResult = unknown> {
           onRefused: () => {
             end();
             this.#refused();
-            reject(new PortaqorError('denied', 'This job cannot be followed.', { status: 403 }));
+            reject(new PortaqorError('denied', 'Cannot follow this job.', { status: 403 }));
           },
           onEnd: error => {
             end();

@@ -22,7 +22,7 @@ export async function readFile(response: Response): Promise<File> {
   if (!isFile(response)) {
     // Fails with `already_done` when an earlier attempt has done the work: a file is not kept for a repeated call.
     await readRecord(response);
-    throw new PortaqorError('failed', 'The operation returned no file.', { status: response.status });
+    throw new PortaqorError('failed', 'Expected a file.', { status: response.status });
   }
   const content = await response.blob();
   const name = fileName(response.headers.get('Content-Disposition') ?? '');

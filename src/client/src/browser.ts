@@ -244,7 +244,8 @@ export function followNotifications(
         return true;
       }
     } catch {
-      active.delete(id);
+      // The worker may already be displaying the notice when its promise times out.
+      if (active.delete(id) && item.registration) void dismiss(item.registration, new Set([id]));
       delete item.registration;
       // The worker may have delivered the click before the display promise settled.
       if (item.clicked || !allowed()) return false;

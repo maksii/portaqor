@@ -282,6 +282,26 @@ test('a replacement lease for work still running only acknowledges the latest at
   assert.deepEqual(actions('acknowledge'), [next.lease]);
 });
 
+test('a replacement lease waits for existing work and includes newly mounted handlers', async () => {
+  const first = make(), next = { ...first, lease: crypto.randomUUID() };
+  const pending = [first, next], gate = hold();
+  const client = connect();
+  const error = new Error('render');
+  let started = 0;
+  fake.onNotifications = call => reply(call.json.subscriptions ? pending.splice(0, 1) : []);
+  client.follow(topics, { async onMessage() { started++; await gate.promise; } });
+  await until(() => started);
+  client.mount(topics, { onMessage() { throw error; } });
+  await until(() => reported.length || started > 1);
+  assert.deepEqual(actions('release'), []);
+  gate.resolve();
+  await until(() => actions('release').length || actions('acknowledge').length);
+  assert.equal(started, 1);
+  assert.deepEqual(reported, [error]);
+  assert.deepEqual(actions('release'), [next.lease]);
+  assert.deepEqual(actions('acknowledge'), []);
+});
+
 test('a session ending during a claim cannot present or settle that notification', async () => {
   const gate = hold();
   fake.onNotifications = async () => { await gate.promise; return reply([make()]); };

@@ -39,7 +39,10 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
           const value = await orAborted(read(request), request);
           if (onData && (!dirty || followUp) && !request.aborted) observe(onData(value), onError, request);
         } catch (error) {
-          if (!request.aborted) observe((onError ?? reportError)(error));
+          if (!request.aborted) {
+            try { observe((onError ?? reportError)(error)); }
+            catch (failure) { reportError(failure); }
+          }
         }
         followUp = !request.aborted;
       }

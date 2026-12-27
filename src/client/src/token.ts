@@ -97,7 +97,7 @@ export class TokenSource {
   /** Everyone waiting shares the replacement if the page wakes or another tab changes accounts. */
   async #load(): Promise<string> {
     for (;;) {
-      if (!this.#hooks.mayRenew()) throw new PortaqorError('idle', 'No input for a long time.');
+      if (!this.#hooks.mayRenew()) throw new PortaqorError('idle', 'Session idle.');
       await this.#hooks.turn(this.#closed.signal);
       this.#closed.signal.throwIfAborted();
       const attempt = this.#attempt = new AbortController();
@@ -110,7 +110,7 @@ export class TokenSource {
         // A sleeping browser can suspend the abort timer for longer than the token's entire lifetime.
         if (since(started) >= times.tokenRequest || since(token.requested) >= token.lifetime) {
           this.#forceRefresh = true;
-          throw new PortaqorError('network', 'The token request took too long.');
+          throw new PortaqorError('network', 'Token request timed out.');
         }
         if (this.#user === undefined && this.#hint && this.#hint !== token.user) {
           // Pin the account the call started under, but confirm it before sending any work.
@@ -146,13 +146,13 @@ export class TokenSource {
       body = await response.text();
       signal.throwIfAborted();
     } catch {
-      throw new PortaqorError('network', 'The portal could not be reached.');
+      throw new PortaqorError('network', 'Portal unavailable.');
     }
 
     this.#closed.signal.throwIfAborted();
     // The order matters: a signed-out visitor also gets status 200.
     if (response.headers.has('X-Responded-JSON') || response.type === 'opaqueredirect') {
-      throw this.#lose(new PortaqorError('sign_in', 'Nobody is signed in to the portal.', { status: 401 }));
+      throw this.#lose(new PortaqorError('sign_in', 'Sign in to the portal.', { status: 401 }));
     }
     const { status } = response;
     const busy = status === 408 || status === 429;
@@ -161,7 +161,7 @@ export class TokenSource {
       if (refusal) throw refusal;
     }
     if (busy || status >= 500) {
-      throw new PortaqorError('network', 'The portal cannot answer.', { status, retryAfter: retryAfter(response) });
+      throw new PortaqorError('network', 'Portal unavailable.', { status, retryAfter: retryAfter(response) });
     }
     if (status !== 200 || !response.headers.get('Content-Type')?.toLowerCase().startsWith('application/jwt')) {
       throw wrongAnswer(status);
@@ -196,10 +196,10 @@ export class TokenSource {
       if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'unavailable' || error.code === 'network')) {
         throw new PortaqorError(error.code, error.code, { retryAfter: error.retryAfter, status: error.status });
       }
-      throw new PortaqorError('network', 'The token provider could not answer.');
+      throw new PortaqorError('network', 'Token provider unavailable.');
     }
     this.#closed.signal.throwIfAborted();
-    if (value === null) throw this.#lose(new PortaqorError('sign_in', 'The host session has ended.', { status: 401 }));
+    if (value === null) throw this.#lose(new PortaqorError('sign_in', 'Host session ended.', { status: 401 }));
     if (typeof value !== 'string') throw wrongAnswer(0);
     const { claims } = decode(value);
     const { sub, aud, exp } = claims;
@@ -214,7 +214,7 @@ export class TokenSource {
   #accept(token: Token): string {
     const { user } = token;
     if (this.#user !== undefined && this.#user !== user) {
-      throw this.#lose(new PortaqorError('other_user', 'Another user has signed in to the portal.', { status: 401 }));
+      throw this.#lose(new PortaqorError('other_user', 'Portal user changed.', { status: 401 }));
     }
     this.#token = token;
     if (!this.#signedIn) {
@@ -251,7 +251,7 @@ function portalRefusal(body: string, status: number): PortaqorError | undefined 
 }
 
 function wrongAnswer(status: number): PortaqorError {
-  return new PortaqorError('configuration', 'The portal gave an unexpected answer to the token request.', { status });
+  return new PortaqorError('configuration', 'Unexpected token response.', { status });
 }
 
 /** Reads the two JSON parts. The signature is for the server to check; the page only compares its own values. */

@@ -73,24 +73,26 @@ export class Transport {
     limits.signal?.throwIfAborted();
     this.validateKey(request.key, request.jobKey);
     const open = request.json !== undefined && request.key === undefined ? this.#takeKey(request) : undefined;
-    let settled = true;
+    let keep = false;
     try {
       request.key ??= open?.key;
       return await this.#repeat(request, limits, read);
     } catch (error) {
-      // Even after a lost response, outcome_unknown is final for this key.
-      const code = !limits.signal?.aborted && error instanceof PortaqorError ? error.code : undefined;
-      settled = code === 'outcome_unknown';
-      if (open && !request.sending) {
-        if (request.uncertain || !code || uncertainCodes.has(code)) {
+      if (open) {
+        const code = !limits.signal?.aborted && error instanceof PortaqorError ? error.code : undefined;
+        if (!request.sending && (request.uncertain || !code || uncertainCodes.has(code))) {
           open.uncertain = true;
         }
         request.uncertain = open.uncertain || open.running > 1;
+        // A rate limit keeps the key for a retry but cannot itself have started a job.
+        keep = code !== 'outcome_unknown' && (request.uncertain || code === 'limited');
       }
       throw error;
     } finally {
       if (open) {
-        this.#releaseKey(open, settled);
+        open.running--;
+        if (keep) open.touched = now();
+        else this.#open = this.#open.filter(other => other !== open);
       }
     }
   }
@@ -250,16 +252,6 @@ export class Transport {
     return call;
   }
 
-  #releaseKey(call: OpenCall, settled: boolean): void {
-    call.running--;
-    call.touched = now();
-    // A refusal says nothing about a sibling still running
-    // or interrupted, no matter which response arrived first.
-    if (settled || (!call.running && !call.uncertain)) {
-      this.#open = this.#open.filter(other => other !== call);
-    }
-  }
-
   /** A job lookup can confirm an earlier call whose answer never reached the page. */
   recovered(type: string, key: string): void {
     this.#open = this.#open.filter(other => other.key !== key || !other.id.startsWith(`/jobs/${type}\n`));
@@ -267,7 +259,7 @@ export class Transport {
 }
 
 /** After these, and after an abort, the work may be done or still to do. Only the same key tells the server so. */
-const uncertainCodes = new Set<string>(['network', 'in_progress', 'unavailable', 'limited']);
+const uncertainCodes = new Set<string>(['network', 'in_progress', 'unavailable']);
 
 /** A missing JSON string would turn a POST into a GET. */
 export function encodeInput(input: unknown): string {
@@ -277,7 +269,7 @@ export function encodeInput(input: unknown): string {
   } catch {
     // Cycles and bigint values cannot be sent as JSON either.
   }
-  throw new PortaqorError('invalid', 'The input cannot be sent as JSON.');
+  throw new PortaqorError('invalid', 'Invalid JSON input.');
 }
 
 export function isJobKey(value: unknown, visitor = true): value is string {
@@ -290,7 +282,7 @@ export function newKey(): string {
 }
 
 function unreachable(): PortaqorError {
-  return new PortaqorError('network', 'Portaqor could not be reached.');
+  return new PortaqorError('network', 'Portaqor unavailable.');
 }
 
 /** Milliseconds until the same request may be sent again, or undefined when it must not be repeated. */
@@ -313,7 +305,7 @@ export async function readResult(response: Response): Promise<unknown> {
   }
   if (!isJson(response)) {
     await response.body?.cancel();
-    throw new PortaqorError('failed', 'The answer is not JSON.', { status: response.status });
+    throw new PortaqorError('failed', 'Expected JSON.', { status: response.status });
   }
   // A body that breaks off throws here and counts as a lost connection.
   const result: unknown = JSON.parse(await response.text());

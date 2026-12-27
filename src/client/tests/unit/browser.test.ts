@@ -281,20 +281,48 @@ test('a slow host cannot trigger fallback or badging after cancellation', async 
   assert.equal(notices.length, 0);
 });
 
+test('a stalled worker that already displayed its notice is cleaned up before it settles', async t => {
+  const item = enqueue();
+  const timeout = AbortSignal.timeout;
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+    ms === 5000 && !deadline.signal.aborted ? deadline.signal : timeout(ms));
+  let visible: NotificationOptions | undefined;
+  const registration = {
+    active: {},
+    async showNotification(_title: string, options: NotificationOptions) {
+      visible = options;
+      await new Promise(() => {});
+    },
+    async getNotifications() {
+      return visible ? [{ ...visible, close() { visible = undefined; } }] : [];
+    },
+  };
+  Object.assign(navigator, { serviceWorker: Object.assign(new EventTarget(), { getRegistration: async () => registration }) });
+  followNotifications(connect(), topics, { describe, fallback: () => assert.fail() });
+  await until(() => visible);
+  deadline.abort();
+  await until(() => notices.length);
+  notices[0]!.dispatchEvent(new Event('show'));
+  await until(() => settled('acknowledge').length);
+  assert.deepEqual(settled('acknowledge'), [item.lease]);
+  assert.equal(visible, undefined);
+});
+
 test('a late worker cannot keep renewing a lease or leave a stale duplicate', async t => {
   const item = enqueue();
   const timeout = AbortSignal.timeout;
   t.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms === 5000 ? 20 : ms));
   let finish!: () => void;
   let closed = false;
-  let fields!: NotificationOptions;
+  let fields: NotificationOptions | undefined;
   const registration = {
     active: {},
     async showNotification(_title: string, options: NotificationOptions) {
-      fields = options;
       await new Promise<void>(resolve => { finish = resolve; });
+      fields = options;
     },
-    async getNotifications() { return [{ ...fields, close() { closed = true; } }]; },
+    async getNotifications() { return fields ? [{ ...fields, close() { closed = true; } }] : []; },
   };
   Object.assign(navigator, { serviceWorker: Object.assign(new EventTarget(), { getRegistration: async () => registration }) });
   followNotifications(connect(), topics, { describe, fallback: () => assert.fail() });

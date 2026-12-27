@@ -9,7 +9,8 @@ interface Start { type: string; key: string }
 interface Handle { id?: string; key?: string; start?: Start }
 
 // Clients in one document can share a tab store. Keep only the pending turns in memory, never the keys of visitor jobs.
-const pending = new WeakMap<object, Map<string, symbol>>();
+interface Turn { explicit: Start | undefined }
+const pending = new WeakMap<object, Map<string, Turn>>();
 
 /** A client keeps its own handles unless the page explicitly supplies tab storage. */
 export class SavedJobs {
@@ -31,15 +32,17 @@ export class SavedJobs {
 
   /**
    * Only the latest start may replace the slot, even if an earlier answer arrives last.
-   * Before dispatch, return only the new pending start that this call can clear on refusal.
+   * Before dispatch, return a cleanup function for a definitive refusal of this start.
    * Finish the turn with a job or release it without an answer.
    */
-  starting(name: string, explicitKey?: string): (job?: Job, start?: Start) => Start | undefined {
-    if (typeof name !== 'string') throw new PortaqorError('invalid', 'A saved job needs a name.');
-    this.#starting.get(name)?.();
-    const turn = Symbol();
+  starting(name: string, explicit?: Start): (job?: Job, start?: Start) => (() => void) | undefined {
+    if (typeof name !== 'string') throw new PortaqorError('invalid', 'Invalid job name.');
     const slot = JSON.stringify([this.#name, name]);
     const shared = this.#shared();
+    // Signed-in requests can overlap before either gets a token and writes the pending start.
+    const turn = { explicit: this.#visitor ? undefined : explicit };
+    const sibling = explicit && sameStart(shared?.get(slot)?.explicit, explicit);
+    this.#starting.get(name)?.();
     // A new user may replace the previous owner's slots. An older response must not reverse that switch.
     const previous = this.#visitor ? undefined : this.#load();
     shared?.set(slot, turn);
@@ -53,17 +56,19 @@ export class SavedJobs {
     this.#starting.set(name, release);
     return (job, start) => {
       if (start) {
-        if (!this.#storage || this.#blocked || shared?.get(slot) !== turn) return;
+        if (!shared || this.#blocked || shared.get(slot) !== turn) return;
       } else if (!release() || !job) return;
       const other = this.#load();
       if (other !== undefined && other !== previous) return;
       if (start) {
         // A refusal of a retry cannot settle a start that was already pending before this call.
         const handle = this.#jobs.get(name);
-        if (explicitKey && sameStart(handle?.start, start)) return;
+        if (explicit && sameStart(handle?.start, start)) return;
         this.#jobs.set(name, { ...handle, start });
         this.#save(false);
-        return start;
+        return () => {
+          if (!sibling && release()) this.resolved(name, start);
+        };
       }
       if (job) this.#confirm(name, job);
       return;
@@ -124,12 +129,12 @@ export class SavedJobs {
     }
   }
 
-  #shared(): Map<string, symbol> | undefined {
+  #shared(): Map<string, Turn> | undefined {
     if (!this.#storage || this.#blocked) return;
     try {
       // A store may have several accessors, or one accessor may wrap it afresh on each call.
       const store = this.#storage();
-      const slots = pending.get(store) ?? pending.get(this.#storage) ?? new Map<string, symbol>();
+      const slots = pending.get(store) ?? pending.get(this.#storage) ?? new Map<string, Turn>();
       pending.set(store, slots);
       pending.set(this.#storage, slots);
       return slots;
@@ -209,7 +214,7 @@ export class SavedJobs {
   }
 
   #warn(code: 'invalid' | 'unavailable'): void {
-    try { this.#onError?.(new PortaqorError(code, 'The saved jobs in this tab could not be used.')); }
+    try { this.#onError?.(new PortaqorError(code, 'Saved jobs unavailable in this tab.')); }
     catch (error) { reportError(error); }
   }
 }

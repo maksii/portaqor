@@ -491,3 +491,54 @@ test('a refused explicit retry after reload cannot discard the pending start for
   fake.onLookup = call => call.headers['idempotency-key'] === key ? { json: { id } } : { status: 204 };
   assert.equal((await retry.resumeJob('slot'))?.id, id);
 });
+
+test('a late refusal cannot discard an interrupted retry with the same explicit key', async () => {
+  const { jobStorage } = tab();
+  const first = connect({ jobStorage });
+  const retry = connect({ jobStorage });
+  const options = { remember: 'slot', key: crypto.randomUUID() };
+  fake.onStart = async () => {
+    if (fake.calls.length > 1) return { hang: true };
+    await until(() => fake.calls.length === 2);
+    return problem(403, 'denied');
+  };
+  const refused = assert.rejects(first.startJob('report', {}, options), { code: 'denied' });
+  await until(() => fake.calls.length === 1);
+  const interrupted = assert.rejects(retry.startJob('report', {}, options), { code: 'closed' });
+  await refused;
+  retry.close();
+  await interrupted;
+  const id = crypto.randomUUID();
+  fake.onLookup = call => call.headers['idempotency-key'] === options.key ? { json: { id } } : { status: 204 };
+  assert.equal((await connect({ jobStorage }).resumeJob('slot'))?.id, id);
+});
+
+test('a refused explicit duplicate during sign-in leaves its interrupted sibling recoverable', async () => {
+  const { jobStorage } = tab();
+  const page = connect({ jobStorage });
+  const key = crypto.randomUUID();
+  const start = () => page.startJob('report', {}, { remember: 'slot', key });
+  fake.onStart = () => fake.calls.length === 1 ? { hang: true } : problem(403, 'denied');
+  const interrupted = assert.rejects(start(), { code: 'closed' });
+  await assert.rejects(start(), { code: 'denied' });
+  page.close();
+  await interrupted;
+  const id = crypto.randomUUID();
+  fake.onLookup = call => call.headers['idempotency-key'] === key ? { json: { id } } : { status: 204 };
+  assert.equal((await connect({ jobStorage }).resumeJob('slot'))?.id, id);
+});
+
+test('a rate limit keeps the retry key but only an earlier lost answer needs recovery', async () => {
+  const { jobStorage } = tab();
+  const page = connect({ jobStorage });
+  const start = () => page.startJob('report', {}, { remember: 'slot' });
+  fake.onStart = () => fake.calls.length === 2 ? { drop: true } : problem(429, 'limited');
+  await assert.rejects(start(), { code: 'limited' });
+  assert.equal(await page.resumeJob('slot', () => assert.fail('the only start was rate limited')), undefined);
+  assert.equal(fake.calls.length, 1);
+  await assert.rejects(start(), { code: 'limited' });
+  assert.equal(new Set(fake.calls.map(call => call.headers['idempotency-key'])).size, 1);
+  const id = crypto.randomUUID();
+  fake.onLookup = () => ({ json: { id } });
+  assert.equal((await connect({ jobStorage }).resumeJob('slot'))?.id, id);
+});
