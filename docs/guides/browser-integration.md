@@ -28,6 +28,41 @@ By default, signed-in pages request their token at
 [`/_services/auth/token`](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#token-endpoint-details)
 on their own Power Pages origin. Importing the module in an app on another host does not give it a Power Pages session.
 
+## CDN or self-hosting
+
+Use the four files in [`cdn/`](../../cdn/README.md) from the **same revision**. Choose one format.
+
+| Page | Core | Optional [browser notifications](../../src/client/README.md#browser-notifications) |
+| --- | --- | --- |
+| Classic scripts | `client.classic.js` exposes `Portaqor` | `browser.classic.js` exposes `PortaqorBrowser` |
+| Native modules | Import from `client.js` | Import from `browser.js` |
+| Typed app with a bundler | Import from `@portaqor/client` | Import from `@portaqor/client/browser` |
+
+**Self-hosting.** Copy the selected files to your own origin. Give each revision a new directory or
+file name so cached pages keep working during upgrades. The client makes no requests to a CDN.
+For an offline deployment, host all the page scripts locally.
+
+**jsDelivr.** Check out the public Portaqor commit matching the server. Run this from the repository root.
+
+```bash
+node src/client/scripts/cdn.mjs --html
+```
+
+The command reads the committed files and prints [jsDelivr URLs](https://github.com/jsdelivr/jsdelivr#usage)
+pinned to that full commit ID. It needs no package install. An unpublished local commit has no public URL.
+Use a reviewed release commit for production. Development snapshots can be tested before a release.
+
+For classic scripts, copy the tags you need before your page script, keeping `defer` on all of them.
+Keep the generated [integrity and cross-origin attributes](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Subresource_Integrity).
+For modules, use the same absolute URLs in your imports as in the optional preload hints. When the page
+requires integrity checks on every script, prefer the classic tags or bundle the verified package locally.
+Allow the chosen script source in the page's content security policy. The API still needs its own
+`connect-src` entry. Choose self-hosting when the page cannot reach external scripts.
+
+The [hashes](../../cdn/integrity.json) refer to the CDN files, which omit the package's source map
+comments. Keep the scripts, URLs and hashes together when changing versions. No npm registry
+publication is required for these URLs.
+
 ## Plain Power Pages
 
 1. Upload the `.classic.js` file from `src/client/dist` and [case-form.js](../../samples/browser/case-form.js)

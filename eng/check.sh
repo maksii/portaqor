@@ -33,7 +33,8 @@ program() { echo "tests/$1/bin/Release/net11.0/$1$exe"; }
 client() { (cd src/client && npm run "$1"); }
 # The website, from the documentation: every link leads somewhere, every page has its place, nothing is loaded from elsewhere. site/README.md.
 site() { (cd site && npm ci --ignore-scripts --prefer-offline --no-audit --no-fund && npm test && npm run build); }
-prepare() { (cd src/client && npm ci --ignore-scripts --prefer-offline && npm run build && npm run pack:check); }
+prepare() { (cd src/client && npm ci --ignore-scripts --prefer-offline && npm run build &&
+  node scripts/cdn.mjs --check && npm run pack:check); }
 # CI makes a restore that differs from the lock files an error.
 build() { CI=true dotnet build Portaqor.slnx -c Release -m:8 --nologo; }
 # A file that only adds to another names in its first lines how the two are used: docker compose -f first.yml -f second.yml. It is checked

@@ -1,10 +1,13 @@
 # @portaqor/client
 
 The script that a Power Pages page uses to run operations, follow jobs, send and receive files and get live updates. One
-file under 15 KiB (gzip) without dependencies, for browsers of the last two years. It gets and renews the portal token,
+core file under 15 KiB (gzip) without dependencies, for browsers of the last two years. It gets and renews the portal token,
 keeps it in memory, and repeats a call only when that is safe.
 
 ## Add it to a portal
+
+Choose [self-hosted files or jsDelivr](../../docs/guides/browser-integration.md#cdn-or-self-hosting).
+The following steps use the package files.
 
 1. Use the module in `package/dist/` from the [release archive](https://github.com/maksii/portaqor/releases).
    Use its actual filename in the examples below. For this checkout, `npm ci && npm run build` produces
@@ -21,6 +24,8 @@ keeps it in memory, and repeats a call only when that is safe.
 | --- | --- |
 | `portaqor-client-1.1.0-rc.2.dev.js` | ES module: `import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js'` |
 | `portaqor-client-1.1.0-rc.2.dev.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
+| `portaqor-client-1.1.0-rc.2.dev.browser.js` | Optional module for [browser notifications](#browser-notifications) |
+| `portaqor-client-1.1.0-rc.2.dev.browser.classic.js` | Optional classic script with the same functions on `PortaqorBrowser` |
 | `types/` | TypeScript declarations |
 
 Load the classic script once. It leaves an existing `Portaqor` binding alone, including one created by
@@ -399,6 +404,69 @@ an effect in your application. If a browser stops after performing an action but
 another tab can receive the same ID. Each separate server send creates a new delivery.
 See the [case board](../../docs/guides/browser-integration.md#combine-independent-features-on-one-page)
 for a working example.
+
+## Browser notifications
+
+Use the optional browser helper on an HTTPS page with an existing signed-in client. The
+1.0.0 and 1.1.0-rc.2 releases predate this helper. The core works on its own. Loading either
+format of the helper leaves permission, service workers and app badges alone.
+
+On a classic page load the [two classic scripts](../../docs/guides/browser-integration.md#cdn-or-self-hosting)
+and use `const alerts = PortaqorBrowser;`. For a typed app use this import.
+
+```ts
+import * as alerts from '@portaqor/client/browser';
+```
+
+In either format, supply an Enable button and a status element. Here `client` is the same instance
+as the rest of the page, and `caseId` is the current record. The sample host registers `board.review`
+for one active tab. Use a single binding for each alert surface.
+
+```js
+const enable = document.getElementById('enable-alerts');
+const status = document.getElementById('alert-status');
+const reviews = alerts.followNotifications(client, {
+  scopes: [{ name: 'case', key: caseId }],
+  notifications: ['board.review'],
+}, {
+  describe: () => ({ title: 'Review requested', body: 'Open the case board for details.' }),
+  fallback: (_message, notice) => { status.textContent = notice.title; },
+  onClick: () => document.getElementById('review').focus(),
+});
+enable.hidden = alerts.browserCapabilities().notifications !== 'default';
+enable.addEventListener('click', async () => {
+  const result = await alerts.requestNotificationPermission();
+  if (reviews.signal.aborted) return;
+  enable.hidden = result !== 'default';
+  status.textContent = result === 'granted' ? 'Browser alerts enabled.' : 'Alerts stay on this page.';
+}, { signal: reviews.signal });
+```
+
+Call `reviews.close()` on unmount or pass a parent `signal`. The client shares the existing stream,
+uses the registered delivery policy and stops presenting messages when the session ends.
+Keep names, IDs and confidential text off lock screens. Use an opaque `messageKey` for replayable
+ordinary events. A one-active-tab message already has a `deliveryId`.
+
+- **Permission.** Call [requestNotificationPermission](https://developer.mozilla.org/en-US/docs/Web/API/Notifications_API/Using_the_Notifications_API)
+  directly from a user gesture. The helper checks the current permission on delivery. Unsupported,
+  dismissed or denied requests leave the in-page fallback available. A `native` function can check
+  your app's preference before using the OS.
+- **Display.** The helper looks for an active service worker, then tries a window notification.
+  Supply `fallback` for browsers or devices that cannot display one. Return a promise from asynchronous
+  presentation code so a leased notification waits for success. An acknowledgement records presentation
+  by the client, not a read receipt from the person.
+- **Worker clicks.** If the application owns a service worker, import `installNotificationClicks` from
+  `@portaqor/client/browser` in the worker bundle and call it once. In a classic worker, load a self-hosted
+  copy of `browser.classic.js` with `importScripts` and call `PortaqorBrowser.installNotificationClicks()`.
+  The worker routes clicks to the originating open page using an opaque ID. It never opens a URL.
+  The helper registers no worker and uses no push subscription. When all pages are closed, pending
+  `OneActiveTab` messages wait on the server until an eligible page returns or retention expires.
+- **Badges.** Pass `badge: true` to one owner of the app badge. The helper requests a dot on supporting
+  platforms. Click, close or `await reviews.clearBadge()` clears it. Badge availability and presentation
+  depend on the [browser and OS](https://developer.mozilla.org/en-US/docs/Web/API/Badging_API).
+- **Other capabilities.** Supply `present(message, notice, signal)` to use another supported browser
+  API or host bridge. Return `true` after handling a notification or `false` to try the standard display
+  path. A rejected promise reports a failed delivery. APIs that require a gesture still need a user action.
 
 ## Tabs, browsers and long absences
 

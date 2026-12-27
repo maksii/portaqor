@@ -115,7 +115,10 @@ The long tests run only when named: `bash eng/check.sh build outages-long` or `b
 
 1. Set `<Version>` in [Directory.Build.props](../Directory.Build.props) and write the release notes under a heading
    such as `## [1.2.3]` in [the change log](../CHANGELOG.md). GitHub shows this section with the image digest and verification instructions.
-2. Run `npm ci` and `npm run sync` in `site/`, then commit.
+2. Run `npm ci` and `npm run sync` in `site/`. Rebuild the [CDN files](../cdn/README.md) with
+   `cd src/client && npm ci && npm run build && node scripts/cdn.mjs --write` from the repository root.
+   Commit the version changes, scripts and integrity manifest together. The `client-build` check compares
+   the four CDN scripts and all hashes against a fresh build.
 3. Run `bash eng/check.sh --release`. CI also tests the upgrade from the pinned release.
 4. Push the tag `v1.2.3`. `release.yml` checks, builds, publishes the image to `ghcr.io`, makes a GitHub release and publishes the website.
 
