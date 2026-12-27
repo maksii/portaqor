@@ -21,8 +21,9 @@ keeps it in memory, and repeats a call only when that is safe.
 | `portaqor-client-1.1.0-rc.2.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
 | `types/` | TypeScript declarations |
 
-A new version has a new file name: upload it, change the pages, then remove the old file. The server accepts the current
-and the previous version.
+Upgrade all API instances before switching pages to the new script. Upload it under a new URL and keep the old URL
+available while cached pages still use it. Portaqor 1.1 accepts clients from the 1.1, 1.0 and 0.9 lines. Use the 1.1
+client for message-only subscriptions and the `onMessage` option of `job.finished`.
 
 ## Call an operation
 
@@ -52,7 +53,9 @@ In the examples, replace the address, the site and the operation names with your
       await portaqor.run('case.update', { caseId, title: form.elements.title.value });
       message.textContent = 'Saved.';
     } catch (error) {
-      message.textContent = `Not saved (${error.code}).`;
+      message.textContent = ['outcome_unknown', 'network', 'in_progress', 'unavailable'].includes(error.code)
+        ? 'Save unconfirmed. Check the case before trying again.'
+        : `Not saved (${error.code}).`;
     } finally {
       button.ariaDisabled = null;
     }
@@ -83,8 +86,10 @@ In the examples, replace the address, the site and the operation names with your
   `unavailable`, `limited`, `in_progress` or an abort. After an answer an equal call runs again, so block the button while
   a call runs.
 - `run` returns `undefined` when the work is done but its result is not kept. Read the record again.
-- `signal` stops waiting, not the work. `timeout` is 60 seconds without an answer; raise it for slow operations. A call
-  with a file has none.
+- Aborting `signal` rejects the call with the signal's reason. The server may still finish the work. The default
+  `timeout` is 60 seconds for calls without an upload. Uploads have no timeout by default.
+- For a retry delay over 30 seconds, the call rejects and `error.retryAfter` gives the delay in seconds.
+  Live subscriptions and automatic job reads wait for the full delay.
 - To continue the same work after a reload, pass `key: newKey()` and keep it.
 
 ## Jobs
@@ -153,19 +158,39 @@ opens only this job. To follow it after a reload, keep `job.id` and `job.key`, f
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const caseId = new URLSearchParams(location.search).get('id');
   let reads = 0;
+  const title = document.getElementById('title');
+  const status = document.getElementById('mode');
+  let mode;
+
+  function unavailable() {
+    ++reads;
+    title.textContent = '';
+    status.textContent = 'Case unavailable. Reload the page to try again.';
+  }
 
   async function read() {
     const mine = ++reads;
-    const found = await portaqor.run('case.read', { caseId });
-    // A newer read may have answered already.
-    if (mine === reads) document.getElementById('title').textContent = found.title;
+    try {
+      const found = await portaqor.run('case.read', { caseId });
+      // A newer read may have answered or the subscription may have ended.
+      if (mine !== reads) return;
+      title.textContent = found.title;
+      status.textContent = mode;
+    } catch {
+      if (mine === reads) unavailable();
+    }
   }
 
   portaqor.follow({ scopes: [{ name: 'case', key: caseId }] }, {
     onReady: read,
     onChanged: read,
     onReset: read,
-    onMode: mode => (document.getElementById('mode').textContent = mode),
+    onMode(next) {
+      mode = next;
+      status.textContent = next;
+    },
+    onRefused: unavailable,
+    onEnd: unavailable,
   });
 </script>
 ```
@@ -201,6 +226,7 @@ your backend that [tells the others](../../docs/guides/files.md#tell-other-pages
 <label>File to add <input type="file" id="file"></label>
 <button id="upload">Upload</button>
 <ul id="files"></ul>
+<p id="list-error" aria-live="polite"></p>
 <p id="message" role="status"></p>
 <script type="module">
   import { createClient, saveFile } from '/portaqor-client-1.1.0-rc.2.js';
@@ -209,19 +235,34 @@ your backend that [tells the others](../../docs/guides/files.md#tell-other-pages
   const recordId = new URLSearchParams(location.search).get('id');
   const upload = document.getElementById('upload');
   const message = document.getElementById('message');
+  const files = document.getElementById('files');
+  const listError = document.getElementById('list-error');
 
   let reads = 0;
 
+  function unavailable() {
+    ++reads;
+    files.replaceChildren();
+    listError.textContent = 'File list unavailable.';
+  }
+
   async function read() {
     const mine = ++reads;
-    const { items } = await portaqor.run('case.files.list', { recordId });
+    const result = await portaqor.run('case.files.list', { recordId }).catch(() => undefined);
     // A newer read may have answered already.
     if (mine !== reads) return;
-    document.getElementById('files').replaceChildren(...items.map(file => {
+    if (!result) return unavailable();
+    listError.textContent = '';
+    files.replaceChildren(...result.items.map(file => {
       const button = document.createElement('button');
       button.textContent = file.name;
-      button.addEventListener('click', async () =>
-        saveFile(await portaqor.download('case.files.download', { recordId, fileId: file.id })));
+      button.addEventListener('click', async () => {
+        try {
+          saveFile(await portaqor.download('case.files.download', { recordId, fileId: file.id }));
+        } catch (error) {
+          message.textContent = `Download failed (${error.code}).`;
+        }
+      });
       const item = document.createElement('li');
       item.append(button);
       return item;
@@ -237,7 +278,7 @@ your backend that [tells the others](../../docs/guides/files.md#tell-other-pages
       message.textContent = 'Uploaded.';
       // The upload is done, also when the others do not hear of it or the list cannot be read now.
       await portaqor.run('case.announce-files', { recordId }).catch(() => {});
-      await read().catch(() => {});
+      await read();
     } catch (error) {
       message.textContent = error.code === 'too_large' ? 'The file is too large.' : `Not uploaded (${error.code}).`;
     } finally {
@@ -246,7 +287,9 @@ your backend that [tells the others](../../docs/guides/files.md#tell-other-pages
   });
 
   // Reads at the start, after every announced change and after a gap.
-  portaqor.follow({ scopes: [{ name: 'case', key: recordId }] }, { onReady: read, onChanged: read, onReset: read });
+  portaqor.follow({ scopes: [{ name: 'case', key: recordId }] }, {
+    onReady: read, onChanged: read, onReset: read, onRefused: unavailable, onEnd: unavailable,
+  });
 </script>
 ```
 
@@ -255,7 +298,8 @@ your portal.
 
 ## Errors
 
-Every failed call rejects with a `PortaqorError`. Decide by `code`, and show texts with `textContent`.
+Calls reject with a `PortaqorError` unless you abort them with your own signal. Decide by `code`, and show texts
+with `textContent`.
 
 ```html
 <button id="close-case">Close the case</button>

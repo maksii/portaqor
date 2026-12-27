@@ -715,3 +715,46 @@ test('a page that follows again after a refused stream gets an answer of its own
   await until(() => ended.includes('invalid'));
   await until(() => again?.log.includes('ready'));
 });
+
+test('a malformed job event cannot hide a valid update with a lower version', async () => {
+  fake.jobs.set(job, { id: job, state: 'running', version: 1 });
+  const { log } = record(connect(), { jobs: [job] });
+  await until(() => log.includes('job running 1'));
+  fake.lastStream.send('job', { id: job, version: 9 });
+  fake.lastStream.send('job', { id: job, state: 'running', version: 2 });
+  fake.lastStream.send('message', { type: 'done', data: {} });
+  await until(() => log.at(-1)?.startsWith('message'));
+  assert.deepEqual(log.filter(line => line.startsWith('job')), ['job running 1', 'job running 2']);
+});
+
+test('a final job notification keeps reading past incomplete or stale answers', async () => {
+  times.poll = 10;
+  fake.jobs.set(job, { id: job, state: 'running', version: 1 });
+  const { log } = record(connect(), { jobs: [job] });
+  await until(() => log.includes('job running 1'));
+  const answers = [{}, { id: job, state: 'running', version: 1 }, { id: job, state: 'succeeded', version: 2 }];
+  fake.onRead = () => ({ json: answers.shift() });
+  fake.lastStream.send('job', { id: job, state: 'succeeded', version: 2 });
+  await until(() => log.includes('job succeeded 2'));
+});
+
+test('a long Retry-After cannot overflow a job retry timer', async () => {
+  times.poll = 10;
+  fake.onRead = () => problem(429, 'limited', {}, { 'Retry-After': '3000000' });
+  record(connect(), { jobs: [job] });
+  await until(() => fake.callsTo(`jobs/${job}`).length > 0);
+  await wait(50);
+  assert.equal(fake.callsTo(`jobs/${job}`).length, 1);
+});
+
+test('closing the client from onEnd does not end the same subscription twice', async () => {
+  fake.onOpen = () => problem(400, 'invalid');
+  const client = connect();
+  const ended: string[] = [];
+  record(client, { scopes }, { onEnd: error => {
+    ended.push(error.code);
+    client.close();
+  } });
+  await until(() => ended.length > 0);
+  assert.deepEqual(ended, ['invalid']);
+});

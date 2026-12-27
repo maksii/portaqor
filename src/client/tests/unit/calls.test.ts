@@ -297,3 +297,45 @@ test('a closed client refuses everything and ends running calls', async () => {
   await assert.rejects(client.run('x'), fails('closed'));
   assert.throws(() => client.follow({ jobs: [ada] }, {}), fails('closed'));
 });
+
+test('an HTTP date in Retry-After uses the server clock and prevents an early retry', async () => {
+  fake.operations['x'] = () => problem(503, 'unavailable', {}, {
+    Date: 'Thu, 01 Jan 1970 00:00:00 GMT',
+    'Retry-After': 'Thu, 01 Jan 1970 00:01:00 GMT',
+  });
+  await assert.rejects(connect().run('x'), fails('unavailable', { retryAfter: 60 }));
+  assert.equal(fake.calls.length, 1);
+});
+
+test('an abort with a PortaqorError still retains the idempotency key', async () => {
+  const client = connect();
+  const controller = new AbortController();
+  const reason = new PortaqorError('closed');
+  fake.operations['x'] = () => {
+    controller.abort(reason);
+    return { hang: true };
+  };
+  await assert.rejects(client.run('x', {}, { signal: controller.signal }), reason);
+  fake.operations['x'] = () => ({ json: {} });
+  await client.run('x');
+  const keys = fake.callsTo('operations/x').map(call => call.headers['idempotency-key']);
+  assert.equal(keys[0], keys[1]);
+});
+
+test('unserializable inputs never change a POST to a GET', async () => {
+  const client = connect();
+  for (const input of [() => {}, Symbol(), { toJSON: () => undefined }, 1n]) {
+    await assert.rejects(client.run('x', input), fails('invalid'));
+  }
+  assert.equal(fake.calls.length, 0);
+});
+
+test('job reads reject malformed data and results from a different job', async () => {
+  const client = connect();
+  for (const json of [{ id: ada, state: 'running' }, { id: ada, version: 1 }, { id: crypto.randomUUID(), state: 'succeeded', version: 1 }]) {
+    fake.onRead = () => ({ json });
+    await assert.rejects(client.job(ada).state(), fails('failed'));
+  }
+  fake.onRead = () => ({ json: { items: [{}] } });
+  await assert.rejects(client.jobs(), fails('failed'));
+});

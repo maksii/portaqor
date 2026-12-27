@@ -147,6 +147,69 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task A_late_watch_cannot_extend_a_permission_or_skip_the_first_held_event()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = Open();
+        _time.Advance(LiveStreams.MostAge);
+        await DeliverAsync(1);
+        _streams.Apply(page.Receiver, Allowed(), _time.GetTimestamp());
+        await DeliverAsync(2);
+
+        Assert.Equal(["ready", "missed (1000, 0)-(1001, 1001)", "2"], await page.EventsAsync(3));
+    }
+
+    [Fact]
+    public async Task An_answer_that_arrives_after_its_own_deadline_cannot_release_held_events()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = Open();
+        var askedAt = _time.GetTimestamp();
+        Seconds(30);
+        await DeliverAsync(1);
+        _streams.Apply(page.Receiver, Allowed(), askedAt);
+        await DeliverAsync(2);
+        _streams.Apply(page.Receiver, Allowed(), _time.GetTimestamp());
+        await DeliverAsync(3);
+
+        Assert.Equal(["ready", "missed (1000, 0)-(1002, 1002)", "3"], await page.EventsAsync(3));
+    }
+
+    [Fact]
+    public async Task A_token_that_expires_during_the_first_check_allows_neither_replay_nor_live_events()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = NewPage(isFrozen: false);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], _time.GetUtcNow().AddSeconds(1));
+        await DeliverAsync(1);
+        _time.Advance(TimeSpan.FromSeconds(2));
+        page.Begin(stream, _streams.Begin(stream, Allowed(), Start.ToText(Mark), []));
+        await DeliverAsync(2);
+        _streams.Tick();
+
+        Assert.Equal($"id: {Start.ToText(Mark)}\nevent: ready\ndata: {{\"refused\":[]}}\n\nevent: end\ndata: {{\"reason\":\"time\"}}\n\n", await page.EndAsync(_streams));
+    }
+
+    [Fact]
+    public async Task Aborting_during_replay_stops_the_queue_before_the_next_live_event()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = NewPage(isFrozen: false);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], null);
+        await DeliverAsync(1);
+        var opening = _streams.Begin(stream, Allowed(), Start.ToText(Mark), []);
+        await DeliverAsync(2);
+        await stream.RunAsync(opening, (target, _) =>
+        {
+            target.TryAbort();
+            return Task.CompletedTask;
+        }, TestContext.Current.CancellationToken);
+
+        Assert.True(page.IsAborted);
+        Assert.DoesNotContain("event: message", page.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Whoever_opens_a_stream_while_events_arrive_gets_each_one_once()
     {
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);

@@ -47,6 +47,9 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
 
     private readonly Lock _lock = new();
     private readonly HashSet<LiveStream> _streams = [];
+    private readonly Dictionary<SiteRuntime, int> _bySite = [];
+    private readonly Dictionary<IPAddress, int> _byAddress = [];
+    private int _visitors;
     private readonly Dictionary<(SiteRuntime Site, string Originator), Receiver> _receivers = [];
     private readonly Dictionary<string, List<LiveStream>> _topics = new(StringComparer.Ordinal);
     private EventState? _state;
@@ -112,6 +115,13 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             var stream = new LiveStream(http, receiver, topics, visitor) { EndsAt = now + Ticks(lifetime), Beat = _streams.Count % BeatEvery };
             receiver.Streams.Add(stream);
             _streams.Add(stream);
+            _bySite[call.Site] = _bySite.GetValueOrDefault(call.Site) + 1;
+            if (visitor is not null)
+            {
+                _visitors++;
+                _byAddress[visitor] = _byAddress.GetValueOrDefault(visitor) + 1;
+            }
+
             LiveMetrics.Streams.Add(1, LiveMetrics.TagsOf(call.Site));
             return stream;
         }
@@ -135,7 +145,8 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             stream.Topics = [.. stream.Topics.Where(topic => answers[topic.Question].Answer is not ScopeAnswer.Refused)];
             foreach (var topic in stream.Topics) topic.HeldFrom = from;
             stream.HasBegun = true;
-            Apply(stream, answers, isFirst: true);
+            // The token may have expired while the rules ran. Leave the topics held until the watch ends the stream.
+            if (time.GetTimestamp() < stream.EndsAt) Apply(stream, answers, isFirst: true);
             if (isDelayed) Send(stream, Frame.Delayed);
             if (stream.Topics.Count == 0) End(stream, Frame.EndOfPermission);
             if (_isStopping) End(stream, Frame.EndForRestart);
@@ -156,6 +167,12 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             var receiver = stream.Receiver;
             receiver.Streams.Remove(stream);
             if (receiver.Streams.Count == 0) _receivers.Remove((receiver.Site, OriginatorText.Of(receiver.Originator, receiver.VisitorKeyHash)));
+            _bySite[receiver.Site]--;
+            if (stream.Visitor is { } visitor)
+            {
+                _visitors--;
+                if (--_byAddress[visitor] == 0) _byAddress.Remove(visitor);
+            }
         }
 
         LiveMetrics.Streams.Add(-1, LiveMetrics.TagsOf(stream.Receiver.Site));
@@ -195,10 +212,23 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             string mark;
             lock (_lock)
             {
+                var followers = _topics.GetValueOrDefault(stored.Topic);
+                if (followers is not null)
+                {
+                    // A late tick must not extend a grant. Hold removes this stream from the list and saves the position BEFORE this event.
+                    var now = time.GetTimestamp();
+                    for (var index = followers.Count - 1; index >= 0; index--)
+                    {
+                        var stream = followers[index];
+                        if (now >= stream.EndsAt) End(stream, Frame.EndOfTime);
+                        else if (time.GetElapsedTime(stream.Receiver.AnsweredAt, now) >= MostAge) Hold(stream);
+                    }
+                }
+
                 // Whoever follows the topic from now on gets this event from the database, or sees its effect in the current state.
                 _state = _state! with { Position = stored.Position };
                 mark = _state.Mark;
-                if (!_topics.TryGetValue(stored.Topic, out var followers)) continue;
+                if (followers is null or { Count: 0 }) continue;
                 receivers = stored.Kind is EventKinds.Others or EventKinds.Self
                     ? [.. followers.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact
                         && (stored.Kind == EventKinds.Self ? contact == sender : contact != sender))]
@@ -278,9 +308,17 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
         lock (_lock)
         {
             receiver.IsChecking = false;
+            var now = time.GetTimestamp();
+            if (time.GetElapsedTime(askedAt, now) >= MostAge)
+            {
+                Hold(receiver);
+                receiver.CheckAt = now;
+                return;
+            }
+
             receiver.AnsweredAt = askedAt;
-            if (IsOpen(answers)) receiver.CheckAt = time.GetTimestamp() + Ticks(CheckAgain);
-            foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun)) Apply(stream, answers, isFirst: false);
+            if (IsOpen(answers)) receiver.CheckAt = now + Ticks(CheckAgain);
+            foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun && now < stream.EndsAt)) Apply(stream, answers, isFirst: false);
         }
     }
 
@@ -301,23 +339,12 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
     private void ThrowIfFull(SiteRuntime site, IPAddress? visitor)
     {
         if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
-        // A busy site must leave places for the others. Below its share no signed-in caller needs a count.
+        // A busy site must leave places for the others. No opening scans the other streams under the shared lock.
         var siteLimit = sites.Sites.Count > 1 ? Share(75) : Limits.StreamsPerInstance;
-        if (visitor is null && _streams.Count < siteLimit) return;
-
-        var (ofSite, ofVisitors, ofAddress) = (0, 0, 0);
-        foreach (var stream in _streams)
-        {
-            if (stream.Receiver.Site == site) ofSite++;
-            if (stream.Visitor is null) continue;
-            ofVisitors++;
-            if (stream.Visitor.Equals(visitor)) ofAddress++;
-        }
-
-        if (ofSite >= siteLimit) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
+        if (_bySite.GetValueOrDefault(site) >= siteLimit) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
         if (visitor is null) return;
-        if (ofAddress >= Limits.StreamsPerVisitorAddress) throw Refuse(ErrorCode.Limited, "The address of the visitor has too many open streams.");
-        if (ofVisitors >= Share(settings.Limits.PublicCapacityPercent)) throw Refuse(ErrorCode.Unavailable, "Visitors have too many open streams.");
+        if (_byAddress.GetValueOrDefault(visitor) >= Limits.StreamsPerVisitorAddress) throw Refuse(ErrorCode.Limited, "The address of the visitor has too many open streams.");
+        if (_visitors >= Share(settings.Limits.PublicCapacityPercent)) throw Refuse(ErrorCode.Unavailable, "Visitors have too many open streams.");
 
         int Share(int percent) => Math.Max(1, (int)((long)Limits.StreamsPerInstance * percent / 100));
     }
@@ -363,12 +390,14 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
 
     private void Hold(Receiver receiver)
     {
-        foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun))
-        {
-            var isHeldNow = false;
-            foreach (var topic in stream.Topics) isHeldNow |= Hold(stream, topic);
-            if (isHeldNow) Send(stream, CatchUpOf(stream, [], _state!.Position));
-        }
+        foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun)) Hold(stream);
+    }
+
+    private void Hold(LiveStream stream)
+    {
+        var isHeldNow = false;
+        foreach (var topic in stream.Topics) isHeldNow |= Hold(stream, topic);
+        if (isHeldNow) Send(stream, CatchUpOf(stream, [], _state!.Position));
     }
 
     /// <summary>

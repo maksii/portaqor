@@ -62,7 +62,7 @@ export class Transport {
     try {
       return await this.#repeat({ ...request, key: request.key ?? open?.key }, limits, read);
     } catch (error) {
-      uncertain = !(error instanceof PortaqorError) || uncertainCodes.has(error.code);
+      uncertain = limits.signal?.aborted || !(error instanceof PortaqorError) || uncertainCodes.has(error.code);
       throw error;
     } finally {
       if (open) {
@@ -202,6 +202,17 @@ export class Transport {
 
 /** After these, and after an abort, the work may be done or still to do. Only the same key tells the server so. */
 const uncertainCodes = new Set<string>(['network', 'in_progress', 'unavailable', 'limited']);
+
+/** A missing JSON string would turn a POST into a GET. */
+export function encodeInput(input: unknown): string {
+  try {
+    const json = JSON.stringify(input);
+    if (json !== undefined) return json;
+  } catch {
+    // Cycles and bigint values cannot be sent as JSON either.
+  }
+  throw new PortaqorError('invalid', 'The input cannot be sent as JSON.');
+}
 
 /** A new idempotency key: 32 random bytes, as public visitors need them. */
 export function newKey(): string {

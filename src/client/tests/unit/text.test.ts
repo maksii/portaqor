@@ -35,3 +35,10 @@ test('events are found wherever the text is cut', () => {
     assert.deepEqual([...parser.push(text.slice(0, cut)), ...parser.push(text.slice(cut))], expected, `cut at ${cut}`);
   }
 });
+
+test('a carriage return ends an event without waiting for more bytes', () => {
+  const parser = new EventParser();
+  assert.deepEqual(parser.push('event: ready\rdata: {}\r\r'), [{ event: 'ready', data: '{}', id: undefined }]);
+  assert.deepEqual(parser.push('\ndata: 1\r'), []);
+  assert.deepEqual(parser.push('\ndata: 2\r\r'), [{ event: '', data: '1\n2', id: undefined }]);
+});

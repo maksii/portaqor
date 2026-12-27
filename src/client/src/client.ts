@@ -1,12 +1,12 @@
 import { PortaqorError } from './errors.ts';
 import { readFile } from './files.ts';
-import { Job } from './job.ts';
+import { isJobState, Job } from './job.ts';
 import { Live } from './live.ts';
 import { Pace } from './pace.ts';
 import { PageWatch } from './page.ts';
 import { times } from './time.ts';
 import { TokenSource } from './token.ts';
-import { readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
+import { encodeInput, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
 import type {
   CallOptions,
   ClientOptions,
@@ -63,7 +63,7 @@ export class Client extends EventTarget {
     if (clientId !== undefined) {
       this.#tokens = new TokenSource(clientId, {
         mayRenew: () => this.#mayRenew(),
-        turn: () => this.#pace.turn('token'),
+        turn: signal => this.#pace.turn('token', signal),
         // The answer to the last token request can arrive after `close`.
         known: user => {
           if (!this.#ended) {
@@ -125,7 +125,10 @@ export class Client extends EventTarget {
   /** The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. */
   async jobs(options: CallOptions = {}): Promise<JobState[]> {
     const { items } = await this.#call({ path: '/jobs' }, options, readRecord);
-    return Array.isArray(items) ? (items as JobState[]) : [];
+    if (!Array.isArray(items) || !items.every(isJobState)) {
+      throw new PortaqorError('failed', 'The answer is not a list of jobs.');
+    }
+    return items;
   }
 
   /** Calls the handlers whenever something that is followed changes. All calls of one page share one connection. */
@@ -186,7 +189,7 @@ export class Client extends EventTarget {
     read: Read<T>,
     accept?: string,
   ): Promise<T> {
-    return this.#call({ path, json: JSON.stringify(input ?? {}), file, key, accept }, limits, read);
+    return this.#call({ path, json: encodeInput(input ?? {}), file, key, accept }, limits, read);
   }
 
   async #call<T>(request: Request, limits: CallOptions, read: Read<T>): Promise<T> {
@@ -216,13 +219,15 @@ export class Client extends EventTarget {
     if (other) {
       this.#ended = error;
     }
-    this.#stop(error);
+    // Queue the cross-tab check before an onEnd handler can close the channel.
     this.#tabs?.postMessage({ user: null });
+    this.#stop(error);
     this.dispatchEvent(new Event(other ? 'otheruser' : 'signedout'));
   }
 
   #stop(error: PortaqorError): void {
-    this.#tokens?.clear();
+    // Signing out already discarded the token. Only a permanent end cancels the shared renewal.
+    if (this.#ended) this.#tokens?.close();
     this.#transport.stop(error);
     // Taken out first: what a page follows from its `onEnd` gets a connection of its own.
     const lives = [...this.#lives.values()];

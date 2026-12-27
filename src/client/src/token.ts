@@ -1,4 +1,4 @@
-import { asRecord, PortaqorError } from './errors.ts';
+import { asRecord, isJson, PortaqorError, retryAfter } from './errors.ts';
 import { now, since, times, type Moment } from './time.ts';
 
 interface Token {
@@ -12,7 +12,7 @@ export interface TokenHooks {
   /** False when the user has been away for so long that the portal session must be left to end. */
   mayRenew(): boolean;
   /** Resolves when the portal may be asked again. */
-  turn(): Promise<void>;
+  turn(signal: AbortSignal): Promise<void>;
   /** The visitor became known for the first time. */
   known(user: string): void;
   /** The visitor is signed out, or is somebody else now. */
@@ -23,6 +23,7 @@ export interface TokenHooks {
 export class TokenSource {
   readonly #clientId: string;
   readonly #hooks: TokenHooks;
+  readonly #closed = new AbortController();
   #token: Token | undefined;
   #request: Promise<string> | undefined;
   #user: string | undefined;
@@ -48,7 +49,8 @@ export class TokenSource {
     }
   }
 
-  clear(): void {
+  close(): void {
+    this.#closed.abort();
     this.#token = undefined;
   }
 
@@ -72,7 +74,7 @@ export class TokenSource {
       return Promise.reject(new PortaqorError('idle', 'No input for a long time.'));
     }
     return (this.#request ??= this.#hooks
-      .turn()
+      .turn(this.#closed.signal)
       .then(() => this.#fetch())
       .finally(() => {
         this.#request = undefined;
@@ -80,6 +82,7 @@ export class TokenSource {
   }
 
   async #fetch(): Promise<string> {
+    this.#closed.signal.throwIfAborted();
     const state = randomText(15);
     const nonce = randomText(15);
     const requested = now();
@@ -94,30 +97,29 @@ export class TokenSource {
         redirect: 'manual',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
         body: new URLSearchParams({ client_id: this.#clientId, response_type: 'token', state, nonce }),
-        signal: AbortSignal.timeout(times.tokenRequest),
+        signal: AbortSignal.any([this.#closed.signal, AbortSignal.timeout(times.tokenRequest)]),
       });
       body = await response.text();
     } catch {
       throw new PortaqorError('network', 'The portal could not be reached.');
     }
 
+    this.#closed.signal.throwIfAborted();
     // The order matters: a signed-out visitor also gets status 200.
     if (response.headers.has('X-Responded-JSON') || response.type === 'opaqueredirect') {
       throw this.#lose(new PortaqorError('sign_in', 'Nobody is signed in to the portal.', { status: 401 }));
     }
-    // A busy or slow portal, also when it explains itself in JSON: nothing is wrong with the settings.
-    if (response.status === 408 || response.status === 429) {
-      throw new PortaqorError('network', 'The portal cannot answer.', { status: response.status });
+    const { status } = response;
+    const busy = status === 408 || status === 429;
+    if (!busy && isJson(response)) {
+      const refusal = portalRefusal(body, status);
+      if (refusal) throw refusal;
     }
-    const type = response.headers.get('Content-Type') ?? '';
-    if (type.startsWith('application/json')) {
-      throw portalRefusal(body, response.status);
+    if (busy || status >= 500) {
+      throw new PortaqorError('network', 'The portal cannot answer.', { status, retryAfter: retryAfter(response) });
     }
-    if (response.status >= 500) {
-      throw new PortaqorError('network', 'The portal cannot answer.', { status: response.status });
-    }
-    if (response.status !== 200 || !type.startsWith('application/jwt')) {
-      throw wrongAnswer(response.status);
+    if (status !== 200 || !response.headers.get('Content-Type')?.toLowerCase().startsWith('application/jwt')) {
+      throw wrongAnswer(status);
     }
     const value = body.trim();
     const { header, claims } = decode(value);
@@ -151,14 +153,16 @@ export class TokenSource {
   }
 }
 
-function portalRefusal(body: string, status: number): PortaqorError {
+function portalRefusal(body: string, status: number): PortaqorError | undefined {
   let refusal: Record<string, unknown> = {};
   try {
     refusal = asRecord(JSON.parse(body));
   } catch {
-    // The status alone still says that the portal refused the request.
+    // Fall back to the status.
   }
   const { ErrorId, CorrelationId } = refusal;
+  // A temporary 5xx from a proxy can also be JSON. Only an explicit portal error ends the subscription.
+  if (status >= 500 && typeof ErrorId !== 'string') return undefined;
   return new PortaqorError(
     'configuration',
     `The portal gives no token: ${typeof ErrorId === 'string' ? ErrorId : status}`,

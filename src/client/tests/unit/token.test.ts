@@ -282,3 +282,60 @@ for (const status of [408, 429]) {
     assert.equal(fake.tokenRequests.length, 2);
   });
 }
+
+test('closing the client cancels a queued portal request', async () => {
+  const client = connect();
+  const running = assert.rejects(client.run('x'), code('closed'));
+  client.close();
+  await running;
+  await wait(50);
+  assert.equal(fake.tokenRequests.length, 0);
+});
+
+test('the portal can ask callers to wait longer than a call retries', async () => {
+  fake.tokenAnswer = () => ({ status: 429, headers: { 'Retry-After': '60' } });
+  await assert.rejects(connect().run('x'), code('network', { retryAfter: 60 }));
+  assert.equal(fake.tokenRequests.length, 1);
+});
+
+test('a JSON 503 from the portal keeps the subscription and respects Retry-After', async () => {
+  const attempts: number[] = [];
+  fake.tokenAnswer = () => {
+    attempts.push(performance.now());
+    if (attempts.length === 1) return { status: 503, headers: { 'Retry-After': '1' }, json: { title: 'Busy' } };
+    return undefined;
+  };
+  const events: string[] = [];
+  connect().follow({ messages: true }, {
+    onReady: () => events.push('ready'),
+    onEnd: error => events.push(error.code),
+  });
+  await until(() => events.length > 0);
+  assert.deepEqual(events, ['ready']);
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[1]! - attempts[0]! >= 990);
+});
+
+test('an explicit token refusal still gives the portal reference on a server error', async () => {
+  fake.tokenAnswer = () => ({
+    status: 503,
+    headers: { 'Retry-After': '0' },
+    json: { ErrorId: 'PortalSTS0001', CorrelationId: 'c-1' },
+  });
+  await assert.rejects(connect().run('x'), code('configuration', { reference: 'c-1', message: 'The portal gives no token: PortalSTS0001' }));
+  assert.equal(fake.tokenRequests.length, 1);
+});
+
+for (const [user, error, event] of [[null, 'sign_in', 'signedout'], [bram, 'other_user', 'otheruser']] as const) {
+  test(`closing the client in onEnd still delivers ${event}`, async () => {
+    const client = connect();
+    const events = heard(client);
+    client.follow({ messages: true }, { onEnd: () => client.close() });
+    await until(() => fake.streams.length === 1);
+    fake.user = user;
+    fake.expireTokens();
+    await assert.rejects(client.run('x'), code(error));
+    assert.deepEqual(events, [event]);
+    await until(() => fake.lastStream.closed);
+  });
+}

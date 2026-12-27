@@ -81,12 +81,15 @@ internal sealed class LiveStream
     {
         // Ends the wait below. Handing the token to the wait itself would cost memory for every event.
         await using var gone = cancellationToken.UnsafeRegister(static stream => ((LiveStream)stream!).Close(), this);
+        if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
         foreach (var frame in opening) Write(frame);
         if (!await FlushAsync()) return;
         while (await _items.Reader.WaitToReadAsync(CancellationToken.None))
         {
             while (_items.Reader.TryRead(out var item))
             {
+                // Closing a channel still lets its reader drain the queue. An aborted replay must never advance the page past the gap.
+                if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
                 if (item is CatchUp missed)
                 {
                     // What was there before must not wait for the database.

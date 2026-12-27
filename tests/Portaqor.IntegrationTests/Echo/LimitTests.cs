@@ -85,6 +85,12 @@ public sealed class LimitTests(PostgresFixture postgres)
         Assert.Equal(5, await CountAsync(() => OpenAsync(world, Guid.CreateVersion7(), "partners"), 20));
         Assert.Equal(0, await CountAsync(() => OpenAsync(world, Guid.CreateVersion7(), "shop"), 20));
 
+        // A visitor on customers frees a place for its address, visitors, the site and the whole instance at once.
+        await streams[0].DisposeAsync();
+        streams.RemoveAt(0);
+        await Eventually.TrueAsync(() => world.First.Services.GetRequiredService<LiveStreams>().Count == 19);
+        Assert.Equal(1, await CountAsync(() => VisitAsync(world), 1));
+
         foreach (var stream in streams) await stream.DisposeAsync();
         await Eventually.TrueAsync(() => world.First.Services.GetRequiredService<LiveStreams>().Count == 0);
     }
@@ -97,6 +103,11 @@ public sealed class LimitTests(PostgresFixture postgres)
         for (var count = 0; count < 4; count++) streams.Add(await VisitAsync(world));
 
         Assert.Equal([200, 200, 200, 429], streams.Select(stream => (int)stream.Status));
+        await streams[0].DisposeAsync();
+        streams.RemoveAt(0);
+        await Eventually.TrueAsync(() => world.First.Services.GetRequiredService<LiveStreams>().Count == 2);
+        await using var again = await VisitAsync(world);
+        Assert.Equal(HttpStatusCode.OK, again.Status);
         await using var contact = await OpenAsync(world, _contact);
         Assert.Equal(HttpStatusCode.OK, contact.Status);
         foreach (var stream in streams) await stream.DisposeAsync();

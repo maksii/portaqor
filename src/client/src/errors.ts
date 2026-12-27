@@ -94,7 +94,6 @@ export async function readError(response: Response): Promise<PortaqorError> {
 
 export function problemError(problem: Record<string, unknown>, response: Response): PortaqorError {
   const { code, title, reference, errors } = problem;
-  const seconds = Number.parseInt(response.headers.get('Retry-After') ?? '', 10);
   return new PortaqorError(
     typeof code === 'string' ? code : (codeOfStatus[response.status] ?? 'failed'),
     typeof title === 'string' ? title : undefined,
@@ -102,9 +101,21 @@ export function problemError(problem: Record<string, unknown>, response: Respons
       status: response.status,
       reference: typeof reference === 'string' ? reference : undefined,
       fields: readFields(errors),
-      retryAfter: seconds >= 0 ? seconds : undefined,
+      retryAfter: retryAfter(response),
     },
   );
+}
+
+/** A delay in seconds or an HTTP date. Prefer the server's clock when the browser exposes it. */
+export function retryAfter(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After');
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) return Number(value);
+  if (!/^[a-z]{3}/i.test(value)) return undefined;
+  const target = Date.parse(value);
+  const server = Date.parse(response.headers.get('Date') ?? '');
+  const start = Number.isFinite(server) ? server : Date.now();
+  return Number.isFinite(target) ? Math.max(0, Math.ceil((target - start) / 1000)) : undefined;
 }
 
 function readFields(errors: unknown): Record<string, string[]> {

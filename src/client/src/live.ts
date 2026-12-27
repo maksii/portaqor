@@ -1,8 +1,8 @@
 import { asRecord, PortaqorError } from './errors.ts';
-import { isFinal } from './job.ts';
+import { isFinal, isJobState } from './job.ts';
 import { pause } from './pace.ts';
 import { EventParser, type StreamEvent } from './sse.ts';
-import { now, orAborted, since, sleep, times, type Moment } from './time.ts';
+import { now, orAborted, since, sleep, sleepUntil, times, type Moment } from './time.ts';
 import type { FollowHandlers, JobState, LiveMode, RefusedTopic, Scope, Subscription } from './types.ts';
 
 /** What the live connection needs from the client. */
@@ -38,7 +38,7 @@ interface Follower {
   /** Followed jobs with the newest state the page has seen. */
   jobs: Map<string, JobState | undefined>;
   /** One read loop per job. A refusal stops just that job, even while the subscription keeps receiving messages. */
-  reading: Map<string, { stop: AbortController; again: boolean }>;
+  reading: Map<string, { stop: AbortController; again: boolean; minimum: number }>;
   scopes: Map<string, Scope>;
   /** The page has been told to read the current state. */
   ready: boolean;
@@ -118,14 +118,15 @@ export class Live {
   end(error: PortaqorError): void {
     this.#host.ended();
     for (const follower of [...this.#followers]) {
-      tell(follower, 'onEnd', error);
-      this.#remove(follower);
+      this.#remove(follower, error);
     }
   }
 
-  #remove(follower: Follower): void {
+  #remove(follower: Follower, error?: PortaqorError): void {
+    // The handler may close the entire client and end this connection again.
+    if (!this.#followers.delete(follower)) return;
+    if (error) tell(follower, 'onEnd', error);
     follower.closed.abort();
-    this.#followers.delete(follower);
     if (this.#followers.size === 0) {
       // A page can follow again before this round unwinds, even from a handler. That starts a new visit.
       this.#position = null;
@@ -172,10 +173,7 @@ export class Live {
         if (this.#host.hidden()) {
           await this.#rest(signal);
         }
-        while (performance.now() < this.#retryAt) {
-          // Longer delays overflow a browser timer.
-          await sleep(Math.min(2_147_483_647, Math.ceil(this.#retryAt - performance.now())), signal);
-        }
+        if (this.#retryAt > performance.now()) await sleepUntil(this.#retryAt, signal);
         if (pollingSince && since(pollingSince) >= times.streamAgain) {
           pollingSince = undefined;
           silent = 0;
@@ -425,8 +423,8 @@ export class Live {
       const { jobs, scopes } = follower;
       const { id, scope, key } = data;
       const inScope = typeof scope === 'string' && typeof key === 'string' && scopes.has(scopeId({ name: scope, key }));
-      if (event === 'job' && typeof id === 'string' && jobs.has(id)) {
-        this.#jobEvent(follower, id, data as unknown as JobState);
+      if (event === 'job' && typeof id === 'string' && jobs.has(id) && isJobState(data)) {
+        this.#jobEvent(follower, id, data);
       } else if (event === 'changed' && inScope) {
         tell(follower, 'onChanged', { scope, key });
       } else if (event === 'state' && inScope) {
@@ -445,7 +443,7 @@ export class Live {
     }
     if (isFinal(state.state) || state.state === 'waiting') {
       // The event has no result and no name of the input.
-      void this.#readJob(follower, id);
+      void this.#readJob(follower, id, state.version);
     } else {
       this.#showJob(follower, id, { ...(seen?.type === undefined ? {} : { type: seen.type }), ...state });
     }
@@ -461,32 +459,40 @@ export class Live {
    * Repeats until it succeeds, because no further event comes when this was the last change of the job. Each job has at
    * most one such loop: the server can ask for a new read every few seconds, also while every read fails.
    */
-  async #readJob(follower: Follower, id: string): Promise<void> {
+  async #readJob(follower: Follower, id: string, minimum = 0): Promise<void> {
     const { reading, closed } = follower;
     const active = reading.get(id);
     if (active) {
       active.again = true;
+      active.minimum = Math.max(active.minimum, minimum);
       return;
     }
-    const read = { stop: new AbortController(), again: false };
+    const read = { stop: new AbortController(), again: false, minimum };
     reading.set(id, read);
     const signal = AbortSignal.any([closed.signal, read.stop.signal]);
     while (!signal.aborted) {
       read.again = false;
       try {
-        this.#showJob(follower, id, await this.#host.readJob(id, signal));
+        const state = await this.#host.readJob(id, signal);
+        // A final event may be the last one. An older read cannot complete that notification.
+        if (state.version < read.minimum) {
+          if (!read.again) await sleep(times.poll, signal);
+          continue;
+        }
+        this.#showJob(follower, id, state);
         // A read that was asked for meanwhile: the answer can be older than the question.
         if (!read.again) {
           break;
         }
       } catch (error) {
+        if (signal.aborted) break;
         if (error instanceof PortaqorError && error.code === 'denied') {
           this.#refuse({ job: id });
           break;
         }
         // Over the limit for calls, many jobs that are read again at once would stay over it.
         const told = error instanceof PortaqorError ? (error.retryAfter ?? 0) * 1000 : 0;
-        await sleep(Math.max(told, times.poll), signal).catch(() => undefined);
+        await sleepUntil(performance.now() + Math.max(told, times.poll), signal).catch(() => undefined);
       }
     }
     reading.delete(id);
