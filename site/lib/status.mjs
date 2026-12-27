@@ -21,7 +21,7 @@ export const marked = [
 ];
 
 function packageVersion(text, version) {
-  return text.replace(/("name": "@portaqor\/client",\s*"version": ")[^"]*/g, `$1${version}`);
+  return text.replace(/("name": "portaqor",\s*"version": ")[^"]*/g, `$1${version}`);
 }
 
 /** The names of the files of the browser client carry its version. */

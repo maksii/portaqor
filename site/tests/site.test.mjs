@@ -346,13 +346,15 @@ test('sync writes the exact npm version of Paqvilo into every document that name
 test('a reused Compose volume serves the package entry even when a previous client sorts last', () => {
   const module = 'portaqor-client-1.1.0-rc.2.dev.js';
   const previous = 'portaqor-client-1.1.0-rc.2.js';
-  const root = folder({
+  const volume = name => folder({
     [previous]: 'old flat volume',
-    'package.json': JSON.stringify({ name: '@portaqor/client', exports: { '.': { default: './dist/' + module } } }),
+    'package.json': JSON.stringify({ name, exports: { '.': { default: './dist/' + module } } }),
     ['dist/' + previous]: 'previous',
     ['dist/' + module]: 'current',
   });
+  const root = volume('portaqor');
   assert.equal(readClient(root), 'current');
+  assert.equal(readClient(volume('@portaqor/client')), 'current');
   assert.throws(() => readClient(path.join(root, 'dist')), /Several browser clients/);
   assert.equal(readClient(path.join(root, 'dist', previous)), 'previous');
   assert.equal(readClient(folder({ [previous]: 'release', 'portaqor-client-2.0.0.browser.js': 'helper' })), 'release');

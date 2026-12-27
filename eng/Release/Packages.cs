@@ -115,11 +115,13 @@ public static partial class Packages
             var (id, _) = Sbom.Identity(source, project);
             Sbom.Write(Sbom.ForProject(source, project, packages), lists, id);
         }
+        var client = Path.Combine(source, "src", "client");
+        var clientVersion = (string)JsonNode.Parse(File.ReadAllText(Path.Combine(client, "package.json")))!["version"]!;
         // NuGet.org and npmjs.com show these two files, and have nothing that their relative links lead to.
         foreach (var (folderOfReadme, version) in new[]
         {
             ("", Sbom.Identity(source, Sbom.PackableProjects(source)[0]).Version),
-            ("src/client", (string)JsonNode.Parse(File.ReadAllText(Path.Combine(source, "src", "client", "package.json")))!["version"]!),
+            ("src/client", clientVersion),
         })
         {
             var readme = Path.Combine(source, folderOfReadme, "README.md");
@@ -132,11 +134,12 @@ public static partial class Packages
         }
         foreach (var file in Directory.GetFiles(output, "*nupkg")) Normalize(file, time);
 
-        var client = Path.Combine(source, "src", "client");
         Repo.Run("npm", ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"], client).Success();
         Repo.Run("npm", ["run", "build"], client).Success();
         File.WriteAllText(Path.Combine(client, "dist", "portaqor-client.cdx.json"), Sbom.ForClient(client).ToJsonString(new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n");
         Repo.Run("npm", ["pack", "--pack-destination", output], client).Success();
+        // Keep the established GitHub release filename for scripts that download the client.
+        File.Move(Path.Combine(output, $"portaqor-{clientVersion}.tgz"), Path.Combine(output, $"portaqor-client-{clientVersion}.tgz"));
         return (source, output, commit);
     }
 

@@ -1,5 +1,5 @@
 {
-  "name": "@portaqor/client",
+  "name": "portaqor",
   "version": "1.1.0",
   "description": "Browser client for Portaqor, the backend framework for Microsoft Power Pages.",
   "license": "MIT",

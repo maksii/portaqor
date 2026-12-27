@@ -167,10 +167,14 @@ cosign verify ghcr.io/<owner>/<repository>:<version> \
 ### Push to NuGet.org and npm
 
 After a stable release, run [Publish packages](../.github/workflows/publish.yml) on `main`.
-Supply the release tag, such as `v1.1.0`, and choose `both`, `nuget` or `npm`. The job checks
+Supply the release tag and choose `both`, `nuget` or `npm`. The job checks
 the provenance of the five published archives against the tag, commit and release workflow.
 It publishes those files without rebuilding them or executing package scripts. Use a single
 registry to finish a partial release. Never reuse a version for different files.
+
+The signed GitHub archive for 1.1.0 still uses the original scoped name. For that version,
+install `portaqor@1.1.0` from npm. Do not push the old archive to npm. For newer releases
+the job checks the public name and version inside the archive before publishing.
 
 Set up trusted publishing once per repository.
 
@@ -179,8 +183,7 @@ Set up trusted publishing once per repository.
 2. In [NuGet.org trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing),
    select the package owner and allow publishing `Portaqor` and `Portaqor.Admin`.
 3. For [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), configure
-   `@portaqor/client` for GitHub Actions and allow direct publishing. If the package does
-   not exist yet, an owner of the scope must publish the first verified archive below.
+   the unscoped package `portaqor` for GitHub Actions and allow direct publishing.
 4. On both registries use the GitHub owner and repository of this project, workflow filename
    `publish.yml` and environment `registries`. No long-lived registry tokens are needed in GitHub.
 

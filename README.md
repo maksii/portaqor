@@ -13,6 +13,10 @@ Each operation checks [portal permissions or your own access rules](docs/guides/
 [Documentation](https://maksii.github.io/portaqor/) · [Build your first service](docs/guides/tutorial.md) ·
 [Connect your site](docs/guides/installation.md)
 
+Install [Portaqor](https://www.nuget.org/packages/Portaqor) and the optional
+[Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) from NuGet.org.
+For a bundled browser app, install [portaqor](https://www.npmjs.com/package/portaqor) with `npm install portaqor`.
+
 ## Try live updates locally
 
 Run the [sample service desk](docs/guides/try.md) from the repository root with Docker Compose.

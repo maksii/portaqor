@@ -1,4 +1,4 @@
-# @portaqor/client
+# portaqor
 
 The script that a Power Pages page uses to run operations, follow jobs, send and receive files and get live updates. One
 core file under 15 KiB (gzip) without dependencies, for browsers of the last two years. It gets and renews the portal token,
@@ -6,8 +6,9 @@ keeps it in memory, and repeats a call only when that is safe.
 
 ## Add it to a portal
 
-Choose [self-hosted files or jsDelivr](../../docs/guides/browser-integration.md#cdn-or-self-hosting).
-The following steps use the package files.
+For a bundled app, run `npm install portaqor` and import `createClient` from `portaqor`.
+For a plain page, choose [self-hosted files or jsDelivr](../../docs/guides/browser-integration.md#cdn-or-self-hosting).
+The following steps use self-hosted files.
 
 1. Use the module in `package/dist/` from the [release archive](https://github.com/maksii/portaqor/releases).
    Use its actual filename in the examples below. For this checkout, `npm ci && npm run build` produces
@@ -48,7 +49,7 @@ trusted integration to supply a Power Pages ID token for the current contact. An
 cannot identify a portal contact. Configure the app's origin as the site's `Origin` in Portaqor.
 
 ```ts
-import { createClient, type TokenRequest } from '@portaqor/client';
+import { createClient, type TokenRequest } from 'portaqor';
 
 // Your host implements this function and owns the sign-in flow.
 declare function getPortalToken(request: TokenRequest): Promise<string | null>;
@@ -72,7 +73,7 @@ It emits `signedout` and permanently closes the client. Create a new client afte
 
 Create one client per site in the page. The [plain JavaScript form](../../samples/browser/case-form.js) uses
 `Portaqor.createClient` from the classic script. A [typed component](../../samples/browser/case-editor.ts) imports the same API from
-`@portaqor/client`. Both versions manage token renewal, retries and a shared connection without a framework.
+`portaqor`. Both versions manage token renewal, retries and a shared connection without a framework.
 Pass the original row's `@version` to `save` with the edited title and description. Keep that version
 with the draft even when a live update brings in a newer row.
 
@@ -438,7 +439,7 @@ On a classic page load the [two classic scripts](../../docs/guides/browser-integ
 and use `const alerts = PortaqorBrowser;`. For a typed app use this import.
 
 ```ts
-import * as alerts from '@portaqor/client/browser';
+import * as alerts from 'portaqor/browser';
 ```
 
 In either format, supply an Enable button and a status element. Here `client` is the same instance
@@ -485,7 +486,7 @@ ordinary events. A one-active-tab message already has a `deliveryId`.
   presentation code so a leased notification waits for success. An acknowledgement records presentation
   by the client, not a read receipt from the person.
 - **Worker clicks.** If the application owns a service worker, import `installNotificationClicks` from
-  `@portaqor/client/browser` in the worker bundle and call it once. In a classic worker, load a self-hosted
+  `portaqor/browser` in the worker bundle and call it once. In a classic worker, load a self-hosted
   copy of `browser.classic.js` with `importScripts` and call `PortaqorBrowser.installNotificationClicks()`.
   The worker routes clicks to the originating open page using an opaque ID. It never opens a URL.
   The helper registers no worker and uses no push subscription. When all pages are closed, pending

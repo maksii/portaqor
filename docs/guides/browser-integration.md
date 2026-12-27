@@ -8,8 +8,11 @@ the editor, what to render and what happens to an unsaved draft.
 
 ## Get the matching client
 
-Use Portaqor 1.1.0 or later for `client.mount` and the matching sample host. Build the client and host
-from the same checkout. Run these commands in Bash from the repository root.
+Use Portaqor 1.1.0 or later for `client.mount` and the matching sample host. For a bundled app,
+run `npm install portaqor` or pin the version that matches your host with `npm install portaqor@1.1.0`.
+
+To test a local build, build the client and host from the same checkout. Run these commands
+in Bash from the repository root.
 
 ```bash
 repo="$(pwd -P)"
@@ -36,7 +39,7 @@ Use the four files in [`cdn/`](../../cdn/README.md) from the **same revision**. 
 | --- | --- | --- |
 | Classic scripts | `client.classic.js` exposes `Portaqor` | `browser.classic.js` exposes `PortaqorBrowser` |
 | Native modules | Import from `client.js` | Import from `browser.js` |
-| Typed app with a bundler | Import from `@portaqor/client` | Import from `@portaqor/client/browser` |
+| Typed app with a bundler | Import from `portaqor` | Import from `portaqor/browser` |
 
 **Self-hosting.** Copy the selected files to your own origin. Give each revision a new directory or
 file name so cached pages keep working during upgrades. The client makes no requests to a CDN.
@@ -99,7 +102,7 @@ Create one client in the app. Each component owns its view. The following exampl
 functions to display a snapshot, report an edit and clear the component after a failure.
 
 ```ts
-import { createClient } from '@portaqor/client';
+import { createClient } from 'portaqor';
 import { mountCase } from './case-editor.js';
 
 const client = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
@@ -142,7 +145,7 @@ Keep tokens out of URLs and storage. An app without a portal identity can call o
 your server exposes to visitors.
 
 ```ts
-import { createClient, type TokenRequest } from '@portaqor/client';
+import { createClient, type TokenRequest } from 'portaqor';
 
 export function connectApp(tokenForPortal: (request: TokenRequest) => Promise<string | null>) {
   return createClient({
@@ -178,7 +181,7 @@ can load `portaqor-client-<version>.browser.classic.js` before `case-board.js` a
 `data-browser-alerts` attribute to `<portaqor-case-board>`. In a typed app, pass the optional module.
 
 ```ts
-import * as alerts from '@portaqor/client/browser';
+import * as alerts from 'portaqor/browser';
 const unmount = mountBoard(hostElement, client, { caseId, orderId }, alerts);
 ```
 

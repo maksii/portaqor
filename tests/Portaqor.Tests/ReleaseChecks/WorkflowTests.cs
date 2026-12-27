@@ -41,6 +41,8 @@ public sealed partial class WorkflowTests
         var verify = publish.IndexOf("gh attestation verify", StringComparison.Ordinal);
         foreach (var command in new[] { "NuGet/login@", "dotnet nuget push", "npm publish" })
             Assert.InRange(verify, 0, publish.IndexOf(command, StringComparison.Ordinal) - 1);
+        var identity = publish.IndexOf(".name == \"portaqor\" and .version == $version", StringComparison.Ordinal);
+        Assert.InRange(identity, verify + 1, publish.IndexOf("NuGet/login@", StringComparison.Ordinal) - 1);
         Assert.Contains("--ignore-scripts --access public", publish, StringComparison.Ordinal);
     }
 

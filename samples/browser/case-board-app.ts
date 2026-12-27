@@ -1,7 +1,7 @@
-import type { Client } from '@portaqor/client';
+import type { Client } from 'portaqor';
 import './case-board.js';
 
-type Alerts = typeof import('@portaqor/client/browser');
+type Alerts = typeof import('portaqor/browser');
 type Board = HTMLElement & { connect(client: Client, alerts?: Alerts): void };
 
 /**
