@@ -28,8 +28,15 @@ internal static class SchemaVersion
     public static async Task<NpgsqlConnection> OpenCheckedAsync(IDatabase database, CancellationToken cancellationToken)
     {
         var connection = await database.OpenAsync(cancellationToken);
-        if (await FindProblemAsync(connection, cancellationToken) is not { } problem) return connection;
-        await connection.DisposeAsync();
-        throw new PortaqorException(ErrorCode.Failed, problem);
+        try
+        {
+            if (await FindProblemAsync(connection, cancellationToken) is { } problem) throw new PortaqorException(ErrorCode.Failed, problem);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
 }

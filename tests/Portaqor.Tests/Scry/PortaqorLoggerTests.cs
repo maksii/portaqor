@@ -7,6 +7,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using Portaqor.Calls;
 using Portaqor.Scry;
 using Portaqor.TestKit;
@@ -19,6 +20,29 @@ namespace Portaqor.Tests.Scry;
 public sealed class PortaqorLoggerTests
 {
     private const string Token = "Bearer abcdefghijkl0123456789";
+
+    [Fact]
+    public void Structured_fields_scopes_and_exception_messages_cannot_bypass_redaction()
+    {
+        var lines = new ConcurrentQueue<string>();
+        var logger = new RedactedLogger(new Capture(lines), new Redactor(TestModel.Create().Require().Settings));
+        using (logger.BeginScope("Calling with {ClientSecret}", "private-scope"))
+        {
+            logger.LogWarning("Cannot use {Password}", "private-password");
+            logger.LogWarning("Authorization: Bearer {Value}", "private-token");
+            var failure = new PostgresException("duplicate key (private-data)", "ERROR", "ERROR", "23505", tableName: "job");
+            logger.LogWarning(failure, "Insert failed");
+            logger.LogWarning(new AggregateException(failure), "Several inserts failed");
+            logger.LogWarning("Insert failed with {Error}", failure);
+            logger.Log(LogLevel.Warning, default, "", failure, (_, error) => error!.Message);
+            logger.Log(LogLevel.Warning, default, new Dictionary<string, string> { ["Password"] = "private-text" }, null, (values, _) => values["Password"]);
+            using (logger.BeginScope(new Dictionary<string, object?> { ["X-Api-Key"] = "private-key" })) { }
+        }
+
+        Assert.Equal(9, lines.Count);
+        Assert.All(lines, line => Assert.DoesNotContain("private-", line, StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.Contains("23505 job", StringComparison.Ordinal));
+    }
 
     [Fact]
     public async Task No_logger_of_portaqor_passes_a_secret_or_a_line_break_to_the_host()

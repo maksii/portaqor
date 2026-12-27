@@ -111,6 +111,47 @@ public sealed class MigratorTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_valid_index_left_before_recording_the_migration_is_accepted()
+    {
+        using var test = await CreateAsync();
+        await test.ExecuteAsync("DELETE FROM portaqor.schema_version WHERE version IN (3, 4)");
+
+        await RunAsync(test, Migration.All);
+
+        Assert.Equal((long)Migration.All.Count, await test.ScalarAsync("SELECT count(*) FROM portaqor.schema_version"));
+    }
+
+    [Theory]
+    [InlineData("CREATE INDEX refusal_calls ON portaqor.counter (hits)")]
+    [InlineData("CREATE INDEX refusal_calls ON portaqor.refusal_count (reason)")]
+    [InlineData("CREATE INDEX refusal_calls ON portaqor.refusal_count (calls) WHERE calls > 0")]
+    [InlineData("CREATE UNIQUE INDEX refusal_calls ON portaqor.refusal_count (calls)")]
+    public async Task A_different_index_with_the_same_name_does_not_count_as_an_upgrade(string statement)
+    {
+        using var test = await CreateAsync();
+        await test.ExecuteAsync(statement);
+        var next = WithNext("-- portaqor: no transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS refusal_calls ON portaqor.refusal_count (calls)");
+
+        var failure = await Assert.ThrowsAsync<PortaqorException>(() => RunAsync(test, next));
+
+        Assert.Contains("refusal_calls", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(Migration.Newest, await test.ScalarAsync("SELECT max(version) FROM portaqor.schema_version"));
+    }
+
+    [Fact]
+    public async Task An_upgrade_does_not_remove_an_unrelated_index_being_built()
+    {
+        using var test = await CreateAsync();
+        await test.ExecuteAsync("INSERT INTO portaqor.refusal_count SELECT now(), 'main', 'site', 'r' || i, 1 FROM generate_series(1, 2) i");
+        await Assert.ThrowsAsync<PostgresException>(() => test.ExecuteAsync("CREATE UNIQUE INDEX CONCURRENTLY other_calls ON portaqor.refusal_count (calls)"));
+
+        await RunAsync(test, WithNext("-- portaqor: no transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS refusal_calls ON portaqor.refusal_count (calls)"));
+
+        Assert.Equal(false, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('portaqor.other_calls')"));
+        Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('portaqor.refusal_calls')"));
+    }
+
+    [Fact]
     public async Task An_interrupted_index_is_built_again()
     {
         using var test = await CreateAsync();

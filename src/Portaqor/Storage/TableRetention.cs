@@ -13,7 +13,8 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
     [
         // Steps, inputs and the timeline go with the job.
         new(10, "job", "finished_at", TimeSpan.FromSeconds(10), settings => settings.Jobs),
-        new(11, "request_key", "created_at", TimeSpan.FromSeconds(10), settings => settings.RequestKeys),
+        // Retention can be shorter than a call. Its claim and audit intention must survive until it can finish.
+        new(11, "request_key", "created_at", TimeSpan.FromSeconds(10), settings => settings.RequestKeys, "(t.state <> 'started' OR t.deadline_at <= now())"),
         new(12, "incoming_event", "received_at", TimeSpan.FromMinutes(1), settings => settings.EventKeys),
         // The job reads the row on every try: one that is deleted earlier is a webhook that is never sent.
         new(13, "webhook_delivery", "created_at", TimeSpan.FromMinutes(1), settings => settings.Deliveries,
@@ -23,7 +24,7 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
         new(15, "log_entry", "at", TimeSpan.FromMinutes(1), settings => settings.Problems),
         new(16, "refusal_count", "hour", TimeSpan.FromHours(1), settings => settings.Problems),
         new(17, "schedule_run", "decided_at", TimeSpan.FromHours(1), settings => settings.Jobs),
-        new(18, "audit_entry", "intended_at", TimeSpan.FromMinutes(1), settings => settings.Audit),
+        new(18, "audit_entry", "intended_at", TimeSpan.FromMinutes(1), settings => settings.Audit, "(t.outcome IS NOT NULL OR t.due_at <= now())"),
         new(19, "counter", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
         new(20, "log_switch", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
         new(21, "staff_session", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),

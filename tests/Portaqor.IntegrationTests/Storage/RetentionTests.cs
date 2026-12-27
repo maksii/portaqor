@@ -57,6 +57,31 @@ public sealed class RetentionTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_short_retention_period_does_not_remove_an_active_claim_or_a_pending_audit()
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres), ("Portaqor:Retention:RequestKeys", "00:00:01"), ("Portaqor:Retention:Audit", "00:00:01"));
+        await SampleRows.InsertAsync(test, "main", Guid.NewGuid(), "x");
+        await test.ExecuteAsync("""
+            UPDATE portaqor.request_key SET created_at = now() - interval '1 minute', state = 'started', deadline_at = now() + interval '1 minute';
+            UPDATE portaqor.audit_entry SET intended_at = now() - interval '1 minute', due_at = now() + interval '1 minute'
+            """);
+
+        await Task(test, "request_key").RunBatchAsync(Token);
+        await Task(test, "audit_entry").RunBatchAsync(Token);
+        Assert.Equal(1L, await test.ScalarAsync("SELECT count(*) FROM portaqor.request_key"));
+        Assert.Equal(2L, await test.ScalarAsync("SELECT count(*) FROM portaqor.audit_entry"));
+
+        await test.ExecuteAsync("""
+            UPDATE portaqor.request_key SET deadline_at = now() - interval '1 second';
+            UPDATE portaqor.audit_entry SET due_at = now() - interval '1 second'
+            """);
+        await Task(test, "request_key").RunBatchAsync(Token);
+        await Task(test, "audit_entry").RunBatchAsync(Token);
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.request_key"));
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.audit_entry"));
+    }
+
+    [Fact]
     public async Task A_delivery_that_is_still_being_tried_stays_however_old_it_is()
     {
         using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres), ("Portaqor:Retention:Deliveries", "00:05:00"));

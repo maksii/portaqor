@@ -128,8 +128,8 @@ internal sealed partial class RequestJournal(JournalQueue queue, IRedactor redac
     private string? Reason(CallState call, Exception? error) => error switch
     {
         null => null,
-        PostgresException postgres => $"{nameof(PostgresException)} {DatabaseErrors.Describe(postgres)}",
-        _ when error is PortaqorException or PermanentJobException || call.IsDetailed => Line(error.Message),
+        PostgresException postgres => Line($"{nameof(PostgresException)} {DatabaseErrors.Describe(postgres)}"),
+        _ when error is PortaqorException or PermanentJobException || call.IsDetailed => Line(Redactor.ExceptionMessage(error)),
         _ => error.GetType().Name,
     };
 
