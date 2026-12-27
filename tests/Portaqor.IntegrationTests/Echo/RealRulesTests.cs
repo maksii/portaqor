@@ -22,6 +22,24 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     public sealed record Order(string Text);
 
     [Fact]
+    public async Task The_first_event_position_is_not_enough_while_an_environment_check_is_pending()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        var startup = product.Services.GetRequiredService<Hosting.StartupState>();
+        startup.Complete(product.Services.GetRequiredService<Configuration.SiteRegistry>().Environments);
+        var ready = EchoWorld.IsReadingAsync(product);
+        await using var early = await OpenAsync(product, _ada, _case);
+        Assert.Equal(System.Net.HttpStatusCode.ServiceUnavailable, early.Status);
+        Assert.False(ready.IsCompleted);
+
+        startup.Complete([]);
+        await ready;
+        await using var stream = await OpenAsync(product, _ada, _case);
+        await stream.UntilAsync("ready");
+        Assert.Equal("""{"refused":[]}""", stream.Events[0].Data);
+    }
+
+    [Fact]
     public async Task Only_the_contact_with_the_permission_follows_a_record()
     {
         await using var product = await StartAsync(TimeProvider.System);
@@ -218,7 +236,6 @@ public sealed class RealRulesTests(PostgresFixture postgres)
             Services = services => services.AddSingleton(time),
             Settings = new Dictionary<string, string?> { ["Portaqor:Live:SlowReader"] = "00:01:00", ["Portaqor:Live:StreamDuration"] = "00:30:00" },
         });
-        // Until the first position is known the answer is 503, and a real page tries again.
         await EchoWorld.IsReadingAsync(product);
         return product;
     }

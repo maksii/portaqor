@@ -76,6 +76,7 @@ public sealed class CheckedRowTests(PostgresFixture postgres)
     public async Task A_scope_with_another_rule_than_the_call_asks_its_own_rule_for_the_checked_row()
     {
         await using var product = await Product.StartAsync(postgres, Register, new ProductOptions { Prepare = Prepare });
+        await EchoWorld.IsReadingAsync(product);
         var portal = product.Site.Portal;
 
         async Task<(int Status, string Text)> Run(Guid? contact, string operation, object input)

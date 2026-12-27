@@ -186,7 +186,11 @@ internal sealed class EchoWorld : IAsyncDisposable
         return new ProductSite(name, dataverse, dataverse.Site(name, DataModel.Standard), portal);
     }
 
-    /// <summary>Waits until an instance can open streams.</summary>
-    public static Task IsReadingAsync(Product instance) =>
-        Eventually.TrueAsync(() => instance.Services.GetRequiredService<LiveStreams>().State is not null, TimeSpan.FromSeconds(30), "the first position");
+    /// <summary>The reader can have a position while pages still get 503 for an environment awaiting a startup retry.</summary>
+    public static Task IsReadingAsync(Product instance)
+    {
+        var startup = instance.Services.GetRequiredService<Hosting.StartupState>();
+        var streams = instance.Services.GetRequiredService<LiveStreams>();
+        return Eventually.TrueAsync(() => startup.IsAllChecked && streams.State is not null, TimeSpan.FromSeconds(30), "all environment checks and the first event position");
+    }
 }
