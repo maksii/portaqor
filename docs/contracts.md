@@ -290,6 +290,7 @@ the handler. **A caller rule alone leaves every row open to anyone who passes it
 | `Rule.Roles(names)` | Caller | A contact with one of these web roles on this site |
 | `Rule.SignedIn()` | Caller | Every signed-in, active contact |
 | `Rule.Systems()` | Caller | Registered systems and schedules |
+| `Rule.Callers("plugin", "reviews")` | Caller | Incoming systems with one of these exact names. Excludes schedules, contacts and visitors |
 | `Rule.Owner()` | Caller | Only for watching, cancelling and answering a job: who has started it and still passes its start rule |
 | `Rule.All(rules)` | Both | What every part allows |
 | `Rule.Any(rules)` | Both | What at least one part allows |
@@ -348,7 +349,9 @@ check one `Rule.Path(name)` or `Rule.Roles(names)`. Combine the resulting rule w
 Only an active contact reaches this evaluator. Jobs and live subscriptions check the contact again when they reauthorize.
 
 `AccessQuestion` gives you the contact in `Originator.ContactId`, the site, the requested privileges and the target.
-`WebRoles` lists role names for context. Use `Rule.Roles` to check a name because duplicate names are ambiguous.
+`WebRoles` and `Authorization.Roles` now omit ambiguous names. If active roles on the site differ only in case or
+surrounding spaces, none of those names count. `Rule.Roles` requires the exact name of a unique active role.
+Table permissions still use role IDs.
 `Advice` is null in ordinary custom rules. In an advised rule, `Advice.Rule` identifies the check and `Advice.Outcome`
 reports its result.
 
@@ -400,11 +403,44 @@ Mark non-column properties with `[JsonIgnore]`. With `Row`, read values by name 
 numbers, `Guid`, `RowReference`, `DateTimeOffset`, `DateOnly`, enums, and `int[]` for several choices. A date-and-time
 column takes a `DateTimeOffset`, a *Date only* column a `DateOnly`.
 
-An update is checked before and after the change. A change by somebody else in between ends the call as `conflict`.
+`context.Record.UpdateAsync` checks permission before and after the change. A change by somebody else in
+between ends the call as `conflict`.
 
 The contact's sign-in columns are not read or written, also not by `AsApplication`. Its `ExecuteAsync` and `GetTokenAsync`
 are limited only by the application user's security roles. Tables with web roles, permissions, invitations and site
 settings cannot be registered or joined. `systemuser` and `team` can only be joined, for the name.
+
+### Update a related row as the application
+
+Suppose a customer can request a review of a case they can read. Only staff can see its internal parent.
+The page sends the child's ID. The handler takes the parent from a lookup that only trusted staff can set
+and writes a fixed flag.
+
+```csharp
+p.Operation<Review, None>("case.review").OnRecord("smp_case", input => input.Id, Privilege.Read)
+    .Allow(Rule.Baseline()).Reads("smp_parentcaseid").RequireAudit()
+    .Handle(async (context, _, stop) =>
+    {
+        var row = await context.Record.ReadAsync<Row>(stop);
+        if (row.Get<Guid?>("smp_parentcaseid") is not { } parent)
+            throw new PortaqorException(ErrorCode.Denied, "This case has no internal parent.");
+        await context.AsApplication("request review of the linked internal case")
+            .UpdateAsync("smp_case", parent, new { smp_urgent = true }, stop);
+        return None.Value;
+    });
+
+public sealed record Review(Guid Id);
+```
+
+For your own authorization policy, replace `Rule.Baseline()` with [`Rule.Custom<Owner>()`](#custom-rules).
+The signed-in contact must still be active. Have the evaluator verify the contact's relationship to the
+requested case and grant only that ID. A rule or bot check can read through `question.AsApplication`.
+Dataverse writes, actions and token requests during a check throw `InvalidOperationException`.
+
+The application user needs permission to update the parent. This update uses its rights, so keep the table,
+target selection and changed fields under server control. Never accept a parent ID or a bag of changes
+from the page. The [working module and tests](../tests/Portaqor.IntegrationTests/Tether/ApplicationUpdateTests.cs)
+cover both rules, rejected requests and retries with the same idempotency key.
 
 ### Editing and deleting a case
 
@@ -533,7 +569,9 @@ p.Files("case.files", "smp_case")
 - `Can` takes `List`, `Download`, `Upload`, `Replace`, `Delete` or `All`.
 - Lists have 50 files a page, newest first. [Which notes are files](architecture.md#files).
 - Only the uploader can replace or delete a file.
-- To refresh other pages after a file change, [send an explicit notice](guides/files.md#tell-other-pages).
+- Optionally add [`AnnounceChanges("case")`](guides/files.md#tell-other-pages) to send a `changed` event for
+  the record after each successful upload, replacement or deletion. The scope must follow rows of this table
+  on every site where the files are available.
 - The extension must be accepted and, for common types, the first bytes must fit. Dataverse's limits also apply.
 - An `IFileScanner` in the host's services scans every upload. A refused file is `wrong_type`.
 - [Job](#jobs) files wait in PostgreSQL, or in your `ITemporaryFileStore`.
@@ -874,7 +912,8 @@ public sealed record Editing(Guid? Contact);
 | `Scope(name).OnRecord(table)` | One row for each key. The rule is asked with Read, for each receiver |
 | `Scope(name).WithoutRecord(reason)` | Your own keys: 1 to 64 letters, digits, `_` or `-`. A custom rule finds the key in `ScopeKey` |
 | `OnSites`, `SharedWith` | Where the scope exists, and other sites of the environment that also get its events |
-| `Message<T>(name, scopes)` | A message for these scopes. Without a scope it can go only to one contact. Each type once |
+| `Message<T>(name, scopes)` | A message for these scopes. Omit scopes to address signed-in contacts or web roles across the site. Register each type once |
+| `TrackPresence(includeContactIds: false)` | Opt a scope into distinct contact counts and discovery. Set the flag to true only if handlers need to list identities |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
 | `State<T>(name, scope, expiresAfter)` | Shared values that end by themselves after 1 second to 1 day |
 
@@ -886,11 +925,19 @@ public sealed record Editing(Guid? Contact);
 | `Live.SendToSelfAsync(scope, key, message)` | As `SendAsync`, limited to the sending contact's tabs that follow this key. Requires a contact |
 | `Live.BroadcastAsync(message)` | Sends a registered broadcast to all current streams of the sites of this call. Visitors cannot send |
 | `Live.SendToContactAsync(contactId, message)` | Sends a message to all open pages of one contact |
+| `Live.SendAsync(audience, message)` | Sends to signed-in contacts who match any contact ID or web role in a `LiveAudience` |
+| `Live.SendAsync(scope, key, audience, message)` | Restricts the audience to authorized subscribers of this key on the sending sites |
+| `Live.Presence.CountAsync(scope, key)` | Counts distinct contacts following this key on the current site |
+| `Live.Presence.ActiveAsync(scope, page)` | Lists active keys visible to the caller with a contact count for each |
+| `Live.Presence.ViewersAsync(scope, key, page)` | Lists contact IDs for an authorized key when identity tracking is explicitly enabled |
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
 | `State.TrySetAsync` | Sets an entry unless somebody else holds it. It informs people and does not protect data |
 
 A handler that runs for a contact reaches only keys that the scope's rule allows them. A message or value has at most
-64 KB, and messages can arrive twice.
+64 KB. Give a `LiveAudience` up to 64 exact role names and up to 256 contact IDs. Supply at least one recipient.
+The union selects a stream once even when both the contact and several roles match. Separate tabs each receive
+the notice. A replay or a second call can deliver it again. See [targeting](guides/live-updates.md),
+[active forms](guides/presence.md) and [browser integration](guides/browser-integration.md).
 
 ### Page opens and site notices
 
@@ -931,7 +978,9 @@ a reset or a later visit, read the current maintenance plan from an operation on
 ### Incoming calls
 
 An external system posts to `/v1/hooks/{caller}/{event}`. A credential authorizes all events registered
-for that caller. Use a separate caller for each system. See [integration examples](guides/integrations.md)
+for that caller. Use a separate caller and credential for each system. Reusing an API key, signing
+secret or OAuth client with the same issuer and audience grants access to both sets of events.
+See [integration examples](guides/integrations.md)
 and [caller settings](#callers).
 
 ```csharp
@@ -990,6 +1039,16 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
   ID, and a sender that signs each retry anew starts the handler again.
 - A signed message counts once for a caller, even when sent to two events.
 - Signatures with a time are refused after 5 minutes.
+- End an event registration with `Handle` for custom work or `Starts("order.review")` to queue a named job
+  with the event as input. Use `Starts("review", change => new Review(change.Row.Id))` to map the input.
+  Keep the mapping free of side effects. Portaqor checks the destination, input type, caller sites and
+  start rule at startup. The job must accept input without a file. The worker validates the mapped
+  value and evaluates the full job rule, including custom checks, for the original caller.
+- `Starts` saves the child job and the event's `queue` step together. The two jobs share a reference.
+  A `202` confirms receipt before either job runs. See the [order notification example](guides/integrations.md#order-changes).
+- A queued event remembers its `Starts` destination. If you change the job name or switch between
+  `Handle` and `Starts`, a worker with the changed registration denies pending events. Drain the queue
+  before changing a registration, or use a new event name and keep the old registration until it finishes.
 - `DataverseTableEvent("order.changed", "smp_order")` accepts row webhooks for one table. Use
   `DataverseEvent("order.changed")` to receive changes across tables. `DataverseChange` holds column names. Read the row to get current values.
 - `DataverseAction<T>("review", "smp_RequestReview")` receives an [unbound action](guides/integrations.md#custom-apis-and-plug-ins).
@@ -1297,8 +1356,8 @@ and `Portaqor:Services:erp:Key`. The browser calls your operation and never need
 | --- | --- | --- |
 | `KeyHashes` | | For `ApiKey`: `sha256:` and the SHA-256 of the key in hex. Never the key itself |
 | `Secrets` | Secret | For signatures. Standard Webhooks need `whsec_` and Base64 of 24 to 64 bytes |
-| `Issuer`, `Audience`, `ClientIds` | | For `OAuth`. All are required |
-| `TenantId` | From the issuer | For `OAuth` with Entra ID, when the issuer does not contain it |
+| `Issuer`, `Audience`, `ClientIds` | | For `OAuth`. All are required. Client IDs are case-sensitive except for GUIDs |
+| `TenantId` | From the issuer | For `OAuth` with Entra ID, when the issuer does not contain it. Case-sensitive except for GUIDs |
 | `PublicKeys` | From the issuer | For `OAuth` without access to the issuer |
 | `BodyKb` | 1024 | Largest body |
 | `PerMinute` | 6000 | Calls for each instance |
@@ -1417,8 +1476,8 @@ A condition compares one column of the table:
 | `TenantId`, `ClientId` | Required | App registration in Entra ID |
 | `ClientSecret`, or `Certificate:File` and `Certificate:KeyFile` | Secret | Exactly one of them |
 | `Authority` | Entra ID of the tenant | Another issuer, for tests |
-| `Scopes` | `openid`, `profile` | Requested at the sign-in |
-| `TelemetryUrl` | None | Link to your telemetry, with `{trace}` or `{reference}` |
+| `Scopes` | `openid`, `profile` | Requested at sign-in. Include `openid` for the ID token |
+| `TelemetryUrl` | None | Link to your telemetry, with `{trace}` or `{reference}`. Leave credentials out of the URL |
 | `AdminRoleId`, `ViewerRoleId` | Roles of Portaqor's solution | IDs of the Dataverse roles for staff, from the [solution](../deploy/dataverse-solution/README.md) |
 
 ## Commands and health
@@ -1515,6 +1574,10 @@ Content-Type: application/json
 Generate one `Idempotency-Key` for each intended change. If the connection drops, retry the **same request**
 with the same key, fields and file. A write can finish after the page disconnects. A fresh key would let
 the handler run again.
+
+For uploads, keep the same file name and bytes on a retry. Operations that read the full file and jobs
+registered with `Public` compare the file bytes. Renaming a file alone can return the original result.
+Other jobs also compare the stored file name and reject a different one with `key_reused`.
 
 Portaqor tracks a key per site, contact and operation for [24 hours by default](#database-limits-and-retention).
 For public visitors the random key itself distinguishes requests.

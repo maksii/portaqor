@@ -69,6 +69,10 @@ p.Schedule("weekday-report", "0 8 * * MON-FRI", "Europe/Berlin")
 public sealed record ReportDate(DateOnly Day);
 ```
 
+For a job that works on one record, include its ID in the scheduled input and use
+`OnRecord("smp_case", input => input.CaseId, Privilege.Read)`. The scheduler saves the row
+when it queues the job, before the worker runs any custom access checks.
+
 ### Missed runs
 
 Suppose the service stops before Monday's report and comes back on Tuesday. PostgreSQL checks the time
@@ -96,6 +100,45 @@ During an upgrade, only the active definition can start a manual run. A new defi
 expression and time zone keeps the next due time. The first site in [`OnSites`](../contracts.md#schedules)
 owns the schedule. Keep it first across deployments. Changing the owner creates a different schedule, so stop the
 old workers and finish outstanding runs before switching.
+
+### Notify case managers on a schedule
+
+This example sends a weekday reminder to the `Case Manager` and `Supervisor` web roles on the
+`customers` site. Use the exact web role names from your portal. A stream matching both roles receives
+one message. The page can use it to reload the contact's pending cases through an authorized operation.
+
+```csharp
+p.Message<CaseReminder>("case.deadline");
+p.Job<None, None>("case.remind")
+    .WithoutRecord("Remind managers to review upcoming deadlines.")
+    .Allow(Rule.Systems())
+    .OnSites("customers")
+    .Handle(async (context, _, cancel) =>
+    {
+        var audience = new LiveAudience(roles: ["Case Manager", "Supervisor"]);
+        await context.StepAsync("notify", (_, stop) => context.Live.SendAsync(
+            audience, new CaseReminder("Review upcoming case deadlines."), stop), cancel);
+        return None.Value;
+    });
+p.Schedule("case-reminders", "0 9 * * MON-FRI", "Europe/Berlin")
+    .OnSites("customers")
+    .Starts("case.remind", None.Value);
+
+public sealed record CaseReminder(string Text);
+```
+
+For a reminder about one person's pending work, use `new LiveAudience(contacts: [assigneeId])` with
+the contact ID from a trusted lookup. Combining roles and contacts reaches anyone matching either.
+Keep sensitive case details out of the notice. [Live updates](live-updates.md) reach connected streams
+and support short reconnects. Keep pending work in your application so the page can also load it on sign-in.
+
+Portaqor stores the message and any child jobs started in the same step together with the step result.
+A retry skips a saved step. A new scheduled occurrence or a manual run can send a new notice.
+
+For jobs started by [incoming events](integrations.md) or schedules, the job's first site must still
+belong to the caller or schedule. Each attempt uses only sites allowed both when the job was queued
+and by the current registrations. A child job can narrow that set with `OnSites`. Jobs stored before
+Portaqor recorded their sites use the current registrations.
 
 ## Write a safe handler
 

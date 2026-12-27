@@ -7,7 +7,8 @@ roles and table permissions allow. Declare the columns separately. Portaqor does
 
 1. Portaqor verifies the [Power Pages ID token](implicit-grant.md) and checks that the contact is active.
 2. The operation's rule must allow each required privilege. For example, changing a lookup also checks the linked rows.
-3. The handler can read or change only the permitted rows and declared columns.
+3. `context.Record`, `context.List` and `context.NewRecords` enforce the rule and declared columns.
+   A [separate application write](#write-a-row-the-contact-cannot-access-in-power-pages) requires explicit server code.
 
 A missing rule prevents startup. An unsupported check denies access. To diagnose a refusal, use the
 [reference from the error response](#why-a-call-was-denied).
@@ -20,10 +21,19 @@ A missing rule prevents startup. An unsupported check denies access. To diagnose
 | Access path | `Rule.Path(name)` | Rows reached from the contact through your tables |
 | Your code | `Rule.Custom<T>()` | Rows or callers your evaluator allows |
 | Your code with a permission check | `Rule.Advised<T>(rule)` | Your evaluator can keep the original filter, deny access or grant specific rows |
-| Caller | `Rule.Roles(...)`, `Rule.SignedIn()`, `Rule.Systems()` | Contacts with a web role, active signed-in contacts, systems and schedules |
+| Contact | `Rule.Roles(...)`, `Rule.SignedIn()` | Contacts with a web role, active signed-in contacts |
+| Incoming system | `Rule.Callers("orderflow")` | Only the named [incoming callers](integrations.md#order-changes), matched exactly |
+| Automation | `Rule.Systems()` | Registered systems and schedules |
 
 **A caller rule alone opens every row of the table.** Use `Rule.All` to require both a role and a row check.
 Use `Rule.Any` when either grant is sufficient. Run `check` to find open registrations.
+
+For a job started by an incoming event, combine `Rule.Callers("orderflow")` with `Rule.Custom<T>()` using
+`Rule.All` if your application must authorize the mapped job input. Check the authenticated caller in
+`question.Originator` and the target in `question.RecordId`. A contact ID in an event does not sign in that contact.
+
+When a list rule grants no rows, an operation can return an empty page. A job needs a grant to start.
+An authorized query can still return no matching records.
 
 ### Read a case with portal permissions
 
@@ -150,6 +160,56 @@ makes your code responsible for those IDs. To require both grants, use `Rule.All
 
 See the [reference](../contracts.md#rules) for every rule and [optional rule checks](../contracts.md#optional-rule-checks).
 
+### Write a row the contact cannot access in Power Pages
+
+Choose which row the operation authorizes.
+
+- **The contact may read a case, but only staff can see its parent.** Check the case with `Rule.Baseline()`.
+  Take the parent ID from a lookup that only trusted staff can set. Use
+  [`context.AsApplication(reason)` for the parent update](../contracts.md#update-a-related-row-as-the-application).
+  This uses the application user's rights. The handler must enforce the relationship and choose the table,
+  column and value itself. Never accept a second target ID from the page for this update.
+- **Your application decides who may act on the case itself.** Use `Rule.Custom<T>()` and `context.Record`.
+  Portaqor verifies the token and checks the active contact. Your evaluator can grant one specific write
+  without a Power Pages table permission. The operation's target and declared columns still apply.
+
+For example, a reviewer may flag a case for staff without reading its contents. The page supplies only a case ID.
+Configure the named service `reviews` to check the assignment for that site, contact and case.
+
+```csharp
+p.Operation<FlagCase, None>("case.flag")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Write)
+    .Allow(Rule.Custom<AssignedReviewer>())
+    .Writes("smp_urgent")
+    .RequireAudit()
+    .Handle(async (context, _, cancel) =>
+    {
+        await context.Record.UpdateAsync(new { smp_urgent = true }, cancel);
+        return None.Value;
+    });
+
+public sealed record FlagCase(Guid CaseId);
+public sealed record ReviewPermission(bool MayFlag);
+
+public sealed class AssignedReviewer : IAccessEvaluator
+{
+    public async Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancel)
+    {
+        if (question.Originator.ContactId is not { } contact || question.RecordId is not { } id
+            || question.Table != "smp_case" || question.Privilege != Privilege.Write)
+            return AccessAnswer.Deny("Only a single case write is supported.");
+
+        var grant = await question.Service("reviews").GetFromJsonAsync<ReviewPermission>(
+            $"assignments/{question.Site.Name}/{contact}/{id}", cancel);
+        return grant?.MayFlag == true ? AccessAnswer.AllowOnly(id) : AccessAnswer.Deny("No assignment.");
+    }
+}
+```
+
+Portaqor checks the grant again before writing. If the assignment has ended, the write fails. The application
+user needs the Dataverse rights to carry out the operation. Keep the evaluator read-only because it can run
+more than once.
+
 ## Access paths
 
 The `branch` path follows the contact's active `smp_access` rows to accounts, includes their descendants and
@@ -179,7 +239,10 @@ that Portaqor detects automatically. If authorization models differ, `Rule.Basel
 - [`Enhanced` (Microsoft preview)](https://learn.microsoft.com/en-us/power-pages/security/unify-pages-security-with-dataverse)
   also requires each row to pass the record filters Power Pages generates.
 
-Assign roles to contacts. Roles assigned to accounts don't count, and duplicate active role names are ambiguous.
+Assign roles to contacts. Roles assigned to accounts don't count. `Rule.Roles` matches names exactly.
+If two active roles on the site have the same name after ignoring case and surrounding spaces, neither name
+can authorize a call or receive a role notification. `WebRoles` and `Authorization.Roles` omit those names.
+Table permissions still use role IDs.
 Power Pages `Custom` table permissions require `Enhanced`. If a Custom permission query joins other tables, Portaqor
 refuses the baseline for that table. This restriction is separate from `Rule.Custom<T>()` in your code.
 

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Target a [live message](docs/guides/live-updates.md) to contacts, web roles or both, optionally on a specific
+  form. Count distinct viewers and find active forms across servers with [opt-in presence](docs/guides/presence.md).
+  File operations can announce changes on their record scope.
+- Mount a [Power Pages form or typed component](docs/guides/browser-integration.md) with subscription cleanup,
+  refresh on reconnect and duplicate handling. Signed-in jobs can resume from a caller-supplied store.
+- Map authenticated [incoming events](docs/guides/integrations.md) to jobs and restrict jobs to named callers.
+  Queued work keeps its original site limits. Review job, caller and schedule registrations before upgrading.
+- Apply migrations 0006 and 0007 before starting the new hosts. Use the updated contact export and erasure
+  tools after enabling audience targeting or presence, including during rollback.
+- Access checks refuse ambiguous web roles and prevent evaluators from writing or requesting application
+  tokens. See [permissions](docs/guides/permissions.md) for audited writes after approval.
 - Test rolling upgrades and rollback against the published 1.0.0 host and client in CI.
   The service accepts the current 1.1 and previous 1.0 client lines.
 - Existing jobs now require a matching target table when they resume. Staff sessions stay within their tenant

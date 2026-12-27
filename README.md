@@ -56,7 +56,12 @@ For a real site, [configure token issuance in Power Pages](https://learn.microso
 and [connect your service](docs/guides/installation.md) to Dataverse and PostgreSQL 16 or later.
 
 - [Run a background job](docs/guides/jobs.md) so an import can finish after the user closes the tab.
-- [Send live updates](docs/guides/live-updates.md) when someone changes a case.
+- [Notify contacts or web roles](docs/guides/live-updates.md#notify-contacts-and-web-roles) across the site
+  or on a specific form. A match through multiple roles delivers one notice per subscribed stream.
+- [Count viewers and find active forms](docs/guides/presence.md). Start with a
+  [plain JavaScript form or a typed component](docs/guides/browser-integration.md) that handles edits and refreshes.
+- [Authorize a server-side write](docs/guides/permissions.md#write-a-row-the-contact-cannot-access-in-power-pages)
+  when the contact can read the case but cannot update its parent.
 - [Attach files](docs/guides/files.md) to Dataverse records or [connect a Power Automate flow](docs/guides/integrations.md).
 - [Find a failed request](docs/guides/operations.md) on the staff page using the reference number the user saw.
 

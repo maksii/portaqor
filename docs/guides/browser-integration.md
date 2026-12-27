@@ -1,0 +1,131 @@
+# Connect a form to live updates
+
+Use the [plain Power Pages form](../../samples/browser/case-form.html) or the
+[typed component adapter](../../samples/browser/case-editor.ts) to edit a case, see how many people have
+it open and receive an edit notice. Both use the same [sample operations](../../samples/Sample.Host/Cases/CaseModule.cs).
+The client handles portal tokens, retries, subscriptions and reconnects. Your page decides when to open
+the editor, what to render and what happens to an unsaved draft.
+
+## Get the matching client
+
+These examples need `client.mount` and the matching sample host. The 1.0.0 and 1.1.0-rc.2 downloads
+predate them. Build the client and host from the same checkout. Run these commands in Bash from the repository root.
+
+```bash
+repo="$(pwd -P)"
+cd "$repo/src/client" &&
+npm ci &&
+npm run build &&
+archive=$(npm pack --silent) &&
+package="$PWD/$archive"
+```
+
+Keep this terminal open for the package installation below. You can [run the sample](try.md) to use the
+host and a simulated portal. For a real portal, set up [sign-in and API access](installation.md) and
+register your own operations and access rules. The sample expects the service desk's tables.
+
+By default, signed-in pages request their token at
+[`/_services/auth/token`](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#token-endpoint-details)
+on their own Power Pages origin. Importing the module in an app on another host does not give it a Power Pages session.
+
+## Plain Power Pages
+
+1. Upload the `.classic.js` file from `src/client/dist` and [case-form.js](../../samples/browser/case-form.js)
+   as [web files](installation.md#10-the-client-and-a-page-on-the-portal). Use versioned URLs for deployment.
+2. Copy [case-form.html](../../samples/browser/case-form.html) into a page outside any other form. Replace the
+   two script paths with your web file URLs, keeping the classic script first. Set `data-api` to your configured
+   backend. Set `data-case-id` to the HTML-escaped GUID of the record being edited. Configure the site and
+   client ID in `case-form.js`.
+3. Sign in and open **Edit case**. After a temporary read failure, **Retry** keeps the draft.
+   **Reload** discards your draft and reads the current values.
+   **Save** submits the version you started editing. If another contact edited the case, copy your draft
+   before reloading. Closing the editor ends its subscriptions and clears the fields.
+
+The form uses one client for its page. Each time it opens, it mounts a view and registers its event
+handlers with `view.signal`. Closing the view also removes those handlers, so reopening the form
+doesn't add another submit handler.
+
+## Typed JavaScript apps
+
+For a [Power Pages single-page application](https://learn.microsoft.com/power-pages/configure/create-code-sites)
+or another framework on the portal, install the archive in your app and copy the typed adapter. Replace
+the app path below. The example assumes an existing `src` directory.
+
+```bash
+cd /path/to/your-app &&
+npm install "$package" &&
+cp "$repo/samples/browser/case-editor.ts" src/
+```
+
+Create one client in the app. Each component owns its view. The following example uses your rendering
+functions to display a snapshot, report an edit and clear the component after a failure.
+
+```ts
+import { createClient } from '@portaqor/client';
+import { mountCase } from './case-editor.js';
+
+const client = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+
+function openCase(caseId: string) {
+  const view = mountCase(client, caseId, {
+    render: snapshot => showCase(snapshot),
+    edited: count => showNotice(`Case edited with ${count} viewing.`),
+    refreshFailed: () => showNotice('Refresh failed. Keep your draft and retry.'),
+    unavailable: () => clearCase(),
+  });
+  return view;
+}
+```
+
+- Mount when the component opens. Save the original snapshot's `version` with the draft. A later
+  `render` can update the viewer count without replacing a draft or its version.
+- On a temporary failure, keep the draft. Call `view.refresh()` from your retry button.
+- On submit, await `view.save({ title, description }, originalVersion)`. Disable editing until it settles.
+  Concurrent saves share the first promise. On `conflict`, let the person review the new data.
+  If a save is interrupted, check the case before submitting it again. The server may have completed it.
+- On unmount or a change of case, call `view.close()` and discard the old state. Check
+  `view.signal.aborted` before updating a component after an await. Close the shared client only when
+  tearing down the app. [Clear private data on sign-out](../../src/client/README.md#sign-out).
+
+### Power Apps code apps
+
+A [Power Apps code app](https://learn.microsoft.com/power-apps/developer/code-apps/overview) can use the
+same typed adapter. Signed-in operations require a trusted host integration that can supply a Power Pages
+ID token for the current contact. An Entra token for the app alone won't authenticate a portal contact.
+Configure the app's origin on the server and keep the Power Pages issuer and audience checks in place.
+
+If your host already provides that integration, pass its function as `tokenProvider` when you create the
+client. The function receives `clientId`, `signal` and `forceRefresh`. Honor cancellation and request
+a fresh token when asked. Return `null` for a signed-out user and throw for a temporary failure.
+Keep tokens out of URLs and storage. An app without a portal identity can call only the operations
+your server exposes to visitors.
+
+```ts
+import { createClient, type TokenRequest } from '@portaqor/client';
+
+export function connectApp(tokenForPortal: (request: TokenRequest) => Promise<string | null>) {
+  return createClient({
+    url: 'https://api.example.com', site: 'customers', clientId: 'portaqor',
+    tokenProvider: tokenForPortal,
+  });
+}
+```
+
+Pass this client to `mountCase` as above. When your host reports sign-out, call `client.endSession()`
+and clear the UI. Create a new client after the next sign-in.
+
+## How to verify it
+
+Open the same case as two authorized contacts. Each editor follows `case` for changes and `case-form`
+for [form presence](presence.md). Reload after both are connected. The count is a snapshot of distinct
+contacts. Two components for one contact still count as one. A list following only `case` doesn't count.
+
+Save a new title. The other editor receives a `case.edited` notice and reads the updated row under its
+own permissions. Both samples use the message's `eventId` to suppress replays within the view.
+Two edits with identical viewer counts have different IDs. Close the second form and reload the first
+after the presence count updates. The count should fall to one.
+
+The [browser tests](../../tests/browser/consumers.spec.mjs) exercise both formats from the same
+installed package. To restore a running job after a page reload, see
+[resume a job](../../src/client/README.md#resume-a-job). Job storage is opt-in. The client keeps
+portal tokens in memory.

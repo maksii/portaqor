@@ -3,18 +3,22 @@
 Use the [custom connector definition](portaqor.swagger.json) to send [incoming calls](../../docs/contracts.md#incoming-calls)
 to your service. Create the cloud flow in Power Automate.
 
-Choose a registration before importing the connector.
+Choose a registration before importing the connector. The order alert routes require the
+[unreleased sample host](../../docs/guides/integrations.md#choose-an-incoming-event). In the 1.0.0 and
+1.1.0-rc.2 sample hosts, the `flow` caller accepts only `case.note`. Their connector's `order.changed`
+example requires a separate registration in your own backend.
 
 | Backend | Caller | Event | Event data | Event ID |
 | --- | --- | --- | --- | --- |
-| [Order example](../../docs/guides/integrations.md#order-changes) from the connector definition | `flow` | `order.changed` | `{"number":"A-1","eventId":"flow-run-0001"}` | In the body |
+| [Order alerts](../../samples/Sample.Host/Integration/OrderAlerts.cs) | `orderflow` | `order.changed` | `{"number":"A-1","eventId":"flow-run-0001"}` | In the body |
 | [Sample host](../../samples/Sample.Host/Integration/Flow.cs) | `flow` | `case.note` | `{"caseId":"<case GUID>","text":"Ready for collection"}` | In the `x-event-id` header |
 
-The sample host registers `case.note` only when you configure the `flow` caller. The default Docker sample leaves
-it disabled. For `order.changed`, add the order example to your own backend. For `case.note`,
-[prepare the comment key](#the-sample-comment-key) first. For either backend, set the key hash and restart the host.
+The sample host registers these callers only when configured. The default Docker sample leaves both disabled.
+For `case.note`, [prepare the comment key](#the-sample-comment-key) first. Set the key hash for each caller
+you need and restart the host. Generate a separate random key for each.
 
 ```
+Portaqor__Callers__orderflow__KeyHashes__0 = sha256:<SHA-256 of a key of at least 32 characters>
 Portaqor__Callers__flow__KeyHashes__0 = sha256:<SHA-256 of a key of at least 32 characters>
 ```
 
@@ -34,7 +38,13 @@ original event ID.
 
 ## HTTP action with an Entra ID token
 
-Use the `flowapp` registration in the [order example](../../docs/guides/integrations.md#order-changes).
+Use the `flowapp` registration in the [order example](../../samples/Sample.Host/Integration/OrderAlerts.cs).
+Register the service API and calling application separately in Entra ID. Use
+[client credentials](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
+for the caller and store its credential in the calling system. If the API requires application
+assignment, grant the calling application access there too. Portaqor checks the issuer, audience,
+tenant and allowed client IDs. An application role alone cannot authorize an unlisted client.
+
 Send `POST https://<service>/v1/hooks/flowapp/order.changed` with the same order body, authentication
 **Active Directory OAuth** and the service as the audience. Use the flow application's credentials.
 Portaqor rejects delegated Entra tokens. For version 2 access tokens, use the tenant GUID in the issuer.
@@ -56,12 +66,15 @@ Repeat the same ID to recover a lost answer. For 30 days by default, the respons
 On the [staff page](../../docs/guides/operations.md#the-staff-page), open **Incoming events**. Filter by
 **From** and **Event**, then match the reference. Check the duplicate count and open the job to confirm success.
 For `case.note`, verify that the case shows one new comment.
-After a failed job, check for a saved comment before [retrying the job](../../docs/guides/operations.md#intervene-in-a-job).
+For `order.changed`, check the [`orders.notify` job and Order Desk notice](../../docs/guides/integrations.md#order-changes).
+After a failed note delivery, check for a saved comment before [retrying the job](../../docs/guides/operations.md#intervene-in-a-job).
 Resending a duplicate event does not restart a failed job.
 
 ## The sample comment key
 
-The [sample handler](../../samples/Sample.Host/Integration/Flow.cs) uses `UpsertAsync` to recover when the worker stops
+The 1.0.0 sample creates comments without an alternate key. [Drain its deliveries](../../docs/guides/upgrade.md#upgrade-in-stages)
+before switching workers. From 1.1.0-rc.2, the [sample handler](../../samples/Sample.Host/Integration/Flow.cs)
+uses `UpsertAsync` to recover when the worker stops
 after Dataverse writes a note and before PostgreSQL saves the step. The [simulator](../../samples/environment/mirage/model.mjs)
 includes the key. In your own Dataverse environment, supply the sample case and comment tables before enabling
 the caller. The [Dataverse solution](../dataverse-solution/README.md) provides security roles only.

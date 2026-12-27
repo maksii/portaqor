@@ -93,6 +93,14 @@ following the same row that someone opened it, excluding every tab of the sender
 A maintenance notice reaches every authorized stream on the selected sites, including visitors following
 a job. Use only public information in these messages.
 
+For private notices, a handler can select contacts and web roles together and restrict them to a particular
+scope and key. Each matching stream gets one copy per send even if several roles match. A reconnect
+can replay a message, so give each business event a stable ID.
+
+[Presence](guides/presence.md) counts distinct signed-in contacts following an opted-in scope across
+instances. Give the editor its own scope so that seeing a case in a list does not count as opening it.
+Presence is an estimate based on authorized subscriptions. It never grants access or locks a record.
+
 The stream carries a position for reconnecting. If the client cannot recover missed events, it receives
 `reset` and should reread the current state. Portaqor rechecks access about every 30 seconds.
 Use HTTP/2 in production.
@@ -112,7 +120,7 @@ with `--no-unlogged-table-data`. Limit the unpacked size if your code opens a ZI
 | Where | What |
 | --- | --- |
 | Dataverse | Business records, contacts, roles, permissions and notes |
-| PostgreSQL, schema `portaqor` | Jobs, events, request keys, audit, denied and failed calls, temporary files and Data Protection keys |
+| PostgreSQL, schema `portaqor` | Jobs, events, short-lived presence records, request keys, audit, denied and failed calls, temporary files and Data Protection keys |
 | Instance memory | Cached roles and permissions |
 
 [Retention periods](contracts.md#database-limits-and-retention) are configurable. The audit uses contact

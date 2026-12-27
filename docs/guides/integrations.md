@@ -6,6 +6,7 @@ and which fields the page receives.
 
 - [Call an API from a page](#call-an-external-api-from-power-pages) for a result the user needs now.
 - [Receive an event](#incoming-calls) from another system and process it in a worker.
+- [Start a job from a plug-in](#custom-apis-and-plug-ins) or [notify a web role](#order-changes) from a flow or external API.
 - [Call a service from a job](#calls-going-out) or [send a webhook](#outgoing-webhooks) in the background.
 
 ## Call an external API from Power Pages
@@ -75,13 +76,28 @@ and make sure the receiving system recognizes duplicate writes.
 
 ## Choose an incoming event
 
+Use the sample host from the same checkout as the library. The [default Compose stack](../../deploy/compose.yml)
+configures `dataverse`, `dataverse-second` and `erp`. The [sample registrations](../../samples/Sample.Host/Integration/Background.cs)
+enable the other callers only when you configure them, on the primary environment's sites. Configure every
+host that accepts or processes these events.
+
+| Sample version | Incoming integrations |
+| --- | --- |
+| 1.0.0 | Generic events, Dataverse row webhooks and the optional `flow` caller for case notes |
+| 1.1.0-rc.2 | Adds table-specific webhooks, unbound actions and the optional `plugin` and `reviews` callers. The review handler queues its job with `context.Jobs.StartAsync` inside a saved step |
+| [Unreleased source](../../CHANGELOG.md) | Adds `EventBuilder.Starts`, `Rule.Callers` and `LiveAudience`, plus the `orderflow`, `flowapp` and `warehouse` notification examples |
+
+Before upgrading an existing review integration, pause both senders and
+[drain the queued events](upgrade.md#incoming-events). This checkout changes the review registrations
+from `Handle` to `Starts`. A worker denies a pending event if its registered job destination changes.
+
 | Sender | Registration | Sample |
 | --- | --- | --- |
 | Dataverse row webhook | `DataverseTableEvent` | [Refresh an open case](../../samples/Sample.Host/Integration/Background.cs) |
 | Unbound Dataverse custom API | `DataverseAction<T>` | [Queue an order review](#custom-apis-and-plug-ins) |
 | Plug-in or HTTP client | `Event<T>` | [Send the same request directly](#custom-apis-and-plug-ins) |
-| Power Automate | `Event<T>` | [Add a note](#power-automate) |
-| Third-party service | `Event<T>` | [Record a signed shipment](../../samples/Sample.Host/Integration/Erp.cs) |
+| Power Automate | `Event<T>` | [Add a note](#power-automate) or [queue a notification](#order-changes) |
+| Third-party service | `Event<T>` | [Record a signed shipment](../../samples/Sample.Host/Integration/Erp.cs) or [notify a role](#order-changes) |
 
 A caller can send any event registered under its name. Give each system its own credential, sites and handlers.
 Choose job names, Dataverse actions and destinations in server code.
@@ -158,6 +174,10 @@ with required `Guid` parameters `OrderId` and `RequestId`.
 2. Implement `smp_ReviewOrder` to perform the work and remember each `RequestId` with its result. A lost reply can
    lead to a second attempt. Grant the jobs user permission to execute this action.
 
+The [review job](../../samples/Sample.Host/Integration/OrderReview.cs) uses `Rule.Callers("plugin", "reviews")`.
+This checks the sending system. The job uses `WithoutRecord`, so it relies on your action to authorize
+the requested order. A contact ID in the payload cannot grant access.
+
 Choose one delivery method per request. Registering both sends two independent events.
 
 ### Native webhook
@@ -214,30 +234,60 @@ The worker writes a comment and tells authorized pages to refresh.
 
 ### Order changes
 
-To try the order example from the [connector definition](../../deploy/power-automate/portaqor.swagger.json)
-in your own backend, register the scope and keep only the caller block you use. Choose `flow` for the API key or `flowapp`
-for the HTTP action with an Entra ID token. [Configure that caller](../../deploy/power-automate/README.md).
-If `flow` is already registered for `case.note`, choose another caller name for orders and use it in the
-registration, key settings and connector action.
+The [order alert sample](../../samples/Sample.Host/Integration/OrderAlerts.cs) in the unreleased source lets three systems start
+the same job. Configure just the callers you need on the sample host. Each has a separate credential.
+
+| Sender | Address | Sign-in and event ID |
+| --- | --- | --- |
+| Power Automate | `/v1/hooks/orderflow/order.changed` | [Connector key](../../deploy/power-automate/README.md#custom-connector-with-an-api-key) in `x-api-key`, ID in the body |
+| Third-party API or HTTP action | `/v1/hooks/flowapp/order.changed` | [Application token](../../deploy/power-automate/README.md#http-action-with-an-entra-id-token), ID in the body |
+| Signed webhook | `/v1/hooks/warehouse/order.changed` | [Standard Webhooks](../contracts.md#incoming-calls) with `Portaqor__Callers__warehouse__Secrets__0`, ID in `webhook-id` |
+
+Send `{"number":"SO-1001","eventId":"change-42"}` by POST. For the signed webhook, send
+`{"number":"SO-1001"}` and configure the provider's [signing secret](../contracts.md#callers).
+Use the Standard Webhooks headers `webhook-id`, `webhook-timestamp` and `webhook-signature`.
+Sign the exact body with the delivery ID and timestamp. Use one sender per
+change. Different caller names have independent event IDs.
+
+Here is the API key registration for your own host. `Starts` fixes the destination in code and maps the
+event to the job input. This job only needs to tell the Order Desk to check for changes.
 
 ```csharp
-p.Scope("orders").WithoutRecord("Only the list needs refreshing.")
-    .OnSites("customers").Allow(Rule.Roles("Order Desk"));
+p.Caller("orderflow", CallerSignIn.ApiKey("x-api-key")).OnSites("customers")
+    .Event<FlowOrder>("order.changed").EventId(change => change.EventId)
+    .Starts("orders.notify", _ => None.Value);
 
-p.Caller("flow", CallerSignIn.ApiKey("x-api-key")).OnSites("customers")
-    .Event<FlowOrder>("order.changed").EventId(input => input.EventId)
-    .Handle((context, input, cancel) => context.Live.ChangedAsync("orders", "list", cancel));
+p.Message<OrdersChanged>("orders.changed");
+p.Job<None, None>("orders.notify").WithoutRecord("The notice contains no order data.")
+    .OnSites("customers").Allow(Rule.Callers("orderflow"))
+    .Handle(async (context, _, cancel) =>
+    {
+        var audience = new LiveAudience(roles: ["Order Desk"]);
+        await context.StepAsync("notify", (_, stop) => context.Live.SendAsync(audience, new OrdersChanged(), stop), cancel);
+        return None.Value;
+    });
 
-p.Caller("flowapp", CallerSignIn.OAuth()).OnSites("customers")
-    .Event<FlowOrder>("order.changed").EventId(input => input.EventId)
-    .Handle((context, input, cancel) => context.Live.ChangedAsync("orders", "list", cancel));
-
-public sealed record FlowOrder([StringLength(100)] string Number, [StringLength(200)] string EventId);
+public sealed record FlowOrder([StringLength(20, MinimumLength = 1)] string Number, [StringLength(200)] string EventId);
+public sealed record OrdersChanged;
 ```
 
-Send `{"number":"A-1","eventId":"flow-run-0001"}`. Here the ID comes from the body. A page following
-scope `orders` and key `list` gets a change notice without the order number. It reads the list again
-with the contact's permissions. Use a web role from your own site in place of the simulator's `Order Desk`.
+Use a role from your site in place of `Order Desk`. Keep the job name, recipients and message content under
+server control. The mapping above discards all order details. For a record check, pass the target in the
+job input and combine `Rule.Callers` with a [custom rule](../contracts.md#custom-rules) using `Rule.All`.
+The evaluator can check `question.Input` and, for an `OnRecord` target, `question.RecordId`.
+Pages read order details under the contact's permissions.
+
+To test locally without Power Automate, use the [sample](try.md#start) on its default ports.
+
+1. Supply `Portaqor__Callers__orderflow__KeyHashes__0` to both `host-a` and `host-b` in a Compose override.
+2. Open [Orders](../../samples/environment/pages/sample-orders.js) as `ada` and `bram` on the customers site
+   in separate browser sessions.
+3. Send the POST from a trusted local client with the original key in `x-api-key` to
+   `http://127.0.0.1:8100/v1/hooks/orderflow/order.changed`. Only Ada has the `Order Desk` role and sees the notice.
+4. In [Jobs](operations.md#follow-a-job), check the event job and `orders.notify` under the returned reference.
+   Retry the same event ID and check that the duplicate count increases without a second job or notice.
+
+Live notices reach connected readers. Keep any outstanding work in your application so readers can find it after reconnecting.
 
 ## Catch-up
 

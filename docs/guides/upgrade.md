@@ -9,7 +9,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
    Keep the old packages and page files for rollback. Download each release into an empty folder before
    verifying it. To build from source, use the upgrade guide from the tag of the release you want.
    To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
-   The 1.0.0 release predates migrations 0004 and 0005, job resubmission and site notices.
+   The 1.0.0 release predates migrations 0004 through 0007, job resubmission, site notices and form presence.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
    The staff page uses internal APIs that can change between releases. The published 1.0.0 and 1.1.0-rc.2
@@ -80,8 +80,22 @@ The checks below include changes in the [unreleased source](../../CHANGELOG.md).
 above use the latest documented release. When building a different commit, use the browser filename
 from that checkout's `src/client/dist`.
 
+- Migration 0006 adds a transient table for [form presence](presence.md). Migration 0007 builds its expiry
+  index concurrently. Run the upgrade before
+  starting these hosts. Enable presence, targeted messages and new incoming job mappings only after
+  all instances have been replaced. Older hosts cannot report their viewers or deliver the new audiences.
+  Update the browser script before using the [form integration](browser-integration.md).
+- After using audience targeting or presence, run contact export and erasure with the upgraded tools,
+  even during a rollback. Older tools can include other recipients in an export or miss records during
+  erasure. See [personal data](personal-data.md).
 - Check each site's `Origin` against the browser's origin, including any nondefault port. Remove paths and
   trailing slashes. Match OAuth `Audience` exactly, including any trailing slash used by the issuer.
+  Match caller client IDs exactly. For staff sign-in, include `openid` in the scopes, use a nonempty
+  tenant GUID when specifying a tenant and remove embedded credentials from the telemetry URL.
+- Check for duplicate web role names, including differences in case or surrounding whitespace.
+  Ambiguous names cannot grant access or match an audience. Keep custom evaluators free of writes and
+  application token requests. Perform [application writes](permissions.md#write-a-row-the-contact-cannot-access-in-power-pages)
+  only in the approved handler.
 - Review [access paths](../contracts.md#access-paths) that allow an empty value. Use readable columns
   without column security for `is null` conditions, including optional grant expiry dates.
 - Use a separate, non-secret [event ID](../contracts.md#incoming-calls). If you registered a credential
@@ -92,6 +106,10 @@ from that checkout's `src/client/dist`.
   for writes, send a single nonblank `Idempotency-Key` without commas.
 - Give a job a new name if its target changes tables or it stops checking a row. Keep the old registration
   until the original jobs finish. Workers and pages reject a stored job whose target no longer matches.
+  Keep caller, schedule and job site lists unchanged until older workers are retired. Drain pending work
+  before broadening a registration. Older work has no snapshot of the original sites, and older workers
+  ignore snapshots on new jobs. Use a new job name or version if both policies must run at once.
+  For scheduled record jobs, provide a record ID selector and a rule that allows schedules.
 
 New workers resume version 1 [catch-up jobs](integrations.md#catch-up) from their saved steps. New catch-ups
 use version 2 with separate saved steps for full and incremental reads. When your own job's input changes,
@@ -115,8 +133,13 @@ in the case and order forms after updating every host.
 
 New [incoming event](../contracts.md#incoming-calls) jobs record the kind of registration in the job
 version. Versions 2 through 5 identify ordinary events, Dataverse row events, single-table events and
-unbound actions respectively. A worker denies a job if the kind, table or action has changed. Use a new
-event name for a different registration and keep the old one until its jobs finish.
+unbound actions respectively for `Handle`. Versions 6 through 9 identify the same four kinds for `Starts`
+and record the destination job. A worker denies a job if the kind, table, action or stored destination
+has changed. Use a new event name for a different registration and keep the old one until its jobs finish.
+
+Before converting an event from `Handle` to `Starts`, drain the original queue, including failed jobs
+you intend to retry. In the sample this includes `hook:plugin:order.review` and `hook:reviews:order.review`.
+Start the new senders only after updating the receivers and workers.
 
 **Before replacing workers**, run `<old host> work list`. To see the versions and include failed jobs
 you may need to retry, run this read-only query in the Portaqor database.
@@ -146,21 +169,23 @@ Review failures and external effects before retrying. Check again before stoppin
 ## Going back
 
 Pause new senders and restore the previous pages and client first. Before stopping the new workers, run
-`<new host> work list` to find unfinished jobs. Let them finish, including the incoming event and any job it
+`<new host> work list` to find unfinished jobs. Before resuming older workers, let them finish, including the incoming event and any job it
 started. For example, check both `hook:reviews:order.review` and `order.review`. A worker that does not
 recognize a type or version leaves it queued. Before returning to 1.0.0, let version 2 catch-up jobs
 (`catchup:<name>`) finish or they will wait for a worker that supports version 2.
 
 Stop sending incoming events to the new receivers. If they accepted no new events, you can return to the
 original registrations immediately. Otherwise use the [query above](#incoming-events) and keep a new worker
-until versions 2 through 5 finish. Older workers leave those jobs queued even if released while paused.
+until versions 6 through 9 finish. Before returning to 1.0.0, drain versions 2 through 5 as well.
+Older workers leave unsupported versions queued even if released while paused.
 If you have already rolled back, restore a matching new worker to drain them. Keep the stored versions intact.
 
 Pause the sample flow again and drain `hook:flow:case.note`. Reconcile interrupted steps with the comments
-in Dataverse before retrying. The old worker creates a comment without checking the new key, so replaying a
+in Dataverse before retrying. The 1.0.0 worker creates a comment without checking the new key, so replaying a
 saved note can duplicate it.
 
-Keep migrations 0004 and 0005 in place when rolling back to 1.0.0. Older staff pages hide replacement links.
+Disable the new notification senders and restore the old page scripts before rolling back.
+Keep migrations 0004 through 0007 in place if applied. Older staff pages hide replacement links.
 Check for replacements and active runs before allowing staff to retry jobs.
 
 Replace the instances one at a time. If the service says that it is too old for the database,

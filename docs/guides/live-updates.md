@@ -42,6 +42,56 @@ scope access and rechecks about every 30 seconds. For changes made outside your 
 You can also [send messages and keep shared state](../contracts.md#live-updates), such as who is typing.
 Treat that state as a hint. It gives no access rights and doesn't lock the row.
 
+## Notify contacts and web roles
+
+Register one message type for a site notice and another for a case page.
+
+```csharp
+p.Message<Deadline>("case.deadline");
+p.Message<Editing>("case.editing", "case");
+
+public sealed record Deadline(DateTimeOffset Due);
+public sealed record Editing(int Editors);
+```
+
+Pass `context.Live` from an authorized handler and choose recipients from trusted application data. A message can target
+up to 64 exact web role names, up to 256 contact IDs, or both. Include the audience in the 64 KB message budget.
+
+```csharp
+public static class CaseNotifications
+{
+    public static Task RemindAsync(ILive live, Guid ownerId, DateTimeOffset due, CancellationToken cancel)
+    {
+        var reviewers = new LiveAudience(roles: ["Case Manager", "Reviewer"], contacts: [ownerId]);
+        return live.SendAsync(reviewers, new Deadline(due), cancel);
+    }
+
+    public static Task NotifyOwnerAsync(ILive live, Guid ownerId, Guid caseId, int editors, CancellationToken cancel)
+    {
+        var owner = new LiveAudience(contacts: [ownerId]);
+        return live.SendAsync("case", caseId, owner, new Editing(editors), cancel);
+    }
+}
+```
+
+The deadline reaches each matching signed-in stream once, even if the owner holds both roles.
+Each open tab has its own stream. The editing notice reaches only the owner's tabs following this case
+with permission to see it. Omit `owner` in the second call to notify everyone following the case.
+Use [presence](presence.md) to count distinct contacts on a form.
+
+The server checks the sender's access to the case and the subscribers' access independently.
+Visitors cannot send or receive audience messages. Even for a shared scope, a targeted message stays
+on the sending sites. Role names are case-sensitive and must identify a single role on that site.
+The browser receives an ordinary `onMessage` event without the contact list or web role names.
+
+Live delivery uses the regular access rechecks. Reconnects and polling use the recipient's current
+permissions, so someone who gains a role can receive a retained notice during replay. Keep sensitive
+details behind a read operation. A retry or reconnect can repeat an event. Include a stable application
+ID in the message when displaying it twice would matter.
+
+Upgrade every instance, including workers and staff tools, before sending to audiences.
+Older versions cannot deliver these events or handle the recipient list during contact export and erasure.
+
 ## Page visits and maintenance notices
 
 [Try these notices in two windows](try.md#notify-other-pages). The
