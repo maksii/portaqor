@@ -19,6 +19,9 @@ public sealed class PresenceTests(PostgresFixture postgres)
         var second = await world.AddInstanceAsync();
         var contacts = Enumerable.Range(0, 10).Select(_ => Guid.NewGuid()).ToArray();
         var refused = Guid.NewGuid();
+        world.Rules.Roles[contacts[0]] = ["Manager", "Reviewer"];
+        world.Rules.Roles[contacts[1]] = ["Manager"];
+        world.Rules.Roles[refused] = ["Manager"];
         world.Rules.Refuse(refused, "form/case-a");
         var streams = new List<PageStream>();
         try
@@ -30,10 +33,38 @@ public sealed class PresenceTests(PostgresFixture postgres)
             }
 
             foreach (var stream in streams) await stream.UntilAsync("ready");
-            var presence = world.Call(contacts[0], second).Live.Presence;
-            Assert.Equal(10, await presence.CountAsync("form", "case-a", Token));
+            var live = world.Call(contacts[0], second).Live;
+            var presence = live.Presence;
+            var count = await presence.CountAsync("form", "case-a", Token);
+            Assert.Equal(10, count);
             Assert.Equal(new ActiveScope("case-a", 10), Assert.Single((await presence.ActiveAsync("form", new(), Token)).Items));
             Assert.Equal(contacts.Order(), (await presence.ViewersAsync("form", "case-a", new(), Token)).Items.Order());
+
+            // The same person has a third tab open on another case. Only the private reminder follows them there.
+            await using var other = await world.OpenAsync(contacts[0], [Form("case-b")]);
+            await other.UntilAsync("ready");
+            await live.SendAsync("form", "case-a", new FormEdit(count), Token);
+            var managers = new LiveAudience(roles: ["Manager", "Reviewer"], contacts: [contacts[0], refused]);
+            await live.SendAsync("form", "case-a", managers, new ReviewDue("Friday"), Token);
+            await live.SendAsync(new LiveAudience(contacts: [contacts[0]]), new Greeting("pending"), Token);
+            await world.System().Live.BroadcastAsync(new Maintenance(3), Token);
+
+            const string Edit = """message {"type":"form.edited","scope":"form","key":"case-a","data":{"viewers": 10}}""";
+            const string Deadline = """message {"type":"review.due","scope":"form","key":"case-a","data":{"day": "Friday"}}""";
+            const string Pending = """message {"type":"greeting","data":{"text": "pending"}}""";
+            const string End = """message {"type":"maintenance","data":{"minutes": 3}}""";
+            await other.ShowsAsync(Pending, End);
+            for (var index = 0; index < streams.Count; index++)
+            {
+                string[] expected = (index / 2) switch
+                {
+                    0 => [Edit, Deadline, Pending, End],
+                    1 => [Edit, Deadline, End],
+                    10 => [End],
+                    _ => [Edit, End],
+                };
+                await streams[index].ShowsAsync(expected);
+            }
         }
         finally
         {

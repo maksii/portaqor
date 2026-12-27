@@ -24,6 +24,10 @@ public sealed record Visit(Guid VisitId);
 /// <summary>A message to one contact.</summary>
 public sealed record Greeting(string Text);
 
+public sealed record FormEdit(int Viewers);
+
+public sealed record ReviewDue(string Day);
+
 /// <summary>Public notice for site streams.</summary>
 public sealed record Maintenance(int Minutes);
 
@@ -161,6 +165,8 @@ internal sealed class EchoWorld : IAsyncDisposable
         p.Message<Comment>("comment.added", "case", "topic");
         p.Message<Visit>("visit.started", "topic");
         p.Message<Greeting>("greeting");
+        p.Message<FormEdit>("form.edited", "form");
+        p.Message<ReviewDue>("review.due", "form");
         p.Broadcast<Maintenance>("maintenance");
         p.Broadcast<PublicNotice>("notice");
         p.State<Presence>("presence", "topic", TimeSpan.FromSeconds(30));
