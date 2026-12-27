@@ -2,15 +2,15 @@
 
 <!--home:hero-->
 
-# A .NET backend for **Power Pages**
+# A .NET backend for **Power Pages** and **Power Apps**
 
-Call an ERP or internal API without copying its data into Dataverse. Portaqor verifies the
-[Power Pages ID token](guides/implicit-grant.md) and checks access to each operation before your
-C# handler runs. Service credentials stay on your server.
+Call external APIs and work with Dataverse from your own C# handlers. On Power Pages, Portaqor
+verifies the ID token from the [OAuth 2.0 implicit grant flow](guides/implicit-grant.md) and checks
+your access rules. Power Apps users can start jobs through a Dataverse plug-in.
 
 <!--home:actions-->
 
-[Try it locally](guides/try.md) [Connect your portal](guides/installation.md)
+[Try it locally](guides/try.md) [Connect Power Pages](guides/installation.md)
 
 <!--/home-->
 
@@ -20,7 +20,7 @@ C# handler runs. Service credentials stay on your server.
 
 <!--home:figure-->
 
-![For an order price, Portaqor checks access to the Dataverse order and calls the ERP directly from your .NET backend.](images/landing-order.svg)
+![Portaqor connects portal requests and Power Platform events to Dataverse, external APIs and live notifications.](images/landing-platform.svg)
 
 <!--/home-->
 
@@ -28,54 +28,65 @@ C# handler runs. Service credentials stay on your server.
 
 <!--home:guides-->
 
+## Choose your integration
+
+- **[Power Pages JavaScript](guides/browser-integration.md#plain-power-pages)** Add the classic script to a form or use the typed module in [single-page apps](guides/browser-integration.md#typed-javascript-apps). The client handles tokens, retries and reconnects.
+- **[Power Apps code apps](guides/browser-integration.md#power-apps-code-apps)** Use the typed JavaScript client with your framework. For signed-in contact operations, your host supplies a Power Pages ID token.
+- **[Model-driven apps](../samples/power-platform/model-driven/README.md)** Add the JavaScript web resource to a command bar. It calls a Dataverse action as the current user.
+- **[Canvas apps](../samples/power-platform/canvas/README.md)** Start a job from a Power Fx button and show the user a reference they can give to support.
+- **[Dataverse plug-ins](../samples/DataversePlugin/README.md)** Adapt the C# plug-in to submit work from a custom API or after Dataverse creates a record.
+- **[Power Automate](guides/integrations.md#power-automate)** Use the custom connector to add a case note or send a notification from a cloud flow.
+
+[Power Pages Server Logic](guides/power-platform.md#notify-a-role-from-power-pages) · [Webhooks](guides/integrations.md#dataverse-webhooks) · [CDN or self-hosting](guides/browser-integration.md#cdn-or-self-hosting)
+
+<!--/home-->
+
+<!--home:features-->
+
+<!--home:demo-->
+
 ## Build with Portaqor
 
-- **[Call an external service](guides/implicit-grant.md#call-an-external-service)** Use a web role to decide who can read data from your API.
-- **[Stream live updates](guides/live-updates.md#follow-a-case)** Refresh an open case when another user saves a change.
-- **[Send a notification](guides/live-updates.md#notify-one-active-tab)** Send a reminder to one active tab per contact, even across devices.
-- **[Run a background job](guides/jobs.md)** Keep an import running after the page closes and resume it after a failure.
-- **[Connect Power Apps](guides/power-platform.md)** Request an order review from a canvas or model-driven app through Dataverse.
-- **[Use the staff dashboard](guides/operations.md#read-the-dashboard)** Check service health, spot queue delays and trace a failed request by reference.
+In the sample service desk, two customers open the same case. When one saves an edit, the
+other sees it immediately. Only one of them has permission to delete the case.
 
-[All guides](guides/README.md) · [Permissions](guides/permissions.md) · [Files](guides/files.md) · [Active forms](guides/presence.md) · [Webhooks and Power Automate](guides/integrations.md)
+[Try the two-user demo](guides/try.md#edit-an-account-case)
 
 <!--/home-->
 
-<!--home:example-->
+<!--home:tasks-->
 
-<!--home:setup-->
-
-## Look up an order price
-
-[Start the Docker sample](guides/try.md#start) and sign in as `ada` at
-`http://127.0.0.1:8101/orders`. Run this in the browser console.
-
-<!--/home-->
-
-<!--home:code-->
-
-```js
-const { portaqor } =
-  await import('/sample.js');
-const orderId =
-  '04de4000-0000-4000-8000-' +
-  '000000000001';
-await portaqor.run(
-  'order.price', { orderId }
-);
-```
-
-The [C# operation](../samples/Sample.Host/Integration/Erp.cs) requires both permission to read the order
-and the ERP’s approval to show prices for that account.
+- **[Dataverse permissions](guides/permissions.md)** Combine web roles and table permissions with your own C# rules.
+- **[External APIs](guides/implicit-grant.md#call-an-external-service)** Call a service for the verified contact and keep its credentials on the server.
+- **[Live updates](guides/live-updates.md#follow-a-case)** Stream edits to open forms and [see who is viewing a record](guides/presence.md).
+- **[Notifications](guides/live-updates.md#notify-contacts-and-web-roles)** Target contacts or web roles. Deliver to every tab or [one active tab across browsers](guides/live-updates.md#notify-one-active-tab).
+- **[Background jobs](guides/jobs.md)** Run a [file import](guides/files.md) after the tab closes or schedule deadline reminders.
 
 <!--/home-->
 
-<!--home:result-->
+<!--/home-->
 
-For **SO-1001** you’ll get `{ amount: 501 }`. Change the last digit of the order ID to `3` and run it
-again. That order belongs to another account, so the call fails with `403 denied`.
+<!--home:monitor-->
 
-[Trace the denied request](guides/integrations.md#find-the-denied-request)
+<!--home:staff-->
+
+## Monitor and troubleshoot
+
+Use the [staff dashboard](guides/operations.md#read-the-dashboard) to spot connection failures,
+slow queues and spikes in server errors.
+
+When a user reports a failed request, enter their reference in **Find a reference** to see
+related jobs, audit entries and logs.
+
+[Trace a request](guides/operations.md#logs-and-the-reference-number) · [Follow a job](guides/operations.md#follow-a-job)
+
+<!--/home-->
+
+<!--home:preview-->
+
+![Staff dashboard showing six server errors in 337 requests, one queued job and a paused webhook receiver.](images/landing-dashboard.webp)
+
+[Open the full dashboard screenshot](images/overview-desktop.webp)
 
 <!--/home-->
 
@@ -83,7 +94,7 @@ again. That order belongs to another account, so the call fails with `403 denied
 
 <!--home:more-->
 
-[Build your first service](guides/tutorial.md) · [Browser client](../src/client/README.md) · [.NET reference](contracts.md) · [Configuration](contracts.md#configuration) · [Troubleshooting](guides/troubleshooting.md)
+[All guides](guides/README.md) · [Build your first service](guides/tutorial.md) · [JavaScript client](../src/client/README.md) · [.NET reference](contracts.md) · [Troubleshooting](guides/troubleshooting.md)
 
 <!--/home-->
 

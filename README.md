@@ -4,36 +4,43 @@
 [![Latest stable release](https://img.shields.io/github/v/release/maksii/portaqor?label=stable&labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/releases/latest)
 [![MIT license](https://img.shields.io/github/license/maksii/portaqor?labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/blob/main/LICENSE)
 
-**Call an ERP or internal API from Microsoft Power Pages through your own .NET backend.**
-Portaqor lets you show customers live prices without copying them into Dataverse. Combine portal
-permissions with your own C# rules, keep API keys on the server and choose exactly what the page receives.
+**Build a .NET backend for Power Pages and Power Apps.** Use C# to work with Dataverse and
+[call external APIs](docs/guides/integrations.md#call-an-external-api-from-power-pages) without exposing service credentials to the browser.
 
-[Documentation](https://maksii.github.io/portaqor/) · [Build your first operation](docs/guides/tutorial.md) ·
-[Try it locally](docs/guides/try.md)
+Portaqor verifies the ID token issued by Power Pages through the [OAuth 2.0 implicit grant flow](docs/guides/implicit-grant.md).
+Each operation checks [portal permissions or your own access rules](docs/guides/permissions.md) before your handler runs.
 
-![Portaqor verifies the Power Pages ID token and checks access before the handler calls the ERP.](.github/request.svg)
+[Documentation](https://maksii.github.io/portaqor/) · [Build your first service](docs/guides/tutorial.md) ·
+[Connect your site](docs/guides/installation.md)
 
-## Run the sample
+## Try live updates locally
+
+Run the [sample service desk](docs/guides/try.md) from the repository root with Docker Compose.
+It simulates Power Pages and Dataverse without a Microsoft account.
 
 ```bash
 docker compose -f deploy/compose.yml up -d --wait
 ```
 
-Open [Orders](http://127.0.0.1:8101/orders) and sign in as `ada`. [Look up a price and trace a denied request](docs/guides/integrations.md#read-an-order-price)
-using the local Power Pages, Dataverse and ERP simulators. You don’t need a Microsoft account.
+1. Open [Cases](http://127.0.0.1:8101/cases) as `ada`. Choose **New case**, share it with **Fernhollow North**, enter a title and save.
+2. In a private window, sign in as `bram` and open the same case.
+3. Change the description as `ada` and save. Bram sees the change without refreshing the page.
 
-## Build your backend
+## Connect your apps
 
-[Connect a .NET 11 host](docs/guides/installation.md) to Dataverse and PostgreSQL 16 or later.
-Identify contacts with the [Power Pages OAuth 2.0 implicit grant flow](docs/guides/implicit-grant.md).
-
-- [Call an internal API](docs/guides/implicit-grant.md#call-an-external-service) using the signed-in contact’s ID.
-- [Run an import](docs/guides/jobs.md) that continues after the customer closes the tab.
-- [Refresh a case when it changes](docs/guides/live-updates.md) or [notify one active tab](docs/guides/live-updates.md#notify-one-active-tab) across devices.
-- [Request an order review from Power Apps](docs/guides/power-platform.md) through a Dataverse plug-in.
+- Add [Power Pages JavaScript](docs/guides/browser-integration.md#plain-power-pages) to a form or use the typed client in a
+  [Power Pages single-page application](docs/guides/browser-integration.md#typed-javascript-apps).
+  [Power Apps code apps](docs/guides/browser-integration.md#power-apps-code-apps) need a Power Pages ID token for signed-in calls.
+- Trigger a [Dataverse plug-in](samples/DataversePlugin/README.md) from a
+  [model-driven app with JavaScript](samples/power-platform/model-driven/README.md)
+  or a [canvas app with Power Fx](samples/power-platform/canvas/README.md) to start a [background job](docs/guides/jobs.md).
+- Add a case note from [Power Automate](deploy/power-automate/README.md) or
+  [notify a web role](docs/guides/power-platform.md#notify-a-role-from-power-pages) from Power Pages Server Logic.
+- Monitor service health and queue delays on the [staff dashboard](docs/guides/operations.md#read-the-dashboard).
+  [Trace a failed request](docs/guides/operations.md#logs-and-the-reference-number) by its reference number.
 
 [JavaScript client](src/client/README.md) · [.NET reference](docs/contracts.md) · [Architecture](docs/architecture.md) ·
-[Security](docs/guides/security.md)
+[Security](docs/guides/security.md) · [Troubleshooting](docs/guides/troubleshooting.md)
 
 Version <!--version-->1.1.0<!--/--> · [Stable release](https://github.com/maksii/portaqor/releases/latest) ·
 [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [MIT license](LICENSE)

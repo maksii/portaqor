@@ -29,7 +29,7 @@ export default defineConfig({
     ['meta', { property: 'og:image', content: new URL('social.png', website).href }],
     ['meta', { property: 'og:image:width', content: '1200' }],
     ['meta', { property: 'og:image:height', content: '630' }],
-    ['meta', { property: 'og:image:alt', content: 'Portaqor connects Microsoft Power Pages to your own .NET backend and the services you choose.' }],
+    ['meta', { property: 'og:image:alt', content: 'Portaqor connects Power Pages and Power Apps to a .NET backend for Dataverse, external APIs and live notifications.' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
   ],
   // Front matter updates both the pre-rendered HTML and the head after client-side navigation.
@@ -50,7 +50,7 @@ export default defineConfig({
   // Every address is checked by lib/prepare.mjs and lib/output.mjs; this build checks its own once more.
   ignoreDeadLinks: false,
   markdown: {
-    attrs: { allowedAttributes: ['id', 'class'] },
+    attrs: { allowedAttributes: ['id', 'class', 'loading'] },
     // The default colors of code do not have enough contrast.
     theme: { light: 'github-light-high-contrast', dark: 'github-dark-high-contrast' },
     config(md) {

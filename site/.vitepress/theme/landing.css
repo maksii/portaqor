@@ -12,7 +12,8 @@
 .landing .header-anchor { display: none; }
 
 .home-intro,
-.home-example {
+.home-features,
+.home-monitor {
   display: grid;
   align-items: center;
   grid-template-columns: minmax(0, 45fr) minmax(0, 51fr);
@@ -33,9 +34,10 @@
 }
 
 .landing .vp-doc h1 {
-  font-size: clamp(2.5rem, 4.65vw, 3.9rem);
+  font-size: clamp(2.35rem, 4.45vw, 3.75rem);
   letter-spacing: -.05em;
   line-height: 1.06;
+  text-wrap: balance;
 }
 
 .home-hero h1 strong {
@@ -79,8 +81,8 @@
 .landing .home-actions a:first-child:hover { background: #c7fff2; }
 
 .home-actions a:first-child::after,
-.home-guides strong a::after,
-.home-result p:last-child a::after {
+.home-guides strong a:not([target])::after,
+.home-demo p:last-child a::after {
   content: "";
   display: inline-block;
   margin-left: .55em;
@@ -143,7 +145,12 @@
   text-decoration: none;
 }
 
-.home-guides strong a::after { background: var(--vp-c-brand-1); }
+/* Keep the theme's external-link mask for samples that open on GitHub. */
+.landing .vp-doc .home-guides strong a::after {
+  width: .95em;
+  height: .95em;
+  background: var(--vp-c-brand-1);
+}
 
 .landing .home-guides strong a:hover {
   color: var(--vp-c-brand-1);
@@ -161,22 +168,48 @@
 .home-more a,
 .home-hero > p:last-child a { display: inline-block; }
 
-.home-example {
+.home-features {
   --band: var(--vp-c-bg-alt);
-  --vp-code-block-bg: var(--vp-c-bg);
-  row-gap: 16px;
+  grid-template-columns: minmax(0, 38fr) minmax(0, 56fr);
+  column-gap: 6%;
 }
 
-.home-code { grid-row: span 2; }
+.landing .home-demo p:last-child { margin-bottom: 0; font-weight: 600; }
 
-.landing .home-example div[class*='language-'] {
+.landing .home-tasks ul {
+  padding: 0;
+  list-style: none;
   margin: 0;
-  border-radius: 10px;
 }
 
-.landing .home-example p:last-child { margin-bottom: 0; }
-.landing .home-result p:first-child { margin-top: 0; }
-.landing .home-result p:last-child a { font-weight: 600; }
+.landing .home-tasks li {
+  margin: 0;
+  padding-block: 14px;
+  color: var(--vp-c-text-2);
+}
+
+.landing .home-tasks li + li { border-top: 1px solid var(--vp-c-divider); }
+.landing .home-tasks li:first-child { padding-top: 0; }
+.landing .home-tasks li:last-child { padding-bottom: 0; }
+.landing .home-tasks strong { margin-right: .4em; }
+
+.home-monitor {
+  --band: var(--vp-c-bg);
+  grid-template-columns: minmax(0, 34fr) minmax(0, 60fr);
+  column-gap: 6%;
+}
+
+.landing .home-preview p { margin: 0; }
+.landing .home-preview p + p { margin-top: 10px; text-align: center; font-size: .9rem; }
+.home-preview img {
+  width: 100%;
+  aspect-ratio: 16/9;
+  border-radius: 8px;
+  outline: 1px solid var(--vp-c-divider);
+  box-shadow: 0 7px 24px #12192914;
+}
+
+.landing .home-staff p:last-child { margin-bottom: 0; }
 .landing .home-more p { padding-block: 24px; }
 
 .landing .vp-doc > div > p:last-child {
@@ -198,7 +231,7 @@
 
   .landing .home-actions a { padding-inline: 14px; font-size: .9375rem; }
   .landing .home-guides ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .home-example { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .home-features, .home-monitor { grid-template-columns: minmax(0, 1fr); gap: 28px; }
 }
 
 @media (max-width: 759px) {
@@ -220,5 +253,4 @@
 
 @media (max-width: 379px) {
   .landing .home-actions a { flex: 1 1 100%; text-align: center; }
-  .landing .home-code pre code { padding-inline: 12px; }
 }

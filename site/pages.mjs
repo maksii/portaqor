@@ -12,8 +12,8 @@ export const sections = [
   {
     text: 'Start',
     pages: [
-      page('index', 'docs/README.md', 'Home', 'A .NET backend for Microsoft Power Pages',
-        'Call external APIs, run background jobs and send live updates from your own .NET backend. Portaqor verifies the contact and checks access to each operation.',
+      page('index', 'docs/README.md', 'Home', 'A .NET backend for Power Pages and Power Apps',
+        'Use the Power Pages OAuth 2.0 implicit grant flow to call external APIs. Connect Power Apps, Dataverse plug-ins and Power Automate to .NET jobs and live updates.',
         { front: ['pageClass: landing', 'sidebar: false', 'aside: false', 'prev: false', 'next: false', 'outline: false'] }),
       page('try', 'docs/guides/try.md', 'Try it locally', 'Run the sample portal with Docker',
         'Explore a service desk with two users, live updates and file imports. Run the portal and simulated Dataverse locally without a Microsoft account.'),

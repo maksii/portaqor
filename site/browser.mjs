@@ -105,6 +105,16 @@ async function search(page, label) {
   }
 }
 
+async function dashboard(page, label) {
+  const preview = page.locator('.home-preview img');
+  assert.equal(await preview.getAttribute('loading'), 'lazy', label);
+  await preview.scrollIntoViewIfNeeded();
+  await preview.evaluate(image => image.decode());
+  const full = await page.locator('.home-preview a').getAttribute('href');
+  assert.equal(full, website.pathname + 'images/overview-desktop.webp', label);
+  await page.evaluate(() => window.scrollTo(0, 0));
+}
+
 const browser = await chromium.launch();
 try {
   const errors = [];
@@ -132,7 +142,10 @@ try {
       const response = await page.goto(pageUrl(route).replace(website.href, local));
       assert.equal(response.status(), 200, label);
       await check(page, label);
-      if (route === 'index') await search(page, label);
+      if (route === 'index') {
+        await dashboard(page, label);
+        await search(page, label);
+      }
       assert.deepEqual(errors, [], label);
       checked++;
     }
