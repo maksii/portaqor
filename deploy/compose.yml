@@ -116,7 +116,8 @@ services:
 
   client:
     build: { context: .., dockerfile: deploy/Dockerfile, target: client }
-    command: [cp, -r, /client/dist/., /out/]
+    # Keep the package entry point beside dist. Older builds can still be in the volume.
+    command: [cp, -r, /client/dist, /client/package.json, /out/]
     volumes: [client:/out]
     network_mode: none
 

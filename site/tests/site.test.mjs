@@ -13,6 +13,7 @@ import { checkOutput } from '../lib/output.mjs';
 import { prepare } from '../lib/prepare.mjs';
 import { apply, marked, projectOf, releaseNotes, releaseProblems } from '../lib/status.mjs';
 import { pages, pageUrl, website } from '../pages.mjs';
+import { readClient } from '../../samples/environment/mirage/sources.mjs';
 
 const folders = [];
 after(() => folders.forEach(folder => rmSync(folder, { recursive: true, force: true })));
@@ -323,6 +324,22 @@ test('sync writes the exact npm version of Paqvilo into every document that name
     assert.equal(apply(file, text, project), text, file);
     assert.equal(apply(file, text, { ...project, paqvilo: '9.8.7' }), text.replaceAll('paqvilo@' + project.paqvilo, 'paqvilo@9.8.7'), file);
   }
+});
+
+test('a reused Compose volume serves the package entry even when a previous client sorts last', () => {
+  const module = 'portaqor-client-1.1.0-rc.2.dev.js';
+  const previous = 'portaqor-client-1.1.0-rc.2.js';
+  const root = folder({
+    [previous]: 'old flat volume',
+    'package.json': JSON.stringify({ name: '@portaqor/client', exports: { '.': { default: './dist/' + module } } }),
+    ['dist/' + previous]: 'previous',
+    ['dist/' + module]: 'current',
+  });
+  assert.equal(readClient(root), 'current');
+  assert.throws(() => readClient(path.join(root, 'dist')), /Several browser clients/);
+  assert.equal(readClient(path.join(root, 'dist', previous)), 'previous');
+  assert.equal(readClient(folder({ [previous]: 'release', 'portaqor-client-2.0.0.browser.js': 'helper' })), 'release');
+  assert.match(source('deploy/compose.yml'), /cp, -r, \/client\/dist, \/client\/package\.json, \/out\//);
 });
 
 test('CI pulls the pinned Compose image for the same release as the npm package', () => {
