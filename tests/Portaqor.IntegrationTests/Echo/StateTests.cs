@@ -87,6 +87,8 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
         {
             () => call.Live.ChangedAsync("topic", _key, Token),
             () => call.Live.SendAsync("topic", _key, new Comment("x"), Token),
+            () => call.Live.SendAsync(new LiveAudience(roles: ["Agent"]), new Greeting("x"), Token),
+            () => call.Live.SendAsync("topic", _key, new LiveAudience(contacts: [_contact]), new Comment("x"), Token),
             () => call.Live.SendToContactAsync(_contact, new Greeting("x"), Token),
             () => call.State.SetAsync("presence", _key, "ada", new Presence("x"), Token),
             () => call.State.TrySetAsync("presence", _key, "ada", new Presence("x"), Token),
@@ -133,19 +135,58 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
     {
         var (ada, bram) = (World.Call(_contact).State, World.Call(Guid.CreateVersion7(), fixture.Second).State);
         Assert.True(await ada.TrySetAsync("brief", _key, "lock", new Greeting("ada"), Token));
-        Assert.False(await bram.TrySetAsync("brief", _key, "lock", new Greeting("bram"), Token));
-        // The owner extends it.
-        Assert.True(await ada.TrySetAsync("brief", _key, "lock", new Greeting("ada again"), Token));
         // It ends by itself, also before any sweep.
         await Eventually.TrueAsync(() => bram.TrySetAsync("brief", _key, "lock", new Greeting("bram"), Token), TimeSpan.FromSeconds(4));
-        Assert.False(await ada.TrySetAsync("brief", _key, "lock", new Greeting("ada"), Token));
 
-        // The claim itself ends it: no sweep comes between the end of the time and the next claim.
+        // Check ownership on a longer lease. A busy runner can pause between calls for longer than "brief".
         Assert.True(await ada.TrySetAsync("presence", _key, "lock", new Presence("ada"), Token));
         Assert.False(await bram.TrySetAsync("presence", _key, "lock", new Presence("bram"), Token));
+        Assert.True(await ada.TrySetAsync("presence", _key, "lock", new Presence("ada again"), Token));
+        Assert.Equal("ada again", Assert.Single(await bram.GetAsync<Presence>("presence", _key, Token)).Value.Status);
+        // The claim itself ends it: no sweep comes between the end of the time and the next claim.
         await World.ExecuteAsync("UPDATE portaqor.shared_state SET expires_at = now() - interval '1 second' WHERE name = 'presence' AND scope_key LIKE '%' || $1",
             new NpgsqlParameter<string> { TypedValue = _key });
         Assert.True(await bram.TrySetAsync("presence", _key, "lock", new Presence("bram"), Token));
+        Assert.False(await ada.TrySetAsync("presence", _key, "lock", new Presence("ada"), Token));
+        await bram.RemoveAsync("presence", _key, "lock", Token);
+        Assert.True(await ada.TrySetAsync("presence", _key, "lock", new Presence("ada"), Token));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Waiting_for_the_previous_writer_does_not_consume_the_renewed_lease(bool conditional, bool delete)
+    {
+        var state = World.System("customers", "partners").State;
+        await state.SetAsync("presence", _key, "lock", new Presence("here"), Token);
+        await using var connection = await World.First.Services.GetRequiredService<IDatabase>().Source.OpenConnectionAsync(Token);
+        await using var transaction = await connection.BeginTransactionAsync(Token);
+        const string Target = "portaqor.shared_state WHERE name = 'presence' AND site = 'partners' AND scope_key LIKE '%' || $1";
+        await using var hold = new NpgsqlCommand(delete ? $"DELETE FROM {Target} RETURNING 1" : $"SELECT 1 FROM {Target} FOR UPDATE", connection, transaction);
+        hold.Parameters.Add(new NpgsqlParameter<string> { TypedValue = _key });
+        Assert.Equal(1, await hold.ExecuteScalarAsync(Token));
+        var renewal = RenewAsync();
+        await Eventually.TrueAsync(async () => await World.ScalarAsync("""
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))
+            """, new NpgsqlParameter<int> { TypedValue = connection.ProcessID }) is true);
+        // Hold the final site beyond the short interval ignored by the normal heartbeat path.
+        await World.ExecuteAsync("SELECT pg_sleep(0.03)");
+        var earliestExpiry = Assert.IsType<DateTime>(await World.ScalarAsync("SELECT clock_timestamp() + interval '30 seconds'"));
+        await transaction.CommitAsync(Token);
+        await renewal;
+        var expiries = Assert.IsType<DateTime[]>(await World.ScalarAsync(
+            "SELECT array_agg(expires_at) FROM portaqor.shared_state WHERE name = 'presence' AND scope_key LIKE '%' || $1",
+            new NpgsqlParameter<string> { TypedValue = _key }));
+        Assert.Equal(2, expiries.Length);
+        Assert.All(expiries, expiry => Assert.True(expiry >= earliestExpiry));
+
+        async Task RenewAsync()
+        {
+            if (conditional) Assert.True(await state.TrySetAsync("presence", _key, "lock", new Presence("here"), Token));
+            else await state.SetAsync("presence", _key, "lock", new Presence("here"), Token);
+        }
     }
 
     [Fact]
