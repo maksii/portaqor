@@ -21,6 +21,15 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     // Running instances still store log entries that they have collected.
     private static readonly TimeSpan Settle = TimeSpan.FromSeconds(5);
 
+    // A named recipient may never have had permission to follow the scope. Only the sender sees topic, subject and message.
+    internal const string EventExport = """
+        SELECT site, CASE WHEN kind <> 'audience' OR contact_id = $2 THEN topic END AS topic, kind,
+               CASE WHEN kind <> 'audience' OR contact_id = $2 THEN subject END AS subject,
+               CASE WHEN kind <> 'audience' THEN payload WHEN contact_id = $2 THEN payload->'data' END AS payload, created_at
+          FROM portaqor.event WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
+              OR (kind = 'audience' AND (payload->'contacts') ? $2::uuid::text)) ORDER BY tx, seq
+        """;
+
     /// <summary>Name in the export, and its rows. $1 environment, $2 contact.</summary>
     private static readonly (string Name, string Sql)[] Exports =
     [
@@ -47,13 +56,7 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
             SELECT site, operation, state, status, result, record_deleted, job_id, reference, created_at
               FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2 ORDER BY created_at
             """),
-        ("events", """
-            SELECT site, CASE WHEN kind <> 'audience' OR contact_id = $2 THEN topic END AS topic, kind,
-                   CASE WHEN kind <> 'audience' OR contact_id = $2 THEN subject END AS subject,
-                   CASE WHEN kind <> 'audience' THEN payload WHEN contact_id = $2 THEN payload->'data' END AS payload, created_at
-              FROM portaqor.event WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
-                  OR (kind = 'audience' AND (payload->'contacts') ? $2::uuid::text)) ORDER BY tx, seq
-            """),
+        ("events", EventExport),
         ("presence", """
             SELECT site, scope, scope_key, max(expires_at) AS expires_at FROM portaqor.live_presence
              WHERE environment = $1 AND contact_id = $2 GROUP BY site, scope, scope_key ORDER BY 1, 2, 3

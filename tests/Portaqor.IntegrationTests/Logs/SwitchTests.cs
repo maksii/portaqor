@@ -54,9 +54,16 @@ public sealed class SwitchTests(PostgresFixture postgres)
 
         await Eventually.TrueAsync(async () => await IsDetailedAsync(product, Ben) && await IsDetailedAsync(second, Ben), TimeSpan.FromSeconds(3));
         proxy.IsDown = true;
-        await Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
-
-        Assert.All([await IsDetailedAsync(product, Ben), await IsDetailedAsync(second, Ben)], Assert.False);
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+            Assert.All([await IsDetailedAsync(product, Ben), await IsDetailedAsync(second, Ben)], Assert.False);
+        }
+        finally
+        {
+            // Both hosts inspect the database for leaked secrets during disposal.
+            proxy.IsDown = false;
+        }
     }
 
     [Fact]

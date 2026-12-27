@@ -36,7 +36,7 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
         var cursor = Cursor(scope, key.Value, page);
         var after = Position(cursor, page) is { } position ? Guid.Parse(position) : (Guid?)null;
         var viewers = await ReadAsync(scope, $"""
-            SELECT DISTINCT contact_id {Filter} AND scope_key = $4 AND ($5 IS NULL OR contact_id > $5) ORDER BY contact_id LIMIT $6
+            SELECT DISTINCT contact_id {Filter} AND scope_key = $4 AND (contact_id > $5 OR $5 IS NULL) ORDER BY contact_id LIMIT $6
             """, reader => reader.GetGuid(0), cancellationToken, Parameters.Text(key.Value), Parameters.Id(after), Parameters.Number(page.Size + 1));
         string? next = null;
         if (viewers.Count > page.Size)
