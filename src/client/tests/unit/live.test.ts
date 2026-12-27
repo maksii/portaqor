@@ -729,6 +729,29 @@ test('a malformed job event cannot hide a valid update with a lower version', as
   assert.deepEqual(log.filter(line => line.startsWith('job')), ['job running 1', 'job running 2']);
 });
 
+test('a late initial read cannot delay cancellation after the stream supplied newer progress', async () => {
+  let release = () => {};
+  const held = new Promise<void>(done => (release = done));
+  const path = `jobs/${job}`;
+  fake.onRead = async () => {
+    await held;
+    return { json: fake.jobs.get(job) };
+  };
+  fake.jobs.set(job, { id: job, state: 'queued', version: 1 });
+  const { log } = record(connect(), { jobs: [job] });
+  await until(() => fake.callsTo(path).length === 1);
+  fake.lastStream.send('job', { id: job, state: 'running', version: 2 });
+  await until(() => log.includes('job running 2'));
+  release();
+  await wait(50);
+  assert.equal(fake.callsTo(path).length, 1, 'no repeat GET for progress already shown');
+  fake.jobs.set(job, { id: job, state: 'cancelled', version: 3 });
+  fake.lastStream.send('job', { id: job, state: 'cancelled', version: 3 });
+  await until(() => log.includes('job cancelled 3'));
+  assert.equal(fake.callsTo(path).length, 2);
+  assert.ok(!log.includes('job queued 1'));
+});
+
 test('a final job notification keeps reading past incomplete or stale answers', async () => {
   times.poll = 10;
   fake.jobs.set(job, { id: job, state: 'running', version: 1 });

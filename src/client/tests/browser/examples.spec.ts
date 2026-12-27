@@ -113,7 +113,10 @@ test('jobs: progress, stop and the end state', async ({ page, portal }) => {
   await expect.poll(() => fake.jobs.size).toBe(1);
   const [id] = [...fake.jobs.keys()] as [string];
   await expect.poll(() => fake.streams.length).toBe(1);
-  fake.lastStream.send('job', { id, state: 'running', version: 2, percent: 40, step: hostile }, '2');
+  await expect(page.getByRole('status')).toHaveText('Waiting…');
+  const running = { id, state: 'running', version: 2, percent: 40, step: hostile };
+  fake.jobs.set(id, { ...running, type: 'case.import' });
+  fake.lastStream.send('job', running, '2');
   await expect(page.getByRole('status')).toHaveText(hostile);
   await expect(page.locator('#bar')).toHaveJSProperty('value', 40);
   await page.getByRole('button', { name: 'Stop the import' }).click();

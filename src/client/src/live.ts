@@ -614,6 +614,10 @@ export class Live {
         // A final event may be the last one. An older read cannot complete that notification.
         const latest = this.#versions.get(id);
         if (latest !== undefined && state.version < latest) {
+          // A progress event may already have satisfied everyone. Polling a stale copy would
+          // hold the next final notification behind that retry. Final and waiting events
+          // only advance a follower's version after a full read.
+          if (!read.again && [...this.#byTopic.get(id)!].every(f => !f.ready || f.jobs.get(id)?.version === latest)) break;
           // Read immediately if a newer event arrived during the request. Pace a server still behind it.
           if (!read.again && before === latest) await sleep(times.poll, signal);
           continue;
