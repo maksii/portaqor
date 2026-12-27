@@ -119,6 +119,22 @@ public sealed partial class WorkflowTests
         Assert.InRange(image.IndexOf("gh release view", StringComparison.Ordinal), 0, image.IndexOf("docker push", StringComparison.Ordinal) - 1);
     }
 
+    [Fact]
+    public void A_candidate_keeps_the_latest_stable_release_and_has_its_own_image()
+    {
+        var jobs = Jobs();
+        var publish = Commands(jobs["publish-release"]);
+        Assert.Contains("case $GITHUB_REF_NAME in *-*) kind=(--prerelease --latest=false);; *) kind=(--latest);; esac", publish, StringComparison.Ordinal);
+        Assert.Contains("--verify-tag \"${kind[@]}\"", publish, StringComparison.Ordinal);
+        Assert.Contains("artifacts/release-notes.md", Commands(jobs["build"]), StringComparison.Ordinal);
+        Assert.Contains("--notes-file ../release-notes.md", publish, StringComparison.Ordinal);
+        Assert.Contains("\"$IMAGE\" >> ../release-notes.md", publish, StringComparison.Ordinal);
+        Assert.Contains("sha256sum -- * > ../SHA256SUMS", publish, StringComparison.Ordinal);
+        Assert.Contains("cosign sign-blob --yes --bundle \"$file.sigstore.json\" \"$file\"", publish, StringComparison.Ordinal);
+        var pushes = Commands(jobs["publish-image"]).Split('\n').Select(line => line.Trim()).Where(line => line.StartsWith("docker push ", StringComparison.Ordinal));
+        Assert.Equal(["docker push \"$name:${GITHUB_REF_NAME#v}\""], pushes);
+    }
+
     private static string Checks => File.ReadAllText(Repository.PathOf(".github", "workflows", "checks.yml")).ReplaceLineEndings("\n");
 
     /// <summary>The build server runs check.sh in groups: together they are the whole of it.</summary>

@@ -5,7 +5,7 @@
 #   bash eng/check.sh build licences sign    only the named steps; the names are those of the output below
 #   bash eng/check.sh build outages-long     the long outage tests, about 12 minutes; only when named
 #   bash eng/check.sh build live-long        the 15-minute recording of live updates through stops of instances; only when named
-# It needs Docker, Node 26, the .NET SDK of global.json and the image pq-paqvilo:1.0.0-local (docs/guides/paqvilo.md).
+# It needs Docker, Node 26, the .NET SDK of global.json and the Paqvilo CLI and image (docs/guides/paqvilo.md).
 # eng/README.md names the other tools. Logs are in artifacts/checks, packages in artifacts/packages and artifacts/signed.
 set -uo pipefail
 # Keep one physical path for NuGet, even when the checkout is under a link such as /tmp on macOS.
@@ -53,22 +53,13 @@ compose() { local copy file line name args other count=0
   done
   rm -rf "$copy"
   [ $count -gt 0 ]; }
-# The command of the guides installs the pinned Paqvilo with the npm that Node.js ships: with the oldest Node.js that the guides allow and with
-# the newest of the line. An npm of your own, or the one that Paqvilo asks for, would hide that it does not.
-paqvilo() { local folder=$PWD command copy image result=0
-  command=$(grep -m1 -oE 'npm ci --omit=dev[^)#]*' docs/guides/paqvilo.md) || { echo "docs/guides/paqvilo.md names no command"; return 1; }
-  if [ -n "${PORTAQOR_PAQVILO:-}" ]; then folder=$(dirname "$(dirname "$PORTAQOR_PAQVILO")")
-  else
-    until [ -f "$folder/.portaqor/paqvilo/package.json" ] || [ "$folder" = "$(dirname "$folder")" ]; do folder=$(dirname "$folder"); done
-    folder=$folder/.portaqor/paqvilo
-  fi
-  copy=$(mktemp -d) && cp "$folder/package.json" "$folder/package-lock.json" "$folder/paqvilo-lock.json" "$folder/.npmrc" "$copy" || return 1
-  if [ -n "$exe" ]; then copy=$(cygpath -m "$copy"); fi
+# Install and run the locked CLI with the npm bundled with each Node version, independent of any local installation.
+paqvilo() { local folder=$PWD/eng image result=0
+  if [ -n "$exe" ]; then folder=$(cygpath -m "$folder"); fi
   for image in node:26.13.1-slim node:26-slim; do
-    echo "$image: $command"
-    docker run --rm -v "$copy:/paqvilo:ro" "$image" sh -c "cp -r /paqvilo /tmp/copy && cd /tmp/copy && $command" || result=1
+    echo "$image: bash eng/install-paqvilo.sh"
+    docker run --rm -v "$folder:/test/eng:ro" -w /test "$image" bash eng/install-paqvilo.sh || result=1
   done
-  rm -rf "$copy"
   return $result; }
 
 step client-build prepare

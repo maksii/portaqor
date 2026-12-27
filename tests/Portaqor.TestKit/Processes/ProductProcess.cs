@@ -10,6 +10,7 @@ namespace Portaqor.TestKit;
 public sealed partial class ProductProcess : IAsyncDisposable
 {
     private readonly Process _process;
+    private readonly Lazy<Task> _cleanup;
     private readonly List<string> _output = [];
     private readonly string _name;
     private bool _frozen;
@@ -17,6 +18,7 @@ public sealed partial class ProductProcess : IAsyncDisposable
     private ProductProcess(Process process, string name, Uri url)
     {
         _process = process;
+        _cleanup = new(DisposeCoreAsync);
         _name = name;
         Url = url;
     }
@@ -104,22 +106,30 @@ public sealed partial class ProductProcess : IAsyncDisposable
         var product = new ProductProcess(new Process { StartInfo = start }, name, url);
         product._process.OutputDataReceived += (_, line) => product.Keep(line.Data);
         product._process.ErrorDataReceived += (_, line) => product.Keep(line.Data);
-        product._process.Start();
-        product._process.BeginOutputReadLine();
-        product._process.BeginErrorReadLine();
-        if (ready is not null)
+        var started = false;
+        try
+        {
+            started = product._process.Start();
+            product._process.BeginOutputReadLine();
+            product._process.BeginErrorReadLine();
+            if (ready is not null) await product.WaitUntilReadyAsync(ready, within);
+            return product;
+        }
+        catch (Exception error)
+        {
             try
             {
-                await product.WaitUntilReadyAsync(ready, within);
+                if (started) await product.DisposeAsync();
+                else product._process.Dispose();
             }
-            catch (Exception error)
+            catch (Exception cleanup)
             {
-                await product.DisposeAsync();
-                // Somewhere in the output, not always in the last lines that the message has.
-                if (product.Output.Any(line => line.Contains("address already in use", StringComparison.Ordinal))) throw new PortTakenException(error);
-                throw;
+                throw new AggregateException(error, cleanup);
             }
-        return product;
+            // Somewhere in the output, not always in the last lines that the message has.
+            if (product.Output.Any(line => line.Contains("address already in use", StringComparison.Ordinal))) throw new PortTakenException(error);
+            throw;
+        }
     }
 
     private sealed class PortTakenException(Exception error) : Exception(error.Message, error);
@@ -223,10 +233,19 @@ public sealed partial class ProductProcess : IAsyncDisposable
     private string Tail() => $"\nLast output:\n{string.Join('\n', Output.TakeLast(40))}";
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => new(_cleanup.Value);
+
+    // A failed replacement leaves the old host in the caller's list for final cleanup.
+    private async Task DisposeCoreAsync()
     {
-        await KillAsync();
-        _process.Dispose();
+        try
+        {
+            await KillAsync();
+        }
+        finally
+        {
+            _process.Dispose();
+        }
     }
 
     // ------------------------------------------------------------------------------------------------ Windows

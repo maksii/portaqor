@@ -2,14 +2,47 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <title>{{ website.name | escape }}: {{ page.title | escape }}</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/sample.css">
   </head>
   <body>
-    <h1>{{ website.name | escape }}</h1>
-    <p id="visitor" data-signed-in="{% if user %}true{% else %}false{% endif %}">
-      {% if user %}Signed in as {{ user.fullname | escape }}.{% else %}Not signed in.{% endif %}
-    </p>
-    <div id="app"></div>
+    {% include 'Sample header' %}
+    <main id="main" class="narrow" tabindex="-1">
+      <h1>Service desk</h1>
+      <ul class="directory panel">
+        <li>
+          <a href="/cases">
+            <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24">
+              <path d="M4 5h5l2 3h9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm-2 6h20"/>
+            </svg>
+            <strong>Cases</strong>
+            Open a new case or follow up with files and comments.
+          </a>
+        </li>
+        <li>
+          <a href="/orders">
+            <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24">
+              <path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M8 2h8v4H8zM8 11h8m-8 5h5"/>
+            </svg>
+            <strong>Orders</strong>
+            Import an order file or check an import in progress.
+          </a>
+        </li>
+        <li>
+          <a href="/status">
+            <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24">
+              <circle cx="10.5" cy="10.5" r="7.5"/>
+              <path d="m16 16 5.5 5.5M7.5 10.5l2 2 4-4"/>
+            </svg>
+            <strong>Status of a case</strong>
+            Use the number and postcode from your letter. No sign-in needed.
+          </a>
+        </li>
+      </ul>
+      <div id="app"></div>
+    </main>
     <script>
       // The smallest page that can call the backend. Tests load their own script into #app.
       window.samplePortal = {

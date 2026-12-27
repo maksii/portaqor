@@ -4,31 +4,43 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/sample.css">
   </head>
   <body>
     {% include 'Sample header' %}
-    <main>
+    <main id="main" tabindex="-1" class="narrow">
       {% comment %}
-        The notes of a case as the portal itself shows them: Liquid reads them with the visitor's table permissions, so a file that
-        Portaqor has added appears here, and nobody sees more than the portal allows. No script and no backend take part.
+        Liquid reads these notes with the visitor's table permissions. No script or backend takes part.
       {% endcomment %}
       {% if user %}{% assign case = entities['smp_case'][request.params.id] %}{% endif %}
       {% if case %}
         <h1>Notes of case {{ case.smp_number | escape }}</h1>
-        <ul id="notes">
-          {% for note in case.notes %}
-            <li><a href="/_entity/annotation/{{ note.annotationid }}/{{ website.id }}">{{ note.filename | escape }}</a>,
-              {{ note.filesize }} bytes{% if note.createdon %}, {{ note.createdon | date: "yyyy-MM-dd" }}{% endif %}</li>
-          {% endfor %}
-        </ul>
-        <p><a href="/cases">Back to the cases</a></p>
+        <div class="panel">
+          <h2>Files</h2>
+          <ul id="notes">
+            {% for note in case.notes %}
+              <li><a href="/_entity/annotation/{{ note.annotationid }}/{{ website.id }}">{{ note.filename | escape }}</a>
+                <span class="muted">{{ note.filesize }} bytes</span>
+                {% if note.createdon %}<time class="muted">{{ note.createdon | date: "yyyy-MM-dd" }}</time>{% endif %}
+              </li>
+            {% else %}
+              <li>No files to show.</li>
+            {% endfor %}
+          </ul>
+        </div>
+        <p><a href="/cases">Back to cases</a></p>
       {% elsif user %}
-        <h1>Notes of a case</h1>
-        <p id="no-case">You may not see this case, or it does not exist.</p>
+        <h1>Case notes</h1>
+        <p id="no-case" class="panel">This case is unavailable or you do not have permission to view it.</p>
+        <p><a href="/cases">Back to cases</a></p>
       {% else %}
-        <h1>Notes of a case</h1>
-        <p><a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in</a> to continue.</p>
+        <h1>Case notes</h1>
+        <section id="signed-out" class="panel">
+          <h2>You are signed out</h2>
+          <p class="muted">Sign in to view the files attached to this case.</p>
+          <a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+        </section>
       {% endif %}
     </main>
   </body>

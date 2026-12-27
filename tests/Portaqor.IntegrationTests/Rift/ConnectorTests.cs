@@ -79,8 +79,10 @@ public sealed class ConnectorTests(PostgresFixture postgres) : IDisposable
         var handled = new List<FlowOrder>();
         await using var world = await StartAsync(handled);
 
-        var first = await SendAsync(world, "flow", "order.changed", (KeyHeader, Key));
-        var again = await SendAsync(world, "flow", "order.changed", (KeyHeader, Key));
+        var caller = (string)Parameters.Single(parameter => (string)parameter["name"]! == "caller")["x-example"]!;
+        var name = (string)Parameters.Single(parameter => (string)parameter["name"]! == "event")["x-example"]!;
+        var first = await SendAsync(world, caller, name, (KeyHeader, Key));
+        var again = await SendAsync(world, caller, name, (KeyHeader, Key));
 
         Assert.Equal((Path202, Path202), (first.Status, again.Status));
         Assert.Equal(first.Reference, again.Reference);

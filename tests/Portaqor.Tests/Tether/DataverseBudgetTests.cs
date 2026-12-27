@@ -115,10 +115,14 @@ public sealed class DataverseBudgetTests : IDisposable
     {
         _budget.Recommend(1);
         var place = await EnterAsync(Customers);
+        Assert.False(_budget.HasQueue(Customers));
         var page = EnterAsync(Customers);
+        Assert.True(_budget.HasQueue(Customers));
+        Assert.False(_budget.HasQueue(Jobs));
         var job = EnterAsync(Jobs, TimeSpan.FromMinutes(5));
 
         _budget.PauseFor(TimeSpan.FromMinutes(1));
+        Assert.False(_budget.HasQueue(Jobs));
         // A shorter one does not end the longer one.
         _budget.PauseFor(TimeSpan.FromSeconds(1));
         Assert.Equal(TimeSpan.FromMinutes(1), (await RefusedAsync(page)).RetryAfter);
@@ -171,8 +175,10 @@ public sealed class DataverseBudgetTests : IDisposable
         var place = await EnterAsync(Customers);
         var waiting = Enumerable.Range(0, 1000).Select(_ => PassAsync(Customers)).ToList();
 
+        Assert.False(_budget.HasQueue(Customers));
         await RefusedAsync(EnterAsync(Customers));
         waiting.Add(PassAsync(Partners));
+        Assert.True(_budget.HasQueue(Partners));
         Assert.Equal(1001, _budget.State.Waiting);
 
         place.Dispose();

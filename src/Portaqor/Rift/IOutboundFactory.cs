@@ -30,7 +30,7 @@ internal interface IDeliveryControl
     /// Adds a new job that sends a delivery again with the same message ID. It reads the delivery first; one that does not exist throws
     /// <see cref="ErrorCode.Conflict"/>, and one that still runs is a conflict at the commit.
     /// </summary>
-    Task SendAgainAsync(UnitOfWork work, Guid deliveryId, CancellationToken cancellationToken);
+    Task<(Guid JobId, string Reference)> SendAgainAsync(UnitOfWork work, Guid deliveryId, CancellationToken cancellationToken);
 
     /// <summary>Ends the pause of a receiver that failed too often. A receiver that is not paused is a conflict.</summary>
     /// <remarks><c>by</c>: <c>staff:{object ID}</c>.</remarks>

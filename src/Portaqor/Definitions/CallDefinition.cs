@@ -83,6 +83,8 @@ internal sealed class JobDefinition : CallDefinition
 
     public required bool StartableByPages { get; init; }
 
+    public bool Resubmittable { get; init; }
+
     /// <summary>Who sees the job. A row is checked with Read.</summary>
     public required DataRules Watch { get; init; }
 

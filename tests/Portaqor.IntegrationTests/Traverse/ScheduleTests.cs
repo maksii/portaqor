@@ -1,4 +1,7 @@
 using System.Globalization;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+using Npgsql;
 using Portaqor.Calls;
 using Portaqor.TestKit;
 using Portaqor.Traverse;
@@ -117,6 +120,62 @@ public sealed class ScheduleTests(PostgresFixture postgres)
         }
     }
 
+    [Theory]
+    [InlineData(Missed.RunOnce, "11:59:59", "started 1", 1, 12, 1)]
+    [InlineData(Missed.RunOnce, "13:00:01", "started 3", 1, 14, 3)]
+    [InlineData(Missed.Skip, "12:20:00", "started 2", 1, 13, 2)]
+    [InlineData(Missed.Skip, "12:20:01", "missed 3", 0, 13, 2)]
+    [InlineData(Missed.RunOnce, "12:20:01", "started 2", 1, 13, 2)]
+    public async Task The_grace_period_is_checked_after_waiting_for_the_schedule_lock(Missed missed, string released, string expected, int jobs, int next, int earlier)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Report(p);
+            var schedule = p.Schedule("hourly", "0 * * * *", "UTC").Starts("report", new Note("")).OnSites("customers").MissedRuns(missed);
+            if (missed == Missed.Skip) schedule.StartWithin(TimeSpan.FromMinutes(20));
+        });
+        await AddClockAsync(lab, "2027-05-05T09:30Z");
+        var clock = new FakeTimeProvider();
+        // The runner knows the 10:00 occurrence and can reach 12:00 without registering again.
+        await lab.StartAsync(new JobInstanceOptions
+        {
+            Times = Fast with { RegisterSchedulesEvery = TimeSpan.FromHours(4) },
+            SearchPath = "fake,pg_catalog",
+            Time = clock,
+            // Inspect the queue before a worker can claim the job.
+            Services = services => services.Remove(services.Single(service => service.ImplementationType == typeof(JobEngine))),
+        });
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = '2027-05-05T10:00Z'")));
+        await using var connection = await lab.Source.OpenConnectionAsync(JobLab.Token);
+        await using var transaction = await connection.BeginTransactionAsync(JobLab.Token);
+        await using (var hold = new NpgsqlCommand("SELECT 1 FROM portaqor.schedule FOR NO KEY UPDATE", connection, transaction))
+            await hold.ExecuteScalarAsync(JobLab.Token);
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T12:00Z'");
+        clock.Advance(TimeSpan.FromMinutes(150));
+        await Eventually.TrueAsync(async () =>
+        {
+            // The first poll timer may have been created just after the clock advanced.
+            clock.Advance(Fast.PollEvery);
+            return await lab.ScalarAsync<bool>("""
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))
+                """, connection.ProcessID);
+        });
+        // The database clock can be on either side of the estimated occurrence when the lock is released.
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = $1::text::timestamptz", $"2027-05-05T{released}Z");
+        await transaction.CommitAsync(JobLab.Token);
+
+        await Eventually.PassesAsync(async () =>
+        {
+            clock.Advance(Fast.PollEvery);
+            Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run"));
+        });
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = $1", new DateTimeOffset(2027, 5, 5, next, 0, 0, TimeSpan.Zero)));
+        Assert.Equal([expected], await lab.ListAsync("SELECT outcome, skipped FROM portaqor.schedule_run"));
+        Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
+        Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'queued' AND (context->'schedule'->>'skipped')::int = $1", earlier));
+        Assert.Equal(jobs, await lab.ScalarAsync<long>("SELECT count(last_job_id) FROM portaqor.schedule"));
+    }
+
     [Fact]
     public async Task Missed_runs_are_made_up_once_and_only_when_asked()
     {
@@ -140,6 +199,166 @@ public sealed class ScheduleTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_scheduled_job_keeps_its_original_due_time_on_retry_and_distinguishes_manual_runs()
+    {
+        var runs = new System.Collections.Concurrent.ConcurrentQueue<ScheduleRun?>();
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            p.Job<Note, Answer>("report").WithoutRecord("test").Allow(Rule.Systems()).Handle((context, _, _) =>
+            {
+                runs.Enqueue(context.Schedule);
+                if (runs.Count == 1) throw new PermanentJobException("Retry this report.");
+                return Task.FromResult(new Answer(""));
+            });
+            p.Schedule("hourly", "0 * * * *", "UTC").Starts("report", new Note("")).StartWithin(TimeSpan.FromMinutes(20)).OnSites("customers");
+        });
+        await AddClockAsync(lab, "2027-05-05T09:30Z");
+        var options = new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" };
+        var first = await lab.StartAsync(options);
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        await first.StopAsync();
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T12:10Z'");
+        var second = await lab.StartAsync(options);
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'failed'")));
+        var failed = await lab.ScalarAsync<Guid>("SELECT last_job_id FROM portaqor.schedule");
+        var control = second.Services.GetRequiredService<IJobControl>();
+        var work = second.Units.Begin();
+        control.Retry(work, failed, "staff:1");
+        await work.CommitAsync(JobLab.Token);
+        await lab.WaitForAsync(failed, "succeeded");
+        work = second.Units.Begin();
+        var id = control.RunSchedule(work, "hourly");
+        await work.CommitAsync(JobLab.Token);
+        await lab.WaitForAsync(id, "succeeded");
+        var expected = new ScheduleRun(new DateTimeOffset(2027, 5, 5, 12, 0, 0, TimeSpan.Zero), 2);
+        Assert.Equal([expected, expected, new ScheduleRun(null, 0)], runs);
+        Assert.True(runs.Last()!.IsManual);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_retry_of_an_earlier_run_cannot_overlap_another_run(bool legacy)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Report(p, _ => Interlocked.Increment(ref calls) == 1 ? throw new PermanentJobException("Try again later.") : release.Task);
+            p.Schedule("daily", "0 3 * * *", "Etc/UTC").Starts("report", new Note("")).OnSites("customers");
+        });
+        var instance = await lab.StartAsync(new JobInstanceOptions { Times = Fast });
+        var control = instance.Services.GetRequiredService<IJobControl>();
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        var failed = await ManualAsync();
+        await lab.WaitForAsync(failed, "failed");
+        if (legacy)
+        {
+            // Its history can expire before the job if it ran for long enough.
+            await lab.ExecuteAsync("UPDATE portaqor.job SET context = '{}' WHERE id = $1", failed);
+            await lab.ExecuteAsync("DELETE FROM portaqor.schedule_run WHERE job_id = $1", failed);
+        }
+
+        var active = await ManualAsync();
+        try
+        {
+            Assert.Equal(ErrorCode.Conflict, (await Assert.ThrowsAsync<PortaqorException>(RetryAsync)).Code);
+            Assert.Equal("failed", await lab.StateAsync(failed));
+            Assert.Equal(active, await lab.ScalarAsync<Guid>("SELECT last_job_id FROM portaqor.schedule"));
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        await lab.WaitForAsync(active, "succeeded");
+        await RetryAsync();
+        await lab.WaitForAsync(failed, "succeeded");
+        Assert.Equal(failed, await lab.ScalarAsync<Guid>("SELECT last_job_id FROM portaqor.schedule"));
+        Assert.Equal(legacy ? 1L : 2L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run"));
+
+        async Task<Guid> ManualAsync()
+        {
+            var work = instance.Units.Begin();
+            var id = control.RunSchedule(work, "daily");
+            await work.CommitAsync(JobLab.Token);
+            return id;
+        }
+
+        async Task RetryAsync()
+        {
+            var work = instance.Units.Begin();
+            control.Retry(work, failed, "staff:1");
+            await work.CommitAsync(JobLab.Token);
+        }
+    }
+
+    [Fact]
+    public async Task A_child_job_of_a_schedule_does_not_take_its_parents_place_on_retry()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Report(p);
+            p.Schedule("daily", "0 3 * * *", "Etc/UTC").Starts("report", new Note("")).OnSites("customers");
+        });
+        var instance = lab.Add();
+        var parent = Guid.NewGuid();
+        var call = instance.Call(originator: new Originator(OriginatorKind.Schedule, Name: "daily"));
+        var child = await instance.StartJobAsync("report", new Note("child"), call);
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.schedule (environment, site, name, definition_hash, cron, time_zone, last_job_id)
+            VALUES ('main', 'customers', 'daily', 'x', '0 3 * * *', 'Etc/UTC', $1)
+            """, parent);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET state = 'failed', finished_at = now() WHERE id = $1", child);
+        var work = instance.Units.Begin();
+        instance.Services.GetRequiredService<IJobControl>().Retry(work, child, "staff:1");
+        await work.CommitAsync(JobLab.Token);
+        Assert.Equal(parent, await lab.ScalarAsync<Guid>("SELECT last_job_id FROM portaqor.schedule"));
+        Assert.Equal("queued", await lab.StateAsync(child));
+    }
+
+    [Theory]
+    [InlineData("partners")]
+    [InlineData(null)]
+    public async Task A_schedule_cannot_run_queued_work_on_a_site_it_no_longer_covers(string? newSite)
+    {
+        var handled = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        Action<PortaqorBuilder> Register(string? site) => p =>
+        {
+            Report(p, input =>
+            {
+                handled.Enqueue(input.Text);
+                return Task.CompletedTask;
+            });
+            if (site is not null) p.Schedule("daily", "0 3 * * *", "Etc/UTC").Starts("report", new Note("direct")).OnSites(site);
+        };
+
+        await using var lab = await JobLab.CreateAsync(postgres, Register("customers"));
+        await AddClockAsync(lab, "2027-05-05T12:00Z");
+        var options = new JobInstanceOptions { SearchPath = "fake,pg_catalog" };
+        var old = lab.Add(options);
+        var schedule = old.Registrations.Schedules["daily"];
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.schedule (environment, site, name, definition_hash, cron, time_zone)
+            VALUES ('main', 'customers', 'daily', $1, '0 3 * * *', 'Etc/UTC')
+            """, ScheduleRunner.Hash(schedule));
+        var work = old.Units.Begin();
+        var direct = old.Services.GetRequiredService<IJobControl>().RunSchedule(work, "daily");
+        await work.CommitAsync(JobLab.Token);
+        var originator = new Originator(OriginatorKind.Schedule, Name: "daily");
+        var child = await old.StartJobAsync("report", new Note("child"), old.Call(originator: originator));
+
+        var current = await lab.StartAsync(options with { Register = Register(newSite) });
+        var caller = newSite is null ? current.Call(Guid.NewGuid()) : current.Call(site: newSite, originator: originator);
+        var allowed = await current.StartJobAsync("report", new Note("allowed"), caller);
+        await lab.WaitForAsync(allowed, "succeeded");
+        await Eventually.PassesAsync(async () => Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL")));
+        Assert.Equal(["allowed"], handled);
+        Assert.Equal("denied", await lab.StateAsync(direct));
+        Assert.Equal("denied", await lab.StateAsync(child));
+    }
+
+    [Fact]
     public async Task During_an_upgrade_one_definition_counts()
     {
         static Action<PortaqorBuilder> Build(string cron, string text) => p =>
@@ -153,7 +372,10 @@ public sealed class ScheduleTests(PostgresFixture postgres)
         var old = await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" });
         // Its first sign has the real clock, from the default of the column. Beside the one of this test it would look long gone.
         await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE definition_seen_at = '2027-05-05T09:58:30Z'")));
-        await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog", Register = Build("30 * * * *", "new") });
+        var newer = await lab.StartAsync(new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog", Register = Build("30 * * * *", "new") });
+        var manual = newer.Units.Begin();
+        newer.Services.GetRequiredService<IJobControl>().RunSchedule(manual, "often");
+        Assert.Equal(ErrorCode.Conflict, (await Assert.ThrowsAsync<PortaqorException>(() => manual.CommitAsync(JobLab.Token))).Code);
         await SetAsync("2027-05-05T10:00:01Z", "2027-05-05T11:00Z");
         Assert.Equal(["old"], await lab.ListAsync("SELECT input->>'text' FROM portaqor.job"));
         // While it is active, the next run is left out.
@@ -169,6 +391,53 @@ public sealed class ScheduleTests(PostgresFixture postgres)
             await lab.ExecuteAsync("UPDATE fake.clock SET value = $1::text::timestamptz", clock);
             await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = $1::text::timestamptz", next)));
         }
+    }
+
+    [Fact]
+    public async Task A_longer_grace_period_keeps_pending_occurrences_when_the_clock_rule_has_not_changed()
+    {
+        static Action<PortaqorBuilder> Build(int minutes) => p =>
+        {
+            Report(p);
+            p.Schedule("daily", "0 3 * * *", "Etc/UTC").Starts("report", new Note("")).OnSites("customers").StartWithin(TimeSpan.FromMinutes(minutes));
+        };
+
+        await using var lab = await JobLab.CreateAsync(postgres, Build(5));
+        await AddClockAsync(lab, "2027-05-05T02:59:30Z");
+        var options = new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" };
+        var old = await lab.StartAsync(options);
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE definition_seen_at = '2027-05-05T02:59:30Z'")));
+        await old.StopAsync();
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T03:10Z'");
+        await lab.StartAsync(options with { Register = Build(20) });
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule WHERE next_due_at = '2027-05-06T03:00Z'")));
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule_run WHERE outcome = 'started' AND due_at = '2027-05-05T03:00Z'"));
+    }
+
+    [Fact]
+    public async Task A_changed_definition_cannot_replace_the_last_job_with_a_duplicate_due_time()
+    {
+        static Action<PortaqorBuilder> Build(string message) => p =>
+        {
+            Report(p);
+            p.Schedule("daily", message == "new" ? "0 3 * * 1-5" : "0 3 * * *", "Etc/UTC").Starts("report", new Note(message)).OnSites("customers");
+        };
+
+        await using var lab = await JobLab.CreateAsync(postgres, Build("old"));
+        await AddClockAsync(lab, "2027-05-05T02:59:30Z");
+        var options = new JobInstanceOptions { Times = Fast, SearchPath = "fake,pg_catalog" };
+        var first = await lab.StartAsync(options);
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T03:00:01Z'");
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'succeeded'")));
+        await first.StopAsync();
+        // During the five-minute takeover window the new definition sees the same 03:00 as due.
+        await lab.ExecuteAsync("UPDATE fake.clock SET value = '2027-05-05T03:03:01Z'");
+        await lab.StartAsync(options with { Register = Build("new") });
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>(
+            "SELECT count(*) FROM portaqor.schedule WHERE definition_seen_at = '2027-05-05T03:03:01Z' AND next_due_at = '2027-05-06T03:00Z'")));
+        Assert.Equal(["old"], await lab.ListAsync("SELECT input->>'text' FROM portaqor.job"));
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule s JOIN portaqor.job j ON j.id = s.last_job_id"));
     }
 
     [Fact]

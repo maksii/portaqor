@@ -21,7 +21,7 @@ using Portaqor.TestKit;
 namespace Portaqor.IntegrationTests.Admin;
 
 /// <summary>
-/// Chromium in Playwright's image, with the version and the packages that the browser client has locked. The names of the sites are invented; the
+/// Chromium and WebKit in Playwright's image, with the version and the packages that the browser client has locked. The names of the sites are invented; the
 /// browser finds all of them on this machine.
 /// </summary>
 public sealed class ChromiumFixture : IAsyncLifetime
@@ -35,7 +35,7 @@ public sealed class ChromiumFixture : IAsyncLifetime
     internal async Task RunAsync(string check, object world)
     {
         var container = await _container.Value;
-        var result = await container.ExecAsync(["node", "/browser/staff.mjs", check, JsonSerializer.Serialize(world, JsonSerializerOptions.Web)], TestContext.Current.CancellationToken);
+        var result = await container.ExecAsync(["node", "/tests/Portaqor.IntegrationTests/Admin/browser/staff.mjs", check, JsonSerializer.Serialize(world, JsonSerializerOptions.Web)], TestContext.Current.CancellationToken);
         Assert.True(result.ExitCode == 0, $"{result.Stdout}\n{result.Stderr}");
     }
 
@@ -55,9 +55,12 @@ public sealed class ChromiumFixture : IAsyncLifetime
         Directory.CreateDirectory(Shots);
         var builder = new ContainerBuilder($"mcr.microsoft.com/playwright:v{version}-noble").WithName($"pq-admin-browser-{Guid.NewGuid():N}"[..30])
             .WithBindMount(modules, "/node_modules", AccessMode.ReadOnly)
-            .WithBindMount(Repository.PathOf("tests", "Portaqor.IntegrationTests", "Admin", "browser"), "/browser", AccessMode.ReadOnly)
+            .WithBindMount(Repository.PathOf("tests", "Portaqor.IntegrationTests", "Admin", "browser"), "/tests/Portaqor.IntegrationTests/Admin/browser", AccessMode.ReadOnly)
+            .WithBindMount(Repository.PathOf("tests", "browser", "reflow.mjs"), "/tests/browser/reflow.mjs", AccessMode.ReadOnly)
             .WithBindMount(Shots, "/shots")
             .WithExtraHost("host.docker.internal", "host-gateway")
+            .WithExtraHost("staff.example.test", "host-gateway")
+            .WithExtraHost("login.example.test", "host-gateway")
             .WithCreateParameterModifier(container => (container.HostConfig!.NanoCPUs, container.HostConfig.Init) = (2_000_000_000, true))
             .WithEntrypoint("sleep").WithCommand("infinity");
         // A folder with axe.min.js adds an accessibility scan. axe-core is not a part of this repository, because of its licence.
@@ -71,7 +74,7 @@ public sealed class ChromiumFixture : IAsyncLifetime
 public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture chromium) : IClassFixture<ChromiumFixture>
 {
     [Fact]
-    public Task Every_page_fits_in_light_and_dark_and_from_360_pixels() => RunAsync("look", StaffSite.Ana);
+    public Task Every_page_fits_in_light_and_dark_and_from_320_pixels() => RunAsync("look", StaffSite.Ana);
 
     [Fact]
     public Task Staff_find_a_request_by_its_reference_and_search_the_audit() => RunAsync("find", StaffSite.Vik);
@@ -85,7 +88,15 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
         Assert.Equal("cancelled", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
         Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
         Assert.Equal(1, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE originator_name = 'nightly' AND state = 'queued'"));
+        Assert.Equal(1, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE resubmitted_from = $1 AND state = 'queued'", StoredWorld.Succeeded));
         Assert.Equal(0, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.staff_session"));
+    });
+
+    [Fact]
+    public Task WebKit_signs_in_and_submits_a_fresh_job_over_https() => RunAsync("webkit", StaffSite.Ana, async site =>
+    {
+        Assert.Equal(1, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE resubmitted_from = $1 AND state = 'queued'", StoredWorld.Succeeded));
+        Assert.Equal("succeeded", (await site.Source.AuditAsync("job.resubmit")).Outcome);
     });
 
     [Fact]
@@ -121,7 +132,7 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
                     endpoint is IPEndPoint wanted && wanted.Port == port ? taken : SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint));
                 services.Configure<OpenIdConnectOptions>(StaffSignIn.Scheme, options => options.BackchannelHttpHandler = Backchannel(certificate));
             });
-        await StoredWorld.AddAsync(site.Source);
+        await StoredWorld.AddAsync(site.Source, site.Product.Services);
         site.Provider.Person = person;
 
         await chromium.RunAsync(check, new
@@ -138,7 +149,7 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
                 "reference" when page.Contains("DEN1", StringComparison.Ordinal) => "reference-request",
                 var name => name,
             }),
-            StoredWorld.Contact, StoredWorld.Queued, StoredWorld.Failed, StoredWorld.Running, StoredWorld.Markup, StoredWorld.Payload, StoredWorld.Trace,
+            StoredWorld.Contact, StoredWorld.Queued, StoredWorld.Failed, StoredWorld.Succeeded, StoredWorld.Running, StoredWorld.Sending, StoredWorld.Markup, StoredWorld.Payload, StoredWorld.Trace,
         });
         if (verify is not null) await verify(site);
     }

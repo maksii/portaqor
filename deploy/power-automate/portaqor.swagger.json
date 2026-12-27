@@ -2,8 +2,8 @@
   "swagger": "2.0",
   "info": {
     "title": "Portaqor",
-    "description": "Sends an event to a service built with Portaqor. The service stores it and runs it once, even when it arrives again.",
-    "version": "1.0.0"
+    "description": "Portaqor stores one event per ID during retention. A worker can retry the handler.",
+    "version": "1.1.0-rc.2"
   },
   "host": "portaqor.contoso.example",
   "basePath": "/",

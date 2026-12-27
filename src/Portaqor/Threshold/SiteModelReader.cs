@@ -66,6 +66,8 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
     {
         var problems = new List<string>();
         if (model.Refusal is { } refusal) problems.Add(refusal);
+        foreach (var role in model.Roles.Values.Where(role => role.IsActive && role.IsUnreadable).OrderBy(role => role.Id))
+            problems.Add($"The web role '{role.Name}' ({role.Id}) is ignored because its content cannot be read.");
         foreach (var name in model.RepeatedNames.Order(StringComparer.Ordinal)) problems.Add($"Several active web roles are called '{name}'. A rule that names this role refuses everybody.");
         foreach (var permission in model.Permissions.Values.Where(permission => permission.IsActive).OrderBy(permission => permission.Id))
         {
@@ -106,7 +108,7 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
     }
 
     /// <summary>What is wrong with the chain of a permission, whoever asks. Null when nothing is.</summary>
-    private static string? Chain(SiteModel model, TablePermission leaf)
+    internal static string? Chain(SiteModel model, TablePermission leaf)
     {
         var seen = new HashSet<Guid>();
         for (var current = leaf; ;)
@@ -171,7 +173,7 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
             catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
             {
                 // A role that cannot be read counts for nobody. It stays known, so that the names of roles are still compared.
-                if (isRole) roles.Add(new WebRole(row.Id, name, false, false, false));
+                if (isRole) roles.Add(new WebRole(row.Id, name, active, false, false) { IsUnreadable = true });
                 else permissions.Add(new TablePermission { Id = row.Id, Name = name, IsActive = active, Fault = $"its content has an unknown form ({exception.Message})." });
             }
         }

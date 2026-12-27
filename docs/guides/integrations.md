@@ -1,6 +1,90 @@
 # Integrations
 
-Other systems call your backend, and your backend calls them. You register each of them.
+Your .NET backend can call an external API for a signed-in Power Pages user. For example, a customer
+can see an order price while the ERP key stays on the server. You decide who can run the operation
+and which fields the page receives.
+
+- [Call an API from a page](#call-an-external-api-from-power-pages) for a result the user needs now.
+- [Receive an event](#incoming-calls) from another system and process it in a worker.
+- [Call a service from a job](#calls-going-out) or [send a webhook](#outgoing-webhooks) in the background.
+
+## Call an external API from Power Pages
+
+The browser calls a named operation on your backend. It authenticates with a
+[Power Pages ID token](implicit-grant.md). The backend checks the operation's rule and signs in to the
+external service separately. The page supplies the operation's typed input. Keep the destination URL,
+HTTP method, service credential and any privileged headers on the server.
+
+For a service that only needs the signed-in contact, see [the C# example without a business record](implicit-grant.md#call-an-external-service).
+For a decision that also depends on a Dataverse row, try the order price example below.
+
+### Read an order price
+
+1. [Start the local sample](try.md#start) and sign in as `ada` at `http://127.0.0.1:8101/orders`.
+2. Open the browser console on that page. Use the [sample's existing client](../../samples/environment/pages/sample.js)
+   to request the price of SO-1001.
+
+   ```js
+   const { portaqor } = await import('/sample.js');
+   await portaqor.run('order.price', {
+     orderId: '04de4000-0000-4000-8000-000000000001'
+   });
+   ```
+
+3. Expect `{ amount: 501 }` from the simulated ERP. In the browser's Network panel, find
+   `POST /v1/customers/operations/order.price`. The browser talks to your backend. The ERP key stays
+   on the server. Keep the browser's bearer token private.
+4. Repeat just the `portaqor.run` call with the ID ending in `0003` for SO-1003. That order belongs
+   to another account. The call rejects with `denied` and HTTP 403.
+
+### Find the denied request
+
+1. In the Network panel, open the 403 response for `order.price`. If it contains a `reference`,
+   copy just that value. The browser client exposes it as `error.reference`.
+2. Open the [sample staff page](try.md#look-around) at `http://127.0.0.1:8100/admin` as **Viktor Viewer**.
+3. Under [**Find a reference**](operations.md#logs-and-the-reference-number), enter the number and choose **Find**.
+   Look for `order.price` under **Requests**. If the entry hasn't appeared yet, refresh after a few seconds.
+
+### How the backend authorizes the price
+
+The [sample host](../../samples/Sample.Host/Program.cs) registers
+[`order.price`](../../samples/Sample.Host/Integration/Erp.cs) when `Portaqor:Services:erp` is configured.
+The operation combines two rules with `Rule.All`.
+
+1. `Rule.Baseline()` requires permission to read the requested order.
+2. `Rule.Custom<ErpReleasesPrices>()` looks up the order's account in Dataverse and asks the ERP
+   whether it releases prices for that account. The page cannot choose the account.
+3. Only after both checks pass does the handler read the order number, request the price through
+   `context.Service("erp")` and return a typed `Price` containing only `Amount`.
+
+The [integration test](../../tests/Portaqor.IntegrationTests/SampleConsumer/SampleSystemTests.cs)
+also covers a contact who can read the order but whose account cannot see prices.
+
+### Connect your own service
+
+Register a [named service](../contracts.md#outgoing-calls) in your .NET host. For an API key, the sample
+uses `p.Service("erp", ServiceSignIn.ApiKey("x-api-key"))`. Set `Portaqor__Services__erp__Url` to your
+HTTPS base URL and supply `Portaqor__Services__erp__Key` from a server-side secret source. For OAuth
+client credentials, managed identity or a custom .NET handler, choose the matching
+[authentication settings](../contracts.md#services).
+
+In the operation, choose a fixed relative path or build one from validated values. Never forward an
+arbitrary browser URL, headers or Dataverse query. Map the service response to a result type you own.
+Use `ReadOnly()` for reads. For a change, plan for [retries](../contracts.md#repeated-requests)
+and make sure the receiving system recognizes duplicate writes.
+
+## Choose an incoming event
+
+| Sender | Registration | Sample |
+| --- | --- | --- |
+| Dataverse row webhook | `DataverseTableEvent` | [Refresh an open case](../../samples/Sample.Host/Integration/Background.cs) |
+| Unbound Dataverse custom API | `DataverseAction<T>` | [Queue an order review](#custom-apis-and-plug-ins) |
+| Plug-in or HTTP client | `Event<T>` | [Send the same request directly](#custom-apis-and-plug-ins) |
+| Power Automate | `Event<T>` | [Add a note](#power-automate) |
+| Third-party service | `Event<T>` | [Record a signed shipment](../../samples/Sample.Host/Integration/Erp.cs) |
+
+A caller can send any event registered under its name. Give each system its own credential, sites and handlers.
+Choose job names, Dataverse actions and destinations in server code.
 
 ## Incoming calls
 
@@ -18,12 +102,30 @@ p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline());
 public sealed record OrderPaid(Guid OrderId, [StringLength(200)] string PaymentId);
 ```
 
-The call is stored, answered with `202` and then run like a [job](jobs.md). A repeated event ID is ignored for 30 days.
-Put the SHA-256 of the key into the [settings](../contracts.md#callers).
+Generate a random key of at least 32 characters. Give the key to the sender. In the backend, set
+[`Portaqor__Callers__erp__KeyHashes__0`](../contracts.md#callers) to `sha256:<hex digest>` using the
+SHA-256 digest of that key. The sender posts the key in the header.
+
+```http
+POST /v1/hooks/erp/order.paid
+Content-Type: application/json
+x-api-key: <key>
+
+{"orderId":"00000000-0000-4000-8000-000000000001","paymentId":"payment-42"}
+```
+
+A `202` response confirms receipt. Use the returned `reference` to [track the job](operations.md#follow-a-job)
+and check whether it succeeded.
+
+On timeout or `503`, retry with the same `paymentId` and respect `Retry-After`. By default, sending
+`payment-42` again returns the original reference for 30 days. Give each new payment a new ID.
+Workers can repeat [interrupted steps](jobs.md#write-a-safe-handler), so the receiving system must also
+recognize repeated changes.
 
 ## Dataverse webhooks
 
-1. Register a caller with `DataverseEvent` and `CallerSignIn.ApiKey("x-api-key")`.
+1. Register a caller with `CallerSignIn.ApiKey("x-api-key")`. Use `DataverseTableEvent("case-changed", "smp_case")` to
+   refuse a webhook sent to the wrong table.
 2. In the
    [Plug-in Registration Tool](https://learn.microsoft.com/power-apps/developer/data-platform/register-web-hook), register
    the webhook `https://<backend>/v1/hooks/<caller>/<event>` with the authentication type **HttpHeader**, your header name
@@ -31,24 +133,128 @@ Put the SHA-256 of the key into the [settings](../contracts.md#callers).
 3. Register an asynchronous step for each of Create, Update and Delete. A synchronous step can roll back the user's change.
 4. Do not register a step for `UpdateMultiple` beside `Update`, or a change can arrive twice.
 
-The handler gets the row ID and the names of the changed columns: read the row again. Changes that your backend made itself
-are ignored. On a site with `"ActAs": "PortalUser"` such a change can still arrive.
+The handler gets the row ID and changed column names. Read the row again for current values.
 
-Dataverse sends again only after 502, 503 or 504. Add a catch-up for changes that you must not miss.
+By default, Portaqor ignores direct calls from the pages or jobs application user at depth 1. For both row
+and action webhooks it returns `202` with a fresh reference but stores no event or job. A downstream plug-in
+change at depth 2 still arrives. Changes made with `"ActAs": "PortalUser"` can also arrive. If you set
+`ignoreOwnChanges: false`, make sure your handler cannot trigger itself.
+
+Dataverse retries only after 502, 503 or 504. Add a [catch-up](#catch-up) to recover missed row changes.
+
+## Custom APIs and plug-ins
+
+The [review sample](../../samples/Sample.Host/Integration/OrderReview.cs) accepts one order ID and one request ID.
+It starts the system job `order.review` in a saved step. The job checks the caller again and calls
+`ExecuteAsync<None>("smp_ReviewOrder", ...)` as the jobs application user. Neither action ships with the sample
+Dataverse solution. To use the example, define two [global actions](https://learn.microsoft.com/power-apps/developer/data-platform/custom-api)
+with required `Guid` parameters `OrderId` and `RequestId`.
+
+1. For `smp_RequestReview`, allow **Async Only** processing steps. Restrict who can execute the action and check
+   access to the order in Dataverse. Portaqor sees the registered system as the originator.
+2. Implement `smp_ReviewOrder` to perform the work and remember each `RequestId` with its result. A lost reply can
+   lead to a second attempt. Grant the jobs user permission to execute this action.
+
+Choose one delivery method per request. Registering both sends two independent events.
+
+### Native webhook
+
+Set `Portaqor__Callers__reviews__KeyHashes__0` to `sha256:<hex digest>`. Register an asynchronous post-operation
+webhook on `smp_RequestReview`, with **HttpHeader** `x-portaqor-key`, at
+`https://<backend>/v1/hooks/reviews/order.review`. Leave the primary table unset.
+
+`DataverseAction<ReviewRequested>("order.review", "smp_RequestReview")` checks the organization and exact message.
+Match JSON property names to the [input parameter keys](https://learn.microsoft.com/power-apps/developer/data-platform/use-webhooks).
+Use `[property: JsonPropertyName("OrderId")]` on a record parameter to preserve capitalization. Portaqor discards
+undeclared inputs and ignores output parameters, images and shared variables. Above 256 KB Dataverse may omit
+the input parameters. The receiver then returns `400`. Keep requests small and check failed system jobs.
+
+### Record-bound custom API
+
+For a row notification from an API bound to a single case, register `DataverseTableEvent("cases", "smp_case")`.
+In the handler, check `change.Message == "smp_ReviewCase"` before acting on `change.Row.Id`. Other messages
+on the same table can reach this handler. The row notification carries no parameter values. Use a direct plug-in
+when you need a typed payload. `DataverseAction<T>` accepts unbound messages only.
+
+### Direct plug-in
+
+Build [RequestReview.cs](../../samples/Sample.ServiceClient/RequestReview.cs) in your own
+[plug-in project](https://learn.microsoft.com/power-apps/developer/data-platform/write-plug-in) with C# 10 or later.
+Replace the example host with the [HTTPS DNS name](https://learn.microsoft.com/power-apps/developer/data-platform/access-web-services)
+of your backend. Register an asynchronous post-operation step on `smp_RequestReview`. Set the organization ID in
+unsecure configuration and the API key in secure configuration. Set `Portaqor__Callers__plugin__KeyHashes__0`
+to `sha256:<hex digest>`.
+
+The plug-in sends `OrderId` and `RequestId` as JSON to `/v1/hooks/plugin/order.review` with `x-api-key`. It asks
+Dataverse to [retry transient errors](https://learn.microsoft.com/power-apps/developer/data-platform/handle-exceptions)
+using the same request ID. The [local tests](../../tests/Portaqor.IntegrationTests/Rift/DataverseActionTests.cs)
+exercise both HTTP formats, concurrent retries, the worker and a simulated action.
+
+### Verify a review
+
+Send a request with a new `RequestId`. In [Jobs](operations.md#follow-a-job), look for
+`hook:reviews:order.review` or `hook:plugin:order.review`, then find `order.review` under the same reference.
+The first job queues the second. Check that the second succeeded and that Dataverse recorded the requested
+review once. If the reply was lost, check the action's record of `RequestId` before retrying. A new execution
+of the native action has a new event ID even when you pass the same `RequestId`.
 
 ## Power Automate
 
-Import the [custom connector](../../deploy/power-automate/README.md).
+Import the [custom connector](../../deploy/power-automate/README.md). For the [sample flow](../../samples/Sample.Host/Integration/Flow.cs),
+[set up the comment key](../../deploy/power-automate/README.md#the-sample-comment-key) before configuring
+`Portaqor__Callers__flow__KeyHashes__0`. Choose **Send an event**, caller `flow`, event `case.note`,
+and set **Event ID** under advanced options. Send `{"caseId":"<case GUID>","text":"Ready for collection"}`.
+The worker writes a comment and tells authorized pages to refresh.
+
+### Order changes
+
+To try the order example from the [connector definition](../../deploy/power-automate/portaqor.swagger.json)
+in your own backend, register the scope and the caller you use. Choose `flow` for the API key or `flowapp`
+for the HTTP action with an Entra ID token. [Configure that caller](../../deploy/power-automate/README.md).
+
+```csharp
+p.Scope("orders").WithoutRecord("Only the list needs refreshing.")
+    .OnSites("customers").Allow(Rule.Roles("Order Manager"));
+
+p.Caller("flow", CallerSignIn.ApiKey("x-api-key")).OnSites("customers")
+    .Event<FlowOrder>("order.changed").EventId(input => input.EventId)
+    .Handle((context, input, cancel) => context.Live.ChangedAsync("orders", "list", cancel));
+
+p.Caller("flowapp", CallerSignIn.OAuth()).OnSites("customers")
+    .Event<FlowOrder>("order.changed").EventId(input => input.EventId)
+    .Handle((context, input, cancel) => context.Live.ChangedAsync("orders", "list", cancel));
+
+public sealed record FlowOrder([StringLength(100)] string Number, [StringLength(200)] string EventId);
+```
+
+Send `{"number":"A-1","eventId":"flow-run-0001"}`. Here the ID comes from the body. A page following
+scope `orders` and key `list` gets a change notice without the order number. It reads the list again
+with the contact's permissions. Use a web role from your own site in place of `Order Manager`.
 
 ## Catch-up
 
-A [catch-up](../contracts.md#catch-up) reads what changed in a table since its last run, deletions included. It needs
-change tracking on the table. Change tracking cannot be switched off again.
+Use a catch-up to reconcile rows when a webhook never arrives. It reads table changes, so it cannot replay
+a missing custom API request or reconstruct every intermediate edit.
+
+1. Check the table before enabling change tracking in Dataverse. **You cannot turn it off again.**
+2. Register [`p.CatchUp`](../contracts.md#catch-up) with the columns to read and a schedule. The
+   [order sample](../../samples/Sample.Host/Integration/Background.cs) checks every 15 minutes and tells
+   open pages to reread each changed or deleted order.
+3. Find `catchup:<name>` on the [staff page](operations.md#follow-a-job). Expect the first run to read
+   the whole table. After it finishes, change a test row and check that the next run picks it up.
+
+If you keep a copy of the table, handle both kinds of read. An incremental read lists deleted IDs.
+A full read lists the rows that still exist. Compare your copy against **all** pages of that full read
+before removing missing rows. An expired position or a change of Dataverse organization can trigger
+another full read. A retry can deliver the same page twice.
 
 ## Calls going out
 
-Register a [service](../contracts.md#outgoing-calls); its address and secrets are [settings](../contracts.md#services).
-Call it from a job step, and send an `Idempotency-Key` header with every change.
+Register a [service](../contracts.md#outgoing-calls) and configure its [address and secrets](../contracts.md#services).
+Call it from a job step, and send `step.IdempotencyKey` in the `Idempotency-Key` header with every change.
+The [sample ERP integration](../../samples/Sample.Host/Integration/Erp.cs) accepts incoming `order.shipped`
+events using `Callers:erp:Secrets`. That credential is independent of the outgoing `Services:erp` settings
+used to [request prices](#read-an-order-price).
 
 ## Outgoing webhooks
 

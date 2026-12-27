@@ -101,7 +101,7 @@ internal sealed partial class JobAttempt : IDisposable
             _ = _stop.CancelAsync();
         }
 
-        if (!isAsked) _ = AbandonLaterAsync();
+        if (!isAsked) _ = AbandonLaterAsync(reason);
     }
 
     /// <summary>The time of a shutdown is over: the handler is left alone, and the job is given back.</summary>
@@ -170,25 +170,28 @@ internal sealed partial class JobAttempt : IDisposable
         Reference = _job.Reference,
         Information = _job.Context.Information,
         EventId = _job.Context.EventId,
+        Schedule = _job.Context.Schedule,
         Services = services,
         Definition = _type.Definition,
         Run = _run,
     };
 
     /// <summary>
-    /// All sites of the calling system or schedule with the one of the job first. When the registration has changed and does not name that
-    /// site any more, only the stored one.
+    /// All sites of the calling system or schedule with the one of the job first. An empty list means the registration
+    /// no longer covers the stored site. Build the call for its audit, then deny it before the handler.
     /// </summary>
     private IReadOnlyList<SiteRuntime> FindSites()
     {
         var name = _job.Originator.Name ?? "";
         var registered = _job.Originator.Kind switch
         {
-            OriginatorKind.Schedule => _services.Registrations.Schedules.GetValueOrDefault(name)?.Sites,
+            // A schedule always needs its registration. System work also includes internal jobs such as outgoing webhooks.
+            OriginatorKind.Schedule => _services.Registrations.Schedules.GetValueOrDefault(name)?.Sites ?? [],
             OriginatorKind.System => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites,
             _ => null,
         };
-        return registered is not null && registered.Contains(_site) ? [_site, .. registered.Where(site => site != _site)] : [_site];
+        if (registered is null) return [_site];
+        return registered.Contains(_site) ? [_site, .. registered.Where(site => site != _site)] : [];
     }
 
     private void Open(CallState call)
@@ -211,9 +214,11 @@ internal sealed partial class JobAttempt : IDisposable
         }
     }
 
-    private async Task AbandonLaterAsync()
+    private async Task AbandonLaterAsync(StopReason reason)
     {
         await Task.Delay(_services.Times.Grace, _services.Time);
+        // The gate is closed already. Let the bounded wait commit finish so its audit outcome is not discarded as lost.
+        if (reason is StopReason.Lost or StopReason.Lease) await _run.PendingWaits;
         Abandon();
     }
 
@@ -248,6 +253,7 @@ internal sealed partial class JobAttempt : IDisposable
         }
 
         stop.ThrowIfCancellationRequested();
+        if (call.Sites.Count == 0) throw new PortaqorException(ErrorCode.Denied, $"The originator is no longer registered on {_site.Name}.");
         if (_type.Definition is { } definition)
         {
             await PrepareAsync(call, definition, stop);
@@ -265,7 +271,8 @@ internal sealed partial class JobAttempt : IDisposable
         if (!definition.Sites.Contains(_site)) throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} is not registered on {_site.Name}.");
         var input = definition.ReadStored(_job.Version, _job.Input, call.Services);
         call.Input = input;
-        call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, cancellationToken));
+        // A replacement must not reuse the decision cached before staff queued it.
+        call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, fresh: _job.IsResubmission, cancellationToken));
         if (_job.FileId is { } file) call.File = await _services.Files.OpenAsync(call, file, cancellationToken);
         if (call.IsDetailed && definition.Logs is { } fields && call.Logger.IsEnabled(LogLevel.Information))
         {

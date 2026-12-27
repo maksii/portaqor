@@ -24,7 +24,7 @@ internal sealed partial class JobAccess(
     public async Task<JobView> FindAsync(
         CallState call, Guid jobId, JobAction action, string? input, TimeSpan maxAge, CancellationToken cancellationToken)
     {
-        var jobs = await ReadAsync(call, StoredJob.ById, [jobId], cancellationToken);
+        var jobs = await ReadAsync(call, action is JobAction.Watch ? StoredJob.ById : StoredJob.ForAccess, [jobId], cancellationToken);
         if (jobs.Count == 0) throw Denied(jobId, "it does not exist");
         var question = new Question(this, call, maxAge, cancellationToken);
         if (Find(call, jobs[0]) is not var (job, site, definition)) throw Denied(jobId, "it does not exist here");
@@ -51,7 +51,7 @@ internal sealed partial class JobAccess(
     /// </summary>
     public async Task RequireKeyAsync(CallState call, Guid jobId, CancellationToken cancellationToken)
     {
-        var jobs = await ReadAsync(call, StoredJob.ById, [jobId], cancellationToken);
+        var jobs = await ReadAsync(call, StoredJob.ForAccess, [jobId], cancellationToken);
         if (jobs.Count == 0 || Find(call, jobs[0]) is not var (job, site, _) || !HoldsKey(call, job, site)) throw Denied(jobId, "no job has this key");
     }
 
@@ -61,7 +61,7 @@ internal sealed partial class JobAccess(
         Dictionary<Guid, StoredJob> jobs;
         try
         {
-            jobs = (await ReadAsync(call, StoredJob.ById, jobIds, cancellationToken)).ToDictionary(job => job.Id);
+            jobs = (await ReadAsync(call, StoredJob.ForAccess, jobIds, cancellationToken)).ToDictionary(job => job.Id);
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
         {

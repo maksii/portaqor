@@ -33,14 +33,30 @@ public abstract class Rule
     /// <see cref="AccessQuestion.Changes"/>, and needs <c>ChangesAccess</c>. Portaqor cannot know them: a column that is missing
     /// here can move a row to where the evaluator would have refused it.
     /// </param>
-    public static Rule Custom<TEvaluator>(params string[] decidesBy) where TEvaluator : class, IAccessEvaluator
+    public static Rule Custom<TEvaluator>(params string[] decidesBy) where TEvaluator : class, IAccessEvaluator =>
+        Evaluator<TEvaluator>(null, decidesBy);
+
+    /// <summary>
+    /// Ask your evaluator for the final decision, with the result of a baseline, path or role check in
+    /// <see cref="AccessQuestion.Advice"/>. Only active contacts qualify. An unsupported check refuses before your code runs.
+    /// Return <see cref="AccessAnswer.FollowRule"/> to enforce the checked rule, or make an independent decision.
+    /// </summary>
+    public static Rule Advised<TEvaluator>(Rule rule, params string[] decidesBy) where TEvaluator : class, IAccessEvaluator
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        if (rule is not (BaselineRule or PathRule or RolesRule))
+            throw new ArgumentException("Check a baseline, path or role. Combine the result with other rules using All or Any.", nameof(rule));
+        return Evaluator<TEvaluator>(rule, decidesBy);
+    }
+
+    private static CustomRule Evaluator<TEvaluator>(Rule? advice, string[] decidesBy) where TEvaluator : class, IAccessEvaluator
     {
         ArgumentNullException.ThrowIfNull(decidesBy);
         return new CustomRule(
             typeof(TEvaluator),
             [.. decidesBy],
             static services => services.TryAddTransient<TEvaluator>(),
-            static services => services.GetRequiredService<TEvaluator>());
+            static services => services.GetRequiredService<TEvaluator>(), advice);
     }
 
     /// <summary>A signed-in contact with at least one of these web roles on the site of the call.</summary>
@@ -116,6 +132,26 @@ public interface IAccessEvaluator
     Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken);
 }
 
+/// <summary>What a checked rule says before the application decides.</summary>
+public enum AdviceOutcome
+{
+    /// <summary>The rule gives the caller no access to this target. A missing row has the same outcome.</summary>
+    InsufficientRights,
+
+    /// <summary>A row filter applies. Which rows pass depends on the query or the values written.</summary>
+    Conditional,
+
+    /// <summary>The checked rule allows the requested privileges. Other checks still apply.</summary>
+    Allowed,
+}
+
+/// <summary>Server-side advice for one decision. A failure to check a rule never becomes advice.</summary>
+/// <param name="Rule">Which rule was checked.</param>
+/// <param name="Outcome">Result for the requested privileges together.</param>
+/// <param name="MissingPrivilege">First requested right that failed, or None for caller checks or when no right was refused.</param>
+/// <param name="Reason">Why the rule refused, for the evaluator only. Never send it to the page.</param>
+public sealed record RuleAdvice(string Rule, AdviceOutcome Outcome, Privilege MissingPrivilege, string? Reason);
+
 /// <summary>What an <see cref="IAccessEvaluator"/> or <see cref="IBotCheck"/> has to decide.</summary>
 /// <remarks>
 /// <see cref="Table"/> is null when nothing in Dataverse is concerned. With a table, <see cref="RecordId"/> is set for one known
@@ -130,15 +166,23 @@ public class AccessQuestion
     /// <summary>For Portaqor and for tests.</summary>
     protected internal AccessQuestion() { }
 
-    internal AccessQuestion(CallState call, QuestionTarget target)
+    internal AccessQuestion(CallState call, QuestionTarget target, RuleAdvice? advice = null, IReadOnlyList<string>? roles = null)
     {
         _call = call;
         _target = target;
+        Advice = advice;
+        WebRoles = roles ?? [];
     }
 
     private CallState Call => _call ?? throw new NotSupportedException("A test must override this member.");
 
     private QuestionTarget Target => _target ?? throw new NotSupportedException("A test must override this member.");
+
+    /// <summary>Result for <see cref="Rule.Advised{TEvaluator}"/>. Null for ordinary evaluators and bot checks.</summary>
+    public virtual RuleAdvice? Advice { get; }
+
+    /// <summary>Web role names of the active contact for this evaluation. Use Rule.Roles to check names for ambiguity.</summary>
+    public virtual IReadOnlyList<string> WebRoles { get; } = [];
 
     /// <summary>Who asks.</summary>
     public virtual Originator Originator => Call.Originator;
@@ -201,6 +245,9 @@ public sealed class AccessAnswer
     /// answer denies: name the rows.
     /// </summary>
     public static AccessAnswer Allow() => new(AccessAnswerKind.Allow, [], null);
+
+    /// <summary>Enforce the rule checked by <see cref="Rule.Advised{TEvaluator}"/>, including all row filters. Refuses without advice.</summary>
+    public static AccessAnswer FollowRule() => new(AccessAnswerKind.FollowRule, [], null);
 
     /// <summary>Allows these rows. For a record the evaluator must find, exactly one.</summary>
     public static AccessAnswer AllowOnly(params IReadOnlyCollection<Guid> recordIds)

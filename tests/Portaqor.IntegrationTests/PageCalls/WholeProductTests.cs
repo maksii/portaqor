@@ -89,6 +89,7 @@ public sealed class WholeProductTests(PostgresFixture postgres)
         {
             (Fault.Error(400, "0x80040265", "MARKED-TEXT from a plugin"), "400 invalid"),
             (Fault.Error(400, "0x80040224", "MARKED-TEXT a plugin broke"), "500 failed"),
+            (Fault.Error(400, "MARKED-TEXT in place of a number", "MARKED-TEXT refused", TimeSpan.Zero), "500 failed"),
             (Fault.Error(403, "0x80040220", "MARKED-TEXT principal lacks a privilege"), "403 denied"),
             (Fault.Error(412, "0x80060882", "MARKED-TEXT version"), "409 conflict"),
             (Fault.Throttled(TimeSpan.FromMinutes(2)), "503 unavailable"),
@@ -100,6 +101,14 @@ public sealed class WholeProductTests(PostgresFixture postgres)
             Assert.DoesNotContain("MARKED-TEXT", answer.Text, StringComparison.Ordinal);
             Assert.DoesNotContain("0x8", answer.Text, StringComparison.Ordinal);
         }
+
+        await product.StopAsync();
+        Assert.DoesNotContain("MARKED-TEXT", product.Logs.ToString(), StringComparison.OrdinalIgnoreCase);
+        await using var source = NpgsqlDataSource.Create(product.Database);
+        await using var command = source.CreateCommand("SELECT string_agg(message, ' ') FROM portaqor.log_entry");
+        var messages = Assert.IsType<string>(await command.ExecuteScalarAsync(Token));
+        Assert.Contains("0x80040265", messages, StringComparison.Ordinal);
+        Assert.DoesNotContain("MARKED-TEXT", messages, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

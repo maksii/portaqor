@@ -25,6 +25,8 @@ internal enum TargetKind
 /// </summary>
 internal sealed record DataRules
 {
+    public const Privilege KnownPrivileges = Privilege.Read | Privilege.Create | Privilege.Write | Privilege.Delete | Privilege.Append | Privilege.AppendTo;
+
     /// <summary>Table of notes.</summary>
     public const string Notes = "annotation";
 

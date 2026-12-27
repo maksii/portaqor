@@ -19,7 +19,7 @@ internal static class CallScenarios
     [
         new("calls", "Time added by Portaqor at 500 calls/s with 2 KB messages",
             new Dictionary<string, string> { ["rate"] = "500", ["mix"] = "ping:1,read:1,list:1", ["contacts"] = "2000" }, TimeAddedAsync),
-        new("throughput", "2000 calls/s for one instance without Dataverse",
+        new("throughput", "2000 signed-in calls/s for one instance with an echo handler",
             new Dictionary<string, string> { ["rate"] = "2000", ["mix"] = "ping:1", ["contacts"] = "5000",
                 // "same": one load process that warms up and then measures, so that the window starts with the connections and callers of a
                 // steady state; the warm-up is reported apart. "separate": as the other call scenarios, a warm-up of its own.
@@ -107,6 +107,7 @@ internal static class CallScenarios
     {
         var load = Load(containers, settings, settings["duration"]);
         load[callers > 0 ? "VUS" : "RATE"] = callers > 0 ? Number(callers) : rate;
+        if (prefix is "normal." or "over.") load["OVERLOAD"] = "true";
         if (bases is not null) load["BASES"] = bases;
         if (callers > 0) load["PATIENT"] = settings["patient"];
         JsonNode metrics = null!;
@@ -148,7 +149,7 @@ internal static class CallScenarios
         load["VUS_MOST"] = settings["most"];
         load["WARM"] = Number(warm);
         JsonNode metrics = null!;
-        await containers.MeasureAsync(report, async () => metrics = await K6Async(containers, load, settings.Time("duration") + TimeSpan.FromSeconds(warm)));
+        var stats = await containers.MeasureAsync(report, async () => metrics = await K6Async(containers, load, settings.Time("duration") + TimeSpan.FromSeconds(warm)));
         Times(report, metrics, "ok", "ping");
         if (warm <= 0)
         {
@@ -158,16 +159,13 @@ internal static class CallScenarios
         {
             var rate = double.Parse(settings["rate"], CultureInfo.InvariantCulture);
             var seconds = settings.Time("duration").TotalSeconds;
-            var sent = Value(metrics, "measured", "count");
-            report.Add(new Metric("calls", Math.Round(sent / seconds, 3), "1/s", Better.Higher, Target: 0.99 * rate));
-            report.Add(new Metric("failed", Value(metrics, "refused", "count") + Value(metrics, "errors", "count"), "calls", Better.Lower, Target: 0));
-            // What the rate asks for in the window less what was started in it. One call at each end can fall on either side.
-            report.Add(new Metric("dropped", Math.Max(0, Math.Round(rate * seconds) - sent - 2), "calls", Better.Lower, Target: 0));
-            // How an instance that just started behaves, without a promise.
-            report.Add(new Metric("cold.not.sent", Math.Max(0, Math.Round(rate * warm) - Value(metrics, "cold", "count")), "calls", Better.None));
-            report.Add(new Metric("cold.failed", Value(metrics, "cold_failed", "count"), "calls", Better.None));
-            report.Add(new Metric("cold.p95", Value(metrics, "cold_ok", "p(95)"), "ms", Better.None));
-            report.Add(new Metric("cold.max", Value(metrics, "cold_ok", "max"), "ms", Better.None));
+            ThroughputWindows(report, metrics, rate, warm, seconds);
+            // The journal of this run covers both windows. Read counts only, after measurement, without transferring any request details.
+            var journal = await containers.SqlAsync("""
+                SELECT count(*), count(*) FILTER (WHERE reason = 'Too many requests wait for Dataverse.')
+                  FROM portaqor.request_problem WHERE status = 503
+                """);
+            ThroughputDetails(report, metrics, stats, journal);
         }
 
         if (!Sampler.On) return;
@@ -179,6 +177,53 @@ internal static class CallScenarios
                  })
             report.Add(new Metric(name, Value(metrics, metric, value), "ms", Better.None));
         report.Add(new Metric("callers.most", Value(metrics, "vus_max", "value"), "calls", Better.None));
+    }
+
+    internal static void ThroughputWindows(Report report, JsonNode metrics, double rate, double warm, double seconds)
+    {
+        var cold = Value(metrics, "cold", "count");
+        var sent = Value(metrics, "measured", "count");
+        report.Add(new Metric("calls", Math.Round(sent / seconds, 3), "1/s", Better.Higher, Target: 0.99 * rate));
+        report.Add(new Metric("failed", Value(metrics, "refused", "count") + Value(metrics, "errors", "count"), "calls", Better.Lower, Target: 0));
+        // What the rate asks for in the window less what was started in it. One call at each end can fall on either side.
+        report.Add(new Metric("dropped", Math.Max(0, Math.Round(rate * seconds) - sent - 2), "calls", Better.Lower, Target: 0));
+        // How an instance that just started behaves, without a promise.
+        report.Add(new Metric("cold.not.sent", Math.Max(0, Math.Round(rate * warm) - cold), "calls", Better.None));
+        report.Add(new Metric("cold.failed", Value(metrics, "cold_failed", "count"), "calls", Better.None));
+        report.Add(new Metric("cold.p95", Value(metrics, "cold_ok", "p(95)"), "ms", Better.None));
+        report.Add(new Metric("cold.max", Value(metrics, "cold_ok", "max"), "ms", Better.None));
+
+        // Starts can fall on the other side of the boundary. Preserve both counts and the generator's totals.
+        report.Add(new Metric("cold.expected", Math.Round(rate * warm), "calls", Better.None));
+        report.Add(new Metric("cold.started", cold, "calls", Better.None));
+        report.Add(new Metric("measured.expected", Math.Round(rate * seconds), "calls", Better.None));
+        report.Add(new Metric("measured.started", sent, "calls", Better.None));
+        report.Add(new Metric("total.expected", Math.Round(rate * (warm + seconds)), "calls", Better.None));
+        report.Add(new Metric("total.started", cold + sent, "calls", Better.None));
+        Counter("iterations", "k6.iterations");
+        Counter("dropped_iterations", "k6.dropped.iterations");
+        Counter("http_reqs", "k6.http.requests");
+
+        void Counter(string key, string name)
+        {
+            if (metrics[key]?["values"]?["count"] is { } count) report.Add(new Metric(name, count.GetValue<double>(), "calls", Better.None));
+        }
+    }
+
+    internal static void ThroughputDetails(Report report, JsonNode metrics, JsonNode stats, string journal)
+    {
+        const string Prefix = "cold_status_";
+        foreach (var name in metrics.AsObject().Select(entry => entry.Key).Where(name => name.StartsWith(Prefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal))
+            if (Value(metrics, name, "count") is > 0 and var count) report.Add(new Metric($"cold.status.{name[Prefix.Length..]}", count, "calls", Better.None));
+        report.Add(new Metric("cold.refused.without.pause", Value(metrics, "cold_refused_bare", "count"), "calls", Better.None));
+
+        var problems = journal.Split('|');
+        report.Add(new Metric("journal.503", long.Parse(problems[0], CultureInfo.InvariantCulture), "calls", Better.None));
+        report.Add(new Metric("journal.503.dataverse.queue.full", long.Parse(problems[1], CultureInfo.InvariantCulture), "calls", Better.None));
+        var requests = stats["byRequest"]!.AsObject();
+        long Batches(string suffix) => requests.Where(entry => entry.Key.EndsWith(suffix, StringComparison.Ordinal)).Sum(entry => entry.Value!.GetValue<long>());
+        report.Add(new Metric("dataverse.one.contact", Batches(" (one contact)"), "requests", Better.None));
+        report.Add(new Metric("dataverse.several.contacts", Batches(" (several contacts)"), "requests", Better.None));
     }
 
     private static async Task SaveAsync(Containers containers, Settings settings, Report report)
@@ -313,6 +358,12 @@ internal static class CallScenarios
         return Math.Round(Value(metrics, "ok", "count") / duration.TotalSeconds, 1);
     }
 
+    internal static (string Normal, string Over) OverloadRates(Settings settings, double measured)
+    {
+        var capacity = settings.ProductCapacity ?? measured;
+        return (Number(Math.Floor(capacity * 0.7)), Number(Math.Floor(capacity * 3)));
+    }
+
     private static async Task OverloadAsync(Containers containers, Settings settings, Report report)
     {
         string? bases = null;
@@ -327,7 +378,7 @@ internal static class CallScenarios
         double capacity = 0;
         await containers.MeasureAsync(report, async () => capacity = await CapacityAsync(containers, settings, bases ?? string.Join(',', containers.Instances), TimeSpan.FromSeconds(20)), "capacity.");
         report.Add(new Metric("capacity", capacity, "1/s", Better.Higher));
-        var (normal, over) = (Number(Math.Floor(capacity * 0.7)), Number(Math.Floor(capacity * 3)));
+        var (normal, over) = OverloadRates(settings, capacity);
         var before = await AtRateAsync(containers, settings, report, normal, "normal.", bases);
         var callers = settings.Number("callers");
         var isTimePromised = settings["times"] == "promised";
@@ -337,21 +388,8 @@ internal static class CallScenarios
         await stop.CancelAsync();
         // A container that ran out of memory has ended and is not started again here.
         report.Add(new Metric("over.alive", await containers.IsRunningAsync(bases is null ? "host-1" : "bare") ? 1 : 0, "instances", Better.Higher, Target: 1));
-        foreach (var (metrics, name) in new[] { (before, "normal"), (after, "over") })
-        {
-            report.Add(new Metric($"{name}.accepted", Value(metrics, "ok", "count"), "calls", Better.None));
-            report.Add(new Metric($"{name}.accepted.p95", Value(metrics, "ok", "p(95)"), "ms", Better.Lower, Slack: 20));
-            report.Add(new Metric($"{name}.refused", Value(metrics, "refused", "count"), "calls", Better.None));
-            report.Add(new Metric($"{name}.errors", Value(metrics, "errors", "count"), "calls", Better.Lower, Target: name == "over" && callers > 0 ? null : 0));
-            report.Add(new Metric($"{name}.not.sent", Value(metrics, "dropped_iterations", "count"), "calls", Better.None));
-        }
-
-        if (callers > 0)
-        {
-            // Status 0: no answer at all, mostly a connection that was closed.
-            report.Add(new Metric("over.closed", Value(after, "status_0", "count"), "calls", Better.None));
-            report.Add(new Metric("over.refused.without.pause", Value(after, "refused_bare", "count"), "calls", Better.Lower, Target: 0));
-        }
+        OverloadPhase(report, before, "normal", fixedCallers: false);
+        OverloadPhase(report, after, "over", fixedCallers: callers > 0);
 
         if (probes is not null)
         {
@@ -370,6 +408,39 @@ internal static class CallScenarios
         report.Add(new Metric("over.refused.p95", Value(after, "refused", "p(95)"), "ms", Better.Lower, Target: isTimePromised ? 100 : null, Slack: 20));
         // "Keep their p95": at most the margin of the lab above the p95 below capacity.
         report.Add(new Metric("accepted.ratio", Math.Round(Value(after, "ok", "p(95)") / Math.Max(1, Value(before, "ok", "p(95)")), 3), "times", Better.Lower, Target: isTimePromised ? 1.2 : null, Slack: 0.1));
+    }
+
+    internal static void OverloadPhase(Report report, JsonNode metrics, string name, bool fixedCallers)
+    {
+        report.Add(new Metric($"{name}.accepted", Value(metrics, "ok", "count"), "calls", Better.None));
+        report.Add(new Metric($"{name}.accepted.p95", Value(metrics, "ok", "p(95)"), "ms", Better.Lower, Slack: 20));
+        report.Add(new Metric($"{name}.refused", Value(metrics, "refused", "count"), "calls", Better.None));
+        report.Add(new Metric($"{name}.errors", Value(metrics, "errors", "count"), "calls", Better.Lower, Target: fixedCallers ? null : 0));
+        report.Add(new Metric($"{name}.not.sent", Value(metrics, "dropped_iterations", "count"), "calls", Better.None));
+        // The fixed-caller overload allows closed connections but requires a Retry-After on every refusal.
+        report.Add(new Metric($"{name}.closed", Value(metrics, "status_0", "count"), "calls", Better.None));
+        report.Add(new Metric($"{name}.refused.without.pause", Value(metrics, "refused_bare", "count"), "calls",
+            fixedCallers ? Better.Lower : Better.None, Target: fixedCallers ? 0 : null));
+
+        foreach (var key in metrics.AsObject().Select(entry => entry.Key).Order(StringComparer.Ordinal))
+        {
+            var detail = key switch
+            {
+                "status_0" => null, // Already counted in closed.
+                "status_429" or "status_503" => $"refused.{key["status_".Length..]}",
+                _ when key.StartsWith("status_", StringComparison.Ordinal) => $"errors.{key["status_".Length..]}",
+                _ when key.StartsWith("transport_", StringComparison.Ordinal) => $"transport.{key["transport_".Length..]}",
+                _ => null,
+            };
+            if (detail is not null && Value(metrics, key, "count") is > 0 and var count) report.Add(new Metric($"{name}.{detail}", count, "calls", Better.None));
+        }
+
+        report.Add(new Metric($"{name}.iterations", Value(metrics, "iterations", "count"), "iterations", Better.None));
+        report.Add(new Metric($"{name}.http.requests", Value(metrics, "http_reqs", "count"), "requests", Better.None));
+        report.Add(new Metric($"{name}.callers.peak", Value(metrics, "vus", "max"), "callers", Better.None));
+        report.Add(new Metric($"{name}.callers.max", Value(metrics, "vus_max", "max"), "callers", Better.None));
+        foreach (var part in new[] { "blocked", "connecting", "waiting" })
+            report.Add(new Metric($"{name}.{part}.p95", Value(metrics, $"http_req_{part}", "p(95)"), "ms", Better.None));
     }
 
     /// <summary>Asks both health checks every five seconds, each on a new connection and with the time limit of the probes of the templates.</summary>

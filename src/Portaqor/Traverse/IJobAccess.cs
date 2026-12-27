@@ -38,7 +38,7 @@ internal interface IJobAccess
 }
 
 /// <summary>A job as it is stored.</summary>
-/// <remarks><c>Wire</c>: What a page may see: <c>id, type, state, version, percent, step, data, result,
+/// <remarks>Only a page read or list includes <c>Wire</c> with <c>id, type, state, version, percent, step, data, result,
 /// failures, waitingFor, deadline, code, message, reference</c>.</remarks>
 internal sealed record JobView(Guid Id, string Type, string State, SiteRuntime Site, Originator Originator, bool IsFinished, JsonElement Wire)
 {
@@ -66,9 +66,12 @@ internal interface IJobControl
     /// <summary>Starts a failed job again with the original originator and input. Every other state is a conflict.</summary>
     void Retry(UnitOfWork work, Guid jobId, string by);
 
+    /// <summary>Checks the original contact and starts a separate job with fresh steps and a new reference.</summary>
+    Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken);
+
     /// <summary>
     /// Runs a schedule now. An unknown name throws <see cref="ErrorCode.Invalid"/>, and an unfinished job of the same schedule is a conflict.
-    /// Returns the ID of the job, which exists after the commit.
+    /// A snapshot from the staff page must still match. Returns the ID of the job, which exists after the commit.
     /// </summary>
-    Guid RunSchedule(UnitOfWork work, string schedule);
+    Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null);
 }

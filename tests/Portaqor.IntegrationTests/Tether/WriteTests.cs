@@ -187,6 +187,10 @@ public sealed class WriteTests : IAsyncLifetime
         Dataverse.Update("smp_case", _case, new { smp_number = "C-9" });
         Assert.Equal(ErrorCode.Conflict, (await Assert.ThrowsAsync<PortaqorException>(() => call.Record.DeleteAsync(Token))).Code);
         Assert.False(call.RecordDeleted);
+        // Even when the checked row was never read, another delete needs a deliberate refresh first.
+        Assert.Equal(ErrorCode.Conflict, (await Assert.ThrowsAsync<PortaqorException>(() => call.Record.DeleteAsync(Token))).Code);
+        Assert.Equal("C-9", (await call.Record.ReadAsync<CaseRow>(Token)).Smp_Number);
+        Assert.Equal(Dataverse.Find("smp_case", _case)!.ETag, call.Record.Version);
 
         call = await RecordCallAsync();
         await call.Record.DeleteAsync(Token);
@@ -202,8 +206,18 @@ public sealed class WriteTests : IAsyncLifetime
         var call = await RecordCallAsync();
         var tag = Dataverse.Add("smp_tag", new { smp_name = "Urgent" });
 
+        Dataverse.Faults.Next(Fault.VersionConflict());
+        var refused = await Assert.ThrowsAsync<PortaqorException>(() => call.Record.LinkAsync("smp_case_tag", tag, Token));
+        Assert.Equal(ErrorCode.Conflict, refused.Code);
+        Assert.Equal(412, Assert.Single(Dataverse.Requests.Writes).Status);
+        Assert.False(await IsLinkedAsync());
+        Assert.False(call.Effects.Possible);
+        Assert.Empty(_world.Access.Changes);
+
         await call.Record.LinkAsync("smp_case_tag", tag, Token);
         // The link exists, which is all that was asked for.
+        Dataverse.Faults.Next(Fault.Error(412, "0x80040237", "A duplicate key was found."));
+        await call.Record.LinkAsync("smp_case_tag", tag, Token);
         await call.Record.LinkAsync("smp_case_tag", tag, Token);
         Assert.Equal("smp_case_tag", _world.Access.Changes[^1].Names);
         var question = FetchQuery.From("smp_case").Select("smp_title");

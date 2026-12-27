@@ -31,7 +31,7 @@ public sealed class PortaqorBuilder
 
     internal List<CatchUpDraft> CatchUps { get; } = [];
 
-    internal List<(string Name, Type Type, string[] Scopes)> Messages { get; } = [];
+    internal List<(string Name, Type Type, string[] Scopes, bool IsBroadcast)> Messages { get; } = [];
 
     internal List<(string Name, Type Type, string Scope, TimeSpan ExpiresAfter)> States { get; } = [];
 
@@ -174,7 +174,17 @@ public sealed class PortaqorBuilder
     /// </param>
     public PortaqorBuilder Message<TMessage>(string name, params string[] scopes) where TMessage : class
     {
-        Messages.Add((name, typeof(TMessage), scopes));
+        Messages.Add((name, typeof(TMessage), scopes, false));
+        return this;
+    }
+
+    /// <summary>
+    /// Registers a public message for every authorized stream on a site, including visitors following their own job.
+    /// Only a trusted handler should call <see cref="ILive.BroadcastAsync{TMessage}"/>.
+    /// </summary>
+    public PortaqorBuilder Broadcast<TMessage>(string name) where TMessage : class
+    {
+        Messages.Add((name, typeof(TMessage), [], true));
         return this;
     }
 

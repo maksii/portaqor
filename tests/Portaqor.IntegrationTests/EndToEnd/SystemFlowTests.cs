@@ -58,6 +58,7 @@ public sealed class SystemFlowTests(PostgresFixture postgres)
     public async Task A_schedule_closes_the_shipped_orders()
     {
         await using var world = await StartAsync(postgres);
+        await using var page = await world.OpenAsync(Bram, orders: [FirstOrder]);
         world.Dataverse.Update("smp_order", FirstOrder, new { smp_status = (int)OrderStatus.Shipped });
         var open = world.Dataverse.Add("smp_order", new { smp_number = "SO-1002", smp_status = (int)OrderStatus.Open });
         using var staff = await world.SignInStaffAsync();
@@ -67,9 +68,65 @@ public sealed class SystemFlowTests(PostgresFixture postgres)
         await Eventually.PassesAsync(async () => Assert.Equal(
             "schedule close-orders succeeded", await world.ScalarAsync<string>("SELECT concat_ws(' ', originator_kind, originator_name, state) FROM portaqor.job WHERE job_type = 'orders.close'")));
         Assert.Equal((OrderStatus.Closed, OrderStatus.Open), (StatusOf(FirstOrder), StatusOf(open)));
+        await page.ShowsAsync($$"""changed {"scope":"order","key":"{{FirstOrder}}"}""");
+        Assert.Equal(100, await world.ScalarAsync<int>("SELECT percent::int FROM portaqor.job WHERE job_type = 'orders.close'"));
         Assert.Equal(1, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry WHERE operation LIKE '%schedule.run'"));
 
         OrderStatus StatusOf(Guid order) => (OrderStatus)Convert.ToInt32(world.Dataverse.Find("smp_order", order)!["smp_status"], CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public async Task A_due_schedule_changes_shipped_orders_and_records_its_next_run_without_staff()
+    {
+        await using var world = await StartAsync(postgres);
+        await using var page = await world.OpenAsync(Bram, orders: [FirstOrder]);
+        world.Dataverse.Update("smp_order", FirstOrder, new { smp_status = (int)OrderStatus.Shipped });
+        // A second worker sees the overdue occurrence on registration. No request starts the job.
+        await Eventually.PassesAsync(async () => Assert.Equal(1, await world.ScalarAsync<int>(
+            "UPDATE portaqor.schedule SET next_due_at = date_trunc('minute', now()) - interval '1 minute' WHERE name = 'close-orders' RETURNING 1")));
+        await world.AddInstanceAsync();
+        await page.ShowsAsync($$"""changed {"scope":"order","key":"{{FirstOrder}}"}""");
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await world.ScalarAsync<long>("""
+            SELECT count(*) FROM portaqor.schedule s
+              JOIN portaqor.schedule_run r ON s.last_job_id = r.job_id AND r.outcome = 'started'
+              JOIN portaqor.job j ON j.id = r.job_id AND j.state = 'succeeded'
+              JOIN portaqor.audit_entry a ON a.job_id = j.id AND a.outcome = 'succeeded'
+             WHERE s.name = 'close-orders' AND s.next_due_at > now() AND j.environment = 'main' AND j.site = 'customers'
+               AND j.originator_kind = 'schedule' AND j.originator_name = s.name AND j.result->>'orders' = '1'
+               AND (j.context->'schedule'->>'dueAt')::timestamptz = r.due_at
+            """)));
+        Assert.Equal((int)OrderStatus.Closed, Convert.ToInt32(world.Dataverse.Find("smp_order", FirstOrder)!["smp_status"], CultureInfo.InvariantCulture));
+        Assert.Equal(0L, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry WHERE operation LIKE '%schedule.run'"));
+    }
+
+    [Fact]
+    public async Task Repeating_an_interrupted_close_notifies_the_page_without_writing_the_order_twice()
+    {
+        await using var world = await StartAsync(postgres);
+        await using var page = await world.OpenAsync(Bram, orders: [FirstOrder]);
+        world.Dataverse.Update("smp_order", FirstOrder, new { smp_status = (int)OrderStatus.Shipped });
+        world.Dataverse.Requests.Clear();
+        // Dataverse has accepted the update but the transaction that stores its step and notification fails.
+        await world.ScalarAsync<int>("""
+            CREATE FUNCTION fail_first_step() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.name = 'close-0' AND NEW.attempt = 1 THEN RAISE EXCEPTION 'Step interrupted'; END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER interrupt BEFORE INSERT ON portaqor.job_step FOR EACH ROW EXECUTE FUNCTION fail_first_step();
+            """);
+        using var staff = await world.SignInStaffAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(HttpStatusCode.OK, (await staff.PostAsync("/admin/api/schedules/close-orders/run")).Status));
+        await Eventually.TrueAsync(async () =>
+        {
+            await world.ScalarAsync<int>("UPDATE portaqor.job SET run_after = now() WHERE job_type = 'orders.close' AND state = 'queued' AND attempt = 1");
+            return await world.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE job_type = 'orders.close'") == "succeeded";
+        });
+
+        Assert.Equal(2, await world.ScalarAsync<int>("SELECT attempt FROM portaqor.job WHERE job_type = 'orders.close'"));
+        Assert.Equal(1, await world.ScalarAsync<int>("SELECT (result->>'orders')::int FROM portaqor.job WHERE job_type = 'orders.close'"));
+        Assert.Single(world.Dataverse.Requests.Writes, write => write.DecodedAddress.Contains("smp_orders", StringComparison.Ordinal));
+        await page.ShowsAsync($$"""changed {"scope":"order","key":"{{FirstOrder}}"}""");
     }
 
     [Fact]

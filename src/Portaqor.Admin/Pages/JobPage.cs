@@ -1,9 +1,11 @@
+using System.Text.Json;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 
 namespace Portaqor.Admin.Pages;
 
 /// <summary>One job with everything that happened to it.</summary>
-internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, PortaqorSettings settings) : StaffPage
+internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, PortaqorSettings settings, Registrations registrations) : StaffPage
 {
     public override string Path => "/jobs/{id:guid}";
 
@@ -13,34 +15,58 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
         var results = await queries.JobAsync(id, cancellationToken);
         if (results[0] is not [var job]) return null;
         var (timeline, steps, inputs, log) = (results[1], results[2], results[3], results[4]);
-        var sending = job.Text("job_type")!.StartsWith("webhook:", StringComparison.Ordinal)
-            ? (await queries.DeliveriesAsync(new ListFilter { Job = id }, cancellationToken)).Rows : [];
+        var webhook = job.Text("job_type")!.StartsWith("webhook:", StringComparison.Ordinal);
+        var sending = webhook ? (await queries.DeliveriesAsync(new ListFilter { Job = id }, cancellationToken)).Rows : [];
         var isFinished = job.Time("finished_at") is not null;
+        var failedJob = job.Text("state") == "failed";
+        var observed = job.Time("observed_at")!.Value;
+        var expiredVisitor = job.Is("is_public") && job.Time("finished_at") < observed - settings.Retention.VisitorJobKeys;
+        var canRestart = !expiredVisitor && job.Id("file_id") is null && !webhook && job.Id("resubmitted_as") is null;
+        var canRetry = failedJob && canRestart;
+        var canResubmit = canRestart && CanResubmit(job);
+        var running = job.Text("state") == "running";
 
         return new PageContent($"Job {job.Text("job_type")}", Html.Of(
             $"""
-            <p class="lead">{JobsPage.Progress(job)}</p>
-            {Html.If(request.CanChange, () => Html.Of($"""<div class="buttons">{Actions(job, id, isFinished)}</div>"""))}
-            {Html.If(settings.Paused && job.Text("state") == "queued" && !job.Is("released"), () => Html.Of($"""<p class="note warn">Portaqor was started paused after a restore. This job waits until somebody releases it with the command <span class="code">work release</span>.</p>"""))}
+            <div class="lead">{JobsPage.Progress(job)}{Parts.Site(job, sites)} {Parts.Reference(job.Text("reference"))}</div>
+            {Html.If(failedJob, () => Failure(job, timeline, sending))}
+            <div class="buttons job-actions">
+            {Html.If(request.CanChange, () => Actions(job, id, isFinished, canRetry, canResubmit))}
+            <a class="button" href="/admin/audit?job={id}">Job audit</a>
+            <a class="button" href="/admin/jobs/{id}">Refresh</a>
+            </div>
+            {Html.If(request.CanChange && canResubmit, () => Html.Of($"""<p class="hint">Resubmitting repeats every step, including completed ones. Check for duplicate changes first.</p>"""))}
+            {Html.If(failedJob && job.Id("file_id") is not null, () => Html.Of($"""<p class="note warn">The temporary file expired when the job ended. Ask the user to upload the file again to start a new job.</p>"""))}
+            {Html.If(failedJob && expiredVisitor, () => Html.Of($"""<p class="note warn">The visitor key expired. Ask the visitor to start a new job.</p>"""))}
+            {Html.If(failedJob && webhook, () => sending.Count > 0
+                ? Html.Of($"""<p class="note warn"><a href="#sending">Review this delivery</a>. {(request.CanChange ? "Before using Send again, check whether the receiver already processed the message." : "Check with the receiver before asking an administrator to resend the message.")}</p>""")
+                : Html.Of($"""<p class="note warn">This job no longer has a linked delivery. Check <a href="/admin/webhooks">Webhooks</a> for a later attempt.</p>"""))}
+            {Html.If(running && job.Time("lease_until") < observed, () => Html.Of($"""<p class="note warn">The worker lease has expired. Check <a href="/admin#instances">Instances</a> and refresh this job to see whether another worker took over.</p>"""))}
+            {Html.If(settings.Paused && job.Text("state") == "queued" && !job.Is("released"), () => Html.Of($"""<p class="note warn">Jobs are paused after a restore. To resume processing, run <span class="code">work release</span>.</p>"""))}
+            {Parts.Sections(("about", "Details", true), ("timeline", "Timeline", true), ("steps", "Steps", steps.Count > 0),
+                ("inputs", "Inputs", inputs.Count > 0), ("sending", "Webhook", sending.Count > 0), ("log", "Log", true))}
             <section aria-labelledby="about"><h2 id="about">About this job</h2>
             {Parts.Details(
-                ("Reference", Parts.Reference(job.Text("reference"))),
                 ("Telemetry", Parts.Telemetry(settings.Admin!, job.Text("trace_id"), job.Text("reference"))),
                 ("Job ID", Html.Of($"""<span class="code id">{id}</span>""")),
-                ("Site", Parts.Site(job, sites)),
+                ("Original job", Related(job.Id("resubmitted_from"), job.Is("source_kept"))),
+                ("Resubmitted as", Related(job.Id("resubmitted_as"), job.Is("child_kept"))),
                 ("Started by", Parts.Originator(job, "/admin/jobs")),
                 ("Record", job.Text("record_table") is null ? null : Parts.Record(job)),
                 ("Created", Parts.Time(job.Time("created_at"))),
                 ("First started", Parts.Time(job.Time("started_at"))),
-                ("Next attempt from", job.Text("state") == "queued" ? Parts.Time(job.Time("run_after")) : null),
+                ("Eligible from", job.Text("state") == "queued" ? Parts.Time(job.Time("run_after")) : null),
                 ("Ended", isFinished ? Parts.Time(job.Time("finished_at")) : null),
                 ("Duration", job.Time("started_at") is { } start && job.Time("finished_at") is { } end ? Html.Of($"{Parts.Duration(end - start)}") : null),
+                ("Elapsed time", !isFinished && job.Time("started_at") is { } first ? Html.Of($"{Parts.Duration(observed - first)}") : null),
+                ("Deferrals", job.Number("deferrals") > 0 ? Parts.Number(job.Number("deferrals")) : null),
                 ("Attempts", Html.Of($"{job.Number("attempt")!.Value}")),
                 ("Failures", Html.Of($"{job.Number("failures")!.Value} of {job.Number("max_failures")!.Value}")),
                 ("Error", job.Text("error_code") is null ? null : Parts.Code(job.Text("error_code"))),
                 ("Waits for", job.Text("wait_name") is null ? null : Html.Of($"{job.Text("wait_name")}, until {Parts.Time(job.Time("wait_deadline"))}")),
-                ("Cancelled by", job.Text("cancel_requested_by") is not { } by ? null : Html.Of($"{Parts.Words(by)}, {Parts.Time(job.Time("cancel_requested_at"))}")),
-                ("Runs on", job.Text("state") == "running" ? Html.Of($"""<span class="code id">{job.Id("worker_id")!.Value}</span>""") : null),
+                ("Cancellation requested by", job.Text("cancel_requested_by") is not { } by ? null : Html.Of($"{Parts.Words(by)}, {Parts.Time(job.Time("cancel_requested_at"))}")),
+                ("Runs on", running ? Html.Of($"""{job.Text("worker_name")} <span class="code id">{job.Id("worker_id")!.Value}</span>""") : null),
+                ("Worker lease until", running ? Parts.Time(job.Time("lease_until")) : null),
                 ("Failed items", job.Number("failed_items") is { } failed ? Parts.Number(failed) : null),
                 ("Input", Parts.Hidden(job.Number("input_bytes"))),
                 ("Progress data", Parts.Hidden(job.Number("progress_bytes"))),
@@ -49,7 +75,8 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ("Version", Html.Of($"{job.Number("job_version")!.Value}")))}
             </section>
             <section aria-labelledby="timeline"><h2 id="timeline">Timeline</h2>
-            {Parts.Table("What happened, the newest first", timeline, "Nothing has happened yet. The job waits for a free worker.",
+            <p class="hint">Most recent events first.</p>
+            {Parts.Table("What happened, the newest first", timeline, "No timeline entries are stored.",
                 new("Event", row => Parts.State(row.Text("kind"))),
                 new("Time", row => Parts.Time(row.Time("at"))),
                 new("Attempt", row => Parts.Number(row.Number("attempt")), "number"),
@@ -57,7 +84,8 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 new("Details", row => Parts.Notes(row.Json("detail")), "wide"))}
             </section>
             {Html.If(steps.Count > 0, () => Html.Of($"""
-                <section aria-labelledby="steps"><h2 id="steps">Steps</h2>
+                <section aria-labelledby="steps"><h2 id="steps">Finished steps</h2>
+                <p class="hint">Retries skip these steps. A new job repeats them.</p>
                 {Parts.Table("Finished steps. They are not repeated by another attempt.", steps, "",
                     new("Step", row => Parts.Text(row.Text("name"))),
                     new("Finished", row => Parts.Time(row.Time("finished_at"))),
@@ -83,12 +111,46 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
             """));
     }
 
-    private static Html Actions(AdminRow job, Guid id, bool isFinished) => Html.Of(
+    // Use only the final failure already visible in this timeline. Earlier attempts can fail for different reasons.
+    private static Html Failure(AdminRow job, IReadOnlyList<AdminRow> timeline, IReadOnlyList<AdminRow> deliveries)
+    {
+        var detail = timeline.FirstOrDefault(row => row.Text("kind") == "failed")?.Json("detail");
+        string? Read(string key) => detail is { ValueKind: JsonValueKind.Object } data && data.TryGetProperty(key, out var value)
+            && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()) ? value.GetString() : null;
+        var reason = Read("reason") ?? Read("message") ?? Read("error");
+        if (reason is null && deliveries is [var delivery, ..] && (delivery.Text("last_error") is not null || delivery.Number("last_status") is not null))
+            return Html.Of($"""<p class="note bad"><strong>Last response</strong> {WebhooksPage.Answer(delivery)}</p>""");
+        reason ??= Read("code") ?? job.Text("error_code");
+        if (reason is null or "failed") return Html.Of($"""<p class="note bad">No failure reason was recorded.</p>""");
+        if (reason.Length > 200)
+        {
+            var end = char.IsHighSurrogate(reason[199]) ? 199 : 200;
+            return Html.Of($"""<p class="note bad"><strong>Failure reason</strong> <bdi>{reason[..end]}…</bdi> <a href="#timeline">Full details</a></p>""");
+        }
+        return Html.Of($"""<p class="note bad"><strong>Failure reason</strong> <bdi>{reason}</bdi></p>""");
+    }
+
+    private bool CanResubmit(AdminRow job) =>
+        job.Text("state") is "succeeded" or "failed" && job.Text("originator_kind") == "contact" && job.Id("contact_id") is not null && !job.Is("is_public")
+        && job.Number("input_bytes") is not null && registrations.Jobs.TryGetValue(job.Text("job_type")!, out var definition) && definition.Resubmittable
+        && (job.Text("record_table") is null) == (job.Id("record_id") is null)
+        && (definition.Data.Target is TargetKind.Record or TargetKind.FoundRecord) == (job.Id("record_id") is not null)
+        && definition.Version == job.Number("job_version") && definition.File is null && definition.Public is null
+        && definition.Sites.Any(site => site.Name == job.Text("site") && site.Environment.Name == job.Text("environment"));
+
+    private static Html? Related(Guid? job, bool kept) => job is not { } id ? null : kept
+        ? Parts.Job(id, Html.Of($"""<span class="code id">{id}</span>"""))
+        : Html.Of($"""<span class="code id">{id}</span> (no longer stored)""");
+
+    private static Html Actions(AdminRow job, Guid id, bool isFinished, bool canRetry, bool canResubmit) => Html.Of(
         $"""
         {Html.If(!isFinished && job.Time("cancel_requested_at") is null, () => Parts.Button(
-            "Cancel job", $"/admin/api/jobs/{id:D}/cancel", "Cancel this job? What it has already done stays done.", "danger"))}
-        {Html.If(job.Text("state") == "failed", () => Parts.Button(
-            "Start again", $"/admin/api/jobs/{id:D}/retry", "Start this job again? It uses its original input, and finished steps are not repeated.", "primary"))}
-        {Html.If(!isFinished, () => Html.Of($"""<a class="button" href="{Parts.Link("/admin/logging", ("kind", "job"), ("value", id.ToString("D")))}">Detailed logging</a>"""))}
+            "Cancel job", $"/admin/api/jobs/{id:D}/cancel", $"Cancel this job? Changes made by {job.Text("job_type")} ({job.Text("reference")}) will remain. A running job may still finish.", "Confirm cancellation", "danger", job: job))}
+        {Html.If(canRetry, () => Parts.Button(
+            "Retry failed job", $"/admin/api/jobs/{id:D}/retry", $"Retry {job.Text("job_type")} ({job.Text("reference")}) with its original input? The job keeps its ID and skips finished steps. Check for changes outside those steps before retrying.", "Confirm retry", "primary", job: job))}
+        {Html.If(canResubmit, () => Parts.Button(
+            "Resubmit as new job", $"/admin/api/jobs/{id:D}/resubmit",
+            $"Start a new {job.Text("job_type")} job from {job.Text("reference")} for the original contact? Every step runs again with the original input. This can duplicate changes. Previous responses are not carried over.", "Confirm resubmission", "danger", job: job))}
+        {Html.If(!isFinished || canRetry, () => Html.Of($"""<a class="button" href="{Parts.Link("/admin/logging", ("kind", "job"), ("value", id.ToString("D")))}">Detailed logging</a>"""))}
         """);
 }

@@ -1,6 +1,7 @@
 using Npgsql;
 using NpgsqlTypes;
 using Portaqor.Storage;
+using Portaqor.Traverse;
 
 namespace Portaqor.Admin;
 
@@ -57,11 +58,12 @@ internal sealed class AdminQueries(IDatabase database)
            AND ($6::text IS NULL OR job_type = $6)
            AND ($7::uuid IS NULL OR contact_id = $7)
            AND ($8::text IS NULL OR reference = $8)
+           AND ($9::uuid IS NULL OR id = $9)
          ORDER BY id DESC
          LIMIT $2
         """,
         filter,
-        [Text(filter.Environment), Text(filter.Site), Text(filter.Kind), Text(filter.Name), Id(filter.Contact), Text(filter.Reference)],
+        [Text(filter.Environment), Text(filter.Site), Text(filter.Kind), Text(filter.Name), Id(filter.Contact), Text(filter.Reference), Id(filter.Job)],
         cancellationToken);
 
     /// <summary>Denied and failed requests.</summary>
@@ -94,15 +96,21 @@ internal sealed class AdminQueries(IDatabase database)
            AND ($4::text IS NULL OR site = $4)
            AND ($5::text IS NULL OR operation = $5)
            AND ($6::uuid IS NULL OR contact_id = $6)
-           AND ($7::text IS NULL OR reference = $7)
-           AND (NOT $8::boolean OR outcome IS NULL AND due_at < now())
+           AND ($7::text IS NULL OR reference = $7 OR
+                (operation = 'staff job.resubmit' AND outcome = 'succeeded'
+                 AND job_id = ANY(ARRAY(SELECT id FROM portaqor.job WHERE reference = $7 AND resubmitted_from IS NOT NULL))))
+           AND ($8::boolean IS NOT TRUE OR outcome IS NULL AND due_at < now())
+           -- One successful staff action belongs to the original job and to its new job.
+           AND ($9::uuid IS NULL OR job_id = $9 OR
+                (operation = 'staff job.resubmit' AND outcome = 'succeeded'
+                 AND job_id = (SELECT resubmitted_as FROM portaqor.job WHERE id = $9)))
          ORDER BY id DESC
          LIMIT $2
         """,
         filter,
         [
             Text(filter.Environment), Text(filter.Site), Text(filter.Name), Id(filter.Contact), Text(filter.Reference),
-            new() { Value = filter.Unknown, NpgsqlDbType = NpgsqlDbType.Boolean },
+            new() { Value = filter.Unknown, NpgsqlDbType = NpgsqlDbType.Boolean }, Id(filter.Job),
         ],
         cancellationToken);
 
@@ -150,11 +158,15 @@ internal sealed class AdminQueries(IDatabase database)
         [
             new("""
                 SELECT id, environment, site, job_type, job_version, state, originator_kind, contact_id, originator_name, is_public, released,
-                       attempt, worker_id, lease_until, failures, max_failures, deferrals, percent, step, wait_name, wait_deadline,
+                       attempt, worker_id, lease_until, failures, max_failures, deferrals, percent, step, wait_name, wait_deadline, revision,
+                       (SELECT name FROM portaqor.instance WHERE id = j.worker_id) AS worker_name, now() AS observed_at,
+                       resubmitted_from, resubmitted_as,
+                       EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_from) AS source_kept,
+                       EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_as) AS child_kept,
                        cancel_requested_at, cancel_requested_by, error_code, reference, trace_id, record_table, record_id, file_id, created_at,
                        run_after, started_at, finished_at, octet_length(input::text) AS input_bytes, octet_length(result::text) AS result_bytes,
                        octet_length(progress::text) AS progress_bytes, jsonb_array_length(item_failures) AS failed_items
-                  FROM portaqor.job WHERE id = $1
+                  FROM portaqor.job j WHERE id = $1
                 """) { Parameters = { Id(id) } },
             new("SELECT seq, at, kind, attempt, duration_ms, detail FROM portaqor.job_timeline WHERE job_id = $1 ORDER BY seq DESC LIMIT 1000") { Parameters = { Id(id) } },
             new("""
@@ -182,13 +194,16 @@ internal sealed class AdminQueries(IDatabase database)
                 """) { Parameters = { Text(reference) } },
             new("""
                 SELECT id, environment, site, job_type, state, originator_kind, contact_id, originator_name, error_code, reference, trace_id,
-                       failures, max_failures, percent, step, created_at, finished_at
+                       failures, max_failures, percent, step, created_at, started_at, run_after, wait_name, wait_deadline, finished_at
                   FROM portaqor.job WHERE reference = $1 ORDER BY id LIMIT 100
                 """) { Parameters = { Text(reference) } },
             new("""
                 SELECT id, environment, site, originator_kind, contact_id, originator_name, operation, record_table, record_id, rule, roles, reference,
                        job_id, intended_at, outcome, outcome_at, outcome IS NULL AND due_at < now() AS unknown, detail, erased_at
-                  FROM portaqor.audit_entry WHERE reference = $1 ORDER BY id LIMIT 100
+                  FROM portaqor.audit_entry
+                 WHERE reference = $1 OR (operation = 'staff job.resubmit' AND outcome = 'succeeded'
+                       AND job_id = ANY(ARRAY(SELECT id FROM portaqor.job WHERE reference = $1 AND resubmitted_from IS NOT NULL)))
+                 ORDER BY id LIMIT 100
                 """) { Parameters = { Text(reference) } },
             new("""
                 SELECT id, at, attempt, level, category, event_id, message, exception
@@ -277,8 +292,9 @@ internal sealed class AdminQueries(IDatabase database)
 
     public async Task<IReadOnlyList<AdminRow>> SchedulesAsync(CancellationToken cancellationToken) => (await ReadAsync(
         [
-            new("""
-                SELECT s.environment, s.site, s.name, s.cron, s.time_zone, s.next_due_at, s.last_job_id, j.state AS last_state, j.created_at AS last_started_at
+            new($"""
+                SELECT s.environment, s.site, s.name, s.cron, s.time_zone, s.next_due_at, s.last_job_id, encode(s.definition_hash, 'hex') AS definition_hash,
+                       j.state AS last_state, j.created_at AS last_created_at, {ScheduleSql.Snapshot} AS snapshot
                   FROM portaqor.schedule s LEFT JOIN portaqor.job j ON j.id = s.last_job_id ORDER BY 1, 2, 3
                 """),
         ],

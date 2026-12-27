@@ -29,6 +29,16 @@ internal readonly record struct RuleAnswer
     /// <summary><c>reason</c>: Why, when <c>where</c> is nothing.</summary>
     public static RuleAnswer Rows(RowPredicate where, string reason) => where is RowPredicate.NoRow ? new(where, reason, false) : new(where, null, false);
 
+    /// <summary>The evaluator chose to enforce the checked rule. Reapply it for each privilege and way of acting.</summary>
+    public bool FollowRule { get; private init; }
+
+    public static RuleAnswer Follow { get; } = new(RowPredicate.Nothing, null, true) { FollowRule = true };
+
+    /// <summary>Only an explicit denial can be presented as a missing right. Other refusals fail closed.</summary>
+    public bool MissingRight { get; private init; }
+
+    public static RuleAnswer NoRight(string reason) => new(RowPredicate.Nothing, reason, true) { MissingRight = true };
+
     public static RuleAnswer Yes { get; } = new(RowPredicate.Everything, null, false);
 }
 
@@ -99,7 +109,7 @@ internal sealed class Evaluations
 {
     private readonly Dictionary<CustomRule, RuleAnswer> _answers = [];
 
-    /// <summary>An access path was refused because it leads to too many rows.</summary>
+    /// <summary>An oversized access path or unreadable record filter could leave a list incomplete.</summary>
     public string? Overflow { get; set; }
 
     /// <summary>

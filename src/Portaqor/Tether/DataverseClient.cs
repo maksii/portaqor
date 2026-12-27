@@ -39,7 +39,9 @@ internal sealed record DataverseSender(EnvironmentRuntime Environment, Dataverse
     }
 
     public static DataverseSender For(EnvironmentRuntime environment, DataversePurpose purpose) =>
-        new(environment, purpose, new(null, false, purpose is DataversePurpose.Jobs), null);
+        new(environment, purpose, InternalLane(purpose), null);
+
+    public static DataverseLane InternalLane(DataversePurpose purpose) => new(null, false, purpose is DataversePurpose.Jobs);
 
     public static DataversePurpose PurposeOf(CallKind kind) =>
         kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook ? DataversePurpose.Jobs : DataversePurpose.Pages;
@@ -173,7 +175,7 @@ internal sealed partial class DataverseClient : IDisposable
                 var isPause = problem.RetryAfter is not null || problem.Status is HttpStatusCode.TooManyRequests;
                 if (isPause)
                 {
-                    LogPause(_logger, sender.Environment.Name, sender.Purpose, wait.TotalSeconds, problem.ErrorNumber);
+                    LogPause(_logger, sender.Environment.Name, sender.Purpose, wait.TotalSeconds, problem.DiagnosticNumber);
                     // The error of too many requests at once: Microsoft asks to send fewer.
                     if (problem.ErrorNumber == "0x80072326") budget.Narrow();
                     budget.PauseFor(wait);
@@ -203,7 +205,7 @@ internal sealed partial class DataverseClient : IDisposable
     {
         if (!_logger.IsEnabled(LogLevel.Information) || problem.Text is not { } text) return;
         var redacted = _redactor.Redact(text);
-        LogText(_logger, sender.Environment.Name, sender.Purpose, table, problem.ErrorNumber, redacted);
+        LogText(_logger, sender.Environment.Name, sender.Purpose, table, problem.DiagnosticNumber, redacted);
     }
 
     public void Dispose()
@@ -366,6 +368,9 @@ internal sealed partial class DataverseClient : IDisposable
     [LoggerMessage(Level = LogLevel.Information, Message = "Query for {Table} of the environment {Environment} ({Purpose}): {Query}")]
     private static partial void LogQuery(ILogger logger, string environment, DataversePurpose purpose, string table, string query);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Dataverse {Environment} refused a request for {Table} ({Purpose}, {ErrorNumber}): {Text}")]
+    /// <summary>The detailed text may contain personal data. Only the host's logs may receive it.</summary>
+    internal static bool IsErrorText(string category, EventId eventId) => eventId.Name == nameof(LogText) && category == typeof(DataverseClient).FullName;
+
+    [LoggerMessage(EventName = nameof(LogText), Level = LogLevel.Information, Message = "Dataverse {Environment} refused a request for {Table} ({Purpose}, {ErrorNumber}): {Text}")]
     private static partial void LogText(ILogger logger, string environment, DataversePurpose purpose, string table, string? errorNumber, string text);
 }

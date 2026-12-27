@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="236" viewBox="0 0 900 236"
+     role="img" aria-labelledby="title desc" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif">
+  <title id="title">A price lookup from Power Pages</title>
+  <desc id="desc">Power Pages issues an ID token. Portaqor checks identity and permissions in your .NET backend before your handler calls the ERP directly using a server-side API key.</desc>
+  <style>
+    .paper { fill: #fff }
+    .frame { stroke: #dce1eb }
+    .ink { fill: #14171d }
+    .line { stroke: #14171d }
+    .accent { stroke: #1949e8 }
+    @media (prefers-color-scheme: dark) {
+      .paper { fill: #111318 }
+      .frame { stroke: #4d5667 }
+      .ink { fill: #fff }
+      .line { stroke: #fff }
+      .accent { stroke: #92afff }
+    }
+  </style>
+  <rect class="paper frame" x="1" y="1" width="898" height="234" rx="12" stroke-width="2"/>
+  <g class="ink" font-weight="700" font-size="30" text-anchor="middle" letter-spacing="-.8">
+    <text x="136" y="207">Power Pages</text>
+    <text x="450" y="207">Your .NET backend</text>
+    <text x="764" y="207">ERP or API</text>
+  </g>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="4">
+    <!-- The page sends a signed token with the call. -->
+    <g class="line">
+      <rect x="45" y="32" width="160" height="108" rx="8"/>
+      <path d="M46 55h158M60 44h.1m10 0h.1m10 0h.1M116 79h64m-64 13h42"/>
+      <circle cx="80" cy="84" r="11"/>
+      <path d="M60 119v-4a11 11 0 0 1 11-11h18a11 11 0 0 1 11 11v4"/>
+    </g>
+    <rect x="94" y="106" width="137" height="48" rx="6" fill="#1949e8"/>
+    <text x="162" y="139" text-anchor="middle" font-size="27" font-weight="700" fill="#fff">ID token</text>
+    <path class="accent" d="M243 93h60m-14-14 14 14-14 14M597 93h60m-14-14 14 14-14 14" stroke-width="5"/>
+
+    <!-- Portaqor checks identity and authorization separately. -->
+    <rect x="326" y="26" width="248" height="134" rx="10" class="line"/>
+    <path d="M329 93h242" class="frame" stroke-width="2"/>
+    <g class="accent">
+      <circle cx="362" cy="60" r="18"/>
+      <circle cx="362" cy="126" r="18"/>
+      <path d="m354 60 6 6 11-12m-17 72 6 6 11-12"/>
+    </g>
+    <g font-size="28" font-weight="600" class="ink">
+      <text x="394" y="69">Identity</text>
+      <text x="394" y="135">Permissions</text>
+    </g>
+
+    <!-- This service receives its own credential from the backend. -->
+    <g class="line">
+      <rect x="688" y="30" width="152" height="48" rx="8"/>
+      <rect x="688" y="94" width="152" height="48" rx="8"/>
+      <path d="M707 54h.1m15 0h.1m42 0h56M707 118h.1m15 0h.1"/>
+    </g>
+    <rect x="728" y="106" width="140" height="48" rx="6" fill="#1949e8"/>
+    <text x="798" y="139" text-anchor="middle" font-size="27" font-weight="700" fill="#fff">API key</text>
+  </g>
+</svg>

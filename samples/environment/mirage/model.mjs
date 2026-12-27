@@ -94,9 +94,11 @@ export const tables = {
     name: 'smp_Name',
     columns: {
       smp_Text: memo,
+      smp_FlowKey: text(64),
       smp_CaseId: lookup('smp_case', 'smp_case_smp_comment', { cascadeDelete: true }),
       smp_ContactId: lookup('contact', 'smp_contact_smp_comment'),
     },
+    keys: { smp_CommentFlowKey: ['smp_flowkey'] },
   },
   // Each location lies inside another one: the table behind the permission chain of eleven levels.
   smp_Location: {
@@ -145,7 +147,7 @@ export const portalColumns = (table) => {
   if (table === 'annotation') return ['annotationid', 'subject', 'notetext', 'objectid', 'objecttypecode', 'isdocument', 'objectid_smp_case'];
   if (table === 'account') return ['accountid', 'name', 'parentaccountid', 'primarycontactid', 'statecode'];
   if (table === 'contact') return ['contactid', 'fullname', 'firstname', 'lastname', 'emailaddress1', 'parentcustomerid', 'statecode'];
-  const names = Object.keys(custom.columns).filter((name) => name !== 'smp_InternalNote');
+  const names = Object.keys(custom.columns).filter((name) => name !== 'smp_InternalNote' && name !== 'smp_FlowKey');
   // A page binds a lookup by its navigation property, and the portal compares that name with its letter case. Reading it
   // takes the name in lower case, so a lookup is listed in both.
   return [...[`${table}id`, custom.name, ...names, 'statecode', 'statuscode', 'smp_case_smp_tag'].map((name) => name.toLowerCase()),
@@ -245,8 +247,8 @@ export const accounts = [
 // roles: portal -> explicitly assigned web roles. Everyone signed in also has "Authenticated Users".
 // mapped: the contact has visited the portal with enhanced authorization, so its Dataverse user exists from the start.
 export const contacts = [
-  { key: 'ada', n: 1, first: 'Ada', last: 'Lindqvist', account: 2, roles: { customers: ['Case Manager', 'Order Desk'] },
-    note: 'Manages the cases of Fernhollow North, follows the parent chain to its work orders and imports its orders.' },
+  { key: 'ada', n: 1, first: 'Ada', last: 'Lindqvist', account: 2, roles: { customers: ['Case Manager', 'Order Desk', 'Notice Publisher'] },
+    note: 'Manages the cases of Fernhollow North, follows the parent chain to its work orders, imports its orders and announces maintenance.' },
   { key: 'bram', n: 2, first: 'Bram', last: 'Okafor', account: 2, roles: { customers: ['Case Reader', 'Order Approver'] },
     note: 'Reads the cases of Fernhollow North, changes only his own, and approves imports of orders.' },
   { key: 'cleo', n: 3, first: 'Cleo', last: 'Marchetti', account: 4, roles: {},
@@ -300,18 +302,18 @@ export const secondContacts = [
 // ---------------------------------------------------------------- business rows
 
 const cases = [
-  // n, title, account, contact, priority
-  [1, 'Pump does not start', 2, 1, 'High'],
-  [2, 'Leaking valve', 2, 2, 'Normal'],
-  [3, 'Replace depot door', 3, 2, 'Low'],
-  [4, 'Broken window', 4, 3, 'Normal'],
-  [5, 'Invoice question', 5, 7, 'Low'],
-  [6, 'Heating too weak', 5, 8, 'High'],
-  [7, 'Case without contact', 2, null, 'Normal'],
-  [8, 'Case without account', null, 3, 'Normal'],
-  [9, 'Supplier delivery late', 4, 10, 'High'],
-  [10, 'Supplier packaging', 4, 11, 'Low'],
-  [11, 'Gate stuck', 7, null, 'Low'],
+  // n, title, account, contact, priority, description
+  [1, 'Pump does not start', 2, 1, 'High', 'The circulation pump in the north plant room hums when switched on, but the pressure gauge stays at zero.'],
+  [2, 'Leaking valve', 2, 2, 'Normal', 'Water is dripping from the valve above the loading bay door. The drip gets faster when the pump runs.'],
+  [3, 'Replace depot door', 3, 2, 'Low', 'The bottom hinge on the depot door has split. Please measure the frame for a replacement.'],
+  [4, 'Broken window', 4, 3, 'Normal', 'The window next to the south entrance has been boarded up. When can the glass be replaced?'],
+  [5, 'Invoice question', 5, 7, 'Low', 'The latest invoice lists two visits on the same day. Could you check the second charge?'],
+  [6, 'Heating too weak', 5, 8, 'High', 'The boiler is running, but the radiators in the waiting room are still cold.'],
+  [7, 'Loading bay light flickers', 2, null, 'Normal', 'The light above loading bay three flickers for a few minutes and then goes out.'],
+  [8, 'Access card stopped working', null, 3, 'Normal', 'My access card opens the front door but no longer works at the side entrance.'],
+  [9, 'Supplier delivery late', 4, 10, 'High', 'The replacement seals were due this morning. Please confirm the new delivery time.'],
+  [10, 'Supplier packaging', 4, 11, 'Low', 'Two cartons arrived with crushed corners. Please use reinforced boxes for the next shipment.'],
+  [11, 'Gate stuck', 7, null, 'Low', 'The yard gate only opens halfway. The delivery van cannot get through.'],
 ];
 const workOrders = [
   // n, name, case, account, assigned contact, status
@@ -345,7 +347,7 @@ const orders = [
 const comments = [
   // n, case, contact (null: staff), text
   [1, 1, 1, 'The pump stopped again this morning.'],
-  [2, 1, null, 'A technician comes tomorrow.'],
+  [2, 1, null, 'A technician will be there tomorrow morning.'],
   [3, 2, 2, 'The valve still leaks.'],
   [4, 9, 10, 'Our driver is on the way.'],
 ];
@@ -354,16 +356,16 @@ const noteOf = (contact) => `Note created on 1/15/2026 3:04:05 PM by ${contact.f
 const byKey = (key) => contacts.find((contact) => contact.key === key);
 const notes = [
   // n, record, table, file, content, subject, text
-  [1, caseId(1), 'smp_case', 'pump.txt', 'Invented pump report', noteOf(byKey('ada')), '*WEB*Report from the machine'],
+  [1, caseId(1), 'smp_case', 'pump.txt', 'Pump pressure: 0 bar', noteOf(byKey('ada')), '*WEB*Report from the machine'],
   [2, caseId(1), 'smp_case', 'internal.txt', 'Internal remark', 'Internal', 'Not marked for the portal'],
-  [3, caseId(5), 'smp_case', 'invoice.txt', 'Invented invoice', noteOf(byKey('greta')), '*WEB*The invoice in question'],
-  [4, caseId(1), 'smp_case', 'answer.txt', 'Invented answer', 'Answer of the service desk', '*WEB*Nobody on the portal owns this note'],
+  [3, caseId(5), 'smp_case', 'invoice.txt', 'Two site visits billed on the same day.', noteOf(byKey('greta')), '*WEB*The invoice in question'],
+  [4, caseId(1), 'smp_case', 'answer.txt', 'Visit booked for tomorrow morning.', 'Answer of the service desk', '*WEB*Nobody on the portal owns this note'],
   [5, caseId(1), 'smp_case', 'private-bram.txt', 'Only for Bram', `${noteOf(byKey('bram'))} *PRIVATE*`, '*WEB*Private note of another contact'],
   [6, caseId(1), 'smp_case', 'private-ada.txt', 'Only for Ada', `${noteOf(byKey('ada'))} *PRIVATE*`, '*WEB*Private note'],
   // What a portal leaves behind when it keeps the real file in Azure Blob Storage.
   [7, caseId(1), 'smp_case', 'drawing.pdf.azure.txt', 'Placeholder', noteOf(byKey('ada')), '*WEB*Stored elsewhere'],
-  [8, workOrderId(1), 'smp_workorder', 'plan.txt', 'Invented plan', noteOf(byKey('dario')), '*WEB*Plan for the visit'],
-  [9, caseId(9), 'smp_case', 'delivery.txt', 'Invented delivery note', noteOf(byKey('jonas')), '*WEB*Delivery note'],
+  [8, workOrderId(1), 'smp_workorder', 'plan.txt', 'Inspect the pump and record the pressure.', noteOf(byKey('dario')), '*WEB*Plan for the visit'],
+  [9, caseId(9), 'smp_case', 'delivery.txt', 'Replacement seals, two boxes.', noteOf(byKey('jonas')), '*WEB*Delivery note'],
 ];
 
 const compact = (row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined && value !== null));
@@ -394,11 +396,11 @@ const contactRows = (list) =>
       ...active(c.inactive),
     });
   });
-const caseRow = ([n, title, account, contact, priority]) => compact({
+const caseRow = ([n, title, account, contact, priority, description]) => compact({
   smp_caseid: caseId(n),
   smp_title: title,
   smp_number: `C-${1000 + n}`,
-  smp_description: `Invented description of case ${n}.`,
+  smp_description: description,
   smp_priority: choiceValue('smp_Case', 'smp_Priority', priority),
   smp_postcode: `90${100 + n}`,
   smp_internalnote: `INTERNAL ${n}`,
@@ -486,9 +488,9 @@ const secondRows = {
   account: accountRows(secondAccounts),
   contact: contactRows(secondContacts),
   smp_case: [
-    caseRow([101, 'Second organization case', 101, 101, 'Normal']),
-    caseRow([102, 'Another case', 101, 102, 'Low']),
-    caseRow([103, 'Case of the twin', null, 1, 'Low']),
+    caseRow([101, 'Printer jams at reception', 101, 101, 'Normal', 'The printer at the clinic reception desk jams every few pages.']),
+    caseRow([102, 'Waiting room clock stopped', 101, 102, 'Low', 'The clock above the waiting room door has stopped.']),
+    caseRow([103, 'Replacement badge', null, 1, 'Low', 'Please send a replacement for my damaged staff badge.']),
   ],
 };
 
@@ -520,7 +522,7 @@ export const portals = {
   customers: {
     prefix: 'c1000000', name: 'Fernhollow Customers', dataModel: 'standard', authorization: 0,
     roles: ['Case Manager', 'Case Reader', 'Case Auditor', 'Coordinator', 'Auditor', { name: 'Legacy Reader', inactive: true },
-      'Order Desk', 'Order Approver', 'Follower'],
+      'Order Desk', 'Order Approver', 'Follower', 'Notice Publisher'],
     permissions: [
       ...shared,
       permission('Account cases read', 'smp_case', 'Account', 'R', ['Case Reader', 'Case Manager'],

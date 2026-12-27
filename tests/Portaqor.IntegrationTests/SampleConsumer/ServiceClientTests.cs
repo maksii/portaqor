@@ -40,7 +40,9 @@ public sealed class ServiceClientTests(PostgresFixture postgres, MirageFixture m
         var program = Repository.PathOf("samples", "Sample.ServiceClient", "bin", output.Parent!.Name, output.Name, "Sample.ServiceClient.dll");
         try
         {
-            await using var host = await ProductProcess.StartAsync(program, settings);
+            // Other test processes also serve /health/ready. Keep this host on the port set aside for this Mirage environment.
+            await using var host = await ProductProcess.StartAsync(program, settings, port: environment.Backend.Port);
+            Assert.Equal(environment.Backend.Port, host.Url.Port);
             using var client = await sites.ClientAsync(host.Url, "bram", "customers");
 
             async Task<HttpResponseMessage> CommentAsync(string caseId)
@@ -52,7 +54,12 @@ public sealed class ServiceClientTests(PostgresFixture postgres, MirageFixture m
 
             // Bram reads this case of his account, but changes only his own: the rule refuses before the handler and its SDK run.
             using var refused = await CommentAsync(OfAnother);
-            Assert.False(refused.IsSuccessStatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+            Assert.Equal(environment.Portal("customers").Origin.GetLeftPart(UriPartial.Authority), Assert.Single(refused.Headers.GetValues("Access-Control-Allow-Origin")));
+            var problem = (await refused.Content.ReadFromJsonAsync<JsonObject>(Token))!;
+            Assert.Equal("denied", (string?)problem["code"]);
+            var denial = await host.WaitForLineAsync($"Reference {problem["reference"]},");
+            Assert.Contains("No row with this ID fits the rules.", denial, StringComparison.Ordinal);
             Assert.DoesNotContain(host.Output, line => line.Contains("Comments with Microsoft's SDK", StringComparison.Ordinal));
 
             using var answer = await CommentAsync(Own);

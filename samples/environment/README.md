@@ -1,8 +1,8 @@
 # Offline Power Pages and Dataverse
 
 Four simulated portals and two Dataverse organizations for developing and testing Portaqor without a Microsoft account.
-[Paqvilo Mirage](https://github.com/maksii/paqvilo) 1.0.0, a separate AGPL program, does the simulation. Everything in the
-data is invented.
+[Paqvilo Mirage](https://github.com/maksii/paqvilo) runs as a separate AGPL program with invented data.
+Compose pulls the published image. For Node.js, the installer uses `paqvilo@1.0.0` from npm.
 
 [Local testing with Paqvilo](../../docs/guides/paqvilo.md) says how to get, start and use it.
 

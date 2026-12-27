@@ -64,6 +64,8 @@ public sealed class MigratorTests(PostgresFixture postgres)
         await test.ExecuteAsync(again);
         await test.ExecuteAsync(again);
         Assert.Equal(3L, await test.ScalarAsync("SELECT count(*) FROM portaqor.job_input"));
+        Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.audit_entry_job'::regclass"));
+        Assert.Equal(true, await test.ScalarAsync("SELECT resubmitted_as IS NULL AND resubmitted_from IS NULL FROM portaqor.job"));
         // The service of the preview still runs on this schema.
         Assert.Equal(1, await test.ScalarAsync("SELECT compatible_from FROM portaqor.schema_version ORDER BY version DESC LIMIT 1"));
     }

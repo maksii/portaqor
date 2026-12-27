@@ -30,8 +30,9 @@ public static partial class Packages
         try
         {
             // Two different paths, so that a path that is written into a package shows.
-            var first = BuildOnce(root, Path.Combine(work, "a"), repository);
-            var second = BuildOnce(root, Path.Combine(work, "second", "b"), repository);
+            var cleanCommit = CleanCommit(root);
+            var first = BuildOnce(root, Path.Combine(work, "a"), repository, cleanCommit);
+            var second = BuildOnce(root, Path.Combine(work, "second", "b"), repository, cleanCommit);
             var names = Directory.GetFiles(first.Out).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
             if (!names.SequenceEqual(Directory.GetFiles(second.Out).Select(Path.GetFileName).Order(StringComparer.Ordinal)))
                 report.Problems.Add("The two builds made different sets of packages.");
@@ -65,13 +66,13 @@ public static partial class Packages
         return report;
     }
 
-    private static (string Source, string Out, string Commit) BuildOnce(string root, string folder, string repository)
+    private static (string Source, string Out, string Commit) BuildOnce(string root, string folder, string repository, string? cleanCommit)
     {
         var source = Path.Combine(folder, "src-copy");
         var output = Path.Combine(folder, "out");
         Directory.CreateDirectory(output);
-        var (commit, time) = CopySource(root, source, repository);
-        repository = Repo.Run("git", ["remote", "get-url", "origin"], source).Success().Trim();
+        var (commit, time) = CopySource(root, source, repository, cleanCommit);
+        repository = Repo.Run("git", ["config", "--get", "remote.origin.url"], source).Success().Trim();
         var lists = Path.Combine(folder, "sbom");
         var packages = Licences.NuGetFolder(root);
         var build = new Dictionary<string, string> { ["CI"] = "true" };
@@ -104,19 +105,40 @@ public static partial class Packages
         return (source, output, commit);
     }
 
+    /// <summary>The commit for both builds. A working copy with changes or no commits uses the files on disk.</summary>
+    public static string? CleanCommit(string root)
+    {
+        var head = Repo.Run("git", ["rev-parse", "--verify", "-q", "HEAD"], root);
+        return head.Code == 0 && Repo.Run("git", ["status", "--porcelain", "--untracked-files=normal"], root).Success().Length == 0 ? head.Output.Trim() : null;
+    }
+
+    // Only a public address belongs in the copy used for SourceLink and package metadata.
+    // A developer's remote can include authentication, a query or a local mirror.
+    private static string? PublicRepository(string remote, bool explicitAddress = false)
+    {
+        if (remote.StartsWith("git@github.com:", StringComparison.OrdinalIgnoreCase))
+            remote = "https://github.com/" + remote["git@github.com:".Length..];
+        if (!Uri.TryCreate(remote, UriKind.Absolute, out var uri)) return null;
+        if (uri.Host == "github.com") return "https://github.com" + uri.AbsolutePath;
+        // An explicitly configured mirror takes precedence over the default for other hosts.
+        if (!explicitAddress || uri.IsFile) return null;
+        return new UriBuilder(uri) { UserName = "", Password = "", Query = "", Fragment = "" }.Uri.AbsoluteUri;
+    }
+
     /// <summary>
     /// A copy of the files that Git would keep, as a repository of its own. A clean working copy keeps its commit; anything else becomes one
     /// commit with a fixed date, so that two copies are the same.
     /// </summary>
-    private static (string Commit, DateTimeOffset Time) CopySource(string root, string target, string repository)
+    public static (string Commit, DateTimeOffset Time) CopySource(string root, string target, string repository, string? cleanCommit)
     {
-        var head = Repo.Run("git", ["rev-parse", "--verify", "-q", "HEAD"], root);
-        var clean = head.Code == 0 && Repo.Run("git", ["status", "--porcelain"], root).Success().Length == 0;
         var origin = Repo.Run("git", ["remote", "get-url", "origin"], root);
-        if (origin.Code == 0 && origin.Output.Contains("github.com", StringComparison.Ordinal)) repository = origin.Output.Trim();
-        if (clean)
+        repository = (origin.Code == 0 ? PublicRepository(origin.Output.Trim()) : null) ?? PublicRepository(repository, explicitAddress: true)
+            ?? throw new InvalidOperationException("Supply a repository address with --repository.");
+        if (cleanCommit is not null)
         {
-            Repo.Run("git", ["clone", "-q", "-c", "core.autocrlf=false", root, target], root).Success();
+            // Git can infer a branch even from a detached worktree. If that branch moves, NuGet would write different repository metadata.
+            Repo.Run("git", ["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", root, target], root).Success();
+            Repo.Run("git", ["checkout", "-q", "--detach", cleanCommit], target).Success();
             Repo.Run("git", ["remote", "set-url", "origin", repository], target).Success();
         }
         else

@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 492" role="img" aria-labelledby="title description"
+     font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" fill="#14171D">
+  <title id="title">A signed-in call from Power Pages</title>
+  <desc id="description">The page sends a named operation and a portal token to your .NET backend.
+    Portaqor checks access there. Your handler can call an ERP, an internal API or Dataverse.</desc>
+  <style>@media (prefers-color-scheme: dark) {
+    svg { fill: #F6F7FB }
+    .guide { stroke: #A8BDFB }
+    .grid { stroke: #343A48 }
+    .shadow { opacity: .5 }
+  }</style>
+  <defs>
+    <pattern id="grid" width="80" height="40" patternUnits="userSpaceOnUse">
+      <path d="M0 0 80 40M80 0 0 40" class="grid" stroke="#E1E7F3" fill="none"/>
+    </pattern>
+    <g id="platform" stroke-linejoin="round">
+      <path class="shadow" d="M-119 28 2-33 136 34 15 95Z" fill="#384969" opacity=".13"/>
+      <path d="M-120 0H120V19L0 79-120 19Z" fill="#CFDBFF" stroke="#14171D" stroke-width="2"/>
+      <path d="M0 60 120 0V19L0 79Z" fill="#1949E8" stroke="#14171D" stroke-width="1.5"/>
+      <path d="M-120 0 0-60 120 0 0 60Z" fill="#fff" stroke="#14171D" stroke-width="2"/>
+      <path d="M-100 0 0-50 100 0 0 50Z" fill="none" stroke="#94A3C2" stroke-dasharray="4 4"/>
+    </g>
+    <g id="service" stroke="#14171D" stroke-width="2" stroke-linejoin="round">
+      <path d="M-88 0 16 52 88 16-16-36Z" fill="#FFFFFF"/>
+      <path d="M-88 0 16 52V80L-88 28Z" fill="#E8EEFF"/>
+      <path d="M16 52 88 16V44L16 80Z" fill="#1949E8"/>
+      <path d="M30 59 73 37" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+      <g transform="matrix(1 .5 0 1 -74 21)" stroke="none">
+        <circle r="5" fill="#1949E8"/>
+        <path d="M18 0H70" stroke="#14171D" stroke-width="4" stroke-linecap="round"/>
+      </g>
+    </g>
+  </defs>
+  <path d="M0 280 480 40 720 160 720 240 240 480 0 360Z" fill="url(#grid)"/>
+  <!-- The three centres share the projection of the floor. -->
+  <use href="#platform" x="586" y="151"/>
+  <use href="#platform" transform="translate(357 265) scale(1.2)"/>
+  <use href="#platform" x="128" y="380"/>
+  <g transform="matrix(1 -.5 1 .5 128 380)">
+    <path d="M0-13H460V13H0Z" fill="#1949E8" stroke="#14171D" stroke-width="2"/>
+    <path d="M12 0H450" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-dasharray="8 8"/>
+    <path d="M84-20 118 0 84 20 92 0ZM338-20 372 0 338 20 346 0Z" fill="#FFFFFF" stroke="#14171D" stroke-width="3"/>
+  </g>
+  <!-- The application chooses which service to call. -->
+  <g transform="translate(586 151)">
+    <path d="M-88-7 16 45 88 9-16-43Z" fill="#14171D"/>
+    <use href="#service" y="-40"/>
+    <use href="#service" y="-76"/>
+    <use href="#service" y="-112"/>
+    <path transform="matrix(1 .5 -1 .5 0 -104)"
+          d="M-17-13-30 0-17 13M5-16-5 16M17-13 30 0 17 13" fill="none" stroke="#1949E8"
+          stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <!-- The arch and arrow of the Portaqor mark. -->
+  <g transform="matrix(1 .5 0 1 338 274)" stroke="#14171D" stroke-width="2" stroke-linejoin="round">
+    <path d="M-79 0V-108C-79-143-57-169-29-182L5-216C64-244 117-202 117-146V-38L79 0V-108A79 79 0 0 0-79-108Z"
+          fill="#1034B5"/>
+    <path d="M-43 0-5-38V-146C-5-155-2-164 4-170H-43Z" fill="#1034B5"/>
+    <path d="M-79 0V-108A79 79 0 0 1 79-108V0H43V-108A43 43 0 0 0-43-108V0Z" fill="#1949E8" stroke-width="2.5"/>
+    <path d="M-61-16V-108A61 61 0 0 1 61-108V-16" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+    <path d="M91-17V-119M103-29V-131" stroke="#7896F1" stroke-width="1.5"/>
+    <g transform="translate(0 -77)" fill="none" stroke-linecap="round">
+      <path d="M-25 0H25M3-22 25 0 3 22" stroke-width="20"/>
+      <path d="M-25 0H25M3-22 25 0 3 22" stroke="#fff" stroke-width="13"/>
+    </g>
+  </g>
+  <!-- The browser is a view of the example service desk. -->
+  <g transform="matrix(1 .5 0 1 123 381)">
+    <path d="M-73 0 17 0 81-64H-9Z" fill="#14171D" opacity=".14"/>
+    <rect x="-66" y="-163" width="152" height="154" rx="10" fill="#1949E8" stroke="#14171D" stroke-width="2.5"/>
+    <path d="M75-5 83-13M-73-150-63-160" stroke="#14171D" stroke-width="2.5"/>
+    <rect x="-76" y="-154" width="152" height="154" rx="10" fill="#FFFFFF" stroke="#14171D" stroke-width="2.5"/>
+    <path d="M-76-125V-144Q-76-154-66-154H66Q76-154 76-144V-125Z" fill="#14171D"/>
+    <g fill="#fff">
+      <circle cx="-61" cy="-140" r="4"/><circle cx="-48" cy="-140" r="4"/><circle cx="-35" cy="-140" r="4"/>
+    </g>
+    <text x="-61" y="-96" fill="#14171D" font-size="21" font-weight="700">Orders</text>
+    <rect x="-61" y="-83" width="121" height="28" rx="4" fill="#E8EEFF"/>
+    <path d="M-47-69h7m11 0h64m-82 23h7m11 0h50m-68 22h7m11 0h69" stroke="#1949E8" stroke-width="5" stroke-linecap="round"/>
+    <path d="M36-73 64-54 54-51 60-36 52-33 46-48 36-41Z" fill="#14171D" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+  <g class="guide" fill="none" stroke="#4D5667" stroke-width="1.6">
+    <path d="M85 182V143M263 71 241 40H144M606 237V311"/>
+  </g>
+  <g font-size="29" font-weight="650">
+    <text x="15" y="129">Power Pages</text>
+    <text x="65" y="28">Your .NET backend</text>
+    <text x="586" y="345" text-anchor="middle">ERP, internal APIs</text>
+    <text x="586" y="380" text-anchor="middle">or Dataverse</text>
+  </g>
+</svg>

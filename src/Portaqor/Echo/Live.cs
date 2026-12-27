@@ -15,8 +15,19 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         return SaveAsync(definition, key, PageEventKind.Changed, definition.Name, null, cancellationToken);
     }
 
-    public async Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class
+    public Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        SendScopedAsync(scope, key, message, PageEventKind.Message, cancellationToken);
+
+    public Task SendToOthersAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        SendScopedAsync(scope, key, message, PageEventKind.Others, cancellationToken);
+
+    public Task SendToSelfAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        SendScopedAsync(scope, key, message, PageEventKind.Self, cancellationToken);
+
+    private async Task SendScopedAsync<TMessage>(string scope, ScopeKey key, TMessage message, PageEventKind kind, CancellationToken cancellationToken) where TMessage : class
     {
+        if (kind is PageEventKind.Others or PageEventKind.Self && call.Originator is not { Kind: OriginatorKind.Contact, ContactId: not null })
+            throw new InvalidOperationException("Only a contact can restrict a scoped message by sender.");
         ArgumentNullException.ThrowIfNull(message);
         call.Effects.ThrowIfReadOnly("message");
         var definition = scopes.Find(scope);
@@ -24,7 +35,23 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         var type = Find(typeof(TMessage));
         if (!type.Scopes.Contains(scope)) throw new InvalidOperationException($"The message '{type.Name}' is not registered for the scope '{scope}'.");
         await scopes.AllowAsync(definition, key, cancellationToken);
-        await SaveAsync(definition, key, PageEventKind.Message, type.Name, type.Content.Write(message), cancellationToken);
+        await SaveAsync(definition, key, kind, type.Name, type.Content.Write(message), cancellationToken);
+    }
+
+    public Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken) where TMessage : class
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        if (call.IsPublic) throw new PortaqorException(ErrorCode.Denied, "Visitors cannot broadcast.");
+        var type = Find(typeof(TMessage));
+        if (!type.IsBroadcast) throw new InvalidOperationException($"The message '{type.Name}' is not registered for broadcast.");
+        var content = type.Content.Write(message);
+        return call.SaveAsync("message", Add, cancellationToken);
+
+        void Add(UnitOfWork work)
+        {
+            foreach (var site in call.Sites)
+                events.Add(work, new PageEvent(site, Topics.Broadcast(site), PageEventKind.Message, type.Name, call.Originator.ContactId, content));
+        }
     }
 
     public Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken) where TMessage : class
@@ -32,6 +59,7 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         ArgumentNullException.ThrowIfNull(message);
         ArgumentOutOfRangeException.ThrowIfEqual(contactId, Guid.Empty);
         var type = Find(typeof(TMessage));
+        if (type.IsBroadcast) throw new InvalidOperationException($"The message '{type.Name}' is a broadcast. Use {nameof(BroadcastAsync)}.");
         // Its receivers would not be checked with the rules that the registration promises.
         if (type.Scopes.Count > 0) throw new InvalidOperationException($"The message '{type.Name}' is registered for scopes. Use {nameof(SendAsync)}.");
         var content = type.Content.Write(message);
@@ -50,7 +78,7 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
     {
         var isShared = scope.SharedWith.Count > 0;
         var sites = scopes.Sites(scope);
-        return call.SaveAsync(kind is PageEventKind.Message ? "message" : "live update", Add, cancellationToken);
+        return call.SaveAsync(kind is PageEventKind.Message or PageEventKind.Others or PageEventKind.Self ? "message" : "live update", Add, cancellationToken);
 
         void Add(UnitOfWork work)
         {

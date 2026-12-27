@@ -50,6 +50,7 @@ internal sealed class StaffSite : IAsyncDisposable
         Func<Task<FakeIdentityProvider>>? startProvider = null, Uri? publicUrl = null, string? database = null, Func<ProductOptions, ProductOptions>? options = null)
     {
         var dataverse = await new FakeDataverse("main").StartAsync();
+        dataverse.Add("contact", StoredWorld.Contact, new { fullname = "Test contact" });
         var (admin, viewer) = (dataverse.AddRole("Portaqor Admin", AdminSettings.AdminRole), dataverse.AddRole("Portaqor Viewer", AdminSettings.ViewerRole));
         dataverse.User(Ana.Name, Ana.ObjectId, admin);
         dataverse.User(Vik.Name, Vik.ObjectId, viewer);
@@ -113,7 +114,7 @@ internal sealed class StaffSite : IAsyncDisposable
         portaqor.AddAdmin();
         portaqor.Operation<Note, Note>("case.update").WithoutRecord("A sample.").Allow(Rule.SignedIn()).Handle((_, input, _) => Task.FromResult(input));
         portaqor.Operation<Note, Note>("case.archive").WithoutRecord("A sample that no visitor may call.").Allow(Rule.Systems()).Handle((_, input, _) => Task.FromResult(input));
-        portaqor.Job<Note, None>("import").WithoutRecord("A sample.").Allow(Rule.Any(Rule.SignedIn(), Rule.Systems())).Handle((_, _, _) => Task.FromResult(None.Value));
+        portaqor.Job<Note, None>("import").WithoutRecord("A sample.").Allow(Rule.Any(Rule.SignedIn(), Rule.Systems())).Resubmittable().Handle((_, _, _) => Task.FromResult(None.Value));
         portaqor.Schedule("nightly", "0 2 * * *", "Europe/Berlin").OnSites("customers").Starts("import", new Note("all"));
         portaqor.Webhook<OrderChanged>("order.changed");
     }

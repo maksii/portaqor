@@ -109,7 +109,7 @@ internal sealed class EventsEndpoint(
             IReadOnlyList<StoredEvent>? events;
             try
             {
-                events = await store.ReadMissedAsync(missed.Topics, missed.From, missed.To, cancellationToken);
+                events = await store.ReadMissedAsync(missed.Topics, missed.From, missed.To, call.Originator.ContactId, cancellationToken);
             }
             catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
             {
@@ -153,11 +153,11 @@ internal sealed class EventsEndpoint(
             throw new PortaqorException(ErrorCode.Unavailable, "Not every rule could be checked.") { RetryAfter = TimeSpan.FromSeconds(5) };
 
         var position = state.Position;
-        string[] topics = [.. answers.Values.Where(answer => answer.Answer is ScopeAnswer.Allowed).Select(answer => answer.Address!)];
+        string[] topics = [.. answers.Values.Where(answer => answer.Answer is ScopeAnswer.Allowed).SelectMany(answer => answer.Addresses)];
         IReadOnlyList<StoredEvent>? events = [];
         if (after is not null)
         {
-            events = EventPosition.TryRead(after, state.Mark, out var from) ? await store.ReadMissedAsync(topics, from.Value, position, cancellationToken) : null;
+            events = EventPosition.TryRead(after, state.Mark, out var from) ? await store.ReadMissedAsync(topics, from.Value, position, call.Originator.ContactId, cancellationToken) : null;
             // Another instance can be some moments ahead.
             if (events is not null && from > position) position = from.Value;
         }

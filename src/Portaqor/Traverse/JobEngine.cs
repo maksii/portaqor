@@ -29,6 +29,9 @@ internal sealed partial class JobEngine(
     private static readonly Counter<int> Swept = Telemetry.Meter.CreateCounter<int>("portaqor.jobs.lost_workers", "{job}", "Jobs that ended because their worker was lost.");
     private static readonly Gauge<long> Unknown = Telemetry.Meter.CreateGauge<long>("portaqor.jobs.unknown", "{job}", "Waiting jobs of a type or version that no instance can run.");
 
+    // Hints arrive from all instances. Once full, recheck the whole claim instead of retaining more IDs.
+    private const int MostCancelHints = 1024;
+
     private readonly TimeProvider _time = services.Time;
     private readonly Dictionary<(string Environment, string Site), long> _unknown = [];
     private readonly EngineTimes _times = services.Times;
@@ -36,8 +39,10 @@ internal sealed partial class JobEngine(
     private readonly bool _isPaused = services.Settings.Paused;
     private readonly Lock _lock = new();
     private readonly Dictionary<Guid, JobAttempt> _running = [];
+    private readonly HashSet<Guid> _cancelDuringClaim = [];
     private readonly HashSet<Task> _tasks = [];
     private readonly Bell _bell = new(services.Time);
+    private readonly Bell _leaseBell = new(services.Time);
     private readonly ConnectionAge _connection = new(services.Time);
     private readonly CancellationTokenSource _stopping = new();
     private readonly CancellationTokenSource _stopped = new();
@@ -45,6 +50,8 @@ internal sealed partial class JobEngine(
     private Task _claims = Task.CompletedTask;
     private Task _others = Task.CompletedTask;
     private bool _isStopping;
+    private bool _claiming;
+    private bool _renewRequested;
 
     /// <summary>A claim whose answer was lost can have given jobs to this instance that nobody runs. How often it still has to ask for them.</summary>
     private int _lostClaims;
@@ -56,7 +63,7 @@ internal sealed partial class JobEngine(
         _subscriptions.Add(signal.Subscribe(Hints.Job, _ => _bell.Ring(), _bell.Ring));
         _subscriptions.Add(signal.Subscribe(Hints.Cancel, id =>
         {
-            if (Guid.TryParse(id, out var job)) Find(job)?.Stop(StopReason.Cancelled);
+            if (Guid.TryParse(id, out var job)) Cancel(job);
         }));
         _subscriptions.Add(lifetime.ApplicationStopping.Register(BeginStop));
         _claims = Task.Run(ClaimLoopAsync, CancellationToken.None);
@@ -131,9 +138,23 @@ internal sealed partial class JobEngine(
         }
     }
 
-    private JobAttempt? Find(Guid job)
+    private void Cancel(Guid job)
     {
-        lock (_lock) return _running.GetValueOrDefault(job);
+        JobAttempt? attempt;
+        lock (_lock)
+        {
+            // PostgreSQL can commit a claim and then a cancellation before the claim answer reaches this instance.
+            if (_claiming && _cancelDuringClaim.Count < MostCancelHints) _cancelDuringClaim.Add(job);
+            attempt = _running.GetValueOrDefault(job);
+            // Staff can retry a failed job with the same ID. Only the stored flag tells which attempt was cancelled.
+            if (attempt?.Lease.Attempt > 1)
+            {
+                _renewRequested = true;
+                _leaseBell.Ring();
+                return;
+            }
+        }
+        attempt?.Stop(StopReason.Cancelled);
     }
 
     // ---- Claims ----
@@ -146,7 +167,15 @@ internal sealed partial class JobEngine(
             while (!_stopping.IsCancellationRequested)
             {
                 // A claim that is cut off can still have given jobs to this instance, so it is not cancelled at a stop. Its jobs are given back at once.
-                if (await TryAsync("claim jobs", ClaimAsync) is { } claimed)
+                lock (_lock) _claiming = true;
+                var result = await TryAsync("claim jobs", ClaimAsync);
+                lock (_lock)
+                {
+                    _claiming = false;
+                    _cancelDuringClaim.Clear();
+                }
+
+                if (result is { } claimed)
                 {
                     // Fewer jobs than free slots do not mean that the queue is empty.
                     if (claimed > 0) continue;
@@ -209,7 +238,7 @@ internal sealed partial class JobEngine(
         var sentAt = _time.GetTimestamp();
         var jobs = await services.Database.QueryAsync(
             [(EngineSql.Unsynchronized, []), (EngineSql.Lock, []), (_isPaused ? EngineSql.ClaimPaused : EngineSql.Claim, parameters)], ClaimedJob.Read, cancellationToken);
-        foreach (var job in jobs) Start(job, sentAt);
+        StartClaim(jobs, sentAt);
         return jobs.Count;
     }
 
@@ -224,10 +253,23 @@ internal sealed partial class JobEngine(
         _lostClaims--;
         _askLostAfter = sentAt + (long)(_times.AskLostAgain.TotalSeconds * _time.TimestampFrequency);
         if (jobs.Count > 0) LogFoundLost(logger, jobs.Count);
-        foreach (var job in jobs) Start(job, sentAt);
+        StartClaim(jobs, sentAt);
     }
 
-    private void Start(ClaimedJob job, long claimedAt)
+    private void StartClaim(List<ClaimedJob> jobs, long claimedAt)
+    {
+        if (jobs.Count == 0) return;
+        List<JobAttempt>? pending = null;
+        foreach (var job in jobs)
+        {
+            if (Start(job, claimedAt) is { } attempt) (pending ??= []).Add(attempt);
+        }
+
+        if (pending is not null) Track(CheckCancellationsAsync(pending));
+    }
+
+    /// <summary>Returns an attempt only if it needs a cancellation check before starting.</summary>
+    private JobAttempt? Start(ClaimedJob job, long claimedAt)
     {
         var type = catalog.Types.GetValueOrDefault(job.Type);
         if (type is null || job.Version > type.Version || job.Version < type.OldestVersion || sites.Find(job.Site) is not { } site || site.Environment.Name != job.Environment
@@ -235,10 +277,11 @@ internal sealed partial class JobEngine(
         {
             // Only the claim after a lost answer and the one of a paused service return such jobs.
             Track(ReturnAsync(job));
-            return;
+            return null;
         }
 
         JobAttempt attempt;
+        bool checkCancel;
         lock (_lock)
         {
             var previous = _running.GetValueOrDefault(job.Id);
@@ -246,12 +289,26 @@ internal sealed partial class JobEngine(
             previous?.Stop(StopReason.Lost);
             attempt = new JobAttempt(services, job, type, site, instance.Id, claimedAt, previous);
             _running[job.Id] = attempt;
+            checkCancel = !job.IsCancelRequested && (_cancelDuringClaim.Count == MostCancelHints || _cancelDuringClaim.Contains(job.Id));
         }
 
         Running.Add(1, LiveMetrics.TagsOf(site));
         if (job.IsCancelRequested) attempt.Stop(StopReason.Cancelled);
         if (_stopping.IsCancellationRequested) attempt.Stop(StopReason.Shutdown);
+        if (checkCancel) return attempt;
         Track(RunAsync(attempt));
+        return null;
+    }
+
+    private async Task CheckCancellationsAsync(List<JobAttempt> attempts)
+    {
+        // Check ownership and the stored flag in one round trip, even when the hint set filled up.
+        var checkedCount = await TryAsync("check cancellation", token => RenewAllAsync(attempts, token));
+        foreach (var attempt in attempts)
+        {
+            if (checkedCount is null) attempt.Stop(StopReason.Lease);
+            Track(RunAsync(attempt));
+        }
     }
 
     private async Task RunAsync(JobAttempt attempt)
@@ -300,10 +357,17 @@ internal sealed partial class JobEngine(
         while (!_stopped.IsCancellationRequested)
         {
             JobAttempt[] running;
-            lock (_lock) running = [.. _running.Values];
+            bool requested;
+            lock (_lock)
+            {
+                running = [.. _running.Values];
+                requested = _renewRequested && renewing.IsCompleted;
+                if (requested) _renewRequested = false;
+            }
+
             // Beside the renewal, because a request to PostgreSQL can hang.
             foreach (var attempt in running) attempt.CheckLease();
-            if (running.Length > 0 && renewing.IsCompleted && (renewedAt is null || _time.GetElapsedTime(renewedAt.Value) >= _times.RenewEvery))
+            if (running.Length > 0 && renewing.IsCompleted && (requested || renewedAt is null || _time.GetElapsedTime(renewedAt.Value) >= _times.RenewEvery))
             {
                 var startedAt = _time.GetTimestamp();
                 renewing = RenewAsync();
@@ -315,7 +379,7 @@ internal sealed partial class JobEngine(
                 }
             }
 
-            await Task.Delay(_times.PollEvery, _time, _stopped.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await _leaseBell.WaitAsync(_times.PollEvery, _stopped.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 
@@ -395,7 +459,8 @@ internal sealed partial class JobEngine(
             Environment: reader.GetString(0),
             Site: reader.GetString(1),
             Count: reader.GetInt64(4),
-            Text: $"{reader.GetInt64(4)} jobs {reader.GetString(2)}, version {reader.GetInt32(3)}, of {reader.GetString(0)}/{reader.GetString(1)} wait for an instance that knows them, the oldest since {reader.GetFieldValue<DateTimeOffset>(5):u}."), cancellationToken);
+            Text: $"No active instance supports {reader.GetString(2)} version {reader.GetInt32(3)} on {reader.GetString(0)}/{reader.GetString(1)}. "
+                + $"{reader.GetInt64(4)} {(reader.GetInt64(4) == 1 ? "job is" : "jobs are")} waiting. Oldest job queued at {reader.GetFieldValue<DateTimeOffset>(5):u}."), cancellationToken);
         notices.Set("jobs/unknown", [.. groups.Select(group => group.Text)], null); // Each text names its own.
         // A portal that had such jobs before stays in the list, so that its value goes back to 0.
         foreach (var portal in _unknown.Keys.ToList()) _unknown[portal] = 0;

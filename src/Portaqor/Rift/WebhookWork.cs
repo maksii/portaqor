@@ -25,11 +25,11 @@ internal sealed partial class WebhookWork : IWorkSource, IDisposable
     ];
 
     private const string Load = """
-        SELECT d.body, e.paused_at IS NOT NULL, j.created_at < now() - interval '3 days'
+        SELECT d.body, e.paused_at IS NOT NULL, j.created_at < now() - interval '3 days', d.event_type
           FROM portaqor.webhook_delivery d
           JOIN portaqor.job j ON j.id = d.job_id
           LEFT JOIN portaqor.webhook_endpoint e ON e.environment = d.environment AND e.site = d.site AND e.name = d.endpoint
-         WHERE d.id = $1
+         WHERE d.id = $1 AND d.job_id = $2 AND d.environment = j.environment AND d.site = j.site AND d.endpoint = $3
         """;
 
     private const string Tried = """
@@ -90,8 +90,11 @@ internal sealed partial class WebhookWork : IWorkSource, IDisposable
         var id = WebhookJob.Read(attempt.Input).Delivery;
         List<Delivery> found;
         using (call.Timings.Measure(CallPart.Database))
-            found = await _database.QueryAsync(Load, [DbValue.Of(id)], row => new Delivery(row.GetString(0), row.GetBoolean(1), row.GetBoolean(2)), cancellationToken);
-        if (found is not [var delivery]) throw new PermanentJobException("The delivery was erased, so it is not sent.");
+            found = await _database.QueryAsync(Load, [DbValue.Of(id), DbValue.Of(call.Run.JobId), DbValue.Of(endpoint.Name)],
+                row => new Delivery(row.GetString(0), row.GetBoolean(1), row.GetBoolean(2), row.GetString(3)), cancellationToken);
+        if (found is not [var delivery]) throw new PermanentJobException("The delivery was erased or replaced, so it is not sent.");
+        if (!endpoint.Accepts(call.Site.Name, delivery.Type))
+            throw new PermanentJobException("The receiver no longer accepts this site or message type.");
         if (delivery.IsTooOld) throw new PermanentJobException("The delivery is older than three days. It can be sent again by hand.");
         if (delivery.IsPaused) throw new PortaqorException(ErrorCode.Unavailable, $"The webhook endpoint '{endpoint.Name}' is paused.") { RetryAfter = TimeSpan.FromMinutes(5) };
 
@@ -154,5 +157,5 @@ internal sealed partial class WebhookWork : IWorkSource, IDisposable
     [LoggerMessage(Level = LogLevel.Warning, Message = "The webhook endpoint {Endpoint} of {Environment}/{Site} has failed too often and is paused. Staff can resume it.")]
     private static partial void LogPaused(ILogger logger, string endpoint, string environment, string site);
 
-    private sealed record Delivery(string Body, bool IsPaused, bool IsTooOld);
+    private sealed record Delivery(string Body, bool IsPaused, bool IsTooOld, string Type);
 }

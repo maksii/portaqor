@@ -1,31 +1,75 @@
-# Portaqor
+# <img src="docs/images/mark.svg" width="32" height="32" align="absmiddle" alt=""> Portaqor
 
-Portaqor is a .NET library for the backend of a Power Pages site: it checks who calls and what they may do before your code runs.
+[![Checks on main](https://img.shields.io/github/actions/workflow/status/maksii/portaqor/checks.yml?branch=main&label=checks&labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/actions/workflows/checks.yml?query=branch%3Amain)
+[![Latest stable release](https://img.shields.io/github/v/release/maksii/portaqor?label=stable&labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/releases/latest)
+[![MIT license](https://img.shields.io/github/license/maksii/portaqor?labelColor=14171D&color=1949E8&style=flat-square)](https://github.com/maksii/portaqor/blob/main/LICENSE)
 
-Version <!--version-->1.0.0<!--/-->. [Documentation website](https://maksii.github.io/portaqor/)
+**Securely call any service from Microsoft Power Pages through your own .NET backend.**
+You write the business logic in C#. Your handler calls an ERP or an internal API directly, without using
+Dataverse as a proxy. Service credentials stay on the server.
 
-## What you get
+Portaqor’s browser client gets an ID token from Power Pages through the
+[OAuth 2.0 implicit grant flow](docs/guides/implicit-grant.md). On the server, Portaqor validates the token with
+your site’s public keys to identify the signed-in contact. It checks the operation’s access rule before your handler runs.
 
-- [Operations](docs/guides/tutorial.md): your pages call typed .NET handlers by name.
-- [Permissions](docs/guides/permissions.md): the portal's web roles and table permissions are checked.
-- [Jobs](docs/guides/jobs.md): long work goes on after the page is closed.
-- [Live updates](docs/guides/live-updates.md): open pages see changes without loading again.
-- [Files](docs/guides/files.md) and [integrations](docs/guides/integrations.md): attachments, imports and webhooks.
-- [Staff page](docs/guides/operations.md): jobs, problems, warnings and the audit.
+**[Read the documentation](https://maksii.github.io/portaqor/)** ·
+[Call an external service](docs/guides/implicit-grant.md#call-an-external-service) ·
+[Try the sample](docs/guides/try.md) · [Connect your site](docs/guides/installation.md)
 
-## Start
+![The page sends a Power Pages ID token. Portaqor checks identity and permissions in your .NET backend. Your handler calls the ERP or internal API using server-side credentials.](.github/request.svg)
 
-You need .NET 11. A real service also needs PostgreSQL.
+## Look up a price in an ERP
 
-1. [Try the sample portal](docs/guides/try.md) on your computer, without a Microsoft account.
-2. [Build your first service](docs/guides/tutorial.md).
-3. [Set it up](docs/guides/installation.md) on your own portal.
+[Run the sample service desk](docs/guides/try.md) with Docker Compose. It pulls [Paqvilo Mirage](docs/guides/paqvilo.md)
+to simulate Power Pages and Dataverse. The sample includes a simulated ERP. You don't need a Microsoft account.
 
-Then: [all guides](docs/guides/README.md), [reference](docs/contracts.md), [browser client](src/client/README.md),
-[how it works](docs/architecture.md), [security](docs/guides/security.md), [performance](docs/performance.md) and
-[contributing](CONTRIBUTING.md).
+Open `http://127.0.0.1:8101/orders`, sign in as `ada` and run this in the browser console on that page.
 
-## License
+```js
+const { portaqor } =
+  await import('/sample.js');
+const orderId =
+  '04de4000-0000-4000-8000-' +
+  '000000000001';
+const price = await portaqor.run(
+  'order.price', { orderId }
+);
+console.log(price.amount);
+```
 
-[MIT](LICENSE). Portaqor is an independent project, not affiliated with or endorsed by Microsoft. Power Pages, Dataverse, Entra
-and Azure are trademarks of the Microsoft group of companies.
+Ada sees `501` for order **SO-1001**. Open the same page in a private window, sign in as `petra` and run the
+same call. The backend rejects it with `403 denied`. If the response includes a `reference`,
+[find the denied request on the staff page](docs/guides/integrations.md#find-the-denied-request).
+
+The page sends an order ID to a named operation. The [C# code](samples/Sample.Host/Integration/Erp.cs)
+checks the portal’s table permissions and asks the ERP whether it can share prices for that account.
+The handler reads the order number from Dataverse and requests the price from the ERP.
+You configure the [service URL and API key](docs/contracts.md#services) on the server.
+
+If all your business data lives in the ERP, [authorize the call by web role](docs/guides/implicit-grant.md#call-an-external-service).
+Portaqor still checks the contact and roles in Dataverse. You don't need a Dataverse business table.
+
+## Build your backend
+
+The [tutorial](docs/guides/tutorial.md) walks through a .NET 11 service and a page that follows case updates.
+For a real site, [configure token issuance in Power Pages](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow)
+and [connect your service](docs/guides/installation.md) to Dataverse and PostgreSQL 16 or later.
+
+- [Run a background job](docs/guides/jobs.md) so an import can finish after the user closes the tab.
+- [Send live updates](docs/guides/live-updates.md) when someone changes a case.
+- [Attach files](docs/guides/files.md) to Dataverse records or [connect a Power Automate flow](docs/guides/integrations.md).
+- [Find a failed request](docs/guides/operations.md) on the staff page using the reference number the user saw.
+
+[Browser client](src/client/README.md) · [.NET reference](docs/contracts.md) · [Architecture](docs/architecture.md) ·
+[Security](docs/guides/security.md) · [Troubleshooting](docs/guides/troubleshooting.md)
+
+## Releases and support
+
+This source targets <!--version-->1.1.0-rc.2<!--/-->. Versions with `-rc` are release candidates.
+[Download the latest stable release](https://github.com/maksii/portaqor/releases/latest) or read the [changelog](CHANGELOG.md).
+
+[Report a bug](https://github.com/maksii/portaqor/issues/new) · [Report a vulnerability privately](SECURITY.md) ·
+[Contribute](CONTRIBUTING.md)
+
+[MIT license](LICENSE). Portaqor is an independent project, not affiliated with or endorsed by Microsoft.
+Power Pages, Dataverse, Entra and Azure are trademarks of the Microsoft group of companies.

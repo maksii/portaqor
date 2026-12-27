@@ -19,7 +19,8 @@ public sealed partial class ComposeTests : IDisposable
     private static readonly string Name = (Environment.GetEnvironmentVariable("PORTAQOR_TESTS_NAME") ?? "tests").ToLowerInvariant();
     /// <summary>The first digits of the ports: 81, or the next ones when another run or system on the machine has some of them.</summary>
     private static readonly string Ports = Environment.GetEnvironmentVariable("PORTAQOR_TESTS_PORTS") is { Length: > 0 } ports ? ports : FreePorts();
-    private static readonly string Mirage = Environment.GetEnvironmentVariable("SAMPLE_PAQVILO_IMAGE") is { Length: > 0 } image ? image : "pq-paqvilo:1.0.0-local";
+    internal const string ReleasedMirage = "ghcr.io/maksii/paqvilo:1.0.0-slim@sha256:c976b3bbbc3f3be931ab68ac93a09b44506073412be7fe343fe0ad494fe4c7ef";
+    private static readonly string Mirage = Environment.GetEnvironmentVariable("SAMPLE_PAQVILO_IMAGE") is { Length: > 0 } image ? image : ReleasedMirage;
 
     private readonly string _project = $"pq-{Name}-compose-{Guid.NewGuid().ToString("N")[..6]}";
     private readonly string _image = $"pq-{Name}-sample:compose";
@@ -147,7 +148,7 @@ public sealed partial class ComposeTests : IDisposable
     {
         if (!await PostgresServer.IsDockerAvailableAsync()) Requirement.Missing("Docker does not run, so there is no compose system.");
         if (Run(TimeSpan.FromMinutes(1), "image", "inspect", Mirage).Code != 0)
-            Requirement.Missing($"The image {Mirage} of Mirage is not here. Build it once, as docs/guides/paqvilo.md says.");
+            Requirement.Missing($"The image {Mirage} of Mirage is not here. Pull it once, as docs/guides/paqvilo.md says.");
     }
 
     private string Container(string service) => $"{_project}-{service}-1";

@@ -12,9 +12,13 @@ public sealed class OrderModule : IPortaqorModule
         p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline());
 
         // All accounts that the contact may read. An import needs more than that: it checks the permission to create on its own.
-        p.Operation<None, Page<AccountLine>>("account.list").OnList("account").Allow(Rule.Baseline()).Reads("name").ReadOnly()
-            .Handle((context, _, cancellationToken) =>
-                context.List.QueryAsync<AccountLine>(FetchQuery.From("account").Select("name").OrderBy("name"), new PageRequest(Size: 100), cancellationToken));
+        p.Operation<AccountSearch, Page<AccountLine>>("account.list").OnList("account").Allow(Rule.Baseline()).Reads("name").ReadOnly()
+            .Handle((context, input, cancellationToken) =>
+            {
+                var query = FetchQuery.From("account").Select("name").OrderBy("name");
+                if (input.Search.Length > 0) query = query.Where("name", Comparison.Contains, input.Search);
+                return context.List.QueryAsync<AccountLine>(query, new PageRequest(input.Page, 100), cancellationToken);
+            });
 
         // The orders are created under the account of the input, so the originator must be allowed to create orders there.
         // Somebody else of the same account approves the import before it writes.
@@ -25,20 +29,7 @@ public sealed class OrderModule : IPortaqorModule
             .Input<Approval>("approval", approver).Watch(Rule.Any(Rule.Owner(), approver)).StartableByPages()
             .Handle<ImportOrders>();
 
-        p.Job<None, Closed>("orders.close").WithoutRecord("Closes the shipped orders of all customers.").Allow(Rule.Systems())
-            .Handle(async (context, _, cancellationToken) =>
-            {
-                var orders = context.AsApplication("close shipped orders");
-                var closed = 0;
-                var shipped = FetchQuery.From("smp_order").Where("smp_status", Comparison.Equal, OrderStatus.Shipped);
-                await foreach (var order in orders.QueryAllAsync<Row>(shipped, cancellationToken))
-                {
-                    await orders.UpdateAsync("smp_order", order.Id, new { smp_status = OrderStatus.Closed }, cancellationToken);
-                    closed++;
-                }
-
-                return new Closed(closed);
-            });
+        CloseOrders.Register(p);
     }
 }
 
@@ -53,8 +44,7 @@ public sealed class ImportingAccount : IAccessEvaluator
     }
 }
 
-/// <summary>Values of the choice in Dataverse.</summary>
-public enum OrderStatus { Open = 192350000, Shipped = 192350001, Closed = 192350002 }
+public sealed record AccountSearch([StringLength(50)] string Search = "", string? Page = null);
 
 public sealed record AccountLine([property: JsonPropertyName("accountid")] Guid Id, [property: JsonPropertyName("name")] string? Name);
 
@@ -62,8 +52,6 @@ public sealed record OrderImport(Guid AccountId, bool DryRun);
 
 public sealed record Approval(bool Accepted, [StringLength(500)] string? Comment = null);
 
-public sealed record ImportResult(int Imported, int Rejected);
-
-public sealed record Closed(int Orders);
+public sealed record ImportResult(int Imported, int Rejected, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RowsChecked = null);
 
 public sealed record OrderNumber([property: JsonPropertyName("smp_number")] string Number);

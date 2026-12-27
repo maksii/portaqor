@@ -32,6 +32,38 @@ public sealed class LostAuditTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_cancellation_after_a_wait_does_not_change_the_waiting_attempts_audit_when_its_answer_is_lost()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Input<Note>("approval").RequireAudit()
+            .Handle(async (c, _, token) => new Answer((await c.WaitForAsync<Note>("approval", TimeSpan.FromMinutes(1), token)).Value.Text)));
+        var api = lab.Add();
+        await using var cut = Proxy(lab);
+        var worker = await lab.StartAsync(Unaware(cut.Port));
+        cut.CutAnswerTo(request =>
+        {
+            if (!request.Contains("UPDATE portaqor.job_input", StringComparison.Ordinal)) return false;
+            // This request will still reach PostgreSQL. No verification can reach it until the page cancels.
+            cut.IsDown = true;
+            return true;
+        });
+        var job = await api.StartJobAsync("order", new Note("chairs"), Ada);
+        try
+        {
+            await lab.WaitForAsync(job, "waiting", TimeSpan.FromSeconds(5));
+            await api.Call(Ada).Jobs.CancelAsync(job, JobLab.Token);
+        }
+        finally
+        {
+            cut.IsDown = false;
+        }
+
+        await HasEntriesAsync(lab, cut, job, "job order waiting", "job order cancelled");
+        await worker.StopAsync();
+        Assert.Equal(["started", "waiting", "cancelled"], await lab.TimelineAsync(job));
+    }
+
+    [Fact]
     public async Task A_job_that_code_cancels_at_once_keeps_the_entry_of_its_end()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("approval")

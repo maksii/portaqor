@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -10,6 +11,36 @@ namespace Portaqor.TestKit.Tests;
 public sealed class MirageTests(MirageFixture mirage)
 {
     private const string Cases = "/_api/smp_cases?$select=smp_number";
+
+    [Theory]
+    [InlineData("Error: listen EADDRINUSE: address already in use 127.0.0.1:12345", 3)]
+    [InlineData("""{"schemaVersion":1,"ok":false,"error":{"code":"MIRAGE_FAILED","message":"Port 12345 is already in use. Pass --port 0 (any free port) or another --port."}}""", 3)]
+    [InlineData("""{"ok":false,"error":{"code":"MIRAGE_FAILED","message":"The organization is already in use."}}""", 1)]
+    [InlineData("""{"ok":false,"error":{"code":"MIRAGE_FAILED","message":"Port name is already in use."}}""", 1)]
+    [InlineData("MIRAGE_FAILED: Port 12345 is already in use.", 1)]
+    [InlineData("""{"ok":false,"error":{"code":"INVALID_CONFIG","message":"Port 12345 is already in use."}}""", 1)]
+    public async Task Only_a_port_collision_retries_startup(string diagnostic, int attempts)
+    {
+        var folder = Directory.CreateTempSubdirectory("pq-start-");
+        try
+        {
+            var program = Path.Combine(folder.FullName, "fail.mjs");
+            await File.WriteAllTextAsync(program, $$"""
+                import fs from 'node:fs';
+                fs.appendFileSync(import.meta.filename + '.attempts', 'x');
+                console.error({{JsonSerializer.Serialize(diagnostic)}});
+                process.exitCode = 1;
+                """);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => MirageEnvironment.StartAsync(program, "main"));
+            Assert.Equal(attempts, (await File.ReadAllTextAsync(program + ".attempts")).Length);
+            if (attempts == 1) Assert.Contains(diagnostic, error.Message, StringComparison.Ordinal);
+            else Assert.Contains("three times", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
 
     private static async Task<int> CountAsync(MirageEnvironment environment, string contact, string portal)
     {
@@ -54,6 +85,7 @@ public sealed class MirageTests(MirageFixture mirage)
         await using var environment = await MirageEnvironment.StartAsync(Path.GetRelativePath(Environment.CurrentDirectory, paqvilo), "main");
 
         Assert.NotNull(environment.Portal("customers").Origin);
+        Assert.InRange(environment.Portal("customers").Origin.Port, 11000, 19999);
     }
 
     [Fact]

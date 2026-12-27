@@ -1,17 +1,19 @@
 // Browser tests of the sample pages: the complete system of deploy/compose.yml, with the browsers in its network, so that 127.0.0.1
 // means the portals for them as it does for a person at the machine.
 //   node tests/browser/run.mjs [arguments of "playwright test", such as --grep polling]
-// It needs Docker, the image pq-paqvilo:1.0.0-local and "npm ci" in src/client. SAMPLE_PORTS picks the first digits of the ports,
+// Compose pulls Paqvilo on first use. Set SAMPLE_PAQVILO_IMAGE to use a local image.
+// It needs Docker and "npm ci" in src/client. SAMPLE_PORTS picks the first digits of the ports,
 // PORTAQOR_TESTS_FIRST_PORTS says where the search for free ones begins, so that two runs that start together take different ones,
 // PORTAQOR_PACKAGES a folder with the NuGet packages of the lock files, PORTAQOR_TESTS_AXE a folder with axe.min.js for the
 // accessibility scan, and PORTAQOR_TESTS_KEEP=1 leaves the system running after the tests.
 // Chrome and Edge run when their image exists, which branded.Dockerfile builds.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import net from 'node:net';
+import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prefix } from './ports.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
@@ -27,25 +29,15 @@ function fail(message) {
   process.exit(1);
 }
 
-/** The offsets of samples/environment and of tests/browser/compose.yml. */
-const PORTS = [0, 1, 2, 3, 5, 10, 11, 21, 30, 40, 41, 88];
-const isFree = (port) => new Promise((resolve) => {
-  const server = net.createServer().once('error', () => resolve(false)).listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
-});
-async function prefix() {
-  if (process.env.SAMPLE_PORTS) return process.env.SAMPLE_PORTS;
-  for (let candidate = Number(process.env.PORTAQOR_TESTS_FIRST_PORTS ?? 86); candidate < 100; candidate++)
-    if ((await Promise.all(PORTS.map((offset) => isFree(candidate * 100 + offset)))).every(Boolean)) return String(candidate);
-  return fail('No free ports up to 9999.');
-}
-
-const ports = await prefix();
+const ports = await prefix(process.env).catch(error => fail(error.message));
 const project = `pq-browser-${process.pid}`;
 const temporary = [];
+const flowKey = randomBytes(32).toString('hex');
 const env = {
   ...process.env, SAMPLE_PORTS: ports, PLAYWRIGHT_VERSION: version, PORTAQOR_SAMPLE_IMAGE: image, PORTAQOR_BRANDED_IMAGE: branded,
   // Bake would ask for the context of each build, also of those that this run does not need.
   COMPOSE_BAKE: 'false',
+  Portaqor__Callers__flow__KeyHashes__0: 'sha256:' + createHash('sha256').update(flowKey).digest('hex'),
 };
 // One image for both instances, built once. The packages of the lock files keep the build away from nuget.org.
 if (!env.PORTAQOR_PACKAGES) {
@@ -83,7 +75,7 @@ try {
     status = await new Promise((resolve) => {
       spawn(process.execPath, [path.join(playwright, 'cli.js'), 'test', '-c', path.join(here, 'playwright.config.mjs'), ...process.argv.slice(2)], {
         cwd: root, stdio: 'inherit',
-        env: { ...env, PQ_COMPOSE: JSON.stringify(compose), PORTAQOR_TESTS_BRANDED: withBranded ? '1' : '' },
+        env: { ...env, PQ_FLOW_KEY: flowKey, PQ_COMPOSE: JSON.stringify(compose), PORTAQOR_TESTS_BRANDED: withBranded ? '1' : '' },
       }).on('exit', (code) => resolve(code ?? 1));
     });
   }

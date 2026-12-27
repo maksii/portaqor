@@ -6,7 +6,7 @@ keeps it in memory, and repeats a call only when that is safe.
 
 ## Add it to a portal
 
-1. Take `portaqor-client-1.0.0.js` from the package of a release, or build it with `npm ci && npm run build`.
+1. Take `portaqor-client-1.1.0-rc.2.js` from the package of a release, or build it with `npm ci && npm run build`.
 2. Add it to the site as a [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files). Dataverse blocks
    `.js` attachments by default:
    [allow them](https://learn.microsoft.com/en-us/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
@@ -17,8 +17,8 @@ keeps it in memory, and repeats a call only when that is safe.
 
 | File | Use |
 | --- | --- |
-| `portaqor-client-1.0.0.js` | ES module: `import { createClient } from '/portaqor-client-1.0.0.js'` |
-| `portaqor-client-1.0.0.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
+| `portaqor-client-1.1.0-rc.2.js` | ES module: `import { createClient } from '/portaqor-client-1.1.0-rc.2.js'` |
+| `portaqor-client-1.1.0-rc.2.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
 | `types/` | TypeScript declarations |
 
 A new version has a new file name: upload it, change the pages, then remove the old file. The server accepts the current
@@ -35,7 +35,7 @@ In the examples, replace the address, the site and the operation names with your
   <p id="message" role="status"></p>
 </form>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.0.0.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const form = document.getElementById('case-form');
@@ -98,7 +98,7 @@ The job continues on the server when the page closes.
 <progress id="bar" max="100" value="0" aria-label="Progress of the import"></progress>
 <p id="step" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.0.0.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const [rows, start, stop, bar, step] = ['rows', 'import', 'stop', 'bar', 'step'].map(id => document.getElementById(id));
@@ -132,7 +132,7 @@ The job continues on the server when the page closes.
 | --- | --- |
 | `id`, `key` | The key exists only for a visitor's job |
 | `state()` | Current [state](../../docs/contracts.md#job-states), progress, data and result |
-| `finished(onState, { signal })` | Follows the job and returns its final state, also when it failed |
+| `finished(onState, { signal, onMessage })` | Follows the job and returns its final state, also when it failed. Optional `onMessage` receives messages on that stream |
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |
 | `cancel()` | Asks the job to stop |
 
@@ -148,7 +148,7 @@ opens only this job. To follow it after a reload, keep `job.id` and `job.key`, f
 <h2 id="title"></h2>
 <p id="mode" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.0.0.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const caseId = new URLSearchParams(location.search).get('id');
@@ -170,7 +170,11 @@ opens only this job. To follow it after a reload, keep `job.id` and `job.key`, f
 </script>
 ```
 
-`follow` takes `jobs` and `scopes`, at least one and at most 50 per page, and returns a subscription with `close()`.
+`follow` takes up to 50 jobs and scopes per page and returns a subscription with `close()`.
+A signed-in page with no jobs or scopes can use `portaqor.follow({ messages: true }, { onMessage })` for contact
+messages and public notices. With `messages: true` the subscription continues even if all requested topics are refused.
+Each subscription receives site broadcasts, including a visitor following a job with its key. Handle each notice
+in one place on the page. On reconnect a notice can arrive again.
 
 | Handler | Called when |
 | --- | --- |
@@ -178,7 +182,7 @@ opens only this job. To follow it after a reload, keep `job.id` and `job.key`, f
 | `onReset()` | Changes may have been missed. Read again |
 | `onChanged({ scope, key })` | The record has changed. Read it |
 | `onState({ name, scope, key })` | Shared state has changed, for example who is typing. Read it |
-| `onMessage({ type, scope, key, data })` | The server has sent a message. It can arrive twice |
+| `onMessage({ type, scope, key, data })` | The server has sent a message. Contact messages and site broadcasts omit `scope` and `key` |
 | `onJob(state)` | At the start and after every change of a job |
 | `onMode(mode)` | `live`, `polling` (every 5 seconds), `connecting` or `paused` |
 | `onRefused(topics)` | Not allowed, or it does not exist. The other topics continue |
@@ -199,7 +203,7 @@ your backend that [tells the others](../../docs/guides/files.md#tell-other-pages
 <ul id="files"></ul>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient, saveFile } from '/portaqor-client-1.0.0.js';
+  import { createClient, saveFile } from '/portaqor-client-1.1.0-rc.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const recordId = new URLSearchParams(location.search).get('id');
@@ -257,7 +261,7 @@ Every failed call rejects with a `PortaqorError`. Decide by `code`, and show tex
 <button id="close-case">Close the case</button>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.0.0.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const caseId = new URLSearchParams(location.search).get('id');
@@ -307,7 +311,7 @@ Every failed call rejects with a `PortaqorError`. Decide by `code`, and show tex
 <button id="show">Show my cases</button>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.0.0.js';
+  import { createClient } from '/portaqor-client-1.1.0-rc.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const message = document.getElementById('message');

@@ -34,10 +34,11 @@ class Lost {
 
 interface Follower {
   handlers: FollowHandlers;
+  messages: boolean;
   /** Followed jobs with the newest state the page has seen. */
   jobs: Map<string, JobState | undefined>;
-  /** Jobs that are being read now. True when another read was asked for meanwhile. */
-  reading: Map<string, boolean>;
+  /** One read loop per job. A refusal stops just that job, even while the subscription keeps receiving messages. */
+  reading: Map<string, { stop: AbortController; again: boolean }>;
   scopes: Map<string, Scope>;
   /** The page has been told to read the current state. */
   ready: boolean;
@@ -67,7 +68,8 @@ export class Live {
   #open = false;
   #position: string | null = null;
   #heard: Moment = now();
-  #behind: ReturnType<typeof setInterval> | undefined;
+  /** A new topic or a visible tab can interrupt a round, but the server's pause still applies. */
+  #retryAt = 0;
 
   constructor(host: LiveHost) {
     this.#host = host;
@@ -80,9 +82,10 @@ export class Live {
     );
   }
 
-  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers): Subscription {
+  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean): Subscription {
     const follower: Follower = {
       handlers,
+      messages,
       jobs: new Map(jobs.map(id => [id, undefined])),
       reading: new Map(),
       scopes: new Map(scopes.map(scope => [scopeId(scope), scope])),
@@ -124,6 +127,8 @@ export class Live {
     follower.closed.abort();
     this.#followers.delete(follower);
     if (this.#followers.size === 0) {
+      // A page can follow again before this round unwinds, even from a handler. That starts a new visit.
+      this.#position = null;
       this.#round.abort();
     }
   }
@@ -167,6 +172,10 @@ export class Live {
         if (this.#host.hidden()) {
           await this.#rest(signal);
         }
+        while (performance.now() < this.#retryAt) {
+          // Longer delays overflow a browser timer.
+          await sleep(Math.min(2_147_483_647, Math.ceil(this.#retryAt - performance.now())), signal);
+        }
         if (pollingSince && since(pollingSince) >= times.streamAgain) {
           pollingSince = undefined;
           silent = 0;
@@ -201,13 +210,15 @@ export class Live {
           // Waits for the user, who wakes this loop up.
           await this.#rest(signal).catch(() => undefined);
           continue;
-        } else if (error instanceof PortaqorError && error.code === 'limited') {
-          // Too many streams of this user. Questions do not need one.
-          pollingSince ??= now();
-          delay = Math.max((error.retryAfter ?? 0) * 1000, times.poll);
-        } else if (error instanceof PortaqorError && (error.code === 'network' || error.code === 'unavailable')) {
-          lost++;
-          delay = Math.max((error.retryAfter ?? 0) * 1000, pause(lost));
+        } else if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'network' || error.code === 'unavailable')) {
+          if (error.retryAfter) this.#retryAt = performance.now() + error.retryAfter * 1000;
+          if (error.code === 'limited') {
+            // Too many streams of this user. Questions do not need one.
+            pollingSince ??= now();
+            delay = times.poll;
+          } else {
+            delay = pause(++lost);
+          }
         } else {
           this.end(error instanceof PortaqorError ? error : new PortaqorError('failed', String(error)));
           // The page may have followed again from its `onEnd`. That follower gets its own request, after the pause
@@ -218,7 +229,6 @@ export class Live {
       } finally {
         this.#carried = undefined;
         this.#open = false;
-        clearInterval(this.#behind);
       }
       if (broken) {
         this.#setMode('connecting');
@@ -241,6 +251,7 @@ export class Live {
     const first = this.#position === null;
     const watch = new AbortController();
     let resetEarly = false;
+    let behind: ReturnType<typeof setInterval> | undefined;
     let timer = setTimeout(() => watch.abort(new Lost('held')), times.ready);
     const both = AbortSignal.any([signal, watch.signal]);
     try {
@@ -265,9 +276,12 @@ export class Live {
             return data['reason'];
           }
           if (event.event === 'ready') {
-            clearInterval(this.#behind);
+            // A ready after a delay asks the page to read again. A replay checkpoint only moves the position.
+            const readAgain = behind !== undefined || (!this.#open && first);
+            clearInterval(behind);
+            behind = undefined;
             this.#opened(asked, data['refused'], 'live');
-            this.#announce(resetEarly, first);
+            this.#announce(resetEarly, readAgain);
             resetEarly = false;
           } else if (event.event === 'reset') {
             if (data['reason'] === 'position') {
@@ -279,13 +293,14 @@ export class Live {
             } else {
               this.#announce(true, false);
               if (data['reason'] === 'delayed') {
-                clearInterval(this.#behind);
-                this.#behind = setInterval(() => this.#announce(true, false), times.poll);
+                clearInterval(behind);
+                behind = setInterval(() => this.#announce(true, false), times.poll);
               }
             }
           } else {
             this.#deliver(event.event, data);
           }
+          signal.throwIfAborted();
           if (event.id !== undefined) {
             this.#position = event.id;
           }
@@ -304,6 +319,7 @@ export class Live {
       throw error instanceof Lost || error instanceof PortaqorError ? error : new Lost('closed');
     } finally {
       clearTimeout(timer);
+      clearInterval(behind);
       // Closes the connection, so that it does not count against the user's limit.
       watch.abort();
     }
@@ -322,13 +338,16 @@ export class Live {
       signal.throwIfAborted();
       throw error instanceof PortaqorError ? error : new PortaqorError('network');
     }
+    signal.throwIfAborted();
     this.#heard = now();
     this.#opened(asked, answer['refused'], 'polling');
     this.#announce(typeof answer['reset'] === 'string', first);
     for (const item of Array.isArray(answer['events']) ? answer['events'] : []) {
+      signal.throwIfAborted();
       const { event, data } = asRecord(item);
       this.#deliver(event, asRecord(data));
     }
+    signal.throwIfAborted();
     this.#position = typeof answer['position'] === 'string' ? answer['position'] : null;
   }
 
@@ -355,19 +374,25 @@ export class Live {
       if (topic) {
         this.#carried?.delete('job' in topic ? topic.job : scopeId(topic));
         this.#refuse(topic);
+        // A refusal handler may have replaced the entire subscription.
+        this.#round.signal.throwIfAborted();
       }
     }
     this.#open = true;
     this.#host.accepted();
     this.#setMode(mode);
+    this.#round.signal.throwIfAborted();
   }
 
   #refuse(topic: RefusedTopic): void {
     for (const follower of [...this.#followers]) {
       const followed = 'job' in topic ? follower.jobs.delete(topic.job) : follower.scopes.delete(scopeId(topic));
       if (followed) {
+        if ('job' in topic) {
+          follower.reading.get(topic.job)?.stop.abort();
+        }
         tell(follower, 'onRefused', [topic]);
-        if (follower.jobs.size + follower.scopes.size === 0) {
+        if (!follower.messages && follower.jobs.size + follower.scopes.size === 0) {
           this.#remove(follower);
         }
       }
@@ -378,9 +403,9 @@ export class Live {
    * Tells the pages to read their state: new ones always, the others after a gap. A new one whose topics the request
    * does not carry waits for `#join`: started now, it would count as followed and would never get an event.
    */
-  #announce(reset: boolean, first: boolean): void {
+  #announce(reset: boolean, readAgain: boolean): void {
     for (const follower of [...this.#followers]) {
-      if (follower.ready ? first && !reset : this.#carries(follower)) {
+      if (follower.ready ? readAgain && !reset : this.#carries(follower)) {
         this.#start(follower);
       } else if (follower.ready && reset) {
         tell(follower, 'onReset');
@@ -437,17 +462,21 @@ export class Live {
    * most one such loop: the server can ask for a new read every few seconds, also while every read fails.
    */
   async #readJob(follower: Follower, id: string): Promise<void> {
-    const { reading, closed: { signal } } = follower;
-    if (reading.has(id)) {
-      reading.set(id, true);
+    const { reading, closed } = follower;
+    const active = reading.get(id);
+    if (active) {
+      active.again = true;
       return;
     }
+    const read = { stop: new AbortController(), again: false };
+    reading.set(id, read);
+    const signal = AbortSignal.any([closed.signal, read.stop.signal]);
     while (!signal.aborted) {
-      reading.set(id, false);
+      read.again = false;
       try {
         this.#showJob(follower, id, await this.#host.readJob(id, signal));
         // A read that was asked for meanwhile: the answer can be older than the question.
-        if (!reading.get(id)) {
+        if (!read.again) {
           break;
         }
       } catch (error) {

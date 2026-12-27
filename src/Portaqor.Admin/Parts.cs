@@ -22,7 +22,7 @@ internal static class Parts
         // A narrow screen shows each row as a block. The roles keep the table for screen readers, because the changed layout would remove it.
         : Html.Of(
             $"""
-            <div class="scroll"><table role="table"><caption>{caption}</caption>
+            <div class="scroll" data-columns="{columns.Length}"><table role="table"><caption><span class="visually-hidden">{caption}</span></caption>
             <thead role="rowgroup"><tr role="row">{Html.Join(columns, column => Html.Of($"""<th role="columnheader" scope="col" class="{column.Class}">{column.Name}</th>"""))}</tr></thead>
             <tbody role="rowgroup">{Html.Join(rows, row => Html.Of(
                 $"""
@@ -30,6 +30,10 @@ internal static class Parts
 
                 """))}</tbody></table></div>
             """);
+
+    /// <summary>Only link to sections that are on the page.</summary>
+    public static Html Sections(params (string Id, string Name, bool Show)[] sections) => sections.Count(section => section.Show) < 2 ? default : Html.Of(
+        $"""<nav class="jump" aria-label="On this page">{Html.Join(sections.Where(section => section.Show), section => Html.Of($"""<a href="#{section.Id}">{section.Name}</a>"""))}</nav>""");
 
     /// <summary>Names and values of one thing. Pairs without a value are left out.</summary>
     public static Html Details(params (string Name, Html? Value)[] pairs) => Html.Of(
@@ -82,7 +86,7 @@ internal static class Parts
         var name = row.Text("originator_name");
         return row.Text("originator_kind") switch
         {
-            "contact" => row.Id("contact_id") is { } contact ? Html.Of($"Contact {Contact(contact, list)}") : Html.Of($"Contact, erased"),
+            "contact" => row.Id("contact_id") is { } contact ? Html.Of($"Contact {Contact(contact, list)}") : Html.Of($"Contact erased"),
             "visitor" => Html.Of($"Visitor"),
             "staff" => Html.Of($"""Staff <span class="code id" title="{name}">{name}</span>"""),
             "schedule" => Html.Of($"Schedule {name}"),
@@ -107,8 +111,12 @@ internal static class Parts
     /// <summary>
     /// A button that changes something. The script asks first and then posts, so without the script nothing can be changed by following a link.
     /// </summary>
-    public static Html Button(string text, string address, string question, string style = "", string? label = null) => Html.Of(
-        $"""<button type="button" class="{style}" data-post="{address}" data-question="{question}" aria-label="{label ?? text}">{text}</button>""");
+    public static Html Button(string text, string address, string question, string confirmation, string style = "", string? label = null, AdminRow? job = null, string? schedule = null) => Html.Of(
+        $"""<button type="button" disabled class="{style}" data-confirm="{confirmation}" data-post="{address}"{JobSnapshot(job)}{Html.If(schedule is not null, () => Html.Of($""" data-schedule="{schedule}" """))} data-question="{question}" aria-label="{label ?? text}">{text}</button>""");
+
+    // Numeric attributes use plain digits, even when a revision or attempt reaches the thousands.
+    private static Html JobSnapshot(AdminRow? job) => job is null ? default : Html.Of(
+        $""" data-state="{job.Text("state")}" data-revision="{job.Number("revision")?.ToString(CultureInfo.InvariantCulture)}" data-attempt="{job.Number("attempt")?.ToString(CultureInfo.InvariantCulture)}" """);
 
     /// <summary>The notes of an audit entry, or whatever else a part of Portaqor wrote about an event. Everything is shown as text.</summary>
     public static Html Notes(JsonElement? detail) => detail is not { } json || json.ValueKind is JsonValueKind.Null ? None : json.ValueKind switch
@@ -132,7 +140,7 @@ internal static class Parts
     public static Html LogEntries(IReadOnlyList<AdminRow> rows) => Table(
         "Log entries",
         rows,
-        "No log entries are stored. Portaqor keeps them for jobs, refusals and failures only.",
+        "No log entries are stored for this reference or job.",
         new("Time", row => Time(row.Time("at"))),
         new("Level", row => Level(row.Number("level"))),
         new("Attempt", row => Number(row.Number("attempt")), "number"),

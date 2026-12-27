@@ -163,9 +163,11 @@ internal static class JobSql
     public const string UnfinishedGuard =
         "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND finished_at IS NULL FOR NO KEY UPDATE), 'PQ004')";
 
-    /// <summary>$1 job. At most 100 unused inputs are kept.</summary>
+    /// <summary>$1 job. After taking the row lock, check the deadline even if the worker has not swept expired waits yet.</summary>
     public const string InputLimit = """
-        SELECT portaqor.require((SELECT count(*) < 100 FROM portaqor.job_input WHERE job_id = $1 AND used_by IS NULL), 'PQ002')
+        SELECT portaqor.require(wait_deadline IS NULL OR wait_deadline >= clock_timestamp(), 'PQ004'),
+               portaqor.require((SELECT count(*) < 100 FROM portaqor.job_input WHERE job_id = $1 AND used_by IS NULL), 'PQ002')
+          FROM portaqor.job WHERE id = $1
         """;
 
     /// <summary>
@@ -221,7 +223,7 @@ internal static class JobSql
 
     /// <summary>$1 job.</summary>
     public const string RetryGuard =
-        "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND state = 'failed' FOR NO KEY UPDATE), 'PQ004')";
+        "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND state = 'failed' AND resubmitted_as IS NULL FOR NO KEY UPDATE), 'PQ004')";
 
     /// <summary>$1 job, $2 who. Finished steps stay, so the job goes on after the last one.</summary>
     public const string Retry = $"""

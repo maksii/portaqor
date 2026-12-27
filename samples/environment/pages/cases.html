@@ -4,59 +4,103 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/sample.css">
     <script type="module" src="/sample-cases.js"></script>
   </head>
   <body data-backend="{{ settings['Sample/BackendUrl'] | escape }}" data-site="{{ settings['Sample/SiteKey'] | escape }}" data-client-id="portaqor">
     {% include 'Sample header' %}
-    <main>
-      <h1>Cases</h1>
-      <section id="signed-out"{% if user %} hidden{% endif %}>
+    <main id="main" tabindex="-1">
+      <div class="heading">
+        <h1>Cases</h1>
+        <button id="new"{% unless user %} hidden{% endunless %}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> New case</button>
+      </div>
+      <section id="signed-out" class="panel"{% if user %} hidden{% endif %}>
         <h2>You are signed out</h2>
-        <p><a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in</a> to continue.</p>
+        <p class="muted">Sign in to open a case, follow updates or share files.</p>
+        <a id="sign-in" href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
       </section>
-      <div id="app"{% unless user %} hidden{% endunless %}>
-        <form id="search" role="search">
-          <label>Title contains <input name="search" type="search" maxlength="50"></label>
-          <button>Search</button>
-          <button type="button" id="new">New case</button>
-        </form>
-        <p id="list-message" role="status"></p>
-        <table>
-          <caption>Your cases</caption>
-          <thead><tr><th scope="col">Number</th><th scope="col">Title</th><th scope="col">Status</th></tr></thead>
-          <tbody id="cases" data-private></tbody>
-        </table>
-        <button id="more" hidden>Show more</button>
+      <div id="app" class="cases-list"{% unless user %} hidden{% endunless %}>
+        <div class="panel cases">
+          <form id="search" role="search">
+            <label><span class="sr-only">Title contains</span>
+              <input name="search" type="search" maxlength="50" placeholder="Search by title">
+            </label>
+            <button><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0"/></svg><span>Search</span></button>
+          </form>
+          <div id="active-filter" hidden>
+            <p>Title contains <bdi id="filter-query" data-private></bdi></p>
+            <button id="clear-filter" class="secondary">Clear filter</button>
+          </div>
+          <p id="list-message" role="status" data-private>Loading cases…</p>
+          <table>
+            <caption class="sr-only">Your cases</caption>
+            <thead><tr><th scope="col">Number</th><th scope="col">Title</th><th scope="col">Status</th></tr></thead>
+            <tbody id="cases" data-private></tbody>
+          </table>
+          <button id="more" hidden>Show more</button>
+        </div>
+        {% if user.roles contains 'Notice Publisher' %}
+          <details>
+            <summary>Planned maintenance</summary>
+            <p class="muted" id="audience">Remind everyone following live updates on this site to save their work. The notice expires when maintenance starts.</p>
+            <form id="announce">
+              <label>Minutes until maintenance <input name="minutes" type="number" min="1" max="1440" value="15" required></label>
+              <button aria-describedby="audience">Send notice</button>
+              <p role="status" id="sent"></p>
+            </form>
+          </details>
+        {% endif %}
       </div>
       <dialog id="case" aria-labelledby="case-heading">
-        <h2 id="case-heading" data-private></h2>
-        <p id="case-notes" hidden><a>Notes of this case on the portal</a></p>
+        <div class="case-head">
+          <div class="heading">
+            <h2 id="case-heading" data-private></h2>
+            <button type="button" id="close" aria-label="Close"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+          </div>
+          <p id="case-notes" hidden><a>View case notes</a></p>
+        </div>
+        <p role="status" data-maintenance data-private></p>
+        <p role="status" id="opened" data-private></p>
         <form id="case-form">
+          <label id="case-account" hidden>Share with account
+            <select name="account" data-private></select>
+          </label>
+          <div id="account-pages" hidden data-private></div>
           <label>Title <input name="title" required maxlength="100"></label>
           <label>Description <textarea name="description" rows="4" maxlength="4000"></textarea></label>
-          <p id="case-message" role="status"></p>
-          <button>Save</button>
-          <button type="button" id="close">Close</button>
+          <p id="case-read" role="status" data-private></p>
+          <p id="case-message" role="status" data-private></p>
+          <div class="actions">
+            <button>Save</button>
+            <button type="button" class="danger" id="delete-case" hidden>Delete case</button>
+          </div>
         </form>
         <section id="files-section" aria-labelledby="files-heading">
-          <h3 id="files-heading" tabindex="-1">Files</h3>
+          <h3 id="files-heading" tabindex="-1"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M20 11 11 20a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l9-9"/></svg> Files</h3>
+          <p class="muted" id="no-files" hidden>No files to show.</p>
           <ul id="files" data-private></ul>
           <form id="file-form">
-            <label>File <input name="file" type="file" required></label>
-            <button>Upload</button>
-            <p id="file-message" role="status"></p>
+            <label>File <input name="file" type="file" required accept=".txt,.pdf,.png" aria-describedby="file-help"></label>
+            <button class="secondary"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg> Upload</button>
+            <p class="muted" id="file-help">TXT, PDF or PNG up to 3 MB.</p>
+            <p id="files-read" role="status" data-private></p>
+            <p id="file-message" role="status" data-private></p>
           </form>
         </section>
         <section id="comments-section" aria-labelledby="comments-heading">
-          <h3 id="comments-heading">Comments</h3>
+          <h3 id="comments-heading"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M3 4h18v13H9l-6 4zM7 9h10M7 13h6"/></svg> Comments</h3>
+          <p class="muted" id="no-comments" hidden>No comments to show.</p>
           <div role="log" aria-labelledby="comments-heading">
             <ol id="comments" tabindex="0" aria-labelledby="comments-heading" data-private></ol>
           </div>
           <form id="comment-form">
-            <label>Comment <input name="text" required maxlength="2000" autocomplete="off"></label>
+            <label><span class="sr-only">Comment</span>
+              <input name="text" required maxlength="2000" autocomplete="off" placeholder="Add a comment">
+            </label>
             <button>Send</button>
-            <p id="comment-message" role="status"></p>
+            <p id="comments-read" role="status" data-private></p>
+            <p id="comment-message" role="status" data-private></p>
           </form>
         </section>
       </dialog>

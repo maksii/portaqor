@@ -1,7 +1,112 @@
 // From the first visit to a finished import, on two portals of one Dataverse: what "docker compose up" promises.
 import { accountId, caseId } from '../../samples/environment/mirage/model.mjs';
 import { ordersWith, orderNumber, rows, update } from './data.mjs';
-import { askStatus, calls, choose, expect, portals, startImport, test } from './pw.mjs';
+import { askStatus, backend, calls, choose, expect, portals, signIn, startImport, test } from './pw.mjs';
+
+for (const older of [false, true]) test(`a delayed stream cannot announce an opening from before this visit (${older ? 'without' : 'with'} marker recovery)`, async ({ open }) => {
+  const page = await open('ada');
+  const other = await open('bram');
+  const own = await open(null, '/cases', { context: page.context() });
+  for (const watcher of [other, own]) await watcher.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    window.orders = [];
+    await new Promise((resolve, reject) => portaqor.follow({ scopes: [{ name: 'page', key: 'orders' }] }, {
+      onReady: resolve, onEnd: reject,
+      onMessage(message) { if (message.scope === 'page') window.orders.push([message.type, message.data]); },
+    }));
+  });
+  // Control the order of frames on this tab. An older host has no marker-only operation.
+  await page.addInitScript(older => {
+    const send = window.fetch;
+    window.recoveries = [];
+    window.fetch = async (url, options) => {
+      if (String(url).endsWith('/orders.opened.marker')) {
+        window.recoveries.push(JSON.parse(options.body));
+        if (older) return new Response('', { status: 404 });
+      }
+      if (!String(url).endsWith('/events')) return send(url, options);
+      return new Response(new ReadableStream({
+        start(controller) {
+          window.deliver = (event, data) => controller.enqueue(new TextEncoder().encode(
+            `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+          window.deliver('ready', { refused: [] });
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+  }, older);
+  const opening = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/operations/orders.opened'));
+  await page.goto(portals.customers + '/orders');
+  const response = await opening;
+  expect(response.status()).toBe(200);
+  const { visitId } = response.request().postDataJSON();
+  const restored = older ? null : page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/orders.opened.marker'));
+  await page.evaluate(() => {
+    window.deliver('reset', { reason: 'delayed' });
+    window.deliver('reset', { reason: 'delayed' });
+    window.deliver('message', { scope: 'page', key: 'orders', type: 'visit.started', data: { visitId: crypto.randomUUID() } });
+    window.deliver('message', { scope: 'page', key: 'orders', type: 'page.opened', data: {} });
+    window.deliver('ready', { refused: [] });
+    // This banner proves the earlier frames have reached the page.
+    window.deliver('message', { type: 'maintenance', data: { startsAt: new Date(Date.now() + 600_000) } });
+  });
+  await expect(page.locator('[data-maintenance]')).toHaveText(/^Planned maintenance/);
+  if (older) await expect(page.locator('#opened')).toHaveText('Page opening notices are unavailable.');
+  else {
+    await expect(page.locator('#opened')).toBeEmpty();
+    expect((await restored).status()).toBe(200);
+  }
+  await page.evaluate(async () => {
+    window.deliver('reset', { reason: 'position' });
+    const { portaqor } = await import('/sample.js');
+    await portaqor.run('maintenance.announce', { minutes: 15 });
+  });
+  for (const watcher of [other, own]) await expect(watcher.locator('header [data-maintenance]')).toHaveText(/^Planned maintenance/);
+  expect(await other.evaluate(() => window.orders)).toEqual([['page.opened', {}]]);
+  const marker = ['visit.started', { visitId }];
+  expect(await own.evaluate(() => window.orders)).toEqual(older ? [marker] : [marker, marker]);
+  expect(await page.evaluate(() => window.recoveries)).toEqual([{ visitId }]);
+  const before = await page.locator('[data-maintenance]').textContent();
+  await page.evaluate(visitId => {
+    window.deliver('message', { scope: 'page', key: 'orders', type: 'visit.started', data: { visitId } });
+    window.deliver('message', { scope: 'page', key: 'orders', type: 'page.opened', data: {} });
+    // If both markers arrive the second must leave this valid notice in place.
+    window.deliver('message', { scope: 'page', key: 'orders', type: 'visit.started', data: { visitId } });
+    window.deliver('message', { type: 'maintenance', data: { startsAt: new Date(Date.now() + 1_800_000) } });
+  }, visitId);
+  await expect(page.locator('[data-maintenance]')).not.toHaveText(before);
+  await expect(page.locator('#opened')).toHaveText('Someone else opened this page.');
+});
+
+test('maintenance reaches a signed-in page before its first case list arrives and when it is empty', async ({ open }) => {
+  const ada = await open('ada');
+  const idle = await open(null);
+  const held = Promise.withResolvers(), asked = Promise.withResolvers();
+  await idle.route(`${backend}/**/operations/case.list`, async (route) => {
+    asked.resolve();
+    await held.promise;
+    await route.continue();
+  });
+  const connected = idle.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/events'));
+  const announce = (minutes) => ada.evaluate(async (minutes) => {
+    const { portaqor } = await import('/sample.js');
+    await portaqor.run('maintenance.announce', { minutes });
+  }, minutes);
+  const banner = idle.locator('header [data-maintenance]');
+  try {
+    await signIn(idle, 'dario');
+    await asked.promise;
+    expect((await connected).status()).toBe(200);
+    await announce(10);
+    await expect(banner).toHaveText(/^Planned maintenance starts at /);
+  } finally {
+    held.resolve();
+  }
+  await expect(idle.locator('#list-message')).toHaveText('You have no cases.');
+  const previous = await banner.textContent();
+  await announce(30);
+  await expect(banner).not.toHaveText(previous);
+  await expect(banner).toHaveText(/^Planned maintenance starts at /);
+});
 
 test('from the first visit to an import that a second person approves @every-browser', async ({ open }) => {
   const ada = await open(null, '/orders');
@@ -18,7 +123,7 @@ test('from the first visit to an import that a second person approves @every-bro
   expect(started.filter((call) => call.method === 'POST' && call.url.endsWith('/jobs/orders.import'))).toHaveLength(1);
   // The one who started it cannot approve it, so the page gives a link for somebody else instead of a button.
   await expect(own.getByRole('button', { name: 'Approve' })).toBeHidden();
-  const link = await own.getByRole('link', { name: 'Link for that person' }).getAttribute('href');
+  const link = await own.getByRole('link', { name: 'Approval link' }).getAttribute('href');
 
   // The approver follows the link while signed out, and comes back to it after the sign-in.
   const bram = await open(null, link);
@@ -58,7 +163,7 @@ test('two portals on one Dataverse, the access table, the public form and a webh
   // A change that staff make in Dataverse reaches the open list: Dataverse tells the backend with a webhook.
   const ada = await open('ada');
   const row = ada.locator('#cases tr').filter({ hasText: 'C-1007' });
-  await expect(row).toContainText('Case without contact');
+  await expect(row).toContainText('Loading bay light flickers');
   const id = caseId(7);
   const [{ smp_title: before }] = await rows(`smp_cases?$select=smp_title&$filter=smp_caseid eq ${id}`);
   try {
@@ -77,7 +182,7 @@ test('a search without a match does not tell a person with cases that there are 
     await ada.getByRole('button', { name: 'Search' }).click();
   };
   await search('no case is called this');
-  await expect(message).toHaveText('No case title contains this.');
+  await expect(message).toHaveText('No matching cases. Try a different title or clear the search.');
   await search('');
   await expect(ada.locator('#cases tr').filter({ hasText: 'C-1001' })).toBeVisible();
   await expect(message).toBeEmpty();

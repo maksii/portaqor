@@ -16,6 +16,7 @@ internal static class TraverseSetup
         services.AddSingleton<IJobsFactory, JobsFactory>();
         services.AddSingleton<JobAccess>();
         services.AddSingleton<IJobAccess>(provider => provider.GetRequiredService<JobAccess>());
+        services.AddSingleton<JobResubmission>();
         services.AddSingleton<JobControl>();
         services.AddSingleton<IJobControl>(provider => provider.GetRequiredService<JobControl>());
         services.AddSingleton<IWorkSource, ConsumerJobs>();

@@ -15,6 +15,7 @@ internal static class PipelineSetup
     {
         services.AddSingleton<SharedCounters>();
         services.AddSingleton<PublicCalls>();
+        services.AddSingleton<IPortalIdentityVerifier, PortalIdentityVerifier>();
         services.AddSingleton<IPageEdge, PageEdge>();
         services.AddSingleton<IRequestKeys, RequestKeys>();
         services.AddSingleton(provider => new AnswerRoom(AnswerRoom.ForThisProcess, provider.GetRequiredService<PortaqorSettings>().Limits.PublicCapacityPercent));

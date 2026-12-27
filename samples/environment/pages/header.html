@@ -1,10 +1,26 @@
 <header>
-  <p class="site">{{ website.name | escape }}</p>
-  <nav aria-label="Main">
-    <a href="/cases">Cases</a> <a href="/orders">Orders</a> <a href="/status">Status of a case</a>
-  </nav>
-  <p id="visitor" data-signed-in="{% if user %}true{% else %}false{% endif %}">
-    {% if user %}Signed in as {{ user.fullname | escape }}. <a href="/Account/Login/LogOff?returnUrl=/status">Sign out</a>
-    {% else %}Not signed in.{% endif %}
-  </p>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="masthead">
+    <a class="site" href="/">
+      <img src="/mark.svg" alt="" width="32" height="32">
+      {{ website.name | escape }}
+    </a>
+    <nav aria-label="Main">
+      <a href="/cases"{% if page.title == 'Cases' %} aria-current="page"{% elsif page.title == 'Case notes' %} aria-current="location"{% endif %}>Cases</a>
+      <a href="/orders"{% if page.title == 'Orders' %} aria-current="page"{% endif %}>Orders</a>
+      <a href="/status"{% if page.title == 'Status' %} aria-current="page"{% endif %}>Status of a case</a>
+    </nav>
+    <p id="visitor" data-signed-in="{% if user %}true{% else %}false{% endif %}">
+      {% if user %}
+        <span><span class="sr-only">Signed in as </span>{{ user.fullname | escape }}</span>
+        <a href="/Account/Login/LogOff?returnUrl=/status">Sign out</a>
+      {% else %}
+        Not signed in.
+        {% if page.title == 'Home' or page.title == 'Workspace' or page.title == 'Status' %}
+          <a href="/SignIn?returnUrl={{ request.path_and_query | url_encode }}">Sign in</a>
+        {% endif %}
+      {% endif %}
+    </p>
+  </div>
+  <p role="status" data-maintenance data-rendered-at="{{ now | date_to_iso8601 | escape }}" data-private></p>
 </header>

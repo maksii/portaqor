@@ -1,5 +1,6 @@
 // Each way the site step is meant to fail, tried once with a small repository of its own.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,8 +11,8 @@ import { landing } from '../lib/landing.mjs';
 import { slug } from '../lib/markdown.mjs';
 import { checkOutput } from '../lib/output.mjs';
 import { prepare } from '../lib/prepare.mjs';
-import { apply, marked, projectOf, releaseProblems } from '../lib/status.mjs';
-import { pages } from '../pages.mjs';
+import { apply, marked, projectOf, releaseNotes, releaseProblems } from '../lib/status.mjs';
+import { pages, pageUrl, website } from '../pages.mjs';
 
 const folders = [];
 after(() => folders.forEach(folder => rmSync(folder, { recursive: true, force: true })));
@@ -123,15 +124,51 @@ test('the built site: a page outside the menu, without a title or without a desc
     'extra.html: the page has no title', 'extra.html: the page has no description']);
 });
 
-// The step "paqvilo" of eng/check.sh tries the command of the page about Paqvilo, so every other place has to give the same one.
+test('published URLs use the project path, directory indexes and the actual HTML filenames', () => {
+  assert.equal(pageUrl('index'), 'https://maksii.github.io/portaqor/');
+  assert.equal(pageUrl('guides/index'), 'https://maksii.github.io/portaqor/guides/');
+  assert.equal(pageUrl('guides/implicit-grant'), 'https://maksii.github.io/portaqor/guides/implicit-grant.html');
+  assert.equal(new Set(pages.map(page => pageUrl(page.route))).size, pages.length);
+});
+
+test('the public build catches broken search, social, accessibility and size regressions', () => {
+  const title = '<main><h1>Title</h1></main>';
+  const url = website.href;
+  const html = built(title, [
+    '<link rel="canonical" href="' + url + '">',
+    '<meta property="og:url" content="' + url + '">',
+    '<meta property="og:title" content="T"><meta property="og:description" content="About">',
+    '<meta property="og:image" content="' + url + 'social.png"><meta property="og:image:alt" content="Card">',
+    '<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">',
+    '<meta name="twitter:card" content="summary_large_image">',
+  ].join(''));
+  const files = {
+    'index.html': html, '404.html': built('', '<meta name="robots" content="noindex">'),
+    'sitemap.xml': '<urlset><url><loc>' + url + '</loc></url></urlset>',
+    'social.png': readFileSync(new URL('../social.png', import.meta.url)),
+  };
+  const check = changed => checkOutput({ dist: folder({ ...files, ...changed }), website, routes: ['index'] });
+  assert.deepEqual(check({}), []);
+  for (const [changed, why] of [
+    [{ 'index.html': html.replace(url, 'https://example.com/') }, /canonical/],
+    [{ 'index.html': html.replace('</head>', '<meta name="robots" content="noindex"></head>') }, /noindex/],
+    [{ 'index.html': html.replace('About', 'Other') }, /og:description/],
+    [{ 'index.html': html.replace('social.png', 'absent.png') }, /og:image/],
+    [{ 'social.png': 'broken' }, /social.png/],
+    [{ '404.html': built('') }, /404.*noindex/],
+    [{ 'sitemap.xml': files['sitemap.xml'].replace(url, url + '404.html') }, /sitemap/],
+    [{ 'index.html': html.replace(title, '') }, /h1/],
+    [{ 'index.html': html.replace('</h1>', '</h1><h3>Skipped</h3>') }, /heading level/],
+    [{ 'index.html': html.replace(title, '<img src="social.png">') }, /alt/],
+    [{ 'index.html': html.replace(title, title + '<script src="/portaqor/large.js"></script>'), 'large.js': randomBytes(200_000) }, /gzip/],
+  ]) assert.match(check(changed).join(), why);
+});
+
 test('Paqvilo is installed with the same command everywhere', () => {
-  const read = file => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
-  const commands = file => [...read(file).matchAll(/npm ci --omit=dev[^)#\r\n]*/g)].map(found => found[0].trim());
-  const [tried] = commands('docs/guides/paqvilo.md');
-  for (const file of ['.github/actions/setup/action.yml', 'docs/guides/paqvilo.md'])
-    assert.notEqual(commands(file).length, 0, file);
-  for (const file of ['.github/actions/setup/action.yml', 'docs/guides/paqvilo.md', 'docs/guides/tutorial.md']) {
-    for (const command of commands(file)) assert.equal(command, tried, file);
+  const command = 'bash eng/install-paqvilo.sh';
+  for (const file of ['.github/actions/setup/action.yml', 'docs/guides/paqvilo.md', 'docs/guides/tutorial.md', 'eng/README.md']) {
+    const commands = source(file).split('\n').map(line => line.trim()).filter(line => line.includes('install-paqvilo.sh'));
+    assert.deepEqual(commands, file === 'docs/guides/paqvilo.md' ? [command, '- run: ' + command] : [command], file);
   }
 });
 
@@ -180,15 +217,24 @@ test('a tag releases only the version that everything carries and that the chang
   const root = fileURLToPath(new URL('../..', import.meta.url));
   // A number that no release has, so that this works in a release too.
   const version = '9.8.7-rc.6';
-  const files = Object.fromEntries([...marked, '.github/actions/setup/action.yml', 'Directory.Build.props', 'CHANGELOG.md'].map(file => [file, source(file)]));
+  const files = Object.fromEntries([...marked, 'eng/paqvilo/package.json', 'Directory.Build.props', 'CHANGELOG.md'].map(file => [file, source(file)]));
   files['Directory.Build.props'] = files['Directory.Build.props'].replace(/<Version>[^<]+/, `<Version>${version}`);
   const project = { paqvilo: projectOf(root).paqvilo, version, released: true };
-  files['CHANGELOG.md'] += `\n## [${version}]\n`;
+  const details = '### Details\nKeep `$(date)` as text.';
+  files['CHANGELOG.md'] += `\n## [${version}]\n\nSee [upgrade](docs/upgrade.md#steps) or [help](https://example.org).\n\n${details}\n\n## [0.1.0]\nOlder entry.\n`;
   const all = Object.fromEntries(Object.entries(files).map(([file, text]) => [file, marked.includes(file) ? apply(file, text, project) : text]));
   assert.deepEqual(releaseProblems(folder(all), `v${version}`), []);
+  const notes = releaseNotes(projectOf(folder(all)), repository);
+  assert.ok(notes.startsWith(`See [upgrade](${repository}/blob/v${version}/docs/upgrade.md#steps) or [help](https://example.org).\n\n${details}\n`));
+  assert.doesNotMatch(notes, /Older entry/);
+  assert.ok(notes.includes(`${repository}/blob/v${version}/eng/README.md#verify-what-you-download`));
+  const empty = { ...all, 'CHANGELOG.md': `## [${version}]\n\n## [1.0.0]\nOlder entry.\n` };
+  assert.match(releaseProblems(folder(empty), `v${version}`).join(), /no release notes/);
   assert.match(releaseProblems(folder(all), 'v9.8.7').join(), /the tag v9\.8\.7 is not v9\.8\.7-rc\.6/);
   const unwritten = { ...all, 'src/client/package.json': all['src/client/package.json'].replace(`"version": "${version}"`, '"version": "0.0.1"') };
   assert.match(releaseProblems(folder(unwritten), `v${version}`).join(), /src\/client\/package\.json/);
+  const simulator = { ...all, 'eng/paqvilo/package.json': JSON.stringify({ devDependencies: { paqvilo: '9.8.7' } }) };
+  assert.match(releaseProblems(folder(simulator), `v${version}`).join(), /docs\/guides\/paqvilo\.md/);
   const unlogged = { ...all, 'CHANGELOG.md': all['CHANGELOG.md'].replace(`## [${version}]`, '## Unreleased') };
   assert.match(releaseProblems(folder(unlogged), `v${version}`).join(), /CHANGELOG\.md has no heading/);
   // Without a tag, as a run by hand, only the copies count.
@@ -208,18 +254,28 @@ function documents(folder = '') {
 
 const source = file => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
-test('every document that clones the simulator checks out the commit that the build server takes, and sync writes it', () => {
-  const pinned = /repository: maksii\/paqvilo[^]*?ref: ([0-9a-f]{40})/.exec(source('.github/actions/setup/action.yml'))[1];
+test('sync writes the exact npm version of Paqvilo into every document that names it', () => {
   const project = projectOf(fileURLToPath(new URL('../..', import.meta.url)));
-  const clones = documents().filter(file => /git clone .*maksii\/paqvilo/.test(source(file)));
-  assert.ok(clones.length >= 1);
-  const next = 'f'.repeat(40);
-  for (const file of clones) {
-    assert.match(source(file), new RegExp(`git -C \\S*paqvilo\\S* checkout ${pinned}`), file);
-    // One line of the setup action changes the commit, and "npm run sync" does the rest.
+  assert.equal(project.paqvilo, JSON.parse(source('eng/paqvilo/package.json')).devDependencies.paqvilo);
+  assert.match(project.paqvilo, /^\d+\.\d+\.\d+$/);
+  const guides = documents().filter(file => source(file).includes('paqvilo@'));
+  for (const file of ['docs/guides/paqvilo.md', 'samples/environment/README.md']) assert.ok(guides.includes(file), file);
+  for (const file of guides) {
+    const text = source(file);
     assert.ok(marked.includes(file), file);
-    assert.equal(apply(file, source(file), { ...project, paqvilo: next }).includes(pinned), false, file);
+    assert.ok(text.includes('paqvilo@' + project.paqvilo), file);
+    assert.equal(apply(file, text, project), text, file);
+    assert.equal(apply(file, text, { ...project, paqvilo: '9.8.7' }), text.replaceAll('paqvilo@' + project.paqvilo, 'paqvilo@9.8.7'), file);
   }
+});
+
+test('CI pulls the pinned Compose image for the same release as the npm package', () => {
+  const { paqvilo } = projectOf(fileURLToPath(new URL('../..', import.meta.url)));
+  const pull = /^ +docker pull (ghcr\.io\/maksii\/paqvilo:([\d.]+)-slim@sha256:[0-9a-f]{64})$/m.exec(source('.github/actions/setup/action.yml'));
+  assert.ok(pull, 'CI must pull the slim image by digest');
+  assert.equal(pull[2], paqvilo);
+  for (const file of ['samples/environment/compose.mirage.yml', 'deploy/compose.yml', 'deploy/compose.single-host.mirage.yml'])
+    assert.ok(source(file).includes('${SAMPLE_PAQVILO_IMAGE:-' + pull[1] + '}'), file);
 });
 
 // A pasted block goes on after a command that fails, so each one of these two hangs on the one before.
@@ -245,6 +301,19 @@ test('the commands that update a build from source work before and after the fir
       const text = apply(file, source(file), { version: '1.1.0', released });
       const block = [...text.matchAll(/^ *```bash\n([^]*?)^ *```/gm)].map(found => found[1]).find(code => /git -C portaqor checkout/.test(code));
       assert.ok(block, file);
+      if (!installing) {
+        // Build the client from the upgraded checkout. Restore together so that the old Admin package
+        // never has to resolve against a new, possibly lower, development version of the library.
+        const commands = block.split('&&').map(command => command.trim());
+        const client = commands.indexOf('(cd portaqor/src/client');
+        assert.ok(client > commands.findIndex(command => command.startsWith('git -C portaqor checkout')));
+        assert.deepEqual(commands.slice(client + 1, client + 3), ['npm ci', 'npm run build)']);
+        assert.deepEqual(commands.slice(-3), [
+          'dotnet add package Portaqor --version $version --no-restore',
+          'dotnet add package Portaqor.Admin --version $version --no-restore',
+          'dotnet restore)',
+        ]);
+      }
       const lines = block.split('\n').map(line => line.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean);
       assert.deepEqual(lines.slice(0, -1).filter(line => !line.endsWith('&&')), [], `${file}: every command but the last ends with &&`);
       for (const line of lines.filter(line => line.startsWith('git '))) {

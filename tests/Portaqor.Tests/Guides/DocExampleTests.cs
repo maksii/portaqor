@@ -42,8 +42,7 @@ public sealed partial class DocExampleTests
     }
 
     /// <summary>
-    /// tests/DocExamples compiles the C# of the reference, the home page and the guides. Elsewhere in the documents of a reader there is none,
-    /// except the two fragments of the Power Automate page, whose handler is left out.
+    /// Keep C# examples in the reference, home page and guides that tests/DocExamples compiles.
     /// </summary>
     [Fact]
     public void No_CSharp_example_stands_where_nothing_compiles_it()
@@ -51,8 +50,7 @@ public sealed partial class DocExampleTests
         var documents = new[] { Repository.PathOf("README.md"), Repository.PathOf("src", "client", "README.md") }
             .Concat(Directory.GetFiles(Repository.PathOf("deploy"), "README.md", SearchOption.AllDirectories))
             .Concat(Directory.GetFiles(Repository.PathOf("samples"), "README.md", SearchOption.AllDirectories));
-        Assert.Equal([Repository.PathOf("deploy", "power-automate", "README.md")],
-            documents.Where(path => Blocks(path).Any(block => block.Language is "csharp" or "cs")));
+        Assert.DoesNotContain(documents, path => Blocks(path).Any(block => block.Language is "csharp" or "cs"));
     }
 
     private static async Task StartsAsync(string document, string settings, bool fragments, bool admin)

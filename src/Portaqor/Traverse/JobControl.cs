@@ -4,7 +4,7 @@ using Portaqor.Storage;
 
 namespace Portaqor.Traverse;
 
-internal sealed class JobControl(Registrations registrations, IServiceProvider services) : IJobControl
+internal sealed class JobControl(Registrations registrations, IServiceProvider services, JobResubmission resubmission) : IJobControl
 {
     public void Cancel(UnitOfWork work, Guid jobId, string by)
     {
@@ -56,26 +56,31 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
     public void Retry(UnitOfWork work, Guid jobId, string by)
     {
         work.Add(WorkPhase.JobRow, JobSql.RetryGuard, [DbValue.Of(jobId)]);
+        work.Add(WorkPhase.JobRow, ScheduleSql.LockForRetry, [DbValue.Of(jobId)]);
+        work.Add(WorkPhase.JobRow, ScheduleSql.Retry, [DbValue.Of(jobId)]);
         work.Add(WorkPhase.JobRow, JobSql.Retry, [DbValue.Of(jobId), DbValue.Of(by)]);
         work.Ring(Hints.Job);
         work.Ring(Hints.Event);
     }
 
-    public Guid RunSchedule(UnitOfWork work, string schedule)
+    public Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken) =>
+        resubmission.AddAsync(work, jobId, revision, by, cancellationToken);
+
+    public Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null)
     {
         if (!registrations.Schedules.TryGetValue(schedule, out var definition)) throw PortaqorException.InvalidField("schedule", "There is no schedule with this name.");
         var site = definition.Sites[0];
         var id = Guid.CreateVersion7();
         List<Npgsql.NpgsqlParameter> name = [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(definition.Name)];
         work.Add(WorkPhase.Write, ScheduleSql.Lock, name);
-        work.Add(WorkPhase.Write, ScheduleSql.ManualGuard, name);
-        work.Add(WorkPhase.Write, ScheduleSql.Manual, [.. name, DbValue.Of(id), .. JobOf(definition)]);
+        work.Add(WorkPhase.Write, ScheduleSql.ManualGuard, [.. name, DbValue.Bytes(ScheduleRunner.Hash(definition)), DbValue.Of(snapshot)]);
+        work.Add(WorkPhase.Write, ScheduleSql.Manual, [.. name, DbValue.Of(id), .. JobOf(definition, new ScheduleRun(null, 0))]);
         work.Ring(Hints.Job);
         return id;
     }
 
     /// <summary>Type, version, failures, reference, context, input and row of the job that a schedule starts.</summary>
-    public IEnumerable<Npgsql.NpgsqlParameter> JobOf(ScheduleDefinition schedule)
+    public IEnumerable<Npgsql.NpgsqlParameter> JobOf(ScheduleDefinition schedule, ScheduleRun run)
     {
         // A job checks at each attempt that its row is still the one of its input, so the row is stored here as well.
         var record = schedule.Input is { } input && registrations.Jobs.TryGetValue(schedule.JobType, out var job) && job.RecordId is { } id
@@ -84,7 +89,7 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         return
         [
             DbValue.Of(schedule.JobType), DbValue.Of(schedule.JobVersion), DbValue.Of(schedule.MaxFailures), DbValue.Of(Reference.New()),
-            DbValue.Json(StoredContext.Empty.Write()), DbValue.Json(schedule.Input), DbValue.Of(record?.Table), DbValue.Of(record?.Id),
+            DbValue.Json((StoredContext.Empty with { Schedule = run }).Write()), DbValue.Json(schedule.Input), DbValue.Of(record?.Table), DbValue.Of(record?.Id),
         ];
     }
 }

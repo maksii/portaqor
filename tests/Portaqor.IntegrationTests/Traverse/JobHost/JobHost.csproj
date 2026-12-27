@@ -5,5 +5,6 @@
   <ItemGroup>
     <ProjectReference Include="../../../../src/Portaqor/Portaqor.csproj" />
     <Compile Include="../../EndToEnd/ServiceDesk.cs" />
+    <Compile Include="../../../../samples/Sample.Host/Orders/CloseOrders.cs" />
   </ItemGroup>
 </Project>

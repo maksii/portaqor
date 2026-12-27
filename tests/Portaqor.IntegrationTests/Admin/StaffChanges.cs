@@ -8,13 +8,16 @@ namespace Portaqor.IntegrationTests.Admin;
 /// <summary>Every change that staff can make, on something in <see cref="StoredWorld"/> where it is possible.</summary>
 internal static class StaffChanges
 {
-    private const string NotAllowed = "Only a Portaqor administrator can change something.";
+    private const string NotAllowed = "Only a Portaqor administrator can make changes.";
 
-    public static IReadOnlyList<(string Address, object Body, string Name)> All { get; } =
+    public static object CancelQueued { get; } = new { state = "queued", attempt = 0 };
+
+    public static IReadOnlyList<(string Address, object? Body, string Name)> All { get; } =
     [
-        ($"/admin/api/jobs/{StoredWorld.Queued}/cancel", new { }, "job.cancel"),
-        ($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { }, "job.retry"),
-        ("/admin/api/schedules/nightly/run", new { }, "schedule.run"),
+        ($"/admin/api/jobs/{StoredWorld.Queued}/cancel", CancelQueued, "job.cancel"),
+        ($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 }, "job.retry"),
+        ($"/admin/api/jobs/{StoredWorld.Succeeded}/resubmit", new { revision = 1 }, "job.resubmit"),
+        ("/admin/api/schedules/nightly/run", null, "schedule.run"),
         ($"/admin/api/deliveries/{StoredWorld.Delivery}/send", new { }, "webhook.send_again"),
         ("/admin/api/endpoints/customers/erp/resume", new { }, "webhook.resume"),
         ("/admin/api/logging", new { kind = "contact", value = StoredWorld.Contact.ToString("D"), hours = "4" }, "log.detail"),

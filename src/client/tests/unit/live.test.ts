@@ -59,6 +59,103 @@ test('a page is told when to read, and then gets every kind of event', async () 
   ]);
 });
 
+test('a signed-in page can follow messages alone, even after another topic is refused', async () => {
+  const client = connect();
+  assert.throws(() => client.follow({}, {}), { code: 'invalid' });
+  assert.throws(() => connect({ clientId: undefined }).follow({ messages: true }, {}), { code: 'invalid' });
+  const { log, close } = record(client, { messages: true });
+  await until(() => log.includes('ready'));
+  assert.deepEqual(fake.lastStream.call.json, { jobs: [], scopes: [], after: null });
+  fake.lastStream.send('message', { type: 'maintenance', data: { minutes: 5 } }, '7');
+  await until(() => log.length >= 3);
+  assert.equal(log.at(-1), 'message {"type":"maintenance","data":{"minutes":5}}');
+  fake.onStream = stream => stream.send('ready', { refused: [0] }, '8');
+  const mixed = record(client, { scopes, messages: true });
+  await until(() => mixed.log.includes('ready'));
+  assert.ok(mixed.log.includes(`refused ${JSON.stringify(scopes)}`));
+  assert.equal(fake.lastStream.call.json.after, '7');
+  close();
+  fake.lastStream.send('message', { type: 'maintenance', data: { minutes: 3 } }, '9');
+  await until(() => mixed.log.at(-1) === 'message {"type":"maintenance","data":{"minutes":3}}');
+  mixed.close();
+  await until(() => fake.lastStream.closed);
+});
+
+test('closing the last subscription and immediately following again starts without a cursor', async () => {
+  const client = connect();
+  const first = record(client, { messages: true });
+  await until(() => first.log.includes('ready'));
+  first.close();
+  const next = record(client, { messages: true });
+  await until(() => next.log.includes('ready'));
+  assert.equal(fake.streams.length, 2);
+  assert.equal(fake.lastStream.call.json.after, null);
+  fake.lastStream.send('message', { type: 'maintenance', data: {} }, '2');
+  await until(() => next.log.at(-1) === 'message {"type":"maintenance","data":{}}');
+  assert.deepEqual(first.log, ['live', 'ready']);
+});
+
+test('a replacement subscription gets neither the remaining notices nor the cursor of the previous poll', async () => {
+  times.ready = 60;
+  times.poll = 20;
+  fake.onStream = stream => stream.raw(': padding\n\n');
+  const cursors: unknown[] = [];
+  fake.onPoll = call => {
+    cursors.push(call.json.after);
+    const events = cursors.length === 2 ? [2, 3].map(minutes => ({
+      id: String(minutes), event: 'message', data: { type: 'maintenance', data: { minutes } },
+    })) : [];
+    return { json: { events, position: cursors.length === 1 ? '1' : '3', reset: null, refused: [] } };
+  };
+  const client = connect();
+  let next: ReturnType<typeof record> | undefined;
+  const first = record(client, { messages: true }, {
+    onMessage: () => {
+      first.close();
+      next = record(client, { messages: true });
+    },
+  });
+  await until(() => cursors.length >= 3 && next?.log.includes('ready'));
+  assert.deepEqual(next?.log.filter(line => line.startsWith('message')), []);
+  assert.deepEqual(cursors.slice(0, 3), [null, '1', null]);
+});
+
+test('a second refusal from the old stream does not cancel a replacement subscription', async () => {
+  fake.onStream = stream => stream.send('ready', { refused: fake.streams.length === 1 ? [0, 1] : [] }, '1');
+  const client = connect();
+  let next: ReturnType<typeof record> | undefined;
+  const first = record(client, { scopes: [...scopes, ...other] }, {
+    onRefused: () => {
+      first.close();
+      next = record(client, { scopes: other });
+    },
+  });
+  await until(() => next?.log.some(line => line === 'ready' || line.startsWith('refused')));
+  assert.deepEqual(next?.log, ['live', 'ready']);
+  assert.equal(fake.streams.length, 2);
+  assert.deepEqual(fake.lastStream.call.json, { jobs: [], scopes: other, after: null });
+});
+
+test('a refusal stops a pending job read and its retries while messages continue', async () => {
+  let answer!: (response: ReturnType<typeof problem>) => void;
+  const pending = new Promise<ReturnType<typeof problem>>(resolve => { answer = resolve; });
+  let reads = 0;
+  fake.onRead = () => {
+    reads++;
+    return pending;
+  };
+  const { log } = record(connect(), { jobs: [job], messages: true });
+  await until(() => reads === 1);
+  fake.onStream = stream => stream.send('ready', { refused: [0] }, '2');
+  fake.lastStream.end('permission');
+  await until(() => log.some(line => line.startsWith('refused')));
+  answer(problem(503, 'unavailable', {}, { 'Retry-After': '0' }));
+  fake.lastStream.send('message', { type: 'maintenance', data: {} }, '3');
+  await until(() => log.at(-1) === 'message {"type":"maintenance","data":{}}');
+  await wait(100);
+  assert.equal(reads, 1);
+});
+
 test('characters cut in the middle and other line breaks arrive whole', async () => {
   const { log } = record(connect());
   await until(() => log.includes('ready'));
@@ -128,10 +225,28 @@ test('while the server is behind, the page reads again and again until ready', a
   fake.lastStream.send('reset', { reason: 'delayed' });
   await until(() => log.filter(line => line === 'reset').length >= 4);
   fake.lastStream.send('ready', { refused: [] }, '2');
-  await wait(30);
+  fake.lastStream.send('ready', { refused: [] }, '3');
+  fake.lastStream.send('changed', { scope: 'case', key: ada }, '4');
+  await until(() => log.at(-1) === `changed case ${ada}`);
   const resets = log.length;
   await wait(100);
   assert.equal(log.length, resets);
+  assert.deepEqual(log.slice(-3), ['reset', 'ready', `changed case ${ada}`]);
+  assert.equal(log.filter(line => line === 'ready').length, 2);
+});
+
+test('a checkpoint moves the position without asking for another read, even after a delayed stream closes', async () => {
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  fake.lastStream.send('ready', { refused: [] }, '2');
+  fake.lastStream.send('reset', { reason: 'delayed' });
+  await until(() => log.includes('reset'));
+  fake.lastStream.drop();
+  await until(() => fake.streams.length === 2);
+  assert.equal(fake.lastStream.call.json.after, '2');
+  fake.lastStream.send('changed', { scope: 'case', key: ada }, '3');
+  await until(() => log.at(-1) === `changed case ${ada}`);
+  assert.equal(log.filter(line => line === 'ready').length, 1);
 });
 
 test('all subscriptions of a page share one stream, and a new topic joins with the position', async () => {
@@ -200,6 +315,22 @@ test('a job can be followed to its end with one call', async () => {
   fake.lastStream.send('job', { id: started.id, state: 'succeeded', version: 4 }, '4');
   assert.deepEqual((await finished).result, { rows: 3 });
   assert.deepEqual(seen, ['queued ', 'waiting approval', 'running ', 'succeeded ']);
+  await until(() => fake.lastStream.closed);
+});
+
+test('a visitor receives broadcasts on the stream that follows a job to its end', async () => {
+  const visitor = connect({ clientId: undefined });
+  const started = await visitor.startJob('case.report');
+  const messages: string[] = [];
+  const finished = started.finished(undefined, { onMessage: message => messages.push(message.type) });
+  await until(() => fake.streams.length === 1);
+  fake.lastStream.send('message', { type: 'maintenance', data: {} }, '2');
+  await until(() => messages.length > 0);
+  fake.jobs.set(started.id, { id: started.id, state: 'succeeded', version: 2 });
+  fake.lastStream.send('job', { id: started.id, state: 'succeeded', version: 2 }, '3');
+  assert.equal((await finished).state, 'succeeded');
+  assert.deepEqual(messages, ['maintenance']);
+  assert.equal(fake.streams.length, 1);
   await until(() => fake.lastStream.closed);
 });
 
@@ -351,6 +482,86 @@ test('too many streams of one user: the page asks instead', async () => {
   const { log } = record(connect());
   await until(() => log.includes('ready'));
   assert.deepEqual(log, ['polling', 'ready']);
+});
+
+// Start with an open stream so 'connecting' tells us the client has received Retry-After.
+async function pauseReconnect(status: number, seconds = 1) {
+  const client = connect();
+  const first = record(client);
+  await until(() => first.log.includes('ready'));
+  const attempts: number[] = [];
+  fake.onOpen = () => {
+    attempts.push(performance.now());
+    if (attempts.length > 1) return undefined as never;
+    return problem(status, status === 503 ? 'unavailable' : 'limited', {}, { 'Retry-After': String(seconds) });
+  };
+  const next = record(client, { scopes: other });
+  await until(() => first.log.includes('connecting'));
+  return { client, first, next, attempts };
+}
+
+for (const status of [503, 429]) {
+  test(`Retry-After on ${status} survives a change of ${status === 503 ? 'visibility' : 'topics'}`, async () => {
+    times.poll = 100;
+    const { client, next, attempts } = await pauseReconnect(status);
+    if (status === 503) {
+      show('hidden');
+      show('visible');
+    } else {
+      record(client, { messages: true });
+    }
+    await until(() => next.log.includes('ready'));
+    assert.ok(attempts[1]! - attempts[0]! >= 990, 'the server asked for one second');
+    const retry = fake.callsTo('events')[2]!;
+    assert.equal(retry.headers['accept'], status === 503 ? 'text/event-stream' : 'application/json');
+    assert.deepEqual(retry.json, { jobs: [], scopes: [...scopes, ...other], after: '1' });
+  });
+}
+
+test('replacing the last subscription keeps the pause but starts a fresh visit', async () => {
+  const { client, first, next, attempts } = await pauseReconnect(503);
+  first.close();
+  next.close();
+  await wait(20);
+  const replacement = record(client, { messages: true });
+  await until(() => replacement.log.includes('ready'));
+  assert.ok(attempts[1]! - attempts[0]! >= 990);
+  assert.equal(fake.lastStream.call.json.after, null);
+  assert.equal(attempts.length, 2);
+});
+
+test('a server pause leaves other clients free and close stops the wait', async () => {
+  const { client, first, next, attempts } = await pauseReconnect(503, 5);
+  show('hidden');
+  show('visible');
+  const independent = record(connect(), { messages: true });
+  await until(() => independent.log.includes('ready'));
+  client.close();
+  assert.equal(first.log.at(-1), 'end closed');
+  assert.equal(next.log.at(-1), 'end closed');
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(fake.lastStream.call.json, { jobs: [], scopes: [], after: null });
+});
+
+test('a late refusal from a canceled connection cannot pause its replacement', async () => {
+  let reply = () => {};
+  const held = new Promise<void>(resolve => (reply = resolve));
+  fake.onOpen = async () => {
+    fake.onOpen = undefined;
+    await held;
+    return problem(503, 'unavailable', {}, { 'Retry-After': '5' });
+  };
+  const client = connect();
+  const first = record(client);
+  await until(() => fake.callsTo('events').length === 1);
+  first.close();
+  const next = record(client, { scopes: other });
+  reply();
+  await until(() => next.log.includes('ready'));
+  fake.lastStream.drop();
+  await until(() => fake.streams.length === 2);
+  assert.equal(fake.callsTo('events').length, 3);
+  assert.deepEqual(first.log, []);
 });
 
 test('a server that is away for a moment is found again, one that refuses is not asked again', async () => {

@@ -26,7 +26,8 @@ export async function claimPrefix() {
   });
   const close = (server) => new Promise((resolve) => server.close(resolve));
   for (let attempt = 0; attempt < 200; attempt += 1) {
-    const prefix = crypto.randomInt(110, 320);
+    // FreePort.Next in the .NET test kit assigns ports from 20000 while Mirage starts or restarts.
+    const prefix = crypto.randomInt(110, 200);
     const { control, ...others } = portsOf(prefix);
     const claim = await listen(control);
     if (!claim) continue;

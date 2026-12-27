@@ -1,4 +1,7 @@
+using System.Buffers.Text;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using Portaqor.Pipeline;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Echo;
@@ -108,6 +111,90 @@ public sealed class AccessTests(PostgresFixture postgres) : IAsyncLifetime
         await stream.UntilAsync("changed");
         Assert.Equal([1, 2, 3], Numbers(stream));
         Assert.DoesNotContain("secret-text", stream.Raw, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Broadcasts_wait_for_contact_eligibility_and_stop_on_revocation()
+    {
+        await using var page = await _world.OpenAsync(_contact);
+        await page.UntilAsync("ready");
+        var before = page.Position;
+        _world.Rules.IsDown = true;
+        await WaitAsync(35);
+        await _world.System().Live.BroadcastAsync(new Maintenance(10), Token);
+        await WaitAsync(15);
+        Assert.Single(page.Events);
+        Assert.Equal(503, (await _world.AskAsync(_contact, after: before)).Status);
+        _world.Rules.IsDown = false;
+        await page.ShowsAsync("""message {"type":"maintenance","data":{"minutes": 10}}""");
+        _world.Rules.Refuse(_contact);
+        await page.UntilAsync("end");
+        Assert.Equal("""end {"reason":"permission"}""", page.Events[^1].ToString());
+        Assert.Equal(403, (await _world.AskAsync(_contact, after: before)).Status);
+    }
+
+    [Fact]
+    public async Task Losing_a_visitor_job_ends_its_open_stream_and_stops_site_notices()
+    {
+        var job = Guid.CreateVersion7();
+        var key = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+        _world.Rules.AddJob(job, "customers", RequestKeys.HashOfVisitor(key));
+        using var client = _world.Client(null);
+        await using var visitor = await PageStream.OpenAsync(client, "customers", new { jobs = new[] { job } }, key);
+        await using var contact = await _world.OpenAsync(_contact);
+        await visitor.UntilAsync("ready");
+        await contact.UntilAsync("ready");
+        await _world.System().Live.BroadcastAsync(new Maintenance(10), Token);
+        const string First = """message {"type":"maintenance","data":{"minutes": 10}}""";
+        await visitor.ShowsAsync(First);
+        await contact.ShowsAsync(First);
+
+        _world.Rules.RemoveJob(job);
+        await visitor.UntilAsync(() => visitor.HasEnded, "the visitor stream to close", TimeSpan.FromSeconds(60.0 / Factor));
+        await _world.System().Live.BroadcastAsync(new Maintenance(5), Token);
+        await contact.ShowsAsync(First, """message {"type":"maintenance","data":{"minutes": 5}}""");
+        await visitor.ShowsAsync(First, """end {"reason":"permission"}""");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_private_marker_and_other_openings_stay_in_scope_order_under_independent_permission_checks(bool holdContact)
+    {
+        _world.Rules.HoldContact = holdContact;
+        _world.Rules.HoldScopes = !holdContact;
+        await using var page = await _world.OpenAsync(_contact, Scopes);
+        await page.UntilAsync("ready");
+        var before = page.Position;
+        var visit = Guid.CreateVersion7();
+        // Queue a message on the held topic before sending one on the allowed topic.
+        Task GreetAsync() => _world.System().Live.SendToContactAsync(_contact, new Greeting("contact"), Token);
+        if (holdContact) await GreetAsync();
+        await _world.Call(_contact).Live.SendToSelfAsync("topic", _key, new Visit(visit), Token);
+        await _world.Call(Guid.CreateVersion7()).Live.SendToOthersAsync("topic", _key, new Comment("opened"), Token);
+        if (!holdContact) await GreetAsync();
+
+        var marker = $$$"""message {"type":"visit.started","scope":"topic","key":"{{{_key}}}","data":{"visitId": "{{{visit}}}"}}""";
+        var opened = $$$"""message {"type":"comment.added","scope":"topic","key":"{{{_key}}}","data":{"text": "opened", "number": 0}}""";
+        const string GreetingText = """message {"type":"greeting","data":{"text": "contact"}}""";
+        await CheckHeldAsync(page);
+        await using var again = await _world.OpenAsync(_contact, Scopes, after: before);
+        await CheckHeldAsync(again);
+
+        _world.Rules.HoldContact = _world.Rules.HoldScopes = false;
+        foreach (var stream in new[] { page, again })
+        {
+            if (holdContact) await stream.ShowsAsync(marker, opened, GreetingText);
+            else await stream.ShowsAsync(GreetingText, marker, opened);
+        }
+
+        async Task CheckHeldAsync(PageStream stream)
+        {
+            if (holdContact) await stream.ShowsAsync(marker, opened);
+            else await stream.ShowsAsync(GreetingText);
+            Assert.NotNull(before);
+            Assert.Equal(before, stream.Position);
+        }
     }
 
     [Fact]

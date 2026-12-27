@@ -11,6 +11,8 @@ internal sealed class ApplicationConnection(DataverseClient client, DataverseRea
 {
     private readonly ConcurrentDictionary<EnvironmentRuntime, ApplicationIdentity> _identities = new();
 
+    public bool HasQueue(EnvironmentRuntime environment, DataversePurpose purpose) => client.Budget(environment, purpose).HasQueue(DataverseSender.InternalLane(purpose));
+
     public async Task<IReadOnlyList<Row>> QueryAsync(EnvironmentRuntime environment, FetchQuery query, DataversePurpose purpose, CancellationToken cancellationToken) =>
         (await QueryManyAsync(environment, [query], purpose, cancellationToken))[0];
 

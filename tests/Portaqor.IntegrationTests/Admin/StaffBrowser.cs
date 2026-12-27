@@ -49,9 +49,20 @@ internal sealed class StaffBrowser(Uri product, Uri publicUrl, RemoteCertificate
         throw new InvalidOperationException("The browser was sent around in circles.");
     }
 
+    public async Task<object> ScheduleBodyAsync(string address)
+    {
+        var page = (await OpenAsync("/admin/schedules")).Text;
+        var escaped = address.Replace(":", "%3A", StringComparison.Ordinal);
+        var marker = $"data-post=\"{escaped}\" data-schedule=\"";
+        var position = page.IndexOf(marker, StringComparison.Ordinal);
+        var value = position == -1 ? "" : page[(position + marker.Length)..].Split('"', 2)[0];
+        return new { schedule = value };
+    }
+
     /// <summary>A change as the script of the page sends it. <paramref name="change"/> can spoil it.</summary>
     public async Task<(HttpStatusCode Status, string Message)> PostAsync(string address, object? body = null, Action<HttpRequestMessage>? change = null)
     {
+        if (body is null && address.StartsWith("/admin/api/schedules/", StringComparison.Ordinal)) body = await ScheduleBodyAsync(address);
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(publicUrl, address)) { Content = JsonContent.Create(body ?? new { }) };
         request.Headers.Add("Origin", publicUrl.GetLeftPart(UriPartial.Authority));
         request.Headers.Add("Sec-Fetch-Site", "same-origin");

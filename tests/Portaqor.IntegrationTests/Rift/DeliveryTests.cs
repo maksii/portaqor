@@ -298,6 +298,48 @@ public sealed class DeliveryTests(PostgresFixture postgres) : IAsyncLifetime
         }
     }
 
+    [Theory]
+    [InlineData("Sites:0", "partners")]
+    [InlineData("Types:0", "nobody.waits")]
+    public async Task A_queued_message_and_a_staff_resend_must_still_match_the_receiver(string setting, string value)
+    {
+        await using var dataverse = await new FakeDataverse("main").StartAsync();
+        await using var customers = await new FakePortal().StartAsync();
+        await using var partners = await new FakePortal().StartAsync();
+        ProductSite[] sites =
+        [
+            new("customers", dataverse, dataverse.Site("customers", DataModel.Standard), customers),
+            new("partners", dataverse, dataverse.Site("partners", DataModel.Standard), partners),
+        ];
+        await using var original = await StartAsync(sites: sites, runsJobs: false);
+        await SendAsync(original);
+        var delivery = await original.ScalarAsync<Guid>("SELECT id FROM portaqor.webhook_delivery WHERE site = 'customers' AND event_type = 'case.closed'");
+
+        // The same receiver name now covers fewer sites or different messages.
+        await using var current = await StartAsync(new() { [Endpoint + setting] = value }, sites, database: original.Product.Database);
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await current.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NOT NULL")));
+        Assert.Empty(_receiver.Requests);
+        Assert.Equal("failed", await current.ScalarAsync<string>("SELECT state FROM portaqor.job"));
+        await IsConflictAsync(() => AgainAsync(current, delivery));
+        Assert.Equal(1, await current.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
+        Assert.Equal(0, await current.ScalarAsync<int>("SELECT tries FROM portaqor.webhook_delivery"));
+    }
+
+    [Fact]
+    public async Task A_site_name_in_a_different_environment_cannot_receive_an_old_delivery()
+    {
+        await using var world = await StartAsync(runsJobs: false);
+        await SendAsync(world);
+        var delivery = await world.ScalarAsync<Guid>("SELECT id FROM portaqor.webhook_delivery");
+        await world.ExecuteAsync("UPDATE portaqor.webhook_delivery SET environment = 'previous'");
+        await world.ExecuteAsync("UPDATE portaqor.job SET environment = 'previous', state = 'failed', finished_at = now()");
+
+        await IsConflictAsync(() => AgainAsync(world, delivery));
+
+        Assert.Equal(1L, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
+        Assert.Empty(_receiver.Requests);
+    }
+
     [Fact]
     public async Task An_erased_or_very_old_delivery_is_not_sent()
     {
@@ -404,13 +446,13 @@ public sealed class DeliveryTests(PostgresFixture postgres) : IAsyncLifetime
         return done();
     }, TimeSpan.FromSeconds(20), "all attempts");
 
-    private Task<RiftWorld> StartAsync(Dictionary<string, string?>? settings = null, IReadOnlyList<ProductSite>? sites = null)
+    private Task<RiftWorld> StartAsync(Dictionary<string, string?>? settings = null, IReadOnlyList<ProductSite>? sites = null, bool runsJobs = true, string? database = null)
     {
         var all = new Dictionary<string, string?>
         {
             [Endpoint + "Url"] = new Uri(_receiver.Url, "/hook").AbsoluteUri, [Endpoint + "AllowedNetworks:0"] = "127.0.0.0/8", [Endpoint + "Types:0"] = "case.closed", [Endpoint + "Secrets:0"] = First,
         };
         foreach (var (key, value) in settings ?? []) all[key] = value;
-        return RiftWorld.StartAsync(postgres, p => p.Webhook<CaseClosed>("case.closed").Webhook<NobodyWaits>("nobody.waits"), all, runsJobs: true, sites: sites);
+        return RiftWorld.StartAsync(postgres, p => p.Webhook<CaseClosed>("case.closed").Webhook<NobodyWaits>("nobody.waits"), all, runsJobs: runsJobs, sites: sites, database: database);
     }
 }

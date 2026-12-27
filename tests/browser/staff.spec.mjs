@@ -16,7 +16,7 @@ test('staff find a denied request by its reference, and stop a waiting import th
   await ada.getByLabel('Account').selectOption({ label: 'Fernhollow North Depot' });
   await ada.getByLabel('File', { exact: true }).setInputFiles(orderNumberFile());
   await ada.getByRole('button', { name: 'Start the import' }).click();
-  await expect(ada.locator('#import-message')).toContainText('You may not do this');
+  await expect(ada.locator('#import-message')).toHaveText('This item is unavailable or you do not have permission to continue.');
 
   const waiting = await startImport(ada, 'orders.csv', orderNumberFile().buffer);
   await expect(waiting.locator('.state')).toHaveText('Waiting for approval');
@@ -48,6 +48,47 @@ test('staff find a denied request by its reference, and stop a waiting import th
   await admin.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click();
   await expect(admin.getByRole('status').filter({ hasText: 'The job is cancelled.' })).toBeVisible();
   await expect(waiting.locator('.state')).toHaveText('Stopped', { timeout: 30_000 });
+});
+
+test('staff checklist resubmission requires a secure sign-in @every-browser', async ({ open, browserName }) => {
+  const customer = await open('ada', '/cases');
+  const caseId = await customer.locator('#cases button[data-key]').first().getAttribute('data-key');
+  const source = await customer.evaluate(async caseId => {
+    const { portaqor } = await import('/sample.js');
+    const job = await portaqor.startJob('case.checklist', { caseId, checks: 2, seconds: 1 });
+    return { id: job.id, state: (await job.finished()).state };
+  }, caseId);
+  expect(source.state).toBe('succeeded');
+
+  const admin = await staff(open, 'Sana');
+  // WebKit won't send secure correlation cookies over loopback HTTP. StaffBrowserTests runs this path over HTTPS.
+  if (browserName === 'webkit' && backend.startsWith('http:')) {
+    await expect(admin.getByRole('heading', { level: 1 })).toHaveText('Sign-in failed');
+    await expect(admin.getByRole('button', { name: 'Sign out' })).toHaveCount(0);
+    return;
+  }
+  await admin.goto(`${backend}/admin/jobs`);
+  await admin.getByLabel('Job ID').fill(source.id);
+  await admin.getByRole('button', { name: 'Show' }).click();
+  await admin.getByRole('link', { name: 'case.checklist' }).click();
+  await expect(admin.getByRole('button', { name: 'Retry failed job' })).toHaveCount(0);
+  await admin.getByRole('button', { name: 'Resubmit as new job' }).click();
+  await admin.getByRole('dialog', { name: /duplicate changes/ }).getByRole('button', { name: 'Confirm' }).click();
+  await expect(admin.getByRole('status')).toContainText('A new job was queued');
+  const child = new URL(admin.url()).pathname.split('/').at(-1);
+  expect(child).not.toBe(source.id);
+  await expect(admin.getByRole('link', { name: source.id })).toBeVisible();
+  const outcome = await customer.evaluate(async id => {
+    const { portaqor } = await import('/sample.js');
+    return portaqor.job(id).finished();
+  }, child);
+  expect(outcome).toMatchObject({ state: 'succeeded', result: { checks: 2 } });
+  await admin.getByRole('link', { name: 'Refresh' }).click();
+  await expect(admin.getByRole('table', { name: /Finished steps/ }).getByRole('rowheader')).toHaveText(['check-1', 'check-2']);
+  await admin.getByRole('link', { name: 'Job audit' }).click();
+  const entry = admin.getByRole('row').filter({ hasText: 'staff job.resubmit' });
+  await expect(entry).toContainText(source.id);
+  await expect(entry).toContainText('Succeeded');
 });
 
 test('staff who only read change nothing, and somebody without a role sees nothing', async ({ open }) => {

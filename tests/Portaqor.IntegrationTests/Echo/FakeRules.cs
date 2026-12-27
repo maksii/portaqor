@@ -25,6 +25,11 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
     /// <summary>A scope with its key about which nobody can tell anything now.</summary>
     public string? Unclear { get; set; }
 
+    /// <summary>Only the stream's contact or scope check fails. Operations can still send to the scope.</summary>
+    public bool HoldContact { get; set; }
+
+    public bool HoldScopes { get; set; }
+
     /// <summary>Every answer waits for it.</summary>
     public Task Gate { get; set; } = Task.CompletedTask;
 
@@ -55,7 +60,7 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
         return [.. scopes.Select(scope =>
         {
             var name = $"{scope.Scope.Name}/{scope.Key.Value}";
-            if (IsDown || name == Unclear) return ScopeAnswer.Unknown;
+            if (IsDown || name == Unclear || (HoldScopes && call.Kind == CallKind.Stream)) return ScopeAnswer.Unknown;
             return IsRefused(call.Originator.ContactId, name) || IsRefused(null, name) || IsRefused(null, $"{call.Site.Name}:{name}") ? ScopeAnswer.Refused : ScopeAnswer.Allowed;
         })];
     }
@@ -72,7 +77,7 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
     public async Task<Decision> DecideAsync(AccessRequest request, CancellationToken cancellationToken)
     {
         await WaitAsync(cancellationToken);
-        if (IsDown) throw new PortaqorException(ErrorCode.Unavailable, "Dataverse does not answer.");
+        if (IsDown || (HoldContact && request.Call.Kind == CallKind.Stream)) throw new PortaqorException(ErrorCode.Unavailable, "Dataverse does not answer.");
         var authorization = new AuthorizationInfo("signed in", []);
         return IsRefused(request.Call.Originator.ContactId, null) ? Decision.Denied(authorization, "The contact is inactive.") : Decision.Allowed(authorization);
     }

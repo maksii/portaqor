@@ -358,6 +358,9 @@ internal sealed class SignalHub : IChangeSignal
     /// <summary>True: every hint is lost.</summary>
     public bool IsBroken { get; set; }
 
+    /// <summary>Deliver before Ring returns, when a test needs an exact order between a hint and a database answer.</summary>
+    public bool DeliverInline { get; set; }
+
     public ConcurrentQueue<string> Hints { get; } = new();
 
     public void Ring(string hint)
@@ -366,7 +369,9 @@ internal sealed class SignalHub : IChangeSignal
         if (IsBroken) return;
         foreach (var (prefix, receive) in _receivers.Values)
         {
-            if (hint.StartsWith(prefix, StringComparison.Ordinal)) ThreadPool.QueueUserWorkItem(_ => receive(hint[prefix.Length..]));
+            if (!hint.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            if (DeliverInline) receive(hint[prefix.Length..]);
+            else ThreadPool.QueueUserWorkItem(_ => receive(hint[prefix.Length..]));
         }
     }
 

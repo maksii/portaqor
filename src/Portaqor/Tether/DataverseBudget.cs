@@ -95,6 +95,13 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
         }
     }
 
+    /// <summary>A hint for combining reads. Every request still enters the budget normally.</summary>
+    public bool HasQueue(DataverseLane lane)
+    {
+        if (Volatile.Read(ref _waiting) == 0) return false;
+        lock (_lock) return _queues.TryGetValue(lane, out var queue) && queue.Waiting.Count is > 0 and < LongestQueue && Pause == TimeSpan.Zero;
+    }
+
     private TimeSpan Pause => _pausedUntil - time.GetElapsedTime(_start) is { Ticks: > 0 } rest ? rest : TimeSpan.Zero;
 
     /// <summary>

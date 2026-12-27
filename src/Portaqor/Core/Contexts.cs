@@ -191,6 +191,15 @@ public class WorkContext : PortaqorContext
 /// </param>
 public sealed record StepContext(string IdempotencyKey);
 
+/// <summary>The occurrence that started the job, unchanged on every retry.</summary>
+/// <param name="DueAt">The cron occurrence in UTC. Null when staff chose Run now.</param>
+/// <param name="Skipped">Earlier occurrences left out when this run was started.</param>
+public sealed record ScheduleRun(DateTimeOffset? DueAt, int Skipped)
+{
+    /// <summary>True when staff chose Run now.</summary>
+    public bool IsManual => DueAt is null;
+}
+
 /// <summary>Context of a job without a record.</summary>
 public class JobContext : WorkContext
 {
@@ -198,6 +207,9 @@ public class JobContext : WorkContext
     protected internal JobContext() { }
 
     internal JobContext(CallState call) : base(call) { }
+
+    /// <summary>The schedule run for jobs started directly by a schedule. Null for other jobs or jobs stored by older versions.</summary>
+    public virtual ScheduleRun? Schedule => Call.Start.Schedule;
 
     /// <summary>The temporary file of the job. Throws when the job does not declare <c>AcceptsFile</c>.</summary>
     public virtual IncomingFile File => Call.File;

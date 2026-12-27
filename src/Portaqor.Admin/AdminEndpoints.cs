@@ -129,14 +129,16 @@ internal sealed partial class AdminEndpoints(
         headers.ContentSecurityPolicy = ContentSecurityPolicy;
         headers.XContentTypeOptions = "nosniff";
         headers.CacheControl = "no-store";
+        headers["X-Robots-Tag"] = "noindex, nofollow";
         headers["Referrer-Policy"] = "same-origin";
         headers["Cross-Origin-Opener-Policy"] = "same-origin";
+        headers["Cross-Origin-Embedder-Policy"] = "require-corp";
         headers["Cross-Origin-Resource-Policy"] = "same-origin";
         try
         {
             // Before that nobody has looked at the version of the database.
             if (whileStarting || startup.IsReady) await answer(http);
-            else await FailAsync(http, StaffMessages.Unavailable, "Portaqor is still starting. Try again in a moment.");
+            else await FailAsync(http, StaffMessages.Starting, StaffMessages.StartingMessage);
         }
         catch (Exception) when (http.RequestAborted.IsCancellationRequested)
         {
@@ -145,13 +147,13 @@ internal sealed partial class AdminEndpoints(
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable && !http.Response.HasStarted)
         {
             LogUnavailable(logger, http.Request.Path, exception.Message, sites.Primary.Name, Originator(http));
-            await FailAsync(http, StaffMessages.Unavailable, "The database or Dataverse does not answer. Nothing was changed. Try again later.");
+            await FailAsync(http, StaffMessages.Unavailable, "Portaqor could not reach the database or Dataverse. Nothing was changed. Try again later.");
         }
         catch (Exception exception) when (!http.Response.HasStarted)
         {
             var reference = Reference.New();
             LogFailed(logger, http.Request.Path, reference, redactor.Describe(exception), sites.Primary.Name, Originator(http));
-            await FailAsync(http, StaffMessages.Failed(reference), $"Something went wrong. The log has the details under {reference}.");
+            await FailAsync(http, StaffMessages.Failed(reference), $"Check the current status before trying again. Give your administrator reference {reference}.");
         }
     }
 
@@ -186,7 +188,7 @@ internal sealed partial class AdminEndpoints(
     private static Task WriteAsync(HttpContext http, StaffAnswer answer)
     {
         http.Response.StatusCode = answer.Status;
-        return http.Response.WriteAsJsonAsync(new { answer.Message, answer.Next }, JsonSerializerOptions.Web, http.RequestAborted);
+        return http.Response.WriteAsJsonAsync(new { answer.Message, answer.Next, answer.Field }, JsonSerializerOptions.Web, http.RequestAborted);
     }
 
     private static async Task WriteAsync(HttpContext http, StaffAsset asset)
@@ -219,4 +221,5 @@ internal sealed partial class AdminEndpoints(
 /// <param name="Status">HTTP status.</param>
 /// <param name="Message">One or two sentences for the person.</param>
 /// <param name="Next">Page to open afterwards. Null: the same one again.</param>
-internal sealed record StaffAnswer(int Status, string Message, string? Next = null);
+/// <param name="Field">Form field to correct, when the signed-in administrator submitted an invalid value.</param>
+internal sealed record StaffAnswer(int Status, string Message, string? Next = null, string? Field = null);

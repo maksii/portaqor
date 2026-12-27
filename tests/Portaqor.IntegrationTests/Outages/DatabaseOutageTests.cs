@@ -29,7 +29,8 @@ public sealed class DatabaseOutageTests(PostgresFixture postgres)
     public async Task Outages_one_after_another_leave_no_memory_and_no_connections_behind()
     {
         var direct = await Schema.CreateDatabaseAsync(await postgres.ServerAsync());
-        var target = new NpgsqlConnectionStringBuilder(direct);
+        // Let Npgsql prune returned connections during the test. A checked-out connection survives idle pruning.
+        var target = new NpgsqlConnectionStringBuilder(direct) { ConnectionIdleLifetime = 1, ConnectionPruningInterval = 1 };
         await using var cut = new CutConnection(target.Port);
         target.Port = cut.Port;
         var settings = OutageDesk.ManyCalls();
@@ -38,7 +39,8 @@ public sealed class DatabaseOutageTests(PostgresFixture postgres)
         var second = await world.AddInstanceAsync();
         Product[] both = [world.First, second];
         List<(long Heap, long Connections)> after = [];
-        for (var cycle = 1; cycle <= 8; cycle++)
+        const int cycles = 8;
+        for (var cycle = 1; cycle <= cycles; cycle++)
         {
             await using (await world.OpenAsync(Ada, cases: [OfAda], on: second))
             {
@@ -48,8 +50,11 @@ public sealed class DatabaseOutageTests(PostgresFixture postgres)
                 await WorksAsync();
                 cut.IsDown = true;
                 await CallAsync(503);
+                // A slow last recovery makes background work overlap and can leave more idle connections than before.
+                if (cycle == cycles) cut.Delay = TimeSpan.FromMilliseconds(25);
                 cut.IsDown = false;
                 await WorksAsync();
+                cut.Delay = TimeSpan.Zero;
             }
 
             await Eventually.TrueAsync(() => both.All(instance => instance.Services.GetServices<IDependencyHealth>().SelectMany(health => health.Usage)
@@ -58,8 +63,18 @@ public sealed class DatabaseOutageTests(PostgresFixture postgres)
             world.ForgetRecords();
             GC.Collect();
             GC.WaitForPendingFinalizers();
-            after.Add((GC.GetTotalMemory(forceFullCollection: true), await world.ScalarAsync<long>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()")));
-            TestContext.Current.TestOutputHelper!.WriteLine($"Cycle {cycle}: {after[^1].Heap / 1024 / 1024} MB, {after[^1].Connections} connections.");
+            var heap = GC.GetTotalMemory(forceFullCollection: true);
+            // Every client connection except our observer and the two LISTEN sessions
+            // must close. A worker may have opened a new one by the time we count.
+            var backends = await world.ScalarAsync<int[]>("""
+                SELECT ARRAY(SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+                    AND backend_type = 'client backend' AND pid <> pg_backend_pid() AND application_name <> 'Portaqor listener')
+                """);
+            Assert.NotNull(backends);
+            await Eventually.TrueAsync(() => world.ScalarAsync<bool>("SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid = ANY($1))", backends),
+                what: $"all {backends.Length} connections used in cycle {cycle} to leave the pools");
+            after.Add((heap, await world.ScalarAsync<long>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()")));
+            TestContext.Current.TestOutputHelper!.WriteLine($"Cycle {cycle}: {after[^1].Heap / 1024 / 1024} MB, {backends.Length} connections released, {after[^1].Connections} open.");
         }
 
         // The first cycle fills pools and caches, and the first ones can still hold what tests before this one left.

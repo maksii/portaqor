@@ -98,7 +98,9 @@ internal sealed class CheckedRecord : IRecord
     public async Task UpdateAsync(object values, CancellationToken cancellationToken)
     {
         Require(Privilege.Write);
-        var update = await _access.CheckUpdateAsync(_call, _rules, await CurrentAsync(cancellationToken), RowValues.From(values), cancellationToken);
+        var current = await CurrentAsync(cancellationToken);
+        var update = await _access.CheckUpdateAsync(_call, _rules, current, RowValues.From(values), cancellationToken);
+        CheckVersion(current, update.Row);
         // Only lookups that have these values already.
         if (update.Values.Count == 0) return;
         CheckedRow? changed = null;
@@ -139,7 +141,11 @@ internal sealed class CheckedRecord : IRecord
     public async Task DeleteAsync(CancellationToken cancellationToken)
     {
         Require(Privilege.Delete);
-        var row = await _access.CheckDeleteAsync(_call, _rules, await CurrentAsync(cancellationToken), cancellationToken);
+        var current = await CurrentAsync(cancellationToken);
+        var row = await _access.CheckDeleteAsync(_call, _rules, current, cancellationToken);
+        CheckVersion(current, row);
+        // If Dataverse refuses a stale version, the next explicit read must fetch the row again.
+        Volatile.Write(ref _isFresh, 0);
         await _access.ReportingAsync(_call, Table, Id, null, () => _connection.DeleteAsync(_call, row, cancellationToken));
         _call.MarkDeleted(Table, Id);
         _isStale = true;
@@ -152,8 +158,18 @@ internal sealed class CheckedRecord : IRecord
     private async Task LinkAsync(string relationship, Guid id, Func<CallState, CheckedLink, CancellationToken, Task> write, CancellationToken cancellationToken)
     {
         if (!_rules.Links.Any(link => link.Name == relationship)) throw new InvalidOperationException($"{_rules.Label} does not declare the relationship '{relationship}'. Add Links.");
-        var checkedLink = await _access.CheckLinkAsync(_call, _rules, await CurrentAsync(cancellationToken), relationship, id, cancellationToken);
+        var current = await CurrentAsync(cancellationToken);
+        var checkedLink = await _access.CheckLinkAsync(_call, _rules, current, relationship, id, cancellationToken);
+        CheckVersion(current, checkedLink.Row);
         await _access.ReportingAsync(_call, Table, Id, [relationship], () => write(_call, checkedLink, cancellationToken));
+    }
+
+    // A permission check can read a newer row. Only an explicit read by the handler can accept that version.
+    private void CheckVersion(CheckedRow current, CheckedRow checkedRow)
+    {
+        if (current.ETag == checkedRow.ETag) return;
+        Volatile.Write(ref _isFresh, 0);
+        throw new PortaqorException(ErrorCode.Conflict, "The row changed while the call was running.");
     }
 
     /// <summary>A handler cannot do more than the registration says.</summary>

@@ -31,11 +31,13 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
             Assert.DoesNotMatch(InlineCode(), text);
             markup += Regex.Count(text, Regex.Escape("&lt;img src=x onerror=alert(1)&gt;"));
 
+            Assert.Equal("require-corp", response.Headers.GetValues("Cross-Origin-Embedder-Policy").Single());
             var policy = response.Headers.GetValues("Content-Security-Policy").Single();
             Assert.Contains("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'", policy, StringComparison.Ordinal);
             Assert.Contains("frame-ancestors 'none'; require-trusted-types-for 'script'", policy, StringComparison.Ordinal);
             Assert.DoesNotContain("unsafe", policy, StringComparison.Ordinal);
             Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
+            Assert.Equal("noindex, nofollow", response.Headers.GetValues("X-Robots-Tag").Single());
             Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
         }
 
@@ -44,7 +46,7 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
     }
 
     [Theory]
-    [InlineData("/admin", "worker-1", "5,312", "Unavailable", "1,234")]
+    [InlineData("/admin", "worker-1", "5,312", "Unavailable", "1,234", ">API<", ">Worker<")]
     [InlineData("/admin/jobs", "old.type", "FA1K-ED01", "erp", "65%")]
     [InlineData("/admin/jobs/01900000-0000-7000-8000-000000000001", "Row 12 is broken", "load", "approval", "The import stopped at row 12", "https://telemetry.example.test/trace/0af7651916cd43dd8448eb211c80319c?ref=FA1K-ED01")]
     [InlineData("/admin/schedules", "nightly", "0 2 * * *", "Europe/Berlin")]
@@ -93,6 +95,8 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
         await using var site = await StaffSite.StartAsync(postgres);
         await StoredWorld.AddAsync(site.Source);
         var browser = site.Browser();
+        using var signedOut = await browser.GetAsync("/admin/signed-out");
+        Assert.Equal("noindex, nofollow", signedOut.Headers.GetValues("X-Robots-Tag").Single());
         foreach (var session in new[] { null, "", "x", new string('A', 43), Convert.ToBase64String(new byte[64]) })
         {
             if (session is not null) browser.Session = session;
@@ -138,6 +142,9 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
         await CountsAsync("?type=import", 40);
         await CountsAsync($"?contact={StoredWorld.Contact}&state=failed&type=import", 4);
         await CountsAsync("?reference=aaaa+0042", 1);
+        await CountsAsync($"?job={StoredWorld.Id(42)}", 1);
+        await CountsAsync($"?job={StoredWorld.Id(42)}&state=failed", 0);
+        await CountsAsync("?job=bad", 0);
         await CountsAsync("?state=failed&environment=other", 24);
         await CountsAsync("?state=unknown", 0);
         // A mistyped filter must not show the rows of everybody.
@@ -149,6 +156,59 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
             var text = (await browser.OpenAsync($"/admin/jobs{query}")).Text;
             Assert.True(JobLink().Count(text) == count, $"{query}: {JobLink().Count(text)} in place of {count}");
         }
+    }
+
+    [Fact]
+    public async Task A_job_has_its_own_audit_across_references_and_shows_a_lost_lease()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET lease_until = now() - interval '1 minute' WHERE id = $1", StoredWorld.Running);
+        await site.Source.ExecuteAsync("UPDATE portaqor.audit_entry SET job_id = $1 WHERE job_id IS NULL", StoredWorld.Failed);
+        var browser = await site.SignInAsync(StaffSite.Vik);
+
+        var audit = (await browser.OpenAsync($"/admin/audit?job={StoredWorld.Failed}")).Text;
+        Assert.Contains("AVD1-T001", audit, StringComparison.Ordinal);
+        Assert.Contains("FA1K-ED01", audit, StringComparison.Ordinal);
+        var unknown = (await browser.OpenAsync($"/admin/audit?job={StoredWorld.Failed}&unknown=1")).Text;
+        Assert.Contains("FA1K-ED01", unknown, StringComparison.Ordinal);
+        Assert.DoesNotContain("AVD1-T001", unknown, StringComparison.Ordinal);
+        Assert.Contains("No entries match.", (await browser.OpenAsync($"/admin/audit?job={StoredWorld.Running}")).Text, StringComparison.Ordinal);
+        var invalid = (await browser.OpenAsync("/admin/audit?job=bad")).Text;
+        Assert.Contains("Enter the whole ID", invalid, StringComparison.Ordinal);
+        Assert.DoesNotContain("No entries match.", invalid, StringComparison.Ordinal);
+        Assert.DoesNotContain("<table", invalid, StringComparison.Ordinal);
+
+        var job = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Running}")).Text;
+        Assert.Contains("worker-1", job, StringComparison.Ordinal);
+        Assert.Contains("lease has expired", job, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/admin/audit?job={StoredWorld.Running}\"", job, StringComparison.Ordinal);
+        Assert.DoesNotContain("Cancel job", job, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_failed_job_previews_the_final_reason_and_keeps_the_full_text_in_its_timeline()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var address = $"/admin/jobs/{StoredWorld.Failed}";
+        var longReason = new string('X', 199) + "📦 " + StoredWorld.Markup + " end";
+        await site.Source.ExecuteAsync(
+            "UPDATE portaqor.job_timeline SET detail = jsonb_build_object('message', $1::text) WHERE job_id = $2 AND kind = 'failed'",
+            longReason, StoredWorld.Failed);
+        var page = (await browser.OpenAsync(address)).Text;
+        var parts = page.Split("Retry failed job", 2, StringSplitOptions.None);
+        Assert.Equal(2, parts.Length);
+        Assert.Contains(new string('X', 199) + "…", WebUtility.HtmlDecode(parts[0]), StringComparison.Ordinal);
+        Assert.Contains("href=\"#timeline\"", parts[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("<img", page, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(longReason, WebUtility.HtmlDecode(parts[1]), StringComparison.Ordinal);
+
+        await site.Source.ExecuteAsync("DELETE FROM portaqor.job_timeline WHERE job_id = $1 AND kind = 'failed'", StoredWorld.Failed);
+        page = (await browser.OpenAsync(address)).Text;
+        Assert.Contains("No failure reason was recorded.", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("unavailable", page.Split("Retry failed job", 2, StringSplitOptions.None)[0], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -196,6 +256,7 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
             using var response = await browser.GetAsync($"/admin/assets/{name}");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var text = await response.Content.ReadAsStringAsync(Token);
+            if (name == "icon.svg") Assert.Equal(await File.ReadAllTextAsync(Repository.PathOf("docs", "images", "mark.svg"), Token), text);
             // Nothing is loaded from elsewhere, so the page works offline.
             Assert.DoesNotMatch(@"https?://(?!www\.w3\.org/2000/svg)|@import|innerHTML|eval\(", text);
 

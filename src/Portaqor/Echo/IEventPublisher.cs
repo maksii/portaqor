@@ -30,6 +30,8 @@ internal enum PageEventKind
     Changed,
     State,
     Message,
+    Others,
+    Self,
 }
 
 /// <summary>
@@ -38,6 +40,8 @@ internal enum PageEventKind
 internal static class Topics
 {
     public static string Job(SiteRuntime site, Guid jobId) => $"{Of(site)}/job/{jobId:D}";
+
+    public static string Broadcast(SiteRuntime site) => $"{Of(site)}/broadcast";
 
     /// <summary>For messages to one contact.</summary>
     public static string Contact(SiteRuntime site, Guid contactId) => $"{Of(site)}/contact/{contactId:D}";

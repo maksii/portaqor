@@ -24,21 +24,36 @@ public static partial class Copies
     /// <summary>Identifiers that Microsoft gives to every environment, so that both have them from there: the template of the role System Administrator.</summary>
     private static readonly HashSet<string> OfMicrosoft = new(StringComparer.OrdinalIgnoreCase) { "627090ff-40a3-4053-8790-584edc5be201" };
 
-    /// <summary>The Paqvilo checkout or copy, or null.</summary>
-    public static string? FindPaqvilo(string root) =>
-        Environment.GetEnvironmentVariable("PORTAQOR_PAQVILO") is { Length: > 0 } program ? Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(program)))
-        : Repo.Above(root).Select(folder => Path.Combine(folder, ".portaqor", "paqvilo")).FirstOrDefault(folder => File.Exists(Path.Combine(folder, "bin", "paqvilo.mjs")));
+    /// <summary>The package containing the Paqvilo CLI used by the tests, or null.</summary>
+    public static string? FindPaqvilo(string root, string? program = null)
+    {
+        program ??= Environment.GetEnvironmentVariable("PORTAQOR_PAQVILO");
+        if (!string.IsNullOrEmpty(program))
+        {
+            // Test runners can change the working directory to the assembly folder.
+            if (!Path.IsPathRooted(program) && !File.Exists(program)) program = Path.Combine(root, program);
+            return File.Exists(program) ? Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(program))) : null;
+        }
+        return Repo.Above(root).Select(folder => Path.Combine(folder, ".portaqor", "simulator", "node_modules", "paqvilo"))
+            .FirstOrDefault(folder => File.Exists(Path.Combine(folder, "bin", "paqvilo.mjs")));
+    }
+
+    internal static IEnumerable<string> PaqviloFiles(string paqvilo)
+    {
+        // The npm executable in bin is source code. Other bin folders can hold build output.
+        var cli = Path.Combine(paqvilo, "bin", "paqvilo.mjs");
+        return Directory.EnumerateFiles(paqvilo, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+            .Where(file => file == cli || !Repo.IsBuildOutput(Path.GetRelativePath(paqvilo, file)));
+    }
 
     /// <summary>Compares every file of the repository with every file of Paqvilo.</summary>
     public static IReadOnlyList<Finding> Find(string root, IReadOnlyList<string> files, string paqvilo)
     {
-        var theirs = Directory.EnumerateFiles(paqvilo, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
-            .Where(file => !Repo.IsBuildOutput(Path.GetRelativePath(paqvilo, file))).ToList();
         var hashes = new HashSet<string>();
         var blocks = new HashSet<string>();
         var identifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in theirs)
+        foreach (var file in PaqviloFiles(paqvilo))
         {
             var bytes = File.ReadAllBytes(file);
             var text = Text(bytes);
@@ -139,7 +154,7 @@ public sealed partial record PrivateNames(IReadOnlySet<string> Listed, IReadOnly
             derived.UnionWith(Derive(folder, companion.StartsWith("portaqor", StringComparison.OrdinalIgnoreCase) ? Texts() : Notes()));
             sources.Add($"the folder {companion}");
         }
-        // What the public Paqvilo repository says is nobody's secret: common words, and the identifiers that Microsoft gives to everybody.
+        // The public Paqvilo package contains common words and identifiers that Microsoft gives to everybody.
         if (derived.Count > 0 && Copies.FindPaqvilo(root) is { } paqvilo) derived.ExceptWith(Words(paqvilo));
         // The roles of the solution keep their published IDs wherever it is imported, so notes about a real environment repeat them.
         derived.ExceptWith(RoleIds(root));
@@ -195,9 +210,9 @@ public sealed partial record PrivateNames(IReadOnlySet<string> Listed, IReadOnly
     private static HashSet<string> Words(string paqvilo)
     {
         var words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in Directory.EnumerateFiles(paqvilo, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }))
+        foreach (var file in Copies.PaqviloFiles(paqvilo))
         {
-            if (Repo.IsBuildOutput(Path.GetRelativePath(paqvilo, file)) || !Texts().IsMatch(file)) continue;
+            if (!Texts().IsMatch(file)) continue;
             var text = ReadShared(file);
             foreach (var pattern in new[] { Word(), Identifier(), Address() })
                 foreach (Match match in pattern.Matches(text)) words.Add(match.Value);

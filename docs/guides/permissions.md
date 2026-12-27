@@ -1,15 +1,16 @@
 # Permissions
 
-Choose who may call an operation and which rows it reaches, and find out why a call was refused.
+Start with `Rule.Baseline()` when a signed-in contact should have the same row access as their Power Pages web
+roles and table permissions allow. Declare the columns separately. Portaqor doesn't apply portal column permissions.
 
 ## How a call is decided
 
-1. The portal token names the contact. It gives no right by itself.
-2. The contact must be active.
-3. The rule of the operation is asked once for each right that the call needs. The row must pass all of them.
-4. The handler reaches only that row, or for a list the allowed rows, and only declared columns.
+1. Portaqor verifies the [Power Pages ID token](implicit-grant.md) and checks that the contact is active.
+2. The operation's rule must allow each required privilege. For example, changing a lookup also checks the linked rows.
+3. The handler can read or change only the permitted rows and declared columns.
 
-Every registration needs a rule, otherwise the service does not start. If the rule cannot be checked, the call is refused.
+A missing rule prevents startup. An unsupported check denies access. To diagnose a refusal, use the
+[reference from the error response](#why-a-call-was-denied).
 
 ## Rules
 
@@ -17,13 +18,16 @@ Every registration needs a rule, otherwise the service does not start. If the ru
 | --- | --- | --- |
 | Portal permissions | `Rule.Baseline()` | Rows that web roles and table permissions give |
 | Access path | `Rule.Path(name)` | Rows reached from the contact through your tables |
-| Your code | `Rule.Custom<T>()` | What your class answers |
-| Caller | `Rule.Roles(...)`, `Rule.SignedIn()`, `Rule.Systems()` | Contacts with a web role, any contact, systems and schedules |
+| Your code | `Rule.Custom<T>()` | Rows or callers your evaluator allows |
+| Your code with a permission check | `Rule.Advised<T>(rule)` | Your evaluator can keep the original filter, deny access or grant specific rows |
+| Caller | `Rule.Roles(...)`, `Rule.SignedIn()`, `Rule.Systems()` | Contacts with a web role, active signed-in contacts, systems and schedules |
 
-Combine rules with `Rule.All` and `Rule.Any`. A caller rule alone opens **every row** of the table, so combine it with a row
-rule. The `check` command lists open registrations.
+**A caller rule alone opens every row of the table.** Use `Rule.All` to require both a role and a row check.
+Use `Rule.Any` when either grant is sufficient. Run `check` to find open registrations.
 
-Portal permissions, read on a case:
+### Read a case with portal permissions
+
+This operation requires Read on the selected case and exposes only `smp_title`.
 
 ```csharp
 p.Operation<ReadCase, CaseView>("case.read")
@@ -37,7 +41,9 @@ public sealed record ReadCase(Guid CaseId);
 public sealed record CaseView(string Smp_Title);
 ```
 
-Access path, the cases of a branch:
+### Read a case through a branch
+
+Use the [`branch` path](#access-paths) when your own tables describe which accounts a contact manages.
 
 ```csharp
 p.Operation<ReadBranchCase, BranchCase>("case.branch")
@@ -51,7 +57,10 @@ public sealed record ReadBranchCase(Guid CaseId);
 public sealed record BranchCase(string Smp_Title);
 ```
 
-Your own code, here asking another system. It has 5 seconds to answer:
+### Ask another system
+
+This evaluator gives a contract service five seconds to answer. Configure `contracts` as a named service
+and ensure it checks the supplied contact against the requested contract.
 
 ```csharp
 p.Operation<ReadContract, ContractView>("contract.read")
@@ -76,7 +85,9 @@ public sealed class ContractSystem : IAccessEvaluator
 }
 ```
 
-Caller and rows together, for managers only:
+### Require both a role and write access
+
+Only managers who can write this case may close it.
 
 ```csharp
 p.Operation<CloseCase, CaseClosed>("case.close")
@@ -93,11 +104,57 @@ public sealed record CloseCase(Guid CaseId);
 public sealed record CaseClosed;
 ```
 
-See the [reference](../contracts.md#rules) for every rule and [custom rules](../contracts.md#custom-rules).
+### When your application decides
+
+For a Portaqor operation, choose `Rule.Custom<T>()` to make your own decision after token and active-contact checks.
+For your own .NET endpoint, you can [verify a portal identity](../contracts.md#verify-a-portal-identity) and implement all
+authorization there. A valid token alone grants no access.
+
+Use `Rule.Advised<T>(rule)` when you want to see the permission check first. For example, a customer normally reads contracts
+through portal permissions. A separate delegation service can also grant that customer access to one specific contract.
+
+```csharp
+p.Operation<ReadContract, ContractView>("contract.delegated")
+    .OnRecord("smp_contract", input => input.ContractId, Privilege.Read)
+    .Allow(Rule.Advised<DelegatedRead>(Rule.Baseline()))
+    .Reads("smp_number")
+    .ReadOnly()
+    .Handle((context, _, cancel) => context.Record.ReadAsync<ContractView>(cancel));
+
+public sealed record Delegation(bool MayRead);
+
+public sealed class DelegatedRead : IAccessEvaluator
+{
+    public async Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancel)
+    {
+        if (question.Originator.ContactId is not { } contact || question.RecordId is not { } contract
+            || question.Table != "smp_contract" || question.Privilege != Privilege.Read)
+            return AccessAnswer.Deny("Only a single contract read is supported.");
+
+        if (question.Advice is not { Outcome: AdviceOutcome.InsufficientRights, MissingPrivilege: Privilege.Read })
+            return AccessAnswer.FollowRule();
+
+        var grant = await question.Service("contracts").GetFromJsonAsync<Delegation>(
+            $"delegations/{question.Site.Name}/{contact}/{contract}", cancel);
+        return grant?.MayRead == true ? AccessAnswer.AllowOnly(contract) : AccessAnswer.Deny("No delegation.");
+    }
+}
+```
+
+Configure the named `contracts` service for your environment. It must check the site, contact and contract together.
+The page receives the usual `denied` response if both checks refuse. A missing row and a row outside the filter look
+the same. Portaqor still checks that the row exists and limits the handler to declared columns.
+
+Use `FollowRule()` to keep the rule's row filter, including when it gives an empty list. Returning `AllowOnly` instead
+makes your code responsible for those IDs. To require both grants, use `Rule.All` with the two rules.
+
+See the [reference](../contracts.md#rules) for every rule and [optional rule checks](../contracts.md#optional-rule-checks).
 
 ## Access paths
 
-A path is a chain of joins in the settings, from the contact to the row:
+The `branch` path follows the contact's active `smp_access` rows to accounts, includes their descendants and
+allows Read on the matching cases. It grants no writes. The [tutorial](tutorial.md#4-an-access-path) adds role and
+expiry checks.
 
 ```json
 { "Portaqor": { "AccessPaths": { "branch": {
@@ -115,15 +172,18 @@ See [access path settings](../contracts.md#access-paths).
 
 ## The permission model
 
-Set `PermissionModel` for each site to what the portal uses. If it differs, `Rule.Baseline()` refuses.
+Set `PermissionModel` to match the site's authorization model. The site's data model is a separate setting
+that Portaqor detects automatically. If authorization models differ, `Rule.Baseline()` denies access.
 
-- `Standard`: Portaqor applies the web roles and table permissions.
-- `Enhanced` (a Microsoft preview): a row must also pass the record filters that Power Pages generates.
+- `Standard` applies Power Pages [web roles and table permissions](https://learn.microsoft.com/en-us/power-pages/security/table-permissions).
+- [`Enhanced` (Microsoft preview)](https://learn.microsoft.com/en-us/power-pages/security/unify-pages-security-with-dataverse)
+  also requires each row to pass the record filters Power Pages generates.
 
-Web roles assigned to an account do not count, and two active roles with the same name count for nobody. `Custom` access works
-only on an `Enhanced` site, and a query that joins other tables refuses the table.
+Assign roles to contacts. Roles assigned to accounts don't count, and duplicate active role names are ambiguous.
+Power Pages `Custom` table permissions require `Enhanced`. If a Custom permission query joins other tables, Portaqor
+refuses the baseline for that table. This restriction is separate from `Rule.Custom<T>()` in your code.
 
-On an `Enhanced` site, `ActAs` says who asks Dataverse:
+On an `Enhanced` site, choose which identity queries Dataverse with `ActAs`.
 
 | `ActAs` | Choose it when | Author in Dataverse | Protected columns |
 | --- | --- | --- | --- |
@@ -132,11 +192,12 @@ On an `Enhanced` site, `ActAs` says who asks Dataverse:
 
 `PortalUser` needs the role `Portaqor Act For Contacts` on both application users. Its holder can act as any contact.
 
-Power Pages lets every contact read their own contact and account there. `Rule.Baseline()` needs a table permission for them.
+On these sites, Power Pages lets contacts read their own contact and account. For `Rule.Baseline()`, add an
+explicit table permission for each.
 
 ## Table permission rights
 
-What `Rule.Baseline()` needs:
+For `Rule.Baseline()`, grant the rights in the row and linked row columns. On enhanced sites, add the rights in the last column.
 
 | Call | On the row | On the linked row | `Enhanced` also |
 | --- | --- | --- | --- |
@@ -148,9 +209,10 @@ What `Rule.Baseline()` needs:
 | Delete | Delete | | Read |
 | Link or unlink many-to-many | Write, Append To | Append | Read, Append and Append To on both |
 
-A create for which Portaqor fills the lookup to the contact or account counts as one under a parent on an `Enhanced` site.
+On an `Enhanced` site, use the **Create under a parent** row when Portaqor fills a contact or account lookup.
 
-For [files](files.md). A note permission and a row permission that both give Append and Append To are right on every site.
+For [files](files.md), check the record and its note separately. Granting Append and Append To on both covers
+the link requirements for uploads on either model.
 
 | File action | On the record | On the note | `Enhanced` also |
 | --- | --- | --- | --- |
@@ -159,8 +221,8 @@ For [files](files.md). A note permission and a row permission that both give App
 | Replace | Read | Read, Write | |
 | Delete | Read | Read, Delete | |
 
-A note is a child row like any other: with `Standard`, one that your own operation creates or moves on `annotation` needs
-what the table above says for it. With `Enhanced`, a new note needs Append and Append To on both rows, however it is made.
+For `Standard`, operations that create or move `annotation` rows directly follow the first table.
+For `Enhanced`, every new note requires Append and Append To on both rows.
 An [access path](#access-paths) that decides about the record of an upload has to allow `read` and `append`.
 
 A `Parent` permission reaches child rows even if the parent permission has no Read. To hide child rows, change the child
@@ -169,7 +231,7 @@ permission.
 Column permissions of the portal do not apply. List in `Reads` and `Writes` only what the contact may see and change. A
 column that decides access, such as the owner or `parentcustomerid`, needs `ChangesAccess`.
 
-A change of roles or permissions takes up to 60 seconds (`Decisions:MaxAge`).
+Portaqor caches roles and permissions for 60 seconds by default (`Decisions:MaxAge`).
 
 ## Public operations
 
@@ -207,23 +269,25 @@ public sealed record NewCase([property: StringLength(100)] string Title);
 public sealed record CaseCreated(Guid CaseId);
 ```
 
-Deletes, links and actions are not stamped. Pages cannot set these columns, and they must not be used by a permission or an access path. On an `Enhanced` site a stamped new row needs Append and Append To
-on its table. With `PortalUser`, a change needs Append there too, and give the web role Read and Append To on `contact` with
-Self access.
+Portaqor skips stamping for deletes, links and actions. Pages can't set the stamp columns.
+Keep those columns out of permissions and access paths.
+
+On `Enhanced` sites, creating a stamped row requires Append and Append To on its table. With `PortalUser`,
+updates also need Append on that table. Give the web role Read and Append To on `contact` with Self access.
 
 ## Why a call was denied
 
-The page gets only `denied` and a reference, also for a row that does not exist.
+A missing row and a row outside the rule both return `denied` and a reference.
 
-- Production: open the reference on the [staff page](operations.md#the-staff-page).
-- `Development`: send the same request to `/v1/{site}/explain/{operation}`. It runs no handler.
+- In production, look up the reference on the [staff page](operations.md#the-staff-page).
+- In `Development`, send the same request to `/v1/{site}/explain/{operation}`. It skips the handler.
 
 | The reason says | Do this |
 | --- | --- |
-| `No table permission of the contact gives …` | Add the right to a permission of one of the contact's web roles |
+| `No table permission of the contact gives …` | Check the table privileges of the contact's web roles |
 | `No row with this ID fits the rules.` | Check the row's lookup against the access type |
-| `The caller has none of the web roles …` | Assign the role to the contact |
-| `The contact is not active …` | Activate the contact |
+| `The caller has none of the web roles …` | Check the role assignment on the contact |
+| `The contact is not active …` | Confirm whether the contact should still have access before reactivating it |
 | `The baseline is refused: …` | Correct `PermissionModel` |
 | `The contact has no mapped user …` | Sign in to the portal once |
 | `… decides about access …` | Declare `ChangesAccess` |

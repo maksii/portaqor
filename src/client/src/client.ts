@@ -136,13 +136,14 @@ export class Client extends EventTarget {
     const jobs = (topics.jobs ?? []).map(job => (typeof job === 'string' ? this.job(job) : job));
     const scopes = (topics.scopes ?? []).map(({ name, key }): Scope => ({ name: checkName(name), key: String(key) }));
     const key = jobs.find(job => job.key !== undefined)?.key;
-    if (jobs.length + scopes.length === 0) {
+    const messages = topics.messages === true;
+    if (jobs.length + scopes.length === 0 && !messages) {
       throw new PortaqorError('invalid', 'There is nothing to follow.');
     }
-    if ((key !== undefined || this.#visitor) && (key === undefined || jobs.length > 1 || scopes.length > 0)) {
+    if ((key !== undefined || this.#visitor) && (key === undefined || jobs.length > 1 || scopes.length > 0 || messages)) {
       throw new PortaqorError('invalid', 'A visitor follows one job with its key, and nothing else.');
     }
-    return this.#live(key).follow(jobs.map(job => job.id), scopes, handlers);
+    return this.#live(key).follow(jobs.map(job => job.id), scopes, handlers, messages);
   }
 
   /** Ends every call and subscription and removes all listeners. The client cannot be used afterwards. */

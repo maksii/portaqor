@@ -4,22 +4,26 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page.title | escape }} - {{ website.name | escape }}</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/sample.css">
     <script type="module" src="/sample-status.js"></script>
   </head>
   <body data-backend="{{ settings['Sample/BackendUrl'] | escape }}" data-site="{{ settings['Sample/SiteKey'] | escape }}">
     {% include 'Sample header' %}
-    <main>
+    <main id="main" tabindex="-1" class="narrow">
       <h1>Status of a case</h1>
-      <p>You do not need to sign in. You find the number and the postcode in your letter.</p>
-      <form id="status-form">
-        <label>Case number <input name="caseNumber" required maxlength="20" autocomplete="off"></label>
+      <p>Enter the case number and postcode from your letter. No sign-in is required.</p>
+      <form id="status-form" class="panel">
+        <label>Case number <input name="caseNumber" required maxlength="20" autocomplete="off" spellcheck="false"></label>
         <label>Postcode <input name="postcode" required maxlength="12" autocomplete="postal-code"></label>
-        <label>Type the word "person" <input name="captcha" required maxlength="20" autocomplete="off"></label>
-        <button>Show the status</button>
-        <button type="button" id="report">Create a report</button>
+        <label>Type the word "person" <input name="captcha" required maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <div class="actions">
+          <button>Show the status</button>
+          <button type="button" id="report" aria-describedby="report-help">Create a report</button>
+        </div>
+        <p id="report-help" class="muted">A report checks the same status in the background. You can reload this tab while it runs.</p>
+        <p id="message" role="status"></p>
       </form>
-      <p id="message" role="status"></p>
     </main>
   </body>
 </html>

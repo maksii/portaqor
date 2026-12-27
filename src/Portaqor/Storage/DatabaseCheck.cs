@@ -63,16 +63,16 @@ internal sealed class DatabaseCheck(PostgresDatabase database) : IStartupCheck
 
         if (facts.LogsValues)
         {
-            report.Warning("PostgreSQL writes the values of statements into its log, and with them personal data. "
-                + "Set log_parameter_max_length = 0 and log_parameter_max_length_on_error = 0, also for auto_explain and pgaudit.");
+            report.Warning("PostgreSQL may log query parameters that contain personal data. "
+                + "Set log_parameter_max_length = 0 and log_parameter_max_length_on_error = 0. Check parameter logging in auto_explain and pgaudit too.");
         }
 
         if (facts.SynchronousCommit == "off")
-            report.Warning("synchronous_commit is off, so a crash of PostgreSQL loses the last finished work. Portaqor then runs jobs again that had ended.");
+            report.Warning("PostgreSQL synchronous_commit is off. A crash can lose recent changes and cause completed jobs to run again.");
         if (!await AreNotificationsDeliveredAsync(connection, cancellationToken))
         {
-            report.Warning("Notifications of PostgreSQL do not arrive, so changes reach other instances and pages late. "
-                + "Behind a connection pooler set Portaqor:Database:DirectConnectionString.");
+            report.Warning("The PostgreSQL notification check failed. Other instances and pages may receive updates late. "
+                + "If you use a connection pooler, set Portaqor:Database:DirectConnectionString.");
         }
     }
 

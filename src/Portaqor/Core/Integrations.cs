@@ -84,14 +84,39 @@ public sealed class CallerBuilder
     }
 
     /// <summary>
+    /// A webhook for one unbound Dataverse action or custom API. Only declared input parameters reach the handler.
+    /// Match the parameter names exactly with JSON property names. Portaqor builds the event ID from the execution context.
+    /// </summary>
+    /// <param name="name">Last part of the address.</param>
+    /// <param name="message">Exact Dataverse message name, such as <c>smp_RequestReview</c>.</param>
+    /// <param name="ignoreOwnChanges">Skips actions called directly by Portaqor.</param>
+    public EventBuilder<TEvent> DataverseAction<TEvent>(string name, string message, bool ignoreOwnChanges = true) where TEvent : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        var draft = new EventDraft(_draft, name, typeof(TEvent)) { IsDataverse = true, ActionMessage = message, IgnoresOwnChanges = ignoreOwnChanges };
+        _draft.Events.Add(draft);
+        return new(draft);
+    }
+
+    /// <summary>
     /// An event sent by a webhook registered in Dataverse. Portaqor builds the event ID itself. Read the row again in the
     /// handler, because events can be late or out of order.
     /// </summary>
     /// <param name="name">Last part of the address.</param>
     /// <param name="ignoreOwnChanges">Skips changes made directly by Portaqor, so that a handler does not trigger itself.</param>
-    public EventBuilder<DataverseChange> DataverseEvent(string name, bool ignoreOwnChanges = true)
+    public EventBuilder<DataverseChange> DataverseEvent(string name, bool ignoreOwnChanges = true) =>
+        RowEvent(name, null, ignoreOwnChanges);
+
+    /// <summary>A Dataverse webhook limited to changes of a single table, checked before the event is stored.</summary>
+    public EventBuilder<DataverseChange> DataverseTableEvent(string name, string table, bool ignoreOwnChanges = true)
     {
-        var draft = new EventDraft(_draft, name, typeof(DataverseChange)) { IsDataverse = true, IgnoresOwnChanges = ignoreOwnChanges };
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+        return RowEvent(name, table, ignoreOwnChanges);
+    }
+
+    private EventBuilder<DataverseChange> RowEvent(string name, string? table, bool ignoreOwnChanges)
+    {
+        var draft = new EventDraft(_draft, name, typeof(DataverseChange)) { IsDataverse = true, Table = table, IgnoresOwnChanges = ignoreOwnChanges };
         _draft.Events.Add(draft);
         return new(draft);
     }

@@ -8,7 +8,8 @@ set -euo pipefail
 cd -P "$(dirname "$0")/.."
 tag=${1:-}
 # The tag, the files that carry the version and the change log agree, or nothing is built (site/release-version.mjs).
-version=$(node site/release-version.mjs "$tag")
+mkdir -p artifacts
+version=$(node site/release-version.mjs "$tag" artifacts/release-notes.md)
 export CI=true MSYS_NO_PATHCONV=1
 dotnet restore Portaqor.slnx
 dotnet run --project eng/Release -c Release -- packages --strict

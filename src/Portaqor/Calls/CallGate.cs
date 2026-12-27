@@ -1,4 +1,6 @@
 using System.Runtime.ExceptionServices;
+using Portaqor.Storage;
+using Portaqor.Traverse;
 
 namespace Portaqor.Calls;
 
@@ -49,7 +51,10 @@ internal sealed class CallGate
 
     public void Hold()
     {
-        lock (_lock) _held ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_lock)
+        {
+            if (!IsClosed) _held ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
     }
 
     /// <summary>Ends <see cref="Hold"/>.</summary>
@@ -60,10 +65,22 @@ internal sealed class CallGate
         held?.TrySetResult();
     }
 
-    /// <summary>From now on every member throws this exception. The first call wins.</summary>
+    /// <summary>The first reason wins. Only <see cref="Suspend"/> can explain a missing lease afterwards.</summary>
     public void Close(Exception reason)
     {
         Interlocked.CompareExchange(ref _closed, reason, null);
+        Open();
+    }
+
+    /// <summary>
+    /// A confirmed wait explains why renewal could not find the lease. The gate stays closed throughout, and a
+    /// refusal of access keeps its original reason.
+    /// </summary>
+    public void Suspend()
+    {
+        var reason = new JobSuspendedException();
+        if (Interlocked.CompareExchange(ref _closed, reason, null) is JobLostException lost)
+            Interlocked.CompareExchange(ref _closed, reason, lost);
         Open();
     }
 }

@@ -53,6 +53,8 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
     private bool _isStopping;
     private int _beat;
     private int _delivered;
+    private long? _sliceDue;
+    private bool _yielded;
 
     private LiveSettings Limits => settings.Live;
 
@@ -92,8 +94,10 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             var key = (call.Site, OriginatorText.Of(call));
             if (!_receivers.TryGetValue(key, out var receiver)) receiver = new Receiver(call.Site, call.Originator, call.Start.VisitorKeyHash);
             if (receiver.Streams.Count >= Limits.StreamsPerContact) throw Refuse(ErrorCode.Limited, "The caller has too many open streams.");
-            if (receiver.Streams.SelectMany(stream => stream.Topics).Concat(topics).Select(topic => topic.Question).Where(question => question != Question.AboutContact).Distinct().Count()
-                > Limits.TopicsPerContact)
+            // The first tab usually fits even before excluding the contact and repeated questions.
+            if ((receiver.Streams.Count > 0 || topics.Count > Limits.TopicsPerContact)
+                && receiver.Streams.SelectMany(stream => stream.Topics).Concat(topics).Select(topic => topic.Question)
+                    .Where(question => question != Question.AboutContact).Distinct().Count() > Limits.TopicsPerContact)
                 throw Refuse(ErrorCode.Limited, "The caller follows too many topics.");
 
             var now = time.GetTimestamp();
@@ -187,17 +191,21 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
     {
         foreach (var stored in events)
         {
-            LiveStream[]? receivers;
+            LiveStream[] receivers;
             string mark;
             lock (_lock)
             {
                 // Whoever follows the topic from now on gets this event from the database, or sees its effect in the current state.
                 _state = _state! with { Position = stored.Position };
                 mark = _state.Mark;
-                receivers = _topics.TryGetValue(stored.Topic, out var followers) ? [.. followers] : null;
+                if (!_topics.TryGetValue(stored.Topic, out var followers)) continue;
+                receivers = stored.Kind is EventKinds.Others or EventKinds.Self
+                    ? [.. followers.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact
+                        && (stored.Kind == EventKinds.Self ? contact == sender : contact != sender))]
+                    : [.. followers];
             }
 
-            if (receivers is null) continue;
+            if (receivers.Length == 0) continue;
             // The followers of a topic are all of one portal.
             LiveMetrics.Delay.Record(stored.Age.TotalSeconds, LiveMetrics.TagsOf(receivers[0].Receiver.Site));
             if (Frame.Of(stored, mark, logger, redactor) is { } frame) await SendAsync(receivers, frame, cancellationToken);
@@ -292,6 +300,11 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
 
     private void ThrowIfFull(SiteRuntime site, IPAddress? visitor)
     {
+        if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
+        // A busy site must leave places for the others. Below its share no signed-in caller needs a count.
+        var siteLimit = sites.Sites.Count > 1 ? Share(75) : Limits.StreamsPerInstance;
+        if (visitor is null && _streams.Count < siteLimit) return;
+
         var (ofSite, ofVisitors, ofAddress) = (0, 0, 0);
         foreach (var stream in _streams)
         {
@@ -301,9 +314,7 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             if (stream.Visitor.Equals(visitor)) ofAddress++;
         }
 
-        if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
-        // One busy portal must leave places for the others, as with jobs.
-        if (sites.Sites.Count > 1 && ofSite >= Share(75)) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
+        if (ofSite >= siteLimit) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
         if (visitor is null) return;
         if (ofAddress >= Limits.StreamsPerVisitorAddress) throw Refuse(ErrorCode.Limited, "The address of the visitor has too many open streams.");
         if (ofVisitors >= Share(settings.Limits.PublicCapacityPercent)) throw Refuse(ErrorCode.Unavailable, "Visitors have too many open streams.");
@@ -322,7 +333,7 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
             switch (answer.Answer)
             {
                 case ScopeAnswer.Allowed when topic.HeldFrom is not null:
-                    topic.Address = answer.Address;
+                    topic.Addresses = answer.Addresses;
                     (allowed ??= []).Add(topic);
                     break;
                 case ScopeAnswer.Allowed:
@@ -345,7 +356,9 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
 
         var from = allowed.Min(topic => topic.HeldFrom!.Value);
         foreach (var topic in allowed) Follow(stream, topic);
-        Send(stream, CatchUpOf(stream, [.. allowed.Select(topic => topic.Address!)], from, isFirst));
+        // A fresh page has no history to fetch. The queue still needs the safe position.
+        string[] addresses = isFirst && from == _state!.Position ? [] : [.. allowed.SelectMany(topic => topic.Addresses)];
+        Send(stream, CatchUpOf(stream, addresses, from, isFirst));
     }
 
     private void Hold(Receiver receiver)
@@ -382,15 +395,22 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
     private void Follow(LiveStream stream, FollowedTopic topic)
     {
         topic.HeldFrom = null;
-        if (!_topics.TryGetValue(topic.Address!, out var followers)) _topics.Add(topic.Address!, followers = new List<LiveStream>(1));
-        followers.Add(stream);
+        foreach (var address in topic.Addresses)
+        {
+            if (!_topics.TryGetValue(address, out var followers)) _topics.Add(address, followers = new List<LiveStream>(1));
+            followers.Add(stream);
+        }
     }
 
     private void Unfollow(LiveStream stream, FollowedTopic topic)
     {
-        if (topic.Address is null || topic.HeldFrom is not null || !_topics.TryGetValue(topic.Address, out var followers)) return;
-        followers.Remove(stream);
-        if (followers.Count == 0) _topics.Remove(topic.Address);
+        if (topic.HeldFrom is not null) return;
+        foreach (var address in topic.Addresses)
+        {
+            if (!_topics.TryGetValue(address, out var followers)) continue;
+            followers.Remove(stream);
+            if (followers.Count == 0) _topics.Remove(address);
+        }
     }
 
     private static bool IsOpen(IReadOnlyDictionary<Question, TopicAnswer> answers) => answers.Values.Any(answer => answer.Answer is ScopeAnswer.Unknown);
@@ -404,7 +424,29 @@ internal sealed class LiveStreams(PortaqorSettings settings, SiteRegistry sites,
         foreach (var stream in receivers)
         {
             Send(stream, item);
-            if (++_delivered % Slice == 0) await Task.Delay(SlicePause, time, cancellationToken);
+            if (++_delivered < Slice) continue;
+            _delivered = 0;
+
+            // Only the reader sends these slices. A late wake can replace one pause with a yield and shorten
+            // the next pause by up to half. After a longer gap start afresh so idle time never pays for a burst.
+            var now = time.GetTimestamp();
+            var interval = Ticks(SlicePause);
+            var due = (_sliceDue ?? now) + interval;
+            if (now - due >= interval) due = now + interval;
+            _sliceDue = Math.Max(now - interval / 2, due);
+            var wait = time.GetElapsedTime(now, Math.Max(now, due));
+            var minimum = TimeSpan.FromMilliseconds(1);
+            if (!_yielded && wait < minimum)
+            {
+                _yielded = true;
+                await Task.Yield();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            else
+            {
+                _yielded = false;
+                await Task.Delay(wait < minimum ? minimum : wait, time, cancellationToken);
+            }
         }
     }
 

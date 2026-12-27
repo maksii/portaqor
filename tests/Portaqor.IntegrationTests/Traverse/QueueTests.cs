@@ -147,8 +147,8 @@ public sealed class QueueTests(PostgresFixture postgres)
         await lab.WaitForAsync(waiting, "waiting");
         var notices = (Notices)old.Services.GetService(typeof(Notices))!;
         await Eventually.TrueAsync(() => notices.Current.Count(notice => notice.Source == "jobs/unknown") == 2, what: "the notice for staff");
-        Assert.Contains(notices.Current, notice => notice.Text.Contains("order, version 2, of main/customers", StringComparison.Ordinal));
-        Assert.Contains(notices.Current, notice => notice.Text.Contains("gone, version 1, of main/customers", StringComparison.Ordinal));
+        Assert.Contains(notices.Current, notice => notice.Text.Contains("No active instance supports order version 2 on main/customers. 1 job is waiting. Oldest job queued at", StringComparison.Ordinal));
+        Assert.Contains(notices.Current, notice => notice.Text.Contains("No active instance supports gone version 1 on main/customers. 1 job is waiting. Oldest job queued at", StringComparison.Ordinal));
         Assert.Equal(["queued 0 0"], await lab.ListAsync("SELECT state, attempt, failures FROM portaqor.job WHERE id = $1", unknown));
 
         // The upgrade: the new instance starts, then the old one stops. A job that waited goes on in the new version.

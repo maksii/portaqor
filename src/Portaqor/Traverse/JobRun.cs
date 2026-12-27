@@ -19,6 +19,8 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
     private readonly Dictionary<string, int> _waits = new(StringComparer.Ordinal);
     private readonly List<ItemFailure> _failures = [];
     private readonly TaskCompletionSource _suspended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _committingWaits;
+    private TaskCompletionSource? _waitsDone;
     private CallState? _call;
     private ProgressReports? _reports;
     private Task<Dictionary<string, byte[]?>>? _finished;
@@ -41,6 +43,20 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
 
     /// <summary>Ends when the job waits for input. The attempt is then over, whatever the handler does.</summary>
     public Task Suspended => _suspended.Task;
+
+    /// <summary>Waits already sent to PostgreSQL can still explain a missing lease.</summary>
+    public Task PendingWaits
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_committingWaits == 0) return Task.CompletedTask;
+                _waitsDone ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return _waitsDone.Task;
+            }
+        }
+    }
 
     /// <summary>The attempt that would have waited ended the job instead, because its cancellation was requested.</summary>
     public bool EndedCancelled { get; private set; }
@@ -108,8 +124,7 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         string wait;
         lock (_lock) wait = $"{input}#{_waits[input] = _waits.GetValueOrDefault(input) + 1}";
 
-        var isReleased = false;
-        var ended = new List<EndedJob>();
+        string? released = null;
         (byte[] Value, Originator From)? received = null;
         var work = services.Units.Begin(Lease);
         Reports.AddLast(work);
@@ -119,29 +134,57 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         work.Add(
             WorkPhase.Write, JobSql.Wait,
             [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds)],
-            async (reader, token) =>
-            {
-                await EndedJob.ReadInto(ended)(reader, token);
-                isReleased = ended.Count > 0;
-            });
+            async (reader, token) => released = await reader.ReadAsync(token) ? reader.GetString(1) : null);
         work.VerifyWith(async (connection, token) =>
         {
-            isReleased = await OwnedJob.IsReleasedAsync(connection, Lease, token);
-            if (isReleased) await EndedJob.ReadCancelledAsync(connection, Lease, ended, token);
-            return isReleased;
+            // The job may already have resumed or been cancelled by a page. Only this worker's wait counts.
+            released = await ReadWaitAsync(connection, token);
+            return released is not null;
         });
         work.Ring(Hints.Event);
-        await Call.CommitFinalAsync(work);
-        if (isReleased)
+        lock (_lock) _committingWaits++;
+        try
         {
-            EndedCancelled = ended is [{ State: "cancelled" }];
-            Call.Gate.Close(new JobSuspendedException());
-            _suspended.TrySetResult();
+            await Call.CommitFinalAsync(work);
+            if (released is not null)
+            {
+                EndedCancelled = released == "cancelled";
+                Call.Gate.Suspend();
+                _suspended.TrySetResult();
+            }
             Call.Gate.ThrowIfClosed();
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                if (--_committingWaits == 0)
+                {
+                    _waitsDone?.TrySetResult();
+                    _waitsDone = null;
+                }
+            }
         }
 
         var (value, from) = received ?? throw new InvalidOperationException("PostgreSQL gave neither an input nor a wait.");
         return new JobInput<TValue>((TValue)registered.Input.ReadLenient(value, Call.Services), from);
+    }
+
+    private async Task<string?> ReadWaitAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        // A page cancellation has no duration. A sweep writes worker_lost. Neither proves that the wait was committed.
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT kind FROM portaqor.job_timeline
+             WHERE job_id = $1 AND attempt = $2 AND kind IN ('waiting', 'cancelled') AND duration_ms IS NOT NULL
+               AND EXISTS (SELECT 1 FROM portaqor.job_timeline
+                            WHERE job_id = $1 AND attempt = $2 AND kind = 'started' AND detail->>'worker' = $3::uuid::text)
+             ORDER BY seq LIMIT 1
+            """, connection)
+        {
+            Parameters = { DbValue.Of(Lease.JobId), DbValue.Of(Lease.Attempt), DbValue.Of(Lease.InstanceId) },
+        };
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
     public void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures)

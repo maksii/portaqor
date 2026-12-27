@@ -16,6 +16,7 @@ namespace Portaqor.IntegrationTests.PageCalls;
 public sealed class PluginRefusalTests(PostgresFixture postgres)
 {
     private const string Said = "MARKED Closed cases stay as they are.";
+    private const string Secret = "synthetic-dataverse-credential";
     private readonly CaseWorld _cases = new();
 
     private static void Register(PortaqorBuilder p)
@@ -52,7 +53,7 @@ public sealed class PluginRefusalTests(PostgresFixture postgres)
     private Task<Product> StartAsync() => Product.StartAsync(postgres, Register, new ProductOptions { Prepare = _cases.Prepare });
 
     private static void Refuse(Product product, int status = 400, string number = "0x80040265") =>
-        product.Dataverse.Faults.Add(Fault.Error(status, number, Said), request => request is { Table: "smp_case", Method: "PATCH" });
+        product.Dataverse.Faults.Add(Fault.Error(status, number, $"{Said} Authorization: Bearer {Secret}"), request => request is { Table: "smp_case", Method: "PATCH" });
 
     private static async Task<string> StoredAsync(Product product)
     {
@@ -86,6 +87,7 @@ public sealed class PluginRefusalTests(PostgresFixture postgres)
 
         Assert.Equal("400 invalid", answer.Outcome);
         Assert.DoesNotContain("MARKED", answer.Text + job.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(Secret, answer.Text + job.Text, StringComparison.Ordinal);
         await Eventually.PassesAsync(async () => Assert.Equal("failed", await database.ScalarAsync("SELECT state FROM portaqor.job")));
         await Eventually.PassesAsync(async () => Assert.Contains("switch on detailed logging", (string?)await database.ScalarAsync(
             "SELECT reason FROM portaqor.request_problem WHERE reference = $1", new NpgsqlParameter { Value = answer.Reference }) ?? "", StringComparison.Ordinal));
@@ -101,18 +103,54 @@ public sealed class PluginRefusalTests(PostgresFixture postgres)
         product.Services.GetRequiredService<ILogSwitches>().Add(
             unit, new LogSwitch(Guid.CreateVersion7(), LogSwitchKind.Operation, "case.audited.note", null, "test", TimeSpan.FromMinutes(5)));
         await unit.CommitAsync(TestContext.Current.CancellationToken);
+        var detailedReference = "";
         await Eventually.PassesAsync(async () =>
         {
             var again = await RunAsync(product.Site, product.Url, new CrashHost.Note(Case, "y"), PageWorld.NewKey(), "case.audited.note");
+            Assert.Equal("400 invalid", again.Outcome);
             Assert.DoesNotContain("MARKED", again.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain(Secret, again.Text, StringComparison.Ordinal);
             Assert.Contains(product.Logs.Entries, entry => entry.Contains(Said, StringComparison.Ordinal) && entry.Contains(again.Reference, StringComparison.Ordinal));
+            detailedReference = again.Reference;
         });
-        Assert.DoesNotContain("MARKED", await StoredAsync(product), StringComparison.Ordinal);
+
+        // The staff journal flushes in the background. Wait for the same call's completion before looking for leaks.
+        await Eventually.TrueAsync(async () => await database.ScalarAsync(
+            "SELECT EXISTS (SELECT 1 FROM portaqor.log_entry WHERE reference = $1 AND message LIKE '%ended:%0x80040265%')",
+            new NpgsqlParameter { Value = detailedReference }) is true);
+        var stored = await StoredAsync(product);
+        Assert.DoesNotContain("MARKED", stored, StringComparison.Ordinal);
+        Assert.DoesNotContain(Secret, stored + product.Logs, StringComparison.Ordinal);
+        Assert.DoesNotContain(tags, tag => tag.Contains("MARKED", StringComparison.Ordinal) || tag.Contains(Secret, StringComparison.Ordinal));
 
         void Keep(ReadOnlySpan<KeyValuePair<string, object?>> measured)
         {
             foreach (var tag in measured) tags.Enqueue($"{tag.Key}={tag.Value}");
         }
+    }
+
+    [Fact]
+    public async Task Detailed_job_errors_reach_only_the_host_and_omit_credentials()
+    {
+        await using var product = await StartAsync();
+        using var database = new TestDatabase(product.Database);
+        Refuse(product);
+
+        Assert.Equal(0, (await product.RunAsync("log", "detail", "job", "case.later")).Code);
+        await product.Services.GetRequiredService<LogSwitches>().ReadAsync(database.Database, TestContext.Current.CancellationToken);
+
+        var page = await RunAsync(product.Site, product.Url, new CrashHost.Note(Case, "x"), PageWorld.NewKey(), "case.audited.note");
+        Assert.Equal("400 invalid", page.Outcome);
+        Assert.DoesNotContain("MARKED", product.Logs.ToString(), StringComparison.Ordinal);
+
+        var job = await StartJobAsync(product);
+        Assert.True(job.Status is 200 or 202, job.Text);
+        await Eventually.TrueAsync(async () => await database.ScalarAsync(
+            "SELECT EXISTS (SELECT 1 FROM portaqor.log_entry WHERE job_id IS NOT NULL AND message LIKE '%ended:%0x80040265%')") is true);
+        Assert.Contains(Said, product.Logs.ToString(), StringComparison.Ordinal);
+        var stored = await StoredAsync(product);
+        Assert.DoesNotContain("MARKED", page.Text + job.Text + stored, StringComparison.Ordinal);
+        Assert.DoesNotContain(Secret, page.Text + job.Text + stored + product.Logs, StringComparison.Ordinal);
     }
 
     [Fact]

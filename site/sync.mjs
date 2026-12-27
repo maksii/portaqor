@@ -1,4 +1,4 @@
-// Writes what the repository decides into the files that carry it, so that they all say the same: the version and the commit of the simulator.
+// Write the Portaqor and Paqvilo versions into the files that carry them.
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -10,7 +10,7 @@ namespace Portaqor.IntegrationTests.EndToEnd;
 /// <summary>The flows of the service desk on other servers than the usual one: behind a connection pooler, and on the oldest and on a too old PostgreSQL.</summary>
 public sealed class ServerFlowTests(PostgresFixture postgres)
 {
-    private const string SlowNotifications = "Notifications of PostgreSQL do not arrive";
+    private const string SlowNotifications = "The PostgreSQL notification check failed.";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 

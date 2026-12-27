@@ -154,14 +154,25 @@ internal static class Final
                 Line($"| {metric.Name} | {metric.Value:0.###} | {metric.Unit} | {promise} |");
             }
 
-            if (result.Load?.Containers is { Count: > 0 } containers)
+            if (result.LoadByPhase is { Count: > 0 } phases)
             {
                 Line($"");
-                Line($"Containers, mean and most cores, most memory: {string.Join("; ", containers.Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.Key} {c.Value.CpuMean:0.##}/{c.Value.CpuMax:0.##} cores {c.Value.MemoryMaxMb:0} MB")))}.");
+                Line($"| Phase | Samples | Outside cores, mean / peak | Other containers | Disturbed | Containers, mean / peak cores and peak memory |");
+                Line($"| --- | --- | --- | --- | --- | --- |");
+                foreach (var (phase, load) in phases)
+                    Line($"| {phase} | {load.Samples} | {load.OutsideCoresMean} / {load.OutsideCoresMax} | {load.OtherContainers} | {(load.Disturbed ? "yes" : "no")} | {Usage(load)} |");
+            }
+            else if (result.Load?.Containers.Count > 0)
+            {
+                Line($"");
+                Line($"Containers, mean and most cores, most memory: {Usage(result.Load)}.");
             }
         }
 
         return text.ToString();
+
+        static string Usage(MachineLoad load) => string.Join("; ", load.Containers.Select(c => string.Create(CultureInfo.InvariantCulture,
+            $"{c.Key} {c.Value.CpuMean:0.##}/{c.Value.CpuMax:0.##} cores {c.Value.MemoryMaxMb:0} MB")));
 
         static string Word(Verdict? verdict) => verdict switch
         {

@@ -1,33 +1,131 @@
 # Upgrade
 
-Install a later version without downtime, with two or more instances. Read the [change log](../../CHANGELOG.md) first.
+With at least two instances, you can keep serving requests during a rolling upgrade. Read the
+[change log](../../CHANGELOG.md) and [rollback steps](#going-back) before you start. Check [compatibility](#check-compatibility) before deploying new handlers or pages.
 
-1. Get the new packages as in [installation](installation.md#6-your-host), build your host and test it. From source:
+## Upgrade in stages
+
+1. Get the new packages as in [installation](installation.md#6-your-host), build your host and test it.
+   Keep the old packages and page files for rollback. Download each release into an empty folder before
+   verifying it. To build from source, use the tag of the release you want. To test an unreleased change,
+   replace the tag in the checkout command with the commit that contains it. The 1.0.0 release predates
+   migrations 0004 and 0005, job resubmission and site notices.
+
+   Run these commands in the folder that contains `portaqor` and `ServiceDesk`.
 
    ```bash
    git -C portaqor fetch --tags &&
-   git -C portaqor checkout v1.0.0 &&       # the release that you upgrade to
-   version=1.0.0-dev.g$(git -C portaqor rev-parse --short HEAD) &&
+   git -C portaqor checkout v1.1.0-rc.2 &&       # the release that you upgrade to
+   version=1.1.0-rc.2-dev.g$(git -C portaqor rev-parse --short HEAD) &&
    dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
    dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
-   (cd ServiceDesk && dotnet add package Portaqor --version $version && dotnet add package Portaqor.Admin --version $version)
+   (cd portaqor/src/client && npm ci && npm run build) &&
+   (cd ServiceDesk &&
+     dotnet add package Portaqor --version $version --no-restore &&
+     dotnet add package Portaqor.Admin --version $version --no-restore &&
+     dotnet restore)
    ```
 
-2. Note the time for point-in-time recovery, or [make a dump](backup-and-restore.md#back-up).
+   If the sample host already has `Portaqor:Callers:flow` configured, pause the flow and let the old workers
+   finish queued notes. Check interrupted deliveries against existing comments before replaying them. Older
+   workers saved comments without a key. [Add the comment key](../../deploy/power-automate/README.md#the-sample-comment-key)
+   in Dataverse and wait until it is **Active** before starting any new worker. The worker checks the key when
+   it saves a note. A `202` response only confirms that Portaqor stored the event.
+
+   If you receive [incoming events](#incoming-events), check for version 1 jobs and plan how to drain them.
+
+2. Record the current time and time zone for point-in-time recovery, or [make a dump](backup-and-restore.md#back-up).
+   Keep the backup until you have verified the upgrade.
 3. Upgrade the database with the new version and the role that owns the schema. The old version keeps serving.
 
    ```bash
    <new host> upgrade --service-role portaqor_service
    ```
 
-4. Replace the instances one after another. Send traffic to a new one only when its `/health/ready` answers 200.
-5. If the browser client changed, upload the new file, change the pages, then remove the old file.
+4. Run `<new host> check`, then replace one instance at a time. Send traffic to a new one only when
+   `/health/ready` returns 200. Verify a signed-in operation and check Overview for warnings. Confirm
+   that workers recognize the queued job types and versions. Readiness alone cannot tell you whether
+   every Dataverse environment is available.
 
-Stored jobs still run. When a job's input changes, raise its [version](../contracts.md#versions-of-a-job). `check` warns
-about renamed settings. On Azure, follow [the Azure steps](../../deploy/azure/README.md#deploy).
+   Route staff traffic to updated hosts before using [job and schedule controls](operations.md#intervene-in-a-job).
+   Refresh open staff pages. Older hosts can retry a scheduled job while another run is active.
+5. Once all instances have been replaced, resume the sample flow if you paused it. Staff can now
+   [resubmit jobs](jobs.md#retry-or-submit-again).
+6. If the browser client changed, upload the new file under a new URL, then change the pages. A source
+   build puts the script in `portaqor/src/client/dist`. Include the commit in the URL if the version number
+   has stayed the same. Keep the old URL working while cached pages can still request it.
+
+## Check compatibility
+
+New workers resume version 1 [catch-up jobs](integrations.md#catch-up) from their saved steps. New catch-ups
+use version 2 with separate saved steps for full and incremental reads. When your own job's input changes,
+raise its [version](../contracts.md#versions-of-a-job). `check` warns about renamed settings.
+On Azure, follow [the Azure steps](../../deploy/azure/README.md#deploy).
+
+Before enabling handlers that call `SendToOthersAsync`, `SendToSelfAsync` or `BroadcastAsync`, upgrade every API
+instance and register the same [message types](../contracts.md#live-updates) on each. Older instances skip these
+events. All three arrive through the existing `onMessage` callback. Update the browser client before using
+`follow({ messages: true }, …)` or passing `onMessage` to `job.finished`.
+
+Update any callers of the sample `case.tag` and `case.delete` operations to send the
+[version they read](../contracts.md#editing-and-deleting-a-case). Avoid these calls while mixing old and new
+hosts. Only the new handlers enforce the version check.
+
+Keep sending `{}` to the sample `account.list` operation while mixing hosts. Version 1.0.0 returns only
+the first 100 accounts and rejects the `search` and `page` fields. Enable [account search and paging](../contracts.md#editing-and-deleting-a-case)
+in the case and order forms after updating every host.
+
+### Incoming events
+
+New [incoming event](../contracts.md#incoming-calls) jobs record the kind of registration in the job
+version. Versions 2 through 5 identify ordinary events, Dataverse row events, single-table events and
+unbound actions respectively. A worker denies a job if the kind, table or action has changed. Use a new
+event name for a different registration and keep the old one until its jobs finish.
+
+**Before replacing workers**, run `<old host> work list`. To see the versions and include failed jobs
+you may need to retry, run this read-only query in the Portaqor database.
+
+```sql
+SELECT environment, site, job_type, job_version, state, released, count(*) AS jobs
+FROM portaqor.job
+WHERE starts_with(job_type, 'hook:') AND (finished_at IS NULL OR state = 'failed')
+GROUP BY environment, site, job_type, job_version, state, released
+ORDER BY environment, site, job_type, job_version, state, released;
+```
+
+Version 1 did not record the kind. Pause affected senders or route their traffic exclusively to upgraded
+receivers with unchanged registrations. Keep an original worker running until the query shows no unfinished
+version 1 jobs for those registrations. While paused, only [released groups](backup-and-restore.md#after-a-restore) can run.
+Review failures and external effects before retrying. Check again before stopping the last original worker.
+
+- A new worker leaves version 1 jobs for Dataverse registrations queued. If they are still waiting, bring
+  back a worker with the original code and registrations to finish them.
+- An unchanged ordinary registration can still run version 1 jobs. An ID beginning with three GUIDs
+  separated and followed by `|` could also belong to a Dataverse webhook. The job fails without running
+  the handler. Verify which registration received it, stop the other workers for that queue and use
+  [Retry failed job](operations.md#intervene-in-a-job) with the original worker. If you cannot verify the
+  registration, leave the job stopped. Repeating the HTTP delivery with the same ID returns the original
+  reference while the event key is retained.
 
 ## Going back
 
-Deploy the previous version the same way. If you uploaded a newer browser client, put the old file back first. If the
-service says that it is too old for the database, [restore](backup-and-restore.md#restore) the database from before the
-upgrade. Work done since then is lost.
+Pause new senders and restore the previous pages and client first. Before stopping the new workers, run
+`<new host> work list` to find unfinished jobs. Let them finish, including the incoming event and any job it
+started. For example, check both `hook:reviews:order.review` and `order.review`. A worker that does not
+recognize a type or version leaves it queued. Before returning to 1.0.0, let version 2 catch-up jobs
+(`catchup:<name>`) finish or they will wait for a worker that supports version 2.
+
+Stop sending incoming events to the new receivers. If they accepted no new events, you can return to the
+original registrations immediately. Otherwise use the [query above](#incoming-events) and keep a new worker
+until versions 2 through 5 finish. Older workers leave those jobs queued even if released while paused.
+If you have already rolled back, restore a matching new worker to drain them. Keep the stored versions intact.
+
+Pause the sample flow again and drain `hook:flow:case.note`. Reconcile interrupted steps with the comments
+in Dataverse before retrying. The old worker creates a comment without checking the new key, so replaying a
+saved note can duplicate it.
+
+Keep migrations 0004 and 0005 in place when rolling back to 1.0.0. Older staff pages hide replacement links.
+Check for replacements and active runs before allowing staff to retry jobs.
+
+Replace the instances one at a time. If the service says that it is too old for the database,
+[restore](backup-and-restore.md#restore) the database from before the upgrade. Work done since then is lost.

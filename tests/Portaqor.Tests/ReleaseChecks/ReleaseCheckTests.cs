@@ -30,6 +30,35 @@ public sealed class ReleaseCheckTests : IDisposable
     }
 
     [Fact]
+    public void The_npm_entry_point_in_bin_is_checked_for_copies()
+    {
+        const string package = "repo/.portaqor/simulator/node_modules/paqvilo";
+        var code = $"console.log('{new string('x', 120)}');";
+        Write($"{package}/bin/paqvilo.mjs", code);
+        Write("repo/tests/cli.mjs", code);
+
+        var directory = Path.GetFullPath(Folder(package));
+        Assert.Equal(directory, Copies.FindPaqvilo(Folder("repo/tests"), ""));
+        var found = Assert.Single(Copies.Find(Folder("repo"), ["tests/cli.mjs"], directory));
+        Assert.Equal("tests/cli.mjs", found.File);
+        Assert.Contains("whole file", found.What, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_explicit_Paqvilo_path_never_falls_back_to_the_default_package()
+    {
+        const string program = "other/bin/paqvilo.mjs";
+        Write("repo/.portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs", "");
+        Write($"repo/{program}", "");
+        var root = Folder("repo");
+        var expected = Path.Combine(root, "other");
+        Assert.Equal(expected, Copies.FindPaqvilo(root, program));
+        Assert.Equal(expected, Copies.FindPaqvilo(root, Path.Combine(root, program)));
+        Assert.Equal(expected, Copies.FindPaqvilo(root, Path.GetRelativePath(Environment.CurrentDirectory, Path.Combine(root, program))));
+        Assert.Null(Copies.FindPaqvilo(root, "missing/bin/paqvilo.mjs"));
+    }
+
+    [Fact]
     public void The_repository_holds_no_private_name()
     {
         var names = PrivateNames.Load(Repository.Root);
@@ -372,6 +401,97 @@ public sealed class ReleaseCheckTests : IDisposable
         Assert.Equal([2, 2, 2], found.Select(finding => finding.Line));
     }
 
+    [Fact]
+    public void Package_copies_keep_the_commit_without_guessing_a_branch_when_a_reference_moves()
+    {
+        const string url = "https://github.com/example/thing.git";
+        Git("repo");
+        var root = Folder("repo");
+        var detached = Folder("detached");
+        Write("repo/source.txt", "first");
+        Commit(root);
+        Repo.Run("git", ["remote", "add", "origin", url], root).Success();
+        Repo.Run("git", ["worktree", "add", "--detach", "-q", detached, "HEAD"], root).Success();
+        var commit = Packages.CleanCommit(detached);
+        Assert.NotNull(commit);
+
+        var first = Packages.CopySource(detached, Folder("first"), "unused", commit);
+        Write("repo/source.txt", "second");
+        Commit(root);
+        var second = Packages.CopySource(detached, Folder("second"), "unused", commit);
+        var moved = Packages.CopySource(root, Folder("moved"), "unused", commit);
+
+        Assert.Equal(commit, first.Commit);
+        Assert.Equal(first, second);
+        Assert.Equal(first, moved);
+        foreach (var copy in new[] { Folder("first"), Folder("second"), Folder("moved") })
+        {
+            Assert.Equal("first", File.ReadAllText(Path.Combine(copy, "source.txt")));
+            Assert.Empty(Repo.Run("git", ["branch", "--show-current"], copy).Success().Trim());
+            Assert.Equal(url, Repo.Run("git", ["remote", "get-url", "origin"], copy).Success().Trim());
+        }
+    }
+
+    [Fact]
+    public void Packaging_keeps_new_source_even_when_the_developer_hides_untracked_files_in_status()
+    {
+        Git("repo");
+        var root = Folder("repo");
+        Write("repo/source.txt", "first");
+        Commit(root);
+        Repo.Run("git", ["config", "status.showUntrackedFiles", "no"], root).Success();
+        Write("repo/new.txt", "new source");
+
+        var commit = Packages.CleanCommit(root);
+        Assert.Null(commit);
+        Packages.CopySource(root, Folder("copy"), "https://github.com/example/thing.git", commit);
+
+        Assert.Equal("new source", File.ReadAllText(Folder("copy/new.txt")));
+    }
+
+    [Theory]
+    [InlineData("https://example:invented@github.com/example/thing.git?test=unused#part", true, "thing")]
+    [InlineData("git@github.com:example/thing.git", false, "thing")]
+    [InlineData("ssh://git@github.com/example/thing.git", true, "thing")]
+    [InlineData("https://github.com.example.invalid/example/other.git", false, "fallback")]
+    public void Package_sources_keep_only_the_public_repository_address(string remote, bool clean, string repository)
+    {
+        Git("repo");
+        var root = Folder("repo");
+        Write("repo/source.txt", "first");
+        if (clean) Commit(root);
+        Repo.Run("git", ["remote", "add", "origin", remote], root).Success();
+
+        const string fallback = "https://example:invented@github.com/example/fallback.git";
+        Packages.CopySource(root, Folder("copy"), fallback, Packages.CleanCommit(root));
+
+        Assert.Equal($"https://github.com/example/{repository}.git", Repo.Run("git", ["config", "--get", "remote.origin.url"], Folder("copy")).Success().Trim());
+        Assert.Equal(remote, Repo.Run("git", ["config", "--get", "remote.origin.url"], root).Success().Trim());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Packaging_an_uncommitted_file_keeps_it_in_both_rehearsals(bool hasCommit)
+    {
+        Git("repo");
+        var root = Folder("repo");
+        if (hasCommit)
+        {
+            Write("repo/source.txt", "first");
+            Commit(root);
+        }
+        Write("repo/source.txt", "uncommitted");
+        var commit = Packages.CleanCommit(root);
+        Assert.Null(commit);
+
+        var first = Packages.CopySource(root, Folder("first"), "https://github.com/example/thing.git", commit);
+        var second = Packages.CopySource(root, Folder("second"), "https://github.com/example/thing.git", commit);
+
+        Assert.Equal(first, second);
+        Assert.Equal("uncommitted", File.ReadAllText(Folder("first/source.txt")));
+    }
+
     /// <summary>NuGet.org and npmjs.com show a packed README, and nothing that its relative links lead to is beside it there.</summary>
     [Fact]
     public void A_packed_readme_links_to_the_release_tag_and_a_relative_link_fails_the_package_check()
@@ -420,6 +540,12 @@ public sealed class ReleaseCheckTests : IDisposable
     {
         Directory.CreateDirectory(Folder(relative));
         Repo.Run("git", ["init", "-q"], Folder(relative)).Success();
+    }
+
+    private static void Commit(string root)
+    {
+        Repo.Run("git", ["add", "source.txt"], root).Success();
+        Repo.Run("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "source"], root).Success();
     }
 
     private void Nuspec(string id, string license) =>

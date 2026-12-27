@@ -170,19 +170,19 @@ namespace Portaqor.Performance
             foreach (var image in azure ? [] : new[] { "mcr.microsoft.com/dotnet/aspnet:11.0", settings["postgres"], "grafana/k6" })
                 versions[image] = (await Command.DockerAsync(cancellationToken, "image", "inspect", "--format", "{{.Id}}", image)).Trim();
 
-            MachineLoad? load;
             Flush? flush;
             await using (var containers = await Containers.StartAsync(settings, name, run, folder, cancellationToken))
             {
                 await scenario.Run(containers, settings, report);
                 foreach (var (key, value) in containers.Versions) versions[key] = value;
-                (load, flush) = (containers.Load, containers.Flush);
+                flush = containers.Flush;
             }
 
             var result = new Result
             {
                 Scenario = scenario.Name, Time = started, Commit = commit, Lab = azure ? "azure" : null, Dirty = dirty, Machine = machine, Versions = versions, Settings = settings.All,
-                SlowOnPurpose = settings.Slow, Load = load, Flush = flush, Metrics = report.Metrics,
+                SlowOnPurpose = settings.Slow, Load = report.Load, Flush = flush, Metrics = report.Metrics,
+                LoadByPhase = !azure && report.LoadByPhase.Count > 0 ? report.LoadByPhase : null,
             };
             var file = Path.Combine(root, "artifacts", "performance", $"{run}-{scenario.Name}.json");
             result.Write(file);

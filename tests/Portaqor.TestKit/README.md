@@ -62,6 +62,6 @@ public sealed class JobTests(PostgresFixture postgres)
 | `PORTAQOR_TESTS_NO_SKIP=1` | Without Docker, Node.js or Paqvilo a test fails instead of being skipped |
 | `PORTAQOR_TESTS_NAME` | Goes into container names, `pq-<name>-...` |
 | `PORTAQOR_TEST_POSTGRES=16-alpine` | Another PostgreSQL than the newest |
-| `PORTAQOR_PAQVILO` | Path of `bin/paqvilo.mjs`. Default: the copy in `.portaqor/paqvilo` of [Get it](../../docs/guides/paqvilo.md#get-it) |
+| `PORTAQOR_PAQVILO` | Overrides the [installed CLI](../../docs/guides/paqvilo.md#get-it) path `.portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs` |
 
 For crash tests use `PostgresServer.StartAsync(name, durable: true)`, so a killed server keeps what it confirmed.

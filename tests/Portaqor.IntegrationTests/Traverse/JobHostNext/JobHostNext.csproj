@@ -8,5 +8,6 @@
     <Compile Include="../JobHost/Program.cs" />
     <ProjectReference Include="../../../../src/Portaqor/Portaqor.csproj" />
     <Compile Include="../../EndToEnd/ServiceDesk.cs" />
+    <Compile Include="../../../../samples/Sample.Host/Orders/CloseOrders.cs" />
   </ItemGroup>
 </Project>

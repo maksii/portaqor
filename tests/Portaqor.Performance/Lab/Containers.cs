@@ -57,8 +57,6 @@ internal sealed partial class Containers : IAsyncDisposable
 
     public Dictionary<string, string> Versions { get; } = new(StringComparer.Ordinal);
 
-    public MachineLoad? Load { get; private set; }
-
     public Flush? Flush { get; private set; }
 
     public static async Task<Containers> StartAsync(Settings settings, string name, string run, string folder, CancellationToken cancellationToken)
@@ -414,7 +412,8 @@ internal sealed partial class Containers : IAsyncDisposable
     /// Runs the load of a measurement: the counters of Dataverse start at zero, the machine is watched, and the flushes of PostgreSQL are counted.
     /// It adds the values that every scenario has: Dataverse requests, and cores and memory of the instances and PostgreSQL.
     /// </summary>
-    public async Task MeasureAsync(Report report, Func<Task> load, string prefix = "")
+    /// <returns>The same Dataverse counters for scenarios that need the breakdown.</returns>
+    public async Task<JsonNode> MeasureAsync(Report report, Func<Task> load, string prefix = "")
     {
         const string Wal = "SELECT coalesce(sum(fsyncs), 0), coalesce(sum(fsync_time), 0) FROM pg_stat_io WHERE object = 'wal'";
         await DataverseAsync(HttpMethod.Post, "reset");
@@ -443,21 +442,10 @@ internal sealed partial class Containers : IAsyncDisposable
         var after = (await SqlAsync(Wal)).Split('|').Select(text => double.Parse(text, CultureInfo.InvariantCulture)).ToArray();
         var syncs = after[0] - before[0];
         Flush = new Flush(_fdatasync, syncs > 0 ? Math.Round((after[1] - before[1]) / syncs, 3) : null, (long)syncs);
-        // With several measurements in one scenario, the worst disturbance counts.
-        Load = Load is null || machine.OutsideCoresMean > Load.OutsideCoresMean
-            ? machine with { Disturbed = machine.Disturbed || (Load?.Disturbed ?? false) }
-            : Load with { Disturbed = Load.Disturbed || machine.Disturbed };
-
         // Counted over the whole load, so two runs with the same settings compare.
         report.Add(new Metric($"{prefix}dataverse.requests", stats["requests"]!.GetValue<double>(), "requests", Better.Lower, Slack: 20));
-        var hosts = machine.Containers.Where(entry => entry.Key.StartsWith("host-", StringComparison.Ordinal)).Select(entry => entry.Value).ToList();
-        if (hosts.Count > 0)
-        {
-            report.Add(new Metric($"{prefix}host.cpu", Math.Round(hosts.Sum(use => use.CpuMean), 2), "cores", Better.Lower, Slack: 0.2));
-            report.Add(new Metric($"{prefix}host.memory.max", hosts.Max(use => use.MemoryMaxMb), "MB", Better.Lower, Slack: 100));
-        }
-
-        if (machine.Containers.TryGetValue("postgres", out var postgres)) report.Add(new Metric($"{prefix}postgres.cpu", postgres.CpuMean, "cores", Better.Lower, Slack: 0.2));
+        report.RecordLoad(prefix, machine);
+        return stats;
     }
 
     // ------------------------------------------------------------------------------------------------ docker

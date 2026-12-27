@@ -107,6 +107,30 @@ public sealed class ProductProcessTests
     }
 
     [Fact]
+    public async Task Cleaning_up_a_killed_host_preserves_the_replacement_startup_error()
+    {
+        var error = await Assert.ThrowsAsync<Xunit.Sdk.FailException>(async () =>
+        {
+            await using var original = await ProductProcess.StartAsync(Host);
+            await original.KillAsync();
+            await original.DisposeAsync();
+            await using var replacement = await ProductProcess.StartAsync(Host, new Dictionary<string, string?> { ["Sample:Fail"] = "true" }, name: "replacement");
+        });
+        Assert.Contains("replacement ended", error.Message, StringComparison.Ordinal);
+        Assert.Contains("The sample was told to fail.", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_host_that_answers_but_never_becomes_ready_releases_its_port()
+    {
+        var port = FreePort.Next();
+        var error = await Assert.ThrowsAsync<Xunit.Sdk.FailException>(() =>
+            ProductProcess.StartAsync(Host, ready: "/missing", port: port, within: TimeSpan.FromSeconds(5)));
+        Assert.Contains("Last answer: 404", error.Message, StringComparison.Ordinal);
+        Assert.True(FreePort.IsFree(port));
+    }
+
+    [Fact]
     public async Task A_host_that_cannot_start_reports_its_output()
     {
         var error = await Assert.ThrowsAnyAsync<Exception>(() => ProductProcess.StartAsync(Host, new Dictionary<string, string?> { ["Sample:Fail"] = "true" }));

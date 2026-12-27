@@ -8,6 +8,9 @@ namespace Portaqor.Echo;
 /// <summary>One row of the table <c>event</c>.</summary>
 internal sealed record StoredEvent(EventPosition Position, string Topic, string Kind, string? Subject, long? Revision, byte[]? Payload)
 {
+    /// <summary>For live delivery of messages to other contacts. Replay filters them in the query before counting rows.</summary>
+    public Guid? ContactId { get; init; }
+
     /// <summary>From the commit to the moment it was read, by the clock of the database.</summary>
     public TimeSpan Age { get; init; }
 }
@@ -54,7 +57,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
 
     // Only rows below every running transaction: nothing can appear behind them later, in whatever order the transactions end.
     private const string Next = """
-        SELECT tx, seq, topic, kind, subject, revision, payload, clock_timestamp() - created_at
+        SELECT tx, seq, topic, kind, subject, revision, payload, clock_timestamp() - created_at, contact_id
           FROM portaqor.event
          WHERE (tx, seq) > ($1, $2) AND tx < (SELECT pg_snapshot_xmin(pg_current_snapshot()))
          ORDER BY tx, seq
@@ -63,14 +66,16 @@ internal sealed class EventStore(IDatabase database) : IDisposable
 
     // What is beyond the bound never leaves the database: the content is left out from there on, and the last column says so.
     private const string Missed = """
-        SELECT tx, seq, topic, kind, subject, revision, CASE WHEN total <= $7 THEN payload END, age, total <= $7
+        SELECT tx, seq, topic, kind, subject, revision, CASE WHEN total <= $7 THEN payload END, age, contact_id, total <= $7
           FROM (
-            SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, e.payload, clock_timestamp() - e.created_at AS age,
+            SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, e.payload, e.contact_id, clock_timestamp() - e.created_at AS age,
                    sum(coalesce(octet_length(e.payload::text), 0)) OVER (ORDER BY e.tx, e.seq) AS total
               FROM unnest($1::text[]) AS t (topic)
              CROSS JOIN LATERAL (
                 SELECT * FROM portaqor.event x
                  WHERE x.topic = t.topic AND (x.tx, x.seq) > ($2, $3) AND (x.tx, x.seq) <= ($4, $5)
+                   AND (x.kind <> 'others' OR x.contact_id <> $8)
+                   AND (x.kind <> 'self' OR x.contact_id = $8)
                  ORDER BY x.tx, x.seq LIMIT $6 + 1) e
              ORDER BY e.tx, e.seq
              LIMIT $6 + 1) missed
@@ -132,7 +137,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
     /// What a page missed between two positions on its topics. Null when that cannot be told completely: the first position is too old, was never
     /// given out, or more than <see cref="Most"/> events or <see cref="MostBytes"/> bytes of content follow it. Without a database it throws <see cref="ErrorCode.Unavailable"/>.
     /// </summary>
-    public async Task<IReadOnlyList<StoredEvent>?> ReadMissedAsync(string[] topics, EventPosition after, EventPosition upTo, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<StoredEvent>?> ReadMissedAsync(string[] topics, EventPosition after, EventPosition upTo, Guid? contactId, CancellationToken cancellationToken)
     {
         await _places.WaitAsync(cancellationToken);
         try
@@ -145,7 +150,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                 Parameters =
                 {
                     Parameters.Texts(topics), Parameters.Transaction(after.Transaction), Parameters.Number(after.Number),
-                    Parameters.Transaction(upTo.Transaction), Parameters.Number(upTo.Number), Parameters.Number(Most), Parameters.Number(MostBytes),
+                    Parameters.Transaction(upTo.Transaction), Parameters.Number(upTo.Number), Parameters.Number(Most), Parameters.Number(MostBytes), Parameters.Id(contactId),
                 },
             });
             batch.BatchCommands.Add(new NpgsqlBatchCommand(IsComplete)
@@ -157,7 +162,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
             var fits = true;
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (reader.GetBoolean(8)) events.Add(Read(reader));
+                if (reader.GetBoolean(9)) events.Add(Read(reader));
                 else fits = false;
             }
 
@@ -201,5 +206,6 @@ internal sealed class EventStore(IDatabase database) : IDisposable
         reader.IsDBNull(6) ? null : reader.GetFieldValue<byte[]>(6))
     {
         Age = reader.GetFieldValue<TimeSpan>(7),
+        ContactId = reader.IsDBNull(8) ? null : reader.GetGuid(8),
     };
 }

@@ -8,37 +8,44 @@ rights and data.
 
 ## Get it
 
-You need Git, and either Docker with Compose or Node.js 26.13.1 or later in the 26.x line. In your copy of Portaqor:
+For the [complete sample](try.md), Docker Compose pulls the published Mirage image and builds the browser client.
+To run the simulator separately, prepare the client from the Portaqor repository root in Bash (Git Bash on Windows).
 
 ```bash
-git clone -c core.longpaths=true --branch 1.0.0 https://github.com/maksii/paqvilo .portaqor/paqvilo
-git -C .portaqor/paqvilo checkout be508dcc931b23d096f02c769551ca4c693170f4
-(cd src/client && npm ci && npm run build)    # the browser client, which the sample pages load
+(cd src/client && npm ci && npm run build)
 ```
 
-Without Node.js, set `SAMPLE_CLIENT` to a folder with the `portaqor-client-<version>.js` of a release.
+Without Node.js, set `SAMPLE_CLIENT` to the folder containing `portaqor-client-<version>.js` from a release instead.
+
+To run **Mirage outside Docker**, use Node.js 26.13.1 or later in the 26.x line. From the repository root,
+install `paqvilo@1.0.0` from npm with the project's lockfile.
+
+```bash
+bash eng/install-paqvilo.sh
+```
 
 ## Start
 
-Run the commands of this page in `samples/environment`.
+Run the following commands in `samples/environment`.
 
-**In Docker.** The build needs the internet, the rest does not:
+**In Docker.** Compose pulls the slim image for your platform by digest on first use.
 
 ```bash
-docker build -t pq-paqvilo:1.0.0-local --build-arg VARIANT=slim ../../.portaqor/paqvilo
 docker compose -f compose.mirage.yml up -d --wait     # a few seconds, then everything answers
 docker compose -f compose.mirage.yml logs -f mirage   # what it writes
 docker compose -f compose.mirage.yml down -v          # stop, and forget the data and keys
 ```
 
-**Without Docker:**
+**Without Docker.** Stop Mirage with Ctrl+C.
 
 ```bash
-(cd ../../.portaqor/paqvilo && npm ci --omit=dev --ignore-scripts --force)  # once
-node mirage/start.mjs --paqvilo ../../.portaqor/paqvilo/bin/paqvilo.mjs     # stop with Ctrl+C
+node mirage/start.mjs --paqvilo ../../.portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs
 ```
 
-It is ready at this line. Then open <http://127.0.0.1:8101/>; always use `127.0.0.1`, not `localhost`.
+When you see the line below, open the [simulated customer portal][local-portal] at `http://127.0.0.1:8101/`.
+Use `127.0.0.1` throughout. The simulator expects that exact address.
+
+[local-portal]: http://127.0.0.1:8101/
 
 ```text
 {"ready":true,"environment":"…/.portaqor/environment/81/environment.json","control":"http://127.0.0.1:8105"}
@@ -136,11 +143,13 @@ To change people, tables, permissions or rows, copy `samples/environment` into y
 
 ## Use it in a test
 
-Start with `--ports auto`, wait for the ready line and use the control address. This test uses
-[xunit.v3](https://xunit.net); `SAMPLE_FOLDER` names your `samples/environment` and `SAMPLE_PAQVILO` your `bin/paqvilo.mjs`:
+Start with `--ports auto`, wait for the ready line and use the control address. For this [xunit.v3](https://xunit.net)
+test, set `SAMPLE_FOLDER` and `SAMPLE_PAQVILO` to absolute paths from the repository root.
 
 ```bash
-dotnet new console -o SampleTests && cd SampleTests &&
+export SAMPLE_FOLDER="$PWD/samples/environment"
+export SAMPLE_PAQVILO="$PWD/.portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs"
+dotnet new console -o ../SampleTests && cd ../SampleTests &&
 dotnet add package xunit.v3
 ```
 
@@ -201,22 +210,16 @@ Run it with `dotnet test`. Share one environment between the tests that only rea
 
 ## In CI
 
-The steps of GitHub Actions, with the commit of Paqvilo pinned:
+On a Linux GitHub Actions runner, add these steps after checking out Portaqor.
 
 ```yaml
 - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
   with:
     node-version: 26
-- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-  with:
-    repository: maksii/paqvilo
-    ref: be508dcc931b23d096f02c769551ca4c693170f4   # a commit of its branch 1.0.0
-    path: .portaqor/paqvilo
-    persist-credentials: false
-# --force: Paqvilo names the one Node.js and npm of its developers; the lock file still decides what is installed.
-- run: cd .portaqor/paqvilo && npm ci --omit=dev --ignore-scripts --force
+- run: bash eng/install-paqvilo.sh
+- run: cd src/client && npm ci --ignore-scripts && npm run build
 - run: |
-    node samples/environment/mirage/start.mjs --paqvilo .portaqor/paqvilo/bin/paqvilo.mjs > mirage.log &
+    node samples/environment/mirage/start.mjs --paqvilo .portaqor/simulator/node_modules/paqvilo/bin/paqvilo.mjs > mirage.log &
     timeout 120 sh -c 'until node samples/environment/mirage/start.mjs --check; do sleep 2; done'
 ```
 

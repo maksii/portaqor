@@ -1,15 +1,17 @@
 # Cost
 
-Portaqor is free under the [MIT license](../../LICENSE). You pay for what it runs on.
+Portaqor has no license fee under the [MIT license](../../LICENSE). To estimate the cost of running it,
+start with a representative week of traffic. Measure peak usage as well as totals.
 
 | Cost | Depends on |
 | --- | --- |
-| Power Pages capacity | Visitors and contacts |
+| Power Pages capacity | Signed-in contacts and anonymous visitors |
 | Dataverse | Storage and [request limits](https://learn.microsoft.com/power-apps/developer/data-platform/api-limits) |
-| Instances | Size and number, running all the time |
+| Instances | CPU, memory, number of instances and hours running |
 | PostgreSQL | Size, storage, backups, high availability |
 | Logs and traces | Volume and retention |
 | Network | Data sent to portals and other systems |
 
-Run one week with your own load and estimate from it. For Azure,
-[enter these quantities](../../deploy/azure/README.md#estimate-the-cost) into the price calculator.
+Include idle hours, backup retention and the extra [instances](operations.md#instances) needed to handle
+a failure. For Azure, use the [deployment estimate](../../deploy/azure/README.md#estimate-the-cost) to
+find the corresponding inputs in the pricing calculator.

@@ -53,6 +53,7 @@ jobs:
           retention-days: 7
           path: |
             artifacts/packages
+            artifacts/release-notes.md
             artifacts/sbom/image.cdx.json
             artifacts/image.tar
 
@@ -125,6 +126,7 @@ jobs:
         with:
           cosign-release: v3.1.7
       - run: |
+          test -s release-notes.md
           cp sbom/image.cdx.json "packages/image-${GITHUB_REF_NAME#v}.cdx.json"
           cd packages
           sha256sum -- * > ../SHA256SUMS
@@ -139,9 +141,10 @@ jobs:
           cd packages
           for file in *; do cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"; done
           # A version with a suffix, such as v1.2.3-rc.1, is a pre-release.
-          case $GITHUB_REF_NAME in *-*) kind=--prerelease;; *) kind=--latest;; esac
-          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag "$kind" --title "$GITHUB_REF_NAME" \
-            --notes "Image: \`$IMAGE\`. Verify every file and the image before use, as eng/README.md of this tag says."
+          case $GITHUB_REF_NAME in *-*) kind=(--prerelease --latest=false);; *) kind=(--latest);; esac
+          printf '\nSample host image `%s`\n' "$IMAGE" >> ../release-notes.md
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" --title "$GITHUB_REF_NAME" \
+            --notes-file ../release-notes.md
 
   # The website of this tag. A release that the token of a workflow makes starts no workflow by itself. The rights are the ones that the job of
   # site.yml that deploys needs; this workflow gives nothing else to it.

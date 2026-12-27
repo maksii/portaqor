@@ -6,20 +6,30 @@ namespace Portaqor.Traverse;
 /// <summary>What a rule needs to know about a job and what a page may see. Both come in one round trip, so check the rule before anything leaves.</summary>
 internal sealed record StoredJob
 {
-    /// <remarks>
-    /// $1 is how long a visitor's key opens a finished job. The text of a <see cref="PermanentJobException"/> is the only text of an exception that a
-    /// page sees, so it has a name of its own in the timeline.
-    /// </remarks>
-    private const string Columns = """
+    private const int AccessColumnCount = 13;
+
+    /// <summary>$1 is how long a visitor's key opens a finished job.</summary>
+    private const string AccessColumns = """
         id, site, job_type, job_version, originator_kind, contact_id, originator_name, public_key_hash, record_table, record_id,
-        state, revision, percent, step, progress, result, item_failures, wait_name, wait_deadline, error_code, reference,
-        finished_at IS NOT NULL AS finished, coalesce(finished_at < now() - $1, false) AS key_ended,
+        state, finished_at IS NOT NULL AS finished, coalesce(finished_at < now() - $1, false) AS key_ended
+        """;
+
+    /// <summary>
+    /// Only a page read or list needs the progress, result and timeline. The text of a <see cref="PermanentJobException"/> is the only text
+    /// of an exception that a page sees, so it has a name of its own in the timeline.
+    /// </summary>
+    private const string Columns = $"""
+        {AccessColumns}, revision, percent, step, progress, result, item_failures, wait_name, wait_deadline, error_code, reference,
         CASE WHEN state = 'failed' THEN
-            (SELECT t.detail->>'message' FROM portaqor.job_timeline t WHERE t.job_id = job.id ORDER BY t.seq DESC LIMIT 1) END AS message
+            (SELECT t.detail->>'message' FROM portaqor.job_timeline t WHERE t.job_id = job.id AND t.kind <> 'resubmitted' ORDER BY t.seq DESC LIMIT 1) END AS message
         """;
 
     /// <summary>$2 job IDs, $3 environment.</summary>
-    public const string ById = $"SELECT {Columns} FROM portaqor.job WHERE id = ANY ($2::uuid[]) AND environment = $3";
+    private const string FromIds = "FROM portaqor.job WHERE id = ANY ($2::uuid[]) AND environment = $3";
+
+    public const string ById = $"SELECT {Columns} {FromIds}";
+
+    public const string ForAccess = $"SELECT {AccessColumns} {FromIds}";
 
     /// <summary>
     /// $2 environment, $3 site, $4 contact. Unfinished jobs and those of the last day, newest first. It reads at most 50 finished ones, however
@@ -61,13 +71,13 @@ internal sealed record StoredJob
 
     public required bool IsFinished { get; init; }
 
-    /// <summary>What a page may see. Members without a value are left out.</summary>
+    /// <summary>What a page may see. Undefined for access checks.</summary>
     public required JsonElement Wire { get; init; }
 
     public static StoredJob Read(NpgsqlDataReader reader)
     {
         var state = reader.GetString(10);
-        var isFinished = reader.GetBoolean(21);
+        var isFinished = reader.GetBoolean(11);
         return new StoredJob
         {
             Id = reader.GetGuid(0),
@@ -76,11 +86,11 @@ internal sealed record StoredJob
             Version = reader.GetInt32(3),
             Originator = ReadOriginator(reader, 4),
             VisitorKeyHash = reader.Get<byte[]>(7),
-            KeyEnded = reader.GetBoolean(22),
+            KeyEnded = reader.GetBoolean(12),
             Record = reader.Get<string>(8) is { } table ? new RowReference(table, reader.GetGuid(9)) : null,
             State = state,
             IsFinished = isFinished,
-            Wire = WriteWire(reader, state, isFinished),
+            Wire = reader.FieldCount > AccessColumnCount ? WriteWire(reader, state, isFinished) : default,
         };
     }
 
@@ -106,18 +116,18 @@ internal sealed record StoredJob
             writer.WriteString("id", reader.GetGuid(0));
             writer.WriteString("type", reader.GetString(2));
             writer.WriteString("state", state);
-            writer.WriteNumber("version", reader.GetInt32(11));
-            if (!reader.IsDBNull(12)) writer.WriteNumber("percent", reader.GetInt16(12));
-            Text("step", 13);
-            Json("data", 14);
-            Json("result", 15);
-            Json("failures", 16);
-            Text("waitingFor", 17);
-            if (!reader.IsDBNull(18)) writer.WriteString("deadline", reader.GetFieldValue<DateTimeOffset>(18));
+            writer.WriteNumber("version", reader.GetInt32(13));
+            if (!reader.IsDBNull(14)) writer.WriteNumber("percent", reader.GetInt16(14));
+            Text("step", 15);
+            Json("data", 16);
+            Json("result", 17);
+            Json("failures", 18);
+            Text("waitingFor", 19);
+            if (!reader.IsDBNull(20)) writer.WriteString("deadline", reader.GetFieldValue<DateTimeOffset>(20));
             // The code of an attempt that is repeated would look like an end.
-            if (isFinished) Text("code", 19);
+            if (isFinished) Text("code", 21);
             Text("message", 23);
-            writer.WriteString("reference", reader.GetString(20));
+            writer.WriteString("reference", reader.GetString(22));
             writer.WriteEndObject();
 
             void Text(string name, int ordinal)

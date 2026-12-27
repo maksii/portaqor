@@ -102,6 +102,19 @@ public sealed class CallStateTests
     }
 
     [Fact]
+    public async Task A_confirmed_wait_does_not_replace_an_access_refusal_or_let_a_held_request_through()
+    {
+        var gate = new CallGate();
+        gate.Hold();
+        var request = gate.PassAsync(Token).AsTask();
+        var refusal = new PortaqorException(ErrorCode.Denied, "Access ended.");
+        gate.Close(refusal);
+        gate.Suspend();
+        Assert.Same(refusal, await Assert.ThrowsAsync<PortaqorException>(() => request));
+        Assert.Same(refusal, Assert.Throws<PortaqorException>(gate.ThrowIfClosed));
+    }
+
+    [Fact]
     public async Task A_check_does_not_wait_at_the_gate_that_it_opens()
     {
         var call = Create();

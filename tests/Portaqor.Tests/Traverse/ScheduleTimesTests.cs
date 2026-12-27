@@ -52,6 +52,16 @@ public sealed class ScheduleTimesTests
     }
 
     [Fact]
+    public void A_late_occurrence_can_be_queued_until_the_grace_period_ends()
+    {
+        var schedule = Schedule("0 * * * *") with { Grace = TimeSpan.FromMinutes(20) };
+        var first = Utc("2027-05-05T10:00");
+        var latest = first.AddHours(2);
+        Assert.Equal(new ScheduleTimes(latest, latest.AddHours(1), true, 2), ScheduleTimes.Of(schedule, first, latest + schedule.Grace));
+        Assert.Equal(new ScheduleTimes(latest, latest.AddHours(1), false, 3), ScheduleTimes.Of(schedule, first, (latest + schedule.Grace).AddTicks(1)));
+    }
+
+    [Fact]
     public void A_schedule_can_have_no_next_time()
     {
         // 30 February.

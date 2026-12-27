@@ -120,7 +120,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
                                      OR strpos(scope_key, $2::uuid::text) > 0)
         """,
         "DELETE FROM portaqor.webhook_delivery WHERE environment = $1 AND contact_id = $2",
-        "UPDATE portaqor.incoming_event SET contact_id = NULL WHERE environment = $1 AND contact_id = $2",
+        // The Dataverse event ID contains the row ID. The key hash alone is enough to recognize a repeated delivery.
+        "UPDATE portaqor.incoming_event SET contact_id = NULL, event_id = 'erased' WHERE environment = $1 AND contact_id = $2",
         """
         DELETE FROM portaqor.request_problem
          WHERE environment = $1 AND (contact_id = $2 OR record_table = 'contact' AND record_id = $2)

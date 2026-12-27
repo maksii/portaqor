@@ -9,6 +9,7 @@
 //   GREEDY_RATE  reads a second of one single contact
 //   PAYLOAD      characters of a message
 //   WARM         seconds at the start of the signed-in load that are not measured, in the same process and on the same connections
+//   OVERLOAD     count refusal statuses and transport errors during the normal and overloaded phases
 //   VUS_READY    callers that exist before the load begins, instead of a quarter of the rate
 //   VUS_MOST     the most callers of an arrival rate, instead of twice the rate
 //   PUBLIC_OP    the operation of the visitors: lookup (default), or hello, which needs no Dataverse
@@ -39,9 +40,20 @@ for (const entry of mix) trends[`op_${entry.op}`] = new Trend(`op_${entry.op}`, 
 for (const name of ['errors', 'public_errors', 'greedy_errors', 'price_errors', 'saved', 'measured', 'cold', 'cold_failed', 'refused_bare']) counters[name] = new Counter(name);
 const warm = Number(__ENV.WARM || 0);
 const cold = new Trend('cold_ok', true);
-// What a signed-in call that neither succeeded nor was refused answered. 0: no answer within 30 s.
+// 0 means no HTTP response, including a reset or timeout.
 const statuses = [0, 400, 401, 403, 409, 500, 502, 504];
 for (const status of statuses) counters[`status_${status}`] = new Counter(`status_${status}`);
+const overload = __ENV.OVERLOAD === 'true';
+if (overload) {
+  for (const status of [413, 415, 422, 429, 503, 'other']) counters[`status_${status}`] = new Counter(`status_${status}`);
+  // k6 error codes for HTTP timeout and TCP errors. Never retain the error text.
+  for (const code of [1000, 1050, 1200, 1201, 1202, 1210, 1211, 1212, 1213, 1220, 'other']) counters[`transport_${code}`] = new Counter(`transport_${code}`);
+  counters.transport_eaddrnotavail = new Counter('transport_eaddrnotavail');
+}
+if (warm) {
+  for (const status of [...statuses, 413, 415, 422, 429, 503, 'other']) counters[`cold_status_${status}`] = new Counter(`cold_status_${status}`);
+  counters.cold_refused_bare = new Counter('cold_refused_bare');
+}
 for (let i = 0; i < bins; i++) {
   trends[`bin_ok_${i}`] = new Trend(`bin_ok_${i}`, true);
   counters[`bin_bad_${i}`] = new Counter(`bin_bad_${i}`);
@@ -114,7 +126,11 @@ export function signed() {
   if (isCold) {
     counters.cold.add(1);
     if (status === 200) cold.add(time);
-    else counters.cold_failed.add(1);
+    else {
+      counters.cold_failed.add(1);
+      (counters[`cold_status_${status}`] ?? counters.cold_status_other).add(1);
+      if ((status === 429 || status === 503) && !response.headers['Retry-After']) counters.cold_refused_bare.add(1);
+    }
     return;
   }
   if (warm) counters.measured.add(1);
@@ -126,12 +142,18 @@ export function signed() {
     if (header !== undefined) added.add(Number(header));
   } else if (status === 429 || status === 503) {
     trends.refused.add(time);
+    if (overload) counters[`status_${status}`].add(1);
     if (!response.headers['Retry-After']) counters.refused_bare.add(1);
     // As the browser client does, a little apart from each other.
     if (__ENV.PATIENT === 'true') sleep(Number(response.headers['Retry-After'] || 1) * (1 + Math.random() / 4));
   } else {
     counters.errors.add(1);
-    if (statuses.includes(status)) counters[`status_${status}`].add(1);
+    (counters[`status_${status}`] ?? counters.status_other)?.add(1);
+    if (overload && status === 0) {
+      // k6 groups several dial errors under 1213. Count the Linux address error separately.
+      if (response.error?.includes('cannot assign requested address')) counters.transport_eaddrnotavail.add(1);
+      else (counters[`transport_${response.error_code}`] ?? counters.transport_other).add(1);
+    }
     if (status === 0 && __ENV.PATIENT === 'true') sleep(1 + Math.random());
   }
 

@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using Portaqor.Performance;
 using Portaqor.Performance.Lab;
 using Portaqor.TestKit;
 
@@ -99,6 +101,105 @@ public sealed class JudgementTests
     [InlineData(5, 8, 20, true)]
     public void Disturbed_is_more_than_a_third_of_the_cores_outside_the_containers(double outside, double lab, int cores, bool disturbed) =>
         Assert.Equal(disturbed, MachineLoad.IsDisturbed(outside, lab, cores));
+
+    [Fact]
+    public void A_bare_control_measures_the_busy_server_separately_from_the_idle_product()
+    {
+        var report = new Report();
+        report.RecordLoad("over.", new MachineLoad(1, 2, 0, false, 60, new Dictionary<string, ContainerUse>
+        {
+            ["host-1"] = new(0.01, 0.02, 80),
+            ["bare"] = new(0.49, 0.51, 350),
+            ["postgres"] = new(0.03, 0.05, 90),
+        }));
+
+        var measured = report.Metrics.ToDictionary(metric => metric.Name, StringComparer.Ordinal);
+        Assert.Equal(0.01, measured["over.host.cpu"].Value);
+        Assert.Equal(80, measured["over.host.memory.max"].Value);
+        Assert.Equal(0.03, measured["over.postgres.cpu"].Value);
+        Assert.Equal(0.49, measured["over.bare.cpu"].Value);
+        Assert.Equal(350, measured["over.bare.memory.max"].Value);
+
+        var current = Run() with { Metrics = report.Metrics };
+        var earlier = current with { Metrics = [.. report.Metrics.Where(metric => !metric.Name.StartsWith("over.bare.", StringComparison.Ordinal))] };
+        Assert.Equal(Verdict.Pass, Judgement.Judge(current, earlier).Verdict);
+        Assert.Equal(Verdict.Fail, Judgement.Judge(earlier, current).Verdict);
+    }
+
+    [Theory]
+    [InlineData(0, 5, 10)]
+    [InlineData(-1, 5, 10, "open.timeouts")]
+    [InlineData(5, -1, 10, "cycle2.open.timeouts")]
+    [InlineData(5, 10, -1, "cycle3.open.timeouts")]
+    public void Every_stream_opening_must_finish_even_if_all_streams_are_ready_later(double first, double second, double third, string? missed = null)
+    {
+        var report = new Report();
+        StreamScenarios.RecordOpening(report, 1, first);
+        StreamScenarios.RecordOpening(report, 2, second);
+        StreamScenarios.RecordOpening(report, 3, third);
+        var ready = new Metric("streams.ready", 5000, "streams", Better.Higher, Target: 5000);
+        report.Add(ready);
+        var current = Run() with { Metrics = report.Metrics };
+        var earlier = current with { Metrics = [new Metric("open.seconds", 5, "s", Better.None), ready] };
+        var (verdict, findings) = Judgement.Judge(current, earlier);
+
+        Assert.Equal(missed is null ? Verdict.Pass : Verdict.Fail, verdict);
+        Assert.Equal(verdict, Judgement.Judge(current, null).Verdict);
+        if (missed is not null) Assert.StartsWith($"MISSED  {missed}", Assert.Single(findings), StringComparison.Ordinal);
+        var measured = report.Metrics.ToDictionary(metric => metric.Name, StringComparer.Ordinal);
+        Assert.Equal(first, measured["open.seconds"].Value);
+        Assert.Equal(second, measured["cycle2.open.seconds"].Value);
+        Assert.Equal(third, measured["cycle3.open.seconds"].Value);
+        Assert.Equal(3, measured.Values.Count(metric => metric.Name.EndsWith(".timeouts", StringComparison.Ordinal) && metric.Target == 0));
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(85, true)]
+    public void A_stream_recovery_timeout_fails_even_against_a_run_that_only_measured_time(double back, bool recovered)
+    {
+        var report = new Report();
+        StreamScenarios.RecordRecovery(report, back, JsonNode.Parse("""{"publishFailed":3,"refused":24,"failures":7}""")!);
+        var current = Run() with { Metrics = report.Metrics };
+        var earlier = current with { Metrics = [new Metric("lost.back", 85, "s", Better.Lower, Slack: 10)] };
+        var (verdict, findings) = Judgement.Judge(current, earlier);
+
+        Assert.Equal(recovered ? Verdict.Pass : Verdict.Fail, verdict);
+        Assert.Equal(verdict, Judgement.Judge(current, null).Verdict);
+        if (!recovered) Assert.StartsWith("MISSED  lost.timeouts", Assert.Single(findings), StringComparison.Ordinal);
+        var measured = report.Metrics.ToDictionary(metric => metric.Name, StringComparer.Ordinal);
+        Assert.Equal(earlier.Metrics[0] with { Value = back }, measured["lost.back"]);
+        Assert.Equal(new Metric("lost.publishFailed", 3, "calls", Better.None), measured["lost.publishFailed"]);
+        Assert.Equal(new Metric("lost.refused", 24, "answers", Better.None), measured["lost.refused"]);
+        Assert.Equal(new Metric("lost.failures", 7, "attempts", Better.None), measured["lost.failures"]);
+    }
+
+    [Fact]
+    public void A_disturbed_phase_with_less_outside_work_survives_the_round_trip()
+    {
+        var report = new Report();
+        var calibration = new MachineLoad(2, 3, 1, false, 10, new Dictionary<string, ContainerUse> { ["k6"] = new(1, 2, 100) });
+        var overload = new MachineLoad(1, 4, 0, true, 60, new Dictionary<string, ContainerUse> { ["k6"] = new(18, 19, 6000) });
+        report.RecordLoad("capacity.", calibration);
+        report.RecordLoad("over.", overload);
+        var file = Path.Combine(Directory.CreateTempSubdirectory("portaqor-perf-").FullName, "result.json");
+        try
+        {
+            (Run() with { Load = report.Load, LoadByPhase = report.LoadByPhase }).Write(file);
+            var result = Result.Read(file);
+            Assert.True(result.Load!.Disturbed);
+            Assert.Equal(2, result.Load.OutsideCoresMean);
+            Assert.False(result.LoadByPhase!["capacity"].Disturbed);
+            Assert.True(result.LoadByPhase["over"].Disturbed);
+            Assert.Equal(60, result.LoadByPhase["over"].Samples);
+            Assert.Equal(overload.Containers["k6"], result.LoadByPhase["over"].Containers["k6"]);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+        }
+    }
 
     [Fact]
     public void A_stored_result_reads_back_as_it_was()

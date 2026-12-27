@@ -142,6 +142,28 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
         Assert.Single(receiver.Requests);
     }
 
+    [Fact]
+    public async Task A_queued_event_cannot_run_on_a_site_removed_from_the_caller()
+    {
+        string database;
+        await using (var paused = await StartAsync(new() { ["Portaqor:Paused"] = "true" }, sites: ["partners"]))
+        {
+            database = paused.Product.Database;
+            Assert.Equal(HttpStatusCode.Accepted, (await SendAsync(paused, "e-1")).Status);
+            Assert.Equal("queued", await paused.ScalarAsync<string>("SELECT state FROM portaqor.job"));
+        }
+
+        await using var world = await StartAsync(database: database, sites: ["customers"]);
+        Assert.Equal(HttpStatusCode.Accepted, (await SendAsync(world, "e-2")).Status);
+        await Eventually.PassesAsync(async () =>
+            Assert.Equal(2L, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE finished_at IS NOT NULL")));
+
+        Assert.Equal("denied", await world.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE site = 'partners'"));
+        Assert.Equal("succeeded", await world.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE site = 'customers'"));
+        var run = Assert.Single(_runs);
+        Assert.Equal(("e-2", "customers", "customers"), (run.EventId, run.Site, run.Sites));
+    }
+
     private static Task<Answer> SendAsync(RiftWorld world, string id) => world.SendAsync("erp", "order.changed", $$"""{"number":"A-1","eventId":"{{id}}","lines":4711}""", ("X-Key", Key));
 
     private Task<RiftWorld> StartAsync(Dictionary<string, string?>? settings = null, string? database = null, string[]? sites = null)

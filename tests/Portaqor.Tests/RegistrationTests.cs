@@ -36,6 +36,14 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void An_unknown_right_stops_startup_even_next_to_a_known_right()
+    {
+        var problem = TestModel.OneProblem(p => p.Operation<CaseInput, None>("bad").OnRecord("smp_case", input => input.CaseId, Privilege.Read | (Privilege)64)
+            .Allow(Rule.Baseline()).Handle(NothingFor));
+        Assert.Contains("unknown privilege", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Every_kind_without_a_rule_stops_startup()
     {
         var problems = TestModel.Create(p =>
@@ -327,6 +335,23 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Fresh_submission_is_opt_in_and_cannot_reuse_a_file_or_public_authorization()
+    {
+        var jobs = TestModel.Valid(p =>
+        {
+            p.Job<None, None>("normal").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(Nothing);
+            p.Job<None, None>("fresh").WithoutRecord("test").Allow(Rule.SignedIn()).Resubmittable().Handle(Nothing);
+        }).Jobs;
+        Assert.False(jobs["normal"].Resubmittable);
+        Assert.True(jobs["fresh"].Resubmittable);
+        Assert.Contains("Resubmittable", TestModel.OneProblem(p =>
+            p.Job<None, None>("visitor").WithoutRecord("test").Allow(Rule.Custom<Evaluator>()).StartableByPages().Public(Limits, _ => "x")
+                .Resubmittable().Handle(Nothing)), StringComparison.Ordinal);
+        Assert.Contains("Resubmittable", TestModel.OneProblem(p =>
+            p.Job<None, None>("with-file").WithoutRecord("test").Allow(Rule.SignedIn()).AcceptsFile(1, ".txt").Resubmittable().Handle(Nothing)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_schedule_is_checked_with_its_job()
     {
         static void Job(PortaqorBuilder p, Rule rule) => p.Job<Approval, None>("job").WithoutRecord("r").Allow(rule).AtMost(2).Handle((_, _, _) => Task.FromResult(None.Value));
@@ -340,6 +365,13 @@ public sealed class RegistrationTests
 
         Assert.Contains("Rule.Systems()", TestModel.OneProblem(p => { Job(p, Rule.SignedIn()); p.Schedule("n", "0 3 * * *", "UTC").Starts("job", new Approval(true)); }), StringComparison.Ordinal);
         Assert.Contains("cron", TestModel.OneProblem(p => { Job(p, Rule.Systems()); p.Schedule("n", "0 3 * *", "UTC").Starts("job", new Approval(true)); }), StringComparison.Ordinal);
+        Assert.Contains("MissedRuns", TestModel.OneProblem(p => { Job(p, Rule.Systems()); p.Schedule("n", "0 3 * * *", "UTC").Starts("job", new Approval(true)).MissedRuns((Missed)99); }), StringComparison.Ordinal);
+        Assert.Contains("StartWithin", TestModel.OneProblem(p => { Job(p, Rule.Systems()); p.Schedule("n", "0 3 * * *", "UTC").Starts("job", new Approval(true)).StartWithin(TimeSpan.Zero); }), StringComparison.Ordinal);
+        Assert.Contains("StartWithin", TestModel.OneProblem(p =>
+        {
+            Job(p, Rule.Systems());
+            p.Schedule("n", "0 3 * * *", "UTC").Starts("job", new Approval(true)).StartWithin(TimeSpan.FromMinutes(1)).MissedRuns(Missed.RunOnce);
+        }), StringComparison.Ordinal);
         Assert.Contains("time zone", TestModel.OneProblem(p => { Job(p, Rule.Systems()); p.Schedule("n", "0 3 * * *", "Kyiv").Starts("job", new Approval(true)); }), StringComparison.Ordinal);
         Assert.Contains("does not fit", TestModel.OneProblem(p => { Job(p, Rule.Systems()); p.Schedule("n", "0 3 * * *", "UTC").Starts("job", None.Value); }), StringComparison.Ordinal);
         Assert.Contains("OnSites is required", TestModel.OneProblem(p => { Job(p, Rule.Systems()); p.Schedule("n", "0 3 * * *", "UTC").Starts("job", new Approval(true)); }, TestModel.Named()), StringComparison.Ordinal);
@@ -385,6 +417,34 @@ public sealed class RegistrationTests
         Assert.Contains("exactly one of EventId", TestModel.OneProblem(p => Register(p, e => e.EventId(_ => "1").EventIdHeader("x-id")), null, key), StringComparison.Ordinal);
         var registrations = TestModel.Valid(p => Register(p, e => e.EventIdHeader("x-id")), null, key);
         Assert.Equal("hook:erp:changed", registrations.Callers["erp"].Events["changed"].JobType);
+    }
+
+    [Fact]
+    public void A_default_literal_still_selects_the_boolean_argument_of_dataverse_event()
+    {
+        var registrations = TestModel.Valid(p =>
+            p.Caller("rows", CallerSignIn.ApiKey("x-key")).DataverseEvent("event", default).Handle((_, _, _) => Task.CompletedTask),
+            null, ("Portaqor:Callers:rows:KeyHashes:0", "sha256:" + new string('a', 64)));
+
+        var definition = registrations.Callers["rows"].Events["event"];
+        Assert.False(definition.IgnoresOwnChanges);
+        Assert.Null(definition.Table);
+        // Existing integrations can still find this method by name alone.
+        Assert.NotNull(typeof(CallerBuilder).GetMethod(nameof(CallerBuilder.DataverseEvent)));
+    }
+
+    [Fact]
+    public void A_dataverse_action_names_one_message_and_its_inputs_and_owns_the_event_id()
+    {
+        (string, string?)[] settings = [("Portaqor:Callers:actions:KeyHashes:0", "sha256:" + new string('a', 64))];
+        static CallerBuilder Caller(PortaqorBuilder p) => p.Caller("actions", CallerSignIn.ApiKey("x-key"));
+
+        Assert.Contains("Dataverse message name", TestModel.OneProblem(p =>
+            Caller(p).DataverseAction<Approval>("review", "*").Handle((_, _, _) => Task.CompletedTask), null, settings), StringComparison.Ordinal);
+        Assert.Contains("declared input parameters", TestModel.OneProblem(p =>
+            Caller(p).DataverseAction<Dictionary<string, string>>("review", "smp_Review").Handle((_, _, _) => Task.CompletedTask), null, settings), StringComparison.Ordinal);
+        Assert.Contains("the event ID is known", TestModel.OneProblem(p =>
+            Caller(p).DataverseAction<Approval>("review", "smp_Review").EventIdHeader("id").Handle((_, _, _) => Task.CompletedTask), null, settings), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -497,6 +557,7 @@ public sealed class RegistrationTests
         static ScheduleBuilder Nightly(PortaqorBuilder p) => p.Schedule("nightly", "0 3 * * *", "UTC").Starts("job", None.Value);
         Twice("schedule nightly: Starts", p => Nightly(p).Starts("other", None.Value));
         Twice("schedule nightly: MissedRuns", p => Nightly(p).MissedRuns(Missed.RunOnce).MissedRuns(Missed.Skip));
+        Twice("schedule nightly: StartWithin", p => Nightly(p).StartWithin(TimeSpan.FromMinutes(2)).StartWithin(TimeSpan.FromMinutes(1)));
         Twice("schedule nightly: OnSites", p => Nightly(p).OnSites("customers").OnSites("customers"));
 
         (string, string?) key = ("Portaqor:Callers:erp:KeyHashes:0", "sha256:" + new string('a', 64));

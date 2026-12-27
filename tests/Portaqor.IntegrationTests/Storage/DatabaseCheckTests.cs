@@ -19,7 +19,7 @@ public sealed class DatabaseCheckTests(PostgresFixture postgres)
         Assert.Empty(report.Errors);
         Assert.Empty(report.WaitingFor);
         // The test server does not write safely.
-        Assert.StartsWith("synchronous_commit is off", Assert.Single(report.Warnings), StringComparison.Ordinal);
+        Assert.Equal("PostgreSQL synchronous_commit is off. A crash can lose recent changes and cause completed jobs to run again.", Assert.Single(report.Warnings));
     }
 
     [Fact]

@@ -43,6 +43,61 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task A_first_stream_counts_its_topics_once_and_ignores_the_contact_for_the_limit()
+    {
+        var settings = _model.Settings with { Live = _model.Settings.Live with { TopicsPerContact = 1 } };
+        var streams = new LiveStreams(settings, _model.Sites, new NoRedactor(), _time, NullLogger<LiveStreams>.Instance);
+        await streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var call = Call(_contact);
+        var first = Question.AboutScope(_scope, new ScopeKey("a"));
+        var second = Question.AboutScope(_scope, new ScopeKey("b"));
+
+        LiveStream Follow(params Question[] questions) =>
+            streams.Open(NewPage(false).Http, call, [.. questions.Select(question => new FollowedTopic(question))], null);
+
+        Assert.Equal(ErrorCode.Limited, Assert.Throws<PortaqorException>(() => Follow(first, second)).Code);
+        Assert.Equal(0, streams.Count);
+        var one = Follow(Question.AboutContact, first);
+        var two = Follow(first);
+        Assert.Equal(ErrorCode.Limited, Assert.Throws<PortaqorException>(() => Follow(second)).Code);
+        streams.Remove(one);
+        streams.Remove(two);
+        streams.Remove(Follow(second));
+        Assert.Equal(0, streams.Count);
+    }
+
+    [Theory]
+    [InlineData("main/customers/contact/11111111-1111-1111-1111-111111111111", "message", """{"type":"note","data":{"n":1}}""")]
+    [InlineData("main/customers/broadcast", "message", """{"type":"note","data":{"n":1}}""")]
+    [InlineData("main/*/scope/topic/key", "others", """{"type":"note","scope":"topic","key":"key","data":{"n":1}}""")]
+    [InlineData("main/customers/scope/topic/key", "self", """{"type":"note","scope":"topic","key":"key","data":{"n":1}}""")]
+    public void A_message_has_the_same_data_in_a_poll_and_in_a_stream_with_or_without_a_position(string topic, string kind, string expected)
+    {
+        var stored = new StoredEvent(Start, topic, kind, "note", null, """{"n":1}"""u8.ToArray());
+        var frame = Frame.Of(stored, Mark, NullLogger.Instance, new NoRedactor());
+
+        Assert.NotNull(frame);
+        var body = $"event: message\ndata: {expected}\n\n";
+        Assert.Equal(expected, Encoding.UTF8.GetString(frame.Data));
+        Assert.Equal(body, Encoding.UTF8.GetString(frame.BytesWithoutId));
+        Assert.Equal($"id: {Start.ToText(Mark)}\n{body}", Encoding.UTF8.GetString(frame.Bytes));
+    }
+
+    [Fact]
+    public async Task A_fresh_stream_flushes_only_the_ready_frame_before_waiting()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var output = new Nowhere();
+        var page = NewPage(isFrozen: false, output);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], null);
+        page.Begin(stream, _streams.Begin(stream, Allowed(), null, []));
+
+        Assert.Equal(1, output.Flushes);
+        await page.EndAsync(_streams);
+        Assert.Equal(2, output.Flushes);
+    }
+
+    [Fact]
     public async Task Every_stream_gets_a_sign_of_life_each_fifteen_seconds()
     {
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
@@ -143,6 +198,66 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task A_late_timer_shortens_the_next_pause_by_at_most_one_slice()
+    {
+        await FollowWithOneSliceAsync();
+
+        await SliceAsync(1, pause: 5, elapsed: 7);
+        await SliceAsync(2, pause: 3, elapsed: 3);
+        await SliceAsync(3, pause: 5, elapsed: 10);
+        await SliceAsync(4, pause: 0, elapsed: 0);
+        await SliceAsync(5, pause: 5, elapsed: 5);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await SliceAsync(6, pause: 5, elapsed: 5);
+    }
+
+    [Theory]
+    [InlineData(12, 0, 3)] // Two milliseconds of a late wake still count after yielding.
+    [InlineData(14, 0.5, 2)] // At most half the interval counts toward the next pause.
+    [InlineData(14, 2, 1)] // Even when the work took most of the time left, never yield twice without a timer.
+    public async Task After_one_yield_the_reader_sets_a_timer_with_at_most_half_a_slice_carried_over(int wake, double work, int pause)
+    {
+        await FollowWithOneSliceAsync();
+        await SliceAsync(1, pause: 5, elapsed: wake);
+        await SliceAsync(2, pause: 0, elapsed: 0);
+        _time.Advance(TimeSpan.FromMilliseconds(work));
+        await SliceAsync(3, pause, elapsed: pause);
+    }
+
+    private async Task SliceAsync(int number, int pause, int elapsed)
+    {
+        var timers = _time.Timers;
+        var delivery = _streams.DeliverAsync([Message(number)], CancellationToken.None);
+        Assert.Equal(timers + (pause == 0 ? 0 : 1), _time.Timers);
+        if (pause > 0) Assert.Equal(TimeSpan.FromMilliseconds(pause), _time.LastTimer);
+        _time.Advance(TimeSpan.FromMilliseconds(elapsed));
+        await delivery;
+    }
+
+    [Fact]
+    public async Task The_reader_can_stop_even_when_the_next_slice_is_already_due()
+    {
+        await FollowWithOneSliceAsync();
+        var delivery = _streams.DeliverAsync([Message(1)], CancellationToken.None);
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+        await delivery;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _streams.DeliverAsync([Message(2)], new CancellationToken(canceled: true)));
+    }
+
+    private async Task FollowWithOneSliceAsync()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        // Hold the pages before their first write so that only the reader sets timers.
+        for (var i = 0; i < 100; i++)
+        {
+            var stream = _streams.Open(NewPage(false).Http, Call(Guid.CreateVersion7()), [new FollowedTopic(Question.AboutScope(_scope, new ScopeKey("a")))], null);
+            _streams.Begin(stream, Allowed(), null, []);
+        }
+    }
+
+    [Fact]
     public async Task A_page_with_256_waiting_events_is_cut_off_at_the_next_one()
     {
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
@@ -209,11 +324,12 @@ public sealed class LiveStreamsTests
         }
     }
 
+    private static StoredEvent Message(int number) => new(
+        new EventPosition(1000 + (ulong)number, 1000 + number), "main/customers/scope/topic/a", EventKinds.Message, "m", null, Encoding.UTF8.GetBytes($"{number}"));
+
     private async Task DeliverAsync(int number)
     {
-        var stored = new StoredEvent(
-            new EventPosition(1000 + (ulong)number, 1000 + number), "main/customers/scope/topic/a", EventKinds.Message, "m", null, Encoding.UTF8.GetBytes($"{number}"));
-        var delivering = _streams.DeliverAsync([stored], CancellationToken.None);
+        var delivering = _streams.DeliverAsync([Message(number)], CancellationToken.None);
         // Now and then the delivery pauses.
         while (!delivering.IsCompleted) _time.Advance(TimeSpan.FromMilliseconds(5));
         await delivering;
@@ -259,11 +375,14 @@ public sealed class LiveStreamsTests
         /// <summary>How many timers there have been.</summary>
         public int Timers => _timers;
 
+        public TimeSpan LastTimer { get; private set; }
+
         private volatile int _timers;
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = base.CreateTimer(callback, state, dueTime, period);
+            LastTimer = dueTime;
             _timers++;
             return timer;
         }
@@ -354,7 +473,13 @@ public sealed class LiveStreamsTests
             Receiver = stream.Receiver;
             Run = stream.RunAsync(opening, (target, missed) =>
             {
-                if (missed.Topics.Length > 0 && missed.From != missed.To) _pipe.Writer.Write(Encoding.UTF8.GetBytes($"event: missed\ndata: {{\"data\":\"missed {Short(missed.From)}-{Short(missed.To)}\"}}\n\n"));
+                if (missed.Topics.Length > 0 && missed.From != missed.To)
+                {
+                    var body = Encoding.UTF8.GetBytes($"\"missed {Short(missed.From)}-{Short(missed.To)}\"");
+                    var stored = new StoredEvent(missed.To, missed.Topics[0], EventKinds.Message, "test", null, body);
+                    target.Write(Frame.Of(stored, missed.Mark, NullLogger.Instance, new NoRedactor())!);
+                }
+
                 return Task.CompletedTask;
             }, CancellationToken.None);
 
@@ -406,7 +531,13 @@ public sealed class LiveStreamsTests
 
         public override Span<byte> GetSpan(int sizeHint = 0) => Buffer;
 
-        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) => default;
+        public int Flushes { get; private set; }
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+        {
+            Flushes++;
+            return default;
+        }
 
         public override void CancelPendingFlush() { }
 

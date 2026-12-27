@@ -47,6 +47,34 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         Assert.Equal(ErrorCode.Denied, refusal.Code);
     }
 
+    [Fact]
+    public async Task Only_active_contacts_and_visitors_with_the_right_job_key_receive_site_notices()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        product.Dataverse.Update("contact", _ben, new { statecode = 1 });
+        await using var allowed = await OpenAsync(product, _ada);
+        await using var inactive = await OpenAsync(product, _ben);
+        await using var missing = await OpenAsync(product, Guid.CreateVersion7());
+        await allowed.UntilAsync("ready");
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, inactive.Status);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, missing.Status);
+
+        var key = System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var job = await StartJobAsync(product, null, key, "public");
+        await using var visitor = await PageStream.OpenAsync(product.Client(), "customers", new { jobs = new[] { job } }, key);
+        await using var other = await PageStream.OpenAsync(product.Client(), "customers", new { jobs = new[] { job } }, key[..42] + (key[42] == 'A' ? 'E' : 'A'));
+        await visitor.UntilAsync("ready");
+        await other.UntilAsync("end");
+        var system = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+        await system.Live.BroadcastAsync(new Maintenance(20), Token);
+        await visitor.UntilAsync("message");
+        await allowed.UntilAsync("message");
+        foreach (var page in new[] { allowed, visitor })
+            Assert.Equal("""message {"type":"maintenance","data":{"minutes": 20}}""", Assert.Single(page.Events, item => item.Event == "message").ToString());
+        Assert.DoesNotContain(other.Events, item => item.Event == "message");
+        _continue.SetResult();
+    }
+
     [Theory]
     [InlineData("role")]
     [InlineData("record")]
@@ -175,6 +203,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     {
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
         p.Message<Comment>("comment.added", "case");
+        p.Broadcast<Maintenance>("maintenance");
         p.Job<Order, Order>("order").WithoutRecord("Invented for tests.").Allow(Rule.Custom<Everybody>()).StartableByPages().Public(new PublicLimits(10, 100, 1000, 1000), input => input.Text)
             .Handle(async (context, input, cancellationToken) =>
             {

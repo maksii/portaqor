@@ -11,9 +11,9 @@ internal sealed class AuditPage(AdminQueries queries, SiteRegistry sites, Regist
     public override async Task<PageContent?> ShowAsync(PageRequest request, CancellationToken cancellationToken)
     {
         var known = registrations.Calls.Select(call => call.Label).Concat(actions.All.Select(action => $"staff {action.Name}"));
-        var list = new ListRequest(request, "/admin/audit", "", "operation").Sites(sites).Name("Operation", known.Order(StringComparer.Ordinal)).Contact().Reference().Unknown();
+        var list = new ListRequest(request, "/admin/audit", "", "operation").Sites(sites).Name("Operation", known.Order(StringComparer.Ordinal)).Contact().Reference().Job().Unknown();
         var entries = list.IsWrong ? new ListPage([], false) : await queries.AuditAsync(list.Filter, cancellationToken);
-        return new PageContent("Audit", Html.Of($"{list.Form()}{Table(entries.Rows, sites)}{list.Pages(entries, "id")}"));
+        return new PageContent("Audit", list.Results(() => Html.Of($"{Table(entries.Rows, sites)}{list.Pages(entries, "id")}")));
     }
 
     internal static Html Table(IReadOnlyList<AdminRow> rows, SiteRegistry sites) => Parts.Table(

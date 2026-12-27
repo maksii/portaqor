@@ -96,18 +96,37 @@ public sealed class ChangeSignalTests(PostgresFixture postgres) : IAsyncLifetime
         await listener.OpenAsync(Token);
         await using (var listen = new NpgsqlCommand("LISTEN portaqor", listener)) await listen.ExecuteNonQueryAsync(Token);
 
+        // Busy loops can occupy every worker, leaving the sender no chance to run until the producers stop.
+        // Keep four producers active in bursts and witness two batches while they are still ringing.
+        const int burst = 512;
+        var sent = ObserveBatchesAsync();
         var watch = Stopwatch.StartNew();
-        await Parallel.ForAsync(0, 4, Token, (_, _) =>
+        var counts = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
         {
-            while (watch.ElapsedMilliseconds < 500) _first.Signal.Ring(Hints.Job);
-            return ValueTask.CompletedTask;
-        });
+            var count = 0;
+            do
+            {
+                for (var i = 0; i < burst; i++) _first.Signal.Ring(Hints.Job);
+                count += burst;
+                await Task.Delay(2, Token);
+            }
+            while (watch.ElapsedMilliseconds < 500 || !sent.IsCompleted);
+            return count;
+        }));
+        await sent;
+        watch.Stop();
         await _first.Signal.DisposeAsync();
 
         while (await listener.WaitAsync(500, Token)) { }
-        // At most one in 20 ms.
+        TestContext.Current.TestOutputHelper!.WriteLine($"{counts.Sum()} hints in {watch.ElapsedMilliseconds} ms, received: {received.Count}.");
+        // At most one in 20 ms, plus the first and the final drain. Idle time waiting for the listener does not count.
         Assert.InRange(received.Count, 2, (int)(watch.ElapsedMilliseconds / 20) + 2);
         Assert.All(received, hint => Assert.Equal(Hints.Job, hint));
+
+        async Task ObserveBatchesAsync()
+        {
+            while (received.Count < 2) Assert.True(await listener.WaitAsync(10_000, Token), "No further batch arrived while producers were active.");
+        }
     }
 
     [Fact]

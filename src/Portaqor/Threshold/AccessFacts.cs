@@ -50,7 +50,7 @@ internal sealed class AccessFacts : IDisposable
             var site = keys.Single();
             return new Dictionary<SiteRuntime, Fact<SiteModel>> { [site] = new(await siteReader.ReadAsync(site, purpose, cancellationToken)) };
         });
-        _contacts = new(time, 1_000_000, facts => 5 + facts.AssignedRoles.Count + facts.Mappings.Sum(mapping => 1 + mapping.SecurityRoles.Count), async (keys, purpose, cancellationToken) =>
+        var batches = new ContactBatches(dataverse, time, async (keys, purpose, cancellationToken) =>
         {
             var storage = new Dictionary<SiteRuntime, SiteStorage>();
             // Only how the site stores its roles, and that never changes. So the age is not important.
@@ -58,6 +58,7 @@ internal sealed class AccessFacts : IDisposable
             var facts = await contactReader.ReadAsync(keys[0].Site.Environment, keys, site => storage[site], purpose, cancellationToken);
             return facts.ToDictionary(entry => entry.Key, entry => new Fact<ContactFacts>(entry.Value));
         });
+        _contacts = new(time, 1_000_000, facts => 5 + facts.AssignedRoles.Count + facts.Mappings.Sum(mapping => 1 + mapping.SecurityRoles.Count), batches.ReadAsync);
     }
 
     public ValueTask<Known<SiteModel>> SiteAsync(SiteRuntime site, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken) =>

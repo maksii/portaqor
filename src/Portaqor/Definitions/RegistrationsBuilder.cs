@@ -77,7 +77,7 @@ internal sealed partial class RegistrationsBuilder
         }
 
         var scopes = Collect(_registered.Scopes, Scope, scope => scope.Name, "scope");
-        var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, scopes), message => message.Name, "message");
+        var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, scopes), message => message.Name, "message");
         Once(messages.Values, message => message.Content.Type, message => $"message {message.Name}");
         var states = Collect(_registered.States, state => State(state.Name, state.Type, state.Scope, state.ExpiresAfter, scopes), state => state.Name, "state");
         var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn), service => service.Name, "service");
@@ -156,6 +156,8 @@ internal sealed partial class RegistrationsBuilder
         if (draft.ExpectsVersion is not null) _problems.Add($"{label}: ExpectsVersion is only for operations, because a job runs later.");
         if (draft.PublicLimits is not null && !draft.StartableByPages) _problems.Add($"{label}: Public needs StartableByPages.");
         if (parts.File is { } file && file.MaxBytes > _settings.Files.MaxMb * 1024L * 1024L) _problems.Add($"{label}: AcceptsFile allows more than Portaqor:Files:MaxMb ({_settings.Files.MaxMb} MB).");
+        if (draft.Resubmittable && (parts.File is not null || draft.PublicLimits is not null))
+            _problems.Add($"{label}: Resubmittable cannot be used with AcceptsFile or Public.");
         if (draft.Version < 1) _problems.Add($"{label}: the version must be 1 or more.");
         if (draft.Attempts < 1) _problems.Add($"{label}: Attempts must be 1 or more.");
         if (draft.AtMost < 1) _problems.Add($"{label}: AtMost must be 1 or more.");
@@ -196,6 +198,7 @@ internal sealed partial class RegistrationsBuilder
             Version = draft.Version,
             Converters = draft.Converters.DistinctBy(converter => converter.Version).ToFrozenDictionary(converter => converter.Version, converter => converter.Convert),
             StartableByPages = draft.StartableByPages,
+            Resubmittable = draft.Resubmittable,
             Watch = parts.Data.For($"{label}, Watch", draft.Watch ?? Rule.Owner(), parts.Data.Table is null ? Privilege.None : Privilege.Read),
             Cancel = parts.Data.For($"{label}, Cancel", draft.Cancel ?? Rule.Owner(), parts.Data.Named),
             Inputs = Freeze(inputs),
@@ -349,6 +352,7 @@ internal sealed partial class RegistrationsBuilder
         if (target is TargetKind.Record or TargetKind.FoundRecord)
         {
             if (draft.Privilege is Privilege.None) _problems.Add($"{label}: OnRecord needs a privilege.");
+            if ((draft.Privilege & ~DataRules.KnownPrivileges) != 0) _problems.Add($"{label}: OnRecord names an unknown privilege.");
             if (draft.Privilege.HasFlag(Privilege.Create)) _problems.Add($"{label}: OnRecord is about an existing row. Use OnCreate for new ones.");
         }
 
@@ -490,11 +494,11 @@ internal sealed partial class RegistrationsBuilder
         };
     }
 
-    private MessageDefinition? Message(string name, Type type, string[] scopes, Dictionary<string, ScopeDefinition> known)
+    private MessageDefinition? Message(string name, Type type, string[] scopes, bool isBroadcast, Dictionary<string, ScopeDefinition> known)
     {
         var label = $"message {name}";
         foreach (var scope in scopes.Where(scope => !known.ContainsKey(scope))) _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
-        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes)) : null;
+        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast) : null;
     }
 
     private StateDefinition? State(string name, Type type, string scope, TimeSpan expiresAfter, Dictionary<string, ScopeDefinition> known)
@@ -595,6 +599,17 @@ internal sealed partial class RegistrationsBuilder
         if (draft.Attempts < 1) _problems.Add($"{label}: Attempts must be 1 or more.");
         if (draft.TimeLimit is { } limit && (limit <= TimeSpan.Zero || limit > TimeSpan.FromDays(1))) _problems.Add($"{label}: TimeLimit must be more than zero and at most one day.");
         if (Input(label, draft.Type) is not { } input || draft.Handler is null) return null;
+        if (draft.Table is not null && !Names.IsColumn(draft.Table)) _problems.Add($"{label}: expected a table logical name such as smp_case.");
+        DataverseActionDefinition? action = null;
+        if (draft.ActionMessage is { } message)
+        {
+            if (!Names.IsRelationship(message)) _problems.Add($"{label}: expected a Dataverse message name such as smp_RequestReview.");
+            var contract = PortaqorJson.Lenient.GetTypeInfo(draft.Type);
+            if (contract.Kind != System.Text.Json.Serialization.Metadata.JsonTypeInfoKind.Object)
+                _problems.Add($"{label}: DataverseAction needs an object with declared input parameters.");
+            action = new DataverseActionDefinition(message, contract.Properties.Select(property => property.Name).ToFrozenSet(StringComparer.Ordinal));
+        }
+
         return new EventDefinition
         {
             Name = draft.Name,
@@ -603,6 +618,8 @@ internal sealed partial class RegistrationsBuilder
             IdField = draft.IdField,
             IdHeader = draft.IdHeader,
             IsDataverse = draft.IsDataverse,
+            Table = draft.Table,
+            Action = action,
             IgnoresOwnChanges = draft.IgnoresOwnChanges,
             MaxFailures = draft.Attempts ?? 5,
             TimeLimit = draft.TimeLimit ?? OneHour,
@@ -630,6 +647,13 @@ internal sealed partial class RegistrationsBuilder
         var label = $"schedule {draft.Name}";
         Report(label, draft.Problems);
         var sites = OneEnvironment(label, draft.Sites);
+        if (!Enum.IsDefined(draft.Missed)) _problems.Add($"{label}: MissedRuns must be Skip or RunOnce.");
+        if (draft.Grace is { } grace)
+        {
+            if (grace <= TimeSpan.Zero) _problems.Add($"{label}: StartWithin must be more than zero.");
+            if (draft.Missed is Missed.RunOnce) _problems.Add($"{label}: StartWithin cannot limit Missed.RunOnce. Use Missed.Skip or remove StartWithin.");
+        }
+
         var cron = Cron(label, draft.Cron);
         var zone = TimeZone(label, draft.TimeZone);
         if (draft.Job is null)
@@ -659,7 +683,10 @@ internal sealed partial class RegistrationsBuilder
         }
 
         return cron is null || zone is null || input is null ? null
-            : new ScheduleDefinition(draft.Name, draft.Cron, cron, zone, job.Name, job.Version, job.MaxFailures, input, draft.Missed, sites);
+            : new ScheduleDefinition(draft.Name, draft.Cron, cron, zone, job.Name, job.Version, job.MaxFailures, input, draft.Missed, sites)
+            {
+                Grace = draft.Grace ?? ScheduleDefinition.DefaultGrace,
+            };
     }
 
     private CatchUpDefinition? CatchUp(CatchUpDraft draft, Dictionary<string, ScheduleDefinition> schedules)
@@ -677,7 +704,7 @@ internal sealed partial class RegistrationsBuilder
         if (cron is null || zone is null || draft.Handler is null) return null;
         var definition = new CatchUpDefinition(draft.Name, draft.Table, Set(draft.Reads), sites, draft.Handler);
         // The colon keeps it apart from the schedules of the consumer. A missed run is covered by the next one.
-        schedules.TryAdd(definition.JobType, new ScheduleDefinition(definition.JobType, draft.Cron!, cron, zone, definition.JobType, 1, 5, null, Missed.RunOnce, sites));
+        schedules.TryAdd(definition.JobType, new ScheduleDefinition(definition.JobType, draft.Cron!, cron, zone, definition.JobType, CatchUpDefinition.JobVersion, 5, null, Missed.RunOnce, sites));
         return definition;
     }
 

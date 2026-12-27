@@ -44,6 +44,8 @@ internal sealed partial record DataverseProblem(
     /// <summary>A row with this ID or key exists. The last one comes from the bulk messages.</summary>
     private static readonly FrozenSet<string> Duplicates = Set("80040237", "80060892", "80040333", "80073002");
 
+    public static bool IsDuplicate(string? errorNumber) => errorNumber is not null && Duplicates.Contains(errorNumber);
+
     /// <summary>Overload and short faults, whatever the status is.</summary>
     private static readonly FrozenSet<string> Passing = Set(
         "80072321", "80072322", "80072326", "80048544", "80048644", "80048744", "80048745", "80050544",
@@ -66,6 +68,9 @@ internal sealed partial record DataverseProblem(
     private bool IsRefusal => ErrorNumber is not null && Status is { } status
         && (((int)status is >= 400 and <= 500 && Aborted.Contains(ErrorNumber)) || (status is HttpStatusCode.InternalServerError && ErrorNumber == Crashed));
 
+    /// <summary>Only numbers can be printed. A malformed code can repeat values just like the message.</summary>
+    public string? DiagnosticNumber => ErrorNumber is { } number && Number().IsMatch(number) ? number : null;
+
     /// <summary>What the header <c>Retry-After</c> asked for.</summary>
     public TimeSpan? RetryAfter { get; init; }
 
@@ -83,7 +88,7 @@ internal sealed partial record DataverseProblem(
         // Only an answer of Dataverse itself proves that nothing was done. A gateway knows only that it got none.
         var itself = number is not null;
         if (number == QueryError) return new(ErrorCode.Failed, true, false, status, number, text);
-        if (number is not null && Duplicates.Contains(number)) return new(ErrorCode.Conflict, true, false, status, number, text);
+        if (IsDuplicate(number)) return new(ErrorCode.Conflict, true, false, status, number, text);
         if (number is not null && Passing.Contains(number))
             return new(ErrorCode.Unavailable, (int)status is < 500 or 503, true, status, number, text);
         // Never an answer with the rights of the application instead.
@@ -112,7 +117,7 @@ internal sealed partial record DataverseProblem(
     {
         var what = $"{request.Effect ?? "question"} ({request.Table})";
         var message = Status is null ? $"Dataverse did not answer: {what}."
-            : $"Dataverse answered {(int)Status}{(ErrorNumber is { Length: > 0 } ? $" {ErrorNumber}" : "")}: {what}."
+            : $"Dataverse answered {(int)Status}{(DiagnosticNumber is { } number ? $" {number}" : "")}: {what}."
                 + (MissingPrivilege is { } privilege ? $" The user lacks {privilege}." : "")
                 + (IsActingRefused(ErrorNumber) ? $" {ActingRefused}" : "")
                 + (IsRefusal ? " A plug-in or workflow refused it. To see what it said, switch on detailed logging for the contact or the operation and repeat." : "");
@@ -140,6 +145,9 @@ internal sealed partial record DataverseProblem(
     }
 
     private static FrozenSet<string> Set(params string[] numbers) => numbers.Select(number => $"0x{number}").ToFrozenSet(StringComparer.Ordinal);
+
+    [GeneratedRegex(@"\A(?:0x[0-9a-f]{8}|-?[0-9]{1,10})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Number();
 
     [GeneratedRegex(@"\bprv[A-Za-z0-9_]{1,120}\b", RegexOptions.CultureInvariant)]
     private static partial Regex Privilege();

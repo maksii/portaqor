@@ -33,6 +33,8 @@ const title: string | undefined = result?.title;
 const job: Job<{ rows: number }> = await portaqor.startJob<{ rows: number }>('case.import');
 const end: JobState<{ rows: number }> = await job.finished(state => isFinal(state.state));
 const rows: number | undefined = end.result?.rows;
+portaqor.follow({ messages: true }, { onMessage: ({ type }) => type.trim() }).close();
+await job.finished(undefined, { onMessage: ({ type }) => type.trim() });
 saveFile(await portaqor.download('case.file'));
 portaqor.follow({ jobs: [job], scopes: [{ name: 'case', key: '1' }] }, { onChanged: ({ key }) => key.trim() }).close();
 if (new PortaqorError('denied').code === 'denied') console.log(title, rows);

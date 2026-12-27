@@ -12,7 +12,8 @@ public sealed class FreePortTests
         var ports = Enumerable.Range(0, 200).Select(_ => FreePort.Next()).ToList();
 
         Assert.Equal(200, ports.Distinct().Count());
-        Assert.All(ports, port => Assert.InRange(port, 1024, 32767));
+        // The simulated environment uses prefixes 110 to 199.
+        Assert.All(ports, port => Assert.InRange(port, 20000, 32767));
         using var listener = new TcpListener(IPAddress.Loopback, ports[0]);
         listener.Start();
         Assert.False(FreePort.IsFree(ports[0]));

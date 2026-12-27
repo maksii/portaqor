@@ -17,9 +17,8 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
     private readonly TimeSpan _limit = settings.Limits.Evaluator;
 
     /// <remarks><c>key</c>: Primary key of the table in question.</remarks>
-    public async Task<RuleAnswer> AskAsync(CustomRule rule, RuleQuestion question, string? key, CancellationToken cancellationToken)
+    public async Task<RuleAnswer> AskAsync(CustomRule rule, RuleQuestion question, string? key, RuleAdvice? advice, CancellationToken cancellationToken)
     {
-        if (question.Evaluations.TryGet(rule, out var known)) return known;
         var name = rule.Evaluator.Name;
         RuleAnswer answer;
         using (var limit = new CancellationTokenSource(_limit, time))
@@ -30,12 +29,15 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
                 var target = question.Table is null
                     ? new QuestionTarget(ScopeKey: question.ScopeKey, Input: question.Input)
                     : new QuestionTarget(question.Table, question.Privileges, question.RecordId, question.Parent, Input: question.Input, Changes: question.Changes);
-                var asked = new AccessQuestion(question.Call, target);
+                var asked = new AccessQuestion(question.Call, target, advice, question.Caller.RoleNames);
                 // On a thread of its own: code that blocks before its first await would otherwise hold the time limit too.
                 var token = both.Token;
                 var running = Task.Run(() => rule.Create(question.Call.Services).EvaluateAsync(asked, token), token);
                 _ = running.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-                answer = Judge(await running.WaitAsync(token), question, name, key);
+                var result = await running.WaitAsync(token);
+                answer = result?.Kind is AccessAnswerKind.FollowRule && advice is not null
+                    ? Follow
+                    : Judge(result, question, name, key);
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {

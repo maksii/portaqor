@@ -17,9 +17,9 @@ internal sealed class ProblemsPage(AdminQueries queries, SiteRegistry sites, Reg
         return new PageContent("Problems", Html.Of(
             $"""
             {ReferencePage.Search(null)}
-            <h2>All requests</h2>
-            {list.Form()}{Table(problems.Rows, sites)}{list.Pages(problems, "id")}
-            <p class="hint">Calls that were refused before Portaqor knew who asked have no entry here. The overview counts them, and the log has their reference.</p>
+            <h2>Denied and failed requests</h2>
+            {list.Results(() => Html.Of($"{Table(problems.Rows, sites)}{list.Pages(problems, "id")}"))}
+            <p class="hint">For requests refused before sign-in, see the <a href="/admin#refused">refusal counts</a> or search the service log by reference.</p>
             """));
     }
 
