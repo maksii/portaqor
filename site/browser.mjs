@@ -115,12 +115,27 @@ async function dashboard(page, label) {
   await page.evaluate(() => window.scrollTo(0, 0));
 }
 
+async function integrationLinks(page, label) {
+  const links = await page.locator('.home-guides strong a').evaluateAll(items => items.map(link => {
+    const icon = getComputedStyle(link, '::after');
+    return {
+      label: link.textContent,
+      visible: icon.content !== 'none' && parseFloat(icon.width) > 0,
+      clipped: icon.maskImage !== 'none' && icon.clipPath !== 'none',
+    };
+  }));
+  assert.deepEqual(links.filter(link => !link.visible || link.clipped), [], label);
+}
+
 const browser = await chromium.launch();
 try {
   const errors = [];
   let checked = 0;
+  let searches = 0;
   const tablet = ['index', 'guides/implicit-grant', 'guides/power-platform', 'guides/operations'];
   for (const [width, colorScheme, routes] of [
+    // A non-overlay scrollbar can take 15 pixels out of a narrow desktop window.
+    [305, 'light', ['index']], [753, 'dark', ['index']],
     [320, 'light'], [1440, 'dark'], [768, 'light', tablet], [820, 'dark', tablet], [320, 'dark'], [1440, 'light'],
     // At these widths the table changes layout and the sidebar first appears.
     [641, 'light', ['setup']], [960, 'dark', ['setup']],
@@ -143,15 +158,17 @@ try {
       assert.equal(response.status(), 200, label);
       await check(page, label);
       if (route === 'index') {
+        await integrationLinks(page, label);
         await dashboard(page, label);
         await search(page, label);
+        searches += 2;
       }
       assert.deepEqual(errors, [], label);
       checked++;
     }
     await page.close();
   }
-  console.log(`site: ${checked} page checks and 12 keyboard searches passed ${axe ? 'with axe' : 'without axe'}`);
+  console.log(`site: ${checked} page checks and ${searches} keyboard searches passed ${axe ? 'with axe' : 'without axe'}`);
 } finally {
   await browser.close();
 }

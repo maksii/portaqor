@@ -34,10 +34,11 @@ node browser.mjs
 
 To include an accessibility scan, set `PORTAQOR_TESTS_AXE` to a folder containing `axe.min.js` before running
 `node browser.mjs`. The test serves files from `artifacts/site` through Playwright and fails on unexpected requests.
-It checks all pages at 320 and 1440 pixels in both color schemes. It also checks the home page and the OAuth,
-Power Platform and operations guides at 768 and 820 pixels, and the setup guide at 641 and 960 pixels.
-Try searching for `implicit grant` and `Power Platform`
-with Ctrl+K. The first result should open the corresponding guide.
+It checks all pages at 320 and 1440 pixels in both color schemes, the home page and the OAuth, Power Platform
+and operations guides at 768 and 820 pixels, and the setup guide at 641 and 960 pixels. On the home page,
+it also checks the dashboard preview, the sample links and the layout at 305 and 753 pixels to account
+for desktop scrollbars. Try searching for `implicit grant` and `Power Platform` with Ctrl+K.
+The first result should open the corresponding guide.
 
 ## Publish
 

@@ -42,6 +42,9 @@
   --on-brand: #111318;
 }
 
+/* A 320px desktop viewport can have less than 320px available beside the scrollbar. */
+body { min-width: 0; }
+
 body :focus-visible {
   outline: 3px solid var(--vp-c-brand-1);
   outline-offset: 2px;

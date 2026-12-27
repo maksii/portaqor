@@ -81,7 +81,7 @@
 .landing .home-actions a:first-child:hover { background: #c7fff2; }
 
 .home-actions a:first-child::after,
-.home-guides strong a:not([target])::after,
+.landing .vp-doc .home-guides strong a::after,
 .home-demo p:last-child a::after {
   content: "";
   display: inline-block;
@@ -145,11 +145,14 @@
   text-decoration: none;
 }
 
-/* Keep the theme's external-link mask for samples that open on GitHub. */
 .landing .vp-doc .home-guides strong a::after {
-  width: .95em;
-  height: .95em;
   background: var(--vp-c-brand-1);
+}
+
+/* Use one arrow shape. The theme's external-link mask would cut through it. */
+.landing .vp-doc .home-guides strong a[target="_blank"]::after {
+  mask: none;
+  transform: rotate(-45deg);
 }
 
 .landing .home-guides strong a:hover {
