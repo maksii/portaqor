@@ -68,7 +68,9 @@ With at least two instances, you can keep serving requests during a rolling upgr
    every Dataverse environment is available.
 
    Route staff traffic to updated hosts before using [job and schedule controls](operations.md#intervene-in-a-job).
-   Refresh open staff pages. Older hosts can retry a scheduled job while another run is active.
+   Refresh open staff pages before resuming webhook deliveries. The new page sends the environment
+   shown at confirmation so a moved site cannot resume a receiver in another environment.
+   Older hosts can retry a scheduled job while another run is active.
 5. Once all instances have been replaced, resume the sample flow if you paused it. Staff can now
    [resubmit jobs](jobs.md#retry-or-submit-again).
 6. If the browser client changed, upload the new file under a new URL, then change the pages. A source

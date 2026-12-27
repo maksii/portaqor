@@ -109,8 +109,8 @@ internal static class Parts
     public static Html Record(AdminRow row) => row.Text("record_table") is not { } table ? None : Html.Of(
         $"""{table}{Html.If(row.Id("record_id") is not null, () => Html.Of($""" <span class="code id" title="{row.Id("record_id")!.Value}">{row.Id("record_id")!.Value}</span>"""))}""");
 
-    /// <summary>Environment and site, or only the site when there is one environment.</summary>
-    public static Html Site(AdminRow row, SiteRegistry sites) => sites.Environments.Count == 1 && row.Text("site") is { } only
+    /// <summary>Only omit the environment when it is the sole configured one. Older rows may belong to a former environment.</summary>
+    public static Html Site(AdminRow row, SiteRegistry sites) => sites.Environments.Count == 1 && row.Text("environment") == sites.Environments[0].Name && row.Text("site") is { } only
         ? Html.Of($"{only}") : Html.Of($"{row.Text("environment")} / {row.Text("site") ?? "-"}");
 
     /// <summary>The name of a row in a wide list, with its site below.</summary>
@@ -119,8 +119,9 @@ internal static class Parts
     /// <summary>
     /// A button that changes something. The script asks first and then posts, so without the script nothing can be changed by following a link.
     /// </summary>
-    public static Html Button(string text, string address, string question, string confirmation, string style = "", string? label = null, AdminRow? job = null, string? schedule = null) => Html.Of(
-        $"""<button type="button" disabled class="{style}" data-confirm="{confirmation}" data-post="{address}"{JobSnapshot(job)}{Html.If(schedule is not null, () => Html.Of($""" data-schedule="{schedule}" """))} data-question="{question}" aria-label="{label ?? text}">{text}</button>""");
+    public static Html Button(string text, string address, string question, string confirmation, string style = "", string? label = null,
+        AdminRow? job = null, string? schedule = null, string? environment = null) => Html.Of(
+        $"""<button type="button" disabled class="{style}" data-confirm="{confirmation}" data-post="{address}"{JobSnapshot(job)}{Html.If(schedule is not null, () => Html.Of($""" data-schedule="{schedule}" """))}{Html.If(environment is not null, () => Html.Of($""" data-environment="{environment}" """))} data-question="{question}" aria-label="{label ?? text}">{text}</button>""");
 
     // Numeric attributes use plain digits, even when a revision or attempt reaches the thousands.
     private static Html JobSnapshot(AdminRow? job) => job is null ? default : Html.Of(

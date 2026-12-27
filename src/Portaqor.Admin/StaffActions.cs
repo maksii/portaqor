@@ -250,7 +250,9 @@ internal sealed partial class StaffActions(
     private Task<StaffChange?> FindEndpointAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken)
     {
         var name = (string)http.Request.RouteValues["name"]!;
-        return Task.FromResult(sites.Find((string)http.Request.RouteValues["site"]!) is { } site && Names.IsRegistration(name)
+        // The site name can have moved to another environment since the page was opened.
+        return Task.FromResult(sites.Find((string)http.Request.RouteValues["site"]!) is { } site
+            && site.Environment.Name == Field(body, "environment") && Names.IsRegistration(name)
             ? new StaffChange
             {
                 Environment = site.Environment, Site = site.Name, Note = $"Receiver {name}",

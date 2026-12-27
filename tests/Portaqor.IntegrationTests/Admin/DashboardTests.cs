@@ -1,8 +1,12 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Portaqor.Admin;
 using Portaqor.IntegrationTests.Echo;
+using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Admin;
@@ -10,6 +14,69 @@ namespace Portaqor.IntegrationTests.Admin;
 public sealed class DashboardTests(PostgresFixture postgres)
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(true, "ready.paused", 1, 60)]
+    [InlineData(false, "ready.normal", 2, 600)]
+    public async Task Queue_metrics_and_the_dashboard_agree_on_which_jobs_can_start(bool paused, string type, int ready, int oldestSeconds)
+    {
+        var database = await Schema.CreateDatabaseAsync(postgres);
+        await using var source = NpgsqlDataSource.Create(database);
+        await source.ExecuteAsync("""
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, reference, run_after, released)
+            VALUES (gen_random_uuid(), 'main', 'customers', $1, 1, 'system', 'erp', 'W41T-0001', now() - interval '10 minutes', false),
+                   (gen_random_uuid(), 'main', 'customers', $1, 1, 'system', 'erp', 'W41T-0002', now() - interval '1 minute', true),
+                   (gen_random_uuid(), 'main', 'customers', $1, 1, 'system', 'erp', 'W41T-0003', now() + interval '1 hour', true)
+            """, type);
+
+        // Other hosts share this meter and can reset a missing job type to zero.
+        var measured = new ConcurrentDictionary<string, double>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == "Portaqor" && instrument.Name.StartsWith("portaqor.jobs.", StringComparison.Ordinal))
+                    listener.EnableMeasurementEvents(instrument);
+            },
+        };
+        listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "type" && tag.Value is string name && name == type)
+                    measured.AddOrUpdate(instrument.Name, value, (_, other) => Math.Max(value, other));
+        });
+        listener.Start();
+
+        var settings = new Dictionary<string, string?> { ["Portaqor:Paused"] = paused ? "true" : "false" };
+        await using var site = await StaffSite.StartAsync(postgres, settings, database: database);
+        var dashboard = await site.Product.Services.GetRequiredService<DashboardData>().ReadAsync("main", "customers", Token);
+        Assert.Equal(3, dashboard.Queued);
+        Assert.Equal(ready, dashboard.Ready);
+        Assert.InRange(dashboard.OldestReady!.Value.TotalSeconds, oldestSeconds, oldestSeconds + 60);
+        await Eventually.TrueAsync(() => measured.GetValueOrDefault("portaqor.jobs.oldest_ready") > 0);
+        Assert.Equal(dashboard.Queued, measured["portaqor.jobs.queued"]);
+        Assert.Equal(dashboard.Ready, measured["portaqor.jobs.ready"]);
+        Assert.InRange(measured["portaqor.jobs.oldest_ready"], oldestSeconds, oldestSeconds + 60);
+    }
+
+    [Fact]
+    public async Task Refusals_cover_the_current_UTC_hour_and_the_previous_23_hours()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        // Fill both sides of the window so crossing an hour during the test still gives 24 calls.
+        var firstHour = await site.Source.ScalarAsync<DateTime>("SELECT date_trunc('hour', now(), 'UTC')");
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.refusal_count (hour, environment, site, reason, calls)
+            SELECT $1::timestamptz + n * interval '1 hour', 'main', 'customers', 'token', 1
+              FROM generate_series(-24, 2) AS n
+            """, firstHour);
+
+        var dashboard = await site.Product.Services.GetRequiredService<DashboardData>().ReadAsync("main", "customers", Token);
+        var lastHour = await site.Source.ScalarAsync<DateTime>("SELECT date_trunc('hour', now(), 'UTC')");
+        var group = Assert.Single(dashboard.Refusals);
+        Assert.Equal(24, group.Number("calls"));
+        Assert.InRange(group.Time("last_hour")!.Value, firstHour, lastHour);
+    }
 
     [Fact]
     public async Task Dashboard_links_keep_explicit_filters_even_with_one_configured_site()

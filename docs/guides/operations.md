@@ -78,7 +78,7 @@ Recommendations make no changes.
 | Request history | Totals and averages cover completed portal calls, including event polls, notification requests and calls that returned 4xx or 5xx. They exclude event streams, disconnects and pre-sign-in refusals. |
 | Job attempts | Completed attempts on this instance, including retries, incoming events and webhook deliveries. These count separately from requests. |
 | Jobs | Running, queued and waiting jobs across instances. Queue wait starts when an attempt is due. |
-| Refused requests | Pre-sign-in refusals and rejected incoming events across instances. The top 100 groups by site and reason cover the last day. |
+| Refused requests | Pre-sign-in refusals and rejected incoming events across instances. The top 100 groups by site and reason cover the current UTC hour and the previous 23 hours. |
 
 Flow and history cover up to 30 minutes on the serving instance. The first and current minutes can be
 partial. Restarts clear the counts. A load balancer can switch instances between refreshes.

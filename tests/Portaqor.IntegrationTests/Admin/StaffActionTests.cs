@@ -41,6 +41,30 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         async Task<(Guid, string)> JobOfAsync(string action) => await site.Source.AuditAsync(action) is var entry ? (entry.Job!.Value, entry.Reference!) : default;
     }
 
+    [Fact]
+    public async Task Resuming_a_receiver_stays_in_the_environment_shown_when_the_page_opened()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.webhook_endpoint (environment, site, name, failing_since, failures, paused_at)
+            VALUES ('former', 'customers', 'erp', now() - interval '4 days', 24, now() - interval '1 day');
+            """);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        const string address = "/admin/api/endpoints/customers/erp/resume";
+        var page = (await browser.OpenAsync("/admin/webhooks")).Text;
+        Assert.Contains("former / customers", page, StringComparison.Ordinal);
+        Assert.Single(page.Split('"'), value => value == address);
+        Assert.Contains($"data-post=\"{address}\" data-environment=\"main\"", page, StringComparison.Ordinal);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await browser.PostAsync(address, new { environment = "former" })).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await browser.PostAsync(address)).Status);
+        Assert.Equal(2L, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.webhook_endpoint WHERE paused_at IS NOT NULL"));
+
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync(address, new { environment = "main" })).Status);
+        Assert.Equal("former", await site.Source.ScalarAsync<string>("SELECT environment FROM portaqor.webhook_endpoint WHERE paused_at IS NOT NULL"));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

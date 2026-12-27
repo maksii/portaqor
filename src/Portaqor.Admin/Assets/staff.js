@@ -172,8 +172,8 @@ dialog?.addEventListener('click', event => {
   if (!(event.target instanceof HTMLButtonElement)) return;
   dialog.close();
   if (event.target.value === 'yes') {
-    const { post, state, attempt, revision, schedule } = asked.dataset;
-    send(post, revision === undefined ? { schedule } : { state, attempt: Number(attempt), revision: Number(revision) });
+    const { post, state, attempt, revision, schedule, environment } = asked.dataset;
+    send(post, revision === undefined ? { schedule, environment } : { state, attempt: Number(attempt), revision: Number(revision) });
   }
 });
 document.addEventListener('submit', event => {

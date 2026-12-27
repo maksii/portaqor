@@ -257,7 +257,9 @@ internal sealed class AdminQueries(IDatabase database)
                 """),
             new("""
                 SELECT environment, site, reason, sum(calls)::bigint AS calls, max(hour) AS last_hour
-                  FROM portaqor.refusal_count WHERE hour >= now() - interval '1 day' GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3
+                  FROM portaqor.refusal_count
+                 WHERE hour BETWEEN date_trunc('hour', now(), 'UTC') - interval '23 hours' AND date_trunc('hour', now(), 'UTC')
+                 GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3
                 """),
             new("""
                 SELECT environment, site, count(paused_at) AS paused, count(*) FILTER (WHERE paused_at IS NULL) AS failing

@@ -124,7 +124,7 @@ internal sealed class OverviewPage(
                 new("Site", row => Parts.Site(row, sites)))}
             </section>
             <section aria-labelledby="refused"><h2 id="refused">Refused requests</h2>
-            <p class="hint">Requests refused before sign-in and rejected incoming events in the last 24 hours. Up to 100 groups, busiest first.</p>
+            <p class="hint">Requests refused before sign-in and rejected incoming events during the current UTC hour and the previous 23 hours. Up to 100 groups, busiest first.</p>
             {Parts.Table("Calls that were refused before Portaqor knew who asked, and incoming events that were not taken", refusals, "No requests were refused.",
                 new("Reason", row => Html.Of($"{Parts.Words(row.Text("reason")!)}")),
                 new("Calls", row => Parts.Number(row.Number("calls")), "number"),
