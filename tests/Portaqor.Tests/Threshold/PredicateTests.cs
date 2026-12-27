@@ -136,6 +136,27 @@ public sealed class PredicateTests
     }
 
     [Theory]
+    [InlineData("until is null or until > now", true, true, false)]
+    [InlineData("until > now or until is null", false, false, false)]
+    [InlineData("role is null", true, true, false)]
+    [InlineData("until is null or until > now", true, false, true)]
+    [InlineData("until > now", true, true, true)]
+    public async Task A_path_cannot_take_a_hidden_value_for_an_empty_one(string condition, bool readable, bool secured, bool accepted)
+    {
+        var grant = AfterImageTests.Table("grant", ("contactid", ColumnKind.Lookup, ["contact"]), ("until", ColumnKind.Time, []), ("role", ColumnKind.Text, []));
+        var where = PathConditionParser.Parse(condition);
+        var columns = grant.Columns.ToDictionary();
+        columns[where.Column] = columns[where.Column] with { CanRead = readable, IsSecured = secured };
+        var catalog = new Catalog(grant with { Columns = columns.ToFrozenDictionary() });
+        var settings = new AccessPathSettings("grants", "grants", "grant", [new PathStep("grant", "contactid", [where], false)], Privilege.Read);
+        var problems = new List<string>();
+        var path = await AccessPathCompiler.CompileAsync(catalog, Environment, settings, problems, TestContext.Current.CancellationToken);
+        Assert.Equal(accepted, path is not null);
+        if (accepted) Assert.Empty(problems);
+        else Assert.Contains(where.Column, Assert.Single(problems), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("contactid")]
     [InlineData("grantid")]
     [InlineData("membership")]
@@ -185,7 +206,7 @@ public sealed class PredicateTests
         Assert.Equal(Related("account", "accountid", "accountid", Equal("primarycontactid", Ids[2])).Key, fitted.Key);
     }
 
-    internal sealed class Catalog : ITableCatalog
+    internal sealed class Catalog(TableInfo? extra = null) : ITableCatalog
     {
         private static readonly Dictionary<string, TableInfo> Tables = new[]
         {
@@ -193,7 +214,8 @@ public sealed class PredicateTests
             AfterImageTests.Table("account", ("primarycontactid", ColumnKind.Lookup, ["contact"])), AfterImageTests.Table("contact"), AfterImageTests.Table("child", ("parentid", ColumnKind.Lookup, ["case"])),
         }.ToDictionary(table => table.Name);
 
-        public ValueTask<TableInfo?> FindAsync(EnvironmentRuntime environment, string table, CancellationToken cancellationToken) => new(Tables.GetValueOrDefault(table));
+        public ValueTask<TableInfo?> FindAsync(EnvironmentRuntime environment, string table, CancellationToken cancellationToken) =>
+            new(extra?.Name == table ? extra : Tables.GetValueOrDefault(table));
     }
 
     /// <summary>Answers bounded queries for IDs or grant values.</summary>

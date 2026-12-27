@@ -145,6 +145,13 @@ internal static class AccessPathCompiler
             return null;
         }
 
+        // Dataverse can omit a protected value just as it omits an empty one. Only "is null" could grant access on that basis.
+        if ((!column.CanRead || column.IsSecured) && condition.Alternatives.Any(comparison => comparison.Operator is PathOperator.IsNull))
+        {
+            problems.Add($"{label}: 'is null' requires a readable column without column security. The value of '{table.Name}.{column.Name}' can be hidden.");
+            return null;
+        }
+
         var alternatives = new List<(CompareOperator, IReadOnlyList<object>?)>();
         foreach (var comparison in condition.Alternatives)
         {
