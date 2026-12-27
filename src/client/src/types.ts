@@ -108,6 +108,11 @@ export interface Scope {
 export interface Topics {
   /** Keep receiving contact messages and site broadcasts even without jobs or scopes. Signed-in pages only. */
   messages?: boolean | undefined;
+  /**
+   * A nonempty list filters all messages by type and claims matching OneActiveTab notifications
+   * while visible and focused. Requires a signed-in client and an onMessage handler.
+   */
+  notifications?: readonly string[] | undefined;
   /** Jobs, as IDs or as {@link Job}. A visitor's job must be a {@link Job} with its key, and followed alone. */
   jobs?: readonly (string | Job)[] | undefined;
   /** Scopes, at most 50 topics for a whole page together with the jobs, unless the server is set otherwise. */
@@ -130,6 +135,8 @@ export interface StateChange extends Change {
 
 /** A message that the consumer's server code has sent. It can arrive twice. */
 export interface Message<TData = unknown> {
+  /** Stable across delivery attempts of a OneActiveTab notification. Absent for ordinary messages. */
+  deliveryId?: string;
   /** Registered name of the message type. */
   type: string;
   /** Name of the scope, absent for contact messages and site broadcasts. */
@@ -149,7 +156,7 @@ export type RefusedTopic = { job: string } | Scope;
  */
 export type LiveMode = 'connecting' | 'live' | 'polling' | 'paused';
 
-/** Functions of the page that {@link Client.follow} calls. All are optional. */
+/** Functions of the page that {@link Client.follow} calls. Only notification subscriptions require onMessage. */
 export interface FollowHandlers {
   /** Every later change will arrive. Read the current state of the scopes now. */
   onReady?: () => void;
@@ -161,7 +168,7 @@ export interface FollowHandlers {
   onChanged?: (change: Change) => void;
   /** Temporary shared state has changed. */
   onState?: (change: StateChange) => void;
-  /** A message of the consumer's server code. */
+  /** Return a promise for asynchronous handling. Only successful OneActiveTab deliveries are acknowledged. */
   onMessage?: (message: Message) => void;
   /** The way in which updates arrive has changed. */
   onMode?: (mode: LiveMode) => void;
@@ -195,7 +202,10 @@ export interface MountOptions<T> extends FollowHandlers {
   read?: (signal: AbortSignal) => Promise<T>;
   /** Reads arrive in order, never after close. */
   onData?: (value: T) => void;
-  /** Deduplicate replays of the last 256 distinct keys in this view. Return undefined for unkeyed messages. */
+  /**
+   * Deduplicate ordinary messages by the last 256 distinct keys in this view. Return undefined for unkeyed messages.
+   * OneActiveTab notifications use deliveryId automatically after a successful callback.
+   */
   messageKey?: (message: Message) => string | undefined;
   /** Read failures and any refusals or terminal errors without their own handlers. */
   onError?: (error: unknown) => void;

@@ -4,7 +4,7 @@ import { newKey, PortaqorError, version } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
 import { Transport } from '../../src/transport.ts';
 import { ada, problem, type Answer } from '../fake-server.ts';
-import { connect, fake, setup, wait } from './page.ts';
+import { connect, fake, setup, until, wait } from './page.ts';
 
 setup();
 
@@ -391,4 +391,59 @@ test('the next call does not reuse a replacement token that the server also refu
   fake.operations['x'] = () => ({ json: 1 });
   assert.equal(await client.run('x'), 1);
   assert.equal(fake.tokenRequests.length, 3);
+});
+
+test('a malformed explicit key is refused before a browser can trim it and start unrecoverable work', async () => {
+  const client = connect({ clientId: undefined });
+  const key = newKey();
+  for (const bad of [key + ' ', ' ' + key, key.slice(1), null as unknown as string]) {
+    await assert.rejects(client.startJob('report', {}, { key: bad }), fails('invalid'));
+  }
+  const signedIn = connect();
+  await assert.rejects(signedIn.run('x', {}, { key: key + ' ' }), fails('invalid'));
+  await assert.rejects(signedIn.job(ada, key).sendInput('answer', {}, { key: key.slice(1) }), fails('invalid'));
+  assert.equal(fake.calls.length, 0);
+  const contactKey = crypto.randomUUID();
+  await signedIn.startJob('report', {}, { key: contactKey });
+  assert.equal(fake.calls[0]?.headers['idempotency-key'], contactKey);
+});
+
+for (const first of ['abort', 'refusal']) {
+  test(`an interrupted write keeps its retry key alongside a refused duplicate (${first} first)`, async () => {
+    const client = connect();
+    const controller = new AbortController();
+    const reason = new Error('left the page');
+    fake.operations['x'] = async () => {
+      if (fake.calls.length === 1) return { hang: true };
+      if (fake.calls.length === 2) {
+        if (first === 'abort') await until(() => controller.signal.aborted);
+        return problem(403, 'denied');
+      }
+      return { json: 1 };
+    };
+    const interrupted = assert.rejects(client.run('x', {}, { signal: controller.signal }), reason);
+    await until(() => fake.calls.length === 1);
+    const refused = assert.rejects(client.run('x', {}, { timeout: 5 }), fails('denied'));
+    if (first === 'refusal') await refused;
+    else await until(() => fake.calls.length === 2);
+    controller.abort(reason);
+    await Promise.all([interrupted, refused]);
+    assert.equal(await client.run('x'), 1);
+    assert.equal(new Set(fake.calls.map(call => call.headers['idempotency-key'])).size, 1);
+  });
+}
+
+test('a short timeout retries independently while an equal call succeeds and a job remains readable', async () => {
+  const client = connect();
+  const job = await client.startJob('report');
+  const calls = () => fake.callsTo('operations/x');
+  fake.operations['x'] = answers({ hang: true }, { json: 1 });
+  const slow = client.run('x', {}, { timeout: 0.25 });
+  await until(() => calls().length === 1);
+  const [other, state] = await Promise.all([client.run('x', {}, { timeout: 5 }), job.state()]);
+  assert.equal(other, 1);
+  assert.equal(state.id, job.id);
+  assert.equal(await slow, 1);
+  assert.equal(calls().length, 3);
+  assert.equal(new Set(calls().map(call => call.headers['idempotency-key'])).size, 1);
 });

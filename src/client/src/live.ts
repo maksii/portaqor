@@ -26,6 +26,10 @@ export interface LiveHost {
   readJob(id: string, signal: AbortSignal): Promise<JobState>;
   /** True while the connection has to rest because the tab is hidden. */
   hidden(): boolean;
+  /** Opt-in delivery across browsers. Only the server can decide which session has the lease. */
+  subscribe?(types: readonly string[], scopes: () => readonly Scope[], handlers: FollowHandlers, signal: AbortSignal): void;
+  notify?(): void;
+  pause?(): void;
 }
 
 /** Why a stream ended without an answer of the server. */
@@ -41,6 +45,7 @@ type Progress = Pick<JobState, 'state' | 'version' | 'type'>;
 interface Follower {
   handlers: FollowHandlers;
   messages: boolean;
+  notifications: readonly string[];
   /** Followed jobs with the newest state the page has seen. */
   jobs: Map<string, Progress | undefined>;
   scopes: Map<string, Scope>;
@@ -74,6 +79,7 @@ export class Live {
   #mode: LiveMode = 'connecting';
   /** Topics of the current request, without the refused ones. */
   #carried: Set<string> | undefined;
+  #notices = false;
   #open = false;
   #position: string | null = null;
   readonly #heard: Moment = now();
@@ -92,10 +98,11 @@ export class Live {
     return false;
   }
 
-  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean): Subscription {
+  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean, notifications: readonly string[] = []): Subscription {
     const follower: Follower = {
       handlers,
-      messages,
+      messages: messages || notifications.length > 0,
+      notifications,
       jobs: new Map(jobs.map(id => [id, undefined])),
       scopes: new Map(scopes.map(scope => [scopeId(scope), scope])),
       ready: false,
@@ -133,6 +140,7 @@ export class Live {
   #pause(): void {
     this.#open = false;
     this.#refreshDue = true;
+    this.#host.pause?.();
     this.#pauseReads();
     this.#setMode('paused');
   }
@@ -171,7 +179,7 @@ export class Live {
       this.#gathering = undefined;
       this.#round.abort();
       this.#host.unused();
-    } else if (follower.scopes.size || follower.jobs.size) {
+    } else if (follower.scopes.size || follower.jobs.size || follower.notifications.length) {
       // Stop following jobs and reporting presence for topics no view needs any more.
       this.#gathering ??= setTimeout(() => this.#join(), times.gather);
     }
@@ -184,7 +192,8 @@ export class Live {
     const followers = [...this.#followers];
     const waiting = followers.filter(follower => !follower.ready);
     const released = carried && [...carried].some(id => !this.#byTopic.has(id));
-    if (carried && !released && waiting.every(follower => this.#carries(follower))) {
+    if (carried && !released && this.#notices === followers.some(f => f.notifications.length) &&
+        waiting.every(follower => this.#carries(follower))) {
       // Before the connection is open, its `ready` starts them.
       if (this.#open) {
         this.#setMode(this.#mode);
@@ -195,8 +204,8 @@ export class Live {
     }
   }
 
-  #carries({ jobs, scopes }: Follower): boolean {
-    return [...jobs.keys(), ...scopes.keys()].every(id => this.#carried?.has(id));
+  #carries({ jobs, scopes, notifications }: Follower): boolean {
+    return (!notifications.length || this.#notices) && [...jobs.keys(), ...scopes.keys()].every(id => this.#carried?.has(id));
   }
 
   async #run(): Promise<void> {
@@ -343,11 +352,12 @@ export class Live {
           }
           if (event.event === 'ready') {
             // A ready after a delay asks the page to read again. A replay checkpoint only moves the position.
-            const readAgain = behind !== undefined || (!this.#open && first);
+            const opening = !this.#open;
+            const readAgain = behind !== undefined || (opening && first);
             clearInterval(behind);
             behind = undefined;
             this.#opened(asked, data['refused'], 'live');
-            this.#announce(resetEarly, readAgain);
+            this.#announce(resetEarly, readAgain, opening);
             resetEarly = false;
           } else if (event.event === 'reset') {
             if (data['reason'] === 'position') {
@@ -423,7 +433,9 @@ export class Live {
   #ask(): Asked {
     const jobs = new Set<string>();
     const scopes = new Map<string, Scope>();
+    this.#notices = false;
     for (const follower of this.#followers) {
+      if (follower.notifications.length) this.#notices = true;
       follower.jobs.forEach((_, id) => jobs.add(id));
       follower.scopes.forEach((scope, id) => scopes.set(id, scope));
     }
@@ -432,7 +444,7 @@ export class Live {
   }
 
   #body(asked: Asked): string {
-    return JSON.stringify({ ...asked, after: this.#position });
+    return JSON.stringify({ ...asked, after: this.#position, notices: this.#notices || undefined });
   }
 
   /** The server has accepted the request. */
@@ -473,7 +485,7 @@ export class Live {
    * Tells the pages to read their state: new ones always, the others after a gap. A new one whose topics the request
    * does not carry waits for `#join`: started now, it would count as followed and would never get an event.
    */
-  #announce(reset: boolean, readAgain: boolean): void {
+  #announce(reset: boolean, readAgain: boolean, opening = false): void {
     // Recovery needs a snapshot even when the cursor is valid and the server has no missed events.
     reset ||= this.#refreshDue;
     this.#refreshDue = false;
@@ -485,15 +497,24 @@ export class Live {
         this.#readJobs(follower);
       }
     }
+    if (this.#open && (opening || reset || readAgain)) this.#host.notify?.();
   }
 
   #start(follower: Follower): void {
+    const first = !follower.ready;
     follower.ready = true;
     tell(follower, 'onReady');
+    if (first && follower.notifications.length && !follower.closed.signal.aborted) {
+      this.#host.subscribe?.(follower.notifications, () => [...follower.scopes.values()], follower.handlers, follower.closed.signal);
+    }
     this.#readJobs(follower, true);
   }
 
   #deliver(event: unknown, data: Record<string, unknown>): void {
+    if (event === 'notice') {
+      if (this.#open) this.#host.notify?.();
+      return;
+    }
     if (event === 'job') {
       if (isJobState(data)) this.#showJob(data, true);
       return;
@@ -506,8 +527,9 @@ export class Live {
     if (!group) return;
     // Callbacks can add or remove subscriptions. Only subscribers present at dispatch get this event.
     if (event === 'message') {
-      const recipients = [...group].filter(follower => 'onMessage' in follower.handlers);
       const type = String(data['type']);
+      const recipients = [...group].filter(follower => 'onMessage' in follower.handlers &&
+        (!follower.notifications.length || follower.notifications.includes(type)));
       const payload = data['data'];
       for (const [index, follower] of recipients.entries()) {
         // One owner can use the original parsed object. Other components get independent values.

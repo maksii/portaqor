@@ -103,8 +103,12 @@ export class Fake {
   /** Answers a request for events that must not be a stream, or replaces the stream when it returns something. */
   onPoll: Handler = () => ({ json: { events: [], position: '1', reset: null, refused: [] } });
   onOpen: Handler | undefined;
+  /** Replaces the default empty notification inbox. */
+  onNotifications: Handler | undefined;
   /** Replaces the answer to a read of a job when it returns something. */
   onRead: Handler | undefined;
+  onStart: Handler | undefined;
+  onLookup: Handler | undefined;
   streams: FakeStream[] = [];
   /** Permission checks of the browser (CORS). */
   preflights = 0;
@@ -247,6 +251,10 @@ export class Fake {
     if (kind === 'operations') {
       return (this.operations[name] ?? (() => problem(403, 'denied')))(call);
     }
+    if (kind === 'notifications') {
+      if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
+      return this.onNotifications?.(call) ?? { json: { notifications: [], leaseSeconds: 30 } };
+    }
     if (kind === 'events') {
       const special = await this.onOpen?.(call);
       if (special) {
@@ -268,7 +276,9 @@ export class Fake {
       const job = this.jobs.get(name);
       return name === '' ? { json: { items: [...this.jobs.values()] } } : job ? { json: job } : problem(403, 'denied');
     }
+    if (kind === 'job-starts' && call.method === 'POST') return this.onLookup?.(call) ?? { status: 204 };
     if (kind === 'jobs' && action === undefined) {
+      if (this.onStart) return this.onStart(call);
       const id = randomUUID();
       this.jobs.set(id, { id, type: name, state: 'queued', version: 1 });
       return { status: 202, json: { id } };

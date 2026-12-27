@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { accountId } from '../../samples/environment/mirage/model.mjs';
+import { accountId, orderId } from '../../samples/environment/mirage/model.mjs';
 import { changeSet, loadRows } from '../../samples/environment/tools.mjs';
 import { rows, unique } from './data.mjs';
 import { backend, choose, expect, portals, signIn, test } from './pw.mjs';
@@ -25,8 +25,120 @@ test.beforeAll(async () => {
     execSync('npm run pack:check', { cwd, stdio: 'inherit', env });
     for (const file of ['app.js', 'portaqor-client.classic.js']) scripts[file] = await readFile(path.join(folder, file), 'utf8');
     scripts['case-form.js'] = await sample('case-form.js');
+    scripts['case-board.js'] = await sample('case-board.js');
   } finally {
     await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('one board combines parallel reads, chat, both notice policies and a checklist recovered on reload', async ({ open }) => {
+  const caseId = crypto.randomUUID();
+  const number = unique(), title = 'Board ' + number;
+  const order = orderId(1), note = 'Filter changed ' + number;
+  await loadRows('smp_case', [{ smp_caseid: caseId, smp_number: number, smp_title: title, smp_accountid: accountId(2) }]);
+  const gate = Promise.withResolvers(), erp = Promise.withResolvers();
+  try {
+    const body = (await sample('case-board.html')).replace('https://api.example.com', backend)
+      .replace('CASE_ID', caseId).replace('ORDER_ID', order);
+    const classic = await visit(open, 'ada', body);
+    const board = page => page.locator('portaqor-case-board');
+    const button = (page, name) => board(page).getByRole('button', { name, exact: true });
+    await expect(board(classic)).toContainText(title);
+    await expect(board(classic)).toContainText('Viewing now: 1');
+    // Headless tabs can both report focus. Only the typed page should claim a personal notice.
+    const focus = (page, active) => page.evaluate(value => {
+      Object.defineProperty(document, 'hasFocus', { value: () => value, configurable: true });
+      dispatchEvent(new Event(value ? 'focus' : 'blur'));
+    }, active);
+    await focus(classic, false);
+
+    const app = await classic.context().newPage();
+    await app.route(portals.customers + '/app.js', route => route.fulfill({ contentType: 'text/javascript', body: scripts['app.js'] }));
+    await app.route(portals.customers + '/sample-orders.js', route => route.fulfill({
+      contentType: 'text/javascript',
+      body: `
+        import { createClient, mountBoard } from '/app.js';
+        const client = createClient({ url: '${backend}', site: 'customers', clientId: 'portaqor', jobStorage: () => sessionStorage });
+        const main = document.querySelector('main');
+        main.replaceChildren();
+        window.unmount = mountBoard(main, client, { caseId: '${caseId}', orderId: '${order}' });
+      `,
+    }));
+    const reads = new Set(), jobs = [], streams = [];
+    app.on('request', request => {
+      if (request.method() !== 'POST') return;
+      const path = new URL(request.url()).pathname;
+      if (path.includes('/operations/')) reads.add(path.split('/').pop());
+      if (path.endsWith('/jobs/case.checklist')) jobs.push(path);
+      if (path.endsWith('/events')) streams.push(request.postDataJSON().jobs ?? []);
+    });
+    await app.route(backend + '/**/operations/case.read', async route => {
+      if (route.request().method() === 'POST') await gate.promise;
+      await route.continue();
+    });
+    let quotes = 0;
+    await app.route(backend + '/**/operations/order.price', async route => {
+      if (route.request().method() === 'POST') {
+        quotes++;
+        await erp.promise;
+      }
+      await route.continue();
+    });
+    await app.goto(portals.customers + '/orders');
+    await expect.poll(() => [...reads].sort()).toEqual(['case.comments', 'case.read', 'case.viewers', 'order.price']);
+    await expect(board(app).getByText('Loading…')).toBeVisible();
+    gate.resolve();
+    await expect(board(app)).toContainText(title);
+    await expect(board(app)).toContainText('Viewing now: 1');
+    await expect(board(app)).toContainText('Loading ERP price');
+    await expect(button(app, 'Post')).toBeEnabled();
+    erp.resolve();
+    await expect(board(app)).toContainText(/ERP price: [1-9]\d+/);
+    await expect(board(app).getByText('Loading…')).toBeHidden();
+
+    await button(app, 'Run checks').click();
+    await expect.poll(() => streams.at(-1)).toHaveLength(1);
+    const [job] = streams.at(-1);
+    await expect(board(app)).toContainText(/Checks: (queued|running)/);
+    streams.length = 0;
+    await app.reload();
+    await expect.poll(() => streams.at(-1)).toEqual([job]);
+    await board(app).getByLabel('Comment').fill(note);
+    await button(app, 'Post').click();
+    for (const page of [app, classic]) await expect(board(page).getByRole('listitem').filter({ hasText: note })).toHaveCount(1);
+    await button(app, 'Announce maintenance').click();
+    for (const page of [app, classic]) await expect(board(page)).toContainText('Maintenance scheduled');
+    const receipt = app.waitForResponse(response => response.url().endsWith('/notifications')
+      && response.request().method() === 'POST' && response.request().postDataJSON().acknowledge?.length > 0);
+    await button(app, 'Request review').click();
+    await expect(board(app)).toContainText('Review requested');
+    expect((await receipt).ok()).toBe(true);
+    await expect(board(classic)).not.toContainText('Review requested');
+    await focus(app, false);
+    await focus(classic, true);
+    await button(classic, 'Request review').click();
+    await expect(board(classic)).toContainText('Review requested');
+    await expect(board(app)).toContainText('Checks: succeeded', { timeout: 45_000 });
+    expect(jobs).toHaveLength(1);
+    expect(quotes).toBe(2); // One on each page load. Comments do not re-fetch the price.
+    await app.evaluate(() => document.dispatchEvent(new Event('freeze')));
+    await expect(board(app)).not.toContainText(title);
+    await expect(board(app)).not.toContainText(note);
+    await expect(board(app)).not.toContainText('ERP price:');
+    await expect(board(app)).not.toContainText('Checks:');
+    await expect(button(app, 'Post')).toBeDisabled();
+    await app.evaluate(() => window.unmount());
+    await expect(board(app)).toHaveCount(0);
+    await app.close();
+    await classic.close();
+  } finally {
+    gate.resolve();
+    erp.resolve();
+    const comments = await rows(`smp_comments?$select=smp_commentid&$filter=_smp_caseid_value eq ${caseId}`);
+    await changeSet('main', [
+      ...comments.map(row => ({ method: 'DELETE', path: `smp_comments(${row.smp_commentid})` })),
+      { method: 'DELETE', path: `smp_cases(${caseId})` },
+    ]);
   }
 });
 

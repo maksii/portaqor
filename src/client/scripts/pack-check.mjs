@@ -24,7 +24,9 @@ try {
 
   await writeFile(join(folder, 'package.json'), '{ "private": true, "type": "module" }');
   npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(folder, packed.filename)]);
-  await copyFile(join(root, '../../samples/browser/case-editor.ts'), join(folder, 'case-editor.ts'));
+  for (const file of ['case-editor.ts', 'case-board-app.ts', 'case-board.js']) {
+    await copyFile(join(root, '../../samples/browser', file), join(folder, file));
+  }
   await writeFile(
     join(folder, 'page.ts'),
     `import { createClient, isFinal, PortaqorError, saveFile, type Job, type JobState, type TokenRequest } from '@portaqor/client';
@@ -47,9 +49,10 @@ portaqor.follow({ messages: true }, { onMessage: ({ type }) => type.trim() }).cl
 await job.finished(undefined, { onMessage: ({ type }) => type.trim() });
 saveFile(await portaqor.download('case.file'));
 portaqor.follow({ jobs: [job], scopes: [{ name: 'case', key: '1' }] }, { onChanged: ({ key }) => key.trim() }).close();
-const view = portaqor.mount({ scopes: [{ name: 'case', key: '1' }] }, {
+const view = portaqor.mount({ scopes: [{ name: 'case', key: '1' }], notifications: ['comment', 'board.review'] }, {
   read: signal => portaqor.run<{ title: string }>('case.read', { id: '1' }, { signal }),
   onData: row => row?.title.trim(),
+  onMessage: message => { message.deliveryId?.trim(); },
 });
 const saved: Promise<void | undefined> = view.once('save', signal => portaqor.run<void>('case.update', {}, { signal }));
 view.refresh();
@@ -61,7 +64,7 @@ if (new PortaqorError('denied').code === 'denied') console.log(title, rows);
   for (const [module, moduleResolution] of [['ESNext', 'Bundler'], ['NodeNext', 'NodeNext']]) {
     node(join(root, 'node_modules/typescript/bin/tsc'), [
       '--noEmit', '--strict', '--target', 'ES2022', '--lib', 'ES2022,DOM', '--types', '', '--module', module, '--moduleResolution', moduleResolution,
-      'page.ts', 'case-editor.ts',
+      'page.ts', 'case-editor.ts', 'case-board-app.ts',
     ]);
   }
   // Server-rendered apps import before there is a page. Only constructing a client should start work.
@@ -74,6 +77,13 @@ const globals = Object.getOwnPropertyNames(globalThis);
 const client = await import('@portaqor/client');
 assert.equal(client, await import('@portaqor/client'));
 assert.deepEqual(Object.getOwnPropertyNames(globalThis), globals);
+await import('./node_modules/@portaqor/client/dist/${files[1]}');
+const classic = globalThis.Portaqor;
+assert.deepEqual(Object.keys(classic).sort(), Object.keys(client).sort());
+for (const name of Object.keys(client)) assert.equal(typeof classic[name], typeof client[name]);
+assert.equal(classic.version, client.version);
+await import('./node_modules/@portaqor/client/dist/${files[1]}?again');
+assert.equal(globalThis.Portaqor, classic);
 console.log(Object.keys(client).sort().join());
 `);
   assert.equal(node('load.js', []).trim(), 'PortaqorError,createClient,isFinal,newKey,saveFile,version');
@@ -90,7 +100,11 @@ console.log(Object.keys(client).sort().join());
   const examples = process.env.PORTAQOR_BROWSER_EXAMPLES;
   if (examples) {
     await copyFile(join(folder, 'node_modules/@portaqor/client/dist', files[1]), join(examples, 'portaqor-client.classic.js'));
-    await writeFile(join(folder, 'app.ts'), "export { createClient } from '@portaqor/client'; export { mountCase } from './case-editor.ts';");
+    await writeFile(join(folder, 'app.ts'), `
+export { createClient } from '@portaqor/client';
+export { mountCase } from './case-editor.ts';
+export { mountBoard } from './case-board-app.ts';
+`);
     await build({
       entryPoints: [join(folder, 'app.ts')], bundle: true, platform: 'browser', format: 'esm',
       outfile: join(examples, 'app.js'), target: 'es2022',

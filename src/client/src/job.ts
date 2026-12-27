@@ -1,7 +1,7 @@
 import type { Client } from './client.ts';
 import { asRecord, PortaqorError } from './errors.ts';
 import type { CallLimits, Read, Request } from './transport.ts';
-import { encodeInput, readRecord } from './transport.ts';
+import { encodeInput, isJobKey, readRecord } from './transport.ts';
 import type { CallOptions, FollowHandlers, JobState, JobStateName, WorkOptions } from './types.ts';
 
 /** How a job sends its calls. */
@@ -9,10 +9,6 @@ export type JobCall = <T>(request: Request, limits: CallLimits, read: Read<T>) =
 
 const finalStates = new Set<string>(['succeeded', 'partly_succeeded', 'failed', 'cancelled', 'denied'] satisfies JobStateName[]);
 export const jobId = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i;
-
-export function isJobKey(value: unknown): value is string {
-  return typeof value === 'string' && /^[\w-]{43}$/.test(value);
-}
 
 /** Validate the fields that identify a job and order its updates before trusting a read or a live event. */
 export function isJobState(value: unknown): value is JobState {

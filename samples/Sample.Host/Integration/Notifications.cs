@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Portaqor;
+using Sample.Cases;
 
 namespace Sample.Integration;
 
@@ -24,6 +25,16 @@ public sealed class Notifications : IPortaqorModule
             .Handle((context, input, cancel) => MarkAsync(context, "page", "orders", input.VisitId, cancel));
         p.Operation<CaseVisit, None>("case.opened.marker").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline())
             .Handle((context, input, cancel) => MarkAsync(context, "case", input.CaseId, input.VisitId, cancel));
+
+        // The case board shows a review request in one active tab of each authorized reader.
+        p.Message<ReviewRequestedOnBoard>("board.review", LiveDelivery.OneActiveTab, "case-form");
+        p.Operation<CaseKey, None>("case.request-review").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+            .Allow(Rule.All(Rule.Baseline(), Rule.Roles("Notice Publisher")))
+            .Handle(async (context, input, cancel) =>
+            {
+                await context.Live.SendAsync("case-form", input.CaseId, new ReviewRequestedOnBoard(), cancel);
+                return None.Value;
+            });
 
         // A broadcast reaches even visitor streams. Keep it suitable for the public and let only a publisher send it.
         p.Broadcast<Maintenance>("maintenance");
@@ -53,5 +64,6 @@ public sealed class Notifications : IPortaqorModule
 public sealed record Visit(Guid VisitId);
 public sealed record CaseVisit(Guid CaseId, Guid VisitId);
 public sealed record PageOpened;
+public sealed record ReviewRequestedOnBoard;
 public sealed record ScheduleNotice([Range(1, 1440)] int Minutes);
 public sealed record Maintenance(DateTimeOffset StartsAt);

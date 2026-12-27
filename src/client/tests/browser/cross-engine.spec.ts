@@ -1,5 +1,6 @@
 import type { Client } from '../../src/index.ts';
 import { ada } from '../fake-server.ts';
+import { Inbox, listen } from './inbox.ts';
 import { clientPage, expect, readLog, test } from './portal.ts';
 
 declare const portaqor: Client;
@@ -48,6 +49,55 @@ test('Chromium and Firefox receive the same messages under independent sign-ins'
     expect(fake.tokenRequests).toHaveLength(2);
     await profile.close();
     await expect.poll(() => active().length).toBe(0);
+    expect(portal.problems).toEqual([]);
+  } finally {
+    await firefox.close();
+  }
+});
+
+test('two active engines compete for one notification and the survivor takes over', async ({ playwright, page, portal }) => {
+  const { fake } = portal;
+  const inbox = new Inbox(fake);
+  const firefox = await playwright.firefox.launch();
+  try {
+    const profile = await firefox.newContext();
+    const other = await profile.newPage();
+    profile.on('weberror', error => portal.problems.push(String(error.error())));
+    await Promise.all([page, other].map(async tab => {
+      await portal.open(clientPage(), { page: tab });
+      await listen(tab);
+    }));
+    await expect.poll(() => inbox.claims).toBe(2);
+
+    // Keep the winning response in flight until the other browser has tried to claim the same item.
+    const release = inbox.hold();
+    const first = inbox.add('first');
+    const attempts: string[] = [];
+    for (const [engine, tab] of Object.entries({ chromium: page, firefox: other })) {
+      tab.on('request', request => {
+        if (request.url().endsWith('/notifications')) attempts.push(engine);
+      });
+    }
+    try {
+      inbox.hint();
+      await expect.poll(() => inbox.claims).toBe(4);
+      expect(attempts.sort()).toEqual(['chromium', 'firefox']);
+      expect(inbox.leased.size).toBe(1);
+    } finally {
+      release();
+    }
+    await expect.poll(() => inbox.acknowledged).toEqual([first]);
+    const [winner, survivor] = (await readLog(page)).includes(first) ? [page, other] : [other, page];
+    expect(await readLog(winner)).toEqual(['ready', first]);
+    expect(await readLog(survivor)).toEqual(['ready']);
+
+    await winner.close();
+    const next = inbox.add('next');
+    inbox.hint();
+    await expect.poll(() => inbox.acknowledged).toEqual([first, next]);
+    expect(await readLog(survivor)).toEqual(['ready', next]);
+    await survivor.close();
+    await expect.poll(() => fake.streams.every(stream => stream.closed)).toBe(true);
     expect(portal.problems).toEqual([]);
   } finally {
     await firefox.close();

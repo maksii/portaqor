@@ -10,12 +10,12 @@ const budget = 15 * 1024;
 const { version, exports, dependencies } = JSON.parse(await readFile(`${root}package.json`, 'utf8'));
 const licence = await readFile(`${root}LICENSE`, 'utf8');
 const banner = `/*!\n * @portaqor/client ${version}\n *\n${licence.trim().replaceAll(/^/gm, ' * ').replaceAll(/ +$/gm, '')}\n */`;
-// Keep esbuild's var local. A second script must not replace constructors that a page is already using.
-// Check the property before the lexical binding so a page-owned getter is never invoked.
+// Publish the module namespace directly, without a CommonJS wrapper or a second list of exports.
+// Skip initialization on a repeat load. Check the property first so a page-owned getter is never invoked.
 const classic = {
-  globalName: 'api',
-  banner: { js: `${banner}\n;if(!("Portaqor" in globalThis)&&typeof Portaqor==="undefined")(()=>{` },
-  footer: { js: 'globalThis.Portaqor=api;})();' },
+  stdin: { contents: "import * as api from './src/index.ts'; globalThis.Portaqor = api;", resolveDir: root, sourcefile: 'classic.js' },
+  banner: { js: `${banner}\n;(()=>{"use strict";if("Portaqor" in globalThis||typeof Portaqor!=="undefined")return;` },
+  footer: { js: '})();' },
 };
 
 function check(condition, message) {
@@ -29,12 +29,11 @@ await rm(`${root}dist`, { recursive: true, force: true });
 const names = { esm: `portaqor-client-${version}.js`, iife: `portaqor-client-${version}.classic.js` };
 for (const [format, name] of Object.entries(names)) {
   await build({
-    entryPoints: [`${root}src/index.ts`],
+    ...(format === 'iife' ? classic : { entryPoints: [`${root}src/index.ts`], banner: { js: banner } }),
     outfile: `${root}dist/${name}`,
     bundle: true,
     minify: true,
     format,
-    ...(format === 'iife' ? classic : { banner: { js: banner } }),
     platform: 'browser',
     // Browsers of the last two years.
     target: ['chrome131', 'edge131', 'firefox133', 'safari18.2'],

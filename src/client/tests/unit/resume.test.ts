@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SavedJobs } from '../../src/saved.ts';
-import { bram } from '../fake-server.ts';
-import { connect, fake, setup } from './page.ts';
+import { bram, problem } from '../fake-server.ts';
+import { connect, fake, setup, until } from './page.ts';
 
 setup();
 
@@ -49,7 +49,7 @@ test('a visitor opts into tab storage, with isolation by backend, site, visitor 
   assert.equal(data.size, 0);
 });
 
-test('signed-in slots never store the token or idempotency key and do not cross users', async () => {
+test('confirmed signed-in slots contain neither the token nor the idempotency key and do not cross users', async () => {
   const { jobStorage, data } = tab();
   const client = connect({ jobStorage });
   const job = await client.startJob('case.import', {}, { remember: 'upload' });
@@ -259,4 +259,171 @@ test('a saved legacy portal job can still complete after days away, and an abort
   assert.deepEqual((await again.finished()).result, { count: 42 });
   client.forgetJob('report', again);
   assert.equal(data.size, 0);
+});
+
+test('a closed or already aborted client cannot displace a pending start in the shared store', async () => {
+  const { jobStorage } = tab();
+  const options = { clientId: undefined, jobStorage };
+  const page = connect(options);
+  const other = connect(options);
+  const start = page.startJob('report', {}, { remember: 'report' });
+  await assert.rejects(other.startJob('report', {}, { remember: 'report', signal: AbortSignal.abort() }), { name: 'AbortError' });
+  await assert.rejects(other.startJob('?', {}, { remember: 'report' }), { code: 'invalid' });
+  other.close();
+  await assert.rejects(other.startJob('report', {}, { remember: 'report' }), { code: 'closed' });
+  const job = await start;
+  page.close();
+  const resumed = await connect(options).resumeJob('report');
+  assert.ok(resumed);
+  assert.equal(resumed.key, job.key);
+  assert.equal((await resumed.state()).state, 'queued');
+});
+
+for (const clientId of ['portaqor', undefined]) {
+  test(`a ${clientId ? 'signed-in' : 'visitor'} start survives reload before the answer without repeating the upload`, async () => {
+    const { data, jobStorage } = tab();
+    const options = { clientId, jobStorage };
+    const first = connect(options);
+    fake.onStart = () => ({ hang: true });
+    const running = assert.rejects(first.startJob('case.report', { text: 'private draft' }, {
+      remember: 'slot', file: new File(['secret contents'], 'secret.csv'),
+    }), { code: 'closed' });
+    await until(() => fake.calls.length === 1);
+    first.close();
+    await running;
+    const start = fake.calls[0]!;
+    const key = start.headers['idempotency-key']!;
+    const stored = JSON.stringify([...data]);
+    assert.ok(stored.includes(key));
+    assert.ok(!stored.includes('private draft') && !stored.includes('secret'));
+    if (clientId) assert.ok(!stored.includes(start.headers['authorization']!.slice(7)));
+    const next = connect(options);
+    assert.equal(await next.resumeJob('slot'), undefined);
+    const id = crypto.randomUUID();
+    fake.jobs.set(id, { id, version: 1, state: 'running' });
+    fake.onLookup = () => ({ json: { id } });
+    const job = await next.resumeJob('slot');
+    assert.ok(job);
+    assert.equal(job.id, id);
+    assert.equal(job.key, clientId ? undefined : key);
+    assert.equal((await job.state()).state, 'running');
+    assert.equal((await connect(options).resumeJob('slot'))?.id, id);
+    const lookups = fake.callsTo('job-starts/case.report');
+    assert.equal(lookups.length, 2);
+    for (const call of lookups) {
+      assert.deepEqual(call.json, {});
+      assert.equal(call.headers['idempotency-key'], key);
+      assert.equal(call.headers['portaqor-job-key'], clientId ? undefined : key);
+      assert.equal(!!call.headers['authorization'], !!clientId);
+    }
+    assert.equal(fake.callsTo('jobs/case.report').length, 1);
+    if (clientId) assert.ok(!JSON.stringify([...data]).includes(key));
+  });
+}
+
+test('a refused pending replacement leaves the previous confirmed job recoverable', async () => {
+  const { jobStorage } = tab();
+  const options = { clientId: undefined, jobStorage };
+  const page = connect(options);
+  const old = await page.startJob('report', {}, { remember: 'report' });
+  fake.onStart = () => ({ hang: true });
+  const running = assert.rejects(page.startJob('report', {}, { remember: 'report' }), { code: 'closed' });
+  await until(() => fake.calls.length === 2);
+  page.close();
+  await running;
+  const next = connect(options);
+  assert.equal(await next.resumeJob('report'), undefined);
+  fake.onLookup = () => problem(503, 'unavailable');
+  await assert.rejects(next.resumeJob('report'), { code: 'unavailable' });
+  fake.onLookup = () => problem(403, 'denied');
+  await assert.rejects(next.resumeJob('report'), { code: 'denied' });
+  assert.equal((await next.resumeJob('report'))?.id, old.id);
+});
+
+test('only the owner can look up an interrupted start, and a late lookup cannot overwrite a newer job', async () => {
+  const { jobStorage } = tab();
+  const first = connect({ jobStorage });
+  const owner = fake.user;
+  fake.onStart = () => ({ hang: true });
+  const starting = assert.rejects(first.startJob('report', {}, { remember: 'slot' }), { code: 'closed' });
+  await until(() => fake.calls.length === 1);
+  first.close();
+  await starting;
+  fake.user = bram;
+  const other = connect({ jobStorage });
+  assert.equal(await other.resumeJob('slot'), undefined);
+  assert.equal(fake.calls.length, 1);
+  other.close();
+  fake.user = owner;
+  fake.onStart = undefined;
+  let ready = false;
+  fake.onLookup = async () => {
+    await until(() => ready);
+    return { json: { id: crypto.randomUUID() } };
+  };
+  const page = connect({ jobStorage });
+  const lookup = page.resumeJob('slot');
+  await until(() => fake.calls.length === 2);
+  const newer = await page.startJob('report', {}, { remember: 'slot' });
+  ready = true;
+  assert.equal((await lookup)?.id, newer.id);
+  assert.equal((await connect({ jobStorage }).resumeJob('slot'))?.id, newer.id);
+});
+
+test('invalid starts and malformed pending data cannot displace confirmed jobs or send lookups', async () => {
+  const { data, jobStorage } = tab();
+  const options = { clientId: undefined, jobStorage };
+  const page = connect(options);
+  const job = await page.startJob('report', {}, { remember: 'slot' });
+  await assert.rejects(page.startJob('report', 1n, { remember: 'slot' }), { code: 'invalid' });
+  await assert.rejects(page.startJob('report', {}, { remember: 'slot', key: job.key + ' ' }), { code: 'invalid' });
+  for (const [name, text] of data) {
+    const record = JSON.parse(text);
+    record.jobs[0][1].start = { type: '../jobs', key: job.key };
+    record.jobs.push(['bad', { start: { type: 'report', key: 'bad' } }]);
+    data.set(name, JSON.stringify(record));
+  }
+  assert.equal((await page.resumeJob('slot'))?.id, job.id);
+  assert.equal(await page.resumeJob('bad'), undefined);
+  assert.equal(fake.calls.length, 1);
+});
+
+test('a refused start removes pending data, and an unpersisted start never triggers lookup', async () => {
+  const { data, jobStorage } = tab();
+  const page = connect({ clientId: undefined, jobStorage });
+  const job = await page.startJob('report', {}, { remember: 'slot' });
+  fake.onStart = () => problem(400, 'invalid');
+  await assert.rejects(page.startJob('report', {}, { remember: 'slot' }), { code: 'invalid' });
+  assert.equal((await page.resumeJob('slot'))?.id, job.id);
+  for (const text of data.values()) assert.equal(JSON.parse(text).jobs[0][1].start, undefined);
+  fake.onStart = () => ({ hang: true });
+  const memory = connect({ clientId: undefined });
+  const controller = new AbortController();
+  const running = assert.rejects(memory.startJob('report', {}, { remember: 'slot', signal: controller.signal }), { name: 'AbortError' });
+  await until(() => fake.calls.length === 3);
+  controller.abort();
+  await running;
+  assert.equal(await memory.resumeJob('slot'), undefined);
+  assert.equal(fake.callsTo('job-starts/report').length, 0);
+});
+
+test('storage filling up after dispatch preserves a recoverable start and unrelated handles', async () => {
+  const { jobStorage } = tab();
+  const options = { clientId: undefined, jobStorage };
+  const existing = await connect(options).startJob('a', {}, { remember: 'first' });
+  const storage = jobStorage();
+  let writes = 0;
+  const page = connect({ ...options, jobStorage: () => ({
+    ...storage,
+    setItem(name, text) {
+      if (++writes > 1) throw new Error('full');
+      storage.setItem(name, text);
+    },
+  }) });
+  const job = await page.startJob('b', {}, { remember: 'second' });
+  page.close();
+  fake.onLookup = () => ({ json: { id: job.id } });
+  const next = connect(options);
+  assert.equal((await next.resumeJob('first'))?.id, existing.id);
+  assert.equal((await next.resumeJob('second'))?.id, job.id);
 });

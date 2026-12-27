@@ -1,10 +1,12 @@
 import { PortaqorError } from './errors.ts';
-import { isJobKey, jobId, type Job } from './job.ts';
+import { jobId, type Job } from './job.ts';
 import { sessionKey } from './tabs.ts';
+import { isJobKey } from './transport.ts';
 import type { ClientOptions } from './types.ts';
 
-/** Only the handle belongs in the tab, never the token, input, result or progress. */
-type Handle = { id: string; key?: string };
+/** A pending start can be looked up without repeating the work or storing its input or file. */
+interface Start { type: string; key: string }
+interface Handle { id?: string; key?: string; start?: Start }
 
 // Clients in one document can share a tab store. Keep only the pending turns in memory, never the keys of visitor jobs.
 const pending = new WeakMap<object, Map<string, symbol>>();
@@ -27,8 +29,11 @@ export class SavedJobs {
     this.#onError = options.onStorageError;
   }
 
-  /** Only the latest start may replace the slot, even if an earlier answer arrives last. */
-  starting(name: string): (job?: Job) => void {
+  /**
+   * Only the latest start may replace the slot, even if an earlier answer arrives last.
+   * Record its key before dispatch, then finish the turn with a job or release it without an answer.
+   */
+  starting(name: string): (job?: Job, start?: Start) => void {
     if (typeof name !== 'string') throw new PortaqorError('invalid', 'A saved job needs a name.');
     this.#starting.get(name)?.();
     const turn = Symbol();
@@ -45,15 +50,37 @@ export class SavedJobs {
       return true;
     };
     this.#starting.set(name, release);
-    return job => {
-      if (!release() || !job) return;
+    return (job, start) => {
+      if (start) {
+        if (!this.#storage || this.#blocked || shared?.get(slot) !== turn) return;
+      } else if (!release() || !job) return;
       const other = this.#load();
       if (other !== undefined && other !== previous) return;
-      const replaces = this.#jobs.has(name);
-      this.#jobs.set(name, job.key === undefined ? { id: job.id } : { id: job.id, key: job.key });
-      job.rememberedAs(name);
-      this.#save(replaces);
+      if (start) {
+        this.#jobs.set(name, { ...this.#jobs.get(name), start });
+        this.#save(false);
+      } else if (job) this.#confirm(name, job);
     };
+  }
+
+  #confirm(name: string, job: Job): void {
+    // If writing the ID fails, the pending key can still recover it after a reload.
+    const replaces = this.#jobs.has(name) && !this.#jobs.get(name)?.start;
+    this.#jobs.set(name, job.key === undefined ? { id: job.id } : { id: job.id, key: job.key });
+    job.rememberedAs(name);
+    this.#save(replaces);
+  }
+
+  /** A lookup may finish after a replacement, a forget or another successful lookup. */
+  resolved(name: string, start: Start, job?: Job): void {
+    const handle = this.get(name);
+    if (handle?.start?.key !== start.key || handle.start.type !== start.type) return;
+    if (job) this.#confirm(name, job);
+    else {
+      delete handle.start;
+      if (!handle.id) this.#jobs.delete(name);
+      this.#save();
+    }
   }
 
   get(name: string): Handle | undefined {
@@ -68,7 +95,8 @@ export class SavedJobs {
     }
     const handle = this.get(name);
     if (!handle || (job && (job.id !== handle.id || job.key !== handle.key))) return;
-    this.#jobs.delete(name);
+    if (job && handle.start) this.#jobs.set(name, { start: handle.start });
+    else this.#jobs.delete(name);
     this.#save();
   }
 
@@ -128,12 +156,20 @@ export class SavedJobs {
           continue;
         }
         const [name, handle] = entry;
-        const { id, key } = handle ?? {};
-        if (typeof id !== 'string' || !jobId.test(id) || (this.#visitor ? !isJobKey(key) : key !== undefined)) {
-          invalid = true;
-          continue;
+        const { id, key, start } = handle ?? {};
+        const saved: Handle = {};
+        if (typeof id === 'string' && jobId.test(id) && (this.#visitor ? isJobKey(key) : key === undefined)) {
+          saved.id = id.toLowerCase();
+          if (key !== undefined) saved.key = key;
+        } else if (id !== undefined || key !== undefined) invalid = true;
+        if (start !== undefined) {
+          const { type, key } = start ?? {};
+          if (typeof type === 'string' && /^[a-z0-9][a-z0-9.-]{0,62}$/.test(type) && isJobKey(key, this.#visitor)) {
+            saved.start = { type, key };
+          } else invalid = true;
         }
-        this.#jobs.set(name, key === undefined ? { id: id.toLowerCase() } : { id: id.toLowerCase(), key });
+        if (saved.id || saved.start) this.#jobs.set(name, saved);
+        else invalid = true;
       }
     } catch {
       invalid = true;

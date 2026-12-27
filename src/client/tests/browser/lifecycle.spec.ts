@@ -204,3 +204,48 @@ test('reopening a dialog in the same tab starts one fresh subscription each time
   await expect.poll(() => connections(fake)).toBe(0);
   expect(portal.problems).toEqual([]);
 });
+
+test('reloading during an accepted upload restores its job without sending the input again', async ({ page, portal }) => {
+  const { fake } = portal;
+  const id = crypto.randomUUID();
+  const running = { id, version: 1, state: 'running' };
+  fake.onStart = () => {
+    fake.jobs.set(id, running);
+    return { hang: true };
+  };
+  await portal.open(clientPage(`clientId: 'portaqor', jobStorage: () => sessionStorage`));
+  await page.evaluate(() => {
+    void portaqor.startJob('case.import', { title: 'private draft' }, {
+      remember: 'upload', file: new File(['private contents'], 'private.csv'),
+    });
+  });
+  await expect.poll(() => fake.jobs.has(id)).toBe(true);
+  const start = fake.callsTo('jobs/case.import')[0]!;
+  expect(start.parts).toEqual(['input', 'file']);
+  const key = start.headers['idempotency-key']!;
+  expect(Boolean(key)).toBe(true);
+  const stored = () => page.evaluate(() => JSON.stringify(sessionStorage));
+  const pending = await stored();
+  expect(pending.includes(key)).toBe(true);
+  expect(pending.includes('private') || pending.includes(start.headers['authorization']!.slice(7))).toBe(false);
+
+  fake.expireTokens();
+  fake.onLookup = call => call.headers['idempotency-key'] === key ? { json: { id } } : { status: 204 };
+  await page.reload();
+  const status = () => page.evaluate(async () => (await portaqor.resumeJob('upload'))?.state());
+  expect(await status()).toEqual(running);
+  const lookup = fake.callsTo('job-starts/case.import')[0]!;
+  expect(lookup.method).toBe('POST');
+  expect(lookup.json).toEqual({});
+  expect(lookup.headers['portaqor-job-key']).toBeUndefined();
+  const confirmed = await stored();
+  expect(confirmed.includes(id)).toBe(true);
+  expect([key, 'private', lookup.headers['authorization']!.slice(7)].some(value => confirmed.includes(value))).toBe(false);
+
+  await page.reload();
+  expect(await status()).toEqual(running);
+  expect(fake.callsTo('jobs/case.import').length).toBe(1);
+  expect(fake.callsTo('job-starts/case.import').length).toBe(1);
+  expect(fake.refusedTokens).toBe(0);
+  expect(portal.problems).toEqual([]);
+});

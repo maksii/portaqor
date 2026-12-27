@@ -99,6 +99,8 @@ function save(draft) {
 - For notices alone, use `client.mount({ messages: true }, { onMessage })`. Supply `messageKey` when events have
   stable unique IDs. A view remembers its last 256 distinct keys across reconnects. Return `undefined` to deliver
   every occurrence. Two messages can legitimately have the same text.
+- For a [focused-tab notification](#choose-which-tab-handles-a-notification), supply `notifications` and
+  an `onMessage` handler. A leased message has its own `deliveryId` and bypasses `messageKey`.
 - All [subscription handlers](#live-updates) are available. Any refused topic ends the entire mounted view.
   Clear private data on refusal or loss of the session. `onError` handles read errors and serves as a fallback
   for `onRefused` and `onEnd`.
@@ -260,8 +262,14 @@ async function showReport(job) {
 ```
 
 Each slot belongs to one API address, site, portal client, token source (portal or provider) and `sessionScope`.
-Signed-in recovery checks the portal user and saves
-only the job ID with its owner. A visitor's handle includes the job key. Tokens, inputs and results stay out of storage.
+Signed-in recovery checks the portal user. Once confirmed, a slot stores the job ID and its owner.
+A visitor's handle includes the job key. Tokens, files, inputs and results stay out of storage.
+With tab storage enabled, a named start temporarily saves the job type and request key before sending.
+If the page reloads before the answer arrives, `resumeJob` can recover the ID without repeating the
+start or uploading the file again. The server checks current access. An undefined result can mean
+the start has yet to commit. Check again before offering another submission. To stop looking for an
+unresolved start, call `forgetJob(name)`. Lookup is possible
+while the server retains the request key, by default one day.
 On detected sign-out or a different user, the client clears the saved jobs for that session. Closing the client
 leaves the tab copy for reload. If storage is blocked, the current client continues in memory. Passing the handle
 to `forgetJob` protects a newer job in the same slot. Forgetting a handle leaves the job running.
@@ -335,6 +343,46 @@ in one place on the page. On reconnect a notice can arrive again.
 | `onRefused(topics)` | Not allowed, or it does not exist. The other topics continue |
 | `onEnd(error)` | Following has ended for good |
 
+## Choose which tab handles a notification
+
+The server chooses the policy for each [registered message type](../../docs/guides/live-updates.md).
+The default `AllTabs` sends ordinary live updates to every matching tab. Use `OneActiveTab` for
+reminders and alerts that should reach one focused page per signed-in contact and site.
+Both classic and module clients can mix policies on one connection.
+
+```js
+const reminders = client.follow({ notifications: ['inbox.reminder'] }, {
+  async onMessage(message) {
+    await showReminder(message.data, message.deliveryId);
+  },
+});
+const discussion = client.mount({
+  scopes: [{ name: 'case', key: caseId }],
+  notifications: ['comment'],
+}, {
+  read: signal => client.run('case.comments', { caseId }, { signal }),
+  onData: renderComments,
+  onMessage: () => discussion.refresh(),
+});
+```
+
+Use the registered names in your app. A nonempty `notifications` list also filters ordinary messages
+for this view. A scoped notification needs a matching entry in `scopes`. Close each subscription
+when its component leaves the page. A different component can keep following its own jobs and scopes.
+
+The server grants one attempt at a time across browsers. A focused, visible page checks on connection,
+on a wake-up hint, on return and periodically. Tabs without notification subscriptions make no inbox
+requests. Return a promise from `onMessage` when work is asynchronous. All matching handlers in the
+chosen client must succeed before it confirms delivery. A rejected promise, lost connection or closed
+page can cause a retry. The lease lasts 30 seconds and is renewed while a visible, focused tab handles it.
+The server retains notifications for 24 hours by default, including while every tab is offline.
+
+Use the stable `deliveryId` for an idempotent UI update, such as replacing a banner, or to identify
+an effect in your application. If a browser stops after performing an action but before confirmation,
+another tab can receive the same ID. Each separate server send creates a new delivery.
+See the [case board](../../docs/guides/browser-integration.md#combine-independent-features-on-one-page)
+for a working example.
+
 ## Tabs, browsers and long absences
 
 Share one client across the views of a signed-in app. It uses one live connection and combines concurrent
@@ -343,7 +391,7 @@ Keep the combined subscription within 50 distinct jobs and scopes. Close a view 
 and close the shared client when the app ends. A visitor follows one job per connection with its own key.
 Pass job handles from the same client that follows them.
 
-- **Several tabs or devices.** Each runs independently and can show the same notice. Matching several
+- **Several tabs or devices.** Each runs independently and can show the same all-tab notice. Matching several
   roles or a contact and a role produces one event per stream. Use a stable event ID as `messageKey`
   to suppress replays within a view. For the same write across tabs or devices, pass the same explicit
   idempotency key for that action. Automatic call sharing is local to the client. Named jobs in

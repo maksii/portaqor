@@ -16,6 +16,8 @@ export interface Request {
   accept?: string | undefined;
   /** Automatic reads keep server pauses across cancellation and resubscription. */
   defer?: (seconds: number) => void;
+  /** Once, after sign-in and before the first send. */
+  sending?: (key: string) => void;
 }
 
 /** Reads an answer. It also gets the key that the call was sent with. */
@@ -33,6 +35,7 @@ interface OpenCall {
   file: Blob | undefined;
   key: string;
   running: number;
+  uncertain: boolean;
   touched: Moment;
 }
 
@@ -57,18 +60,29 @@ export class Transport {
     this.#stop = new AbortController();
   }
 
+  /** Validate before Headers can trim or coerce a key and change which work the caller can recover. */
+  validateKey(key: string | undefined, jobKey?: string): void {
+    if (key === undefined) return;
+    if (!isJobKey(key, !this.#tokens || jobKey !== undefined)) throw new PortaqorError('invalid', 'Invalid idempotency key.');
+  }
+
   /** Runs a call to its end, with safe repeats. */
   async call<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
+    limits.signal?.throwIfAborted();
+    this.validateKey(request.key, request.jobKey);
     const open = request.json !== undefined && request.key === undefined ? this.#takeKey(request) : undefined;
-    let uncertain = false;
+    let failed = false;
     try {
       return await this.#repeat({ ...request, key: request.key ?? open?.key }, limits, read);
     } catch (error) {
-      uncertain = limits.signal?.aborted || !(error instanceof PortaqorError) || uncertainCodes.has(error.code);
+      failed = true;
+      if (open && (limits.signal?.aborted || !(error instanceof PortaqorError) || uncertainCodes.has(error.code))) {
+        open.uncertain = true;
+      }
       throw error;
     } finally {
       if (open) {
-        this.#releaseKey(open, uncertain);
+        this.#releaseKey(open, failed);
       }
     }
   }
@@ -82,8 +96,14 @@ export class Transport {
       checkTime?.();
       let response: Response;
       try {
+        const content = this.#content(request, token);
+        if (request.sending && request.key) {
+          request.sending(request.key);
+          delete request.sending;
+          signal.throwIfAborted();
+        }
         response = await fetch(this.#base + request.path, {
-          ...this.#content(request, token),
+          ...content,
           mode: 'cors',
           // No `cache` here: Chromium would then also ask for permission (CORS) before every single call.
           // The server forbids storing its answers.
@@ -211,17 +231,20 @@ export class Transport {
     this.#open = this.#open.filter(call => call.running > 0 || since(call.touched) < times.keepKey);
     let call = this.#open.find(other => other.id === id && other.file === request.file);
     if (!call) {
-      call = { id, file: request.file, key: newKey(), running: 0, touched: now() };
+      call = { id, file: request.file, key: newKey(), running: 0, uncertain: false, touched: now() };
       this.#open.push(call);
     }
+    if (!call.running) call.uncertain = false;
     call.running++;
     return call;
   }
 
-  #releaseKey(call: OpenCall, uncertain: boolean): void {
+  #releaseKey(call: OpenCall, failed: boolean): void {
     call.running--;
     call.touched = now();
-    if (!uncertain) {
+    // A success settles the work. A refusal says nothing about a sibling still running
+    // or interrupted, no matter which response arrived first.
+    if (!failed || (!call.running && !call.uncertain)) {
       this.#open = this.#open.filter(other => other !== call);
     }
   }
@@ -239,6 +262,10 @@ export function encodeInput(input: unknown): string {
     // Cycles and bigint values cannot be sent as JSON either.
   }
   throw new PortaqorError('invalid', 'The input cannot be sent as JSON.');
+}
+
+export function isJobKey(value: unknown, visitor = true): value is string {
+  return typeof value === 'string' && (visitor ? /^[\w-]{43}$/ : /^[\w-]{16,128}$/).test(value);
 }
 
 /** A new idempotency key: 32 random bytes, as public visitors need them. */

@@ -3,6 +3,7 @@ import { readFile } from './files.ts';
 import { isJobState, Job } from './job.ts';
 import { Live } from './live.ts';
 import { mount } from './mount.ts';
+import { Notifications } from './notifications.ts';
 import { Pace } from './pace.ts';
 import { PageWatch } from './page.ts';
 import { SavedJobs } from './saved.ts';
@@ -56,6 +57,7 @@ export class Client extends EventTarget {
   readonly #tabs: Tabs | undefined;
   /** One connection for the signed-in user (`''`) and one per active visitor job and key. */
   readonly #lives = new Map<string, Live>();
+  #notifications: Notifications | undefined;
   #idle = false;
   #endingSession = false;
   /** Set once the client can never be used again. */
@@ -131,27 +133,57 @@ export class Client extends EventTarget {
 
   /** Starts a job. A visitor who is not signed in gets a job with a key, which opens only this job. */
   async startJob<TResult = unknown>(type: string, input?: unknown, options: JobOptions = {}): Promise<Job<TResult>> {
-    const { remember, ...work } = options;
+    const { remember, key, file, ...limits } = options;
+    if (this.#ended) throw this.#ended;
+    limits.signal?.throwIfAborted();
+    this.#transport.validateKey(key);
+    const request: Request = { path: `/jobs/${checkName(type)}`, json: encodeInput(input ?? {}), key, file };
     const save = remember === undefined ? undefined : this.#saved.starting(remember);
+    let start: { type: string; key: string } | undefined;
+    if (save) request.sending = key => {
+      start = { type, key };
+      save(undefined, start);
+    };
     let job: Job<TResult> | undefined;
     try {
-      job = await this.#work(`/jobs/${checkName(type)}`, input, work, async (response, key) => {
+      job = await this.#call(request, limits, async (response, key) => {
         const { id } = await readRecord(response);
         return this.job<TResult>(String(id), this.#visitor ? key : undefined);
       });
       return job;
+    } catch (error) {
+      if (remember !== undefined && start && !limits.signal?.aborted && error instanceof PortaqorError &&
+          [400, 401, 403, 413, 415, 422].includes(error.status)) {
+        this.#saved.resolved(remember, start);
+      }
+      throw error;
     } finally {
       save?.(job);
     }
   }
 
-  /** Reopen a named job in the same site and session. The server still authorizes each call and subscription. */
+  /** Reopen a named job in the same site and session. A pending start is only looked up, never repeated. */
   async resumeJob<TResult = unknown>(name: string): Promise<Job<TResult> | undefined> {
     if (this.#ended) throw this.#ended;
     if (this.#tokens) await this.#tokens.get(times.tokenForCall);
     if (this.#ended) throw this.#ended;
-    const handle = this.#saved.get(name);
-    return handle && this.job<TResult>(handle.id, handle.key).rememberedAs(name);
+    let handle = this.#saved.get(name);
+    const start = handle?.start;
+    if (start) {
+      const { type, key } = start;
+      const jobKey = this.#visitor ? key : undefined;
+      try {
+        const request = { path: `/job-starts/${checkName(type)}`, json: '{}', key, jobKey };
+        const id = await this.#call(request, {}, async response =>
+          response.status === 204 ? undefined : String((await readRecord(response))['id']));
+        if (id !== undefined) this.#saved.resolved(name, start, this.job(id, jobKey));
+      } catch (error) {
+        if (error instanceof PortaqorError && error.code === 'denied') this.#saved.resolved(name, start);
+        throw error;
+      }
+      handle = this.#saved.get(name);
+    }
+    return handle?.id && !handle.start ? this.job<TResult>(handle.id, handle.key).rememberedAs(name) : undefined;
   }
 
   /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */
@@ -190,14 +222,19 @@ export class Client extends EventTarget {
     const scopes = (topics.scopes ?? []).map(({ name, key }): Scope => ({ name: checkName(name), key: String(key) }));
     const visitorJob = jobs.find(job => job.key !== undefined);
     const key = visitorJob?.key;
-    const messages = topics.messages === true;
+    const types = topics.notifications ?? [];
+    if (!Array.isArray(types) || (types.length && typeof handlers.onMessage !== 'function')) {
+      throw new PortaqorError('invalid', 'Notifications require message types and an onMessage handler.');
+    }
+    const notifications = [...new Set(types.map(checkName))];
+    const messages = topics.messages === true || notifications.length > 0;
     if (jobs.length + scopes.length === 0 && !messages) {
       throw new PortaqorError('invalid', 'There is nothing to follow.');
     }
     if ((key !== undefined || this.#visitor) && (key === undefined || jobs.length > 1 || scopes.length > 0 || messages)) {
       throw new PortaqorError('invalid', 'A visitor follows one job with its key, and nothing else.');
     }
-    return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages);
+    return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages, notifications);
   }
 
   /** Follow a page or component, keep its data current and cancel its work on unmount. */
@@ -243,6 +280,11 @@ export class Client extends EventTarget {
           await this.#pace.turn(jobLine, signal);
           return this.#job(id, key, seconds => this.#pace.defer(jobLine, seconds)).state({ signal });
         },
+        subscribe: (...args) => {
+          (this.#notifications ??= new Notifications(this.#transport, this.#pace)).subscribe(...args);
+        },
+        notify: () => { if (!visitor) this.#notifications?.notify(); },
+        pause: () => { if (!visitor) this.#notifications?.pause(); },
         hidden: () => this.#page.hidden,
       });
       this.#lives.set(name, live);
@@ -308,6 +350,8 @@ export class Client extends EventTarget {
     this.#saved.clear(error.code === 'sign_in' || error.code === 'other_user');
     // Signing out already discarded the token. Only a permanent end cancels the shared renewal.
     if (this.#ended) this.#tokens?.close(error);
+    this.#notifications?.close();
+    this.#notifications = undefined;
     this.#transport.stop(error);
     // Taken out first: what a page follows from its `onEnd` gets a connection of its own.
     const lives = [...this.#lives.values()];
@@ -328,7 +372,7 @@ function baseAddress({ url, site }: ClientOptions): string {
 
 /** Names become part of the address, so nothing else than a registered form may get there. */
 function checkName(name: string): string {
-  if (!/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
+  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
     throw new PortaqorError('invalid', 'A name has 1 to 63 characters: a to z, 0 to 9, dots and hyphens.');
   }
   return name;

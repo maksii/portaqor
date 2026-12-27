@@ -5,7 +5,7 @@ import { times } from '../../src/time.ts';
 import { Fake } from '../fake-server.ts';
 
 const events = new EventTarget();
-export const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+export const page = Object.assign(new EventTarget(), { visibilityState: 'visible', hasFocus: () => true });
 /** Errors that the browser would show in its console. */
 export const reported: unknown[] = [];
 

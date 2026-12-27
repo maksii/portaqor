@@ -1,6 +1,7 @@
 import type { Client } from './client.ts';
 import { PortaqorError } from './errors.ts';
 import { observe } from './live.ts';
+import { original, type Callbacks } from './notifications.ts';
 import { orAborted } from './time.ts';
 import type { MountOptions, Subscription, Topics, View } from './types.ts';
 
@@ -72,8 +73,9 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
   }
 
   parent?.throwIfAborted();
-  subscription = client.follow(topics, {
+  const callbacks: Callbacks = {
     ...handlers,
+    [original]: handlers.onMessage,
     onMode(mode) {
       if (mode === 'paused') {
         // A read made before sleep can return after the session changed. Keep actions and their keys intact.
@@ -124,7 +126,9 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
       if (handlers.onEnd) return handlers.onEnd(error);
       if (error.code !== 'closed') return (onError ?? reportError)(error);
     },
-  });
+  };
+  if (typeof handlers.onMessage !== 'function') delete callbacks.onMessage;
+  subscription = client.follow(topics, callbacks);
   const close = () => stop();
   parent?.addEventListener('abort', () => stop(parent.reason), { signal, once: true });
   addEventListener('pagehide', event => { if (!event.persisted) close(); }, { signal });
