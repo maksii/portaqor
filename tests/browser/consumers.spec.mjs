@@ -23,7 +23,9 @@ test.beforeAll(async () => {
     // run.mjs also supports a fresh checkout with just npm ci.
     if (!existsSync(path.join(cwd, 'dist/types/index.d.ts'))) execSync('npm run build', { cwd, stdio: 'inherit', env });
     execSync('npm run pack:check', { cwd, stdio: 'inherit', env });
-    for (const file of ['app.js', 'portaqor-client.classic.js']) scripts[file] = await readFile(path.join(folder, file), 'utf8');
+    for (const file of ['app.js', 'portaqor-client.classic.js', 'portaqor-browser.classic.js']) {
+      scripts[file] = await readFile(path.join(folder, file), 'utf8');
+    }
     scripts['case-form.js'] = await sample('case-form.js');
     scripts['case-board.js'] = await sample('case-board.js');
   } finally {
@@ -57,11 +59,11 @@ test('one board combines parallel reads, chat, both notice policies and a checkl
     await app.route(portals.customers + '/sample-orders.js', route => route.fulfill({
       contentType: 'text/javascript',
       body: `
-        import { createClient, mountBoard } from '/app.js';
+        import { createClient, mountBoard, alerts } from '/app.js';
         const client = createClient({ url: '${backend}', site: 'customers', clientId: 'portaqor', jobStorage: () => sessionStorage });
         const main = document.querySelector('main');
         main.replaceChildren();
-        window.unmount = mountBoard(main, client, { caseId: '${caseId}', orderId: '${order}' });
+        window.unmount = mountBoard(main, client, { caseId: '${caseId}', orderId: '${order}' }, alerts);
       `,
     }));
     const reads = new Set(), jobs = [], streams = [];
@@ -426,7 +428,9 @@ test('a frozen form hides its draft until a fresh read and discards it on a conc
 test('Chromium and Firefox share one active review recipient and the survivor takes over', async ({ open, playwright, connectOptions }) => {
   const caseId = crypto.randomUUID(), number = unique(), title = 'Review ' + number;
   const body = (await sample('case-board.html')).replace('https://api.example.com', backend)
-    .replace('CASE_ID', caseId).replace('ORDER_ID', orderId(1));
+    .replace('CASE_ID', caseId).replace('ORDER_ID', orderId(1))
+    .replace('data-api=', 'data-browser-alerts data-api=')
+    .replace('<script defer src="/case-board.js"', '<script defer src="/portaqor-browser.classic.js"></script><script defer src="/case-board.js"');
   // The runner's Playwright server lives on the same Docker network as both sample hosts and the portal.
   const firefox = connectOptions ? await playwright.firefox.connect(connectOptions.wsEndpoint) : await playwright.firefox.launch();
   const checks = new Set(), receipts = [], errors = [];

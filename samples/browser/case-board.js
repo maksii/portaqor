@@ -16,7 +16,7 @@
       const { api, site, clientId } = this.dataset;
       if (!api) return; // A typed app calls connect with its own client.
       this.#local = Portaqor.createClient({ url: api, site, clientId, jobStorage: () => sessionStorage });
-      this.connect(this.#local);
+      this.connect(this.#local, this.hasAttribute('data-browser-alerts') ? globalThis.PortaqorBrowser : undefined);
     }
 
     disconnectedCallback() {
@@ -24,7 +24,7 @@
       this.#local?.close();
     }
 
-    connect(client) {
+    connect(client, alerts) {
       this.#view?.close();
       const { caseId, orderId } = this.dataset;
       const slot = 'checklist-' + caseId;
@@ -54,9 +54,15 @@
         if (ready) price.textContent = quote;
       }
 
+      const browserAlerts = typeof alerts?.followNotifications === 'function';
+      function showReview() {
+        requested = true;
+        if (ready) review.textContent = 'Review requested.';
+      }
+
       const view = this.#view = client.mount({
         scopes: [{ name: 'case', key: caseId }, { name: 'case-form', key: caseId }],
-        notifications: ['comment', 'maintenance', 'board.review'],
+        notifications: browserAlerts ? ['comment', 'maintenance'] : ['comment', 'maintenance', 'board.review'],
       }, {
         async read(signal) {
           loading.hidden = false;
@@ -99,10 +105,7 @@
           if (notice.type === 'comment') view.refresh();
           if (notice.type === 'maintenance') siteNotice.textContent = 'Maintenance scheduled.';
           // Only the active-tab delivery has an ID. Setting a banner is safe on replay.
-          if (notice.type === 'board.review' && notice.deliveryId) {
-            requested = true;
-            if (ready) review.textContent = 'Review requested.';
-          }
+          if (notice.type === 'board.review' && notice.deliveryId) showReview();
         },
         onError(error) {
           if (view.signal.aborted) return;
@@ -167,6 +170,27 @@
       const announce = button('Announce maintenance', signal => client.run('maintenance.announce', { minutes: 10 }, { signal }));
       const request = button('Request review', signal => client.run('case.request-review', { caseId }, { signal }));
       actions.append(element('legend', 'Case actions'), label, post, start, forget, announce, request);
+      if (browserAlerts) {
+        // Call directly from the click. No prompt on load and no case data on the lock screen.
+        const enable = element('button', 'Enable browser alerts');
+        enable.type = 'button';
+        enable.hidden = alerts.browserCapabilities().notifications !== 'default';
+        enable.addEventListener('click', async () => {
+          const permission = await alerts.requestNotificationPermission();
+          if (signal.aborted) return;
+          enable.hidden = permission !== 'default';
+          if (ready) message.textContent = permission === 'granted' ? 'Browser alerts enabled.' : 'Alerts stay on this page.';
+        }, { signal });
+        actions.append(enable);
+        alerts.followNotifications(client, {
+          scopes: [{ name: 'case-form', key: caseId }], notifications: ['board.review'],
+        }, {
+          signal,
+          describe: () => ({ title: 'Review requested', body: 'Open the case board for details.' }),
+          fallback: showReview,
+          onClick: () => { showReview(); if (ready) input.focus(); },
+        });
+      }
       this.replaceChildren(title, loading, message, siteNotice, review, viewers, price, comments, actions, progress, reload);
 
       function show(text) {

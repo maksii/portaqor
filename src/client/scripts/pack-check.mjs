@@ -134,8 +134,10 @@ console.log(Object.keys(client).sort().join());
   const examples = process.env.PORTAQOR_BROWSER_EXAMPLES;
   if (examples) {
     await copyFile(join(folder, 'node_modules/@portaqor/client/dist', base + '.classic.js'), join(examples, 'portaqor-client.classic.js'));
+    await copyFile(join(folder, 'node_modules/@portaqor/client/dist', base + '.browser.classic.js'), join(examples, 'portaqor-browser.classic.js'));
     await writeFile(join(folder, 'app.ts'), `
 export { createClient } from '@portaqor/client';
+export * as alerts from '@portaqor/client/browser';
 export { mountCase } from './case-editor.ts';
 export { mountBoard } from './case-board-app.ts';
 `);

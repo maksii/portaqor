@@ -65,7 +65,7 @@ publication is required for these URLs.
 
 ## Plain Power Pages
 
-1. Upload the `.classic.js` file from `src/client/dist` and [case-form.js](../../samples/browser/case-form.js)
+1. Upload `portaqor-client-<version>.classic.js` from `src/client/dist` and [case-form.js](../../samples/browser/case-form.js)
    as [web files](installation.md#10-the-client-and-a-page-on-the-portal). Use versioned URLs for deployment.
 2. Copy [case-form.html](../../samples/browser/case-form.html) into a page outside any other form. Replace the
    two script paths with your web file URLs, keeping the classic script first. Set `data-api` to your configured
@@ -169,6 +169,19 @@ and action buttons belong to the component. Each action has its own `view.once` 
 ```ts
 const unmount = mountBoard(hostElement, client, { caseId, orderId });
 ```
+
+For [browser alerts](../../src/client/README.md#browser-notifications) on review requests, a classic page
+can load `portaqor-client-<version>.browser.classic.js` before `case-board.js` and add the
+`data-browser-alerts` attribute to `<portaqor-case-board>`. In a typed app, pass the optional module.
+
+```ts
+import * as alerts from '@portaqor/client/browser';
+const unmount = mountBoard(hostElement, client, { caseId, orderId }, alerts);
+```
+
+The board offers an **Enable browser alerts** button when permission can be requested. It shows
+the alert on the page when native display is unavailable. Use the tab's own notification settings
+to change a previous decision.
 
 Open the same records in two authorized sessions for one contact. Post a comment and check both
 boards. As a Notice Publisher, use **Request review** and check the focused board for the alert.
