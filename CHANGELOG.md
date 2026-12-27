@@ -19,7 +19,9 @@
   and respect sign-out during role checks. Live streams recheck access before delivering delayed messages.
 - Dataverse batches respect the longest retry delay and repeat only the requests that need another attempt.
   Typed reads infer columns from the result type, including aliased fields.
-- The browser client preserves request keys across retries and clears live subscriptions on sign-out.
+- The browser client shares job reads across components, preserves request keys across retries and
+  refreshes after sleep or page restoration. Isolate apps with `sessionScope`. Loading the classic script
+  again preserves the original binding. Overlapping streams recheck their own access deadlines.
 - Install the same version of `Portaqor` and `Portaqor.Admin` together. Review the
   [compatibility checks](docs/guides/upgrade.md#check-compatibility) for portal origins, event IDs and custom sign-in handlers.
 

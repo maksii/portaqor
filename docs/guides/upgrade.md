@@ -85,6 +85,11 @@ from that checkout's `src/client/dist`.
   starting these hosts. Enable presence, targeted messages and new incoming job mappings only after
   all instances have been replaced. Older hosts cannot report their viewers or deliver the new audiences.
   Update the browser script before using the [form integration](browser-integration.md).
+- Load only one classic script per page. An existing `Portaqor` global takes precedence. Use a module
+  import when another script owns that name. Default portal clients can receive sign-in hints from
+  older tabs. New clients send hints only to their own [session group](../../src/client/README.md#tabs-browsers-and-long-absences).
+  Reload old tabs to use the new behavior. Changing `sessionScope` or switching between portal and host
+  tokens starts separate named job storage.
 - After using audience targeting or presence, run contact export and erasure with the upgraded tools,
   even during a rollback. Older tools can include other recipients in an export or miss records during
   erasure. See [personal data](personal-data.md).

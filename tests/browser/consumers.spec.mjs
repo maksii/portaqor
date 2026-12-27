@@ -8,7 +8,7 @@ import path from 'node:path';
 import { accountId } from '../../samples/environment/mirage/model.mjs';
 import { changeSet, loadRows } from '../../samples/environment/tools.mjs';
 import { rows, unique } from './data.mjs';
-import { backend, choose, expect, portals, test } from './pw.mjs';
+import { backend, choose, expect, portals, signIn, test } from './pw.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const sample = name => readFile(path.join(root, 'samples/browser', name), 'utf8');
@@ -49,11 +49,15 @@ test('the packaged Power Pages script and typed app share case changes and relea
   await loadRows('smp_case', [{ smp_caseid: caseId, smp_number: number, smp_title: title, smp_accountid: accountId(2) }]);
   try {
     const html = (await sample('case-form.html')).replace('https://api.example.com', backend).replaceAll('CASE_ID', caseId);
-    const page = await visit(open, 'ada', html);
-    const app = await visit(open, 'bram', '<!doctype html><title>Typed app</title>');
+    // A portal layout and a page can both include the same web file.
+    const layout = '<script defer src="/case-form.js"></script>';
+    const page = await visit(open, 'ada', html + layout);
+    const app = await visit(open, 'bram', '<!doctype html><title>Typed app</title>' + layout);
     const saves = [], streams = [];
+    let classicStreams = 0;
     page.on('request', request => {
       if (request.method() === 'POST' && request.url().endsWith('/operations/case.form.save')) saves.push(request);
+      if (request.method() === 'POST' && request.url().endsWith('/events')) classicStreams++;
     });
     app.on('request', request => {
       if (request.method() === 'POST' && request.url().endsWith('/events')) streams.push(request.postDataJSON().scopes);
@@ -66,6 +70,7 @@ test('the packaged Power Pages script and typed app share case changes and relea
     }).toPass({ timeout: 30_000 });
     await toggle.click();
     await expect(field).toHaveValue(title);
+    expect(classicStreams).toBe(1);
     // Two components on the same form share one subscription. Each receives one callback per message.
     await app.evaluate(async ({ backend, caseId }) => {
       const { createClient, mountCase } = await import('/app.js');
@@ -208,6 +213,100 @@ test('a typed save reaches a dirty Power Pages form even when its first refresh 
     await page.close();
     await app.close();
   } finally {
+    await changeSet('main', [{ method: 'DELETE', path: `smp_cases(${caseId})` }]);
+  }
+});
+
+test('a frozen form hides its draft until a fresh read and discards it on a concurrent account switch', async ({ open }) => {
+  const caseId = crypto.randomUUID();
+  const number = unique(), title = 'Paused ' + number;
+  await loadRows('smp_case', [{ smp_caseid: caseId, smp_number: number, smp_title: title, smp_accountid: accountId(2) }]);
+  const gate = Promise.withResolvers();
+  try {
+    const html = (await sample('case-form.html')).replace('https://api.example.com', backend).replaceAll('CASE_ID', caseId);
+    const page = await visit(open, 'ada', html);
+    const field = page.getByLabel('Title', { exact: true });
+    const description = page.getByLabel('Description');
+    const status = page.getByRole('status');
+    let saves = 0;
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/operations/case.form.save')) saves++;
+    });
+    await page.locator('summary').click();
+    await expect(field).toHaveValue(title);
+    await page.evaluate(async ({ backend, caseId }) => {
+      const { createClient, mountCase } = await import('/app.js');
+      const client = createClient({ url: backend, site: 'customers', clientId: 'portaqor' });
+      window.editor = mountCase(client, caseId, {
+        render: row => { window.current = row.title; window.version = row.version; },
+        edited() {},
+        paused: () => { window.current = 'paused'; },
+        refreshFailed: () => { window.current = 'retry'; },
+        unavailable: () => { window.current = 'ended'; window.version = undefined; },
+      });
+    }, { backend, caseId });
+    const typed = () => page.evaluate(() => window.current);
+    await expect.poll(typed).toBe(title);
+    await field.fill('Private title');
+    await description.fill('Private description');
+    const hidden = async () => {
+      await expect(field).toHaveValue('');
+      await expect(description).toHaveValue('');
+      await expect(field).toBeDisabled();
+      await expect(page.locator('[data-viewers]')).toBeEmpty();
+      await expect(page.locator('[data-edited]')).toBeEmpty();
+    };
+    let outage;
+    await page.route(backend + '/**/operations/case.read', route => {
+      if (!outage || route.request().method() !== 'POST') return route.continue();
+      if (outage === 204) return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': portals.customers } });
+      return route.fulfill({
+        status: 503, json: { code: 'unavailable' },
+        headers: { 'access-control-allow-origin': portals.customers, 'access-control-expose-headers': 'Retry-After', 'retry-after': '60' },
+      });
+    });
+    // Keep the draft hidden after a temporary failure or a completed request without a retained row.
+    for (outage of [503, 204]) {
+      await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
+      await hidden();
+      expect(await typed()).toBe('paused');
+      expect(await page.evaluate(() => window.editor.save({ title: 'Forbidden', description: '' }, window.version)
+        .catch(error => error.message))).toBe('Wait for a fresh case before saving.');
+      await page.evaluate(() => document.dispatchEvent(new Event('resume')));
+      await expect.poll(typed).toBe('retry');
+      await expect(status).toHaveText('Could not refresh. Retry to check access.');
+      await hidden();
+    }
+    outage = undefined;
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.evaluate(() => window.editor.refresh());
+    await expect.poll(typed).toBe(title);
+    await expect(field).toHaveValue('Private title');
+    await expect(description).toHaveValue('Private description');
+    await expect(field).toBeEnabled();
+
+    // Both clients must hide the old account's data as soon as the other tab's hint arrives.
+    const other = await open(null, '/status', { context: page.context() });
+    await page.route(portals.customers + '/_services/auth/token', async route => {
+      await gate.promise;
+      await route.continue();
+    });
+    await other.getByRole('link', { name: 'Sign out' }).click();
+    await signIn(other, 'bram');
+    await expect.poll(typed).toBe('paused');
+    await hidden();
+    gate.resolve();
+    await expect.poll(typed).toBe('ended');
+    expect(await page.evaluate(() => window.editor.signal.aborted)).toBe(true);
+    await expect(status).toContainText('Session or access ended');
+    await page.locator('summary').click();
+    await page.locator('summary').click();
+    await hidden();
+    await expect(status).toContainText('Session or access ended');
+    expect(saves).toBe(0);
+    await page.close();
+  } finally {
+    gate.resolve();
     await changeSet('main', [{ method: 'DELETE', path: `smp_cases(${caseId})` }]);
   }
 });

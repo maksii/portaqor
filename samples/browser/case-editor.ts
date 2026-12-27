@@ -7,7 +7,10 @@ export type Snapshot = Draft & { version: string; viewers: number };
 interface Editor {
   render(data: Snapshot): void;
   edited(viewers: number): void;
+  /** Hide private data until the next render. Keep any draft only in component memory. */
+  paused?(): void;
   refreshFailed(error: unknown): void;
+  /** A refusal or session end must also discard any hidden draft. */
   unavailable(): void;
 }
 
@@ -19,19 +22,29 @@ function edit(message: Message) {
 
 /** Mount once per component and case. The parent owns the client and the unsaved draft. */
 export function mountCase(client: Client, caseId: string, editor: Editor) {
+  let ready = false;
   const view = client.mount({ scopes: [{ name: 'case', key: caseId }, { name: 'case-form', key: caseId }] }, {
     async read(signal): Promise<Snapshot> {
       const [row, presence] = await Promise.all([
         client.run<CaseRow>('case.read', { id: caseId }, { signal }),
         client.run<{ count: number }>('case.viewers', { caseId }, { signal }),
       ]);
-      if (!row || !presence) throw new Error('Case unavailable.');
+      if (!row?.['@version'] || typeof presence?.count !== 'number') throw new Error('Case unavailable.');
       return {
         title: row.smp_title ?? '', description: row.smp_description ?? '',
         version: row['@version'], viewers: presence.count,
       };
     },
-    onData: data => editor.render(data),
+    onMode(mode) {
+      if (mode !== 'paused') return;
+      ready = false;
+      if (editor.paused) editor.paused();
+      else editor.unavailable();
+    },
+    onData(data) {
+      ready = true;
+      editor.render(data);
+    },
     onError(error) {
       if (view.signal.aborted) return;
       if (error instanceof PortaqorError && ['denied', 'sign_in', 'other_user'].includes(error.code)) {
@@ -44,7 +57,7 @@ export function mountCase(client: Client, caseId: string, editor: Editor) {
     messageKey: message => edit(message)?.eventId,
     onMessage(message) {
       const notice = edit(message);
-      if (notice) editor.edited(notice.count);
+      if (ready && notice) editor.edited(notice.count);
     },
   });
   return {
@@ -54,6 +67,7 @@ export function mountCase(client: Client, caseId: string, editor: Editor) {
     // Use the version the person edited, even if a newer snapshot has since arrived.
     save({ title, description }: Draft, version: string) {
       return view.once('save', async signal => {
+        if (!ready) throw new Error('Wait for a fresh case before saving.');
         await client.run('case.form.save', { caseId, title, description, version }, { signal });
         view.refresh();
       });

@@ -69,6 +69,7 @@ const client = createClient({ url: 'https://api.example.com', site: 'customers',
 function openCase(caseId: string) {
   const view = mountCase(client, caseId, {
     render: snapshot => showCase(snapshot),
+    paused: () => hideCaseUntilRefreshed(),
     edited: count => showNotice(`Case edited with ${count} viewing.`),
     refreshFailed: () => showNotice('Refresh failed. Keep your draft and retry.'),
     unavailable: () => clearCase(),
@@ -79,6 +80,8 @@ function openCase(caseId: string) {
 
 - Mount when the component opens. Save the original snapshot's `version` with the draft. A later
   `render` can update the viewer count without replacing a draft or its version.
+- On `paused`, hide the editor and disable submission. Keep the draft in component memory until
+  `render` receives an authorized snapshot. On `unavailable`, discard private state.
 - On a temporary failure, keep the draft. Call `view.refresh()` from your retry button.
 - On submit, await `view.save({ title, description }, originalVersion)`. Disable editing until it settles.
   Concurrent saves share the first promise. On `conflict`, let the person review the new data.
@@ -114,6 +117,13 @@ export function connectApp(tokenForPortal: (request: TokenRequest) => Promise<st
 Pass this client to `mountCase` as above. When your host reports sign-out, call `client.endSession()`
 and clear the UI. Create a new client after the next sign-in.
 
+## Multiple tabs and devices
+
+Use one client per app in each tab. Use distinct `sessionScope` names when independent apps on one
+origin share a portal client ID and API. For example, use `sessionScope: 'case-editor'` on every
+page of the editor. Each browser validates its own session. A change of account can reach another
+browser later than another tab. See [tabs, browsers and long absences](../../src/client/README.md#tabs-browsers-and-long-absences).
+
 ## How to verify it
 
 Open the same case as two authorized contacts. Each editor follows `case` for changes and `case-form`
@@ -124,6 +134,11 @@ Save a new title. The other editor receives a `case.edited` notice and reads the
 own permissions. Both samples use the message's `eventId` to suppress replays within the view.
 Two edits with identical viewer counts have different IDs. Close the second form and reload the first
 after the presence count updates. The count should fall to one.
+
+Open the same form in another browser as the first contact. The count should still be one.
+Leave one tab hidden for a minute, save in the other, then return. Check the refreshed version
+and keep any unsaved draft separate. Repeat after signing out in the same browser and verify that
+the editor clears its private state.
 
 The [browser tests](../../tests/browser/consumers.spec.mjs) exercise both formats from the same
 installed package. To restore a running job after a page reload, see

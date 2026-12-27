@@ -141,6 +141,8 @@ node tests/browser/run.mjs notifications.spec.mjs
 - Leave room for reconnects. If three instances each serve 5,000 streams and one stops, the other two are already full.
 - A visitor can follow one job, with its key.
 - After more than 10 minutes away or too many missed events, expect `reset`. Read the current state again.
+  The new client also refreshes on [return from suspension](../../src/client/README.md#tabs-browsers-and-long-absences)
+  when the server can still replay events.
 - Budget for the periodic Dataverse access check per contact, even on an idle page. It counts against your [request limits](https://learn.microsoft.com/power-apps/developer/data-platform/api-limits).
 
 The settings are under [`Live`](../contracts.md#workers-live-updates-and-files).
