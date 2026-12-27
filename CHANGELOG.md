@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- See traffic, errors, connections and job queues on the [staff dashboard](docs/guides/operations.md#read-the-dashboard).
+- Choose [jsDelivr or self-hosting](docs/guides/browser-integration.md#cdn-or-self-hosting) for both browser formats.
+  Add [native notifications](src/client/README.md#browser-notifications), click handling and app badges with an optional helper.
 - Choose `LiveDelivery.OneActiveTab` per message or broadcast for signed-in delivery across browsers.
   The default remains `AllTabs`. Apply migrations 0008 through 0011 and upgrade every host, privacy
   tool and participating client before enabling the new mode. Review [delivery and retries](docs/guides/live-updates.md).

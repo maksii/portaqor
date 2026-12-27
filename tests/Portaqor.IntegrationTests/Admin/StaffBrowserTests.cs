@@ -15,7 +15,10 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Portaqor.Admin;
+using Portaqor.Configuration;
+using Portaqor.Scry;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Admin;
@@ -83,6 +86,9 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
     public Task Staff_see_jobs_messages_and_connections() => RunAsync("see", StaffSite.Vik);
 
     [Fact]
+    public Task The_dashboard_follows_job_changes_without_interrupting_reading_and_stops_at_sign_out() => RunAsync("dashboard", StaffSite.Ana);
+
+    [Fact]
     public Task Staff_change_things_with_the_keyboard_after_a_question() => RunAsync("change", StaffSite.Ana, async site =>
     {
         Assert.Equal("cancelled", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
@@ -131,8 +137,12 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
                 services.Configure<SocketTransportOptions>(transport => transport.CreateBoundListenSocket = endpoint =>
                     endpoint is IPEndPoint wanted && wanted.Port == port ? taken : SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint));
                 services.Configure<OpenIdConnectOptions>(StaffSignIn.Scheme, options => options.BackchannelHttpHandler = Backchannel(certificate));
+                if (check == "look") services.AddSingleton(provider => History(provider.GetRequiredService<SiteRegistry>()));
             });
         await StoredWorld.AddAsync(site.Source, site.Product.Services);
+        // Keep the host machine's name out of screenshots. Heartbeats update only the health and time.
+        if (check == "look")
+            await Eventually.PassesAsync(async () => Assert.Equal(1, await site.Source.ExecuteAsync("UPDATE portaqor.instance SET name = 'api-1' WHERE 'Api' = ANY(roles)")));
         site.Provider.Person = person;
 
         await chromium.RunAsync(check, new
@@ -152,6 +162,24 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
             StoredWorld.Contact, StoredWorld.Queued, StoredWorld.Failed, StoredWorld.Succeeded, StoredWorld.Running, StoredWorld.Sending, StoredWorld.Markup, StoredWorld.Payload, StoredWorld.Trace,
         });
         if (verify is not null) await verify(site);
+    }
+
+    /// <summary>Exercise the full chart in the layout and accessibility checks without waiting half an hour.</summary>
+    private static DashboardActivity History(SiteRegistry sites)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(-29));
+        var history = new DashboardActivity(sites, clock);
+        var site = Assert.Single(sites.Sites);
+        var part = TimeSpan.FromMilliseconds(10);
+        foreach (var count in new[] { 4, 8, 11, 6, 15, 7, 11, 12, 8, 13, 17, 15, 20, 10, 9, 3, 0, 5, 6, 17, 20, 18, 12, 10, 15, 14, 17, 13, 9, 12 })
+        {
+            for (var i = 0; i < count; i++)
+                history.Record(site, i switch { 10 => 403, 16 => 503, _ => 200 },
+                    new CallParts(part * (i + 3), default, part, part, i % 2 == 0 ? part : default, default));
+            clock.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        return history;
     }
 
     /// <summary>The website of somebody else: an empty page without any policy.</summary>

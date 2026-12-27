@@ -94,6 +94,14 @@ const checks = {
           const { violations } = await page.evaluate(() => globalThis.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] }));
           for (const { id, nodes } of violations) wrong.push(`axe ${name} ${colorScheme} ${width}: ${id} ${nodes.slice(0, 2).map(node => node.html.slice(0, 160) + ' ' + node.failureSummary.replaceAll('\n', ' ')).join(' / ')}`);
         }
+      if (name === 'overview') {
+        const history = page.getByRole('region', { name: 'Request history' });
+        await history.getByText('Minute breakdown', { exact: true }).press('Enter');
+        const minutes = history.getByRole('listitem');
+        assert.equal(await minutes.count(), 30);
+        assert.ok(await minutes.filter({ hasText: /[1-9] 5xx/ }).first().isVisible());
+        assert.equal(await page.evaluate(reflow), undefined);
+      }
     }
     await visit('/admin/reference');
     await highContrast(page);
@@ -174,6 +182,58 @@ const checks = {
     assert.equal(await field.evaluate(e => e === document.activeElement), true);
     assert.equal(await page.locator('main table, main .empty').count(), 0, 'An invalid filter is not an empty result.');
     assert.deepEqual(problems, []);
+  },
+
+  /** Read the dashboard on a narrow screen while another tab works on a job. */
+  async dashboard() {
+    const { context, page, problems, visit } = await open({ viewport: { width: 360, height: 740 } });
+    await page.clock.install();
+    await visit('/admin?site=customers');
+    const state = page.locator('#update-state');
+    const queued = page.locator('#queued');
+    const reads = [];
+    page.on('request', request => {
+      if (request.headers()['x-portaqor-staff'] === '1') reads.push(request.url());
+    });
+    assert.match(await state.innerText(), /Live/);
+    assert.equal(await queued.innerText(), '1');
+    await highContrast(page);
+    await page.getByRole('button', { name: 'Pause updates' }).press('Enter');
+    assert.equal(await state.innerText(), 'Paused');
+    await page.clock.fastForward(30_000);
+    assert.deepEqual(reads, []);
+
+    const other = await context.newPage();
+    await other.goto(`${world.staff}/admin/jobs/${world.queued}`);
+    await other.getByRole('button', { name: 'Cancel job' }).click();
+    await other.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click();
+    await other.getByRole('status').filter({ hasText: 'The job is cancelled.' }).waitFor();
+    assert.equal(await queued.innerText(), '1');
+    const resumed = page.waitForResponse(response => response.request().headers()['x-portaqor-staff'] === '1');
+    await page.getByRole('button', { name: 'Resume updates' }).press('Enter');
+    assert.equal((await resumed).status(), 200);
+    assert.deepEqual(reads, [page.url()]);
+    // The initial refresh may still have the cached queue. A scheduled update must pick up the cancellation.
+    await queued.filter({ hasText: /^0$/ }).waitFor();
+    assert.equal(await page.evaluate(reflow), undefined);
+    assert.equal(new URL(page.url()).search, '?site=customers');
+
+    const running = page.getByRole('link', { name: 'Running jobs' });
+    await running.focus();
+    const count = reads.length;
+    await page.clock.fastForward(10_000);
+    assert.equal(await state.innerText(), 'On hold');
+    assert.equal(reads.length, count);
+    assert.ok(await running.evaluate(element => element === document.activeElement));
+    await other.getByRole('button', { name: 'Sign out' }).click();
+    await other.getByRole('heading', { name: 'Signed out' }).waitFor();
+    await page.getByRole('button', { name: 'Refresh now' }).press('Enter');
+    await state.filter({ hasText: 'Session ended' }).waitFor();
+    assert.equal(await page.locator('#dashboard').textContent(), '');
+    assert.ok(await page.locator('#sign-in-again').isVisible());
+    await page.clock.fastForward(30_000);
+    assert.equal(reads.length, count + 1);
+    assert.deepEqual(problems.filter(text => !text.includes('status of 401')), []);
   },
 
   /** What runs, what waits and what does not answer. */

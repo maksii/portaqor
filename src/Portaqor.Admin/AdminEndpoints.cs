@@ -58,6 +58,13 @@ internal sealed partial class AdminEndpoints(
 
         if (await FindStaffAsync(http) is not { } staff)
         {
+            // A background refresh must never start an interactive sign-in.
+            if (http.Request.Headers[Header] == "1")
+            {
+                http.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
+
             http.Response.Redirect(StaffSignIn.Address(settings.Admin!, http.Request).AbsoluteUri);
             return;
         }

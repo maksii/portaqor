@@ -47,7 +47,7 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 
 | Page | What it shows and does |
 | --- | --- |
-| Overview | Notices from the current instance, queue, connections, instances, refused calls |
+| [Overview](#read-the-dashboard) | Service health, traffic, connected contacts, jobs, bottlenecks and recommended checks |
 | Jobs | Filter by job ID, state, type, contact or reference. Open a job for its worker, progress, steps, log and audit |
 | Schedules | Next and last runs. An Admin can run one now |
 | Problems, Find a reference | Denied and failed calls, and everything with one reference |
@@ -56,9 +56,42 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 | Temporary data | Temporary files and events for pages |
 | Detailed logging | Switch it on and off |
 
-Both `Portaqor Viewer` and `Portaqor Admin` can inspect jobs. Only a confirmed `Portaqor Admin` can make changes.
+Both `Portaqor Viewer` and `Portaqor Admin` can see the dashboard and inspect jobs. Only a confirmed
+`Portaqor Admin` can make changes.
 After each start, check **Notices** on **Overview** for each instance. If work is paused, follow the
 [recovery steps](backup-and-restore.md#after-a-restore) before releasing any group of jobs.
+
+### Read the dashboard
+
+On **Overview**, filter by environment or site. Follow the links under **What to check** to investigate.
+Recommendations make no changes.
+
+- **Action needed** flags failed dependency checks, unsupported job versions or paused webhook receivers.
+- **Needs review** covers notices, paused work and warnings. For a 5xx in the latest five minutes,
+  [trace a reference](#logs-and-the-reference-number). If ready jobs are waiting and all slots are busy,
+  check [Dataverse limits](../performance.md#size-your-deployment) before adding workers.
+
+| What you see | How to read it |
+| --- | --- |
+| Active contacts | Signed-in contacts with an open stream on this instance count once per site across tabs. **Live connections** counts every stream, including visitors. |
+| Activity flow | Each request counts once per branch with measured time outside authorization. Highlights show traffic this minute. |
+| Request history | Totals and averages include completed portal calls with 4xx or 5xx responses. They exclude streams, disconnects and pre-sign-in refusals. |
+| Job attempts | Completed attempts on this instance, including retries, incoming events and webhook deliveries. These count separately from requests. |
+| Jobs | Running, queued and waiting jobs across instances. Queue wait starts when an attempt is due. |
+| Refused requests | Pre-sign-in refusals and rejected incoming events across instances. The top 100 groups by site and reason cover the last day. |
+
+Flow and history cover up to 30 minutes on the serving instance. The first and current minutes can be
+partial. Restarts clear the counts. A load balancer can switch instances between refreshes.
+Use [metrics and alerts](#metrics-and-alerts) for longer trends across instances.
+
+**Capacity** covers all sites. Streams are local. Worker slots, file slots and database size span the
+deployment. Dependency checks cover all environments. Instances report about every 15 seconds and reuse
+dashboard queries and checks for up to five seconds.
+
+With JavaScript, the visible page refreshes every 10 seconds. Updates go **On hold** while you select text,
+focus a dashboard link or read **Minute breakdown**. Use **Pause updates** to freeze the view and
+**Refresh now** for one update. **Stale** means a refresh failed. Check the **Updated** time.
+**Session ended** clears the figures.
 
 ### Follow a job
 

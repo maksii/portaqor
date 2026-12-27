@@ -61,10 +61,13 @@ and [connect your service](docs/guides/installation.md) to Dataverse and Postgre
   per signed-in contact, even across devices.
 - [Count viewers and find active forms](docs/guides/presence.md). Start with a
   [plain JavaScript form or a typed component](docs/guides/browser-integration.md) that handles edits and refreshes.
+- [Self-host the client or load it from jsDelivr](docs/guides/browser-integration.md#cdn-or-self-hosting).
+  Add [browser notifications and badges](src/client/README.md#browser-notifications) only where you need them.
 - [Authorize a server-side write](docs/guides/permissions.md#write-a-row-the-contact-cannot-access-in-power-pages)
   when the contact can read the case but cannot update its parent.
 - [Attach files](docs/guides/files.md) to Dataverse records or [connect a Power Automate flow](docs/guides/integrations.md).
-- [Find a failed request](docs/guides/operations.md) on the staff page using the reference number the user saw.
+- [Check the staff dashboard](docs/guides/operations.md#read-the-dashboard) for current activity, service health
+  and queue delays. Find a failed request using the reference number the user saw.
 
 [Browser client](src/client/README.md) · [.NET reference](docs/contracts.md) · [Architecture](docs/architecture.md) ·
 [Security](docs/guides/security.md) · [Troubleshooting](docs/guides/troubleshooting.md)

@@ -16,11 +16,14 @@ const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 const zone = document.getElementById('zone');
 if (zone) zone.textContent = clock.resolvedOptions().timeZone;
-for (const time of document.querySelectorAll('time[datetime]')) {
-  const value = new Date(time.dateTime);
-  // A narrow column breaks between the two, and not inside the date.
-  time.textContent = `${day.format(value).replaceAll(' ', '\u00a0')} ${clock.format(value)}`;
+function localTimes(container) {
+  for (const time of container.querySelectorAll('time[datetime]')) {
+    const value = new Date(time.dateTime);
+    // A narrow column breaks between the two, and not inside the date.
+    time.textContent = time.closest('.short-time') ? clock.format(value) : `${day.format(value).replaceAll(' ', '\u00a0')} ${clock.format(value)}`;
+  }
 }
+localTimes(document);
 
 // Preserve native paste, editing and Enter submission. Show the complete ID only when the input clips it.
 for (const preview of document.querySelectorAll('.id-preview')) {
@@ -183,3 +186,102 @@ for (const control of controls) control.disabled = false;
 window.addEventListener('pageshow', event => {
   if (event.persisted && busy) location.reload();
 });
+
+// Use the same signed-in, server-rendered page as an ordinary visit. The browser
+// returns a document, so there is no HTML string to interpret or script to run.
+const dashboard = document.getElementById('dashboard');
+if (dashboard) {
+  const update = document.getElementById('update-state');
+  const pause = document.getElementById('pause-updates');
+  const refresh = document.getElementById('refresh');
+  const tools = document.getElementById('updates');
+  let paused = false;
+  let ended = false;
+  let pending;
+  let timer;
+
+  const state = (text, tone) => {
+    if (update.textContent !== text) update.textContent = text;
+    update.className = 'state ' + tone;
+    dashboard.classList.toggle('still', tone !== 'good');
+  };
+  const ready = () => paused ? state('Paused', 'quiet') : state('Live · 10 s', 'good');
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!document.hidden && !paused && !ended) timer = setTimeout(() => read(false), 10_000);
+  };
+  // Do not move a keyboard user, interrupt copying, or close an open breakdown.
+  const reading = () => dashboard.contains(document.activeElement) ||
+    !document.getSelection().isCollapsed || dashboard.querySelector('details[open]');
+
+  function read(manual) {
+    if (pending || ended || document.hidden) return;
+    if (busy || (!manual && reading())) {
+      state('On hold', 'quiet');
+      schedule();
+      return;
+    }
+
+    clearTimeout(timer);
+    const request = pending = new XMLHttpRequest();
+    request.open('GET', '/admin' + location.search);
+    request.setRequestHeader('X-Portaqor-Staff', '1');
+    request.responseType = 'document';
+    request.timeout = 20_000;
+    refresh.setAttribute('aria-disabled', 'true');
+    request.onloadend = () => {
+      pending = null;
+      refresh.removeAttribute('aria-disabled');
+      schedule();
+      if (busy || document.hidden) return;
+      if (request.status === 401) {
+        clearTimeout(timer);
+        ended = true;
+        state('Session ended', 'bad');
+        pause.hidden = refresh.hidden = true;
+        dashboard.replaceChildren();
+        document.getElementById('sign-in-again').hidden = false;
+        return;
+      }
+      const next = request.response?.getElementById('dashboard');
+      if (request.status !== 200 || !next || request.responseURL !== location.origin + '/admin' + location.search) {
+        state('Stale', 'bad');
+        return;
+      }
+      // A change of role or account also changes the navigation and notices.
+      if (next.dataset.confirmed !== dashboard.dataset.confirmed ||
+          request.response.querySelector('.who')?.textContent !== document.querySelector('.who').textContent) {
+        location.reload();
+        return;
+      }
+      if (!manual && reading()) {
+        state('On hold', 'quiet');
+        return;
+      }
+      localTimes(next);
+      dashboard.replaceChildren(...next.childNodes);
+      ready();
+    };
+    request.send();
+  }
+
+  pause.addEventListener('click', () => {
+    paused = !paused;
+    pause.querySelector('span').textContent = paused ? 'Resume updates' : 'Pause updates';
+    pause.classList.toggle('paused', paused);
+    pending?.abort();
+    ready();
+    schedule();
+    if (!paused) read(true);
+  });
+  refresh.addEventListener('click', () => read(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearTimeout(timer);
+      pending?.abort();
+    } else if (!paused) read(false);
+  });
+  tools.hidden = false;
+  ready();
+  schedule();
+}
