@@ -202,12 +202,13 @@ public sealed class ContactDataTests(PostgresFixture postgres)
                    (gen_random_uuid(), 'main', 'site', 'contact', $1, 'mixed', NULL, NULL, '{managers}', ARRAY[$2::uuid], NULL, '{}'),
                    (gen_random_uuid(), 'main', 'site', 'contact', $1, 'except', NULL, NULL, '{}', '{}', $2, '{}'),
                    (gen_random_uuid(), 'main', 'site', 'contact', $1, 'about', 'form', 'person-' || upper($2::uuid::text), '{}', '{}', NULL, '{}'),
+                   (gen_random_uuid(), 'main', 'site', 'contact', $1, 'compact', 'form', 'owner_' || upper(replace($2::uuid::text, '-', '')), '{}', '{}', NULL, '{}'),
                    (gen_random_uuid(), 'main', 'site', 'contact', $1, 'all', NULL, NULL, '{}', '{}', NULL, '{}')
             """, Uuid(sender), Uuid(recipient), Uuid(other));
         await test.ExecuteAsync("""
             INSERT INTO portaqor.event (environment, site, topic, kind, contact_id, subject)
             SELECT environment, site, 'main/site/audience/form/' || scope_key, 'notice', contact_id, 'notice'
-              FROM portaqor.notification WHERE message_type = 'about'
+              FROM portaqor.notification WHERE message_type IN ('about', 'compact')
             """);
         await test.ExecuteAsync("""
             INSERT INTO portaqor.notification_receipt (notification_id, environment, site, contact_id, lease, lease_until, acknowledged_at)
@@ -238,9 +239,10 @@ public sealed class ContactDataTests(PostgresFixture postgres)
             }
             else
             {
-                Assert.Equal(5, notifications.Length);
-                var hint = Assert.Single(export.RootElement.GetProperty("events").EnumerateArray());
-                Assert.Equal(JsonValueKind.Null, hint.GetProperty("topic").ValueKind);
+                Assert.Equal(6, notifications.Length);
+                var hints = export.RootElement.GetProperty("events");
+                Assert.Equal(2, hints.GetArrayLength());
+                Assert.All(hints.EnumerateArray(), hint => Assert.Equal(JsonValueKind.Null, hint.GetProperty("topic").ValueKind));
                 Assert.All(notifications, row =>
                 {
                     foreach (var name in (string[])["message_type", "scope", "scope_key", "payload"])

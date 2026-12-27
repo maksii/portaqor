@@ -203,6 +203,26 @@ public sealed class MigratorTests(PostgresFixture postgres)
         Task<object?> IsValidAsync() => test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('portaqor.refusal_calls')");
     }
 
+    [Theory]
+    [InlineData(6, "live_presence_expiry")]
+    [InlineData(8, "notification_expiry")]
+    public async Task A_released_host_can_restart_if_the_index_after_a_new_table_fails(int version, string index)
+    {
+        using var owner = new TestDatabase(await postgres.CreateDatabaseAsync());
+        var role = await CreateRoleAsync(owner, "-Service");
+        await RunAsync(owner, [.. Migration.All.Take(3)], role);
+        // A conflicting index stops the upgrade before its final grants.
+        await owner.ExecuteAsync($"CREATE INDEX {index} ON portaqor.counter (hits)");
+        var failure = await Assert.ThrowsAsync<PortaqorException>(() => RunAsync(owner, Migration.All, role));
+        Assert.Contains(index, failure.Message, StringComparison.Ordinal);
+        Assert.Equal(version, await owner.ScalarAsync("SELECT max(version) FROM portaqor.schema_version"));
+
+        // The 1.0.0 startup check includes every table, even the ones it never uses.
+        using var service = SignInAs(owner, role);
+        await using var connection = await service.Database.OpenAsync(Token);
+        Assert.Empty(await ServiceRole.FindMissingAsync(connection, Token));
+    }
+
     [Fact]
     public async Task The_role_of_the_service_can_work_but_not_change_the_schema()
     {

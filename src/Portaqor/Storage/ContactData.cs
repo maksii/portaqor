@@ -21,13 +21,16 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     // Running instances still store log entries that they have collected.
     private static readonly TimeSpan Settle = TimeSpan.FromSeconds(5);
 
+    // Custom scope keys can embed the contact ID with or without dashes. Keep other separators in the key significant.
     private const string EventMatch = """
         contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
-        OR (kind IN ('audience', 'notice') AND ((payload->'contacts') ? $2::uuid::text OR strpos(lower(topic), $2::uuid::text) > 0))
+        OR (kind IN ('audience', 'notice') AND ((payload->'contacts') ? $2::uuid::text OR strpos(lower(topic), $2::uuid::text) > 0
+            OR strpos(lower(split_part(topic, '/', 5)), replace($2::uuid::text, '-', '')) > 0))
         """;
 
     private const string NotificationMatch = """
         contact_id = $2 OR exclude_contact_id = $2 OR $2 = ANY(contacts) OR strpos(lower(scope_key), $2::uuid::text) > 0
+        OR strpos(lower(scope_key), replace($2::uuid::text, '-', '')) > 0
         """;
 
     // A named recipient may never have had permission to follow the scope. Notice wake-ups carry routing data only.

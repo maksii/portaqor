@@ -39,7 +39,7 @@ internal sealed partial class Migrator(PostgresDatabase database, TimeProvider t
                     continue;
                 }
 
-                await ApplyAsync(connection, migration, cancellationToken);
+                await ApplyAsync(connection, migration, applied.Count == 0 ? null : serviceRole, cancellationToken);
                 report($"{migration.Name} is applied.");
             }
 
@@ -146,7 +146,10 @@ internal sealed partial class Migrator(PostgresDatabase database, TimeProvider t
         }
     }
 
-    private async Task ApplyAsync(NpgsqlConnection connection, Migration migration, CancellationToken cancellationToken)
+    [GeneratedRegex(@"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CreatesTable();
+
+    private async Task ApplyAsync(NpgsqlConnection connection, Migration migration, string? runningRole, CancellationToken cancellationToken)
     {
         var start = time.GetTimestamp();
         while (true)
@@ -159,6 +162,10 @@ internal sealed partial class Migrator(PostgresDatabase database, TimeProvider t
                     // While an ALTER TABLE waits for its lock, every statement on that table waits behind it. This is the longest pause that an upgrade causes.
                     await ExecuteAsync(connection, "SET LOCAL lock_timeout = '1s'", cancellationToken);
                     await ExecuteAsync(connection, migration.Text, cancellationToken);
+                    // A restarting older host checks every table. Publish new tables and their grants together.
+                    // On an empty database no host can be running yet, so the final grant alone suffices.
+                    if (runningRole is not null && CreatesTable().IsMatch(migration.Text))
+                        await ServiceRole.GrantAsync(connection, runningRole, cancellationToken);
                     await RecordAsync(connection, migration, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                 }

@@ -57,6 +57,38 @@ public sealed class NotificationStoreTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_busy_inbox_leaves_room_for_the_oldest_retry_without_shrinking_fresh_only_batches()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres);
+        var store = world.First.Services.GetRequiredService<NotificationStore>();
+        var call = world.System();
+        var contact = Guid.NewGuid();
+        var work = world.First.Services.GetRequiredService<WorkUnits>().Begin();
+        for (var index = 0; index < 24; index++)
+            NotificationStore.Add(work, call.Site, call.Originator, new Notification("greeting", "1"u8.ToArray()));
+        await work.CommitAsync(Token);
+
+        var first = await ClaimAsync();
+        Assert.Equal(8, first.Count);
+        await store.SettleAsync(call.Site, contact, [], [first[0].Lease, first[1].Lease], [], Token);
+        await world.ExecuteAsync("UPDATE portaqor.notification_receipt SET lease_until = now() - interval '1 minute' WHERE lease = $1", Parameters.Id(first[0].Lease));
+
+        foreach (var retry in first.Take(2))
+        {
+            var batch = await ClaimAsync();
+            Assert.Equal(8, batch.Count);
+            var recovered = Assert.Single(batch, item => first.Any(previous => previous.DeliveryId == item.DeliveryId));
+            Assert.Equal(retry.DeliveryId, recovered.DeliveryId);
+            Assert.NotEqual(retry.Lease, recovered.Lease);
+        }
+
+        Assert.Equal(2, (await ClaimAsync()).Count);
+        Assert.Empty(await ClaimAsync());
+
+        Task<IReadOnlyList<ClaimedNotice>> ClaimAsync() => store.ClaimAsync(call.Site, contact, [], [new("greeting")], Token);
+    }
+
+    [Fact]
     public async Task Repeated_failures_dont_starve_notices_without_a_first_attempt()
     {
         await using var world = await EchoWorld.StartAsync(postgres);

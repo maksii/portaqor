@@ -17,7 +17,8 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
         """;
 
     // Search two index ranges per subscription: messages for this contact and shared audiences.
-    // Try new deliveries first. Otherwise a batch of failures whose leases keep expiring can hide later messages.
+    // Give fresh deliveries priority, reserving one slot for the oldest eligible retry when both queues are busy.
+    // Either queue can fill every unused slot in the batch.
     // Shared locks let other contacts claim the same messages while excluding erasure or expiry.
     // Another host can find the same candidates. Only the winner of the conditional upsert returns a row.
     internal static string Claim => """
@@ -49,10 +50,13 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
               JOIN filters f ON f.message_type = m.message_type AND f.scope = coalesce(m.scope, '') AND f.scope_key = coalesce(m.scope_key, '')
              WHERE r.environment = $1 AND r.site = $2 AND r.contact_id = $3 AND r.acknowledged_at IS NULL
                AND (r.lease_until IS NULL OR r.lease_until <= statement_timestamp())
-             ORDER BY r.lease_until NULLS FIRST, m.created_at, m.id LIMIT (SELECT 8 - count(*) FROM fresh)
+             ORDER BY r.lease_until NULLS FIRST, m.created_at, m.id LIMIT (SELECT greatest(1, 8 - count(*)) FROM fresh)
+        ), batch AS (
+            (SELECT * FROM fresh ORDER BY created_at, id LIMIT (SELECT 8 - count(*) FROM retries))
+            UNION ALL SELECT * FROM retries
         ), candidates AS (
             -- Erasure may have narrowed an audience between filtering and locking the row.
-            SELECT m.id, m.created_at FROM (SELECT * FROM fresh UNION ALL SELECT * FROM retries) n
+            SELECT m.id, m.created_at FROM batch n
               JOIN portaqor.notification m ON m.id = n.id AND m.xmin = n.observed
              ORDER BY m.created_at, m.id FOR SHARE OF m SKIP LOCKED
         ), claimed AS (
