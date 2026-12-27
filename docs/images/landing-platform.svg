@@ -31,17 +31,38 @@
       <ellipse rx="45" ry="15" fill="#6d98ff"/>
       <path d="M21 21l9-2" stroke="#93ffe8" stroke-width="4"/>
     </g>
-    <g id="exchange">
-      <path d="M181 114C206 126 202 179 235 193"/>
-      <path d="M179 320C206 308 202 255 235 242"/>
-      <path d="M420 190C461 166 448 78 496 61"/>
-      <path d="M420 218H487"/>
+    <!-- Each path starts at the sender. A shared length keeps the trails proportional. -->
+    <g id="incoming">
+      <path pathLength="100" d="M167 102C217 102 199 180 250 180"/>
+      <path pathLength="100" d="M167 309C206 309 192 241 250 241"/>
+      <path pathLength="100" d="M511 53C434 53 478 177 405 177"/>
+      <path pathLength="100" d="M502 212L405 212"/>
     </g>
-    <path id="delivery" d="M420 246C461 270 448 358 505 377"/>
-    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="18" markerHeight="26"
-            refX="15" refY="13" orient="auto-start-reverse">
-      <path d="M4 3L15 13 4 23" fill="none" stroke="#89f7dd" stroke-width="4.5"/>
-    </marker>
+    <g id="outgoing">
+      <path pathLength="100" d="M250 192C188 192 207 114 167 114"/>
+      <path pathLength="100" d="M250 253C205 253 219 321 167 321"/>
+      <path pathLength="100" d="M405 189C493 189 448 65 511 65"/>
+      <path pathLength="100" d="M405 224L502 224"/>
+      <path pathLength="100" d="M405 254C477 254 435 380 528 380"/>
+    </g>
+    <g id="flow">
+      <use href="#incoming" stroke="#709bff"/>
+      <use href="#outgoing" stroke="#63f5d6"/>
+    </g>
+    <radialGradient id="aura">
+      <stop stop-color="#416fff" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#416fff" stop-opacity="0"/>
+    </radialGradient>
+    <style>
+      .pulse { stroke-dashoffset: var(--rest); }
+      @media (prefers-reduced-motion: no-preference) {
+        .pulse { animation: travel 2.4s linear 2; }
+        @keyframes travel {
+          from { stroke-dashoffset: calc(var(--rest) + 100); }
+          to { stroke-dashoffset: var(--rest); }
+        }
+      }
+    </style>
   </defs>
 
   <!-- Keep the labels legible when the Markdown is viewed on a light background. -->
@@ -51,14 +72,20 @@
   <circle cx="327" cy="218" r="134" fill="none" stroke="#5b83f0" stroke-dasharray="2 8" opacity=".62"/>
   <circle cx="327" cy="218" r="113" fill="#14254a" stroke="#30477a" stroke-width="2"/>
 
-  <!-- Each exchange gets its own pair of arrowheads. The bell represents delivery. -->
-  <g fill="none" stroke="#162d50" stroke-width="15">
-    <use href="#exchange"/>
-    <use href="#delivery"/>
-  </g>
-  <g fill="none" stroke="#80eedb" stroke-width="3.5" marker-end="url(#arrow)">
-    <use href="#exchange" marker-start="url(#arrow)"/>
-    <use href="#delivery"/>
+  <!-- The last frame also serves as the static illustration and social card. -->
+  <ellipse cx="327" cy="218" rx="211" ry="152" fill="url(#aura)"/>
+  <g fill="none">
+    <use href="#flow" stroke-width="15" opacity=".045"/>
+    <use href="#flow" stroke-width="8" opacity=".09"/>
+    <use href="#flow" stroke-width="2.5" opacity=".69"/>
+    <use href="#flow" class="pulse" style="--rest:-22" stroke-dasharray="42 58" stroke-width="3" opacity=".55"/>
+    <use href="#flow" class="pulse" style="--rest:-38" stroke-dasharray="26 74" stroke-width="4" opacity=".8"/>
+    <use href="#flow" class="pulse" style="--rest:-53" stroke-dasharray="11 89" stroke-width="9" opacity=".24"/>
+    <use href="#flow" class="pulse" style="--rest:-58" stroke-dasharray="6 94" stroke-width="6"/>
+    <g class="pulse" style="--rest:-61" stroke-dasharray="3 97" stroke="#f4ffff" stroke-width="3.5">
+      <use href="#incoming"/>
+      <use href="#outgoing"/>
+    </g>
   </g>
 
   <!-- Power Pages. -->

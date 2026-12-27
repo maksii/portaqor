@@ -40,10 +40,21 @@ test('the homepage and sharing card use the same diagram for two-way calls and o
   const diagram = read('../../docs/README.md').match(/!\[[^\]]*\]\((images\/[^)]+\.svg)\)/)[1];
   assert.ok(read('../social.html').includes(`src="../docs/${diagram}"`));
   const svg = read('../../docs/' + diagram);
-  const routes = svg.match(/<g id="exchange">([^]*?)<\/g>/)?.[1] ?? '';
-  assert.equal(routes.match(/<path\b/g)?.length, 4);
-  assert.match(svg, /<marker\b[^>]*orient="auto-start-reverse"/);
-  const outgoing = svg.match(/<g [^>]*marker-end="url\(#arrow\)"[^>]*>([^]*?)<\/g>/)?.[1] ?? '';
-  assert.match(outgoing, /<use href="#exchange" marker-start="url\(#arrow\)"/);
-  assert.match(outgoing, /<use href="#delivery"\s*\/>/);
+  const paths = group => {
+    const body = svg.match(new RegExp(`<g id="${group}">([^]*?)</g>`))?.[1] ?? '';
+    return [...body.matchAll(/<path [^>]*d="M([^"]+)"/g)].map(([, d]) => d.match(/\d+/g).map(Number));
+  };
+  const incoming = paths('incoming');
+  const outgoing = paths('outgoing');
+  assert.equal(incoming.length, 4);
+  assert.equal(outgoing.length, 5);
+  // The paths run in opposite directions between the same endpoints, on separate tracks.
+  for (const [i, path] of incoming.entries()) {
+    assert.equal(path[0], outgoing[i].at(-2));
+    assert.equal(path.at(-2), outgoing[i][0]);
+    assert.notEqual(path[1], outgoing[i].at(-1));
+  }
+  assert.ok(outgoing.at(-1)[0] < outgoing.at(-1).at(-2));
+  assert.doesNotMatch(svg, /<marker\b/);
+  assert.match(svg, /prefers-reduced-motion: no-preference/);
 });
