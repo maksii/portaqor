@@ -212,20 +212,28 @@ internal sealed class AdminQueries(IDatabase database)
         ],
         cancellationToken);
 
-    /// <summary>Instances, waiting jobs by type, jobs that nobody can run, running and waiting jobs, use of space, and refusals of the last day.</summary>
-    public Task<IReadOnlyList<IReadOnlyList<AdminRow>>> OverviewAsync(CancellationToken cancellationToken) => ReadAsync(
+    /// <summary>Shared by every dashboard filter. Include all live instances, even when more recent ones stopped.</summary>
+    public Task<IReadOnlyList<IReadOnlyList<AdminRow>>> OverviewAsync(CancellationToken cancellationToken, bool paused = false) => ReadAsync(
         [
             new("""
+                WITH instances AS (
+                    SELECT id, name, version, roles, job_slots, health, started_at, seen_at, stopped_at,
+                           stopped_at IS NULL AND seen_at > now() - interval '1 minute' AS alive,
+                           row_number() OVER (ORDER BY started_at DESC) AS recent
+                      FROM portaqor.instance
+                )
                 SELECT i.id, i.name, i.version, i.roles, i.job_slots, i.health, i.started_at, i.seen_at, i.stopped_at,
-                       i.stopped_at IS NULL AND i.seen_at > now() - interval '1 minute' AS alive,
-                       (SELECT count(*) FROM portaqor.job j WHERE j.state = 'running' AND j.worker_id = i.id) AS running
-                  FROM portaqor.instance i ORDER BY i.started_at DESC LIMIT 100
+                       i.alive, coalesce(j.running, 0) AS running
+                  FROM instances i
+                  LEFT JOIN (SELECT worker_id, count(*) AS running FROM portaqor.job WHERE state = 'running' GROUP BY worker_id) j ON j.worker_id = i.id
+                 WHERE i.alive OR i.recent <= 100 ORDER BY i.started_at DESC
                 """),
             new("""
-                SELECT environment, site, job_type, count(*) AS queued, count(*) FILTER (WHERE run_after <= now()) AS ready,
-                       now() - min(run_after) FILTER (WHERE run_after <= now()) AS oldest_ready
+                SELECT environment, site, job_type, count(*) AS queued,
+                       count(*) FILTER (WHERE run_after <= now() AND (NOT $1 OR released)) AS ready,
+                       now() - min(run_after) FILTER (WHERE run_after <= now() AND (NOT $1 OR released)) AS oldest_ready
                   FROM portaqor.job WHERE state = 'queued' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
-                """),
+                """) { Parameters = { new() { Value = paused, NpgsqlDbType = NpgsqlDbType.Boolean } } },
             new("""
                 SELECT j.environment, j.site, j.job_type, j.job_version, count(*) AS jobs, min(j.created_at) AS oldest
                   FROM portaqor.job j
@@ -236,21 +244,24 @@ internal sealed class AdminQueries(IDatabase database)
                  GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4
                 """),
             new("""
-                SELECT state, count(*) AS jobs
-                  FROM (SELECT state FROM portaqor.job WHERE state = 'running'
+                SELECT environment, site, state, count(*) AS jobs, count(*) FILTER (WHERE job_type LIKE 'webhook:%') AS webhooks
+                  FROM (SELECT environment, site, state, job_type FROM portaqor.job WHERE state = 'running'
                         UNION ALL
-                        SELECT state FROM portaqor.job WHERE state = 'waiting') j GROUP BY 1
+                        SELECT environment, site, state, job_type FROM portaqor.job WHERE state = 'waiting') j GROUP BY 1, 2, 3
                 """),
             new("""
                 SELECT (SELECT count(file_id) FROM portaqor.temporary_file_slot) AS file_slots_used,
                        (SELECT count(*) FROM portaqor.temporary_file_slot) AS file_slots,
                        (SELECT coalesce(sum(reserved_bytes), 0)::bigint FROM portaqor.temporary_file) AS file_bytes,
-                       (SELECT count(*) FROM portaqor.webhook_endpoint WHERE paused_at IS NOT NULL) AS endpoints_paused,
                        pg_database_size(current_database()) AS database_bytes
                 """),
             new("""
                 SELECT environment, site, reason, sum(calls)::bigint AS calls, max(hour) AS last_hour
-                  FROM portaqor.refusal_count WHERE hour >= now() - interval '1 day' GROUP BY 1, 2, 3 ORDER BY 4 DESC LIMIT 100
+                  FROM portaqor.refusal_count WHERE hour >= now() - interval '1 day' GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3
+                """),
+            new("""
+                SELECT environment, site, count(paused_at) AS paused, count(*) FILTER (WHERE paused_at IS NULL) AS failing
+                  FROM portaqor.webhook_endpoint WHERE failures > 0 OR paused_at IS NOT NULL GROUP BY 1, 2
                 """),
         ],
         cancellationToken);

@@ -11,8 +11,15 @@ using Portaqor.Vestige;
 
 namespace Portaqor.Scry;
 
+/// <summary>Optional local totals for staff. No identifiers, operation names or payloads.</summary>
+internal interface IRequestActivity
+{
+    void Record(SiteRuntime site, int? status, CallParts parts);
+}
+
 /// <inheritdoc cref="IRequestJournal"/>
-internal sealed partial class RequestJournal(JournalQueue queue, IRedactor redactor, TimeProvider time, ILogger<RequestJournal> logger) : IRequestJournal
+internal sealed partial class RequestJournal(
+    JournalQueue queue, IRedactor redactor, TimeProvider time, ILogger<RequestJournal> logger, IRequestActivity? activity = null) : IRequestJournal
 {
     private const int LongestReason = 500;
 
@@ -31,6 +38,7 @@ internal sealed partial class RequestJournal(JournalQueue queue, IRedactor redac
             var parts = CallParts.Of(call);
             var outcome = code ?? (status is ClientClosed ? "client_closed" : AuditOutcome.Succeeded);
             Measure(call, parts, status, outcome);
+            if (call.Kind is not CallKind.Stream) activity?.Record(call.Site, status, parts);
             Log(call, parts, status, outcome, error);
             if (status is not >= 400 || code is null) return;
             // One page that calls too fast must not push out everything else.

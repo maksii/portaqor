@@ -47,7 +47,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
 
     private readonly Lock _lock = new();
     private readonly HashSet<LiveStream> _streams = [];
-    private readonly Dictionary<SiteRuntime, int> _bySite = [];
+    private readonly Dictionary<SiteRuntime, (int Streams, int Contacts)> _bySite = [];
     private readonly Dictionary<IPAddress, int> _byAddress = [];
     private int _visitors;
     private readonly Dictionary<(SiteRuntime Site, string Originator), Receiver> _receivers = [];
@@ -75,6 +75,24 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         get
         {
             lock (_lock) return _streams.Count;
+        }
+    }
+
+    /// <summary>Open streams and their signed-in receivers. One contact counts once per site even with several tabs.</summary>
+    public (int Streams, int Contacts, int Total, bool Delayed)? Usage(string? environment, string? site)
+    {
+        lock (_lock)
+        {
+            if (_state is null || _isStopping) return null;
+            int streams = 0, contacts = 0;
+            foreach (var (portal, counts) in _bySite)
+            {
+                if (environment is not null && portal.Environment.Name != environment || site is not null && portal.Name != site) continue;
+                streams += counts.Streams;
+                contacts += counts.Contacts;
+            }
+
+            return (streams, contacts, _streams.Count, _state.IsDelayed);
         }
     }
 
@@ -120,7 +138,9 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             };
             receiver.Streams.Add(stream);
             _streams.Add(stream);
-            _bySite[call.Site] = _bySite.GetValueOrDefault(call.Site) + 1;
+            var (streams, contacts) = _bySite.GetValueOrDefault(call.Site);
+            if (receiver.Streams.Count == 1 && receiver.Originator.ContactId.HasValue) contacts++;
+            _bySite[call.Site] = (streams + 1, contacts);
             if (visitor is not null)
             {
                 _visitors++;
@@ -176,7 +196,9 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             receiver.Streams.Remove(stream);
             if (stream.PresenceReady is not null) PresenceChanged(receiver, stream);
             if (receiver.Streams.Count == 0) _receivers.Remove((receiver.Site, OriginatorText.Of(receiver.Originator, receiver.VisitorKeyHash)));
-            _bySite[receiver.Site]--;
+            var (streams, contacts) = _bySite[receiver.Site];
+            if (receiver.Streams.Count == 0 && receiver.Originator.ContactId.HasValue) contacts--;
+            _bySite[receiver.Site] = (streams - 1, contacts);
             if (stream.Visitor is { } visitor)
             {
                 _visitors--;
@@ -376,7 +398,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
         // A busy site must leave places for the others. No opening scans the other streams under the shared lock.
         var siteLimit = sites.Sites.Count > 1 ? Share(75) : Limits.StreamsPerInstance;
-        if (_bySite.GetValueOrDefault(site) >= siteLimit) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
+        if (_bySite.GetValueOrDefault(site).Streams >= siteLimit) throw Refuse(ErrorCode.Unavailable, "The site has too many open streams.");
         if (visitor is null) return;
         if (_byAddress.GetValueOrDefault(visitor) >= Limits.StreamsPerVisitorAddress) throw Refuse(ErrorCode.Limited, "The address of the visitor has too many open streams.");
         if (_visitors >= Share(settings.Limits.PublicCapacityPercent)) throw Refuse(ErrorCode.Unavailable, "Visitors have too many open streams.");
