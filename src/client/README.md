@@ -1,7 +1,7 @@
 # @portaqor/client
 
 The script that a Power Pages page uses to run operations, follow jobs, send and receive files and get live updates. One
-file of about 11 KB (gzip) without dependencies, for browsers of the last two years. It gets and renews the portal token,
+file under 15 KiB (gzip) without dependencies, for browsers of the last two years. It gets and renews the portal token,
 keeps it in memory, and repeats a call only when that is safe.
 
 ## Add it to a portal
@@ -22,6 +22,11 @@ keeps it in memory, and repeats a call only when that is safe.
 | `portaqor-client-1.1.0-rc.2.dev.js` | ES module: `import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js'` |
 | `portaqor-client-1.1.0-rc.2.dev.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
 | `types/` | TypeScript declarations |
+
+Load the classic script once. It leaves an existing `Portaqor` binding alone, including one created by
+another version or a named page element. If that name is taken, use the module and import
+`createClient` under a local alias. Importing it starts no requests or page listeners. Create the client
+in the browser when the app starts, outside the component render loop.
 
 When upgrading from 1.0.0, keep the 1.0 client until all API instances run 1.1. Portaqor 1.1 accepts both 1.0 and
 1.1 clients. Upload the new script under a new URL and keep the old URL available while cached pages still use it.
@@ -85,7 +90,8 @@ function save(draft) {
 
 - `read` runs when the subscription is ready, when a scope changes and after a reset. Changes during a read
   trigger a single follow-up read. During sustained changes, `onData` receives successive snapshots in order.
-  The app decides how to handle unsaved edits.
+  Pass the supplied signal to your calls. A pause cancels this read while keeping the view and pending
+  actions alive. The app decides how to handle unsaved edits.
 - The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
   automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.
 - `view.once(name, work)` shares one promise until it settles. Use a distinct name per action and result type.
@@ -98,7 +104,8 @@ function save(draft) {
   for `onRefused` and `onEnd`.
 - Call `view.close()` on dialog close or component teardown, or pass a parent `signal` in the options.
   This releases the scope when its last subscriber leaves and aborts `view.signal`. Pass that signal to
-  other calls or DOM listeners tied to the view. Closing the page also closes its views.
+  other calls or DOM listeners tied to the view. Closing the page also closes its views. A page kept in
+  the browser's back-forward cache pauses them until the user returns.
   When the whole app unmounts, call `client.close()`.
 
 ## Call an operation
@@ -145,6 +152,7 @@ In the examples, replace the address, the site and the operation names with your
 | `site` | Name of the portal in Portaqor's configuration |
 | `clientId` | Client ID of the portal, in the same letter case as in the configuration. Leave it out for visitors |
 | `tokenProvider` | Optional [host function](#sign-in-from-a-host-app) that supplies a Power Pages token. Requires `clientId` |
+| `sessionScope` | Optional stable, nonempty name for [separate apps on one origin](#tabs-browsers-and-long-absences). Use a public name such as `case-editor` |
 | `jobStorage`, `onStorageError` | Optional [tab storage for named jobs](#resume-a-job) and a callback if it fails |
 | `information` | [Declared fields](../../docs/contracts.md#context) sent with every call, as text values. At most 2 KB, not trusted by the server |
 
@@ -251,11 +259,15 @@ async function showReport(job) {
 }
 ```
 
-Each slot belongs to one API address, site and portal client. Signed-in recovery checks the portal user and saves
+Each slot belongs to one API address, site, portal client, token source (portal or provider) and `sessionScope`.
+Signed-in recovery checks the portal user and saves
 only the job ID with its owner. A visitor's handle includes the job key. Tokens, inputs and results stay out of storage.
 On detected sign-out or a different user, the client clears the saved jobs for that session. Closing the client
 leaves the tab copy for reload. If storage is blocked, the current client continues in memory. Passing the handle
 to `forgetJob` protects a newer job in the same slot. Forgetting a handle leaves the job running.
+Reuse slot names. A slow earlier start cannot replace a newer start in the same document and store.
+The client drops an unreadable slot on a definitive access refusal. A job can wait for input for days,
+so elapsed time alone does not remove its handle.
 
 ## Live updates
 
@@ -323,9 +335,38 @@ in one place on the page. On reconnect a notice can arrive again.
 | `onRefused(topics)` | Not allowed, or it does not exist. The other topics continue |
 | `onEnd(error)` | Following has ended for good |
 
-A page shares one connection. A hidden tab closes it after 30 seconds and catches up when shown. Beyond 10 streams for one
-user, a tab polls. Use HTTP/2 in production: over HTTP/1.1 a few open tabs block all further calls. A visitor follows one
-job with its key and nothing else. Pass job handles from the same client that follows them.
+## Tabs, browsers and long absences
+
+Share one client across the views of a signed-in app. It uses one live connection and combines concurrent
+snapshot reads of the same followed job. Each component still owns its own `mount` read and callbacks.
+Keep the combined subscription within 50 distinct jobs and scopes. Close a view when it leaves the page
+and close the shared client when the app ends. A visitor follows one job per connection with its own key.
+Pass job handles from the same client that follows them.
+
+- **Several tabs or devices.** Each runs independently and can show the same notice. Matching several
+  roles or a contact and a role produces one event per stream. Use a stable event ID as `messageKey`
+  to suppress replays within a view. For the same write across tabs or devices, pass the same explicit
+  idempotency key for that action. Automatic call sharing is local to the client. Named jobs in
+  `sessionStorage` survive a reload in that tab. Avoid putting visitor keys into shared storage.
+- **Account changes.** Where available, `BroadcastChannel` carries a user ID or sign-out hint between
+  tabs on the same origin. Each tab checks its own session. The client groups hints like named job slots.
+  Give two independent apps with the same settings different `sessionScope` values. Keep the same name
+  in every tab of one app. A scope separates coordination, without granting access. Other browsers,
+  profiles and devices renew independently and can learn of sign-out at different times.
+- **Returning after sleep.** A hidden tab pauses live updates after 30 seconds. A page freeze or
+  `pagehide` pauses them immediately. On return from suspension the client checks the session and
+  refreshes even with a valid event cursor. A mounted view cancels its old read and requests a fresh
+  snapshot. Raw subscribers should read again on `onReset`. After a long gap, use that snapshot to
+  rebuild the screen. Some notices may already have expired.
+- **Drafts and saves.** Hide sensitive content on `paused` until a fresh authorized read succeeds.
+  Keep an unsaved draft and its original version separate from the new snapshot. Clear them on
+  [sign-out or account change](#sign-out). A pause leaves a pending `view.once` action in place.
+  Automatic retries stop after ten minutes, sooner for work still in progress. After an uncertain
+  result check the current record before submitting again.
+
+Use HTTP/2 in production. Several streams over HTTP/1.1 can block other calls. By default an instance
+accepts ten streams per contact. Additional tabs can fall back to polling. After 30 minutes without
+input, token renewal pauses until activity resumes. An active followed job counts as activity.
 
 ## Files of a record
 
@@ -490,7 +531,7 @@ with `textContent`.
 
 | Event | What the client has done |
 | --- | --- |
-| `signedout` | Ended all calls and subscriptions. The next call asks the portal again |
+| `signedout` | Ended all calls and subscriptions. The next call checks sign-in again unless the host called `endSession()`, which closes the client |
 | `otheruser` | The same, and it refuses every further call |
 | `idle`, `active` | Paused and continued live updates. A followed job that runs counts as input |
 
@@ -501,7 +542,7 @@ never write data into the page as HTML.
 
 ```bash
 npm ci
-npm run build           # type check, both files, declarations, size limit of 15 KB (gzip)
+npm run build           # type check, both files, declarations, size limit of 15 KiB (gzip)
 npm test                # Node, with a small fake server
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript

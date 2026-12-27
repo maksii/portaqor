@@ -1,36 +1,55 @@
-import { now, since, times } from './time.ts';
+import { now, since, times, type Moment } from './time.ts';
 
 export interface PageHooks {
   /** Input after a time without any that was long enough to stop renewing. */
   active(): void;
-  /** The tab has been hidden for a while. */
+  /** A long absence, frozen page or navigation has suspended the page. */
   hidden(): void;
-  /** The tab is visible again, or the network is back. */
-  returned(): void;
+  /** Revalidate the session and refresh subscriptions after an extended absence. */
+  returned(stale: boolean): void;
 }
 
 const inputs = ['pointerdown', 'pointermove', 'touchstart', 'keydown', 'wheel'] as const;
 
-/** Watches whether the user is there: input and visibility of the tab. */
+/** Watches input, tab visibility, suspension and restores from the browser's back-forward cache. */
 export class PageWatch {
   readonly #hooks: PageHooks;
   readonly #listening = new AbortController();
-  #input = now();
+  readonly #input = now();
+  #background: Moment | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  /** True after the tab has been hidden for a while. */
+  #cached = false;
+  #frozen = false;
   hidden = false;
 
   constructor(hooks: PageHooks) {
     this.#hooks = hooks;
     const { signal } = this.#listening;
-    for (const name of inputs) {
-      addEventListener(name, () => this.#touch(), { capture: true, passive: true, signal });
-    }
-    addEventListener('online', () => this.#hooks.returned(), { signal });
+    const touch = () => this.#touch();
+    for (const name of inputs) addEventListener(name, touch, { capture: true, passive: true, signal });
+    addEventListener('focus', touch, { signal });
+    addEventListener('online', () => { if (!this.hidden && !this.#background) this.#hooks.returned(false); }, { signal });
+    addEventListener('pagehide', () => {
+      this.#cached = true;
+      this.#pause();
+    }, { signal });
+    addEventListener('pageshow', event => {
+      if (!event.persisted) return;
+      this.#cached = this.#frozen = false;
+      this.#visibility(true);
+    }, { signal });
+    document.addEventListener('freeze', () => {
+      this.#frozen = true;
+      this.#pause();
+    }, { signal });
+    document.addEventListener('resume', () => {
+      // The persisted pageshow may already have restored this same frozen page.
+      if (!this.#frozen) return;
+      this.#frozen = false;
+      this.#visibility(true);
+    }, { signal });
     document.addEventListener('visibilitychange', () => this.#visibility(), { signal });
-    if (document.visibilityState === 'hidden') {
-      this.#visibility();
-    }
+    if (document.visibilityState === 'hidden') this.#visibility();
   }
 
   get idle(): boolean {
@@ -42,26 +61,40 @@ export class PageWatch {
     clearTimeout(this.#timer);
   }
 
-  #touch(): void {
-    const wasIdle = this.idle;
-    this.#input = now();
-    if (wasIdle) {
-      this.#hooks.active();
-    }
+  #touch(returning = false, stale = false): void {
+    if (this.hidden || this.#background) return;
+    // The pointer can move hundreds of times a second. Update two numbers in place, without a timer or allocation.
+    const steady = performance.now(), wall = Date.now();
+    const elapsed = Math.max(steady - this.#input.steady, wall - this.#input.wall);
+    this.#input.steady = steady;
+    this.#input.wall = wall;
+    const idle = elapsed >= times.idle;
+    // Some devices sleep without ever hiding the tab. Check the session before an active handler can make calls.
+    if (returning || idle || elapsed >= times.silence) this.#hooks.returned(stale || idle);
+    if (idle) this.#hooks.active();
   }
 
-  #visibility(): void {
+  #pause(): void {
     clearTimeout(this.#timer);
+    if (this.hidden) return;
+    this.hidden = true;
+    this.#hooks.hidden();
+  }
+
+  #visibility(restored = false): void {
+    if (this.#cached || this.#frozen) return;
     if (document.visibilityState === 'hidden') {
-      this.#timer = setTimeout(() => {
-        this.hidden = true;
-        this.#hooks.hidden();
-      }, times.hidden);
-    } else {
-      this.hidden = false;
-      // Only the user can bring a tab to the front.
-      this.#touch();
-      this.#hooks.returned();
+      if (!this.#background) {
+        this.#background = now();
+        if (!this.hidden) this.#timer = setTimeout(() => this.#pause(), times.hidden);
+      }
+      return;
     }
+    clearTimeout(this.#timer);
+    // A throttled or frozen tab can return before its hidden timer runs.
+    const stale = restored || this.hidden || (this.#background !== undefined && since(this.#background) >= times.hidden);
+    this.#background = undefined;
+    this.hidden = false;
+    this.#touch(true, stale);
   }
 }

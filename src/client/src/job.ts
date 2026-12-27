@@ -10,6 +10,10 @@ export type JobCall = <T>(request: Request, limits: CallLimits, read: Read<T>) =
 const finalStates = new Set<string>(['succeeded', 'partly_succeeded', 'failed', 'cancelled', 'denied'] satisfies JobStateName[]);
 export const jobId = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
+export function isJobKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[\w-]{43}$/.test(value);
+}
+
 /** Validate the fields that identify a job and order its updates before trusting a read or a live event. */
 export function isJobState(value: unknown): value is JobState {
   const { id, version, state } = asRecord(value);
@@ -34,11 +38,15 @@ export class Job<TResult = unknown> {
   readonly key: string | undefined;
   readonly #client: Client;
   readonly #call: JobCall;
+  #slot: string | undefined;
 
   /** @internal */
   constructor(client: Client, call: JobCall, id: string, key: string | undefined) {
-    if (!jobId.test(id)) {
+    if (typeof id !== 'string' || !jobId.test(id)) {
       throw new PortaqorError('invalid', 'This is not a job ID.');
+    }
+    if (key !== undefined && !isJobKey(key)) {
+      throw new PortaqorError('invalid', 'Invalid visitor job key.');
     }
     this.#client = client;
     this.#call = call;
@@ -51,9 +59,25 @@ export class Job<TResult = unknown> {
     return this.#client === client;
   }
 
+  /** @internal A refused job may have expired while the page was away. */
+  rememberedAs(name: string): this {
+    this.#slot = name;
+    return this;
+  }
+
+  #refused(): void {
+    if (this.#slot !== undefined) this.#client.forgetJob(this.#slot, this);
+  }
+
   /** Reads the current state. */
   async state(options: CallOptions = {}): Promise<JobState<TResult>> {
-    const state = await this.#call({ path: `/jobs/${this.id}`, jobKey: this.key }, options, readRecord);
+    let state: unknown;
+    try {
+      state = await this.#call({ path: `/jobs/${this.id}`, jobKey: this.key }, options, readRecord);
+    } catch (error) {
+      if (!options.signal?.aborted && error instanceof PortaqorError && error.code === 'denied') this.#refused();
+      throw error;
+    }
     if (!isJobState(state) || state.id !== this.id) {
       throw new PortaqorError('failed', 'The answer is not the requested job.');
     }
@@ -92,10 +116,11 @@ export class Job<TResult = unknown> {
               end();
               resolve(current);
             }
-            onState?.(current);
+            return onState?.(current);
           },
           onRefused: () => {
             end();
+            this.#refused();
             reject(new PortaqorError('denied', 'This job cannot be followed.', { status: 403 }));
           },
           onEnd: error => {

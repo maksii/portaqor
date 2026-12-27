@@ -36,13 +36,13 @@ class Lost {
   }
 }
 
+type Progress = Pick<JobState, 'state' | 'version' | 'type'>;
+
 interface Follower {
   handlers: FollowHandlers;
   messages: boolean;
   /** Followed jobs with the newest state the page has seen. */
-  jobs: Map<string, JobState | undefined>;
-  /** One read loop per job. A refusal stops just that job, even while the subscription keeps receiving messages. */
-  reading: Map<string, { stop: AbortController; again: boolean; minimum: number }>;
+  jobs: Map<string, Progress | undefined>;
   scopes: Map<string, Scope>;
   /** The page has been told to read the current state. */
   ready: boolean;
@@ -62,6 +62,11 @@ const scopeId = (scope: Scope) => `${scope.name}\n${scope.key}`;
 export class Live {
   readonly #host: LiveHost;
   readonly #followers = new Set<Follower>();
+  /** One topic can have many component subscribers. A visitor's job and key have their own Live. */
+  readonly #byTopic = new Map<string, Set<Follower>>();
+  /** Survives suspension, so a late subscriber never sees a state older than one the page already knows. */
+  readonly #versions = new Map<string, number>();
+  readonly #reading = new Map<string, { stop: AbortController; again: boolean }>();
   /** Everything that belongs to the current connection or wait. Aborting it starts the next round at once. */
   #round = new AbortController();
   #running = false;
@@ -71,7 +76,9 @@ export class Live {
   #carried: Set<string> | undefined;
   #open = false;
   #position: string | null = null;
-  #heard: Moment = now();
+  readonly #heard: Moment = now();
+  #refreshDue = false;
+  #resting = false;
 
   constructor(host: LiveHost) {
     this.#host = host;
@@ -79,9 +86,10 @@ export class Live {
 
   /** True while a followed job runs. A state that is not known yet counts as running. */
   get busy(): boolean {
-    return [...this.#followers].some(({ jobs }) =>
-      [...jobs.values()].some(job => !job || job.state === 'queued' || job.state === 'running'),
-    );
+    for (const { jobs } of this.#followers) {
+      for (const job of jobs.values()) if (!job || job.state === 'queued' || job.state === 'running') return true;
+    }
+    return false;
   }
 
   follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean): Subscription {
@@ -89,13 +97,17 @@ export class Live {
       handlers,
       messages,
       jobs: new Map(jobs.map(id => [id, undefined])),
-      reading: new Map(),
       scopes: new Map(scopes.map(scope => [scopeId(scope), scope])),
       ready: false,
       mode: 'connecting',
       closed: new AbortController(),
     };
     this.#followers.add(follower);
+    for (const topic of [...follower.jobs.keys(), ...follower.scopes.keys()]) {
+      let group = this.#byTopic.get(topic);
+      if (!group) this.#byTopic.set(topic, group = new Set());
+      group.add(follower);
+    }
     if (!this.#running) {
       void this.#run();
     } else {
@@ -104,16 +116,25 @@ export class Live {
     return { close: () => this.#remove(follower) };
   }
 
-  /** Starts the next round now, unless the connection is alive. */
-  wake(): void {
-    if (this.#mode !== 'live' || since(this.#heard) > times.silence) {
-      this.#round.abort();
-    }
+  /** Reopen after a long absence, even if a frozen connection still appears live. */
+  wake(stale = false): void {
+    if (!this.#followers.size) return;
+    if (this.#refreshDue && !stale && this.#mode === 'paused' && !this.#resting) return;
+    if (stale || since(this.#heard) > times.silence) this.#pause();
+    if (this.#mode !== 'live') this.#round.abort();
   }
 
   /** Ends the current connection. The loop decides what comes next. */
   interrupt(): void {
+    if (this.#followers.size) this.#pause();
     this.#round.abort();
+  }
+
+  #pause(): void {
+    this.#open = false;
+    this.#refreshDue = true;
+    this.#pauseReads();
+    this.#setMode('paused');
   }
 
   /** Ends everything for good. */
@@ -124,18 +145,34 @@ export class Live {
     }
   }
 
+  #release(follower: Follower, topic: string): void {
+    const group = this.#byTopic.get(topic);
+    if (!group?.delete(follower) || group.size) return;
+    this.#byTopic.delete(topic);
+    this.#versions.delete(topic);
+    const read = this.#reading.get(topic);
+    if (read) {
+      this.#reading.delete(topic);
+      read.stop.abort();
+    }
+  }
+
   #remove(follower: Follower, error?: PortaqorError): void {
     // The handler may close the entire client and end this connection again.
     if (!this.#followers.delete(follower)) return;
+    for (const id of follower.jobs.keys()) this.#release(follower, id);
+    for (const id of follower.scopes.keys()) this.#release(follower, id);
     if (error) tell(follower, 'onEnd', error);
     follower.closed.abort();
     if (this.#followers.size === 0) {
       // A page can follow again before this round unwinds, even from a handler. That starts a new visit.
       this.#position = null;
+      clearTimeout(this.#gathering);
+      this.#gathering = undefined;
       this.#round.abort();
       this.#host.unused();
-    } else if (follower.scopes.size) {
-      // An open stream also marks presence. Drop scopes no longer followed by any view.
+    } else if (follower.scopes.size || follower.jobs.size) {
+      // Stop following jobs and reporting presence for topics no view needs any more.
       this.#gathering ??= setTimeout(() => this.#join(), times.gather);
     }
   }
@@ -146,7 +183,7 @@ export class Live {
     const carried = this.#carried;
     const followers = [...this.#followers];
     const waiting = followers.filter(follower => !follower.ready);
-    const released = carried && [...carried].some(id => id.includes('\n') && !followers.some(follower => follower.scopes.has(id)));
+    const released = carried && [...carried].some(id => !this.#byTopic.has(id));
     if (carried && !released && waiting.every(follower => this.#carries(follower))) {
       // Before the connection is open, its `ready` starts them.
       if (this.#open) {
@@ -246,18 +283,42 @@ export class Live {
 
   /** Waits until the round is aborted. */
   async #rest(signal: AbortSignal): Promise<never> {
-    this.#setMode('paused');
-    return orAborted(new Promise<never>(() => undefined), signal);
+    this.#resting = true;
+    try {
+      this.#pause();
+      return await orAborted(new Promise<never>(() => undefined), signal);
+    } finally {
+      this.#resting = false;
+    }
+  }
+
+  /** After sleep a buffered answer can beat both the browser's resume event and the silence timer. */
+  #received(previous: Moment): void {
+    const steady = performance.now(), wall = Date.now();
+    if (Math.max(steady - previous.steady, wall - previous.wall) > times.silence) {
+      this.#pause();
+      throw new Lost('silent');
+    }
+    this.#heard.steady = steady;
+    this.#heard.wall = wall;
   }
 
   /** Reads one stream to its end and returns the reason that the server gave. */
   async #stream(signal: AbortSignal): Promise<unknown> {
     const asked = this.#ask();
+    const started = now();
     const first = this.#position === null;
     const watch = new AbortController();
     let resetEarly = false;
     let behind: ReturnType<typeof setInterval> | undefined;
     let timer = setTimeout(() => watch.abort(new Lost('held')), times.ready);
+    // At most one timer for the entire silence window, regardless of the incoming frame rate.
+    let checking = false;
+    const silence = () => {
+      const remaining = times.silence - since(this.#heard);
+      if (remaining > 0) timer = setTimeout(silence, Math.ceil(remaining));
+      else watch.abort(new Lost('silent'));
+    };
     const both = AbortSignal.any([signal, watch.signal]);
     try {
       const response = await this.#host.open(this.#body(asked), 'text/event-stream', both);
@@ -273,7 +334,7 @@ export class Live {
           // WebKit reports a broken connection like a normal end. Only the `end` event is a normal end.
           throw new Lost('closed');
         }
-        this.#heard = now();
+        this.#received(this.#open ? this.#heard : started);
         for (const event of parser.push(value)) {
           signal.throwIfAborted();
           const data = parse(event);
@@ -311,9 +372,10 @@ export class Live {
           }
         }
         // Signals before `ready` do not extend the wait for it: a proxy may let only the first bytes through.
-        if (this.#open) {
+        if (this.#open && !checking) {
+          checking = true;
           clearTimeout(timer);
-          timer = setTimeout(() => watch.abort(new Lost('silent')), times.silence);
+          timer = setTimeout(silence, times.silence);
         }
       }
     } catch (error) {
@@ -333,6 +395,7 @@ export class Live {
   /** Asks once for everything new. */
   async #poll(signal: AbortSignal): Promise<void> {
     const asked = this.#ask();
+    const started = now();
     const first = this.#position === null;
     const limit = AbortSignal.any([signal, AbortSignal.timeout(times.tokenRequest)]);
     let answer: Record<string, unknown>;
@@ -345,7 +408,7 @@ export class Live {
       throw error instanceof PortaqorError ? error : new PortaqorError('network');
     }
     signal.throwIfAborted();
-    this.#heard = now();
+    this.#received(started);
     this.#opened(asked, answer['refused'], 'polling');
     this.#announce(typeof answer['reset'] === 'string', first);
     for (const item of Array.isArray(answer['events']) ? answer['events'] : []) {
@@ -391,13 +454,14 @@ export class Live {
   }
 
   #refuse(topic: RefusedTopic): void {
-    for (const follower of [...this.#followers]) {
-      const followed = 'job' in topic ? follower.jobs.delete(topic.job) : follower.scopes.delete(scopeId(topic));
+    const id = 'job' in topic ? topic.job : scopeId(topic);
+    const group = this.#byTopic.get(id);
+    if (!group) return;
+    for (const follower of [...group]) {
+      const followed = 'job' in topic ? follower.jobs.delete(id) : follower.scopes.delete(id);
       if (followed) {
-        if ('job' in topic) {
-          follower.reading.get(topic.job)?.stop.abort();
-        }
-        tell(follower, 'onRefused', [topic]);
+        this.#release(follower, id);
+        tell(follower, 'onRefused', [{ ...topic }]);
         if (!follower.messages && follower.jobs.size + follower.scopes.size === 0) {
           this.#remove(follower);
         }
@@ -410,6 +474,9 @@ export class Live {
    * does not carry waits for `#join`: started now, it would count as followed and would never get an event.
    */
   #announce(reset: boolean, readAgain: boolean): void {
+    // Recovery needs a snapshot even when the cursor is valid and the server has no missed events.
+    reset ||= this.#refreshDue;
+    this.#refreshDue = false;
     for (const follower of [...this.#followers]) {
       if (follower.ready ? readAgain && !reset : this.#carries(follower)) {
         this.#start(follower);
@@ -423,72 +490,105 @@ export class Live {
   #start(follower: Follower): void {
     follower.ready = true;
     tell(follower, 'onReady');
-    this.#readJobs(follower);
+    this.#readJobs(follower, true);
   }
 
   #deliver(event: unknown, data: Record<string, unknown>): void {
-    for (const follower of [...this.#followers]) {
-      const { jobs, scopes } = follower;
-      const { id, scope, key } = data;
-      const inScope = typeof scope === 'string' && typeof key === 'string' && scopes.has(scopeId({ name: scope, key }));
-      if (event === 'job' && typeof id === 'string' && jobs.has(id) && isJobState(data)) {
-        // A newly joined follower reads every job on ready, after any refusals.
-        if (follower.ready) this.#jobEvent(follower, id, data);
-      } else if (event === 'changed' && inScope) {
-        tell(follower, 'onChanged', { scope, key });
-      } else if (event === 'state' && inScope) {
-        tell(follower, 'onState', { name: String(data['name']), scope, key });
-      } else if (event === 'message' && (inScope || scope === undefined)) {
-        const place = inScope ? { scope, key } : {};
-        tell(follower, 'onMessage', { type: String(data['type']), ...place, data: data['data'] });
+    if (event === 'job') {
+      if (isJobState(data)) this.#showJob(data, true);
+      return;
+    }
+
+    const { scope, key } = data;
+    const scoped = typeof scope === 'string' && typeof key === 'string';
+    const group = scoped ? this.#byTopic.get(scopeId({ name: scope, key }))
+      : event === 'message' && scope === undefined ? this.#followers : undefined;
+    if (!group) return;
+    // Callbacks can add or remove subscriptions. Only subscribers present at dispatch get this event.
+    if (event === 'message') {
+      const recipients = [...group].filter(follower => 'onMessage' in follower.handlers);
+      const type = String(data['type']);
+      const payload = data['data'];
+      for (const [index, follower] of recipients.entries()) {
+        // One owner can use the original parsed object. Other components get independent values.
+        const value = index + 1 === recipients.length ? payload : structuredClone(payload);
+        tell(follower, 'onMessage', scoped ? { type, scope, key, data: value } : { type, data: value });
+      }
+    } else if (scoped) {
+      for (const follower of [...group]) {
+        if (event === 'changed') tell(follower, 'onChanged', { scope, key });
+        else if (event === 'state') tell(follower, 'onState', { name: String(data['name']), scope, key });
       }
     }
   }
 
-  #jobEvent(follower: Follower, id: string, state: JobState): void {
-    const seen = follower.jobs.get(id);
-    if (!isNewer(state, seen)) {
-      return;
-    }
-    if (isFinal(state.state) || state.state === 'waiting') {
-      // The event has no result and no name of the input.
-      void this.#readJob(follower, id, state.version);
-    } else {
-      this.#showJob(follower, id, { ...(seen?.type === undefined ? {} : { type: seen.type }), ...state });
+  #showJob(state: JobState, fromEvent: boolean): void {
+    const { id, version } = state;
+    const group = this.#byTopic.get(id);
+    if (!group || version < (this.#versions.get(id) ?? 0)) return;
+    this.#versions.set(id, version);
+    const recipients = [...group];
+    for (const [index, follower] of recipients.entries()) {
+      const seen = follower.jobs.get(id);
+      if (!follower.ready || !follower.jobs.has(id) || follower.closed.signal.aborted || version <= (seen?.version ?? -1)) continue;
+      if (fromEvent && (isFinal(state.state) || state.state === 'waiting')) {
+        // One read supplies the missing result or input name to every interested component.
+        void this.#readJob(id);
+        return;
+      }
+      const type = state.type ?? seen?.type;
+      // Do not retain consumer-owned result objects or depend on a callback leaving them unmodified.
+      follower.jobs.set(id, { state: state.state, version, ...(type === undefined ? {} : { type }) });
+      if (!('onJob' in follower.handlers)) continue;
+      const value = index + 1 === recipients.length ? state : structuredClone(state);
+      if (type !== undefined) value.type = type;
+      tell(follower, 'onJob', value);
     }
   }
 
-  #readJobs(follower: Follower): void {
+  #readJobs(follower: Follower, joining = false): void {
+    if (follower.closed.signal.aborted) return;
     for (const id of follower.jobs.keys()) {
-      void this.#readJob(follower, id);
+      // Joining an existing read needs no second request. A reset during a read still requires a fresh answer.
+      if (!joining || !this.#reading.has(id)) void this.#readJob(id);
     }
+  }
+
+  #pauseReads(): void {
+    for (const read of this.#reading.values()) read.stop.abort();
+    this.#reading.clear();
   }
 
   /**
    * Repeats until it succeeds, because no further event comes when this was the last change of the job. Each job has at
    * most one such loop: the server can ask for a new read every few seconds, also while every read fails.
    */
-  async #readJob(follower: Follower, id: string, minimum = 0): Promise<void> {
-    const { reading, closed } = follower;
-    const active = reading.get(id);
+  async #readJob(id: string): Promise<void> {
+    if (this.#refreshDue) return;
+    const active = this.#reading.get(id);
     if (active) {
       active.again = true;
-      active.minimum = Math.max(active.minimum, minimum);
       return;
     }
-    const read = { stop: new AbortController(), again: false, minimum };
-    reading.set(id, read);
-    const signal = AbortSignal.any([closed.signal, read.stop.signal]);
+    const read = { stop: new AbortController(), again: false };
+    this.#reading.set(id, read);
+    const { signal } = read.stop;
+    // Coalesce all requests from one ready or reset frame before reading.
+    await Promise.resolve();
     while (!signal.aborted) {
       read.again = false;
       try {
+        const before = this.#versions.get(id);
         const state = await this.#host.readJob(id, signal);
+        if (signal.aborted) break;
         // A final event may be the last one. An older read cannot complete that notification.
-        if (state.version < read.minimum) {
-          if (!read.again) await sleep(times.poll, signal);
+        const latest = this.#versions.get(id);
+        if (latest !== undefined && state.version < latest) {
+          // Read immediately if a newer event arrived during the request. Pace a server still behind it.
+          if (!read.again && before === latest) await sleep(times.poll, signal);
           continue;
         }
-        this.#showJob(follower, id, state);
+        this.#showJob(state, false);
         // A read that was asked for meanwhile: the answer can be older than the question.
         if (!read.again) {
           break;
@@ -504,14 +604,7 @@ export class Live {
         await sleepUntil(performance.now() + Math.max(told, times.poll), signal).catch(() => undefined);
       }
     }
-    reading.delete(id);
-  }
-
-  #showJob(follower: Follower, id: string, state: JobState): void {
-    if (follower.jobs.has(id) && isNewer(state, follower.jobs.get(id))) {
-      follower.jobs.set(id, state);
-      tell(follower, 'onJob', state);
-    }
+    if (this.#reading.get(id) === read) this.#reading.delete(id);
   }
 
   #setMode(mode: LiveMode): void {
@@ -523,11 +616,6 @@ export class Live {
       }
     }
   }
-}
-
-/** Events can arrive in another order than the changes happened. Only the version tells which state is newer. */
-function isNewer(state: JobState, seen: JobState | undefined): boolean {
-  return typeof state.version === 'number' && state.version > (seen?.version ?? -1);
 }
 
 function parse(event: StreamEvent): Record<string, unknown> {
@@ -549,9 +637,23 @@ function tell<K extends keyof FollowHandlers>(
     return;
   }
   try {
-    const handler = follower.handlers[name] as ((...all: typeof values) => void) | undefined;
-    handler?.(...values);
+    const handler = follower.handlers[name] as ((...all: typeof values) => unknown) | undefined;
+    const result = handler?.(...values);
+    if (result) observe(result);
   } catch (error) {
     reportError(error);
+  }
+}
+
+/** A void callback may return a promise. Observe failures without making other subscribers wait. */
+export function observe(result: unknown, onError?: (error: unknown) => void, signal?: AbortSignal): void {
+  if (!result || typeof (result as PromiseLike<unknown>).then !== 'function') return;
+  const pending = Promise.resolve(result);
+  if (onError) {
+    void pending.catch(error => {
+      if (!signal?.aborted) return onError(error);
+    }).catch(reportError);
+  } else {
+    void pending.catch(reportError);
   }
 }

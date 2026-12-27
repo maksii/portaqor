@@ -1,9 +1,9 @@
-import { now, since, sleepUntil, times, type Moment } from './time.ts';
+import { now, since, sleep, times, type Moment } from './time.ts';
 
 interface Line {
   /** When the allowance for requests without a wait is full again. */
-  full: number;
-  retryAt: number;
+  full: Moment | undefined;
+  retryAt: Moment | undefined;
   /** Connections in a row that ended for the page without the server having accepted one. */
   ends: number;
   /** The last of them, and how long to wait after it. */
@@ -22,29 +22,31 @@ interface Line {
  */
 export class Pace {
   readonly #lines = new Map<string, Line>();
-  #added = 0;
+  #swept = now();
 
   /** Resolves when `what` may be asked for now, and counts it. An aborted wait counts nothing. */
   async turn(what: string, signal: AbortSignal = new AbortController().signal): Promise<void> {
     for (;;) {
       signal.throwIfAborted();
       const line = this.#line(what);
-      const earliest = line.full - (times.burst - 1) * times.refill;
+      const full = remaining(line.full);
+      const earliest = full - (times.burst - 1) * times.refill;
       const resting = line.ended ? line.wait - since(line.ended) : 0;
-      const current = performance.now();
-      const deadline = Math.max(earliest, current + resting, line.retryAt);
-      if (deadline <= current) {
-        line.full = Math.max(line.full, current) + times.refill;
+      const delay = Math.max(earliest, resting, remaining(line.retryAt));
+      if (delay <= 0) {
+        line.full = after(full + times.refill);
         return;
       }
-      await sleepUntil(deadline, signal);
+      // A timer can wake after the computer has slept for days. Check both clocks on every turn.
+      await sleep(Math.min(2_147_483_647, Math.ceil(delay)), signal);
     }
   }
 
   /** Retry-After also applies when the page unmounts and immediately follows the same job again. */
   defer(what: string, seconds: number): void {
     const line = this.#line(what);
-    line.retryAt = Math.max(line.retryAt, performance.now() + seconds * 1000);
+    const delay = seconds * 1000;
+    if (Number.isFinite(delay) && delay > remaining(line.retryAt)) line.retryAt = after(delay);
   }
 
   /** The connection has ended and the page was told so. */
@@ -62,21 +64,30 @@ export class Pace {
   }
 
   #line(what: string): Line {
+    // A long-running page can visit many jobs. Retire only fully replenished, idle entries.
+    if (this.#lines.size >= 64 && since(this.#swept) >= times.refill) {
+      this.#swept = now();
+      for (const [key, value] of this.#lines) {
+        if (!remaining(value.full) && !remaining(value.retryAt) &&
+            (!value.ended || since(value.ended) >= times.reconnectMost)) this.#lines.delete(key);
+      }
+    }
     let line = this.#lines.get(what);
     if (!line) {
-      // A long-running page can visit many jobs. Retire only fully replenished, idle entries.
-      if (++this.#added % 64 === 0) {
-        const current = performance.now();
-        for (const [key, value] of this.#lines) {
-          if (value.full <= current && value.retryAt <= current &&
-              (!value.ended || since(value.ended) >= times.reconnectMost)) this.#lines.delete(key);
-        }
-      }
-      line = { full: 0, retryAt: 0, ends: 0, ended: undefined, wait: 0 };
+      line = { full: undefined, retryAt: undefined, ends: 0, ended: undefined, wait: 0 };
       this.#lines.set(what, line);
     }
     return line;
   }
+}
+
+function after(delay: number): Moment {
+  const { steady, wall } = now();
+  return { steady: steady + delay, wall: wall + delay };
+}
+
+function remaining(deadline?: Moment): number {
+  return deadline ? Math.max(0, -since(deadline)) : 0;
 }
 
 /** Random, so that a restart of the server does not bring every page back in the same moment. */

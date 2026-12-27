@@ -190,3 +190,73 @@ test('a view cannot read or render from a partial subscription while another req
   await until(() => events.includes('refused'));
   assert.deepEqual(events, ['refused']);
 });
+
+test('async message failures are reported without delaying the next event or another view', async () => {
+  const client = connect();
+  const first = new Error('follow'), second = new Error('mount');
+  let release = () => {}, ready = 0;
+  const waitForPage = new Promise<void>(resolve => { release = resolve; });
+  const messages: string[] = [];
+  client.follow({ messages: true }, {
+    onReady: () => ready++,
+    onMessage: async message => {
+      if (message.type === 'slow') { await waitForPage; throw first; }
+    },
+  });
+  client.mount({ messages: true }, {
+    onReady: () => ready++,
+    onMessage: async message => {
+      messages.push(message.type);
+      if (message.type === 'slow') { await waitForPage; throw second; }
+    },
+  });
+  await until(() => ready === 2);
+  for (const type of ['slow', 'next']) fake.lastStream.send('message', { type, data: {} });
+  await until(() => messages.length === 2);
+  assert.deepEqual(messages, ['slow', 'next']);
+  release();
+  await until(() => reported.length === 2);
+  assert.deepEqual(reported, [first, second]);
+});
+
+test('async render failures reach onError and errors from that handler are reported once', async () => {
+  const render = new Error('render'), read = new Error('read'), handler = new Error('handler');
+  const errors: unknown[] = [];
+  let reads = 0;
+  const view = connect().mount(form, {
+    async read() {
+      if (++reads === 2) throw read;
+      return reads;
+    },
+    async onData() { throw render; },
+    async onError(error) { errors.push(error); throw handler; },
+  });
+  await until(() => reported.length === 1);
+  view.refresh();
+  await until(() => reported.length === 2);
+  assert.deepEqual(errors, [render, read]);
+  assert.deepEqual(reported, [handler, handler]);
+});
+
+test('async job notifications report failures without changing job completion', async () => {
+  const client = connect();
+  const stateError = new Error('job state'), followError = new Error('job update');
+  fake.jobs.set(ada, { id: ada, state: 'succeeded', version: 1 });
+  client.follow({ jobs: [ada] }, { onJob: async () => { throw followError; } });
+  const finished = await client.job(ada).finished(async () => { throw stateError; });
+  assert.equal(finished.state, 'succeeded');
+  await until(() => reported.length === 2);
+  assert.deepEqual(reported, [followError, stateError]);
+});
+
+test('async error handlers still report their own failure when a session ends', async () => {
+  const client = connect();
+  const end = new Error('end'), fallback = new Error('fallback');
+  const first = client.mount(form, { async onEnd() { throw end; } });
+  const second = client.mount(form, { async onError() { throw fallback; } });
+  await until(() => fake.streams.length);
+  client.endSession();
+  assert.ok(first.signal.aborted && second.signal.aborted);
+  await until(() => reported.length === 2);
+  assert.deepEqual(reported, [end, fallback]);
+});

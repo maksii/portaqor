@@ -10,6 +10,13 @@ const budget = 15 * 1024;
 const { version, exports, dependencies } = JSON.parse(await readFile(`${root}package.json`, 'utf8'));
 const licence = await readFile(`${root}LICENSE`, 'utf8');
 const banner = `/*!\n * @portaqor/client ${version}\n *\n${licence.trim().replaceAll(/^/gm, ' * ').replaceAll(/ +$/gm, '')}\n */`;
+// Keep esbuild's var local. A second script must not replace constructors that a page is already using.
+// Check the property before the lexical binding so a page-owned getter is never invoked.
+const classic = {
+  globalName: 'api',
+  banner: { js: `${banner}\n;if(!("Portaqor" in globalThis)&&typeof Portaqor==="undefined")(()=>{` },
+  footer: { js: 'globalThis.Portaqor=api;})();' },
+};
 
 function check(condition, message) {
   if (!condition) {
@@ -27,13 +34,12 @@ for (const [format, name] of Object.entries(names)) {
     bundle: true,
     minify: true,
     format,
-    ...(format === 'iife' && { globalName: 'Portaqor' }),
+    ...(format === 'iife' ? classic : { banner: { js: banner } }),
     platform: 'browser',
     // Browsers of the last two years.
     target: ['chrome131', 'edge131', 'firefox133', 'safari18.2'],
     sourcemap: 'linked',
     legalComments: 'none',
-    banner: { js: banner },
     logLevel: 'warning',
   });
   const text = await readFile(`${root}dist/${name}`, 'utf8');

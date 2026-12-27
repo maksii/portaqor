@@ -42,3 +42,14 @@ test('a carriage return ends an event without waiting for more bytes', () => {
   assert.deepEqual(parser.push('\ndata: 1\r'), []);
   assert.deepEqual(parser.push('\ndata: 2\r\r'), [{ event: '', data: '1\n2', id: undefined }]);
 });
+
+test('a long fragmented event survives one-character chunks, empty chunks and split line endings', () => {
+  const parser = new EventParser();
+  const data = '☀️'.repeat(4096);
+  const text = 'id: 42\r\nevent: message\rdata: ' + data + '\r\ndata: next\n\n';
+  const events = [];
+  for (const piece of text) {
+    events.push(...parser.push(piece), ...parser.push(''));
+  }
+  assert.deepEqual(events, [{ id: '42', event: 'message', data: data + '\nnext' }]);
+});

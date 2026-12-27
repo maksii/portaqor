@@ -119,3 +119,144 @@ test('ending a visitor session removes its remembered key and stops future work'
   assert.equal(data.size, 0);
   await assert.rejects(client.resumeJob('report'), { code: 'sign_in' });
 });
+
+test('two applications can use the same portal and tab without sharing a visitor key', async () => {
+  const { jobStorage } = tab();
+  const options = { clientId: undefined, jobStorage };
+  const first = connect({ ...options, sessionScope: 'cases' });
+  const second = connect({ ...options, sessionScope: 'orders' });
+  const report = await first.startJob('case.report', {}, { remember: 'report' });
+  assert.equal(await second.resumeJob('report'), undefined);
+  const another = await second.startJob('case.report', {}, { remember: 'report' });
+  first.endSession();
+  assert.equal((await connect({ ...options, sessionScope: 'orders' }).resumeJob('report'))?.key, another.key);
+  assert.notEqual(another.key, report.key);
+  assert.equal(await connect(options).resumeJob('report'), undefined);
+});
+
+test('the latest start in a shared tab wins even when an older client finishes last', () => {
+  const { jobStorage } = tab();
+  const storage = jobStorage();
+  const options = { url: fake.apiUrl, clientId: 'site', site: 'customers', jobStorage: () => storage };
+  const first = new SavedJobs(fake.apiUrl, options);
+  const second = new SavedJobs(fake.apiUrl, { ...options, jobStorage: () => storage });
+  first.owner = second.owner = 'same';
+  const client = connect();
+  const late = first.starting('job');
+  const current = client.job(crypto.randomUUID());
+  second.starting('job')(current);
+  late(client.job(bram));
+  assert.equal(first.get('job')?.id, current.id);
+  const cancelled = first.starting('other');
+  second.forget('other');
+  cancelled(client.job(bram));
+  assert.equal(second.get('other'), undefined);
+});
+
+test('one broken slot does not destroy a valid visitor job in the same tab', async () => {
+  const { jobStorage, data } = tab();
+  const warnings: string[] = [];
+  const options = { clientId: undefined, jobStorage, onStorageError: (error: Error) => warnings.push(error.message) };
+  const client = connect(options);
+  const first = await client.startJob('case.report', {}, { remember: 'valid' });
+  const second = await client.startJob('case.report', {}, { remember: 'broken' });
+  for (const [name, text] of data) data.set(name, text.replace(second.key!, 'untrusted'));
+  const next = connect(options);
+  assert.equal(await next.resumeJob('broken'), undefined);
+  assert.equal((await next.resumeJob('valid'))?.key, first.key);
+  assert.equal(warnings.length, 1);
+  assert.ok(!JSON.stringify([...data]).includes('untrusted'));
+});
+
+test('a permanently refused job drops only its own remembered handle', async () => {
+  const { jobStorage } = tab();
+  const options = { clientId: undefined, jobStorage };
+  const client = connect(options);
+  const expired = await client.startJob('case.report', {}, { remember: 'report' });
+  const old = await client.startJob('case.report', {}, { remember: 'other' });
+  const latest = await client.startJob('case.report', {}, { remember: 'other' });
+  fake.jobs.delete(expired.id);
+  fake.jobs.delete(old.id);
+  const next = connect(options);
+  const resumed = await next.resumeJob('report');
+  assert.ok(resumed);
+  await assert.rejects(resumed.finished(), { code: 'denied' });
+  assert.equal(await client.resumeJob('report'), undefined);
+  await assert.rejects(old.state(), { code: 'denied' });
+  assert.equal((await next.resumeJob('other'))?.id, latest.id);
+  fake.jobs.delete(latest.id);
+  await assert.rejects(latest.state(), { code: 'denied' });
+  assert.equal(await next.resumeJob('other'), undefined);
+});
+
+test('a temporary storage failure never erases another user’s saved jobs', () => {
+  const { jobStorage } = tab();
+  const storage = jobStorage();
+  const options = { url: fake.apiUrl, clientId: 'site', site: 'customers', jobStorage };
+  const next = new SavedJobs(fake.apiUrl, options);
+  const old = new SavedJobs(fake.apiUrl, { ...options, jobStorage: () => ({
+    ...storage,
+    getItem: () => { throw new Error('blocked'); },
+  }) });
+  old.owner = 'previous';
+  next.owner = 'current';
+  next.starting('import')(connect().job(bram));
+  old.clear(true);
+  assert.equal(next.get('import')?.id, bram);
+});
+
+test('visitor job keys with invalid types or header characters never reach a request', () => {
+  const client = connect();
+  for (const key of ['', 'secret\nheader', 'x'.repeat(44), null as unknown as string]) {
+    assert.throws(() => client.job(bram, key), { code: 'invalid' });
+  }
+});
+
+test('a late successful response cannot replace jobs saved by another user in the meantime', () => {
+  const { jobStorage } = tab();
+  const options = { url: fake.apiUrl, clientId: 'site', site: 'customers', jobStorage };
+  const old = new SavedJobs(fake.apiUrl, options);
+  const next = new SavedJobs(fake.apiUrl, options);
+  old.owner = 'previous';
+  next.owner = 'current';
+  const client = connect();
+  const late = old.starting('report');
+  next.starting('import')(client.job(bram));
+  late(client.job(crypto.randomUUID()));
+  assert.equal(next.get('import')?.id, bram);
+  assert.equal(old.get('report'), undefined);
+});
+
+test('a full store keeps unrelated jobs recoverable and sign-out still removes saved visitor keys', async () => {
+  const { data, jobStorage } = tab();
+  const options = { clientId: undefined, jobStorage };
+  const first = await connect(options).startJob('a', {}, { remember: 'first' });
+  const blocked = connect({ ...options, jobStorage: () => ({
+    ...jobStorage(),
+    setItem() { throw new Error('full'); },
+  }) });
+  const second = await blocked.startJob('b', {}, { remember: 'second' });
+  assert.equal((await connect(options).resumeJob('first'))?.id, first.id);
+  assert.equal((await blocked.resumeJob('second'))?.id, second.id);
+  blocked.endSession();
+  assert.equal(data.size, 0);
+});
+
+test('a saved legacy portal job can still complete after days away, and an aborted read never discards it', async t => {
+  const { data, jobStorage } = tab();
+  const id = crypto.randomUUID();
+  const name = JSON.stringify(['portaqor.jobs', fake.apiUrl + '/v1/customers', 'portaqor']);
+  data.set(name, JSON.stringify({ owner: fake.user, jobs: [['report', { id }]] }));
+  const clock = Date.now;
+  t.mock.method(Date, 'now', () => clock() + 2 * 86_400_000);
+  fake.jobs.set(id, { id, version: 5, state: 'succeeded', result: { count: 42 } });
+  const client = connect({ jobStorage });
+  const job = await client.resumeJob('report');
+  assert.ok(job);
+  await assert.rejects(job.state({ signal: AbortSignal.abort() }), { name: 'AbortError' });
+  const again = await client.resumeJob('report');
+  assert.ok(again);
+  assert.deepEqual((await again.finished()).result, { count: 42 });
+  client.forgetJob('report', again);
+  assert.equal(data.size, 0);
+});

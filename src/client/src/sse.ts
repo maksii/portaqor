@@ -18,18 +18,22 @@ export class EventParser {
     const events: StreamEvent[] = [];
     if (!text) return events;
     // A bare CR ends a line immediately. Swallow the LF if the next piece completes a CRLF.
-    const buffered = this.#rest + (this.#endedWithCR && text.startsWith('\n') ? text.slice(1) : text);
+    if (this.#endedWithCR && text.startsWith('\n')) text = text.slice(1);
     this.#endedWithCR = text.endsWith('\r');
-    const lines = buffered.split(/\r\n|\n|\r/);
+    // Split only the new text. A long line may arrive in hundreds of pieces.
+    const lines = text.split(/\r\n|\n|\r/);
+    if (this.#rest) lines[0] = this.#rest + lines[0];
     this.#rest = lines.pop() ?? '';
     for (const line of lines) {
       if (line !== '') {
         this.#field(line);
-      } else if (this.#data.length > 0) {
-        events.push({ id: this.#id, event: this.#event, data: this.#data.join('\n') });
-        this.#clear();
       } else {
-        this.#clear();
+        if (this.#data.length > 0) {
+          events.push({ id: this.#id, event: this.#event, data: this.#data.join('\n') });
+        }
+        this.#id = undefined;
+        this.#event = '';
+        this.#data.length = 0;
       }
     }
     return events;
@@ -46,11 +50,5 @@ export class EventParser {
     } else if (name === 'data') {
       this.#data.push(value);
     }
-  }
-
-  #clear(): void {
-    this.#id = undefined;
-    this.#event = '';
-    this.#data = [];
   }
 }

@@ -31,7 +31,7 @@ try {
 declare function tokenForPortal(request: TokenRequest): Promise<string | null>;
 const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor', jobStorage: () => sessionStorage });
 const app = createClient({
-  url: 'https://api.example.com', site: 'customers', clientId: 'portaqor',
+  url: 'https://api.example.com', site: 'customers', clientId: 'portaqor', sessionScope: 'account-editor',
   tokenProvider: ({ clientId, signal, forceRefresh }) => tokenForPortal({ clientId, signal, forceRefresh }),
 });
 app.endSession();
@@ -64,8 +64,28 @@ if (new PortaqorError('denied').code === 'denied') console.log(title, rows);
       'page.ts', 'case-editor.ts',
     ]);
   }
-  await writeFile(join(folder, 'load.js'), `import * as client from '@portaqor/client'; console.log(Object.keys(client).sort().join());`);
+  // Server-rendered apps import before there is a page. Only constructing a client should start work.
+  await writeFile(join(folder, 'load.js'), `
+import assert from 'node:assert/strict';
+for (const name of ['fetch', 'BroadcastChannel', 'setTimeout', 'setInterval']) {
+  globalThis[name] = function () { throw Error('Import used ' + name); };
+}
+const globals = Object.getOwnPropertyNames(globalThis);
+const client = await import('@portaqor/client');
+assert.equal(client, await import('@portaqor/client'));
+assert.deepEqual(Object.getOwnPropertyNames(globalThis), globals);
+console.log(Object.keys(client).sort().join());
+`);
   assert.equal(node('load.js', []).trim(), 'PortaqorError,createClient,isFinal,newKey,saveFile,version');
+  // Importing helpers alone should leave the transport, token, storage and live code out of an app.
+  const { outputFiles: [helpers] } = await build({
+    stdin: {
+      contents: "export { isFinal, newKey, PortaqorError, saveFile, version } from '@portaqor/client';",
+      resolveDir: folder,
+    },
+    write: false, bundle: true, minify: true, legalComments: 'none', platform: 'browser', format: 'esm', target: 'es2022',
+  });
+  assert.ok(helpers.contents.length <= 1536, `Helpers alone bundled to ${helpers.contents.length} bytes.`);
   // Both entry points for the browser tests must come from the very same installed archive.
   const examples = process.env.PORTAQOR_BROWSER_EXAMPLES;
   if (examples) {

@@ -607,7 +607,8 @@ test('a hidden tab closes its stream after a while and continues when it is show
   await wait(60);
   assert.equal(fake.streams.length, 1);
   show('visible');
-  await until(() => log.at(-1) === 'live');
+  await until(() => log.at(-1) === 'reset');
+  assert.deepEqual(log.slice(-2), ['live', 'reset']);
   assert.equal(fake.lastStream.call.json.after, '1');
   assert.equal(log.filter(line => line === 'ready').length, 1);
 });

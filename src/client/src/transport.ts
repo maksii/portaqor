@@ -14,6 +14,8 @@ export interface Request {
   /** Key of a visitor's job. It replaces the token. */
   jobKey?: string | undefined;
   accept?: string | undefined;
+  /** Automatic reads keep server pauses across cancellation and resubscription. */
+  defer?: (seconds: number) => void;
 }
 
 /** Reads an answer. It also gets the key that the call was sent with. */
@@ -72,10 +74,12 @@ export class Transport {
   }
 
   /** Sends one request. A refused token is replaced once, because the server refuses it before it does anything. */
-  async send(request: Request, signal: AbortSignal): Promise<Response> {
+  async send(request: Request, signal: AbortSignal, checkTime?: () => void): Promise<Response> {
     const tokens = request.jobKey === undefined ? this.#tokens : undefined;
     for (let repeated = false; ; repeated = true) {
+      signal.throwIfAborted();
       const token = tokens && (await orAborted(tokens.get(times.tokenForCall), signal));
+      checkTime?.();
       let response: Response;
       try {
         response = await fetch(this.#base + request.path, {
@@ -91,30 +95,48 @@ export class Transport {
         signal.throwIfAborted();
         throw unreachable();
       }
+      if (signal.aborted) {
+        void response.body?.cancel().catch(() => undefined);
+        throw signal.reason;
+      }
       if (response.ok) {
         return response;
       }
-      if (response.status !== 401 || !token || repeated) {
+      if (response.status !== 401 || !token) {
         throw await readError(response);
       }
-      await response.body?.cancel();
       tokens?.discard(token);
+      if (repeated) throw await readError(response);
+      await response.body?.cancel();
     }
   }
 
   async #repeat<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
     const stop = limits.signal ? AbortSignal.any([limits.signal, this.#stop.signal]) : this.#stop.signal;
     const started = now();
+    let previous: PortaqorError | undefined;
+    // Timers can pause for days, including while a token is being renewed. Never send
+    // old work automatically beyond the window in which we reuse its key.
+    const checkTime = () => {
+      const elapsed = since(started);
+      if (elapsed >= times.keepKey || (previous?.code === 'in_progress' && elapsed >= times.inProgress)) {
+        throw previous ?? unreachable();
+      }
+    };
     for (let failures = 0; ; ) {
       try {
         stop.throwIfAborted();
-        return await this.#once(request, limits.timeout, stop, read);
+        return await this.#once(request, limits.timeout, stop, read, checkTime);
       } catch (error) {
         stop.throwIfAborted();
         if (!(error instanceof PortaqorError)) {
           throw error;
         }
-        const wait = retryDelay(error, failures, since(started));
+        // A suspension can interrupt either a short transport retry or a longer wait in Live.
+        if (error.retryAfter) request.defer?.(error.retryAfter);
+        previous = error;
+        checkTime();
+        const wait = retryDelay(error, failures);
         if (wait === undefined) {
           throw error;
         }
@@ -122,6 +144,7 @@ export class Transport {
           failures++;
         }
         await sleep(wait, stop);
+        checkTime();
       }
     }
   }
@@ -131,18 +154,22 @@ export class Transport {
     timeout: number | undefined,
     stop: AbortSignal,
     read: Read<T>,
+    checkTime: () => void,
   ): Promise<T> {
     const silence = new AbortController();
     // The length of an upload says nothing about the server, so a call with a file has no limit by default.
     const limit = timeout === undefined ? (request.file ? undefined : times.call) : timeout * 1000;
     const timer = limit === undefined ? undefined : setTimeout(() => silence.abort(), limit);
     try {
-      const response = await this.send(request, AbortSignal.any([stop, silence.signal]));
+      const signal = AbortSignal.any([stop, silence.signal]);
+      const response = await this.send(request, signal, checkTime);
       if (!isJson(response) || isFile(response)) {
         // A download may take as long as it needs once it has started.
         clearTimeout(timer);
       }
-      return await read(response, request.key);
+      const result = await read(response, request.key);
+      signal.throwIfAborted();
+      return result;
     } catch (error) {
       // Whatever is not an answer is a lost connection: the silence, or a body that broke off.
       throw error instanceof PortaqorError ? error : unreachable();
@@ -224,13 +251,13 @@ function unreachable(): PortaqorError {
 }
 
 /** Milliseconds until the same request may be sent again, or undefined when it must not be repeated. */
-export function retryDelay(error: PortaqorError, failures: number, elapsed: number): number | undefined {
+function retryDelay(error: PortaqorError, failures: number): number | undefined {
   const told = (error.retryAfter ?? 0) * 1000;
   if (told > times.retryAfter) {
     return undefined;
   }
   if (error.code === 'in_progress') {
-    return elapsed < times.inProgress ? Math.max(told, times.retry) : undefined;
+    return Math.max(told, times.retry);
   }
   const temporary = error.code === 'network' || (error.code === 'unavailable' && error.retryAfter !== undefined);
   return temporary && failures < 3 ? Math.max(told, times.retry * 2 ** failures * (1 + Math.random())) : undefined;

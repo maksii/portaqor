@@ -67,3 +67,8 @@ export async function until(condition: () => unknown, what = condition.toString(
 export function wait(milliseconds: number): Promise<void> {
   return new Promise(done => setTimeout(done, milliseconds));
 }
+
+/** Simulate a browser saving or restoring the page without unloading its JavaScript. */
+export function navigation(type: 'pagehide' | 'pageshow', persisted = true): void {
+  events.dispatchEvent(Object.assign(new Event(type), { persisted }));
+}

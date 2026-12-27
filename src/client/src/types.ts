@@ -14,6 +14,8 @@ export interface ClientOptions {
   clientId?: string | undefined;
   /** Supply a Power Pages token from a trusted host instead of the local portal endpoint. Requires clientId. */
   tokenProvider?: ((request: TokenRequest) => Promise<string | null>) | undefined;
+  /** Isolate sign-in checks and saved jobs for apps sharing one API, site and client ID. Use a stable, non-secret app name. */
+  sessionScope?: string | undefined;
   /** Additional information that the server has declared, such as page or language. At most 2 KB. */
   information?: Readonly<Record<string, string>> | undefined;
   /** Opt in to resuming named jobs in this tab after reload. By default handles stay in memory. */

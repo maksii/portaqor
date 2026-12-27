@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { newKey, PortaqorError, version } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
+import { Transport } from '../../src/transport.ts';
 import { ada, problem, type Answer } from '../fake-server.ts';
 import { connect, fake, setup, wait } from './page.ts';
 
@@ -338,4 +339,56 @@ test('job reads reject malformed data and results from a different job', async (
   }
   fake.onRead = () => ({ json: { items: [{}] } });
   await assert.rejects(client.jobs(), fails('failed'));
+});
+
+test('a lost call is not sent again when the computer wakes days later', async t => {
+  const real = Date.now;
+  t.after(() => (Date.now = real));
+  fake.operations['x'] = () => {
+    Date.now = () => real() + 3 * 86_400_000;
+    return fake.calls.length === 1 ? { drop: true } : { json: 1 };
+  };
+  await assert.rejects(connect({ clientId: undefined }).run('x'), fails('network'));
+  assert.equal(fake.calls.length, 1);
+});
+
+test('a tab suspended during sign-in cannot dispatch a stale call', async t => {
+  const real = Date.now;
+  t.after(() => (Date.now = real));
+  fake.tokenAnswer = () => {
+    Date.now = () => real() + 3 * 86_400_000;
+    return undefined;
+  };
+  fake.operations['x'] = () => ({ json: 1 });
+  await assert.rejects(connect().run('x'), fails('network'));
+  assert.equal(fake.calls.length, 0);
+});
+
+test('a retry due after the in-progress deadline preserves the last answer', async () => {
+  times.retry = 100;
+  times.inProgress = 50;
+  fake.operations['x'] = answers(problem(409, 'in_progress'), { json: 1 });
+  await assert.rejects(connect().run('x'), fails('in_progress', { status: 409 }));
+  assert.equal(fake.calls.length, 1);
+});
+
+test('an answer that finishes reading after a session change is discarded', async () => {
+  const transport = new Transport(fake.apiUrl, undefined, undefined);
+  fake.operations['x'] = () => ({ json: 1 });
+  const result = transport.call({ path: '/v1/customers/operations/x', json: '{}' }, {}, async response => {
+    const value = await response.text();
+    transport.stop(new PortaqorError('other_user'));
+    return value;
+  });
+  await assert.rejects(result, fails('other_user'));
+});
+
+test('the next call does not reuse a replacement token that the server also refused', async () => {
+  const client = connect();
+  fake.operations['x'] = () => problem(401, 'sign_in');
+  await assert.rejects(client.run('x'), fails('sign_in'));
+  assert.equal(fake.tokenRequests.length, 2);
+  fake.operations['x'] = () => ({ json: 1 });
+  assert.equal(await client.run('x'), 1);
+  assert.equal(fake.tokenRequests.length, 3);
 });

@@ -450,3 +450,25 @@ test('endSession in a signed-out handler closes the client without issuing anoth
   await assert.rejects(client.run('x'), code('sign_in'));
   assert.deepEqual(events, ['signedout']);
 });
+
+test('the portal cannot grant a token an unbounded lifetime or an empty subject', async () => {
+  for (const [user, lifetime] of [[ada, 'Infinity'], [' ', '900']] as const) {
+    fake.tokenAnswer = form => ({
+      headers: { 'Content-Type': 'application/jwt', state: form.get('state')!, expires_in: lifetime },
+      text: fake.token(user, form),
+    });
+    await assert.rejects(connect().run('x'), code('configuration'));
+  }
+  assert.equal(fake.calls.length, 0);
+});
+
+test('a token that ran out while the browser slept cannot be used after restoration', async t => {
+  const clock = Date.now;
+  t.after(() => { Date.now = clock; });
+  fake.tokenAnswer = form => {
+    const text = fake.token(ada, form);
+    Date.now = () => clock() + 2 * 86_400_000;
+    return { headers: { 'Content-Type': 'application/jwt', state: form.get('state')!, expires_in: '900' }, text };
+  };
+  await assert.rejects(connect().resumeJob('report'), code('network'));
+});

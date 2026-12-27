@@ -6,6 +6,7 @@ import { mount } from './mount.ts';
 import { Pace } from './pace.ts';
 import { PageWatch } from './page.ts';
 import { SavedJobs } from './saved.ts';
+import { Tabs } from './tabs.ts';
 import { times } from './time.ts';
 import { TokenSource } from './token.ts';
 import { encodeInput, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
@@ -52,7 +53,7 @@ export class Client extends EventTarget {
   readonly #transport: Transport;
   readonly #page: PageWatch;
   readonly #pace = new Pace();
-  readonly #tabs: BroadcastChannel | undefined;
+  readonly #tabs: Tabs | undefined;
   /** One connection for the signed-in user (`''`) and one per active visitor job and key. */
   readonly #lives = new Map<string, Live>();
   #idle = false;
@@ -63,7 +64,13 @@ export class Client extends EventTarget {
   /** @internal */
   constructor(options: ClientOptions) {
     super();
-    const { clientId, tokenProvider } = options;
+    const { clientId, tokenProvider, sessionScope } = options;
+    if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
+      throw new PortaqorError('invalid', 'Supply a portal client ID or omit it for visitors.');
+    }
+    if (sessionScope !== undefined && (typeof sessionScope !== 'string' || !sessionScope.trim())) {
+      throw new PortaqorError('invalid', 'A session scope must be a non-empty string.');
+    }
     if (tokenProvider !== undefined && (!clientId || typeof tokenProvider !== 'function')) {
       throw new PortaqorError('invalid', 'A token provider requires the portal client ID.');
     }
@@ -79,13 +86,14 @@ export class Client extends EventTarget {
         known: user => {
           if (!this.#ended) {
             this.#saved.owner = user;
-            this.#tabs?.postMessage({ user });
+            this.#tabs?.announce(user);
           }
         },
-        lost: error => this.#lose(error),
+        lost: (error, notify) => this.#lose(error, false, notify),
       }, tokenProvider);
-      this.#tabs = new BroadcastChannel('portaqor');
-      this.#tabs.onmessage = ({ data }: MessageEvent<{ user?: unknown } | null>) => this.#tokens?.compare(data?.user);
+      this.#tabs = new Tabs(base, options, user => {
+        if (this.#tokens?.compare(user)) this.#lives.get('')?.wake(true);
+      });
     }
     this.#transport = new Transport(base, information, this.#tokens);
     this.#page = new PageWatch({
@@ -97,10 +105,10 @@ export class Client extends EventTarget {
         this.#lives.forEach(live => live.wake());
       },
       hidden: () => this.#lives.forEach(live => live.interrupt()),
-      returned: () => {
+      returned: stale => {
         // The user may have signed out in another tab meanwhile.
-        this.#tokens?.check(times.tokenOnReturn);
-        this.#lives.forEach(live => live.wake());
+        this.#tokens?.check(stale ? 0 : times.tokenOnReturn);
+        this.#lives.forEach(live => live.wake(stale));
       },
     });
   }
@@ -143,7 +151,7 @@ export class Client extends EventTarget {
     if (this.#tokens) await this.#tokens.get(times.tokenForCall);
     if (this.#ended) throw this.#ended;
     const handle = this.#saved.get(name);
-    return handle && this.job<TResult>(handle.id, handle.key);
+    return handle && this.job<TResult>(handle.id, handle.key).rememberedAs(name);
   }
 
   /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */
@@ -153,7 +161,12 @@ export class Client extends EventTarget {
 
   /** A job that was started before. A visitor's job needs the key that {@link Client.startJob} returned with it. */
   job<TResult = unknown>(id: string, key?: string): Job<TResult> {
-    return new Job(this, (request, limits, read) => this.#call(request, limits, read), id, key);
+    return this.#job(id, key);
+  }
+
+  #job<TResult>(id: string, key: string | undefined, defer?: Request['defer']): Job<TResult> {
+    return new Job(this, (request, limits, read) =>
+      this.#call(defer ? { ...request, defer } : request, limits, read), id, key);
   }
 
   /** The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. */
@@ -226,8 +239,9 @@ export class Client extends EventTarget {
         open: (json, accept, signal) =>
           this.#transport.send({ path: '/events', json, accept, jobKey: key }, signal),
         readJob: async (id, signal) => {
-          await this.#pace.turn(`job ${id}`, signal);
-          return this.job(id, key).state({ signal });
+          const jobLine = `job ${id}`;
+          await this.#pace.turn(jobLine, signal);
+          return this.#job(id, key, seconds => this.#pace.defer(jobLine, seconds)).state({ signal });
         },
         hidden: () => this.#page.hidden,
       });
@@ -265,7 +279,7 @@ export class Client extends EventTarget {
   }
 
   /** The user has gone. Everything that belongs to the user stops, before the page can show it to the next one. */
-  #lose(error: PortaqorError, permanent = false): void {
+  #lose(error: PortaqorError, permanent = false, notify = true): void {
     if (this.#ended) {
       return;
     }
@@ -280,7 +294,7 @@ export class Client extends EventTarget {
     }
     this.#endingSession = true;
     // Queue the cross-tab check before an onEnd handler can close the channel.
-    this.#tabs?.postMessage({ user: null });
+    if (notify) this.#tabs?.announce(null);
     this.#stop(error);
     this.dispatchEvent(new Event(other ? 'otheruser' : 'signedout'));
     this.#endingSession = false;
@@ -293,7 +307,7 @@ export class Client extends EventTarget {
   #stop(error: PortaqorError): void {
     this.#saved.clear(error.code === 'sign_in' || error.code === 'other_user');
     // Signing out already discarded the token. Only a permanent end cancels the shared renewal.
-    if (this.#ended) this.#tokens?.close();
+    if (this.#ended) this.#tokens?.close(error);
     this.#transport.stop(error);
     // Taken out first: what a page follows from its `onEnd` gets a connection of its own.
     const lives = [...this.#lives.values()];
