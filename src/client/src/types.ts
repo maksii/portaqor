@@ -1,6 +1,13 @@
 import type { PortaqorError } from './errors.ts';
 import type { Job } from './job.ts';
 
+// Workers that import the notification helper have no DOM Storage declaration.
+interface JobStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
 /** Settings of {@link createClient}. */
 export interface ClientOptions {
   /** Address of Portaqor, for example `https://api.example.com`. */
@@ -19,7 +26,7 @@ export interface ClientOptions {
   /** Additional information that the server has declared, such as page or language. At most 2 KB. */
   information?: Readonly<Record<string, string>> | undefined;
   /** Opt in to resuming named jobs in this tab after reload. By default handles stay in memory. */
-  jobStorage?: (() => Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>) | undefined;
+  jobStorage?: (() => JobStorage) | undefined;
   /** The tab could not store jobs, or saved data was corrupt. The job still runs. */
   onStorageError?: (error: PortaqorError) => void;
 }

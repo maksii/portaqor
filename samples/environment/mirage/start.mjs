@@ -52,7 +52,9 @@ const client = readClient();
 const page = args.page ? fs.readFileSync(args.page, 'utf8') : null;
 
 function readClient() {
-  const newest = (folder) => fs.readdirSync(folder).filter((name) => /^portaqor-client-\d.*\.js$/.test(name) && !name.endsWith('.classic.js')).sort().map((name) => path.join(folder, name)).at(-1);
+  const newest = (folder) => fs.readdirSync(folder)
+    .filter((name) => /^portaqor-client-\d.*\.js$/.test(name) && !/\.(classic|browser)\.js$/.test(name))
+    .sort().map((name) => path.join(folder, name)).at(-1);
   const isFolder = (name) => fs.statSync(name, { throwIfNoEntry: false })?.isDirectory();
   const file = [args.client, path.join(args.client, 'dist')].map((name) => (isFolder(name) ? newest(name) : name)).find((name) => name && fs.existsSync(name));
   if (file) return fs.readFileSync(file, 'utf8');

@@ -26,7 +26,7 @@ function packageVersion(text, version) {
 
 /** The names of the files of the browser client carry its version. */
 function clientFiles(text, version) {
-  return text.replace(/portaqor-client-\d+\.\d+\.\d+(?:-[\w.-]+?)?(?=(?:\.classic)?\.(?:js|tgz)\b)/g, `portaqor-client-${version}`);
+  return text.replace(/portaqor-client-\d+\.\d+\.\d+(?:-[\w.-]+?)?(?=(?:\.browser)?(?:\.classic)?\.(?:js|tgz)\b)/g, `portaqor-client-${version}`);
 }
 
 /** The checkout and its release notes, plus the first versioned heading for downloads between releases. */

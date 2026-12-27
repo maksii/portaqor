@@ -10,10 +10,15 @@
   },
   "type": "module",
   "sideEffects": false,
+  "jsdelivr": "./dist/portaqor-client-1.1.0-rc.2.dev.classic.js",
   "exports": {
     ".": {
       "types": "./dist/types/index.d.ts",
       "default": "./dist/portaqor-client-1.1.0-rc.2.dev.js"
+    },
+    "./browser": {
+      "types": "./dist/types/browser.d.ts",
+      "default": "./dist/portaqor-client-1.1.0-rc.2.dev.browser.js"
     }
   },
   "files": [
