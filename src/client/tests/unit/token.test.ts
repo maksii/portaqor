@@ -339,3 +339,114 @@ for (const [user, error, event] of [[null, 'sign_in', 'signedout'], [bram, 'othe
     await until(() => fake.lastStream.closed);
   });
 }
+
+test('a host token provider is shared and renewed once after a 401 without consulting the local portal', async () => {
+  const calls: boolean[] = [];
+  const client = connect({
+    tokenProvider: async ({ clientId, signal, forceRefresh }) => {
+      assert.equal(clientId, 'portaqor');
+      assert.equal(signal.aborted, false);
+      calls.push(forceRefresh);
+      await wait(10);
+      return fake.token('user', new URLSearchParams({ client_id: clientId }));
+    },
+  });
+  fake.operations['x'] = ok;
+  await Promise.all([client.run('x'), client.run('x')]);
+  fake.expireTokens();
+  await Promise.all([client.run('x'), client.run('x')]);
+  assert.deepEqual(calls, [false, true]);
+  assert.equal(fake.tokenRequests.length, 0);
+});
+
+test('a provider requires a client ID, a usable token for that audience and an expiry', async () => {
+  assert.throws(() => connect({ clientId: undefined, tokenProvider: async () => null }), code('invalid'));
+  const client = connect({ tokenProvider: async () => fake.token('user', new URLSearchParams({ client_id: 'another' })) });
+  await assert.rejects(client.run('x'), code('configuration'));
+  fake.skew = -2000;
+  const expired = connect({ tokenProvider: async () => fake.token('user', new URLSearchParams({ client_id: 'portaqor' })) });
+  await assert.rejects(expired.run('x'), code('configuration'));
+  assert.equal(fake.calls.length, 0);
+});
+
+test('a host can report a lost session or a changed user during provider renewal', async () => {
+  for (const user of [null, bram]) {
+    let count = 0;
+    const client = connect({
+      tokenProvider: async ({ clientId }) => {
+        const subject = count++ ? user : 'old';
+        return subject && fake.token(subject, new URLSearchParams({ client_id: clientId }));
+      },
+    });
+    fake.operations['x'] = ok;
+    const events = heard(client);
+    await client.run('x');
+    fake.expireTokens();
+    await assert.rejects(client.run('x'), code(user ? 'other_user' : 'sign_in'));
+    assert.deepEqual(events, [user ? 'otheruser' : 'signedout']);
+    client.close();
+  }
+});
+
+test('explicit session end aborts a pending provider and never accepts a late token', async () => {
+  let finish = () => {};
+  let providerSignal: AbortSignal | undefined;
+  const client = connect({
+    tokenProvider: ({ clientId, signal }) => new Promise<string>(resolve => {
+      providerSignal = signal;
+      finish = () => resolve(fake.token('user', new URLSearchParams({ client_id: clientId })));
+    }),
+  });
+  const events = heard(client);
+  const pending = assert.rejects(client.run('x'), code('sign_in'));
+  await until(() => providerSignal || fake.tokenRequests.length);
+  client.endSession();
+  finish();
+  await pending;
+  assert.ok(providerSignal?.aborted);
+  await assert.rejects(client.run('x'), code('sign_in'));
+  assert.deepEqual(events, ['signedout']);
+  assert.equal(fake.calls.length, 0);
+});
+
+test('provider failures retry safely without exposing provider exception text', async () => {
+  fake.operations['x'] = ok;
+  let attempt = 0;
+  const client = connect({ tokenProvider: async ({ clientId }) => {
+    if (!attempt++) throw new Error('host details');
+    return fake.token('user', new URLSearchParams({ client_id: clientId }));
+  } });
+  await client.run('x');
+  assert.equal(attempt, 2);
+  const busy = connect({ tokenProvider: async () => { throw new PortaqorError('limited', 'host details', { retryAfter: 65 }); } });
+  await assert.rejects(busy.run('x'), code('limited', { retryAfter: 65, message: 'limited' }));
+});
+
+test('a late host result cannot replace the session after a token request timeout', async () => {
+  times.tokenRequest = 50;
+  fake.operations['x'] = ok;
+  let attempt = 0, release = () => {};
+  const client = connect({ tokenProvider: async ({ clientId }) => {
+    const form = new URLSearchParams({ client_id: clientId });
+    if (++attempt === 1) return new Promise<string>(resolve => { release = () => resolve(fake.token('old', form)); });
+    return fake.token('current', form);
+  } });
+  const events = heard(client);
+  await client.run('x');
+  release();
+  await client.run('x');
+  assert.equal(attempt, 2);
+  assert.deepEqual(events, []);
+  const calls = fake.callsTo('operations/x');
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0]?.headers['authorization'] === calls[1]?.headers['authorization']);
+});
+
+test('endSession in a signed-out handler closes the client without issuing another event', async () => {
+  const client = connect({ tokenProvider: async () => null });
+  const events = heard(client);
+  client.addEventListener('signedout', () => client.endSession());
+  await assert.rejects(client.run('x'), code('sign_in'));
+  await assert.rejects(client.run('x'), code('sign_in'));
+  assert.deepEqual(events, ['signedout']);
+});

@@ -26,7 +26,7 @@ form.addEventListener('submit', async (event) => {
   } catch (error) { if (mine === questions) answer(reason(error)); }
 });
 
-// Tab storage is only for resuming after a reload. A browser can refuse either reading or writing.
+// Only needed for the 1.0 client. The current client stores and validates named jobs itself.
 function inTab(work) {
   try { return work(sessionStorage); }
   catch { element('report-help').textContent = 'Keep this tab open. Your browser cannot resume the report after a reload.'; }
@@ -51,7 +51,8 @@ async function follow(job, mine) {
     else if (mine === questions) show(end.result);
   } catch (error) { say(reason(error)); }
   // A report that was started meanwhile has its own key there.
-  inTab((tab) => {
+  if (portaqor.forgetJob) portaqor.forgetJob('report', job);
+  else inTab((tab) => {
     if (tab.getItem('report') === JSON.stringify([job.id, job.key])) tab.removeItem('report');
   });
 }
@@ -60,17 +61,22 @@ element('report').addEventListener('click', (event) => once(event.currentTarget,
   const mine = ++questions;
   message.textContent = 'Starting…';
   try {
-    const job = await portaqor.startJob('case.report', input());
+    const job = await portaqor.startJob('case.report', input(), { remember: 'report' });
     // The key opens the job, so it stays in this tab and never goes into an address.
-    inTab((tab) => tab.setItem('report', JSON.stringify([job.id, job.key])));
+    if (!portaqor.resumeJob) inTab((tab) => tab.setItem('report', JSON.stringify([job.id, job.key])));
     await follow(job, mine);
   } catch (error) { if (mine === questions) answer(reason(error)); }
 }));
-const running = inTab((tab) => tab.getItem('report'));
-if (running) {
-  try { follow(portaqor.job(...JSON.parse(running)), ++questions); }
-  catch {
-    inTab((tab) => tab.removeItem('report'));
-    answer('The previous report could not be reopened. Enter the details from your letter to check the status.');
+if (portaqor.resumeJob) {
+  const job = await portaqor.resumeJob('report');
+  if (job) follow(job, ++questions);
+} else {
+  const running = inTab((tab) => tab.getItem('report'));
+  if (running) {
+    try { follow(portaqor.job(...JSON.parse(running)), ++questions); }
+    catch {
+      inTab((tab) => tab.removeItem('report'));
+      answer('The previous report could not be reopened. Enter the details from your letter to check the status.');
+    }
   }
 }

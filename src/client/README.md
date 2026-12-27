@@ -1,7 +1,7 @@
 # @portaqor/client
 
 The script that a Power Pages page uses to run operations, follow jobs, send and receive files and get live updates. One
-file of about 9 KB (gzip) without dependencies, for browsers of the last two years. It gets and renews the portal token,
+file of about 11 KB (gzip) without dependencies, for browsers of the last two years. It gets and renews the portal token,
 keeps it in memory, and repeats a call only when that is safe.
 
 ## Add it to a portal
@@ -26,6 +26,80 @@ keeps it in memory, and repeats a call only when that is safe.
 When upgrading from 1.0.0, keep the 1.0 client until all API instances run 1.1. Portaqor 1.1 accepts both 1.0 and
 1.1 clients. Upload the new script under a new URL and keep the old URL available while cached pages still use it.
 Use client 1.1 for message-only subscriptions and the `onMessage` option of `job.finished`.
+The 1.0.0 and 1.1.0-rc.2 downloads predate `mount`, named job recovery and `tokenProvider`.
+Use the [matching build](../../docs/guides/browser-integration.md#get-the-matching-client) for those features.
+
+## Sign in from a host app
+
+By default a signed-in client requests a token from the local
+[Power Pages endpoint](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#token-endpoint-details).
+This also works for a single-page app served by that portal. A separate host, including a
+[Power Apps code app](https://learn.microsoft.com/power-apps/developer/code-apps/overview), needs its own
+trusted integration to supply a Power Pages ID token for the current contact. An Entra sign-in alone
+cannot identify a portal contact. Configure the app's origin as the site's `Origin` in Portaqor.
+
+```ts
+import { createClient, type TokenRequest } from '@portaqor/client';
+
+// Your host implements this function and owns the sign-in flow.
+declare function getPortalToken(request: TokenRequest): Promise<string | null>;
+
+const client = createClient({
+  url: 'https://api.example.com', site: 'customers', clientId: 'portaqor',
+  tokenProvider: getPortalToken,
+});
+```
+
+The provider receives `{ clientId, signal, forceRefresh }`. Honor cancellation and bypass any host cache
+when `forceRefresh` is true. Return the raw token for this audience with `sub` and a future `exp`.
+Return `null` on sign-out. Throw on a temporary failure. The client shares requests, renews before expiry,
+retries a rejected token once and detects a different subject. The server verifies the token and checks permissions.
+Keep tokens out of storage, logs and URLs.
+
+When the host signs out, call `client.endSession()` to cancel outstanding work and forget remembered jobs.
+It emits `signedout` and permanently closes the client. Create a new client after sign-in.
+
+## Mount a page or component
+
+Create one client per site in the page. The [plain JavaScript form](../../samples/browser/case-form.js) uses
+`Portaqor.createClient` from the classic script. A [typed component](../../samples/browser/case-editor.ts) imports the same API from
+`@portaqor/client`. Both versions manage token renewal, retries and a shared connection without a framework.
+
+```js
+const client = Portaqor.createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+const view = client.mount({ scopes: [{ name: 'case', key: caseId }, { name: 'case-form', key: caseId }] }, {
+  read: signal => client.run('case.read', { id: caseId }, { signal }),
+  onData: row => render(row),
+  onError: error => clearForm(error),
+  messageKey: message => message.data?.eventId,
+  onMessage: message => showNotice(message),
+});
+
+function save(draft) {
+  return view.once('save', async signal => {
+    await client.run('case.form.save', { caseId, ...draft }, { signal });
+    view.refresh();
+  });
+}
+```
+
+- `read` runs when the subscription is ready, when a scope changes and after a reset. Changes during a read
+  trigger a single follow-up read. During sustained changes, `onData` receives successive snapshots in order.
+  The app decides how to handle unsaved edits.
+- The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
+  automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.
+- `view.once(name, work)` shares one promise until it settles. Use a distinct name per action and result type.
+  Keep the action's side effects inside `work` and handle its rejection in the caller.
+- For notices alone, use `client.mount({ messages: true }, { onMessage })`. Supply `messageKey` when events have
+  stable unique IDs. A view remembers its last 256 distinct keys across reconnects. Return `undefined` to deliver
+  every occurrence. Two messages can legitimately have the same text.
+- All [subscription handlers](#live-updates) are available. Any refused topic ends the entire mounted view.
+  Clear private data on refusal or loss of the session. `onError` handles read errors and serves as a fallback
+  for `onRefused` and `onEnd`.
+- Call `view.close()` on dialog close or component teardown, or pass a parent `signal` in the options.
+  This releases the scope when its last subscriber leaves and aborts `view.signal`. Pass that signal to
+  other calls or DOM listeners tied to the view. Closing the page also closes its views.
+  When the whole app unmounts, call `client.close()`.
 
 ## Call an operation
 
@@ -70,17 +144,22 @@ In the examples, replace the address, the site and the operation names with your
 | `url` | Portaqor's address |
 | `site` | Name of the portal in Portaqor's configuration |
 | `clientId` | Client ID of the portal, in the same letter case as in the configuration. Leave it out for visitors |
+| `tokenProvider` | Optional [host function](#sign-in-from-a-host-app) that supplies a Power Pages token. Requires `clientId` |
+| `jobStorage`, `onStorageError` | Optional [tab storage for named jobs](#resume-a-job) and a callback if it fails |
 | `information` | [Declared fields](../../docs/contracts.md#context) sent with every call, as text values. At most 2 KB, not trusted by the server |
 
 | Method | Result |
 | --- | --- |
 | `run(name, input, { file, key, signal, timeout })` | Result of the operation |
 | `download(name, input, { signal, timeout })` | A `File` for `saveFile(file)` |
-| `startJob(type, input, { file, key, signal, timeout })` | A [`Job`](#jobs) |
+| `startJob(type, input, { file, key, signal, timeout, remember })` | A [`Job`](#jobs) |
 | `job(id, key)` | A job that was started before. Sends nothing |
+| `resumeJob(name)`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
 | `jobs()` | The user's unfinished jobs and those of the last 24 hours |
+| `mount(topics, options)` | A [view](#mount-a-page-or-component) with automatic reads and teardown |
 | `follow(topics, handlers)` | [Live updates](#live-updates) |
 | `close()` | Ends everything, for pages that replace their content without a reload |
+| `endSession()` | Ends this client's session and removes saved jobs when the host signs out |
 
 - After a lost connection, a 503 with a waiting time or a request that still runs, the client sends the call again with the
   same idempotency key.
@@ -145,9 +224,38 @@ The job continues on the server when the page closes.
 
 To show a running job after a reload, find it with `portaqor.jobs()` and open it with `portaqor.job(id)`.
 
-Visitors who are not signed in use public operations and jobs: leave out `clientId`. A visitor's job has a `key` that
-opens only this job. To follow it after a reload, keep `job.id` and `job.key`, for example in `sessionStorage`, and call
-`portaqor.job(id, key)`. Do not put the key into an address.
+## Resume a job
+
+Only jobs started with `remember` get a named slot. Slots stay in memory unless you opt into tab storage.
+For a visitor omit `clientId`. A visitor's key grants access to the job. Keep it out of addresses and logs.
+Only opt in on pages where you trust every script with that key.
+
+```js
+const client = createClient({
+  url: 'https://api.example.com', site: 'customers',
+  jobStorage: () => sessionStorage,
+  onStorageError: () => explain('Keep this tab open. Recovery after a reload is unavailable.'),
+});
+const previous = await client.resumeJob('report');
+if (previous) await showReport(previous);
+
+async function requestReport(input) {
+  const job = await client.startJob('case.report', input, { remember: 'report' });
+  await showReport(job);
+}
+
+async function showReport(job) {
+  const end = await job.finished(showProgress);
+  client.forgetJob('report', job);
+  render(end);
+}
+```
+
+Each slot belongs to one API address, site and portal client. Signed-in recovery checks the portal user and saves
+only the job ID with its owner. A visitor's handle includes the job key. Tokens, inputs and results stay out of storage.
+On detected sign-out or a different user, the client clears the saved jobs for that session. Closing the client
+leaves the tab copy for reload. If storage is blocked, the current client continues in memory. Passing the handle
+to `forgetJob` protects a newer job in the same slot. Forgetting a handle leaves the job running.
 
 ## Live updates
 
@@ -217,12 +325,12 @@ in one place on the page. On reconnect a notice can arrive again.
 
 A page shares one connection. A hidden tab closes it after 30 seconds and catches up when shown. Beyond 10 streams for one
 user, a tab polls. Use HTTP/2 in production: over HTTP/1.1 a few open tabs block all further calls. A visitor follows one
-job with its key and nothing else.
+job with its key and nothing else. Pass job handles from the same client that follows them.
 
 ## Files of a record
 
-A file operation tells no page about its change. After the upload this page calls `case.announce-files`, an operation of
-your backend that [tells the others](../../docs/guides/files.md#tell-other-pages).
+With [`AnnounceChanges("case")`](../../docs/guides/files.md#tell-other-pages) on the file registration, the backend
+tells pages following the case when its files change. Each page reads the list with its own permissions.
 
 ```html
 <label>File to add <input type="file" id="file"></label>
@@ -278,8 +386,7 @@ your backend that [tells the others](../../docs/guides/files.md#tell-other-pages
     try {
       await portaqor.run('case.files.upload', { recordId }, { file });
       message.textContent = 'Uploaded.';
-      // The upload is done, also when the others do not hear of it or the list cannot be read now.
-      await portaqor.run('case.announce-files', { recordId }).catch(() => {});
+      // Refresh this page even if the live connection is down.
       await read();
     } catch (error) {
       message.textContent = error.code === 'too_large' ? 'The file is too large.' : `Not uploaded (${error.code}).`;

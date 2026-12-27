@@ -1,5 +1,6 @@
 import { asRecord, isJson, PortaqorError, retryAfter } from './errors.ts';
-import { now, since, times, type Moment } from './time.ts';
+import { now, orAborted, since, times, type Moment } from './time.ts';
+import type { ClientOptions } from './types.ts';
 
 interface Token {
   value: string;
@@ -23,14 +24,16 @@ export interface TokenHooks {
 export class TokenSource {
   readonly #clientId: string;
   readonly #hooks: TokenHooks;
+  readonly #provider: ClientOptions['tokenProvider'];
   readonly #closed = new AbortController();
   #token: Token | undefined;
   #request: Promise<string> | undefined;
   #user: string | undefined;
 
-  constructor(clientId: string, hooks: TokenHooks) {
+  constructor(clientId: string, hooks: TokenHooks, provider?: ClientOptions['tokenProvider']) {
     this.#clientId = clientId;
     this.#hooks = hooks;
+    this.#provider = provider;
   }
 
   /** A token that is still valid for the given time, or for half of its life if that is shorter. */
@@ -83,6 +86,7 @@ export class TokenSource {
 
   async #fetch(): Promise<string> {
     this.#closed.signal.throwIfAborted();
+    if (this.#provider) return this.#provided(this.#provider);
     const state = randomText(15);
     const nonce = randomText(15);
     const requested = now();
@@ -134,16 +138,46 @@ export class TokenSource {
       throw wrongAnswer(response.status);
     }
 
-    const user = claims['sub'];
+    return this.#accept(claims['sub'], { value, requested, lifetime });
+  }
+
+  /** The host owns the sign-in flow. The backend still verifies the token and authorizes every request. */
+  async #provided(provider: NonNullable<ClientOptions['tokenProvider']>): Promise<string> {
+    const signal = AbortSignal.any([this.#closed.signal, AbortSignal.timeout(times.tokenRequest)]);
+    let value: string | null;
+    try {
+      value = await orAborted(provider({ clientId: this.#clientId, signal, forceRefresh: this.#user !== undefined }), signal);
+    } catch (error) {
+      this.#closed.signal.throwIfAborted();
+      // Never pass through provider exception details, which may contain a token.
+      if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'unavailable' || error.code === 'network')) {
+        throw new PortaqorError(error.code, error.code, { retryAfter: error.retryAfter, status: error.status });
+      }
+      throw new PortaqorError('network', 'The token provider could not answer.');
+    }
+    this.#closed.signal.throwIfAborted();
+    if (value === null) throw this.#lose(new PortaqorError('sign_in', 'The host session has ended.', { status: 401 }));
+    if (typeof value !== 'string') throw wrongAnswer(0);
+    const { claims } = decode(value);
+    const { sub, aud, exp } = claims;
+    const requested = now();
+    const lifetime = typeof exp === 'number' ? exp * 1000 - requested.wall : 0;
+    if (!Number.isFinite(lifetime) || lifetime <= 0 || aud !== this.#clientId || typeof sub !== 'string' || !sub) {
+      throw wrongAnswer(0);
+    }
+    return this.#accept(sub, { value, requested, lifetime });
+  }
+
+  #accept(user: string, token: Token): string {
     if (this.#user !== undefined && this.#user !== user) {
       throw this.#lose(new PortaqorError('other_user', 'Another user has signed in to the portal.', { status: 401 }));
     }
-    this.#token = { value, requested, lifetime };
+    this.#token = token;
     if (this.#user === undefined) {
       this.#user = user;
       this.#hooks.known(user);
     }
-    return value;
+    return token.value;
   }
 
   #lose(error: PortaqorError): PortaqorError {

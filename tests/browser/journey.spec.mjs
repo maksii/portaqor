@@ -120,8 +120,8 @@ test('a resumed report receives public notices on its own job stream with either
   // Resume from the tab as the sample does after a reload. The job key stays in the page.
   const id = await visitor.evaluate(async () => {
     const { portaqor } = await import('/sample.js');
-    const job = await portaqor.startJob('case.report', { caseNumber: 'C-1008', postcode: '90108', captcha: 'person' });
-    sessionStorage.setItem('report', JSON.stringify([job.id, job.key]));
+    const job = await portaqor.startJob('case.report', { caseNumber: 'C-1008', postcode: '90108', captcha: 'person' }, { remember: 'report' });
+    if (!portaqor.resumeJob) sessionStorage.setItem('report', JSON.stringify([job.id, job.key]));
     return job.id;
   });
   const held = Promise.withResolvers(), reading = Promise.withResolvers();
@@ -144,7 +144,10 @@ test('a resumed report receives public notices on its own job stream with either
     held.resolve();
   }
   await expect(visitor.locator('#message .badge')).toBeVisible();
-  expect(await visitor.evaluate(() => sessionStorage.getItem('report') === null)).toBe(true);
+  expect(await visitor.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    return sessionStorage.getItem('report') === null && !await portaqor.resumeJob?.('report');
+  })).toBe(true);
 });
 
 test('from the first visit to an import that a second person approves @every-browser', async ({ open }) => {

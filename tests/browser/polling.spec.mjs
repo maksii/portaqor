@@ -21,7 +21,7 @@ test('when a proxy holds the stream back, the page asks instead and still follow
     const row = page.locator('#cases tr').filter({ hasText: 'C-1007' });
     await expect(row).toBeVisible();
     // The stream shows nothing for five seconds, and the client turns to asking every five seconds.
-    await expect.poll(() => asked.filter((call) => call.url.endsWith('/v1/customers/events') && call.headers.accept === 'application/json').length,
+    await expect.poll(() => asked.filter((call) => call.url.endsWith('/v1/customers/events') && call.headers.accept === 'application/json; presence=1').length,
       { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
     const title = `Heard by asking ${unique()}`;
     const changed = Date.now();

@@ -3,7 +3,15 @@ import { createClient } from '/portaqor-client.js';
 
 const { backend, site, clientId } = document.body.dataset;
 /** Without a client ID, as on the public page, the client asks for no token. */
-export const portaqor = createClient({ url: backend, site, clientId, information: { page: location.pathname } });
+export const portaqor = createClient({
+  url: backend, site, clientId, information: { page: location.pathname },
+  // Only the visitor's report opts into recovery after a reload.
+  jobStorage: clientId ? undefined : () => sessionStorage,
+  onStorageError(error) {
+    if (error.code === 'invalid') element('message').textContent = 'The previous report could not be reopened. Enter the details from your letter to check the status.';
+    else element('report-help').textContent = 'Keep this tab open. Your browser cannot resume the report after a reload.';
+  },
+});
 
 export const element = (id) => document.getElementById(id);
 

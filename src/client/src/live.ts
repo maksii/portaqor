@@ -16,6 +16,10 @@ export interface LiveHost {
   ended(): void;
   /** The server has accepted the request. */
   accepted(): void;
+  /** Keep a server-directed pause across changes to the subscription. */
+  defer(seconds: number): void;
+  /** The last subscriber has left. */
+  unused(): void;
   /** Opens the stream, or asks for the new events when `accept` is JSON. */
   open(json: string, accept: string, signal: AbortSignal): Promise<Response>;
   /** Reads a job, with safe repeats. */
@@ -68,8 +72,6 @@ export class Live {
   #open = false;
   #position: string | null = null;
   #heard: Moment = now();
-  /** A new topic or a visible tab can interrupt a round, but the server's pause still applies. */
-  #retryAt = 0;
 
   constructor(host: LiveHost) {
     this.#host = host;
@@ -131,6 +133,10 @@ export class Live {
       // A page can follow again before this round unwinds, even from a handler. That starts a new visit.
       this.#position = null;
       this.#round.abort();
+      this.#host.unused();
+    } else if (follower.scopes.size) {
+      // An open stream also marks presence. Drop scopes no longer followed by any view.
+      this.#gathering ??= setTimeout(() => this.#join(), times.gather);
     }
   }
 
@@ -138,8 +144,10 @@ export class Live {
   #join(): void {
     this.#gathering = undefined;
     const carried = this.#carried;
-    const waiting = [...this.#followers].filter(follower => !follower.ready);
-    if (carried && waiting.every(follower => this.#carries(follower))) {
+    const followers = [...this.#followers];
+    const waiting = followers.filter(follower => !follower.ready);
+    const released = carried && [...carried].some(id => id.includes('\n') && !followers.some(follower => follower.scopes.has(id)));
+    if (carried && !released && waiting.every(follower => this.#carries(follower))) {
       // Before the connection is open, its `ready` starts them.
       if (this.#open) {
         this.#setMode(this.#mode);
@@ -173,7 +181,6 @@ export class Live {
         if (this.#host.hidden()) {
           await this.#rest(signal);
         }
-        if (this.#retryAt > performance.now()) await sleepUntil(this.#retryAt, signal);
         if (pollingSince && since(pollingSince) >= times.streamAgain) {
           pollingSince = undefined;
           silent = 0;
@@ -209,7 +216,7 @@ export class Live {
           await this.#rest(signal).catch(() => undefined);
           continue;
         } else if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'network' || error.code === 'unavailable')) {
-          if (error.retryAfter) this.#retryAt = performance.now() + error.retryAfter * 1000;
+          if (error.retryAfter) this.#host.defer(error.retryAfter);
           if (error.code === 'limited') {
             // Too many streams of this user. Questions do not need one.
             pollingSince ??= now();
@@ -330,7 +337,8 @@ export class Live {
     const limit = AbortSignal.any([signal, AbortSignal.timeout(times.tokenRequest)]);
     let answer: Record<string, unknown>;
     try {
-      const response = await this.#host.open(this.#body(asked), 'application/json', limit);
+      // Unlike a one-off JSON read, an active poll renews presence on registered scopes.
+      const response = await this.#host.open(this.#body(asked), 'application/json; presence=1', limit);
       answer = asRecord(await response.json());
     } catch (error) {
       signal.throwIfAborted();
@@ -424,7 +432,8 @@ export class Live {
       const { id, scope, key } = data;
       const inScope = typeof scope === 'string' && typeof key === 'string' && scopes.has(scopeId({ name: scope, key }));
       if (event === 'job' && typeof id === 'string' && jobs.has(id) && isJobState(data)) {
-        this.#jobEvent(follower, id, data);
+        // A newly joined follower reads every job on ready, after any refusals.
+        if (follower.ready) this.#jobEvent(follower, id, data);
       } else if (event === 'changed' && inScope) {
         tell(follower, 'onChanged', { scope, key });
       } else if (event === 'state' && inScope) {

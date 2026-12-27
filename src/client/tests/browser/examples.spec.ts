@@ -88,7 +88,6 @@ test('a second click while a button works sends nothing, and the button keeps th
   expect(fake.callsTo('operations/case.update')).toHaveLength(1);
 
   fake.operations['case.files.list'] = () => ({ json: { items: [] } });
-  fake.operations['case.announce-files'] = () => ({ json: {} });
   release = held('case.files.upload');
   await portal.open(example('Files of a record'), { address: `/files?id=${ada}` });
   await page.locator('#file').setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('plan') });
@@ -139,7 +138,7 @@ test('live updates: the page reads the record again after a change', async ({ pa
   expect(portal.problems).toEqual([]);
 });
 
-test('files of a record: list, upload, announce, follow and download', async ({ page, portal }) => {
+test('files of a record: one upload call, live refresh and download', async ({ page, portal }) => {
   const { fake } = portal;
   const files: { id: string; name: string }[] = [{ id: 'f1', name: hostile }];
   fake.operations['case.files.list'] = () => ({ json: { items: files } });
@@ -147,7 +146,6 @@ test('files of a record: list, upload, announce, follow and download', async ({ 
     files.push({ id: 'f2', name: 'plan.txt' });
     return { json: files[1] };
   };
-  fake.operations['case.announce-files'] = () => ({ json: {} });
   fake.operations['case.files.download'] = () => ({
     headers: { 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="plan.txt"' },
     text: 'plan',
@@ -158,7 +156,8 @@ test('files of a record: list, upload, announce, follow and download', async ({ 
   await page.getByRole('button', { name: 'Upload' }).click();
   await expect(page.getByRole('listitem')).toHaveText([hostile, 'plan.txt']);
   await expect(page.getByRole('status')).toHaveText('Uploaded.');
-  expect(fake.callsTo('operations/case.announce-files').map(call => call.json)).toEqual([{ recordId: ada }]);
+  expect(fake.callsTo('operations/case.files.upload')).toHaveLength(1);
+  expect(fake.callsTo('operations/case.announce-files')).toHaveLength(0);
   // Somebody else adds a file.
   await expect.poll(() => fake.streams.length).toBe(1);
   files.push({ id: 'f3', name: 'added.txt' });
@@ -238,7 +237,6 @@ test('files of a record: a list that cannot be read does not say that the upload
   let uploaded = false;
   fake.operations['case.files.list'] = () => (uploaded ? problem(500, 'failed') : { json: { items: [] } });
   fake.operations['case.files.upload'] = () => ((uploaded = true), { json: {} });
-  fake.operations['case.announce-files'] = () => ({ json: {} });
   await portal.open(example('Files of a record'), { address: `/files?id=${ada}` });
   await page.locator('#file').setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('plan') });
   const button = page.getByRole('button', { name: 'Upload' });

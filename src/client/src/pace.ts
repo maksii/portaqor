@@ -1,8 +1,9 @@
-import { now, since, sleep, times, type Moment } from './time.ts';
+import { now, since, sleepUntil, times, type Moment } from './time.ts';
 
 interface Line {
   /** When the allowance for requests without a wait is full again. */
   full: number;
+  retryAt: number;
   /** Connections in a row that ended for the page without the server having accepted one. */
   ends: number;
   /** The last of them, and how long to wait after it. */
@@ -21,21 +22,29 @@ interface Line {
  */
 export class Pace {
   readonly #lines = new Map<string, Line>();
+  #added = 0;
 
   /** Resolves when `what` may be asked for now, and counts it. An aborted wait counts nothing. */
   async turn(what: string, signal: AbortSignal = new AbortController().signal): Promise<void> {
-    const line = this.#line(what);
     for (;;) {
       signal.throwIfAborted();
-      const early = line.full - (times.burst - 1) * times.refill - performance.now();
+      const line = this.#line(what);
+      const earliest = line.full - (times.burst - 1) * times.refill;
       const resting = line.ended ? line.wait - since(line.ended) : 0;
-      const left = Math.max(early, resting);
-      if (left <= 0) {
-        break;
+      const current = performance.now();
+      const deadline = Math.max(earliest, current + resting, line.retryAt);
+      if (deadline <= current) {
+        line.full = Math.max(line.full, current) + times.refill;
+        return;
       }
-      await sleep(left, signal);
+      await sleepUntil(deadline, signal);
     }
-    line.full = Math.max(line.full, performance.now()) + times.refill;
+  }
+
+  /** Retry-After also applies when the page unmounts and immediately follows the same job again. */
+  defer(what: string, seconds: number): void {
+    const line = this.#line(what);
+    line.retryAt = Math.max(line.retryAt, performance.now() + seconds * 1000);
   }
 
   /** The connection has ended and the page was told so. */
@@ -55,7 +64,15 @@ export class Pace {
   #line(what: string): Line {
     let line = this.#lines.get(what);
     if (!line) {
-      line = { full: 0, ends: 0, ended: undefined, wait: 0 };
+      // A long-running page can visit many jobs. Retire only fully replenished, idle entries.
+      if (++this.#added % 64 === 0) {
+        const current = performance.now();
+        for (const [key, value] of this.#lines) {
+          if (value.full <= current && value.retryAt <= current &&
+              (!value.ended || since(value.ended) >= times.reconnectMost)) this.#lines.delete(key);
+        }
+      }
+      line = { full: 0, retryAt: 0, ends: 0, ended: undefined, wait: 0 };
       this.#lines.set(what, line);
     }
     return line;

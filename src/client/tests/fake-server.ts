@@ -64,11 +64,14 @@ export class FakeStream {
     if (reason !== undefined) {
       this.send('end', { reason });
     }
+    // Two scheduled callbacks can run before Node emits close.
+    this.closed = true;
     this.#response.end();
   }
 
   /** Breaks the connection off. */
   drop(): void {
+    this.closed = true;
     this.#response.destroy();
   }
 }
@@ -247,7 +250,7 @@ export class Fake {
       if (special) {
         return special;
       }
-      if (call.headers['accept'] === 'application/json') {
+      if (call.headers['accept'] === 'application/json; presence=1') {
         return this.onPoll(call);
       }
       const stream = new FakeStream(call, response);

@@ -2,8 +2,10 @@ import { PortaqorError } from './errors.ts';
 import { readFile } from './files.ts';
 import { isJobState, Job } from './job.ts';
 import { Live } from './live.ts';
+import { mount } from './mount.ts';
 import { Pace } from './pace.ts';
 import { PageWatch } from './page.ts';
+import { SavedJobs } from './saved.ts';
 import { times } from './time.ts';
 import { TokenSource } from './token.ts';
 import { encodeInput, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
@@ -11,10 +13,13 @@ import type {
   CallOptions,
   ClientOptions,
   FollowHandlers,
+  JobOptions,
   JobState,
+  MountOptions,
   Scope,
   Subscription,
   Topics,
+  View,
   WorkOptions,
 } from './types.ts';
 
@@ -42,24 +47,30 @@ export interface Client {
 /** Calls the operations and jobs of one site and receives live updates. Create it once for each page. */
 export class Client extends EventTarget {
   readonly #visitor: boolean;
+  readonly #saved: SavedJobs;
   readonly #tokens: TokenSource | undefined;
   readonly #transport: Transport;
   readonly #page: PageWatch;
   readonly #pace = new Pace();
   readonly #tabs: BroadcastChannel | undefined;
-  /** One connection for the signed-in user (`''`) and one for each visitor's job, by its key. */
+  /** One connection for the signed-in user (`''`) and one per active visitor job and key. */
   readonly #lives = new Map<string, Live>();
   #idle = false;
+  #endingSession = false;
   /** Set once the client can never be used again. */
   #ended: PortaqorError | undefined;
 
   /** @internal */
   constructor(options: ClientOptions) {
     super();
-    const { clientId } = options;
+    const { clientId, tokenProvider } = options;
+    if (tokenProvider !== undefined && (!clientId || typeof tokenProvider !== 'function')) {
+      throw new PortaqorError('invalid', 'A token provider requires the portal client ID.');
+    }
     const base = baseAddress(options);
     const information = informationHeader(options.information);
     this.#visitor = clientId === undefined;
+    this.#saved = new SavedJobs(base, options);
     if (clientId !== undefined) {
       this.#tokens = new TokenSource(clientId, {
         mayRenew: () => this.#mayRenew(),
@@ -67,11 +78,12 @@ export class Client extends EventTarget {
         // The answer to the last token request can arrive after `close`.
         known: user => {
           if (!this.#ended) {
+            this.#saved.owner = user;
             this.#tabs?.postMessage({ user });
           }
         },
         lost: error => this.#lose(error),
-      });
+      }, tokenProvider);
       this.#tabs = new BroadcastChannel('portaqor');
       this.#tabs.onmessage = ({ data }: MessageEvent<{ user?: unknown } | null>) => this.#tokens?.compare(data?.user);
     }
@@ -110,11 +122,33 @@ export class Client extends EventTarget {
   }
 
   /** Starts a job. A visitor who is not signed in gets a job with a key, which opens only this job. */
-  async startJob<TResult = unknown>(type: string, input?: unknown, options: WorkOptions = {}): Promise<Job<TResult>> {
-    return this.#work(`/jobs/${checkName(type)}`, input, options, async (response, key) => {
-      const { id } = await readRecord(response);
-      return this.job<TResult>(String(id), this.#visitor ? key : undefined);
-    });
+  async startJob<TResult = unknown>(type: string, input?: unknown, options: JobOptions = {}): Promise<Job<TResult>> {
+    const { remember, ...work } = options;
+    const save = remember === undefined ? undefined : this.#saved.starting(remember);
+    let job: Job<TResult> | undefined;
+    try {
+      job = await this.#work(`/jobs/${checkName(type)}`, input, work, async (response, key) => {
+        const { id } = await readRecord(response);
+        return this.job<TResult>(String(id), this.#visitor ? key : undefined);
+      });
+      return job;
+    } finally {
+      save?.(job);
+    }
+  }
+
+  /** Reopen a named job in the same site and session. The server still authorizes each call and subscription. */
+  async resumeJob<TResult = unknown>(name: string): Promise<Job<TResult> | undefined> {
+    if (this.#ended) throw this.#ended;
+    if (this.#tokens) await this.#tokens.get(times.tokenForCall);
+    if (this.#ended) throw this.#ended;
+    const handle = this.#saved.get(name);
+    return handle && this.job<TResult>(handle.id, handle.key);
+  }
+
+  /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */
+  forgetJob(name: string, job?: Job): void {
+    if (!this.#ended) this.#saved.forget(name, job);
   }
 
   /** A job that was started before. A visitor's job needs the key that {@link Client.startJob} returned with it. */
@@ -137,8 +171,12 @@ export class Client extends EventTarget {
       throw this.#ended;
     }
     const jobs = (topics.jobs ?? []).map(job => (typeof job === 'string' ? this.job(job) : job));
+    if (jobs.some(job => !(job instanceof Job) || !job.belongsTo(this))) {
+      throw new PortaqorError('invalid', 'Use a job of this client.');
+    }
     const scopes = (topics.scopes ?? []).map(({ name, key }): Scope => ({ name: checkName(name), key: String(key) }));
-    const key = jobs.find(job => job.key !== undefined)?.key;
+    const visitorJob = jobs.find(job => job.key !== undefined);
+    const key = visitorJob?.key;
     const messages = topics.messages === true;
     if (jobs.length + scopes.length === 0 && !messages) {
       throw new PortaqorError('invalid', 'There is nothing to follow.');
@@ -146,7 +184,17 @@ export class Client extends EventTarget {
     if ((key !== undefined || this.#visitor) && (key === undefined || jobs.length > 1 || scopes.length > 0 || messages)) {
       throw new PortaqorError('invalid', 'A visitor follows one job with its key, and nothing else.');
     }
-    return this.#live(key).follow(jobs.map(job => job.id), scopes, handlers, messages);
+    return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages);
+  }
+
+  /** Follow a page or component, keep its data current and cancel its work on unmount. */
+  mount<T = unknown>(topics: Topics, options: MountOptions<T>): View {
+    return mount(this, topics, options);
+  }
+
+  /** End this client's session and forget saved jobs. The host still signs the user out. */
+  endSession(): void {
+    this.#lose(new PortaqorError('sign_in', 'The session has ended.', { status: 401 }), true);
   }
 
   /** Ends every call and subscription and removes all listeners. The client cannot be used afterwards. */
@@ -157,11 +205,13 @@ export class Client extends EventTarget {
     this.#tabs?.close();
   }
 
-  #live(key: string | undefined): Live {
-    const name = key ?? '';
+  #live(visitor: Job | undefined): Live {
+    const key = visitor?.key;
+    const name = visitor ? `${visitor.id}\n${key}` : '';
     let live = this.#lives.get(name);
     if (!live) {
-      const line = `events ${name}`;
+      // Pace can outlive a subscription. Never put a visitor's key in it.
+      const line = `events ${visitor?.id ?? ''}`;
       live = new Live({
         prepare: async signal => {
           await this.#pace.turn(line, signal);
@@ -169,6 +219,10 @@ export class Client extends EventTarget {
         },
         ended: () => this.#pace.ended(line),
         accepted: () => this.#pace.accepted(line),
+        defer: seconds => this.#pace.defer(line, seconds),
+        unused: () => {
+          if (key !== undefined && this.#lives.get(name) === live) this.#lives.delete(name);
+        },
         open: (json, accept, signal) =>
           this.#transport.send({ path: '/events', json, accept, jobKey: key }, signal),
         readJob: async (id, signal) => {
@@ -211,21 +265,33 @@ export class Client extends EventTarget {
   }
 
   /** The user has gone. Everything that belongs to the user stops, before the page can show it to the next one. */
-  #lose(error: PortaqorError): void {
+  #lose(error: PortaqorError, permanent = false): void {
     if (this.#ended) {
       return;
     }
     const other = error.code === 'other_user';
-    if (other) {
+    if (other || permanent) {
       this.#ended = error;
     }
+    // A sign-out handler may call endSession itself to make this client permanently unusable.
+    if (this.#endingSession) {
+      this.close();
+      return;
+    }
+    this.#endingSession = true;
     // Queue the cross-tab check before an onEnd handler can close the channel.
     this.#tabs?.postMessage({ user: null });
     this.#stop(error);
     this.dispatchEvent(new Event(other ? 'otheruser' : 'signedout'));
+    this.#endingSession = false;
+    if (this.#ended) {
+      this.#page.close();
+      this.#tabs?.close();
+    }
   }
 
   #stop(error: PortaqorError): void {
+    this.#saved.clear(error.code === 'sign_in' || error.code === 'other_user');
     // Signing out already discarded the token. Only a permanent end cancels the shared renewal.
     if (this.#ended) this.#tokens?.close();
     this.#transport.stop(error);

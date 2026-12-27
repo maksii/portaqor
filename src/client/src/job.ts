@@ -8,7 +8,7 @@ import type { CallOptions, FollowHandlers, JobState, JobStateName, WorkOptions }
 export type JobCall = <T>(request: Request, limits: CallLimits, read: Read<T>) => Promise<T>;
 
 const finalStates = new Set<string>(['succeeded', 'partly_succeeded', 'failed', 'cancelled', 'denied'] satisfies JobStateName[]);
-const jobId = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i;
+export const jobId = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 /** Validate the fields that identify a job and order its updates before trusting a read or a live event. */
 export function isJobState(value: unknown): value is JobState {
@@ -44,6 +44,11 @@ export class Job<TResult = unknown> {
     this.#call = call;
     this.id = id.toLowerCase();
     this.key = key;
+  }
+
+  /** @internal A visitor's key must never be forwarded to another client's backend. */
+  belongsTo(client: Client): boolean {
+    return this.#client === client;
   }
 
   /** Reads the current state. */
