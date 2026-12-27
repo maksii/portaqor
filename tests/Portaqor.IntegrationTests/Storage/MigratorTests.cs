@@ -93,6 +93,7 @@ public sealed class MigratorTests(PostgresFixture postgres)
         Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.notification_expiry'::regclass"));
         Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.notification_lookup'::regclass"));
         Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.notification_receipt_contact'::regclass"));
+        Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.notification_by_recipient'::regclass"));
         Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.audit_entry_job'::regclass"));
         Assert.Equal(audit, await test.ScalarAsync($"SELECT id FROM portaqor.audit_entry WHERE job_id = '{job}'"));
         Assert.Equal(true, await test.ScalarAsync($"SELECT resubmitted_as IS NULL AND resubmitted_from IS NULL FROM portaqor.job WHERE id = '{job}'"));

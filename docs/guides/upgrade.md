@@ -9,7 +9,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
    Keep the old packages and page files for rollback. Download each release into an empty folder before
    verifying it. To build from source, use the upgrade guide from the tag of the release you want.
    To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
-   The 1.0.0 release predates migrations 0004 through 0011, job resubmission, site notices, form presence
+   The 1.0.0 release predates migrations 0004 through 0012, job resubmission, site notices, form presence
    and notifications for one active tab.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
@@ -88,6 +88,7 @@ from that checkout's `src/client/dist`.
   Update the browser script before using the [form integration](browser-integration.md).
 - Migration 0008 adds `notification` and `notification_receipt`. Migrations 0009, 0010 and 0011 build
   indexes concurrently for expiry, finding matching notifications and finding a contact's receipts.
+  Migration 0012 adds a concurrent index for messages addressed to one contact and shared audiences.
   Run the schema upgrade even when you keep the default `LiveDelivery.AllTabs`.
 - Keep existing registrations on `AllTabs` during rollout. Upgrade API hosts, workers and staff tools,
   then deploy a client that supports [`OneActiveTab`](live-updates.md#notify-one-active-tab). Register
@@ -97,8 +98,9 @@ from that checkout's `src/client/dist`.
 - Upgrade all API hosts before relying on [recovery of a pending job start](../contracts.md#recover-a-job-start)
   after a reload. Only the new hosts support the `/job-starts/{type}` lookup. A saved job ID still
   uses the ordinary job endpoint.
-- Load only one classic script per page. An existing `Portaqor` global takes precedence. Use a module
-  import when another script owns that name. Default portal clients can receive sign-in hints from
+- Load the classic client once per page. If you use [browser notifications](../../src/client/README.md#browser-notifications),
+  load the optional helper once from the same revision. Existing `Portaqor` and `PortaqorBrowser`
+  globals take precedence. Use module imports when another script owns a name. Default portal clients can receive sign-in hints from
   older tabs. New clients send hints only to their own [session group](../../src/client/README.md#tabs-browsers-and-long-absences).
   Reload old tabs to use the new behavior. Changing `sessionScope` or switching between portal and host
   tokens starts separate named job storage.
@@ -206,7 +208,7 @@ saved note can duplicate it.
 Disable the new notification senders. If pending notifications still matter, keep their registrations,
 upgraded hosts and clients available through the retention window. Rolling back sooner can leave
 unclaimed notifications unavailable until you upgrade again. Restore the old page scripts before
-rolling back the hosts. Keep migrations 0004 through 0011 in place if applied. Older staff pages hide replacement links.
+rolling back the hosts. Keep migrations 0004 through 0012 in place if applied. Older staff pages hide replacement links.
 Check for replacements and active runs before allowing staff to retry jobs.
 
 Replace the instances one at a time. If the service says that it is too old for the database,

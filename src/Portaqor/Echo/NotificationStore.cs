@@ -16,27 +16,45 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         """;
 
-    // Read up to a batch per authorized subscription, then take the oldest eight across them.
+    // Search two index ranges per subscription: messages for this contact and shared audiences.
+    // Try new deliveries first. Otherwise a batch of failures whose leases keep expiring can hide later messages.
     // Shared locks let other contacts claim the same messages while excluding erasure or expiry.
     // Another host can find the same candidates. Only the winner of the conditional upsert returns a row.
     internal static string Claim => """
-        WITH candidates AS (
-            SELECT n.id, n.created_at
-              FROM unnest($5::text[], $6::text[], $7::text[]) f(message_type, scope, scope_key)
+        WITH filters AS (
+            SELECT * FROM unnest($5::text[], $6::text[], $7::text[]) f(message_type, scope, scope_key)
+        ), eligible AS NOT MATERIALIZED (
+            SELECT m.*, m.xmin AS observed FROM portaqor.notification m
+             WHERE m.environment = $1 AND m.site = $2
+               AND m.created_at > statement_timestamp() - $8::interval
+               AND m.exclude_contact_id IS DISTINCT FROM $3::uuid
+               AND ((cardinality(m.roles) = 0 AND cardinality(m.contacts) = 0) OR $3 = ANY(m.contacts) OR m.roles && $4::text[])
+        ), fresh AS (
+            SELECT n.id, n.created_at, n.observed FROM filters f
+              CROSS JOIN (VALUES ($3::uuid), ('00000000-0000-0000-0000-000000000000'::uuid)) a(recipient)
               CROSS JOIN LATERAL (
-                SELECT m.id, m.created_at
-                  FROM portaqor.notification m
-                 WHERE m.environment = $1 AND m.site = $2 AND m.message_type = f.message_type
+                SELECT m.id, m.created_at, m.observed
+                  FROM eligible m
+                 WHERE m.message_type = f.message_type
                    AND coalesce(m.scope, '') = f.scope AND coalesce(m.scope_key, '') = f.scope_key
-                   AND m.created_at > statement_timestamp() - $8::interval
-                   AND m.exclude_contact_id IS DISTINCT FROM $3::uuid
-                   AND ((cardinality(m.roles) = 0 AND cardinality(m.contacts) = 0) OR $3 = ANY(m.contacts) OR m.roles && $4::text[])
-                   AND NOT EXISTS (
-                       SELECT FROM portaqor.notification_receipt r WHERE r.notification_id = m.id AND r.contact_id = $3
-                         AND (r.acknowledged_at IS NOT NULL OR r.lease_until > statement_timestamp()))
-                 ORDER BY m.created_at, m.id LIMIT 8 FOR SHARE OF m SKIP LOCKED
+                   AND CASE WHEN cardinality(m.contacts) = 1 AND cardinality(m.roles) = 0 THEN m.contacts[1]
+                            ELSE '00000000-0000-0000-0000-000000000000'::uuid END = a.recipient
+                   AND NOT EXISTS (SELECT FROM portaqor.notification_receipt r WHERE r.notification_id = m.id AND r.contact_id = $3 AND r.environment = $1)
+                 ORDER BY m.created_at, m.id LIMIT 8
               ) n
              ORDER BY n.created_at, n.id LIMIT 8
+        ), retries AS (
+            SELECT m.id, m.created_at, m.observed
+              FROM portaqor.notification_receipt r JOIN eligible m ON m.id = r.notification_id
+              JOIN filters f ON f.message_type = m.message_type AND f.scope = coalesce(m.scope, '') AND f.scope_key = coalesce(m.scope_key, '')
+             WHERE r.environment = $1 AND r.site = $2 AND r.contact_id = $3 AND r.acknowledged_at IS NULL
+               AND (r.lease_until IS NULL OR r.lease_until <= statement_timestamp())
+             ORDER BY r.lease_until NULLS FIRST, m.created_at, m.id LIMIT (SELECT 8 - count(*) FROM fresh)
+        ), candidates AS (
+            -- Erasure may have narrowed an audience between filtering and locking the row.
+            SELECT m.id, m.created_at FROM (SELECT * FROM fresh UNION ALL SELECT * FROM retries) n
+              JOIN portaqor.notification m ON m.id = n.id AND m.xmin = n.observed
+             ORDER BY m.created_at, m.id FOR SHARE OF m SKIP LOCKED
         ), claimed AS (
             INSERT INTO portaqor.notification_receipt AS r (notification_id, environment, site, contact_id, lease, lease_until)
             SELECT id, $1, $2, $3, gen_random_uuid(), clock_timestamp() + interval '30 seconds'

@@ -13,6 +13,54 @@ public sealed class NotificationStoreTests(PostgresFixture postgres)
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Empty_polls_skip_direct_messages_for_other_contacts_of_the_same_type()
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
+        await test.ExecuteAsync("""
+            INSERT INTO portaqor.notification (id, environment, site, originator_kind, originator_name, message_type, contacts, payload)
+            SELECT gen_random_uuid(), 'main', 'customers', 'system', 'erp', 'review', ARRAY[gen_random_uuid()], '{}'
+              FROM generate_series(1, 10000);
+            ANALYZE portaqor.notification
+            """);
+        var plan = (string)(await test.ScalarAsync("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + NotificationStore.Claim,
+            Parameters.Text("main"), Parameters.Text("customers"), Parameters.Id(Guid.NewGuid()), Parameters.Texts([]),
+            Parameters.Texts(["review"]), Parameters.Texts([""]), Parameters.Texts([""]), Parameters.Time(TimeSpan.FromDays(1))))!;
+
+        using var document = JsonDocument.Parse(plan);
+        var root = document.RootElement[0].GetProperty("Plan");
+        Assert.True(root.GetProperty("Shared Hit Blocks").GetInt32() + root.GetProperty("Shared Read Blocks").GetInt32() < 100, plan);
+    }
+
+    [Fact]
+    public async Task Repeated_failures_dont_starve_notices_without_a_first_attempt()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres);
+        var store = world.First.Services.GetRequiredService<NotificationStore>();
+        var call = world.System();
+        var contact = Guid.NewGuid();
+        var work = world.First.Services.GetRequiredService<WorkUnits>().Begin();
+        for (var index = 0; index < 16; index++)
+            NotificationStore.Add(work, call.Site, call.Originator, new Notification("greeting", "1"u8.ToArray()));
+        await work.CommitAsync(Token);
+        var first = await ClaimAsync();
+        var second = await ClaimAsync();
+        Assert.Equal(8, first.Count);
+        Assert.Equal(8, second.Count);
+        await store.SettleAsync(call.Site, contact, [], [.. first.Select(item => item.Lease)], [], Token);
+        await world.ExecuteAsync("UPDATE portaqor.notification_receipt SET lease_until = now() - interval '1 second' WHERE lease IS NOT NULL");
+
+        var next = world.First.Services.GetRequiredService<WorkUnits>().Begin();
+        NotificationStore.Add(next, call.Site, call.Originator, new Notification("greeting", "2"u8.ToArray(), Contacts: [contact]));
+        await next.CommitAsync(Token);
+        var batch = await ClaimAsync();
+        Assert.Equal(8, batch.Count);
+        Assert.Single(batch, item => item.Payload.SequenceEqual("2"u8.ToArray()));
+        Assert.Equal(7, batch.Select(item => item.DeliveryId).Intersect(first.Concat(second).Select(item => item.DeliveryId)).Count());
+
+        Task<IReadOnlyList<ClaimedNotice>> ClaimAsync() => store.ClaimAsync(call.Site, contact, [], [new("greeting")], Token);
+    }
+
+    [Fact]
     public async Task Claim_looks_up_the_requested_scope_key_without_filtering_the_other_keys_of_the_same_type()
     {
         using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
