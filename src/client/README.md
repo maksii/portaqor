@@ -164,7 +164,7 @@ In the examples, replace the address, the site and the operation names with your
 | `download(name, input, { signal, timeout })` | A `File` for `saveFile(file)` |
 | `startJob(type, input, { file, key, signal, timeout, remember })` | A [`Job`](#jobs) |
 | `job(id, key)` | A job that was started before. Sends nothing |
-| `resumeJob(name)`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
+| `resumeJob(name, onPending?)`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
 | `jobs()` | The user's unfinished jobs and those of the last 24 hours |
 | `mount(topics, options)` | A [view](#mount-a-page-or-component) with automatic reads and teardown |
 | `follow(topics, handlers)` | [Live updates](#live-updates) |
@@ -246,12 +246,24 @@ const client = createClient({
   jobStorage: () => sessionStorage,
   onStorageError: () => explain('Keep this tab open. Recovery after a reload is unavailable.'),
 });
-const previous = await client.resumeJob('report');
-if (previous) await showReport(previous);
+let busy = true;
+await checkReport(); // Also call this from a “Check again” button.
+
+async function checkReport() {
+  busy = true;
+  let pending = false;
+  const previous = await client.resumeJob('report', () => { pending = true; });
+  if (previous) await showReport(previous);
+  else if (pending) explain('Still waiting for the report. Check again before starting another.');
+  busy = pending;
+}
 
 async function requestReport(input) {
+  if (busy) return;
+  busy = true;
   const job = await client.startJob('case.report', input, { remember: 'report' });
   await showReport(job);
+  busy = false;
 }
 
 async function showReport(job) {
@@ -266,10 +278,15 @@ Signed-in recovery checks the portal user. Once confirmed, a slot stores the job
 A visitor's handle includes the job key. Tokens, files, inputs and results stay out of storage.
 With tab storage enabled, a named start temporarily saves the job type and request key before sending.
 If the page reloads before the answer arrives, `resumeJob` can recover the ID without repeating the
-start or uploading the file again. The server checks current access. An undefined result can mean
-the start has yet to commit. Check again before offering another submission. To stop looking for an
-unresolved start, call `forgetJob(name)`. Lookup is possible
-while the server retains the request key, by default one day.
+start or uploading the file again. The server checks current access.
+
+Both an empty slot and a start that has yet to commit return `undefined`. The optional `onPending`
+callback runs once just before that return only if the slot still has an unresolved start.
+Keep the start button disabled and retry `resumeJob` with increasing delays, as in the
+[case board](../../samples/browser/case-board.js). Lookup is possible while the server retains
+the request key, by default one day. To abandon recovery, call `forgetJob(name)`. This leaves
+any work on the server running.
+
 On detected sign-out or a different user, the client clears the saved jobs for that session. Closing the client
 leaves the tab copy for reload. If storage is blocked, the current client continues in memory. Passing the handle
 to `forgetJob` protects a newer job in the same slot. Forgetting a handle leaves the job running.

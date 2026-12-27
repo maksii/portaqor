@@ -41,6 +41,7 @@
       const actions = element('fieldset');
       actions.disabled = true;
       let ready = false, draft = '', checks = '', requested = false, quote;
+      let retry, deferred = 1000;
 
       // Start alongside the case but never make it wait for the ERP. Only refresh a quote on request or after a pause.
       const waiting = 'Loading ERP price…';
@@ -71,6 +72,7 @@
         onData({ row, presence, board }) {
           if (!ready) input.value = draft;
           ready = true;
+          if (deferred) void resume(deferred);
           actions.disabled = false;
           loading.hidden = true;
           title.textContent = row.smp_title;
@@ -111,6 +113,7 @@
       });
       const { signal } = view;
       signal.addEventListener('abort', () => {
+        clearTimeout(retry);
         draft = checks = '';
         quote = undefined;
         this.#view = undefined;
@@ -139,9 +142,23 @@
         view.refresh();
       });
       const start = button('Run checks', async signal => {
-        const job = await client.startJob('case.checklist', { caseId, checks: 6, seconds: 1 }, { signal, remember: slot });
-        if (!signal.aborted) track(job);
+        start.disabled = true;
+        try {
+          const job = await client.startJob('case.checklist', { caseId, checks: 6, seconds: 1 }, { signal, remember: slot });
+          if (!signal.aborted) track(job);
+        } catch (error) {
+          if (!signal.aborted) void resume();
+          throw error;
+        }
       });
+      const forget = button('Forget pending checks', async () => {
+        clearTimeout(retry);
+        client.forgetJob(slot);
+        forget.hidden = true;
+        start.disabled = false;
+        show('Forgot the request. The checks may still run.');
+      });
+      forget.hidden = true;
       const reload = button('Refresh', async () => {
         if (quote !== waiting) quote = undefined;
         view.refresh();
@@ -149,27 +166,51 @@
       // Only a Notice Publisher can use these two operations.
       const announce = button('Announce maintenance', signal => client.run('maintenance.announce', { minutes: 10 }, { signal }));
       const request = button('Request review', signal => client.run('case.request-review', { caseId }, { signal }));
-      actions.append(element('legend', 'Case actions'), label, post, start, announce, request);
+      actions.append(element('legend', 'Case actions'), label, post, start, forget, announce, request);
       this.replaceChildren(title, loading, message, siteNotice, review, viewers, price, comments, actions, progress, reload);
 
-      // The client keeps a pending start key for a lost reply, then the job handle. The server supplies progress.
+      function show(text) {
+        checks = text;
+        if (ready) progress.textContent = text;
+      }
+
       function track(job) {
-        start.disabled = true;
+        forget.hidden = true;
         job.finished(state => {
-          checks = 'Checks: ' + state.state + (state.step ? ' · ' + state.step : '');
-          if (ready) progress.textContent = checks;
-        }, { signal }).catch(() => {
-          if (!signal.aborted && ready) progress.textContent = 'Could not follow checks.';
-        }).finally(() => { start.disabled = false; });
+          show('Checks: ' + state.state + (state.step ? ' · ' + state.step : ''));
+        }, { signal }).then(() => {
+          if (!signal.aborted) start.disabled = false;
+        }).catch(() => {
+          if (!signal.aborted) show('Could not follow checks. Reload the page.');
+        });
+      }
+
+      // The start can commit after the first lookup. Repeat only the lookup, never the start.
+      async function resume(delay = 1000) {
+        if (!ready) {
+          deferred = delay;
+          return;
+        }
+        deferred = 0;
+        forget.disabled = true;
+        let pending = false;
+        try {
+          const job = await client.resumeJob(slot, () => { pending = true; });
+          if (signal.aborted) return;
+          if (job) return track(job);
+          if (!pending) {
+            forget.hidden = true;
+            start.disabled = false;
+            return;
+          }
+          show('Waiting for checks to start. Forgetting the request will not cancel it.');
+          forget.hidden = forget.disabled = false;
+          retry = setTimeout(() => void resume(Math.min(delay * 2, 30_000)), delay);
+        } catch {
+          if (!signal.aborted) show('Could not resume checks. Reload the page.');
+        }
       }
       start.disabled = true;
-      client.resumeJob(slot).then(job => {
-        if (signal.aborted) return;
-        if (job) track(job);
-        else start.disabled = false;
-      }).catch(() => {
-        if (!signal.aborted) progress.textContent = 'Could not resume checks. Reload the page.';
-      });
     }
   });
 })();

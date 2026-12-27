@@ -162,8 +162,11 @@ export class Client extends EventTarget {
     }
   }
 
-  /** Reopen a named job in the same site and session. A pending start is only looked up, never repeated. */
-  async resumeJob<TResult = unknown>(name: string): Promise<Job<TResult> | undefined> {
+  /**
+   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated.
+   * Calls onPending before returning undefined if that start is still unresolved.
+   */
+  async resumeJob<TResult = unknown>(name: string, onPending?: () => void): Promise<Job<TResult> | undefined> {
     if (this.#ended) throw this.#ended;
     if (this.#tokens) await this.#tokens.get(times.tokenForCall);
     if (this.#ended) throw this.#ended;
@@ -183,7 +186,11 @@ export class Client extends EventTarget {
       }
       handle = this.#saved.get(name);
     }
-    return handle?.id && !handle.start ? this.job<TResult>(handle.id, handle.key).rememberedAs(name) : undefined;
+    if (handle?.start) {
+      onPending?.();
+      return undefined;
+    }
+    return handle?.id ? this.job<TResult>(handle.id, handle.key).rememberedAs(name) : undefined;
   }
 
   /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */

@@ -298,11 +298,17 @@ for (const clientId of ['portaqor', undefined]) {
     assert.ok(!stored.includes('private draft') && !stored.includes('secret'));
     if (clientId) assert.ok(!stored.includes(start.headers['authorization']!.slice(7)));
     const next = connect(options);
-    assert.equal(await next.resumeJob('slot'), undefined);
+    let pending = 0;
+    const onPending = () => { pending++; };
+    assert.equal(await next.resumeJob('empty', onPending), undefined);
+    assert.equal(pending, 0);
+    assert.equal(await next.resumeJob('slot', onPending), undefined);
+    assert.equal(pending, 1);
     const id = crypto.randomUUID();
     fake.jobs.set(id, { id, version: 1, state: 'running' });
     fake.onLookup = () => ({ json: { id } });
-    const job = await next.resumeJob('slot');
+    const job = await next.resumeJob('slot', onPending);
+    assert.equal(pending, 1);
     assert.ok(job);
     assert.equal(job.id, id);
     assert.equal(job.key, clientId ? undefined : key);
@@ -362,7 +368,7 @@ test('only the owner can look up an interrupted start, and a late lookup cannot 
     return { json: { id: crypto.randomUUID() } };
   };
   const page = connect({ jobStorage });
-  const lookup = page.resumeJob('slot');
+  const lookup = page.resumeJob('slot', () => assert.fail('the replacement is already confirmed'));
   await until(() => fake.calls.length === 2);
   const newer = await page.startJob('report', {}, { remember: 'slot' });
   ready = true;

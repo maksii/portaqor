@@ -139,7 +139,8 @@ Open the same records in two authorized sessions for one contact. Post a comment
 boards. As a Notice Publisher, use **Request review** and check the focused board for the alert.
 Switch focus and repeat. Start **Run checks**, then reload. The board looks up the named job and
 follows its progress. A committed start can be recovered even when the reload interrupted the
-answer. The browser never resubmits the start on reload. See
+answer. If the lookup races the commit, the board keeps the button disabled and retries the lookup
+with a delay. The browser never resubmits the start on reload. See
 [job recovery](../../src/client/README.md#resume-a-job) and
 [delivery guarantees](../../src/client/README.md#choose-which-tab-handles-a-notification).
 

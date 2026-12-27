@@ -47,7 +47,19 @@ If a page can reload before it gets the job ID, opt in to [named job storage](..
 with `jobStorage`. Start the job with `{ remember: 'close' }` and call `await portaqor.resumeJob('close')`
 when the page loads. For a pending start the client [looks up the original key](../contracts.md#recover-a-job-start)
 without submitting the input or file again. Recovery depends on the saved key and its retention period.
-An empty result does not prove that the original start failed. Avoid automatically starting another job.
+Pass a callback to distinguish a pending start from an empty slot.
+
+```js
+let pending = false;
+const restored = await portaqor.resumeJob('close', () => { pending = true; });
+if (restored) showProgress(await restored.state());
+else if (pending) showWaitingForConfirmation();
+```
+
+While confirmation is pending, keep the submit button disabled and retry the lookup with a delay.
+The [case board](../../samples/browser/case-board.js) shows how to stop retrying on unmount.
+An empty result does not prove that the original start failed. Check the business record before
+forgetting an unresolved start or submitting another job.
 
 ## Schedule a job
 
