@@ -116,6 +116,7 @@ test('invalid secrets and unsuccessful or malformed hook responses never return 
   assert.equal(sends.length, 0);
   Server.SiteSetting.Get = () => key;
   for (const reply of [response(200, { reference }), response(401, { message: key }),
+    response(202, { reference: 'ABCD-123U' }),
     response(202, { reference: key }), response(202, { reference }, { ServerError: true }), 'bad']) {
     Server.Connector.HttpClient.PostAsync = async () => reply;
     assert.deepEqual(await post(), { accepted: false });
@@ -132,6 +133,7 @@ test('the page stops without CSRF and rejects unconfirmed receipts', async () =>
   assert.equal(page.request, undefined);
   const other = site().page;
   for (const result of [{ success: false, data: { accepted: true, reference } },
+    { success: true, data: { accepted: true, reference: 'ABCD-123O' } },
     { success: true, data: { accepted: false, reference } }, { success: true, data: key }]) {
     other.fetch = async () => ({ ok: true, json: async () => result });
     await assert.rejects(other.notifyOrderDesk(orderId), failed);

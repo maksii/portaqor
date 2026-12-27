@@ -31,7 +31,7 @@ async function post() {
       { 'x-api-key': key }, 'application/json'));
     if (receipt.StatusCode !== 202 || receipt.IsSuccessStatusCode !== true || receipt.ServerError !== false) return refused;
     const reference = JSON.parse(receipt.Body).reference;
-    if (typeof reference !== 'string' || !/^[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(reference)) return refused;
+    if (typeof reference !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(reference)) return refused;
     return JSON.stringify({ accepted: true, reference });
   } catch {
     // Connector errors may contain private data. A lost response can still mean acceptance.

@@ -17,7 +17,7 @@ async function notifyOrderDesk(orderId) {
       const result = await response.json();
       const data = typeof result.data === 'string' ? JSON.parse(result.data) : result.data;
       if (result.success === true && data?.accepted === true && typeof data.reference === 'string' &&
-          /^[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(data.reference)) return data.reference;
+          /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(data.reference)) return data.reference;
     }
   } catch {
     // Do not display raw errors from the site.

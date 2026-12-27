@@ -88,9 +88,13 @@ test('only an explicit retry resends an unconfirmed request, keeping its ID unti
     () => ({ ...accepted, json: () => { throw new Error('private'); } }),
     () => ({ ok: true, status: 204 }),
     () => ({ ...accepted, json: () => ({ Reference: '<private>' }) }),
+    () => ({ ...accepted, json: () => ({ Reference: 'pending' }) }),
+    () => ({ ...accepted, json: () => ({ Reference: 'ABCD-123I' }) }),
+    () => ({ ...accepted, json: () => ({ Reference: 'abcd-1234' }) }),
   ];
   const { requests, dialogs, requestReview } = load(() => responses.shift()?.() ?? accepted);
-  for (let i = 1; i <= 6; i++) {
+  const unconfirmed = responses.length;
+  for (let i = 1; i <= unconfirmed; i++) {
     assert.equal(await requestReview(form()), undefined);
     assert.equal(requests.length, i);
     assert.match(dialogs.at(-1), /unconfirmed/);

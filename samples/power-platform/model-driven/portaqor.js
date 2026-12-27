@@ -127,7 +127,7 @@
       } catch {
         // Even a lost response can mean the request was accepted. Retain the ID for a manual retry.
       }
-      if (typeof reference !== 'string' || !/^[a-z\d_-]{1,100}$/i.test(reference)) {
+      if (typeof reference !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(reference)) {
         await notify('Review unconfirmed. Check your connection and permissions. Retry here to reuse request ' + review.requestId + '.');
         return;
       }
