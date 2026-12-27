@@ -58,7 +58,7 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
     private int _runningJobs;
     private int _waiting;
     private TimeSpan _pausedUntil;
-    private ITimer? _pauseEnd;
+    private ITimer? _wake;
 
     private sealed class Waiter(TimeSpan patience) : TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     {
@@ -146,7 +146,7 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
             waiter = new Waiter(patience);
             node = waiting.AddLast(waiter);
             if (waiting.Count == 1) _turns.AddLast(lane);
-            _waiting++;
+            if (++_waiting == 1) WakeOnWidening();
         }
 
         // A wait can be longer than a pause that somebody accepts, because places become free one by one.
@@ -179,33 +179,39 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
     }
 
     /// <summary>
-    /// Dataverse refused a request because the application user had too many at once, those of other instances included, so the recommended
-    /// number is too many for this one. Half as many are sent then, and one more again after every five quiet seconds. The refusals of one burst
-    /// count once: call it before <see cref="PauseFor"/>.
+    /// Pause every request of this application user. When too many ran concurrently, halve the limit once for the whole burst.
     /// </summary>
-    public void Narrow()
+    public void PauseFor(TimeSpan pause, bool narrow = false)
     {
         lock (_lock)
         {
-            if (Pause > TimeSpan.Zero) return;
-            _narrowed = Math.Max(1, Current / 2);
-            _narrowedAt = time.GetElapsedTime(_start);
-        }
-    }
+            if (narrow && Pause == TimeSpan.Zero)
+            {
+                _narrowed = Math.Max(1, Current / 2);
+                _narrowedAt = time.GetElapsedTime(_start);
+            }
 
-    /// <summary>Dataverse asked for a pause. It counts for every request of this application user.</summary>
-    public void PauseFor(TimeSpan pause)
-    {
-        lock (_lock)
-        {
             var until = time.GetElapsedTime(_start) + pause;
             if (until <= _pausedUntil) return;
             _pausedUntil = until;
-            _pauseEnd ??= time.CreateTimer(static state => ((DataverseBudget)state!).Serve(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _pauseEnd.Change(pause, Timeout.InfiniteTimeSpan);
+            WakeAfter(pause);
             // Whoever cannot wait that long hears it now and not after a time limit.
             foreach (var waiter in _queues.Values.SelectMany(queue => queue.Waiting).Where(waiter => waiter.Patience < pause)) waiter.TrySetException(Paused(pause));
         }
+    }
+
+    private void WakeAfter(TimeSpan delay)
+    {
+        _wake ??= time.CreateTimer(static state => ((DataverseBudget)state!).Serve(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _wake.Change(delay, Timeout.InfiniteTimeSpan);
+    }
+
+    // A long-running request may still be busy when the next place becomes available.
+    private void WakeOnWidening()
+    {
+        if (_waiting == 0 || _narrowed >= _limit || Pause > TimeSpan.Zero) return;
+        var elapsed = (time.GetElapsedTime(_start) - _narrowedAt).Ticks;
+        if (_narrowed + (elapsed / Widening.Ticks) < _limit) WakeAfter(TimeSpan.FromTicks(Widening.Ticks - (elapsed % Widening.Ticks)));
     }
 
     /// <summary>The number of parallel requests that an answer recommended.</summary>
@@ -217,16 +223,12 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
         Serve();
     }
 
-    public void Dispose() => _pauseEnd?.Dispose();
+    public void Dispose() => _wake?.Dispose();
 
     [SuppressMessage("Performance", "CA1815:Override equals and operator equals on value types", Justification = "Never compared.")]
     internal readonly struct Place(DataverseBudget budget, DataverseLane lane) : IDisposable
     {
-        public void Dispose()
-        {
-            lock (budget._lock) budget.Count(lane, -1);
-            budget.Serve();
-        }
+        public void Dispose() => budget.Serve(lane);
     }
 
     private static PortaqorException Paused(TimeSpan pause) => new(ErrorCode.Unavailable, "Dataverse asked for a pause.") { RetryAfter = pause };
@@ -238,7 +240,7 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
         if (lane.IsJob) _runningJobs += change;
     }
 
-    /// <summary>Requests at once: the recommended number, or less after <see cref="Narrow"/>.</summary>
+    /// <summary>Requests at once: the recommended number, or less after a refusal for concurrency.</summary>
     private int Current => (int)Math.Min(_limit, _narrowed + ((time.GetElapsedTime(_start) - _narrowedAt).Ticks / Widening.Ticks));
 
     private bool HasRoom(DataverseLane lane) =>
@@ -247,14 +249,16 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
         && (!lane.IsJob || !IsShared || _runningJobs < Math.Max(1, Current / 2));
 
     /// <summary>Gives free places to waiting requests, one lane after the other.</summary>
-    private void Serve()
+    private void Serve(DataverseLane? released = null)
     {
         lock (_lock)
         {
+            // A new arrival cannot take the released place ahead of an already waiting lane.
+            if (released is { } finished) Count(finished, -1);
             if (Pause is { Ticks: > 0 } rest)
             {
                 // A timer can fire a little early. It is set again also when nobody waits yet: somebody can come before the pause is over.
-                _pauseEnd?.Change(rest, Timeout.InfiniteTimeSpan);
+                WakeAfter(rest);
                 return;
             }
 
@@ -277,6 +281,8 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
                 if (node.Value.TrySetResult()) Count(lane, 1);
                 turn = next ?? _turns.First;
             }
+
+            WakeOnWidening();
         }
     }
 

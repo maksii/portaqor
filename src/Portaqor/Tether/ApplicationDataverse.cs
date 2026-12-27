@@ -60,13 +60,14 @@ internal sealed partial class ApplicationDataverse(DataverseTools tools, CallSta
         // A token of a filtered list does not work here, and the other way round.
         var scope = PageTokens.ScopeOf(call, "unrestricted", query.Root, page.Size, page.Token);
         var wanted = page.Token is { } token ? tools.Pages.Read(scope, token, page.Size) : new QueryPage(page.Size);
-        var result = await ReadPageAsync(query, wanted, cancellationToken);
+        var result = await ReadPageAsync(query.ForResult<T>(), wanted, cancellationToken);
         return new Page<T>([.. result.Rows.Select(RowMapper<T>.Read)], result.Next is { } next ? tools.Pages.Write(scope, next) : null);
     }
 
     public async IAsyncEnumerable<T> QueryAllAsync<T>(FetchQuery query, [EnumeratorCancellation] CancellationToken cancellationToken) where T : class
     {
         ArgumentNullException.ThrowIfNull(query);
+        query = query.ForResult<T>();
         for (QueryPage? next = new QueryPage(DataverseConnection.LargestPage); next is { } page;)
         {
             var result = await ReadPageAsync(query, page, cancellationToken);

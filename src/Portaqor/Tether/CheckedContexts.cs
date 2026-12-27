@@ -206,7 +206,7 @@ internal sealed class CheckedList(IDataverseConnection connection, IAccessContro
         ArgumentNullException.ThrowIfNull(page);
         await call.Gate.PassAsync(cancellationToken);
         var allowed = call.Decision?.Access ?? throw new PortaqorException(ErrorCode.Denied, $"{call.Name} has no decision about rows.");
-        var rows = await connection.QueryAsync(call, allowed, WriteReport.RulesOf(call), query, page, cancellationToken);
+        var rows = await connection.QueryAsync(call, allowed, WriteReport.RulesOf(call), query.ForResult<T>(), page, cancellationToken);
         return new Page<T>([.. rows.Items.Select(RowMapper<T>.Read)], rows.NextToken);
     }
 

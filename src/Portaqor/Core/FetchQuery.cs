@@ -35,7 +35,7 @@ public sealed class FetchQuery
     public static FetchQuery Parse(FetchXml xml) => new(FetchParser.Parse(xml));
 
     /// <summary>
-    /// Columns to return. Without it, those that the result type names. For <see cref="Row"/> it is required.
+    /// Columns to return. Without a selection, those that the result type names. For <see cref="Row"/> the default is the ID and any version.
     /// </summary>
     public FetchQuery Select(params string[] columns)
     {
@@ -88,6 +88,26 @@ public sealed class FetchQuery
     /// <summary>Adds a sort column. Portaqor adds the ID as the last one, so that paging is stable.</summary>
     public FetchQuery OrderBy(string column, bool descending = false) =>
         With(Root with { Orders = Root.Orders.Add(new(FetchForm.Column(column, "column"), descending)) });
+
+    /// <summary>Infer a selection only when the handler named no columns. The usual declaration checks apply to the result.</summary>
+    internal FetchQuery ForResult<T>() where T : class
+    {
+        if (typeof(T) == typeof(Row) || HasSelection(Root)) return this;
+        var columns = RowMapper<T>.Columns.Where(column => column.Column is not null).ToLookup(column => column.Alias, column => column.Column!);
+        foreach (var group in columns)
+            if (group.Key is { } alias && !HasAlias(Root, alias)) throw new InvalidOperationException($"No joined table has the alias '{alias}'.");
+        return With(SelectColumns(Root));
+
+        static bool HasSelection(FetchTable table) => !table.Columns.IsEmpty || table.Links.Any(HasSelection);
+
+        static bool HasAlias(FetchTable table, string alias) => table.Links.Any(link => link.Alias == alias || HasAlias(link, alias));
+
+        FetchTable SelectColumns(FetchTable table) => table with
+        {
+            Columns = table.Join is not FetchJoin.None && table.Alias is null ? [] : [.. columns[table.Alias].Distinct(StringComparer.Ordinal)],
+            Links = [.. table.Links.Select(SelectColumns)],
+        };
+    }
 
     private FetchQuery With(FetchTable root) => new(root, MatchesNothing);
 

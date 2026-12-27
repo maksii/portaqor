@@ -67,8 +67,7 @@ public sealed class DataverseBudgetTests : IDisposable
         // Both refusals of one burst.
         for (var refusal = 0; refusal < 2; refusal++)
         {
-            _budget.Narrow();
-            _budget.PauseFor(TimeSpan.FromSeconds(1));
+            _budget.PauseFor(TimeSpan.FromSeconds(1), narrow: true);
         }
 
         _time.Advance(TimeSpan.FromSeconds(1));
@@ -84,6 +83,25 @@ public sealed class DataverseBudgetTests : IDisposable
         _time.Advance(TimeSpan.FromMinutes(1));
         Assert.Equal(8, _budget.State.Limit);
         foreach (var place in places.Skip(1)) place.Dispose();
+    }
+
+    [Fact]
+    public async Task Widening_serves_waiting_lanes_even_when_no_request_finishes()
+    {
+        _budget.Recommend(4);
+        _budget.PauseFor(TimeSpan.FromSeconds(1), narrow: true);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        using var first = await EnterAsync(Customers);
+        using var second = await EnterAsync(Customers);
+        var third = EnterAsync(Partners);
+        var fourth = EnterAsync(Customers);
+
+        _time.Advance(TimeSpan.FromSeconds(4));
+        Assert.Equal((3, 1), (_budget.State.Running, _budget.State.Waiting));
+        using var next = await third.WaitAsync(Soon, Token);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        using var last = await fourth.WaitAsync(Soon, Token);
+        Assert.Equal((4, 0), (_budget.State.Running, _budget.State.Waiting));
     }
 
     [Fact]
