@@ -93,8 +93,9 @@ Measure requests and log volume for a week.
 
 ## Choices to revisit
 
-- The defaults, `Standard_B2s` and 0.5 vCPU with 1 GiB, are for a start. Keep instances × 50 connections below
-  `max_connections`.
+- The defaults, `Standard_B2s` and 0.5 vCPU with 1 GiB, are for a start. Budget 71 connections per replica with
+  these settings, including 50 in the main pool, 20 in the file pool and one listener. Allow for overlapping
+  revisions and maintenance when checking the [user connection limit](https://learn.microsoft.com/azure/postgresql/configure-maintain/concepts-limits#maximum-connections).
 - For availability, set `minReplicas = 2` and `highAvailability = true` (not on Burstable).
 - Container Apps ends a request after [240 seconds](https://learn.microsoft.com/azure/container-apps/ingress-overview).
   Keep `Portaqor:Live:StreamDuration` (200 seconds) below it.

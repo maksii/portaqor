@@ -301,7 +301,7 @@ internal sealed partial class Containers : IAsyncDisposable
         List<string> arguments = ["run", "--rm", "--name", Track("k6"), "--network", _network,
             "-v", $"{Path.Combine(Folder, "load")}:/load:ro", "-v", $"{scripts}:/scripts:ro"];
         foreach (var (key, value) in environment) arguments.AddRange(["-e", $"{key}={value}"]);
-        arguments.AddRange(["grafana/k6", "run", "--quiet", $"/scripts/{script}"]);
+        arguments.AddRange(["grafana/k6", "run", "--quiet", "--no-usage-report", $"/scripts/{script}"]);
         var output = await Command.RunAsync("docker", arguments, _stop, limit);
         return JsonNode.Parse(output[output.IndexOf('{', StringComparison.Ordinal)..])!;
     }
