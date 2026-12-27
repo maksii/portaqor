@@ -254,6 +254,7 @@ dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o rele
 ### Create the ASP.NET Core project
 
 Save this as `nuget.config` alongside `release`. It directs requests for Portaqor packages to your local files.
+The [staff page](#12-the-staff-page) requires the same exact version of `Portaqor.Admin` and `Portaqor`.
 
 <!-- example: none -->
 ```xml

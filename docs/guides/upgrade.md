@@ -11,7 +11,23 @@ With at least two instances, you can keep serving requests during a rolling upgr
    replace the tag in the checkout command with the commit that contains it. The 1.0.0 release predates
    migrations 0004 and 0005, job resubmission and site notices.
 
-   Run these commands in the folder that contains `portaqor` and `ServiceDesk`.
+   If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
+   The staff page uses internal APIs that can change between releases. If you use only the core package,
+   omit the commands for `Portaqor.Admin`. Choose one of the following blocks and run it from the
+   parent folder of `ServiceDesk`. Each sets both versions before restoring dependencies.
+
+   For a **downloaded release**, copy the verified `.nupkg` files to the `release` folder named in
+   `nuget.config`. Keep `version` set to the downloaded version.
+
+   ```bash
+   (cd ServiceDesk &&
+     dotnet add package Portaqor --version $version --no-restore &&
+     dotnet add package Portaqor.Admin --version $version --no-restore &&
+     dotnet restore &&
+     dotnet build -c Release --no-restore)
+   ```
+
+   For a **source build**, run these commands in the folder that contains `portaqor` and `ServiceDesk`.
 
    ```bash
    git -C portaqor fetch --tags &&
@@ -23,7 +39,8 @@ With at least two instances, you can keep serving requests during a rolling upgr
    (cd ServiceDesk &&
      dotnet add package Portaqor --version $version --no-restore &&
      dotnet add package Portaqor.Admin --version $version --no-restore &&
-     dotnet restore)
+     dotnet restore &&
+     dotnet build -c Release --no-restore)
    ```
 
    If the sample host already has `Portaqor:Callers:flow` configured, pause the flow and let the old workers
@@ -56,6 +73,19 @@ With at least two instances, you can keep serving requests during a rolling upgr
    has stayed the same. Keep the old URL working while cached pages can still request it.
 
 ## Check compatibility
+
+- Check each site's `Origin` against the browser's origin, including any nondefault port. Remove paths and
+  trailing slashes. Match OAuth `Audience` exactly, including any trailing slash used by the issuer.
+- Review [access paths](../contracts.md#access-paths) that allow an empty value. Use readable columns
+  without column security for `is null` conditions, including optional grant expiry dates.
+- Use a separate, non-secret [event ID](../contracts.md#incoming-calls). If you registered a credential
+  header as `EventIdHeader`, change the sender and registration together and rotate the credential.
+  Check existing job and event records under your data retention policy.
+- Check [custom service sign-in handlers](../contracts.md#services) for method changes or a different
+  idempotency key, destination path or non-repeatable body on a retry. If you rely on automatic retries
+  for writes, send a single nonblank `Idempotency-Key` without commas.
+- Give a job a new name if its target changes tables or it stops checking a row. Keep the old registration
+  until the original jobs finish. Workers and pages reject a stored job whose target no longer matches.
 
 New workers resume version 1 [catch-up jobs](integrations.md#catch-up) from their saved steps. New catch-ups
 use version 2 with separate saved steps for full and incremental reads. When your own job's input changes,

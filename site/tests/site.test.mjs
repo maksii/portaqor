@@ -278,7 +278,17 @@ test('CI pulls the pinned Compose image for the same release as the npm package'
     assert.ok(source(file).includes('${SAMPLE_PAQVILO_IMAGE:-' + pull[1] + '}'), file);
 });
 
-// A pasted block goes on after a command that fails, so each one of these two hangs on the one before.
+test('the tutorial and installation guide reserve Portaqor package names for the local feed', () => {
+  for (const [file, feed, key] of [['tutorial.md', 'packages', 'workshop'], ['installation.md', 'release', 'portaqor']]) {
+    const config = source('docs/guides/' + file).match(/<configuration>[^]*?<\/configuration>/)?.[0];
+    assert.ok(config, file);
+    assert.ok(config.includes(`<add key="${key}" value="${feed}" />`), file);
+    assert.ok(config.includes(`<packageSource key="${key}"><package pattern="Portaqor" /><package pattern="Portaqor.*" /></packageSource>`), file);
+    assert.ok(config.includes('<packageSource key="nuget.org"><package pattern="*" /></packageSource>'), file);
+  }
+});
+
+// Each command in a pasted block must depend on the success of the one before it.
 test('the commands that update a build from source work before and after the first release, and stop at the first error', () => {
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, stdio: 'pipe' }).toString().trim();
   for (const file of ['docs/guides/installation.md', 'docs/guides/upgrade.md']) {
@@ -299,7 +309,8 @@ test('the commands that update a build from source work before and after the fir
       }
       if (released) git(upstream, 'tag', 'v1.1.0');
       const text = apply(file, source(file), { version: '1.1.0', released });
-      const block = [...text.matchAll(/^ *```bash\n([^]*?)^ *```/gm)].map(found => found[1]).find(code => /git -C portaqor checkout/.test(code));
+      const blocks = [...text.matchAll(/^ *```bash\n([^]*?)^ *```/gm)].map(found => found[1]);
+      const block = blocks.find(code => /git -C portaqor checkout/.test(code));
       assert.ok(block, file);
       if (!installing) {
         // Build the client from the upgraded checkout. Restore together so that the old Admin package
@@ -308,11 +319,18 @@ test('the commands that update a build from source work before and after the fir
         const client = commands.indexOf('(cd portaqor/src/client');
         assert.ok(client > commands.findIndex(command => command.startsWith('git -C portaqor checkout')));
         assert.deepEqual(commands.slice(client + 1, client + 3), ['npm ci', 'npm run build)']);
-        assert.deepEqual(commands.slice(-3), [
+        const update = [
+          '(cd ServiceDesk',
           'dotnet add package Portaqor --version $version --no-restore',
           'dotnet add package Portaqor.Admin --version $version --no-restore',
-          'dotnet restore)',
-        ]);
+          'dotnet restore',
+          'dotnet build -c Release --no-restore)',
+        ];
+        assert.deepEqual(commands.slice(client + 3), update);
+        // A downloaded release needs exactly the same host update without a checkout or source build.
+        const downloaded = blocks.filter(code => code.trimStart().startsWith('(cd ServiceDesk'));
+        assert.equal(downloaded.length, 1);
+        assert.deepEqual(downloaded[0].split('&&').map(command => command.trim()), update);
       }
       const lines = block.split('\n').map(line => line.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean);
       assert.deepEqual(lines.slice(0, -1).filter(line => !line.endsWith('&&')), [], `${file}: every command but the last ends with &&`);

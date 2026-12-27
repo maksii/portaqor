@@ -231,6 +231,23 @@ public sealed class ReleaseCheckTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("1.2.3", "[1.2.3]", true)]
+    [InlineData("1.2.3-rc.2", "[1.2.3-rc.2]", true)]
+    [InlineData("1.2.3-rc.2", "1.2.3-rc.2", false)]
+    [InlineData("1.2.3", "[1.2.2]", false)]
+    [InlineData("1.2.3", null, false)]
+    public void Admin_requires_the_exact_core_it_was_built_with(string version, string? dependency, bool matches)
+    {
+        var expected = Sbom.Document(Sbom.Component("library", "Portaqor.Admin", version, null, null, null), []);
+        var reference = dependency is null ? "" : $"<dependency id=\"Portaqor\" version=\"{dependency}\" />";
+        var package = Package("admin.nupkg", expected.ToJsonString(), id: "Portaqor.Admin", dependencies: reference);
+        var report = new Report();
+        Packages.CheckPackage(package, "Portaqor.Admin", expected, "abc123", report);
+        if (matches) Assert.Empty(report.Problems);
+        else Assert.Contains($"[{version}]", Assert.Single(report.Problems), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Every_Dockerfile_of_deploy_is_built_and_nothing_else()
     {
@@ -554,12 +571,20 @@ public sealed class ReleaseCheckTests : IDisposable
     private static string Lock(params string[] packages) =>
         $$"""{ "version": 2, "dependencies": { "net11.0": { {{string.Join(',', packages.Select(name => $"\"{name}\": {{ \"type\": \"Direct\", \"resolved\": \"1.0.0\" }}"))}} } } }""";
 
-    private string Package(string name, string? list, bool licence = true, string? readme = null)
+    private string Package(string name, string? list, bool licence = true, string? readme = null, string id = "Thing", string dependencies = "")
     {
         var path = Folder(name);
         using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
-        Add("Thing.nuspec", """<package><metadata><license type="expression">MIT</license><repository type="git" url="https://github.com/example/thing" commit="abc123" /></metadata></package>""");
-        if (list is not null) Add($"{Packages.Manifest}/Thing.cdx.json", list);
+        Add($"{id}.nuspec", $"""
+            <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+              <metadata>
+                <license type="expression">MIT</license>
+                <repository type="git" url="https://github.com/example/thing" commit="abc123" />
+                <dependencies><group targetFramework="net11.0">{dependencies}</group></dependencies>
+              </metadata>
+            </package>
+            """);
+        if (list is not null) Add($"{Packages.Manifest}/{id}.cdx.json", list);
         if (licence) Add("LICENSE", "text");
         if (readme is not null) Add("README.md", readme);
         return path;

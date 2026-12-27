@@ -87,7 +87,7 @@ Logs for each step are in `artifacts/checks/logs`.
 | `bicep`, `compose` | A template or Compose file is invalid or has a warning |
 | `paqvilo` | The [CLI installer](../docs/guides/paqvilo.md#get-it) fails |
 | `site` | The [website](../site/README.md) does not build |
-| `packages` | Two builds of a package differ, or its contents list, symbols or SourceLink are missing |
+| `packages` | Two builds differ, required contents or symbols are missing, Admin allows a different core version, or a clean ASP.NET Core host cannot install and register the packages |
 | `sign` | Signing or verifying a package fails |
 | `image` | An image fails its contents, licence, vulnerability or signing check |
 | `leaks` | A log or output of the run holds a token, a secret or an invented person's name |
@@ -106,6 +106,9 @@ The long tests run only when named: `bash eng/check.sh build outages-long` or `b
 
 For a new major or minor version, also update `ClientVersions` in `src/Portaqor/Pipeline`.
 Add the checksums of any new migrations to `MigrationTests` before tagging.
+For a concurrent index, follow migration 0004. Use one `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS`
+statement on a `portaqor` table with unquoted names and the default btree method. Match the keys and
+predicate to the output of `pg_get_indexdef(indexrelid, 0, true)` so an upgrade can verify an existing index.
 
 For a release candidate, use a version such as `1.2.3-rc.1` and a tag such as `v1.2.3-rc.1`.
 The workflow signs the same files and versioned image, marks the GitHub release as a pre-release,

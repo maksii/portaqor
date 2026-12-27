@@ -53,6 +53,7 @@ public static partial class Packages
             }
             foreach (var tarball in Directory.GetFiles(first.Out, "*.tgz")) CheckTarball(tarball, Sbom.ForClient(Path.Combine(first.Source, "src", "client")), report);
             if (Directory.GetFiles(first.Out, "*.tgz").Length == 0) report.Problems.Add("The browser client made no package.");
+            if (report.Problems.Count == 0) CheckConsumer(first.Source, first.Out, work, report);
 
             var target = Path.Combine(root, "artifacts", "packages");
             if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
@@ -64,6 +65,39 @@ public static partial class Packages
             Delete(work);
         }
         return report;
+    }
+
+    // Build outside the repository so the host sees no project references, central pins or previously restored Portaqor.
+    private static void CheckConsumer(string source, string output, string work, Report report)
+    {
+        var host = Directory.CreateDirectory(Path.Combine(work, "consumer")).FullName;
+        var feed = Path.Combine(work, "dependencies");
+        Image.CopyLockedPackages(source, feed);
+        File.Copy(Path.Combine(source, "global.json"), Path.Combine(host, "global.json"));
+        var version = Sbom.Identity(source, "src/Portaqor.Admin/Portaqor.Admin.csproj").Version;
+        File.WriteAllText(Path.Combine(host, "Consumer.csproj"), $"""
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Portaqor.Admin" Version="[{version}]" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(host, "Program.cs"), """
+            using Portaqor;
+            using Portaqor.Admin;
+            var builder = WebApplication.CreateBuilder(args);
+            builder.AddPortaqor(p => p.AddAdmin());
+            await using var app = builder.Build();
+            app.MapPortaqor();
+            """);
+        Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], host).Success();
+        Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();
+        report.Checked.Add($"A clean ASP.NET Core host installed Portaqor.Admin {version} and registered both packages.");
     }
 
     private static (string Source, string Out, string Commit) BuildOnce(string root, string folder, string repository, string? cleanCommit)
@@ -202,6 +236,13 @@ public static partial class Packages
         using var nuspecStream = (archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal))
             ?? throw new InvalidOperationException($"{name} has no nuspec.")).Open();
         var metadata = XDocument.Load(nuspecStream).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
+        if (id == "Portaqor.Admin")
+        {
+            var required = $"[{expected["metadata"]!["component"]!["version"]}]";
+            var core = metadata.Descendants(metadata.Name.Namespace + "dependency").Where(element => (string?)element.Attribute("id") == "Portaqor");
+            if (!core.Select(element => (string?)element.Attribute("version")).SequenceEqual([required]))
+                report.Problems.Add($"{name} must depend on Portaqor {required} because it uses internal APIs.");
+        }
         var licence = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "license");
         if (licence?.Value != "MIT") report.Problems.Add($"{name} does not say that its licence is MIT.");
         var repository = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "repository");
