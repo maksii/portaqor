@@ -416,6 +416,11 @@ Suppose a customer can request a review of a case they can read. Only staff can 
 The page sends the child's ID. The handler takes the parent from a lookup that only trusted staff can set
 and writes a fixed flag.
 
+This example extends `smp_case` with two columns beyond the [Docker sample](../samples/environment/mirage/model.mjs).
+Use `smp_parentcaseid` for a lookup to another `smp_case` and `smp_urgent` for a Yes/No column.
+Set the lookup on the child and keep both columns out of portal forms and the portal Web API field list.
+If you use different logical names, update both the registration and the handler.
+
 ```csharp
 p.Operation<Review, None>("case.review").OnRecord("smp_case", input => input.Id, Privilege.Read)
     .Allow(Rule.Baseline()).Reads("smp_parentcaseid").RequireAudit()

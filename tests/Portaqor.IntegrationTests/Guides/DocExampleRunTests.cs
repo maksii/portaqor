@@ -51,6 +51,7 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
     {
         var d = _dataverse;
         d.Table("smp_Case", t => t.Text("smp_Number", 20).Text("smp_Postcode", 12).Memo("smp_CloseReason")
+            .Boolean("smp_Urgent").Lookup("smp_ParentCaseId", "smp_case", "smp_case_parent")
             .Lookup("smp_AccountId", "account", "smp_account_smp_case").Lookup("smp_ContactId", "contact", "smp_contact_smp_case")
             .Lookup("smp_RequestedById", "contact", "smp_contact_smp_case_requestedby").Lookup("smp_LastChangedById", "contact", "smp_contact_smp_case_lastchangedby")
             .Notes("smp_case_Annotations"), name: "smp_Title");
@@ -75,7 +76,7 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
         var manager = _site.Role("Case manager");
         _site.Assign(_ada, manager);
         Guid[] roles = [manager];
-        _site.Permission("Cases", "smp_case", Scope.Global, Rights.All, roles);
+        _site.Permission("Own cases", "smp_case", Scope.Contact, Rights.All, roles, "smp_contact_smp_case");
         _site.Permission("Notes of cases", "annotation", Scope.Global, Rights.All, roles);
         _site.Permission("Comments", "smp_comment", Scope.Global, Rights.All, roles);
         _site.Permission("Orders", "smp_order", Scope.Global, Rights.All, roles);
@@ -264,6 +265,15 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
         // Lists, with the FetchXML of the document and the access path of its settings.
         var list = await PostAsync(ada, "operations/case.list", new { title = "Pump" });
         Assert.Equal("Fernhollow North", (string?)list["items"]!.AsArray().Single()!["customer"]);
+
+        // The compiled review example follows a trusted lookup to a parent outside Ada's permissions.
+        var parent = _dataverse.Add("smp_case", new { smp_title = "Internal", smp_urgent = false });
+        var child = _dataverse.Add("smp_case", new { smp_title = "Review requested", smp_contactid = _ada, smp_parentcaseid = parent, smp_urgent = false });
+        var hidden = await PostAsync(ada, "operations/case.list", new { title = "Internal" });
+        Assert.Empty(hidden["items"]!.AsArray());
+        await PostAsync(ada, "operations/case.review", new { id = child }, "review-example-0001");
+        Assert.Equal(true, _dataverse.Find("smp_case", parent)!["smp_urgent"]);
+        Assert.Equal(false, _dataverse.Find("smp_case", child)!["smp_urgent"]);
 
         // Files.
         var content = "Invented report"u8.ToArray();

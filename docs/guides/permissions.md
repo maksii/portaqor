@@ -174,7 +174,9 @@ Choose which row the operation authorizes.
   without a Power Pages table permission. The operation's target and declared columns still apply.
 
 For example, a reviewer may flag a case for staff without reading its contents. The page supplies only a case ID.
-Configure the named service `reviews` to check the assignment for that site, contact and case.
+This example uses the [additional Yes/No column](../contracts.md#update-a-related-row-as-the-application)
+`smp_urgent` on `smp_case`. Register and [configure the service](../contracts.md#outgoing-calls) named
+`reviews` to check the assignment for that site, contact and case.
 
 ```csharp
 p.Operation<FlagCase, None>("case.flag")
