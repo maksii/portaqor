@@ -33,7 +33,7 @@ internal sealed class EventPublisher : IEventPublisher
     public static byte[] Limited(byte[] json, string name) => json.Length <= MostBytes ? json
         : throw new InvalidOperationException($"The content of '{name}' has {json.Length} bytes. At most {MostBytes} are possible; send an ID and let the page read the rest.");
 
-    private static string KindOf(PageEventKind kind) => kind switch
+    internal static string KindOf(PageEventKind kind) => kind switch
     {
         PageEventKind.Changed => EventKinds.Changed,
         PageEventKind.State => EventKinds.State,
@@ -41,6 +41,7 @@ internal sealed class EventPublisher : IEventPublisher
         PageEventKind.Others => EventKinds.Others,
         PageEventKind.Self => EventKinds.Self,
         PageEventKind.Audience => EventKinds.Audience,
+        PageEventKind.Notice => EventKinds.Notice,
         // Their events need the version of the job, so the statements that change a job write them.
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "The statements for jobs write their own events."),
     };
@@ -56,4 +57,5 @@ internal static class EventKinds
     public const string Others = "others";
     public const string Self = "self";
     public const string Audience = "audience";
+    public const string Notice = "notice";
 }

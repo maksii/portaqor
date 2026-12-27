@@ -87,9 +87,12 @@ public sealed class MigratorTests(PostgresFixture postgres)
 
         await RunAsync(test, Migration.All);
 
-        Assert.Equal(4L, await test.ScalarAsync("SELECT count(*) FROM portaqor.schema_version WHERE version IN (4, 5, 6, 7) AND compatible_from <= 3"));
+        Assert.Equal((long)Migration.Newest - 3, await test.ScalarAsync("SELECT count(*) FROM portaqor.schema_version WHERE version > 3 AND compatible_from <= 3"));
         Assert.Equal(true, await test.ScalarAsync("SELECT relpersistence = 'u' FROM pg_class WHERE oid = 'portaqor.live_presence'::regclass"));
         Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.live_presence_expiry'::regclass"));
+        Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.notification_expiry'::regclass"));
+        Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.notification_lookup'::regclass"));
+        Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.notification_receipt_contact'::regclass"));
         Assert.Equal(true, await test.ScalarAsync("SELECT indisvalid FROM pg_index WHERE indexrelid = 'portaqor.audit_entry_job'::regclass"));
         Assert.Equal(audit, await test.ScalarAsync($"SELECT id FROM portaqor.audit_entry WHERE job_id = '{job}'"));
         Assert.Equal(true, await test.ScalarAsync($"SELECT resubmitted_as IS NULL AND resubmitted_from IS NULL FROM portaqor.job WHERE id = '{job}'"));

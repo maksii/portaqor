@@ -33,6 +33,7 @@ internal enum PageEventKind
     Others,
     Self,
     Audience,
+    Notice,
 }
 
 /// <summary>

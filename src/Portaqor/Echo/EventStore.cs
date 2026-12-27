@@ -11,7 +11,11 @@ internal sealed record StoredEvent(EventPosition Position, string Topic, string 
     /// <summary>For live delivery of messages to other contacts. Replay filters them in the query before counting rows.</summary>
     public Guid? ContactId { get; init; }
 
-    public AudienceMessage? Audience { get; } = Kind == EventKinds.Audience && Payload is not null ? AudienceMessage.Read(Topic, Payload) : null;
+    /// <summary>A notice keeps its recipient filter in the subject. Its kind stays unknown to servers without support for notifications.</summary>
+    public string? RecipientFilter => Kind == EventKinds.Notice ? Subject : Kind;
+
+    public AudienceMessage? Audience { get; } = (Kind == EventKinds.Notice ? Subject : Kind) == EventKinds.Audience && Payload is not null
+        ? AudienceMessage.Read(Topic, Payload) : null;
 
     /// <summary>From the commit to the moment it was read, by the clock of the database.</summary>
     public TimeSpan Age { get; init; }
@@ -74,11 +78,12 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                    sum(coalesce(octet_length(e.payload::text), 0)) OVER (ORDER BY e.tx, e.seq) AS total
               FROM unnest($1::text[], $10::xid8[], $11::bigint[]) AS t (topic, tx, seq)
              CROSS JOIN LATERAL (
-                SELECT * FROM portaqor.event x
+                SELECT x.* FROM portaqor.event x
+                 CROSS JOIN LATERAL (VALUES (CASE WHEN x.kind = 'notice' THEN x.subject ELSE x.kind END)) AS route(kind)
                  WHERE x.topic = t.topic AND (x.tx, x.seq) > (coalesce(t.tx, $2), coalesce(t.seq, $3)) AND (x.tx, x.seq) <= ($4, $5)
-                   AND (x.kind <> 'others' OR x.contact_id <> $8)
-                   AND (x.kind <> 'self' OR x.contact_id = $8)
-                   AND (x.kind <> 'audience' OR ($8 IS NOT NULL AND
+                   AND (route.kind <> 'others' OR x.contact_id <> $8)
+                   AND (route.kind <> 'self' OR x.contact_id = $8)
+                   AND (route.kind <> 'audience' OR ($8 IS NOT NULL AND
                         ((x.payload->'contacts') ? $8::text OR (x.payload->'roles') ?| $9)))
                  ORDER BY x.tx, x.seq LIMIT $6 + 1) e
              ORDER BY e.tx, e.seq

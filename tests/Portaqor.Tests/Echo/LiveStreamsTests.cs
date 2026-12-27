@@ -59,22 +59,26 @@ public sealed class LiveStreamsTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_queued_audience_frame_is_checked_again_before_the_queue_drains(bool revoke)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_queued_audience_frame_is_checked_again_before_the_queue_drains(bool revoke, bool notice)
     {
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
         var page = NewPage(isFrozen: false);
         var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutContact)], null);
         var opening = _streams.Begin(stream, Answers(["A"]), null, []);
-        var message = new StoredEvent(new EventPosition(1001, 1), "main/customers/audience", EventKinds.Audience, "private", null,
+        var message = new StoredEvent(new EventPosition(1001, 1), "main/customers/audience",
+            notice ? EventKinds.Notice : EventKinds.Audience, notice ? EventKinds.Audience : "private", null,
             """{"roles":["A"],"contacts":[],"data":{"text":"hidden"}}"""u8.ToArray());
         await _streams.DeliverAsync([message], TestContext.Current.CancellationToken);
         if (revoke) _streams.Apply(stream.Receiver, Answers([]), _time.GetTimestamp());
         else _streams.EndAll();
         page.Begin(stream, opening);
         var text = await page.EndAsync(_streams);
-        if (revoke) Assert.DoesNotContain("hidden", text, StringComparison.Ordinal);
+        Assert.Equal(notice && !revoke, text.Contains("event: notice", StringComparison.Ordinal));
+        if (revoke || notice) Assert.DoesNotContain("hidden", text, StringComparison.Ordinal);
         else Assert.Contains("hidden", text, StringComparison.Ordinal);
 
         static Dictionary<Question, TopicAnswer> Answers(string[] roles) => new()
@@ -122,6 +126,77 @@ public sealed class LiveStreamsTests
         Assert.Equal(expected, Encoding.UTF8.GetString(frame.Data));
         Assert.Equal(body, Encoding.UTF8.GetString(frame.BytesWithoutId));
         Assert.Equal($"id: {Start.ToText(Mark)}\n{body}", Encoding.UTF8.GetString(frame.Bytes));
+    }
+
+    [Theory]
+    [InlineData("self", true, false)]
+    [InlineData("others", false, true)]
+    [InlineData("audience", true, false)]
+    [InlineData("notice", true, true)]
+    public async Task A_notice_wakes_only_the_effective_audience(string route, bool sender, bool other)
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        const string Address = "main/customers/audience";
+        var first = OpenFor(_contact, ["Agent"]);
+        var second = OpenFor(Guid.CreateVersion7(), ["Admin"]);
+        var payload = route == "audience" ? """{"roles":["Agent"],"contacts":[],"data":{}}"""u8.ToArray() : null;
+        var notice = new StoredEvent(new EventPosition(1001, 1), Address, "notice", route, null, payload) { ContactId = _contact };
+        await _streams.DeliverAsync([notice], TestContext.Current.CancellationToken);
+        _streams.EndAll();
+        Assert.Equal(sender, (await first.EndAsync(_streams)).Contains("event: notice", StringComparison.Ordinal));
+        Assert.Equal(other, (await second.EndAsync(_streams)).Contains("event: notice", StringComparison.Ordinal));
+
+        Page OpenFor(Guid contact, string[] roles)
+        {
+            var page = NewPage(isFrozen: false);
+            var stream = _streams.Open(page.Http, Call(contact), [new FollowedTopic(Question.AboutContact)], null);
+            var answers = new Dictionary<Question, TopicAnswer>
+            {
+                [Question.AboutContact] = new TopicAnswer(ScopeAnswer.Allowed, $"contact/{contact:D}", Audience: Address, Roles: roles),
+            };
+            page.Begin(stream, _streams.Begin(stream, answers, null, []));
+            return page;
+        }
+    }
+
+    [Fact]
+    public async Task An_empty_contact_cannot_restrict_a_message_by_sender()
+    {
+        var call = Call(Guid.Empty);
+        var scopes = new CallScopes(call, _model.Registrations, null!, TimeSpan.Zero);
+        var live = new Live(call, _model.Registrations, scopes, null!) { Presence = null! };
+        var cancel = TestContext.Current.CancellationToken;
+        var self = await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToSelfAsync("topic", new ScopeKey("a"), new object(), cancel));
+        var others = await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToOthersAsync("topic", new ScopeKey("a"), new object(), cancel));
+        Assert.Contains("Only a contact", self.Message, StringComparison.Ordinal);
+        Assert.Contains("Only a contact", others.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("self")]
+    [InlineData("others")]
+    [InlineData("audience")]
+    [InlineData("unknown")]
+    [InlineData(null)]
+    public void A_notice_with_incomplete_routing_is_ignored(string? route)
+    {
+        var stored = new StoredEvent(Start, "main/customers/audience", EventKinds.Notice, route, null, null);
+        Assert.Null(Frame.Of(stored, Mark, NullLogger.Instance, new NoRedactor()));
+    }
+
+    [Fact]
+    public void A_notice_never_exposes_message_or_recipient_details_even_if_present_in_storage()
+    {
+        var stored = new StoredEvent(Start, "main/customers/audience/topic/key", "notice", "notice", null, """{"data":"private"}"""u8.ToArray())
+        {
+            ContactId = _contact,
+        };
+        var frame = Frame.Of(stored, Mark, NullLogger.Instance, new NoRedactor());
+        Assert.NotNull(frame);
+        Assert.Equal("notice", frame.Name);
+        Assert.Equal("{}", Encoding.UTF8.GetString(frame.Data));
+        Assert.Equal("event: notice\ndata: {}\n\n", Encoding.UTF8.GetString(frame.BytesWithoutId));
+        Assert.Null(frame.Recipients);
     }
 
     [Fact]

@@ -232,11 +232,11 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                 _state = _state! with { Position = stored.Position };
                 mark = _state.Mark;
                 if (followers is null or { Count: 0 }) continue;
-                receivers = stored.Kind switch
+                receivers = stored.RecipientFilter switch
                 {
                     EventKinds.Audience => stored.Audience is { } audience ? [.. followers.Where(audience.Recipients.Includes)] : [],
                     EventKinds.Others or EventKinds.Self => [.. followers.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact
-                        && (stored.Kind == EventKinds.Self ? contact == sender : contact != sender))],
+                        && (stored.RecipientFilter == EventKinds.Self ? contact == sender : contact != sender))],
                     _ => [.. followers],
                 };
             }

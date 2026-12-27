@@ -10,7 +10,7 @@ public sealed class ContactCommandTests(PostgresFixture postgres)
 {
     private static readonly Guid Ada = Guid.Parse("0c000000-0000-4000-8000-0000000000a1");
     private static readonly Guid Ben = Guid.Parse("0c000000-0000-4000-8000-0000000000b2");
-    private static readonly string[] Kinds = ["jobs", "requests", "temporaryFiles", "audit", "requestProblems"];
+    private static readonly string[] Kinds = ["jobs", "requests", "temporaryFiles", "audit", "requestProblems", "notifications", "notificationReceipts"];
 
     [Fact]
     public async Task One_contact_is_exported_and_erased_while_the_service_runs()
@@ -28,6 +28,9 @@ public sealed class ContactCommandTests(PostgresFixture postgres)
         {
             await SendAsync(product, contact, "operations/broken", 500);
             await SendAsync(product, contact, "operations/save", 200);
+            using var client = product.Client(contact);
+            using var claim = await client.PostAsJsonAsync("/v1/customers/notifications", new { subscriptions = new[] { new { type = "saved" } } }, TestContext.Current.CancellationToken);
+            claim.EnsureSuccessStatusCode();
             await SendAsync(product, contact, "jobs/endless", 202);
             await test.ExecuteAsync("""
                 INSERT INTO portaqor.temporary_file (id, environment, site, contact_id, owner_key, name, content_type, reserved_bytes, delete_after)
@@ -55,6 +58,8 @@ public sealed class ContactCommandTests(PostgresFixture postgres)
         }
 
         Assert.Empty(left);
+        Assert.Equal(1L, await CountAsync(test, "notification"));
+        Assert.Equal(1L, await CountAsync(test, "notification_receipt"));
         Assert.Equal((1L, 1L, 1L), (await CountAsync(test, "job WHERE state = 'running'"), await CountAsync(test, "temporary_file"), await CountAsync(test, "request_problem")));
         Assert.Equal(1L, await CountAsync(test, "audit_entry WHERE operation = 'contact.erase' AND outcome = 'succeeded'"));
         // Its audit entries are still there, without the person.
@@ -79,7 +84,12 @@ public sealed class ContactCommandTests(PostgresFixture postgres)
     private static void Register(PortaqorBuilder p)
     {
         p.Operation<Words, None>("broken").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle((_, _, _) => throw new InvalidOperationException());
-        p.Operation<Words, None>("save").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, _, _) => Task.FromResult(None.Value));
+        p.Message<Words>("saved", LiveDelivery.OneActiveTab);
+        p.Operation<Words, None>("save").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, token) =>
+        {
+            await context.Live.SendToContactAsync(context.Originator.ContactId!.Value, input, token);
+            return None.Value;
+        });
         p.Job<Words, None>("endless").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Handle(async (_, _, cancellationToken) =>
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);

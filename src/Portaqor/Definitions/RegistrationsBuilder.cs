@@ -77,7 +77,7 @@ internal sealed partial class RegistrationsBuilder
             if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
         }
 
-        var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, scopes), message => message.Name, "message");
+        var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, message.Delivery, scopes), message => message.Name, "message");
         Once(messages.Values, message => message.Content.Type, message => $"message {message.Name}");
         var states = Collect(_registered.States, state => State(state.Name, state.Type, state.Scope, state.ExpiresAfter, scopes), state => state.Name, "state");
         var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn), service => service.Name, "service");
@@ -505,11 +505,12 @@ internal sealed partial class RegistrationsBuilder
         };
     }
 
-    private MessageDefinition? Message(string name, Type type, string[] scopes, bool isBroadcast, Dictionary<string, ScopeDefinition> known)
+    private MessageDefinition? Message(string name, Type type, string[] scopes, bool isBroadcast, LiveDelivery delivery, Dictionary<string, ScopeDefinition> known)
     {
         var label = $"message {name}";
+        if (!Enum.IsDefined(delivery)) _problems.Add($"{label}: delivery must be AllTabs or OneActiveTab.");
         foreach (var scope in scopes.Where(scope => !known.ContainsKey(scope))) _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
-        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast) : null;
+        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast, delivery) : null;
     }
 
     private StateDefinition? State(string name, Type type, string scope, TimeSpan expiresAfter, Dictionary<string, ScopeDefinition> known)

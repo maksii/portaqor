@@ -187,6 +187,7 @@ internal static partial class SettingsLoader
             EventKeys = Age("EventKeys", TimeSpan.FromDays(30)),
             RequestKeys = Age("RequestKeys", Day),
             StreamEvents = Age("StreamEvents", TimeSpan.FromMinutes(10)),
+            Notifications = Age("Notifications", Day),
             TemporaryFiles = section.Duration("TemporaryFiles", Day, Second, Day),
             VisitorJobKeys = Age("VisitorJobKeys", Day),
         };

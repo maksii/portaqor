@@ -539,6 +539,30 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Messages_and_broadcasts_keep_their_delivery_mode_and_original_registration_constraints()
+    {
+        var defaults = TestModel.Valid(p => p.Message<Approval>("old", []).Broadcast<CaseResult>("public")).Messages;
+        Assert.All(defaults.Values, message => Assert.Equal(LiveDelivery.AllTabs, message.Delivery));
+        var registered = TestModel.Valid(p =>
+        {
+            p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
+            p.Message<Approval>("scoped", LiveDelivery.OneActiveTab, "case")
+                .Message<CaseInput>("direct", LiveDelivery.OneActiveTab)
+                .Broadcast<CaseResult>("announcement", LiveDelivery.OneActiveTab);
+        }).Messages;
+
+        Assert.All(registered.Values, message => Assert.Equal(LiveDelivery.OneActiveTab, message.Delivery));
+        Assert.Equal("case", Assert.Single(registered["scoped"].Scopes));
+        Assert.False(registered["direct"].IsBroadcast);
+        Assert.True(registered["announcement"].IsBroadcast);
+        Assert.Contains("'missing' is not registered", TestModel.OneProblem(p => p.Message<Approval>("note", LiveDelivery.OneActiveTab, "missing")), StringComparison.Ordinal);
+        Assert.Contains("Use one type for each", TestModel.OneProblem(p => p.Message<Approval>("note").Broadcast<Approval>("other", LiveDelivery.OneActiveTab)), StringComparison.Ordinal);
+        Assert.Contains("delivery", TestModel.OneProblem(p => p.Message<Approval>("note", (LiveDelivery)42)), StringComparison.Ordinal);
+        Assert.Contains("delivery", TestModel.OneProblem(p => p.Broadcast<Approval>("note", (LiveDelivery)42)), StringComparison.Ordinal);
+        Assert.Throws<ArgumentNullException>(() => TestModel.Create(p => p.Message<Approval>("note", null!)));
+    }
+
+    [Fact]
     public void A_scope_key_must_have_the_form_of_its_scope()
     {
         var scope = TestModel.Valid(p => p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline())).Scopes["case"];

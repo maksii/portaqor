@@ -31,7 +31,7 @@ public sealed class PortaqorBuilder
 
     internal List<CatchUpDraft> CatchUps { get; } = [];
 
-    internal List<(string Name, Type Type, string[] Scopes, bool IsBroadcast)> Messages { get; } = [];
+    internal List<(string Name, Type Type, string[] Scopes, bool IsBroadcast, LiveDelivery Delivery)> Messages { get; } = [];
 
     internal List<(string Name, Type Type, string Scope, TimeSpan ExpiresAfter)> States { get; } = [];
 
@@ -172,9 +172,17 @@ public sealed class PortaqorBuilder
     /// Scopes it may be sent to. The scope's rule is checked for each receiver. Without a scope it can be sent to one
     /// contact or an audience of contacts and web roles.
     /// </param>
-    public PortaqorBuilder Message<TMessage>(string name, params string[] scopes) where TMessage : class
+    public PortaqorBuilder Message<TMessage>(string name, params string[] scopes) where TMessage : class =>
+        Message<TMessage>(name, LiveDelivery.AllTabs, scopes);
+
+    /// <summary>Registers a message to contacts or audiences, optionally limited to authorized followers of a scope.</summary>
+    /// <param name="name">Type name on the page.</param>
+    /// <param name="delivery">Whether every authorized stream or one active tab per signed-in contact receives the message.</param>
+    /// <param name="scopes">When specified, the message must be sent to one of these scopes.</param>
+    public PortaqorBuilder Message<TMessage>(string name, LiveDelivery delivery, params string[] scopes) where TMessage : class
     {
-        Messages.Add((name, typeof(TMessage), scopes, false));
+        ArgumentNullException.ThrowIfNull(scopes);
+        Messages.Add((name, typeof(TMessage), scopes, false, delivery));
         return this;
     }
 
@@ -182,9 +190,13 @@ public sealed class PortaqorBuilder
     /// Registers a public message for every authorized stream on a site, including visitors following their own job.
     /// Only a trusted handler should call <see cref="ILive.BroadcastAsync{TMessage}"/>.
     /// </summary>
-    public PortaqorBuilder Broadcast<TMessage>(string name) where TMessage : class
+    public PortaqorBuilder Broadcast<TMessage>(string name) where TMessage : class =>
+        Broadcast<TMessage>(name, LiveDelivery.AllTabs);
+
+    /// <summary>Registers a site-wide message. Only <see cref="LiveDelivery.AllTabs"/> includes visitor job streams.</summary>
+    public PortaqorBuilder Broadcast<TMessage>(string name, LiveDelivery delivery) where TMessage : class
     {
-        Messages.Add((name, typeof(TMessage), [], true));
+        Messages.Add((name, typeof(TMessage), [], true, delivery));
         return this;
     }
 

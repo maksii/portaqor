@@ -106,6 +106,15 @@ internal sealed class Frame : StreamItem
         var fields = ranges[..topic.Split(ranges, '/')];
         switch (stored.Kind)
         {
+            case EventKinds.Notice:
+                // A wake-up only. The client must claim the message with current authorization.
+                return stored.Subject switch
+                {
+                    EventKinds.Notice => true,
+                    EventKinds.Self or EventKinds.Others => stored.ContactId is { } sender && sender != Guid.Empty,
+                    EventKinds.Audience => stored.Audience is not null,
+                    _ => false,
+                };
             case EventKinds.Job:
                 json.WriteString("id", topic[fields[3]]);
                 using (var payload = JsonDocument.Parse(stored.Payload))

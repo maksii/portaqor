@@ -37,6 +37,18 @@ public sealed record PublicNotice(string Text);
 /// <summary>Shared state of the tests.</summary>
 public sealed record Presence(string Status);
 
+/// <summary>Moves an in-flight access decision past its deadline without waiting for wall time.</summary>
+internal sealed class PollClock : TimeProvider
+{
+    private int _seconds;
+
+    public void Advance(int seconds) => Volatile.Write(ref _seconds, seconds);
+
+    public override DateTimeOffset GetUtcNow() => base.GetUtcNow().AddSeconds(Volatile.Read(ref _seconds));
+
+    public override long GetTimestamp() => base.GetTimestamp() + Volatile.Read(ref _seconds) * TimestampFrequency;
+}
+
 /// <summary>
 /// The product with one database, any number of instances and rules that the test controls. Sites: <c>customers</c> and <c>partners</c> in the
 /// environment <c>main</c>, <c>shop</c> in <c>other</c>.
@@ -57,7 +69,7 @@ internal sealed class EchoWorld : IAsyncDisposable
 
     public static async Task<EchoWorld> StartAsync(
         PostgresFixture postgres, Dictionary<string, string?>? settings = null, TimeProvider? time = null, bool oneSite = false, string? database = null,
-        Action<IServiceCollection>? services = null, IReadOnlyCollection<Type?>? without = null)
+        Action<IServiceCollection>? services = null, IReadOnlyCollection<Type?>? without = null, Action<PortaqorBuilder>? register = null)
     {
         var world = new EchoWorld { Time = time ?? TimeProvider.System };
         var main = await new FakeDataverse("main").StartAsync();
@@ -70,7 +82,11 @@ internal sealed class EchoWorld : IAsyncDisposable
             sites.AddRange([await world.SiteAsync("partners", main), await world.SiteAsync("shop", other)]);
         }
 
-        world._instances.Add(await Product.StartAsync(postgres, p => Register(p, oneSite), new ProductOptions
+        world._instances.Add(await Product.StartAsync(postgres, p =>
+        {
+            Register(p, oneSite);
+            register?.Invoke(p);
+        }, new ProductOptions
         {
             Sites = sites,
             Database = database,

@@ -1,4 +1,5 @@
 using Portaqor.Calls;
+using Portaqor.Configuration;
 using Portaqor.Definitions;
 using Portaqor.Storage;
 
@@ -43,7 +44,17 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         }
 
         var sites = scope is null ? call.Sites : scopes.Sites(scope);
-        var content = AudienceMessage.Write(audience, type.Content.Write(message));
+        var payload = type.Content.Write(message);
+        var content = AudienceMessage.Write(audience, payload);
+        if (type.Delivery is LiveDelivery.OneActiveTab)
+        {
+            // The same size limit includes the lists of recipients in either delivery mode.
+            EventPublisher.Limited(content, type.Name);
+            var notice = new Notification(type.Name, payload, scope?.Name, scope is null ? null : key.Value, audience.Roles, audience.Contacts);
+            await NotifyAsync(sites, notice, cancellationToken, EventKinds.Audience, recipients: AudienceMessage.Write(audience, "{}"u8.ToArray()));
+            return;
+        }
+
         await call.SaveAsync("message", Add, cancellationToken);
 
         void Add(UnitOfWork work)
@@ -62,7 +73,8 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
 
     private async Task SendScopedAsync<TMessage>(string scope, ScopeKey key, TMessage message, PageEventKind kind, CancellationToken cancellationToken) where TMessage : class
     {
-        if (kind is PageEventKind.Others or PageEventKind.Self && call.Originator is not { Kind: OriginatorKind.Contact, ContactId: not null })
+        if (kind is PageEventKind.Others or PageEventKind.Self
+            && (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: { } sender } || sender == Guid.Empty))
             throw new InvalidOperationException("Only a contact can restrict a scoped message by sender.");
         ArgumentNullException.ThrowIfNull(message);
         call.Effects.ThrowIfReadOnly("message");
@@ -71,7 +83,22 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         var type = Find(typeof(TMessage));
         if (!type.Scopes.Contains(scope)) throw new InvalidOperationException($"The message '{type.Name}' is not registered for the scope '{scope}'.");
         await scopes.AllowAsync(definition, key, cancellationToken);
-        await SaveAsync(definition, key, kind, type.Name, type.Content.Write(message), cancellationToken);
+        var payload = type.Content.Write(message);
+        if (type.Delivery is LiveDelivery.OneActiveTab)
+        {
+            IEnumerable<SiteRuntime> sites = scopes.Sites(definition);
+            // The shared topic reaches every site of this scope in the sender's environment. Explicit audiences above stay site-local.
+            if (definition.SharedWith.Count > 0)
+                sites = definition.Sites.Union(definition.SharedWith).Where(site => site.Environment == call.Site.Environment);
+            var notice = new Notification(type.Name, payload, scope, key.Value,
+                Contacts: kind is PageEventKind.Self ? [call.Originator.ContactId!.Value] : null,
+                Exclude: kind is PageEventKind.Others ? call.Originator.ContactId : null);
+            var route = kind is PageEventKind.Message ? EventKinds.Notice : EventPublisher.KindOf(kind);
+            await NotifyAsync(sites, notice, cancellationToken, route);
+            return;
+        }
+
+        await SaveAsync(definition, key, kind, type.Name, payload, cancellationToken);
     }
 
     public Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken) where TMessage : class
@@ -81,6 +108,7 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         var type = Find(typeof(TMessage));
         if (!type.IsBroadcast) throw new InvalidOperationException($"The message '{type.Name}' is not registered for broadcast.");
         var content = type.Content.Write(message);
+        if (type.Delivery is LiveDelivery.OneActiveTab) return NotifyAsync(call.Sites, new Notification(type.Name, content), cancellationToken);
         return call.SaveAsync("message", Add, cancellationToken);
 
         void Add(UnitOfWork work)
@@ -99,11 +127,32 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         // Its receivers would not be checked with the rules that the registration promises.
         if (type.Scopes.Count > 0) throw new InvalidOperationException($"The message '{type.Name}' is registered for scopes. Use {nameof(SendAsync)}.");
         var content = type.Content.Write(message);
+        if (type.Delivery is LiveDelivery.OneActiveTab)
+            return NotifyAsync(call.Sites, new Notification(type.Name, content, Contacts: [contactId]), cancellationToken, direct: contactId);
         return call.SaveAsync("message", Add, cancellationToken);
 
         void Add(UnitOfWork work)
         {
             foreach (var site in call.Sites) events.Add(work, new PageEvent(site, Topics.Contact(site, contactId), PageEventKind.Message, type.Name, contactId, content));
+        }
+    }
+
+    /// <summary>The inbox entry and its wake-up commit together. Even an old stream can never receive the body directly.</summary>
+    private Task NotifyAsync(IEnumerable<SiteRuntime> sites, Notification notice, CancellationToken cancellationToken,
+        string route = EventKinds.Notice, Guid? direct = null, byte[]? recipients = null)
+    {
+        EventPublisher.Limited(notice.Payload, notice.Type);
+        var key = notice.Key is { } value ? new ScopeKey(value) : default;
+        return call.SaveAsync("message", Add, cancellationToken);
+
+        void Add(UnitOfWork work)
+        {
+            foreach (var site in sites)
+            {
+                var topic = direct is { } id ? Topics.Contact(site, id) : Topics.Audience(site, notice.Scope, key);
+                NotificationStore.Add(work, site, call.Originator, notice);
+                events.Add(work, new PageEvent(site, topic, PageEventKind.Notice, route, direct ?? call.Originator.ContactId, recipients));
+            }
         }
     }
 

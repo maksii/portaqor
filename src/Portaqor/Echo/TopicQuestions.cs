@@ -23,8 +23,8 @@ internal readonly record struct TopicAnswer(ScopeAnswer Answer, string? Address,
 /// <summary>Asks who may follow what, for the opening of a stream, for a question without a stream, and every 30 seconds. Singleton.</summary>
 internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Registrations registrations, IRedactor redactor, ILogger<TopicQuestions> logger)
 {
-    private readonly bool _broadcasts = registrations.Messages.Values.Any(message => message.IsBroadcast);
-    private readonly bool _audiences = registrations.Messages.Values.Any(message => !message.IsBroadcast && message.Scopes.Count == 0);
+    private readonly bool _broadcasts = registrations.Messages.Values.Any(message => message.IsBroadcast && message.Delivery is LiveDelivery.AllTabs);
+    private readonly bool _audiences = registrations.Messages.Values.Any(message => message.Scopes.Count == 0 && (!message.IsBroadcast || message.Delivery is LiveDelivery.OneActiveTab));
     private readonly HashSet<string> _audienceScopes = registrations.Messages.Values.SelectMany(message => message.Scopes).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>A scoped audience has its own hold position. A temporary contact lookup failure must not hold ordinary scope events.</summary>

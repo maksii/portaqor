@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Portaqor.Storage;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Deployment;
@@ -51,10 +52,9 @@ public sealed partial class ComposeTests
         await UseAsync(client, upgrade: _image, hostA: ReleasedImage, hostB: ReleasedImage);
         await BusyAsync(load, "upgrade");
         var upgraded = await ComposeAsync(TimeSpan.FromMinutes(3), "run", "--rm", "--no-deps", "upgrade");
-        Assert.Contains("0004_audit_job_index.sql is applied.", upgraded, StringComparison.Ordinal);
-        Assert.Contains("0005_job_resubmission.sql is applied.", upgraded, StringComparison.Ordinal);
-        Assert.Contains("0006_live_presence.sql is applied.", upgraded, StringComparison.Ordinal);
-        Assert.Contains("0007_live_presence_index.sql is applied.", upgraded, StringComparison.Ordinal);
+        foreach (var migration in Migration.All.Skip(3))
+            Assert.Contains($"{migration.Name} is applied.", upgraded, StringComparison.Ordinal);
+        Assert.Equal(string.Join(',', Migration.All.Select(m => m.Version)), await QueryAsync("SELECT string_agg(version::text, ',' ORDER BY version) FROM portaqor.schema_version"));
         await StepAsync(load, "upgrade", ReleasedVersion, ReleasedVersion);
 
         // One instance after the other. Each step waits until the new one answers before the next one is touched.

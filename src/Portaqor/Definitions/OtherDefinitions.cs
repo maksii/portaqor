@@ -30,7 +30,7 @@ internal sealed class ScopeDefinition
 
 /// <summary>A message for pages.</summary>
 /// <remarks><c>Scopes</c>: Empty for broadcasts and for messages to one contact.</remarks>
-internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast);
+internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast, LiveDelivery Delivery);
 
 /// <summary>Temporary shared state.</summary>
 internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition Scope, TimeSpan ExpiresAfter);

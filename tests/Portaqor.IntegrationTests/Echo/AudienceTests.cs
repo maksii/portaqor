@@ -230,17 +230,6 @@ public sealed class AudienceTests(PostgresFixture postgres)
         await desktop.ShowsAsync("""message {"type":"form.edited","scope":"form","key":"a","data":{"viewers": 1}}""");
     }
 
-    private sealed class PollClock : TimeProvider
-    {
-        private int _seconds;
-
-        public void Advance(int seconds) => Volatile.Write(ref _seconds, seconds);
-
-        public override DateTimeOffset GetUtcNow() => base.GetUtcNow().AddSeconds(Volatile.Read(ref _seconds));
-
-        public override long GetTimestamp() => base.GetTimestamp() + Volatile.Read(ref _seconds) * TimestampFrequency;
-    }
-
     [Fact]
     public async Task An_audience_does_not_skip_the_senders_permissions_or_message_registration()
     {

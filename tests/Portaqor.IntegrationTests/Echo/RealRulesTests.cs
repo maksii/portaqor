@@ -66,6 +66,36 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_notification_for_a_role_and_a_named_contact_still_requires_current_record_permission()
+    {
+        await using var product = await StartAsync(TimeProvider.System);
+        var live = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers").Live;
+        var agents = new LiveAudience(roles: ["Agent"], contacts: [_ben]);
+        await live.SendAsync("case", _case, agents, new Visit(_case), Token);
+        await live.SendAsync("case", _otherCase, agents, new Visit(_otherCase), Token);
+        var subscriptions = new[] { _case, _otherCase }.Select(id => new { type = "visit", scope = "case", key = $"{id}" });
+        var ada = Assert.Single(await ExchangeAsync(product, _ada, new { subscriptions }));
+        Assert.Equal(_case, ada.GetProperty("data").GetProperty("visitId").GetGuid());
+        Assert.Empty(await ExchangeAsync(product, _ada, new { release = new[] { ada.GetProperty("lease").GetGuid() } }));
+
+        // A fresh instance asks Dataverse again. Even a direct recipient cannot read the other contact's case.
+        product.Site.Website.Unassign(_ada, _role);
+        await using var second = await product.StartAnotherAsync();
+        await EchoWorld.IsReadingAsync(second);
+        Assert.Empty(await ExchangeAsync(second, _ada, new { subscriptions }));
+        var ben = Assert.Single(await ExchangeAsync(second, _ben, new { subscriptions }));
+        Assert.Equal(_otherCase, ben.GetProperty("data").GetProperty("visitId").GetGuid());
+
+        static async Task<JsonElement[]> ExchangeAsync(Product instance, Guid contact, object body)
+        {
+            using var client = instance.Client(contact);
+            using var response = await client.PostAsJsonAsync("/v1/customers/notifications", body, Token);
+            response.EnsureSuccessStatusCode();
+            return [.. (await response.Content.ReadFromJsonAsync<JsonElement>(Token)).GetProperty("notifications").EnumerateArray()];
+        }
+    }
+
+    [Fact]
     public async Task Audience_delivery_uses_current_web_roles_even_on_a_stream_without_scopes()
     {
         await using var product = await StartAsync(_time);
@@ -244,6 +274,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     {
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
         p.Message<Comment>("comment.added", "case");
+        p.Message<Visit>("visit", LiveDelivery.OneActiveTab, "case");
         p.Message<Greeting>("greeting");
         p.Broadcast<Maintenance>("maintenance");
         p.Job<Order, Order>("order").WithoutRecord("Invented for tests.").Allow(Rule.Custom<Everybody>()).StartableByPages().Public(new PublicLimits(10, 100, 1000, 1000), input => input.Text)

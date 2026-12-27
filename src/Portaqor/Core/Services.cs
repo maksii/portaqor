@@ -20,7 +20,17 @@ public interface IJobs
     Task CancelAsync(Guid jobId, CancellationToken cancellationToken);
 }
 
-/// <summary>Tells pages about changes. A message has at most 64 KB.</summary>
+/// <summary>How a registered message or broadcast reaches the pages of each recipient.</summary>
+public enum LiveDelivery
+{
+    /// <summary>Send the message to every authorized stream. This is the default.</summary>
+    AllTabs = 0,
+
+    /// <summary>Store the message for one active tab per signed-in recipient. An unacknowledged message may be delivered again.</summary>
+    OneActiveTab = 1,
+}
+
+/// <summary>Tells pages about changes. A message has at most 64 KB. The registration determines its <see cref="LiveDelivery"/>.</summary>
 public interface ILive
 {
     /// <summary>Active authorized subscriptions on scopes that opted in.</summary>
@@ -32,7 +42,7 @@ public interface ILive
     /// <summary>Sends a registered message to the pages that follow a scope.</summary>
     Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class;
 
-    /// <summary>Sends one registered message per signed-in stream matching any of the contacts or web roles on this call's sites.</summary>
+    /// <summary>Sends a registered message to signed-in contacts matching any listed ID or web role on this call's sites.</summary>
     Task SendAsync<TMessage>(LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         throw new NotSupportedException("This implementation cannot target an audience.");
 
@@ -48,11 +58,11 @@ public interface ILive
     Task SendToSelfAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         throw new NotSupportedException("This implementation cannot restrict a scoped message to its sender.");
 
-    /// <summary>Sends a registered broadcast to every authorized stream on the sites of this call, including visitor job streams.</summary>
+    /// <summary>Sends a registered broadcast on the sites of this call. Only <see cref="LiveDelivery.AllTabs"/> includes visitor job streams.</summary>
     Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         throw new NotSupportedException("This implementation cannot broadcast.");
 
-    /// <summary>Sends a registered message to all open pages of one contact.</summary>
+    /// <summary>Sends a registered message to one contact.</summary>
     Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken) where TMessage : class;
 }
 

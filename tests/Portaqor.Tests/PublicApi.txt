@@ -291,6 +291,9 @@ class Portaqor.ListJobContext : JobContext
     virtual IRecordList List { get; }
 sealed class Portaqor.LiveAudience
     new(IReadOnlyCollection<String>? roles = null, IReadOnlyCollection<Guid>? contacts = null)
+enum Portaqor.LiveDelivery
+    AllTabs = 0
+    OneActiveTab = 1
 enum Portaqor.Missed
     RunOnce = 1
     Skip = 0
@@ -348,7 +351,9 @@ sealed class Portaqor.PortaqorBuilder
     PortaqorBuilder Add<TModule>()
     PortaqorBuilder AdditionalInformation(String name, Int32 maxLength, String? pattern = null, Boolean mayContainIds = False)
     PortaqorBuilder Broadcast<TMessage>(String name)
+    PortaqorBuilder Broadcast<TMessage>(String name, LiveDelivery delivery)
     PortaqorBuilder DataverseToken(Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
+    PortaqorBuilder Message<TMessage>(String name, LiveDelivery delivery, String[] scopes)
     PortaqorBuilder Message<TMessage>(String name, String[] scopes)
     PortaqorBuilder Service(String name, ServiceSignIn signIn)
     PortaqorBuilder StampOriginator(String table, String? onCreate = null, String? onUpdate = null)
