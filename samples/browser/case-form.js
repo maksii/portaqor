@@ -3,7 +3,8 @@
   const panel = document.getElementById('case-editor');
   // Shared layouts can include the web file on other pages, or twice on this one.
   if (!panel || panel.hasAttribute('data-portaqor-mounted')) return;
-  const { api, caseId } = panel.dataset;
+  const { api } = panel.dataset;
+  const caseId = panel.dataset.caseId.toLowerCase();
   const client = Portaqor.createClient({ url: api, site: 'customers', clientId: 'portaqor' });
   panel.setAttribute('data-portaqor-mounted', '');
   const form = panel.querySelector('form');

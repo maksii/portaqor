@@ -56,7 +56,43 @@ async function follow(job, mine) {
     if (tab.getItem('report') === JSON.stringify([job.id, job.key])) tab.removeItem('report');
   });
 }
-element('report').addEventListener('click', (event) => once(event.currentTarget, async () => {
+
+const report = element('report'), forget = element('forget-report');
+const createLabel = report.textContent;
+
+// A lookup can race the start's commit. Keep this button for lookups until the visitor explicitly gives up.
+async function checkReport(mine) {
+  let pending = false, job, notice;
+  forget.disabled = true;
+  try {
+    job = await portaqor.resumeJob('report', () => { pending = true; });
+    if (pending) notice = 'Waiting for the previous report to start. Check again in a moment.';
+    else if (!job && !forget.hidden) notice = 'The previous report is no longer available.';
+  } catch (error) {
+    pending = error.code !== 'denied';
+    notice = pending ? 'Could not check the previous report. Try again.' : 'The previous report is no longer available.';
+  } finally {
+    forget.disabled = false;
+  }
+  forget.hidden = !pending;
+  report.textContent = pending ? 'Check previous report' : createLabel;
+  if (notice && mine === questions) answer(notice);
+  if (job) await follow(job, mine);
+}
+
+forget.addEventListener('click', () => {
+  portaqor.forgetJob('report');
+  forget.hidden = true;
+  report.textContent = createLabel;
+  report.focus();
+  answer('Forgot the request. The report may still run.');
+});
+
+report.addEventListener('click', () => once(report, async () => {
+  if (!forget.hidden) {
+    message.textContent = 'Checking the previous report…';
+    return checkReport(++questions);
+  }
   if (!form.reportValidity()) return;
   const mine = ++questions;
   message.textContent = 'Starting…';
@@ -65,16 +101,21 @@ element('report').addEventListener('click', (event) => once(event.currentTarget,
     // The key opens the job, so it stays in this tab and never goes into an address.
     if (!portaqor.resumeJob) inTab((tab) => tab.setItem('report', JSON.stringify([job.id, job.key])));
     await follow(job, mine);
-  } catch (error) { if (mine === questions) answer(reason(error)); }
+  } catch (error) {
+    if (mine === questions) answer(reason(error));
+    // Keep the rate-limit message and retry interval. Retrying the same input here reuses its key.
+    if (portaqor.resumeJob && error.code !== 'limited') await checkReport(mine);
+  }
 }));
 if (portaqor.resumeJob) {
-  const job = await portaqor.resumeJob('report');
-  if (job) follow(job, ++questions);
+  void once(report, () => checkReport(++questions));
 } else {
   const running = inTab((tab) => tab.getItem('report'));
   if (running) {
-    try { follow(portaqor.job(...JSON.parse(running)), ++questions); }
-    catch {
+    try {
+      const job = portaqor.job(...JSON.parse(running));
+      void once(report, () => follow(job, ++questions));
+    } catch {
       inTab((tab) => tab.removeItem('report'));
       answer('The previous report could not be reopened. Enter the details from your letter to check the status.');
     }

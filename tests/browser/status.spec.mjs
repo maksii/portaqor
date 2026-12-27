@@ -120,6 +120,46 @@ test('an unreadable report key leaves a visitor able to check the status again',
   await page.screenshot({ path: test.info().outputPath('no-match-320.png') });
 });
 
+test('a report still starting on reload can be checked again without a second start @every-browser', async ({ open }) => {
+  const page = await open(null, '/status');
+  // Lose the first response after dispatch. The tab stores the start key before invoking fetch.
+  await page.evaluate(async () => {
+    const { portaqor } = await import('/sample.js');
+    const sent = Promise.withResolvers();
+    window.fetch = () => { sent.resolve(); return new Promise(() => {}); };
+    void portaqor.startJob('case.report', { caseNumber: 'C-1006', postcode: '90106', captcha: 'person' }, { remember: 'report' });
+    await sent.promise;
+  });
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    window.starts = window.lookups = 0;
+    window.fetch = (url, options) => {
+      if (String(url).endsWith('/job-starts/case.report')) {
+        if (++window.lookups === 2) return Response.json({ code: 'unavailable' }, { status: 503, headers: { 'Retry-After': '60' } });
+        return new Response(null, { status: 204 });
+      }
+      if (String(url).endsWith('/jobs/case.report')) {
+        window.starts++;
+        return Response.json({ code: 'denied' }, { status: 403 });
+      }
+      return send(url, options);
+    };
+  });
+  await page.reload();
+  const report = page.locator('#report');
+  await expect(report).toHaveText('Check previous report');
+  await report.click();
+  await expect(page.locator('#message')).toContainText('Could not check the previous report');
+  await report.click();
+  await expect(page.locator('#message')).toContainText('Waiting for the previous report');
+  expect(await page.evaluate(() => [window.starts, window.lookups])).toEqual([0, 3]);
+  await page.getByRole('button', { name: 'Forget pending report' }).click();
+  await expect(report).toHaveText('Create a report');
+  await page.reload();
+  await expect(report).toBeEnabled();
+  expect(await page.evaluate(() => window.lookups)).toBe(0);
+});
+
 test('a report that ends late leaves the key of one that was started meanwhile', async ({ open }, testInfo) => {
   const [number, postcode] = caseOf(testInfo.project.name, [5, 6, 7, 8, 9]);
   const page = await open(null, '/status');

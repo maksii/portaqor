@@ -21,7 +21,8 @@ function edit(message: Message) {
 }
 
 /** Mount once per component and case. The parent owns the client and the unsaved draft. */
-export function mountCase(client: Client, caseId: string, editor: Editor) {
+export function mountCase(client: Client, recordId: string, editor: Editor) {
+  const caseId = recordId.toLowerCase();
   let ready = false;
   function endIfDenied(error: unknown) {
     if (view.signal.aborted) return true;

@@ -10,6 +10,7 @@ test('the board waits for a pending start, stops retrying on forget or unmount a
     window.lookups = window.starts = window.forgotten = 0;
     window.mountBoard = () => {
       const board = document.createElement('portaqor-case-board');
+      board.dataset.caseId = 'ABCDEF01-1234-1234-1234-1234567890AB';
       document.body.replaceChildren(board);
       board.connect({
         mount(topics, handlers) {
@@ -67,6 +68,7 @@ test('a refused comment rechecks case access before showing a draft again @every
   await page.addScriptTag({ path: fileURLToPath(new URL('../../samples/browser/case-board.js', import.meta.url)) });
   await page.evaluate(() => {
     const board = document.createElement('portaqor-case-board');
+    board.dataset.caseId = 'ABCDEF01-1234-1234-1234-1234567890AB';
     document.body.append(board);
     window.reads = 0;
     board.connect({

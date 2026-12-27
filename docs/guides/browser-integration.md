@@ -80,6 +80,9 @@ The form uses one client for its page. Each time it opens, it mounts a view and 
 handlers with `view.signal`. Closing the view also removes those handlers, so reopening the form
 doesn't add another submit handler.
 
+Use hyphenated case GUIDs without braces. The form, typed editor and board convert them to lowercase
+for record subscriptions. Custom scope keys remain case-sensitive.
+
 ## Typed JavaScript apps
 
 For a [Power Pages single-page application](https://learn.microsoft.com/power-pages/configure/create-code-sites)

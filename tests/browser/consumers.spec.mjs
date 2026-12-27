@@ -1,12 +1,12 @@
 // Run both samples as a customer would. Only the portal HTML and the files uploaded by its owner are fixtures.
 // Authentication, permissions, streams, operation results and writes go through Mirage and the two real hosts.
 import { execSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { accountId, orderId } from '../../samples/environment/mirage/model.mjs';
 import { changeSet, loadRows } from '../../samples/environment/tools.mjs';
+import { stageClient } from './consumer-client.mjs';
 import { rows, unique } from './data.mjs';
 import { backend, choose, expect, portals, signIn, test } from './pw.mjs';
 
@@ -19,9 +19,8 @@ test.beforeAll(async () => {
   try {
     const env = { ...process.env, PORTAQOR_BROWSER_EXAMPLES: folder, npm_config_offline: 'true' };
     delete env.FORCE_COLOR;
-    const cwd = path.join(root, 'src/client');
-    // run.mjs also supports a fresh checkout with just npm ci.
-    if (!existsSync(path.join(cwd, 'dist/types/index.d.ts'))) execSync('npm run build', { cwd, stdio: 'inherit', env });
+    const cwd = await stageClient(root, folder);
+    execSync('npm run build', { cwd, stdio: 'inherit', env });
     execSync('npm run pack:check', { cwd, stdio: 'inherit', env });
     for (const file of ['app.js', 'portaqor-client.classic.js', 'portaqor-browser.classic.js']) {
       scripts[file] = await readFile(path.join(folder, file), 'utf8');
@@ -41,7 +40,7 @@ test('one board combines parallel reads, chat, both notice policies and a checkl
   const gate = Promise.withResolvers(), erp = Promise.withResolvers();
   try {
     const body = (await sample('case-board.html')).replace('https://api.example.com', backend)
-      .replace('CASE_ID', caseId).replace('ORDER_ID', order);
+      .replace('CASE_ID', caseId.toUpperCase()).replace('ORDER_ID', order);
     const classic = await visit(open, 'ada', body);
     const board = page => page.locator('portaqor-case-board');
     const button = (page, name) => board(page).getByRole('button', { name, exact: true });
@@ -63,7 +62,7 @@ test('one board combines parallel reads, chat, both notice policies and a checkl
         const client = createClient({ url: '${backend}', site: 'customers', clientId: 'portaqor', jobStorage: () => sessionStorage });
         const main = document.querySelector('main');
         main.replaceChildren();
-        window.unmount = mountBoard(main, client, { caseId: '${caseId}', orderId: '${order}' }, alerts);
+        window.unmount = mountBoard(main, client, { caseId: '${caseId.toUpperCase()}', orderId: '${order}' }, alerts);
       `,
     }));
     const reads = new Set(), jobs = [], streams = [];
@@ -162,7 +161,8 @@ test('the packaged Power Pages script and typed app share case changes and relea
   const number = unique(), title = 'Filter ' + number;
   await loadRows('smp_case', [{ smp_caseid: caseId, smp_number: number, smp_title: title, smp_accountid: accountId(2) }]);
   try {
-    const html = (await sample('case-form.html')).replace('https://api.example.com', backend).replaceAll('CASE_ID', caseId);
+    // The portal can supply uppercase GUIDs. Record subscriptions always use lowercase keys.
+    const html = (await sample('case-form.html')).replace('https://api.example.com', backend).replaceAll('CASE_ID', caseId.toUpperCase());
     // A portal layout and a page can both include the same web file.
     const layout = '<script defer src="/case-form.js"></script>';
     const page = await visit(open, 'ada', html + layout);
@@ -213,7 +213,7 @@ test('the packaged Power Pages script and typed app share case changes and relea
       const client = createClient({ url: backend, site: 'customers', clientId: 'portaqor' });
       window.panels = Array.from({ length: 2 }, () => {
         const panel = { notices: [] };
-        panel.view = mountCase(client, caseId, {
+        panel.view = mountCase(client, caseId.toUpperCase(), {
           render: data => { panel.data = data; },
           edited: count => panel.notices.push(count),
           refreshFailed: error => { throw error; },

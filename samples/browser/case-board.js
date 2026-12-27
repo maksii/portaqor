@@ -26,7 +26,8 @@
 
     connect(client, alerts) {
       this.#view?.close();
-      const { caseId, orderId } = this.dataset;
+      const { orderId } = this.dataset;
+      const caseId = this.dataset.caseId.toLowerCase();
       const slot = 'checklist-' + caseId;
       const title = element('h2'), viewers = element('p'), price = element('p');
       const loading = element('p', 'Loading…'), message = element('p'), progress = element('p');
