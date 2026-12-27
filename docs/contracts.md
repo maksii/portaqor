@@ -1595,8 +1595,9 @@ For public visitors the random key itself distinguishes requests.
 | Failed or stopped after something could have changed | `outcome_unknown`. Nothing is repeated |
 | Had other content | `key_reused` |
 
-- For a contact, permission is checked before the stored result is given. For a visitor the rule and the bot check do
-  not run again.
+- Portaqor checks a contact's permission before returning a stored result. For public operations and
+  job starts it checks that the contact is still active. Neither contacts nor visitors have to pass
+  the public rule or bot check a second time.
 - On `outcome_unknown`, check the current record and original reference before deciding whether another write is safe.
 - `already_done` has the members of an error: `type`, `title` (`OK`), `status`, `code` and `reference`.
 
