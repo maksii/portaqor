@@ -28,7 +28,8 @@ builder.AddPortaqor(p =>
     p.Add<Notifications>();
 
     if (erp) Erp.RegisterService(p);
-    Background.Register(p, environments, caller => Has($"Portaqor:Callers:{caller}"));
+    Background.Register(p, environments, caller => Has($"Portaqor:Callers:{caller}"),
+        workforceOAuth: Has("Portaqor:Callers:workforce:Issuer"));
 
     if (Has($"Portaqor:Sites:{DeskModule.Site}") && Has($"Portaqor:AccessPaths:{DeskModule.ReadPath}")) DeskModule.Register(p);
     // The staff page, with the security roles of Portaqor:Admin:AdminRoleId and ViewerRoleId.

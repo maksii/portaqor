@@ -150,7 +150,7 @@ public sealed class DataverseActionTests(PostgresFixture postgres)
         Assert.Equal((0, 0), await world.CountAsync());
     }
 
-    private Task<RiftWorld> StartAsync() => RiftWorld.StartAsync(postgres, p => OrderReview.Register(p, ["customers"], _ => true),
+    private Task<RiftWorld> StartAsync() => RiftWorld.StartAsync(postgres, p => OrderReview.Register(p, ["customers"], name => name is "plugin" or "reviews"),
         new() { ["Portaqor:Callers:plugin:KeyHashes"] = Hash(PluginKey), ["Portaqor:Callers:reviews:KeyHashes"] = Hash(WebhookKey) }, runsJobs: true);
 
     private static string Hash(string key) => $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))}";
