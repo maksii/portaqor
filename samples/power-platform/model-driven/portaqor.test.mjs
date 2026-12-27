@@ -36,8 +36,8 @@ test('the form command posts just two GUIDs and displays the returned reference'
   assert.equal(await requestReview(form('{' + order.toUpperCase() + '}')), 'W41T-0001');
   const [request] = requests;
   assert.deepEqual(Object.keys(request), ['OrderId', 'RequestId']);
-  assert.equal(request.OrderId, order);
-  assert.match(request.RequestId, /^[\da-f-]{36}$/);
+  assert.equal(request.OrderId.guid, order);
+  assert.match(request.RequestId.guid, /^[\da-f-]{36}$/);
   const guid = { typeName: 'Edm.Guid', structuralProperty: 1 };
   assert.deepEqual(structuredClone(request.getMetadata()), {
     operationName: 'smp_SubmitReview', operationType: 0, boundParameter: null,
@@ -58,13 +58,13 @@ test('double clicks and repeated script loads share one request per order until 
   const other = requestReview(form(another));
   await opened;
   const third = requestReview(form());
-  assert.deepEqual(requests.map(r => r.OrderId), [order, another]);
-  assert.notEqual(requests[0].RequestId, requests[1].RequestId);
+  assert.deepEqual(requests.map(r => r.OrderId.guid), [order, another]);
+  assert.notEqual(requests[0].RequestId.guid, requests[1].RequestId.guid);
   close();
   await Promise.all([first, second, third, other]);
   assert.equal(dialogs.length, 2);
   await requestReview(form());
-  assert.notEqual(requests[0].RequestId, requests[2].RequestId);
+  assert.notEqual(requests[0].RequestId.guid, requests[2].RequestId.guid);
 });
 
 test('a blocked storage API and a lost success dialog leave the in-memory request ID usable', async () => {
@@ -77,7 +77,7 @@ test('a blocked storage API and a lost success dialog leave the in-memory reques
   await assert.rejects(requestReview(form()), /dismissed/);
   page.Xrm.Navigation.openAlertDialog = async () => {};
   assert.equal(await requestReview(form()), 'W41T-0001');
-  assert.equal(requests[0].RequestId, requests[1].RequestId);
+  assert.equal(requests[0].RequestId.guid, requests[1].RequestId.guid);
 });
 
 test('only an explicit retry resends an unconfirmed request, keeping its ID until accepted', async () => {
@@ -98,11 +98,11 @@ test('only an explicit retry resends an unconfirmed request, keeping its ID unti
     assert.equal(await requestReview(form()), undefined);
     assert.equal(requests.length, i);
     assert.match(dialogs.at(-1), /unconfirmed/);
-    assert.ok(dialogs.at(-1).includes(requests[0].RequestId));
+    assert.ok(dialogs.at(-1).includes(requests[0].RequestId.guid));
     assert.doesNotMatch(dialogs.at(-1), /private/);
   }
   assert.equal(await requestReview(form()), 'W41T-0001');
-  assert.equal(new Set(requests.map(r => r.RequestId)).size, 1);
+  assert.equal(new Set(requests.map(r => r.RequestId.guid)).size, 1);
 });
 
 test('a same-tab reload after a timeout preserves the request only for this organization, user and order', async () => {
@@ -118,7 +118,7 @@ test('a same-tab reload after a timeout preserves the request only for this orga
     }) };
     await app.requestReview(form(id));
     assert.deepEqual(Object.keys(app.requests[0]), ['OrderId', 'RequestId']);
-    return app.requests[0].RequestId;
+    return app.requests[0].RequestId.guid;
   }
   const original = await submit(order, another, order, true);
   assert.deepEqual([...cache.values()], [original]);
@@ -148,6 +148,8 @@ test('custom actions support required primitives and no-content responses', asyn
   const { requests, defineAction } = load(() => ({ ok: true, status: 204 }));
   const send = defineAction('smp_RequestReview', { OrderId: 'Guid', RequestId: 'Guid' });
   assert.equal(await send({ OrderId: order, RequestId: another }), undefined);
+  // Xrm.WebApi.online.execute serializes the guid member of each Edm.Guid parameter.
+  assert.deepEqual(structuredClone(requests[0]), { OrderId: { guid: order }, RequestId: { guid: another } });
   const update = defineAction('smp_Update', { Label: 'String', Ready: 'Boolean', Count: 'Int32' });
   const input = { Label: '', Ready: false, Count: 0 };
   await update(input);

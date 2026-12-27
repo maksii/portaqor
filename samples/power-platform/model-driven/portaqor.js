@@ -42,7 +42,8 @@
       for (const [name, type] of fields) {
         const value = Object.hasOwn(input, name) ? types[type](input[name]) : undefined;
         if (value === undefined) throw new TypeError('Invalid action parameter ' + name + '.');
-        request[name] = value;
+        // Xrm reads the guid member for Edm.Guid. Passing the string directly sends "undefined".
+        request[name] = type === 'Guid' ? { guid: value } : value;
       }
 
       const xrm = globalThis.Xrm;
