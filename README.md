@@ -74,7 +74,7 @@ and [connect your service](docs/guides/installation.md) to Dataverse and Postgre
 
 ## Releases and support
 
-This source targets <!--version-->1.1.0-rc.2.dev<!--/-->. A `.dev` suffix identifies an unreleased build.
+This source targets <!--version-->1.1.0<!--/-->.
 [Download the latest stable release](https://github.com/maksii/portaqor/releases/latest) or read the [changelog](CHANGELOG.md).
 
 [Report a bug](https://github.com/maksii/portaqor/issues/new) · [Report a vulnerability privately](SECURITY.md) ·

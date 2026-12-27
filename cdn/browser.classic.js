@@ -1,5 +1,5 @@
 /*!
- * @portaqor/client 1.1.0-rc.2.dev
+ * @portaqor/client 1.1.0
  *
  * MIT License
  *

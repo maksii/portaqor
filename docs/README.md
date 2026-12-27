@@ -11,7 +11,7 @@ credentials stay on the server.
 
 [Try it locally](guides/try.md) [Connect your portal](guides/installation.md)
 
-[Version <!--version-->1.1.0-rc.2.dev<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE)
+[Version <!--version-->1.1.0<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE)
 
 <!--/home-->
 

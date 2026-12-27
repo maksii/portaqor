@@ -24,7 +24,7 @@ client. Keep this terminal open for step 3 so that `WORK`, `REPO` and `VERSION` 
 export REPO="$(pwd -P)"
 mkdir ../workshop && cd -P ../workshop &&
 export WORK="$PWD" &&
-export VERSION=1.1.0-rc.2.dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
+export VERSION=1.1.0-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
 dotnet pack "$REPO/src/Portaqor/Portaqor.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 dotnet pack "$REPO/src/Portaqor.Admin/Portaqor.Admin.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 (cd "$REPO/src/client" && npm ci && npm run build)

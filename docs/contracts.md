@@ -1559,7 +1559,7 @@ POST /v1/customers/operations/case.update HTTP/1.1
 Host: api.example.com
 Origin: https://portal.example.com
 Authorization: Bearer <portal token>
-Portaqor-Client: 1.1.0-rc.2
+Portaqor-Client: 1.1.0
 Idempotency-Key: 5f0d8c1e-2b7a-4c93-a6e1-9d3b7f2c8a40
 Content-Type: application/json
 

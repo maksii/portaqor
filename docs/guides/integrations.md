@@ -85,10 +85,10 @@ host that accepts or processes these events.
 | --- | --- |
 | 1.0.0 | Generic events, Dataverse row webhooks and the optional `flow` caller for case notes |
 | 1.1.0-rc.2 | Adds table-specific webhooks, unbound actions and the optional `plugin` and `reviews` callers. The review handler queues its job with `context.Jobs.StartAsync` inside a saved step |
-| [Unreleased source](../../CHANGELOG.md) | Adds `EventBuilder.Starts`, `Rule.Callers` and `LiveAudience`, plus the `orderflow`, `flowapp` and `warehouse` notification examples |
+| [1.1.0](../../CHANGELOG.md) | Adds `EventBuilder.Starts`, `Rule.Callers` and `LiveAudience`, plus the `orderflow`, `flowapp` and `warehouse` notification examples |
 
 Before upgrading an existing review integration, pause both senders and
-[drain the queued events](upgrade.md#incoming-events). This checkout changes the review registrations
+[drain the queued events](upgrade.md#incoming-events). Version 1.1.0 changes the review registrations
 from `Handle` to `Starts`. A worker denies a pending event if its registered job destination changes.
 
 | Sender | Registration | Sample |
@@ -234,7 +234,7 @@ The worker writes a comment and tells authorized pages to refresh.
 
 ### Order changes
 
-The [order alert sample](../../samples/Sample.Host/Integration/OrderAlerts.cs) in the unreleased source lets three systems start
+The [order alert sample](../../samples/Sample.Host/Integration/OrderAlerts.cs) lets three systems start
 the same job. Configure just the callers you need on the sample host. Each has a separate credential.
 
 | Sender | Address | Sign-in and event ID |

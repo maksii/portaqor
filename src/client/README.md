@@ -11,7 +11,7 @@ The following steps use the package files.
 
 1. Use the module in `package/dist/` from the [release archive](https://github.com/maksii/portaqor/releases).
    Use its actual filename in the examples below. For this checkout, `npm ci && npm run build` produces
-   `dist/portaqor-client-1.1.0-rc.2.dev.js`.
+   `dist/portaqor-client-1.1.0.js`.
 2. Add it to the site as a [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files). Dataverse blocks
    `.js` attachments by default:
    [allow them](https://learn.microsoft.com/en-us/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
@@ -22,10 +22,10 @@ The following steps use the package files.
 
 | File | Use |
 | --- | --- |
-| `portaqor-client-1.1.0-rc.2.dev.js` | ES module: `import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js'` |
-| `portaqor-client-1.1.0-rc.2.dev.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
-| `portaqor-client-1.1.0-rc.2.dev.browser.js` | Optional module for [browser notifications](#browser-notifications) |
-| `portaqor-client-1.1.0-rc.2.dev.browser.classic.js` | Optional classic script with the same functions on `PortaqorBrowser` |
+| `portaqor-client-1.1.0.js` | ES module: `import { createClient } from '/portaqor-client-1.1.0.js'` |
+| `portaqor-client-1.1.0.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
+| `portaqor-client-1.1.0.browser.js` | Optional module for [browser notifications](#browser-notifications) |
+| `portaqor-client-1.1.0.browser.classic.js` | Optional classic script with the same functions on `PortaqorBrowser` |
 | `types/` | TypeScript declarations |
 
 Load the classic script once. It leaves an existing `Portaqor` binding alone, including one created by
@@ -35,9 +35,8 @@ in the browser when the app starts, outside the component render loop.
 
 When upgrading from 1.0.0, keep the 1.0 client until all API instances run 1.1. Portaqor 1.1 accepts both 1.0 and
 1.1 clients. Upload the new script under a new URL and keep the old URL available while cached pages still use it.
-Use client 1.1 for message-only subscriptions and the `onMessage` option of `job.finished`.
-The 1.0.0 and 1.1.0-rc.2 downloads predate `mount`, named job recovery and `tokenProvider`.
-Use the [matching build](../../docs/guides/browser-integration.md#get-the-matching-client) for those features.
+Use [client 1.1.0 or later](../../docs/guides/browser-integration.md#get-the-matching-client) for message-only
+subscriptions, the `onMessage` option of `job.finished`, `mount`, named job recovery and `tokenProvider`.
 
 ## Sign in from a host app
 
@@ -132,7 +131,7 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
   <p id="message" role="status"></p>
 </form>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
+  import { createClient } from '/portaqor-client-1.1.0.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const form = document.getElementById('case-form');
@@ -206,7 +205,7 @@ pages start a `case.import` job that takes a CSV file and an empty input object.
 <progress id="bar" max="100" value="0" aria-label="Progress of the import"></progress>
 <p id="step" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
+  import { createClient } from '/portaqor-client-1.1.0.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const [rows, start, stop, bar, step] = ['rows', 'import', 'stop', 'bar', 'step'].map(id => document.getElementById(id));
@@ -328,7 +327,7 @@ For the [sample host](../../samples/Sample.Host/Cases/CaseModule.cs), use
 <h2 id="title"></h2>
 <p id="mode" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
+  import { createClient } from '/portaqor-client-1.1.0.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const caseId = new URLSearchParams(location.search).get('id');
@@ -431,8 +430,8 @@ for a working example.
 
 ## Browser notifications
 
-Use the optional browser helper on an HTTPS page with an existing signed-in client. The
-1.0.0 and 1.1.0-rc.2 releases predate this helper. The core works on its own. Loading either
+Use the optional browser helper from 1.1.0 or later on an HTTPS page with an existing signed-in client.
+The core works on its own. Loading either
 format of the helper leaves permission, service workers and app badges alone.
 
 On a classic page load the [two classic scripts](../../docs/guides/browser-integration.md#cdn-or-self-hosting)
@@ -544,7 +543,7 @@ tells pages following the case when its files change. Each page reads the list w
 <p id="list-error" aria-live="polite"></p>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient, saveFile } from '/portaqor-client-1.1.0-rc.2.dev.js';
+  import { createClient, saveFile } from '/portaqor-client-1.1.0.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const recordId = new URLSearchParams(location.search).get('id');
@@ -619,7 +618,7 @@ with `textContent`. Replace `case.close` and its input below with a write operat
 <button id="close-case">Close the case</button>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
+  import { createClient } from '/portaqor-client-1.1.0.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const caseId = new URLSearchParams(location.search).get('id');
@@ -669,7 +668,7 @@ with `textContent`. Replace `case.close` and its input below with a write operat
 <button id="show">Show my cases</button>
 <p id="message" role="status"></p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.0-rc.2.dev.js';
+  import { createClient } from '/portaqor-client-1.1.0.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const message = document.getElementById('message');

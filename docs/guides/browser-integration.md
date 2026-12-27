@@ -8,8 +8,8 @@ the editor, what to render and what happens to an unsaved draft.
 
 ## Get the matching client
 
-These examples need `client.mount` and the matching sample host. The 1.0.0 and 1.1.0-rc.2 downloads
-predate them. Build the client and host from the same checkout. Run these commands in Bash from the repository root.
+Use Portaqor 1.1.0 or later for `client.mount` and the matching sample host. Build the client and host
+from the same checkout. Run these commands in Bash from the repository root.
 
 ```bash
 repo="$(pwd -P)"

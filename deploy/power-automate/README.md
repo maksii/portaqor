@@ -4,7 +4,7 @@ Use the [custom connector definition](portaqor.swagger.json) to send [incoming c
 to your service. Create the cloud flow in Power Automate.
 
 Choose a registration before importing the connector. The order alert routes require the
-[unreleased sample host](../../docs/guides/integrations.md#choose-an-incoming-event). In the 1.0.0 and
+[1.1.0 sample host](../../docs/guides/integrations.md#choose-an-incoming-event) or later. In the 1.0.0 and
 1.1.0-rc.2 sample hosts, the `flow` caller accepts only `case.note`. Their connector's `order.changed`
 example requires a separate registration in your own backend.
 

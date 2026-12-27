@@ -31,6 +31,14 @@ public sealed partial class MigrationTests
             // v1.1.0-rc.2
             ("0004_audit_job_index.sql", "85D9DFFE1260979932310D56E7ECFE406BC685CF7B3711A38D5078FAAF570129"),
             ("0005_job_resubmission.sql", "05D0F897C1F2547C011E39DBE491B69CF05C66D6094A3A0D4A02F16BBA9D2CAF"),
+            // v1.1.0
+            ("0006_live_presence.sql", "360DC1741C8945C0F625A26B20FE08E8AF79152996C80481FF78E7F5ADE554C6"),
+            ("0007_live_presence_index.sql", "076D89F9EB6118423FF0D95010CDC18FBE492D806B842A7B8E8E76E83769FBC2"),
+            ("0008_notifications.sql", "36EF925039C6C3AA4B95B468E9B15F8E129EC900788EF6ED3088946A8D87CD31"),
+            ("0009_notification_expiry.sql", "460558476511CA4C6917ABFAAC998DE8A3EA293947282AC3D947F5B5137F2B7A"),
+            ("0010_notification_lookup.sql", "F27CC83087CB23389EAE1505A7BB46A38730F7B0AFEBF4B3A031176A7175CE4D"),
+            ("0011_notification_receipt_contact.sql", "CB0D6A2AB943FA3AEB47ED961009249E351E7DD2444E7E128D6F5F495F36232E"),
+            ("0012_notifications_by_audience.sql", "B8D14FE5D20624D0576670573B62ECD8BA6800C78EAEE6B223D91AFDF0C0A9D1"),
         ];
 
         Assert.Equal(released, Migration.All.Take(released.Length).Select(migration => (migration.Name, Convert.ToHexString(migration.Checksum))));

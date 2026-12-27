@@ -1,12 +1,24 @@
 # Change log
 
-## [Unreleased]
+## [1.1.0]
 
+### Upgrading from 1.0.0
+
+Back up the database and [apply migrations 0004 through 0012](docs/guides/upgrade.md) before replacing
+hosts. [Drain version 1 webhook jobs](docs/guides/upgrade.md#incoming-events) with the original workers.
+If the sample host receives Power Automate notes, [prepare the comment key](deploy/power-automate/README.md#the-sample-comment-key)
+before starting a new worker. Keep the 1.0 client until all API hosts run 1.1. Use the updated contact
+export and erasure tools after enabling audience targeting, presence or notifications, including during rollback.
+
+### Changes
+
+- Verify portal identity in your own routes and use portal permission checks in custom rules.
+- Receive unbound Dataverse custom API calls, set scheduling deadlines and let staff retry or resubmit jobs.
 - See traffic, errors, connections and job queues on the [staff dashboard](docs/guides/operations.md#read-the-dashboard).
 - Choose [jsDelivr or self-hosting](docs/guides/browser-integration.md#cdn-or-self-hosting) for both browser formats.
   Add [native notifications](src/client/README.md#browser-notifications), click handling and app badges with an optional helper.
 - Choose `LiveDelivery.OneActiveTab` per message or broadcast for signed-in delivery across browsers.
-  The default remains `AllTabs`. Apply migrations 0008 through 0012 and upgrade every host, privacy
+  The default remains `AllTabs`. Upgrade every host, privacy
   tool and participating client before enabling the new mode. Review [delivery and retries](docs/guides/live-updates.md).
 - Combine independent actions, presence, comments and alerts on a [case board](docs/guides/browser-integration.md#combine-independent-features-on-one-page).
   Recover the ID of an accepted named job after a reload interrupts its start response.
@@ -17,8 +29,6 @@
   refresh on reconnect and duplicate handling. Signed-in jobs can resume from a caller-supplied store.
 - Map authenticated [incoming events](docs/guides/integrations.md) to jobs and restrict jobs to named callers.
   Queued work keeps its original site limits. Review job, caller and schedule registrations before upgrading.
-- Apply migrations 0006 and 0007 before starting the new hosts. Use the updated contact export and erasure
-  tools after enabling audience targeting or presence, including during rollback.
 - Access checks refuse ambiguous web roles and prevent evaluators from writing or requesting application
   tokens. See [permissions](docs/guides/permissions.md) for audited writes after approval.
 - Test rolling upgrades and rollback against the published 1.0.0 host and client in CI.

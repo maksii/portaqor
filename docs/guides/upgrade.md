@@ -34,8 +34,8 @@ With at least two instances, you can keep serving requests during a rolling upgr
    ```bash
    cd -P . &&
    git -C portaqor fetch --tags &&
-   git -C portaqor checkout v1.1.0-rc.2 &&       # the release that you upgrade to
-   version=1.1.0-rc.2.dev.g$(git -C portaqor rev-parse --short HEAD) &&
+   git -C portaqor checkout v1.1.0 &&       # the release that you upgrade to
+   version=1.1.0-dev.g$(git -C portaqor rev-parse --short HEAD) &&
    dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
    dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
    (cd portaqor/src/client && npm ci && npm run build) &&
@@ -79,9 +79,8 @@ With at least two instances, you can keep serving requests during a rolling upgr
 
 ## Check compatibility
 
-The checks below include changes in the [unreleased source](../../CHANGELOG.md). The release commands
-above use the latest documented release. When building a different commit, use the browser filename
-from that checkout's `src/client/dist`.
+Review these changes before [upgrading to 1.1.0](../../CHANGELOG.md). When building a different commit,
+use the browser filename from that checkout's `src/client/dist`.
 
 - Migration 0006 adds a transient table for [form presence](presence.md). Migration 0007 builds its expiry
   index concurrently. Run the upgrade before starting these hosts.
