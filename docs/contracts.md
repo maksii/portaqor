@@ -733,7 +733,9 @@ handler.
 - `ReportAsync` stores progress at most once a second: percent, a text, and up to 4 KB of data.
 - `PartlySucceeded(failures)` ends the job as `partly_succeeded`.
 - `context.File` is the job's file, deleted when the job ends.
-- Access is checked before every attempt and every 30 seconds. A public job's rule runs only at the start.
+- Access is checked before every attempt and every 30 seconds. A public job started by a contact or
+  visitor checks its rule only at the start because a challenge answer may work just once.
+  Incoming callers and schedules still undergo the regular checks for the same job.
   If a contact started it, the contact must remain active. If the job targets a row, the original row
   must still exist. A changed registration or input conversion cannot redirect the job to another row.
 

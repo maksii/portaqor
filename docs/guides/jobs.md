@@ -136,9 +136,10 @@ Portaqor stores the message and any child jobs started in the same step together
 A retry skips a saved step. A new scheduled occurrence or a manual run can send a new notice.
 
 For jobs started by [incoming events](integrations.md) or schedules, the job's first site must still
-belong to the caller or schedule. Each attempt uses only sites allowed both when the job was queued
+belong to the caller or schedule. Updated workers use only sites allowed both when the job was queued
 and by the current registrations. A child job can narrow that set with `OnSites`. Jobs stored before
-Portaqor recorded their sites use the current registrations.
+Portaqor recorded their sites use the current registrations. Older workers ignore the saved sites,
+so finish the [upgrade](upgrade.md) before relying on these restrictions.
 
 ## Write a safe handler
 
@@ -184,9 +185,16 @@ host from requeuing an original that already has a replacement.
 A signed-out visitor needs the [job key](../contracts.md#http-api) to open the job. By default the key expires
 one day after the job ends. Keep it out of URLs and logs.
 
-The public rule runs only when the job starts. After that, `context.List` on a public `OnList` job returns
-no rows and raises no error. Use `OnRecord` or filter every row yourself if you use `context.AsApplication`,
-which bypasses the contact's permissions.
+When a visitor or signed-in contact starts a public job, Portaqor checks the public rule only once.
+The contact must stay active. On these jobs, `context.List` returns no rows and raises no error.
+Use `OnRecord` or filter every row yourself if you use `context.AsApplication`, which bypasses the
+contact's permissions. When a system or schedule starts the same job, the worker checks its rule
+before every attempt and while the job runs.
+
+Use a new job name when adding or removing `Public`. Keep the old registration until those jobs
+finish and their results are no longer needed. Updated workers and APIs reject a visitor's job if
+the registration no longer accepts visitors. For contact jobs they compare the saved `Public`
+setting with the current one. Older contact jobs have no saved setting and use the current registration.
 
 ## Limits
 

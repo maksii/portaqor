@@ -133,7 +133,8 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
 
     private bool CanResubmit(AdminRow job) =>
         job.Text("state") is "succeeded" or "failed" && job.Text("originator_kind") == "contact" && job.Id("contact_id") is not null && !job.Is("is_public")
-        && job.Number("input_bytes") is not null && registrations.Jobs.TryGetValue(job.Text("job_type")!, out var definition) && definition.Resubmittable
+        && !job.Is("public_start") && job.Number("input_bytes") is not null
+        && registrations.Jobs.TryGetValue(job.Text("job_type")!, out var definition) && definition.Resubmittable
         && (job.Text("record_table") is null) == (job.Id("record_id") is null)
         && definition.MatchesTarget(job.Id("record_id") is { } id ? new RowReference(job.Text("record_table")!, id) : null)
         && definition.Version == job.Number("job_version") && definition.File is null && definition.Public is null

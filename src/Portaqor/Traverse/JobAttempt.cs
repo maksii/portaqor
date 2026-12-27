@@ -274,6 +274,8 @@ internal sealed partial class JobAttempt : IDisposable
     {
         // The registration can have changed since the start. What does not exist on a site has no rule there.
         if (!definition.Sites.Contains(_site)) throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} is not registered on {_site.Name}.");
+        if (!definition.MatchesPublicStart(call.Originator.Kind, _job.Context.PublicStart))
+            throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} changed its Public setting.");
         var input = definition.ReadStored(_job.Version, _job.Input, call.Services);
         call.Input = input;
         // A replacement must not reuse the decision cached before staff queued it.

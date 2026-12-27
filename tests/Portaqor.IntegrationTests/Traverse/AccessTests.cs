@@ -374,12 +374,119 @@ public sealed class AccessTests(PostgresFixture postgres)
             Assert.Equal("succeeded", await lab.StateAsync(ofVisitor));
         });
         Assert.Equal(3, attempts);
+        var active = await instance.StartJobAsync("form", new Note(""), Ben);
+        await lab.WaitForAsync(active, "succeeded");
         Assert.DoesNotContain(lab.Access.Asked, question => question.Rule.StartsWith("custom", StringComparison.Ordinal));
 
         // A contact who used it must still be active.
         lab.Access.Inactive[Ada] = true;
         var ofContact = await instance.StartJobAsync("form", new Note(""), Ada);
         await lab.WaitForAsync(ofContact, "denied");
+    }
+
+    [Fact]
+    public async Task A_schedule_checks_the_custom_rule_even_when_the_job_also_accepts_visitors()
+    {
+        var handled = false;
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            var service = Rule.All(Rule.Systems(), Rule.Custom<Evaluator>());
+            p.Job<Note, Answer>("form").WithoutRecord("test").Allow(Rule.Any(service, Rule.Custom<QueueTests.Evaluator>()))
+                .StartableByPages().Public(new PublicLimits(64, 30, 10, 10), input => input.Text).Handle((_, _, _) =>
+                {
+                    handled = true;
+                    return Task.FromResult(new Answer(""));
+                });
+            p.Schedule("annual", "0 0 1 1 *", "UTC").OnSites("customers").Starts("form", new Note("annual"));
+        });
+        lab.Access.Custom = _ => false;
+        var instance = await lab.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        var work = instance.Units.Begin();
+        var job = ((IJobControl)instance.Services.GetService(typeof(IJobControl))!).RunSchedule(work, "annual");
+        await work.CommitAsync(JobLab.Token);
+
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE id = $1 AND finished_at IS NOT NULL", job)));
+        Assert.Equal("denied", await lab.StateAsync(job));
+        Assert.False(handled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_caller_can_lose_access_to_a_public_job_before_or_during_the_attempt(bool before)
+    {
+        var started = new TaskCompletionSource();
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            JobCaller.Register(p, "billing", "customers");
+            p.Job<Note, Answer>("form").WithoutRecord("test").Allow(Rule.Custom<Evaluator>())
+                .StartableByPages().Public(new PublicLimits(64, 30, 10, 10), input => input.Text).Handle(async (_, _, stop) =>
+                {
+                    started.SetResult();
+                    if (!before) await Task.Delay(TimeSpan.FromSeconds(5), stop);
+                    return new Answer("");
+                });
+        });
+        var instance = lab.Add(new JobInstanceOptions { Settings = JobCaller.Settings("billing") });
+        var call = instance.Call(originator: new Originator(OriginatorKind.System, Name: "billing"));
+        var job = await call.Jobs.StartAsync("form", new Note("review"), JobLab.Token);
+        lab.Access.Custom = _ => !before && !started.Task.IsCompleted;
+        await instance.StartAsync();
+
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE id = $1 AND finished_at IS NOT NULL", job)));
+        Assert.Equal("denied", await lab.StateAsync(job));
+        Assert.Equal(!before, started.Task.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task Changing_public_access_does_not_transfer_an_existing_job(bool wasPublic, bool visitor)
+    {
+        static Action<PortaqorBuilder> Register(bool isPublic) => p =>
+        {
+            var form = p.Job<Note, Answer>("form").WithoutRecord("test").Allow(Rule.Custom<Evaluator>()).StartableByPages().Input<Note>("go");
+            if (isPublic) form.Public(new PublicLimits(64, 30, 10, 10), input => input.Text);
+            form.Handle((_, _, _) => Task.FromResult(new Answer("done")));
+        };
+
+        await using var lab = await JobLab.CreateAsync(postgres, Register(wasPublic));
+        var old = lab.Add();
+        var key = RandomNumberGenerator.GetBytes(32);
+        CallState Caller(JobInstance instance) => visitor ? instance.Call(key: key) : instance.Call(Ada);
+        var job = await old.StartJobAsync("form", new Note("application"), Caller(old));
+        Assert.Equal("yes yes yes", await AskAllAsync(old, Caller(old), job, "go"));
+        var current = lab.Add(new JobInstanceOptions { Register = Register(!wasPublic) });
+        var call = Caller(current);
+        Assert.Equal("Denied Denied Denied", await AskAllAsync(current, call, job, "go"));
+        var access = Get<JobAccess>(current);
+        if (visitor) await Assert.ThrowsAsync<PortaqorException>(() => access.RequireKeyAsync(call, job, JobLab.Token));
+        else Assert.Empty(await access.ListAsync(call, TimeSpan.Zero, JobLab.Token));
+        Assert.Equal(ScopeAnswer.Refused, Assert.Single(await access.DecideManyAsync(call, [job], TimeSpan.Zero, JobLab.Token)).Answer);
+        await current.StartAsync();
+        await lab.WaitForAsync(job, "denied");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Older_contact_jobs_keep_the_current_registration_when_the_public_flag_is_absent(bool isPublic)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            var form = p.Job<Note, Answer>("form").WithoutRecord("test").Allow(Rule.Custom<Evaluator>()).StartableByPages();
+            if (isPublic) form.Public(new PublicLimits(64, 30, 10, 10), input => input.Text);
+            form.Handle((_, _, _) => Task.FromResult(new Answer("done")));
+        });
+        var instance = lab.Add();
+        var job = await instance.StartJobAsync("form", new Note("application"), Ada);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET context = context - 'publicStart' WHERE id = $1", job);
+        lab.Access.Custom = _ => false;
+        Assert.Equal(isPublic ? "yes" : "Denied", await AskAsync(instance, instance.Call(Ada), job, JobAction.Watch));
+        await instance.StartAsync();
+        await lab.WaitForAsync(job, isPublic ? "succeeded" : "denied");
     }
 
     [Theory]

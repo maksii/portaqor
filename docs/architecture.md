@@ -72,8 +72,9 @@ A [job](guides/jobs.md) runs after the page closes. PostgreSQL saves it in the t
 request result. If a worker stops, another can take over once the lease expires, after about a minute.
 
 A worker can run the handler more than once. Save changes in named steps so a retry skips completed work.
-Portaqor checks access before each attempt and about every 30 seconds during execution. For public jobs,
-the public rule runs only at the start.
+Portaqor checks access before each attempt and about every 30 seconds during execution. When a visitor
+or contact starts a public job, its one-use challenge runs only at the start. Schedules and incoming
+callers still undergo the regular checks.
 
 - [Schedules](guides/jobs.md#schedule-a-job) queue at most one job per due time. A handler can read that
   time, the number of earlier runs skipped and whether staff started the job manually.

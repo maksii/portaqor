@@ -138,7 +138,10 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{id}/retry", new { revision = 1 })).Status);
         Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", id));
         await site.Source.ExecuteAsync("UPDATE portaqor.job SET finished_at = now() WHERE id = $1", id);
-        Assert.Contains("Retry failed job", (await browser.OpenAsync($"/admin/jobs/{id}")).Text, StringComparison.Ordinal);
+        var active = (await browser.OpenAsync($"/admin/jobs/{id}")).Text;
+        Assert.Contains("Retry failed job", active, StringComparison.Ordinal);
+        Assert.DoesNotContain("Resubmit as new job", active, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{id}/resubmit", new { revision = 1 })).Status);
         Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{id}/retry", new { revision = 1 })).Status);
     }
 
@@ -179,6 +182,30 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.Conflict, (await retry).Status);
         Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", id));
         Assert.Equal("failed", (await site.Source.AuditAsync("job.retry")).Outcome);
+    }
+
+    [Fact]
+    public async Task Resubmission_remembers_a_public_start_by_a_signed_in_contact_after_the_job_becomes_private()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var id = StoredWorld.Succeeded;
+        var page = $"/admin/jobs/{id}";
+        var action = $"/admin/api/jobs/{id}/resubmit";
+        const string start = "UPDATE portaqor.job SET context = jsonb_build_object('information', '{}'::jsonb, 'publicStart', $2) WHERE id = $1";
+
+        // Legacy contact jobs have no marker and remain eligible.
+        Assert.Contains("Resubmit as new job", (await browser.OpenAsync(page)).Text, StringComparison.Ordinal);
+        await site.Source.ExecuteAsync(start, id, true);
+        var original = (await browser.OpenAsync(page)).Text;
+        Assert.DoesNotContain("Resubmit as new job", original, StringComparison.Ordinal);
+        Assert.DoesNotContain("Resubmitting repeats every step", original, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync(action, new { revision = 1 })).Status);
+
+        await site.Source.ExecuteAsync(start, id, false);
+        Assert.Contains("Resubmit as new job", (await browser.OpenAsync(page)).Text, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync(action, new { revision = 1 })).Status);
     }
 
     [Fact]

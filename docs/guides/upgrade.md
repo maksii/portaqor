@@ -109,6 +109,8 @@ from that checkout's `src/client/dist`.
   Keep caller, schedule and job site lists unchanged until older workers are retired. Drain pending work
   before broadening a registration. Older work has no snapshot of the original sites, and older workers
   ignore snapshots on new jobs. Use a new job name or version if both policies must run at once.
+  Drain contact jobs before adding or removing `Public`. Older contact jobs do not record which
+  policy was in force. New workers reject attempts to change the recorded policy on queued work.
   For scheduled record jobs, provide a record ID selector and a rule that allows schedules.
 
 New workers resume version 1 [catch-up jobs](integrations.md#catch-up) from their saved steps. New catch-ups

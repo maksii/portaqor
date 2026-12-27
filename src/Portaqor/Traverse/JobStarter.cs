@@ -45,6 +45,7 @@ internal sealed class JobStarter(IDatabase database, PortaqorSettings settings) 
         if (start.CheckLimit) AddLimit(work, site, originator);
         var context = new StoredContext(start.Information, start.EventId)
         {
+            PublicStart = start.PublicStart,
             EventJob = start.EventJob,
             ScheduleChild = originator.Kind == OriginatorKind.Schedule,
             Sites = originator.Kind is OriginatorKind.System or OriginatorKind.Schedule ? [.. start.Sites.Select(item => item.Name)] : null,

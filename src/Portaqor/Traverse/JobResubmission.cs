@@ -14,6 +14,7 @@ internal sealed class JobResubmission(
     private const string Eligible = """
         id = $1 AND revision = $2 AND state IN ('succeeded', 'failed') AND resubmitted_as IS NULL
         AND originator_kind = 'contact' AND contact_id IS NOT NULL AND NOT is_public AND file_id IS NULL
+        AND (context->>'publicStart')::boolean IS NOT TRUE
         AND input IS NOT NULL AND (record_table IS NULL) = (record_id IS NULL)
         """;
 

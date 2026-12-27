@@ -70,6 +70,9 @@ public sealed class JobRouteTests(PostgresFixture postgres)
 
         await Eventually.PassesAsync(async () => Assert.Equal("waiting", (await world.GetAsync(Ada, $"jobs/{id}")).Json.GetProperty("state").GetString()));
         var waiting = (await world.GetAsync(Ada, $"jobs/{id}")).Json;
+        Assert.True(waiting.GetProperty("version").GetInt32() >= job.Json.GetProperty("version").GetInt32());
+        Assert.Equal(job.Reference, waiting.GetProperty("reference").GetString());
+        Assert.False(waiting.TryGetProperty("publicStart", out _));
         Assert.Equal("decision", waiting.GetProperty("waitingFor").GetString());
         Assert.Equal((40, "Waits for you", 7), (waiting.GetProperty("percent").GetInt32(), waiting.GetProperty("step").GetString(), waiting.GetProperty("data").GetProperty("rows").GetInt32()));
         Assert.InRange(waiting.GetProperty("deadline").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddMinutes(55), DateTimeOffset.UtcNow.AddMinutes(65));

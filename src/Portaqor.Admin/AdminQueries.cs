@@ -160,7 +160,7 @@ internal sealed class AdminQueries(IDatabase database)
                 SELECT id, environment, site, job_type, job_version, state, originator_kind, contact_id, originator_name, is_public, released,
                        attempt, worker_id, lease_until, failures, max_failures, deferrals, percent, step, wait_name, wait_deadline, revision,
                        (SELECT name FROM portaqor.instance WHERE id = j.worker_id) AS worker_name, now() AS observed_at,
-                       resubmitted_from, resubmitted_as,
+                       resubmitted_from, resubmitted_as, (context->>'publicStart')::boolean AS public_start,
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_from) AS source_kept,
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_as) AS child_kept,
                        cancel_requested_at, cancel_requested_by, error_code, reference, trace_id, record_table, record_id, file_id, created_at,
