@@ -74,6 +74,8 @@ It emits `signedout` and permanently closes the client. Create a new client afte
 Create one client per site in the page. The [plain JavaScript form](../../samples/browser/case-form.js) uses
 `Portaqor.createClient` from the classic script. A [typed component](../../samples/browser/case-editor.ts) imports the same API from
 `@portaqor/client`. Both versions manage token renewal, retries and a shared connection without a framework.
+Pass the original row's `@version` to `save` with the edited title and description. Keep that version
+with the draft even when a live update brings in a newer row.
 
 ```js
 const client = Portaqor.createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
@@ -85,9 +87,9 @@ const view = client.mount({ scopes: [{ name: 'case', key: caseId }, { name: 'cas
   onMessage: message => showNotice(message),
 });
 
-function save(draft) {
+function save({ title, description }, version) {
   return view.once('save', async signal => {
-    await client.run('case.form.save', { caseId, ...draft }, { signal });
+    await client.run('case.form.save', { caseId, title, description, version }, { signal });
     view.refresh();
   });
 }
@@ -117,7 +119,11 @@ function save(draft) {
 
 ## Call an operation
 
-In the examples, replace the address, the site and the operation names with yours.
+Use your API address, site and registered operations. This form takes the case GUID from the
+`id` query parameter and assumes your `case.update` accepts just `caseId` and `title`.
+The [sample host](../../samples/Sample.Host/Cases/CaseModule.cs) also requires `description`
+and `version`. For that host, use the [editor above](#mount-a-page-or-component) or send
+`{ caseId, title, description, version }` to `case.update`.
 
 ```html
 <form id="case-form">
@@ -190,7 +196,8 @@ In the examples, replace the address, the site and the operation names with your
 
 ## Jobs
 
-The job continues on the server when the page closes.
+The job continues on the server when the page closes. This example assumes your backend lets
+pages start a `case.import` job that takes a CSV file and an empty input object.
 
 ```html
 <label>Rows to import (CSV) <input type="file" id="rows" accept=".csv"></label>
@@ -229,6 +236,16 @@ The job continues on the server when the page closes.
 </script>
 ```
 
+The [sample host](../../samples/Sample.Host/Orders/OrderModule.cs) imports orders. To check a CSV
+without creating orders, sign in with the **Order Desk** role, choose an account where you can
+create orders and use its GUID for `accountId`. The [Orders page](../../samples/environment/pages/sample-orders.js)
+shows account selection and approval. Use rows such as `A100;12.50` and replace the `startJob`
+line above with this call.
+
+```js
+job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { file });
+```
+
 | Member | Meaning |
 | --- | --- |
 | `id`, `key` | The key exists only for a visitor's job |
@@ -244,6 +261,8 @@ To show a running job after a reload, find it with `portaqor.jobs()` and open it
 Only jobs started with `remember` get a named slot. Slots stay in memory unless you opt into tab storage.
 For a visitor omit `clientId`. A visitor's key grants access to the job. Keep it out of addresses and logs.
 Only opt in on pages where you trust every script with that key.
+The [sample report](../../samples/Sample.Host/Cases/PublicStatusModule.cs) takes
+`{ caseNumber, postcode, captcha }` as the input to `requestReport`.
 
 ```js
 const client = createClient({
@@ -301,6 +320,10 @@ so elapsed time alone does not remove its handle.
 
 ## Live updates
 
+This example assumes your `case.read` takes `{ caseId }` and returns `{ title }`.
+For the [sample host](../../samples/Sample.Host/Cases/CaseModule.cs), use
+`await portaqor.run('case.read', { id: caseId })` and display `found.smp_title`.
+
 ```html
 <h2 id="title"></h2>
 <p id="mode" role="status"></p>
@@ -350,8 +373,9 @@ so elapsed time alone does not remove its handle.
 `follow` takes up to 50 jobs and scopes per page and returns a subscription with `close()`.
 A signed-in page with no jobs or scopes can use `portaqor.follow({ messages: true }, { onMessage })` for contact
 messages and public notices. With `messages: true` the subscription continues even if all requested topics are refused.
-Each subscription receives site broadcasts, including a visitor following a job with its key. Handle each notice
-in one place on the page. On reconnect a notice can arrive again.
+By default, each subscription receives ordinary site broadcasts, including a visitor following a job
+with its key. A [notification list](#choose-which-tab-handles-a-notification) filters them by type.
+Handle each notice in one place on the page. On reconnect a notice can arrive again.
 
 | Handler | Called when |
 | --- | --- |
@@ -420,13 +444,19 @@ import * as alerts from '@portaqor/client/browser';
 
 In either format, supply an Enable button and a status element. Here `client` is the same instance
 as the rest of the page, and `caseId` is the current record. The sample host registers `board.review`
-for one active tab. Use a single binding for each alert surface.
+for one active tab on the `case-form` scope. Use a single binding for each alert surface.
+
+```html
+<button id="enable-alerts" type="button" hidden>Enable browser alerts</button>
+<p id="alert-status" role="status"></p>
+<h2 id="review" tabindex="-1">Case review</h2>
+```
 
 ```js
 const enable = document.getElementById('enable-alerts');
 const status = document.getElementById('alert-status');
 const reviews = alerts.followNotifications(client, {
-  scopes: [{ name: 'case', key: caseId }],
+  scopes: [{ name: 'case-form', key: caseId }],
   notifications: ['board.review'],
 }, {
   describe: () => ({ title: 'Review requested', body: 'Open the case board for details.' }),
@@ -462,7 +492,8 @@ ordinary events. A one-active-tab message already has a `deliveryId`.
   The helper registers no worker and uses no push subscription. When all pages are closed, pending
   `OneActiveTab` messages wait on the server until an eligible page returns or retention expires.
 - **Badges.** Pass `badge: true` to one owner of the app badge. The helper requests a dot on supporting
-  platforms. Click, close or `await reviews.clearBadge()` clears it. Badge availability and presentation
+  platforms. Clicking the notification, calling `reviews.close()` or awaiting `reviews.clearBadge()`
+  clears it. Dismissing an OS notification can leave the badge in place. Badge availability and presentation
   depend on the [browser and OS](https://developer.mozilla.org/en-US/docs/Web/API/Badging_API).
 - **Other capabilities.** Supply `present(message, notice, signal)` to use another supported browser
   API or host bridge. Return `true` after handling a notification or `false` to try the standard display
@@ -582,7 +613,7 @@ your portal.
 ## Errors
 
 Calls reject with a `PortaqorError` unless you abort them with your own signal. Decide by `code`, and show texts
-with `textContent`.
+with `textContent`. Replace `case.close` and its input below with a write operation registered by your app.
 
 ```html
 <button id="close-case">Close the case</button>
@@ -675,7 +706,7 @@ never write data into the page as HTML.
 
 ```bash
 npm ci
-npm run build           # type check, both files, declarations, size limit of 15 KiB (gzip)
+npm run build           # type check, modules, classic scripts, declarations, gzip limits of 15 KiB (core) and 3 KiB (helper)
 npm test                # Node, with a small fake server
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript
