@@ -73,29 +73,41 @@ and the async Dataverse Create step can request the review.
 
 Use a development environment with the [sample schema](../../environment/mirage/model.mjs)
 and the plug-in's asynchronous `Create` step on `smp_order`. This step applies to **all**
-new orders in that table. The user needs create and read access. Avoid requesting a second
-review through the synchronous button for the same creation.
+new orders in that table. Avoid requesting a second review through the synchronous button
+for the same creation.
 For the sample worker, configure the table so the creator owns the new active order and
 `smp_status` defaults to [Open (192350000)](../../Sample.Host/Orders/CloseOrders.cs).
 
-1. In an unmanaged solution, [create a function](https://learn.microsoft.com/power-apps/maker/data-platform/functions-create)
-   with schema name `smp_CreateOrder`, string input `OrderNumber` and string output
-   `CreatedNumber`. Add the `smp_order` table reference. Use [CreateOrder.fx](CreateOrder.fx)
-   as the formula. The sample uses the logical names `smp_order` and `smp_number`. Select the
-   corresponding names in the editor if it shows localized display names. The order number
-   is a unique key. Adapt the record if your table has additional required columns.
-2. Save and test with a new number. To invoke from Canvas, re-add **Environment** and
-   use a separate button with the following **OnSelect** formula. Add a classic text
-   input named `NumberInput` for the order number.
+The [function runs as the invoking user](https://learn.microsoft.com/power-apps/maker/data-platform/functions-overview#functions-permissions).
+Give that user Create, Read and Append on orders and Read and Append To on the accounts
+they may use. Scope these [Dataverse privileges](https://learn.microsoft.com/power-platform/admin/security-roles-privileges)
+to the allowed records. The account picker helps with selection. The function checks the
+selected account again under the caller's permissions.
 
-   ```powerfx
-   Set(createdNumber, IfError(Text(Environment.smp_CreateOrder({OrderNumber: NumberInput.Text}).CreatedNumber), ""))
-   ```
-
-3. A nonempty `createdNumber` reports the row creation. A blank result is unconfirmed.
+1. As a System Customizer in an unmanaged solution, [create a function](https://learn.microsoft.com/power-apps/maker/data-platform/functions-create)
+   with schema name `smp_CreateOrder`, String inputs `OrderNumber` and `AccountGuid`, and
+   String output `CreatedNumber`. Add both **Accounts** and `smp_order` as table references.
+   The preview's [parameter types](https://learn.microsoft.com/power-apps/maker/data-platform/functions-overview#supported-data-types-for-input-and-output-parameters)
+   exclude GUID, so [CreateOrder.fx](CreateOrder.fx) converts the ID back to a GUID and
+   looks up the account by `accountid`. It sets the order's `smp_accountid` lookup to the
+   returned row. Choose the corresponding display names in the editor if needed.
+2. Save and test with a new order number and a readable account's GUID. Repeat with a
+   malformed GUID and an inaccessible account. Neither should create a row.
+3. In the canvas app, re-add **Environment** and add **Accounts** as a data source.
+   Add a classic text input `NumberInput` and a [combo box](https://learn.microsoft.com/power-apps/maker/canvas-apps/controls/control-combo-box#examples)
+   named `AccountPicker`. Set **Items** to `Accounts`, **SelectMultiple** to `false` and
+   **Primary text** to the account name. Set a separate button's **OnSelect** to
+   [CreateForAccount.fx](CreateForAccount.fx). The selected row's GUID is `accountid`,
+   displayed as **Account** in the English editor.
+4. A nonempty `createdNumber` reports the row creation. A blank result is unconfirmed.
    Check the unique order number before retrying. Check Dataverse System Jobs for the
-   asynchronous step and Portaqor Jobs for the review. The function returns no Portaqor
-   receipt.
+   asynchronous step and Portaqor Jobs for the review. The function returns no Portaqor receipt.
+
+The sample's [account-scoped table permission](https://learn.microsoft.com/power-pages/security/table-permissions#configure-table-permissions)
+lets Order Desk contacts follow orders linked to their account. Only an authorized reader
+already following that order when the job sends the notice receives it. A newly created order
+may have no subscribers yet. To see the live notice, open an existing order as an eligible
+contact and submit it through the synchronous button.
 
 ## Verify the caller
 

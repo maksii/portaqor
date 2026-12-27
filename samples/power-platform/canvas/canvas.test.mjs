@@ -34,10 +34,24 @@ test('both buttons send only the prepared pair and consume the same receipt', ()
   for (const invalid of ['', 'No response', '<error>', 'ABCD-EFGI']) assert.doesNotMatch(invalid, receipt);
 });
 
-test('the Dataverse function inserts only the sample order number and invokes no nested action', () => {
+test('the Create button passes the selected account ID without a user ID or account number', () => {
+  const button = formula('CreateForAccount');
+  assert.ok(button.includes('If(IsBlank(AccountPicker.Selected.accountid),"",IfError('));
+  assert.ok(button.includes('Environment.smp_CreateOrder({OrderNumber:NumberInput.Text,AccountGuid:Text(AccountPicker.Selected.accountid)}).CreatedNumber'));
+  assert.doesNotMatch(button, /User\(|accountnumber/i);
+});
+
+test('the Dataverse function resolves an account GUID before writing the order and invokes no nested action', () => {
   const create = formula('CreateOrder');
   const column = tables.smp_Order.name.toLowerCase();
   assert.deepEqual(tables.smp_Order.keys.smp_OrderNumberKey, [column]);
-  assert.ok(create.includes('Collect(smp_order,{' + column + ':numberToCreate})'));
-  assert.doesNotMatch(create, /Defaults\(|Environment\.|User\(/i);
+  assert.equal(tables.smp_Order.columns.smp_AccountId.target, 'account');
+  assert.equal(tables.smp_Order.columns.smp_AccountId.relationship, 'smp_account_smp_order');
+  assert.ok(create.includes('accountKey:IfError(GUID(TrimEnds(AccountGuid)),Blank())'));
+  assert.ok(create.includes('IsBlank(accountKey)||accountKey=GUID("00000000-0000-0000-0000-000000000000")'));
+  assert.ok(create.includes('parentAccount:IfError(LookUp(Accounts,accountid=accountKey),Blank())'));
+  const insert = 'Collect(smp_order,{' + column + ':numberToCreate,smp_accountid:parentAccount})';
+  assert.equal(create.match(/Collect\(/g)?.length, 1);
+  assert.ok(create.includes('If(IsBlank(parentAccount.accountid),{CreatedNumber:""},IfError(' + insert + ',{CreatedNumber:""},{CreatedNumber:numberToCreate})'));
+  assert.doesNotMatch(create, /Defaults\(|Environment\.|User\(|accountnumber/i);
 });
