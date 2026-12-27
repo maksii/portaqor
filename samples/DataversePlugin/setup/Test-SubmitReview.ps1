@@ -32,6 +32,11 @@ function Invoke-RestMethod($Method, $Uri, $Authentication, $Token, $MaximumRedir
     if ($path -ne 'customapis' -or $ContentType -ne 'application/json' -or
         $Headers['MSCRM.SolutionUniqueName'] -cne $options.Solution) { throw 'Wrong solution or endpoint.' }
     $row = $Body | ConvertFrom-Json
+    foreach ($component in @($row) + $row.CustomAPIRequestParameters + $row.CustomAPIResponseProperties) {
+      if (!$component.PSObject.Properties['description'] -or [string]::IsNullOrWhiteSpace($component.description)) {
+        throw 'Dataverse requires a description for each custom API component.'
+      }
+    }
     $row | Add-Member -NotePropertyMembers @{ customapiid = [guid]::NewGuid().ToString(); ismanaged = $false; statecode = 0 }
     foreach ($child in $row.CustomAPIRequestParameters + $row.CustomAPIResponseProperties) {
       $child | Add-Member -NotePropertyName statecode -NotePropertyValue 0

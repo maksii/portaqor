@@ -68,6 +68,7 @@ if ($actions.Count -eq 0) {
     uniquename = 'smp_SubmitReview'
     name = 'smp_SubmitReview'
     displayname = 'Submit order for review'
+    description = 'Request a review of a saved order through Portaqor.'
     bindingtype = 0 # Global
     allowedcustomprocessingsteptype = 2 # Sync and Async
     executeprivilegename = $ExecutePrivilegeName
@@ -81,6 +82,7 @@ if ($actions.Count -eq 0) {
           uniquename = $parameter
           name = "smp_SubmitReview.$parameter"
           displayname = $parameter
+          description = if ($parameter -eq 'OrderId') { 'ID of the saved order.' } else { 'Unique request ID. Reuse it when retrying the same submission.' }
           type = 12 # Guid
           isoptional = $false
           iscustomizable = @{ Value = $false }
@@ -92,6 +94,7 @@ if ($actions.Count -eq 0) {
         uniquename = 'Reference'
         name = 'smp_SubmitReview.Reference'
         displayname = 'Reference'
+        description = 'Portaqor receipt reference for the submission.'
         type = 10 # String
         iscustomizable = @{ Value = $false }
       }

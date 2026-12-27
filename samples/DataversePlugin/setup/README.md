@@ -29,12 +29,14 @@ $url = 'https://yourorg.crm4.dynamics.com'
 $settings = @{
   EnvironmentUrl = $url
   Solution = 'ReviewSample'
-  ExecutePrivilegeName = 'prvReadsmp_order'
+  ExecutePrivilegeName = 'prvReadsmp_Order'
   AccessToken = (Get-AzAccessToken -ResourceUrl $url -AsSecureString).Token
 }
 ./Install-SubmitReview.ps1 @settings
 ```
 
+Match the privilege name exactly, including the capitalization of the table's schema name.
+The example uses `smp_Order` whose logical name is `smp_order`.
 Check the environment, solution and privilege in the preview. Only after approval, run
 the following in the same session.
 
