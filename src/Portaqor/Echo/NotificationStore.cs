@@ -69,11 +69,14 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
          ORDER BY m.created_at, m.id
         """;
 
+    // A release expires the lease immediately. Keep its timestamp so repeated failures
+    // move behind older retries, including deliveries abandoned by another tab.
     private const string Settle = """
         UPDATE portaqor.notification_receipt r
            SET acknowledged_at = CASE WHEN lease = ANY($4::uuid[]) THEN clock_timestamp() END,
-               lease = CASE WHEN lease = ANY($6::uuid[]) THEN lease END,
-               lease_until = CASE WHEN lease = ANY($6::uuid[]) THEN clock_timestamp() + interval '30 seconds' END
+               lease = CASE WHEN lease = ANY($4::uuid[]) THEN NULL ELSE lease END,
+               lease_until = CASE WHEN lease = ANY($5::uuid[]) THEN clock_timestamp()
+                                  WHEN lease = ANY($6::uuid[]) THEN clock_timestamp() + interval '30 seconds' END
          WHERE environment = $1 AND site = $2 AND contact_id = $3 AND lease = ANY($4::uuid[] || $5::uuid[] || $6::uuid[])
            AND acknowledged_at IS NULL AND lease_until > clock_timestamp()
            AND EXISTS (SELECT FROM portaqor.notification m WHERE m.id = r.notification_id AND m.created_at > statement_timestamp() - $7::interval)

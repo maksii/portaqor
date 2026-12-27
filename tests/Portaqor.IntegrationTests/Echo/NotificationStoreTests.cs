@@ -13,6 +13,31 @@ public sealed class NotificationStoreTests(PostgresFixture postgres)
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Releasing_a_failed_batch_does_not_hide_expired_deliveries_from_another_tab()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres);
+        var store = world.First.Services.GetRequiredService<NotificationStore>();
+        var call = world.System();
+        var contact = Guid.NewGuid();
+        var work = world.First.Services.GetRequiredService<WorkUnits>().Begin();
+        for (var index = 0; index < 9; index++)
+            NotificationStore.Add(work, call.Site, call.Originator, new Notification("greeting", "1"u8.ToArray()));
+        await work.CommitAsync(Token);
+
+        var lost = await ClaimAsync();
+        Assert.Equal(8, lost.Count);
+        await world.ExecuteAsync("UPDATE portaqor.notification_receipt SET lease_until = now() - interval '1 second'");
+        var batch = await ClaimAsync();
+        Assert.Equal(8, batch.Count);
+        var waiting = Assert.Single(lost, item => batch.All(other => other.DeliveryId != item.DeliveryId));
+        await store.SettleAsync(call.Site, contact, [], [.. batch.Select(item => item.Lease)], [], Token);
+        var recovered = Assert.Single(await ClaimAsync(), item => item.DeliveryId == waiting.DeliveryId);
+        Assert.NotEqual(waiting.Lease, recovered.Lease);
+
+        Task<IReadOnlyList<ClaimedNotice>> ClaimAsync() => store.ClaimAsync(call.Site, contact, [], [new("greeting")], Token);
+    }
+
+    [Fact]
     public async Task Empty_polls_skip_direct_messages_for_other_contacts_of_the_same_type()
     {
         using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));

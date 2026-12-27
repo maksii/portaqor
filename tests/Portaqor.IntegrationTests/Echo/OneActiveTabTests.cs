@@ -1,8 +1,11 @@
 using System.Buffers.Text;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Portaqor.Echo;
 using Portaqor.Pipeline;
+using Portaqor.Storage;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Echo;
@@ -276,6 +279,32 @@ public sealed class OneActiveTabTests(PostgresFixture postgres)
         await pending;
         Assert.Equal(won.Lease, await world.ScalarAsync("SELECT lease FROM portaqor.notification_receipt"));
         Assert.Equal("next", Assert.Single(await PostAsync(world, _reader, new { subscriptions, acknowledge })).Data.Text);
+    }
+
+    [Fact]
+    public async Task A_slow_acknowledgement_cannot_start_a_new_lease_after_the_grant_expires()
+    {
+        var clock = new PollClock();
+        await using var world = await StartAsync(clock);
+        var live = world.System().Live;
+        await live.SendToContactAsync(_reader, new Reminder("first"), Token);
+        var first = Assert.Single(await PostAsync(world, _reader, Reminders));
+        await live.SendToContactAsync(_reader, new Reminder("next"), Token);
+
+        await using var connection = await world.First.Services.GetRequiredService<IDatabase>().Source.OpenConnectionAsync(Token);
+        await using var transaction = await connection.BeginTransactionAsync(Token);
+        await using var hold = new NpgsqlCommand("SELECT lease FROM portaqor.notification_receipt FOR UPDATE", connection, transaction);
+        Assert.Equal(first.Lease, await hold.ExecuteScalarAsync(Token));
+        var request = new { acknowledge = new[] { first.Lease }, subscriptions = new[] { new { type = "reminder" } } };
+        var pending = PostAsync(world, _reader, request, status: 503);
+        await Eventually.TrueAsync(async () => await world.ScalarAsync("""
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))
+            """, new NpgsqlParameter<int> { TypedValue = connection.ProcessID }) is true);
+        clock.Advance(31);
+        await transaction.CommitAsync(Token);
+        await pending;
+
+        Assert.Equal("next", Assert.Single(await PostAsync(world, _reader, Reminders)).Data.Text);
     }
 
     [Fact]

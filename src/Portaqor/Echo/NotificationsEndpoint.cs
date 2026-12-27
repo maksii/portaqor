@@ -77,7 +77,11 @@ internal sealed class NotificationsEndpoint(
         CheckAge();
 
         if (request.Acknowledge is { Length: > 0 } || request.Release is { Length: > 0 } || request.Renew is { Length: > 0 })
+        {
             await store.SettleAsync(call.Site, id, request.Acknowledge ?? [], request.Release ?? [], request.Renew ?? [], cancellationToken);
+            // Settlement can wait on another writer. Don't lease new work if this request can no longer return it.
+            CheckAge();
+        }
 
         // A temporarily unavailable scope must not block other components in the same tab.
         NoticeFilter[] allowed = [.. filters.Where(pair => answers.TryGetValue(pair.Value, out var answer) && answer.Answer == ScopeAnswer.Allowed)
