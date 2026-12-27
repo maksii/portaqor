@@ -121,21 +121,35 @@ public sealed class FactCacheTests
     public async Task The_request_ends_when_nobody_waits_any_more()
     {
         var cache = Cache();
-        var ended = new TaskCompletionSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _source = async (keys, token) =>
         {
-            await using var registration = token.Register(ended.SetResult);
-            await Task.Delay(Timeout.Infinite, token);
+            var delay = Task.Delay(Timeout.Infinite, token);
+            started.SetResult();
+            try
+            {
+                await delay;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // A separate token registration could be disposed as this method unwinds before its callback runs.
+                ended.SetResult();
+                throw;
+            }
+
             return Truth(keys);
         };
         using var leaving = CancellationTokenSource.CreateLinkedTokenSource(Token);
         var callers = Enumerable.Range(0, 3).Select(_ => GetAsync(cache, token: leaving.Token)).ToList();
-        await Eventually.TrueAsync(() => _loads.Count == 1);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        Assert.Single(_loads);
         await leaving.CancelAsync();
         foreach (var caller in callers) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => caller);
         await ended.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
         _source = (keys, _) => Task.FromResult(Truth(keys));
         Assert.Equal(1, await GetAsync(cache));
+        Assert.Equal(2, _loads.Count);
     }
 
     [Fact]
