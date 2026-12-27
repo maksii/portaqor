@@ -1,5 +1,5 @@
 /*!
- * portaqor 1.1.0
+ * portaqor 1.1.1
  *
  * MIT License
  *

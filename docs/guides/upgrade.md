@@ -18,8 +18,15 @@ With at least two instances, you can keep serving requests during a rolling upgr
    omit the commands for `Portaqor.Admin`. Choose one of the following blocks and run it from the
    parent folder of `ServiceDesk`. Each sets both versions before restoring dependencies.
 
+   For **NuGet.org**, follow [the registry instructions](installation.md#install-from-nugetorg-and-npm)
+   to set `version` and get the matching browser client. If you previously mapped Portaqor to a local
+   feed in `nuget.config`, update that mapping to use NuGet.org before restoring.
+   For a bundled app, run `npm install "portaqor@$version"` in the app directory.
+
    For a **downloaded release**, copy the verified `.nupkg` files to the `release` folder named in
    `nuget.config`. Keep `version` set to the downloaded version.
+
+   Run the following commands for either option.
 
    ```bash
    (cd ServiceDesk &&
@@ -34,8 +41,8 @@ With at least two instances, you can keep serving requests during a rolling upgr
    ```bash
    cd -P . &&
    git -C portaqor fetch --tags &&
-   git -C portaqor checkout v1.1.0 &&       # the release that you upgrade to
-   version=1.1.0-dev.g$(git -C portaqor rev-parse --short HEAD) &&
+   git -C portaqor checkout v1.1.1 &&       # the release that you upgrade to
+   version=1.1.1-dev.g$(git -C portaqor rev-parse --short HEAD) &&
    dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
    dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
    (cd portaqor/src/client && npm ci && npm run build) &&

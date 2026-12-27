@@ -4,6 +4,8 @@ Build a small .NET backend for a simulated Power Pages site. First, list and upd
 different permissions. Then add a job, a Dataverse webhook and a page that refreshes after each edit.
 
 You don't need a Microsoft account. To use a real site, [connect Power Pages to your backend](installation.md).
+This tutorial builds local packages from your checkout. For an existing application, see
+[installing from NuGet.org and npm](installation.md#install-from-nugetorg-and-npm).
 
 ## 1. Get the tools
 
@@ -24,7 +26,7 @@ client. Keep this terminal open for step 3 so that `WORK`, `REPO` and `VERSION` 
 export REPO="$(pwd -P)"
 mkdir ../workshop && cd -P ../workshop &&
 export WORK="$PWD" &&
-export VERSION=1.1.0-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
+export VERSION=1.1.1-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
 dotnet pack "$REPO/src/Portaqor/Portaqor.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 dotnet pack "$REPO/src/Portaqor.Admin/Portaqor.Admin.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 (cd "$REPO/src/client" && npm ci && npm run build)

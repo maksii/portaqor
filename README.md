@@ -13,9 +13,16 @@ Each operation checks [portal permissions or your own access rules](docs/guides/
 [Documentation](https://maksii.github.io/portaqor/) · [Build your first service](docs/guides/tutorial.md) ·
 [Connect your site](docs/guides/installation.md)
 
-Install [Portaqor](https://www.nuget.org/packages/Portaqor) and the optional
-[Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) from NuGet.org.
-For a bundled browser app, install [portaqor](https://www.npmjs.com/package/portaqor) with `npm install portaqor`.
+## Install the packages
+
+| Package | Run in | Command |
+| --- | --- | --- |
+| [Portaqor](https://www.nuget.org/packages/Portaqor) | .NET 11 web project | `dotnet add package Portaqor` |
+| [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) | Same project, for the optional staff dashboard | `dotnet add package Portaqor.Admin` |
+| [portaqor](https://www.npmjs.com/package/portaqor) | Browser app with a bundler | `npm install portaqor` |
+
+Keep both NuGet packages at the same version. See [installation](docs/guides/installation.md#6-your-host)
+for pinned versions and signed downloads. For plain Power Pages forms, use [self-hosted scripts or the CDN](docs/guides/browser-integration.md#cdn-or-self-hosting).
 
 ## Try live updates locally
 
@@ -46,7 +53,7 @@ docker compose -f deploy/compose.yml up -d --wait
 [JavaScript client](src/client/README.md) · [.NET reference](docs/contracts.md) · [Architecture](docs/architecture.md) ·
 [Security](docs/guides/security.md) · [Troubleshooting](docs/guides/troubleshooting.md)
 
-Version <!--version-->1.1.0<!--/--> · [Stable release](https://github.com/maksii/portaqor/releases/latest) ·
+Version <!--version-->1.1.1<!--/--> · [Stable release](https://github.com/maksii/portaqor/releases/latest) ·
 [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [MIT license](LICENSE)
 
 Portaqor is an independent project, not affiliated with or endorsed by Microsoft.

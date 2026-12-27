@@ -17,7 +17,7 @@ const carriers = {
 
 export const marked = [
   'README.md', 'docs/README.md', 'docs/guides/installation.md', 'docs/guides/tutorial.md', 'docs/guides/try.md', 'docs/guides/upgrade.md',
-  'docs/guides/paqvilo.md', 'samples/environment/README.md', 'src/client/README.md', ...Object.keys(carriers),
+  'docs/guides/paqvilo.md', 'docs/guides/browser-integration.md', 'samples/environment/README.md', 'src/client/README.md', ...Object.keys(carriers),
 ];
 
 function packageVersion(text, version) {
@@ -53,8 +53,9 @@ export function releaseNotes({ version, changes }, repository) {
 
 ### Downloads
 
-Download the Portaqor and Portaqor.Admin NuGet packages and the browser client from the assets below.
-This workflow does not publish to NuGet.org or npm.
+Download the signed assets below. For registry installs, see [Portaqor](https://www.nuget.org/packages/Portaqor),
+[Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) and the [npm client](https://www.npmjs.com/package/portaqor).
+The [installation guide](${source}/docs/guides/installation.md#6-your-host) covers all three packages.
 
 [Verify the signatures and provenance](${source}/eng/README.md#verify-what-you-download) of the files and image.
 Verify \`SHA256SUMS\` with its Sigstore bundle before running \`sha256sum -c SHA256SUMS\` in the download folder.
@@ -66,7 +67,7 @@ export function apply(file, text, project) {
   // The installation and upgrade guides build the same tag that readers can download.
   // The tutorial builds the current checkout. Before the first release all three use main.
   const release = project.released ? project.version : project.latestRelease;
-  const guide = file === 'docs/guides/installation.md' || file === 'docs/guides/upgrade.md';
+  const guide = file === 'docs/guides/installation.md' || file === 'docs/guides/upgrade.md' || file === 'docs/guides/browser-integration.md';
   const version = guide && release ? release : project.version;
   // Keep the candidate number numeric so rc.2.dev sorts before rc.3.
   const development = /[.-]dev$/.test(version) ? version : version + (version.includes('-') ? '.dev' : '-dev');
@@ -75,6 +76,7 @@ export function apply(file, text, project) {
     .replace(/(version=)\d\S*?[.-]dev(?=\.g\$\()/gi, `$1${development}`)
     .replace(/(git -C portaqor checkout )(?:origin\/main|v\d\S*)/g, `$1${release ? `v${release}` : 'origin/main'}`);
   if (file === 'src/client/README.md') next = clientFiles(next, project.version);
+  if (file === 'docs/guides/browser-integration.md') next = next.replace(/npm install portaqor@\d[\w.-]*/g, `npm install portaqor@${version}`);
   if (project.paqvilo) next = next.replace(/`paqvilo@[^`\s]+`/g, '`paqvilo@' + project.paqvilo + '`');
   if (file === 'docs/guides/installation.md')
     next = clientFiles(next, version)

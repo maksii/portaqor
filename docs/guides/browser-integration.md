@@ -9,7 +9,9 @@ the editor, what to render and what happens to an unsaved draft.
 ## Get the matching client
 
 Use Portaqor 1.1.0 or later for `client.mount` and the matching sample host. For a bundled app,
-run `npm install portaqor` or pin the version that matches your host with `npm install portaqor@1.1.0`.
+install [portaqor from npm](https://www.npmjs.com/package/portaqor). Run `npm install portaqor`
+for the latest release or `npm install portaqor@1.1.1` for this guide. Both entry points come
+from one package. If you already have the [backend](installation.md#6-your-host), skip the local build.
 
 To test a local build, build the client and host from the same checkout. Run these commands
 in Bash from the repository root.
@@ -89,12 +91,13 @@ for record subscriptions. Custom scope keys remain case-sensitive.
 ## Typed JavaScript apps
 
 For a [Power Pages single-page application](https://learn.microsoft.com/power-pages/configure/create-code-sites)
-or another framework on the portal, install the archive in your app and copy the typed adapter. Replace
-the app path below. The example assumes an existing `src` directory.
+or another framework on the portal, install the package from npm in your app. To test the local build,
+replace `npm install portaqor@1.1.1` with `npm install "$package"`. To use the typed adapter, set
+`repo` to your Portaqor checkout and copy the example into your app's existing `src` directory.
 
 ```bash
 cd /path/to/your-app &&
-npm install "$package" &&
+npm install portaqor@1.1.1 &&
 cp "$repo/samples/browser/case-editor.ts" src/
 ```
 

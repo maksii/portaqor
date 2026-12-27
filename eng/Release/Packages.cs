@@ -121,6 +121,7 @@ public static partial class Packages
         foreach (var (folderOfReadme, version) in new[]
         {
             ("", Sbom.Identity(source, Sbom.PackableProjects(source)[0]).Version),
+            ("src/Portaqor.Admin", Sbom.Identity(source, "src/Portaqor.Admin/Portaqor.Admin.csproj").Version),
             ("src/client", clientVersion),
         })
         {
@@ -252,7 +253,16 @@ public static partial class Packages
         var repository = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "repository");
         if (string.IsNullOrEmpty((string?)repository?.Attribute("url")) || (string?)repository.Attribute("commit") != commit) report.Problems.Add($"{name} does not name its repository and commit.");
         if (archive.GetEntry("LICENSE") is null) report.Problems.Add($"{name} holds no text of its licence.");
-        if (archive.GetEntry("README.md") is { } readme) CheckReadme(name, Text(readme.Open()), report);
+        string? Field(string key) => metadata.Element(metadata.Name.Namespace + key)?.Value;
+        if (Field("readme") == "README.md" && archive.GetEntry("README.md") is { Length: > 0 } readme)
+            CheckReadme(name, Text(readme.Open()), report);
+        else report.Problems.Add($"{name} must include README.md and name it in the manifest.");
+        if (Field("icon") != "icon.png" || archive.GetEntry("icon.png") is not { Length: > 0 and < 1048576 })
+            report.Problems.Add($"{name} must include a package icon smaller than 1 MiB.");
+        if (!Uri.TryCreate(Field("projectUrl"), UriKind.Absolute, out var project) || project.Scheme != Uri.UriSchemeHttps)
+            report.Problems.Add($"{name} needs an HTTPS project link.");
+        if (string.IsNullOrWhiteSpace(Field("description")) || string.IsNullOrWhiteSpace(Field("tags")))
+            report.Problems.Add($"{name} needs a description and tags.");
         foreach (var assembly in archive.Entries.Where(entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal)))
         {
             using var content = Memory(assembly);

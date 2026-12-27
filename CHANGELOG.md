@@ -1,5 +1,17 @@
 # Change log
 
+## [1.1.1]
+
+- Install [Portaqor](https://www.nuget.org/packages/Portaqor) and the optional
+  [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) from NuGet.org.
+  Both packages link to their setup guides. Keep them on the same version.
+- Run `npm install portaqor@1.1.1` for the [browser client](https://www.npmjs.com/package/portaqor).
+  Import the core from `portaqor` and notification helpers from `portaqor/browser`.
+- The simulator now selects the current client in a reused Compose volume for both the original
+  scoped package and the public npm package. GitHub archive filenames keep the `portaqor-client-` prefix.
+
+No database migration is needed from 1.1.0. From 1.0.0, follow the [upgrade steps](docs/guides/upgrade.md).
+
 ## [1.1.0]
 
 ### Upgrading from 1.0.0

@@ -16,6 +16,7 @@ const npm = (args, cwd) => node(process.env.npm_execpath, args, cwd);
 try {
   const [packed] = Object.values(JSON.parse(npm(['pack', '--json', '--pack-destination', folder], root)));
   assert.equal(packed.name, 'portaqor');
+  assert.equal(packed.version, version);
   const names = packed.files.map(file => file.path);
   const base = `portaqor-client-${version}`;
   const files = [base, base + '.browser'].flatMap(entry => [`${entry}.js`, `${entry}.classic.js`]);
@@ -27,6 +28,10 @@ try {
 
   await writeFile(join(folder, 'package.json'), '{ "private": true, "type": "module" }');
   npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(folder, packed.filename)]);
+  const manifest = JSON.parse(await readFile(join(folder, 'node_modules/portaqor/package.json'), 'utf8'));
+  assert.ok(manifest.description.includes('Power Pages'));
+  assert.ok(manifest.keywords.includes('power-pages'));
+  assert.equal(manifest.homepage, 'https://maksii.github.io/portaqor/guides/browser-integration.html');
   for (const file of ['case-editor.ts', 'case-board-app.ts', 'case-board.js']) {
     await copyFile(join(root, '../../samples/browser', file), join(folder, file));
   }
