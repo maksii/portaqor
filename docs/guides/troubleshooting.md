@@ -100,7 +100,10 @@ recognize a duplicate.
 | Updates arrive late | A connection pooler | Set `Database:DirectConnectionString` |
 | Repeated `reset` with `delayed` | A long database transaction can hold up events | Check `portaqor.database.oldest_transaction` and [set time limits](installation.md#5-postgresql) |
 | `reset` with `position` | The position is no longer available | Reread the current state and continue from the new [stream position](../contracts.md#live-stream) |
-| Only one tab works | HTTP/1.1 | Serve over HTTP/2 |
+| Ordinary streams stall when you open several tabs | HTTP/1.1 connection limit | Serve over HTTP/2 |
+| A reminder appears in only one tab | `OneActiveTab` shares a claim across devices on the site | Use `AllTabs` if every view should update |
+| A `notice` arrives without a message | The hint only prompts a check | Check [notification subscriptions](live-updates.md#notify-one-active-tab), focus, current permissions and expiry. Another tab may already have claimed it |
+| A reminder appears twice | A handler rejected the message or the lease expired before acknowledgement | Compare `deliveryId`. Make the handler safe to repeat and wait for its work before returning |
 
 ## Incoming calls fail
 

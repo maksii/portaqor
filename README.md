@@ -57,7 +57,8 @@ and [connect your service](docs/guides/installation.md) to Dataverse and Postgre
 
 - [Run a background job](docs/guides/jobs.md) so an import can finish after the user closes the tab.
 - [Notify contacts or web roles](docs/guides/live-updates.md#notify-contacts-and-web-roles) across the site
-  or on a specific form. A match through multiple roles delivers one notice per subscribed stream.
+  or on a specific form. Choose between updates in every tab and a [notification in one active tab](docs/guides/live-updates.md#notify-one-active-tab)
+  per signed-in contact, even across devices.
 - [Count viewers and find active forms](docs/guides/presence.md). Start with a
   [plain JavaScript form or a typed component](docs/guides/browser-integration.md) that handles edits and refreshes.
 - [Authorize a server-side write](docs/guides/permissions.md#write-a-row-the-contact-cannot-access-in-power-pages)

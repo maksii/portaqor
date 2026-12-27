@@ -92,6 +92,73 @@ ID in the message when displaying it twice would matter.
 Upgrade every instance, including workers and staff tools, before sending to audiences.
 Older versions cannot deliver these events or handle the recipient list during contact export and erasure.
 
+## Notify one active tab
+
+Use the default `LiveDelivery.AllTabs` to keep every open view up to date. Use `LiveDelivery.OneActiveTab`
+for a reminder that should appear in one focused tab per signed-in contact on a site, even when the
+contact has several devices. Select the delivery mode when you register the message.
+
+```csharp
+p.Message<ReviewDue>("review.due", LiveDelivery.OneActiveTab, "case");
+p.Message<InboxReminder>("inbox.reminder", LiveDelivery.OneActiveTab);
+p.Broadcast<OfficeClosure>("office.closure", LiveDelivery.OneActiveTab);
+
+public sealed record ReviewDue(DateTimeOffset Due);
+public sealed record InboxReminder(int Unread);
+public sealed record OfficeClosure(DateTimeOffset StartsAt);
+```
+
+Use the same send methods as above. For example, an authorized handler can call
+`await context.Live.SendAsync("case", caseId, reviewers, new ReviewDue(due), cancel)`.
+Omit `reviewers` to reach any authorized subscriber to that case. Use `SendToContactAsync` or an audience
+for `InboxReminder` and `BroadcastAsync` for `OfficeClosure`. A broadcast in this mode reaches signed-in
+contacts only. Visitors following a public job can still receive ordinary broadcasts.
+
+Opt in to each type on the pages where the reminder makes sense. Use `notifications` with `follow`
+or [`mount`](browser-integration.md). Here `showReminder` updates the page and returns a promise that
+resolves when the update finishes.
+
+```js
+portaqor.follow({
+  scopes: [{ name: 'case', key: caseId }],
+  notifications: ['review.due', 'inbox.reminder', 'office.closure']
+}, {
+  async onMessage(message) {
+    if (message.deliveryId) await showReminder(message.deliveryId, message.type, message.data);
+  }
+});
+```
+
+The contact must still qualify for the audience and have access to the case when the page claims
+`review.due`. A role gained after the send can qualify while the notification is retained.
+`inbox.reminder` and `office.closure` need no case scope. A `notifications` list also filters ordinary
+`AllTabs` messages by type for this view. For example, use a separate subscription for `case.editing`
+if the form also needs those messages. This lets two forms on one page listen for different types.
+Each distinct matching handler in the client runs once for the delivery attempt.
+
+- **While away.** A hidden, unfocused or offline page does not claim new notifications. On return,
+  the client checks for pending notifications after the live connection is ready. It checks again
+  on a `notice` hint and about every 30 seconds while eligible. The default window is 24 hours
+  from the send, even if the event has expired from the stream. Set
+  [`Retention:Notifications`](../contracts.md#database-limits-and-retention) to change it.
+- **During delivery.** The server grants one 30-second lease per notification and contact on a site.
+  The client renews it while handling the notification in a visible, focused tab and acknowledges it after all matching
+  callbacks succeed. A rejected promise releases it for retry. The client remembers the last 256
+  successful deliveries per handler in memory. That history does not survive reloading the page.
+- **After an interruption.** A closed tab, lost acknowledgement or failed renewal can lead to another
+  delivery. Use the site, contact and `deliveryId` together to recognize a retry across tabs and devices.
+  For business actions, make the operation safe to repeat and give it a business key that also
+  covers separate sends.
+  Delivery cannot guarantee that an action happens exactly once or that a person read a reminder.
+
+The [sample case board](../../samples/browser/case-board.js) combines both modes. A comment refreshes
+every open board. **Request review** shows a banner on one active board per eligible contact.
+The [backend](../../samples/Sample.Host/Integration/Notifications.cs) requires the sender to have
+the **Notice Publisher** role and read access to that case.
+
+[Upgrade the hosts and browser client](upgrade.md#check-compatibility) before enabling this mode.
+For another client, see the [notification protocol](../contracts.md#claim-and-acknowledge-notifications).
+
 ## Page visits and maintenance notices
 
 [Try these notices in two windows](try.md#notify-other-pages). The

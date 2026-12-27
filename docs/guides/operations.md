@@ -152,4 +152,10 @@ Allow 10 seconds for health checks and several consecutive failures before resta
 | A webhook receiver | Retried for three days, then failed. A receiver that keeps failing is paused |
 | One instance | Jobs continue on another, pages reconnect |
 
+[Notifications for one active tab](live-updates.md#notify-one-active-tab) use the same PostgreSQL
+database on every instance. A replacement instance can use the existing receipts. Until PostgreSQL
+is reachable, pages cannot claim, renew or acknowledge. A lost acknowledgement or a failover that loses
+recent commits can cause another delivery. An offline page can claim only while the notification is
+still retained. Keep important deadlines and decisions in the application's records.
+
 See [host commands and health responses](../contracts.md#commands-and-health) and [troubleshooting](troubleshooting.md).

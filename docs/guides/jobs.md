@@ -43,6 +43,12 @@ Starting the job gives the page a handle. `finished` reports progress and waits 
 Save `job.id` to reopen it later with `portaqor.job(id)`. A .NET handler can also start a job with
 [`context.Jobs.StartAsync`](../contracts.md#jobs).
 
+If a page can reload before it gets the job ID, opt in to [named job storage](../../src/client/README.md#resume-a-job)
+with `jobStorage`. Start the job with `{ remember: 'close' }` and call `await portaqor.resumeJob('close')`
+when the page loads. For a pending start the client [looks up the original key](../contracts.md#recover-a-job-start)
+without submitting the input or file again. Recovery depends on the saved key and its retention period.
+An empty result does not prove that the original start failed. Avoid automatically starting another job.
+
 ## Schedule a job
 
 Queue a report at 08:00 on weekdays in Berlin. Use the scheduled time to choose the reporting date so a
@@ -129,8 +135,11 @@ public sealed record CaseReminder(string Text);
 
 For a reminder about one person's pending work, use `new LiveAudience(contacts: [assigneeId])` with
 the contact ID from a trusted lookup. Combining roles and contacts reaches anyone matching either.
-Keep sensitive case details out of the notice. [Live updates](live-updates.md) reach connected streams
-and support short reconnects. Keep pending work in your application so the page can also load it on sign-in.
+Keep sensitive case details out of the notice. Default [live updates](live-updates.md) reach connected streams
+and support short reconnects. For a reminder that can wait for the next visit, register
+`p.Message<CaseReminder>("case.deadline", LiveDelivery.OneActiveTab)` instead and
+[subscribe to the type](live-updates.md#notify-one-active-tab). Keep pending work in your application
+so the page can still load it after the reminder expires.
 
 Portaqor stores the message and any child jobs started in the same step together with the step result.
 A retry skips a saved step. A new scheduled occurrence or a manual run can send a new notice.

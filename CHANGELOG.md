@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Choose `LiveDelivery.OneActiveTab` per message or broadcast for signed-in delivery across browsers.
+  The default remains `AllTabs`. Apply migrations 0008 through 0011 and upgrade every host, privacy
+  tool and participating client before enabling the new mode. Review [delivery and retries](docs/guides/live-updates.md).
+- Combine independent actions, presence, comments and alerts on a [case board](docs/guides/browser-integration.md#combine-independent-features-on-one-page).
+  Recover the ID of an accepted named job after a reload interrupts its start response.
 - Target a [live message](docs/guides/live-updates.md) to contacts, web roles or both, optionally on a specific
   form. Count distinct viewers and find active forms across servers with [opt-in presence](docs/guides/presence.md).
   File operations can announce changes on their record scope.

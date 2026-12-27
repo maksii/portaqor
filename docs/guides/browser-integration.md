@@ -117,6 +117,32 @@ export function connectApp(tokenForPortal: (request: TokenRequest) => Promise<st
 Pass this client to `mountCase` as above. When your host reports sign-out, call `client.endSession()`
 and clear the UI. Create a new client after the next sign-in.
 
+## Combine independent features on one page
+
+The [sample board](../../samples/browser/case-board.js) combines a case, a viewer count, a comment
+thread, an external price request, background checks and two notification policies. It uses the
+same client for foreground operations, running jobs and streaming updates. The loading indicator
+and action buttons belong to the component. Each action has its own `view.once` name.
+
+- **Classic Power Pages.** Copy [case-board.html](../../samples/browser/case-board.html) and its script.
+  Point the two script URLs at the matching classic bundle and board web file. Set the API, site,
+  portal client ID and HTML-escaped case and order GUIDs.
+- **Typed app.** Copy [case-board-app.ts](../../samples/browser/case-board-app.ts) and `case-board.js`
+  together. Import `mountBoard` in the browser. Pass an existing client created with
+  `jobStorage: () => sessionStorage`. Call the returned function on unmount.
+
+```ts
+const unmount = mountBoard(hostElement, client, { caseId, orderId });
+```
+
+Open the same records in two authorized sessions for one contact. Post a comment and check both
+boards. As a Notice Publisher, use **Request review** and check the focused board for the alert.
+Switch focus and repeat. Start **Run checks**, then reload. The board looks up the named job and
+follows its progress. A committed start can be recovered even when the reload interrupted the
+answer. The browser never resubmits the start on reload. See
+[job recovery](../../src/client/README.md#resume-a-job) and
+[delivery guarantees](../../src/client/README.md#choose-which-tab-handles-a-notification).
+
 ## Multiple tabs and devices
 
 Use one client per app in each tab. Use distinct `sessionScope` names when independent apps on one

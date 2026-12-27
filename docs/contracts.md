@@ -920,11 +920,13 @@ public sealed record Editing(Guid? Contact);
 | `Scope(name).WithoutRecord(reason)` | Your own keys: 1 to 64 letters, digits, `_` or `-`. A custom rule finds the key in `ScopeKey` |
 | `OnSites`, `SharedWith` | Where the scope exists, and other sites of the environment that also get its events |
 | `Message<T>(name, scopes)` | A message for these scopes. Omit scopes to address signed-in contacts or web roles across the site. Register each type once |
+| `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
 | `TrackPresence(includeContactIds: false)` | Opt a scope into distinct contact counts and discovery. Set the flag to true only if handlers need to list identities |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
+| `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |
 | `State<T>(name, scope, expiresAfter)` | Shared values that end by themselves after 1 second to 1 day |
 
-| In a handler | Effect |
+| In a handler | Effect with the default `LiveDelivery.AllTabs` |
 | --- | --- |
 | `Live.ChangedAsync(scope, key)` | Tells pages to read the row again. Usual after every save |
 | `Live.SendAsync(scope, key, message)` | Sends a message to the pages that follow the scope |
@@ -942,9 +944,15 @@ public sealed record Editing(Guid? Contact);
 
 A handler that runs for a contact reaches only keys that the scope's rule allows them. A message or value has at most
 64 KB. Give a `LiveAudience` up to 64 exact role names and up to 256 contact IDs. Supply at least one recipient.
-The union selects a stream once even when both the contact and several roles match. Separate tabs each receive
+With `AllTabs` the union selects a stream once even when both the contact and several roles match. Separate tabs each receive
 the notice. A replay or a second call can deliver it again. See [targeting](guides/live-updates.md),
 [active forms](guides/presence.md) and [browser integration](guides/browser-integration.md).
+
+With [`OneActiveTab`](guides/live-updates.md#notify-one-active-tab), use the same send methods.
+Portaqor stores the message for the destination site and sends an empty hint over the stream.
+Each eligible signed-in contact can [claim the notification](#claim-and-acknowledge-notifications) from
+one tab at a time. Membership of several selected roles gives the contact one claim. Separate sends
+create separate notifications. Row changes, shared state and job progress keep their normal behavior.
 
 ### Page opens and site notices
 
@@ -1295,6 +1303,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Retention:EventKeys` | `30.00:00:00` | How long a repeated event is recognized |
 | `Retention:RequestKeys` | `1.00:00:00` | How long a repeated call gets the first result |
 | `Retention:StreamEvents` | `00:10:00` | How long a page can replay missed live events |
+| `Retention:Notifications` | `1.00:00:00` | How long a `OneActiveTab` notification remains available for a claim, from 1 second to 3,650 days |
 | `Retention:TemporaryFiles` | `1.00:00:00` | Longest life of a temporary file. Cannot be longer |
 | `Retention:VisitorJobKeys` | `1.00:00:00` | How long a visitor can open a finished job |
 | `Paused` | `false` | Pauses automatic schedules. Workers process only [released jobs](guides/backup-and-restore.md#after-a-restore), including webhook deliveries |
@@ -1531,11 +1540,13 @@ use the configured site name in the path. See [idempotency keys](#repeated-reque
 | --- | --- |
 | `POST /v1/{site}/operations/{name}` | Runs an operation. Answers 200 with the result |
 | `POST /v1/{site}/jobs/{name}` | Starts a job. Answers 202 with `{ "id": "…" }` |
+| `POST /v1/{site}/job-starts/{type}` | [Looks up an earlier start](#recover-a-job-start) by its original key without starting another job |
 | `GET /v1/{site}/jobs` | Jobs of the contact as `{ "items": [ … ] }`: unfinished ones and those of the last 24 hours, newest first, at most 50 |
 | `GET /v1/{site}/jobs/{id}` | [State](#job-states) of a job |
 | `POST /v1/{site}/jobs/{id}/cancel` | Asks a job to stop. The body is `{}`. Answers 202, also when it has ended |
 | `POST /v1/{site}/jobs/{id}/input` | Sends `{ "name": "approval", "value": { … } }` to a job. Answers 202, or `conflict` when it has ended |
 | `POST /v1/{site}/events` | Opens the [live stream](#live-stream) |
+| `POST /v1/{site}/notifications` | [Claims notifications or settles leases](#claim-and-acknowledge-notifications) for the signed-in contact |
 | `POST /v1/hooks/{caller}/{event}` | [Incoming call](#incoming-calls) of a system |
 
 ### Request headers and body
@@ -1559,7 +1570,7 @@ Content-Type: application/json
 | --- | --- | --- |
 | `Authorization` | By contacts | `Bearer` and the token of the portal. Never in the address, a cookie or the body |
 | `Portaqor-Client` | Always | Version of the client. The service accepts 1.1.x and 1.0.x, including pre-releases |
-| `Idempotency-Key` | For everything that is not `ReadOnly`, also cancel and input | Contacts: 16 to 128 letters, digits, `-` or `_`. Visitors: 32 random bytes as 43 characters of Base64url |
+| `Idempotency-Key` | For operations that write and for job start, recovery, cancel and input | Contacts: 16 to 128 letters, digits, `-` or `_`. Visitors: 32 random bytes as 43 characters of Base64url |
 | `Portaqor-Job-Key` | By visitors, for their job | The idempotency key that started the job. It opens only this job, and never together with a token |
 | `Portaqor-Info` | No | [Declared fields](#context) as a JSON object of texts, at most 2 KB. Characters beyond ASCII as `\uXXXX` |
 
@@ -1605,6 +1616,21 @@ For public visitors the random key itself distinguishes requests.
   the public rule or bot check a second time.
 - On `outcome_unknown`, check the current record and original reference before deciding whether another write is safe.
 - `already_done` has the members of an error: `type`, `title` (`OK`), `status`, `code` and `reference`.
+
+#### Recover a job start
+
+If the page lost the response to `POST /v1/{site}/jobs/{type}`, send `POST /v1/{site}/job-starts/{type}`
+with the same registered job type, the original `Idempotency-Key` and a JSON body of `{}`.
+A signed-in contact sends the portal token. A visitor sends the same starting key in both
+`Idempotency-Key` and `Portaqor-Job-Key`, without a token. Keep these values out of URLs and logs.
+The lookup requires neither the input nor the uploaded file and never starts a job.
+
+The server checks whether the caller can still watch the job. An authorized lookup of a committed
+start returns `200` with `{ "id": "…" }`. A `204` response has no body and means no matching
+start was found for this caller, site and type. The start may still be in progress or its key may have
+expired under [`Retention:RequestKeys`](#database-limits-and-retention), normally after 24 hours.
+Check the outcome before starting new work. The [browser client](../src/client/README.md#resume-a-job)
+uses this lookup for a saved pending start.
 
 ### Errors
 
@@ -1658,7 +1684,10 @@ closes it. The request has not run.
 Keep the most recent event `id` as the stream position. Supply it as `after` on reconnection.
 Without a position, the stream starts at the reader's current position.
 A signed-in page can send empty job and scope lists to follow only contact messages and site broadcasts.
-A visitor follows exactly one job, with its key, and no scope. An allowed visitor job also receives site broadcasts.
+Include `"notices": true` to receive empty wake-up events for active-tab delivery, including on JSON polls.
+Omitting this flag keeps those hints out of live delivery and replay. The browser client sets it automatically
+while at least one view has a nonempty `notifications` list.
+A visitor follows exactly one job, with its key, and no scope. An allowed visitor job also receives `AllTabs` broadcasts.
 The answer is a stream of [server-sent
 events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 
@@ -1670,6 +1699,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
 | `message` | `type`, `scope`, `key`, `data` | A registered message. Contact messages and site broadcasts omit `scope` and `key` |
+| `notice` | `{}` | Check for [pending notifications](#claim-and-acknowledge-notifications). The hint contains no message or audience data |
 | `end` | `reason`: `time`, `permission` or `restart` | The stream ends. Open the next one with the last position |
 
 The server sends an `: alive` comment every 15 seconds and rechecks access about every 30 seconds.
@@ -1693,6 +1723,65 @@ If a proxy buffers the stream, send `Accept: application/json` for an immediate 
   "refused": []
 }
 ```
+
+### Claim and acknowledge notifications
+
+Send `POST /v1/{site}/notifications` with the signed-in contact's portal token and the
+[usual JSON headers](#request-headers-and-body). A visitor job key cannot claim a notification.
+Only claim while the page is visible and focused. Check when the stream is ready, on a `notice` hint
+and on return to the page. Check periodically as well, since the hint can fall outside stream history.
+
+```json
+{
+  "subscriptions": [
+    { "type": "inbox.reminder" },
+    { "type": "review.due", "scope": "case", "key": "0197a3c2-77d0-7e02-b1c4-90e5d2a8f613" }
+  ]
+}
+```
+
+List at most 50 subscriptions. Give the registered type name, plus both `scope` and `key` for a scoped
+notification. The server ignores unmatched combinations and checks the current audience and scope
+permissions before granting a lease. A scope it cannot verify is omitted. Each successful request
+returns `200` with at most eight notifications. An empty `notifications` array means nothing is
+available to this request.
+
+```json
+{
+  "notifications": [
+    {
+      "deliveryId": "0197a3c2-7f02-7d01-81e7-4964ee37e201",
+      "lease": "0197a3c2-8000-7b11-87f0-81d6a11b5421",
+      "type": "inbox.reminder",
+      "data": { "unread": 2 }
+    }
+  ],
+  "leaseSeconds": 30
+}
+```
+
+Scoped items also include `scope` and `key`. A `deliveryId` identifies the notification and can be
+the same for multiple recipients. To recognize a repeated delivery, keep it per site and contact.
+Use the current `lease` UUID for the following requests to the same endpoint. For example, after
+handling the reminder, send this body.
+
+```json
+{ "acknowledge": ["0197a3c2-8000-7b11-87f0-81d6a11b5421"] }
+```
+
+| Optional array | Effect for the current lease on this site and contact |
+| --- | --- |
+| `acknowledge` | Mark handling complete for this contact |
+| `release` | Allow another claim before the lease would expire |
+| `renew` | Extend the lease while a handler is still working |
+
+Use at most 50 nonzero lease UUIDs across the three arrays together, with no duplicates.
+Exceeding either limit or repeating a lease returns `400`.
+The server checks that the contact is active and settles leases before claiming more work.
+Omit `subscriptions` to settle leases only. An expired, released or acknowledged lease cannot
+affect a new claim. If a response is lost, the lease can expire and the same notification
+can return with a new lease. Check for duplicate effects in the application. Notifications expire
+independently of stream replay, after 24 hours by default.
 
 ## Large answers
 
