@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds and pushes the image of the lab on Azure: bash build.sh <registry name>. Prints the image with its digest.
+# Builds and pushes the image of the lab on Azure: bash build.sh <registry name>. Prints the image tagged with the short commit ID.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)

@@ -22,7 +22,7 @@ internal sealed class OverviewPage(
         var states = await connections;
         return new PageContent("Overview", Html.Of(
             $"""
-            {Html.If(settings.Paused, () => Html.Of($"""<p class="note warn">Jobs, schedules and outgoing webhooks are paused after a restore. To resume them, run <span class="code">work release</span>.</p>"""))}
+            {(settings.Paused ? Parts.Paused : default)}
             <section aria-labelledby="notices"><h2 id="notices">Notices</h2>
             {(found.Count == 0
                 ? Html.Of($"""<p class="empty">No notices from this instance.</p>""")

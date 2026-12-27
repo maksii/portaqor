@@ -3,7 +3,7 @@
   "info": {
     "title": "Portaqor",
     "description": "Portaqor stores one event per ID during retention. A worker can retry the handler.",
-    "version": "1.1.0-rc.2"
+    "version": "1.1.0-rc.2.dev"
   },
   "host": "portaqor.contoso.example",
   "basePath": "/",
@@ -37,7 +37,7 @@
             "required": true,
             "type": "string",
             "x-ms-summary": "Event",
-            "description": "Name of the event, such as order.paid.",
+            "description": "Use case.note for the sample host or order.changed for the order example.",
             "x-ms-url-encoding": "single",
             "x-example": "order.changed"
           },
@@ -48,7 +48,7 @@
             "type": "string",
             "x-ms-summary": "Event ID",
             "x-ms-visibility": "advanced",
-            "description": "Only for events whose registration reads the ID from this header. Use a value that stays the same when the flow sends the event again.",
+            "description": "Required for case.note. For order.changed, set eventId in the body instead. Reuse the same ID on retries.",
             "x-example": "flow-run-0001"
           },
           {

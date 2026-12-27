@@ -88,8 +88,9 @@ Choose job names, Dataverse actions and destinations in server code.
 
 ## Incoming calls
 
-Register a [caller and its events](../contracts.md#incoming-calls), with an API key, an Entra ID token, Standard Webhooks
-or an HMAC signature:
+Register a [caller and its events](../contracts.md#incoming-calls) with an API key, an Entra ID token, Standard Webhooks
+or an HMAC signature. This standalone example uses an API key for `order.paid`. The [sample host](../../samples/Sample.Host/Integration/Erp.cs)
+already uses the caller name `erp` for signed `order.shipped` events. Use a separate caller name if you need both.
 
 ```csharp
 var erp = p.Caller("erp", CallerSignIn.ApiKey("x-api-key")).OnSites("customers");
@@ -124,12 +125,14 @@ recognize repeated changes.
 
 ## Dataverse webhooks
 
-1. Register a caller with `CallerSignIn.ApiKey("x-api-key")`. Use `DataverseTableEvent("case-changed", "smp_case")` to
+1. The [sample host](../../samples/Sample.Host/Integration/Background.cs) registers `dataverse` for the primary environment
+   when you set `Portaqor__Callers__dataverse__KeyHashes__0` to the [key hash](#incoming-calls).
+   It uses `CallerSignIn.ApiKey("x-portaqor-key")` and `DataverseTableEvent("case-changed", "smp_case")` to
    refuse a webhook sent to the wrong table.
 2. In the
    [Plug-in Registration Tool](https://learn.microsoft.com/power-apps/developer/data-platform/register-web-hook), register
-   the webhook `https://<backend>/v1/hooks/<caller>/<event>` with the authentication type **HttpHeader**, your header name
-   and the key. Dataverse calls port 443 only.
+   the webhook `https://<backend>/v1/hooks/dataverse/case-changed` with the authentication type **HttpHeader**,
+   header `x-portaqor-key` and the original key. Dataverse calls port 443 only.
 3. Register an asynchronous step for each of Create, Update and Delete. A synchronous step can roll back the user's change.
 4. Do not register a step for `UpdateMultiple` beside `Update`, or a change can arrive twice.
 
@@ -146,8 +149,8 @@ Dataverse retries only after 502, 503 or 504. Add a [catch-up](#catch-up) to rec
 
 The [review sample](../../samples/Sample.Host/Integration/OrderReview.cs) accepts one order ID and one request ID.
 It starts the system job `order.review` in a saved step. The job checks the caller again and calls
-`ExecuteAsync<None>("smp_ReviewOrder", ...)` as the jobs application user. Neither action ships with the sample
-Dataverse solution. To use the example, define two [global actions](https://learn.microsoft.com/power-apps/developer/data-platform/custom-api)
+`ExecuteAsync<None>("smp_ReviewOrder", ...)` as the jobs application user. The [Dataverse solution](../../deploy/dataverse-solution/README.md)
+provides security roles only. To use the example, define two [global actions](https://learn.microsoft.com/power-apps/developer/data-platform/custom-api)
 with required `Guid` parameters `OrderId` and `RequestId`.
 
 1. For `smp_RequestReview`, allow **Async Only** processing steps. Restrict who can execute the action and check
@@ -200,21 +203,26 @@ of the native action has a new event ID even when you pass the same `RequestId`.
 
 ## Power Automate
 
-Import the [custom connector](../../deploy/power-automate/README.md). For the [sample flow](../../samples/Sample.Host/Integration/Flow.cs),
+The sample includes a [connector definition](../../deploy/power-automate/portaqor.swagger.json) and a
+[backend handler](../../samples/Sample.Host/Integration/Flow.cs). Create the cloud flow in Power Automate.
+The default Docker sample leaves the `flow` caller disabled. On a host reachable by your flow,
 [set up the comment key](../../deploy/power-automate/README.md#the-sample-comment-key) before configuring
-`Portaqor__Callers__flow__KeyHashes__0`. Choose **Send an event**, caller `flow`, event `case.note`,
+`Portaqor__Callers__flow__KeyHashes__0`. [Import the connector](../../deploy/power-automate/README.md#custom-connector-with-an-api-key),
+then choose **Send an event**, caller `flow`, event `case.note`,
 and set **Event ID** under advanced options. Send `{"caseId":"<case GUID>","text":"Ready for collection"}`.
 The worker writes a comment and tells authorized pages to refresh.
 
 ### Order changes
 
 To try the order example from the [connector definition](../../deploy/power-automate/portaqor.swagger.json)
-in your own backend, register the scope and the caller you use. Choose `flow` for the API key or `flowapp`
+in your own backend, register the scope and keep only the caller block you use. Choose `flow` for the API key or `flowapp`
 for the HTTP action with an Entra ID token. [Configure that caller](../../deploy/power-automate/README.md).
+If `flow` is already registered for `case.note`, choose another caller name for orders and use it in the
+registration, key settings and connector action.
 
 ```csharp
 p.Scope("orders").WithoutRecord("Only the list needs refreshing.")
-    .OnSites("customers").Allow(Rule.Roles("Order Manager"));
+    .OnSites("customers").Allow(Rule.Roles("Order Desk"));
 
 p.Caller("flow", CallerSignIn.ApiKey("x-api-key")).OnSites("customers")
     .Event<FlowOrder>("order.changed").EventId(input => input.EventId)
@@ -229,7 +237,7 @@ public sealed record FlowOrder([StringLength(100)] string Number, [StringLength(
 
 Send `{"number":"A-1","eventId":"flow-run-0001"}`. Here the ID comes from the body. A page following
 scope `orders` and key `list` gets a change notice without the order number. It reads the list again
-with the contact's permissions. Use a web role from your own site in place of `Order Manager`.
+with the contact's permissions. Use a web role from your own site in place of the simulator's `Order Desk`.
 
 ## Catch-up
 
@@ -238,8 +246,10 @@ a missing custom API request or reconstruct every intermediate edit.
 
 1. Check the table before enabling change tracking in Dataverse. **You cannot turn it off again.**
 2. Register [`p.CatchUp`](../contracts.md#catch-up) with the columns to read and a schedule. The
-   [order sample](../../samples/Sample.Host/Integration/Background.cs) checks every 15 minutes and tells
-   open pages to reread each changed or deleted order.
+   [order sample](../../samples/Sample.Host/Integration/Background.cs) checks every 15 minutes and sends a notice
+   for each changed or deleted ID to subscribers of the `order` scope. The [Orders page](../../samples/environment/pages/sample-orders.js)
+   follows import jobs and page visits. To receive row notices, adapt the [case subscription](live-updates.md#follow-a-case)
+   using scope `order` and the order ID as the key.
 3. Find `catchup:<name>` on the [staff page](operations.md#follow-a-job). Expect the first run to read
    the whole table. After it finishes, change a test row and check that the next run picks it up.
 

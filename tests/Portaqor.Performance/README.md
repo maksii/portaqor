@@ -136,8 +136,9 @@ dotnet run -c Release --project tests/Portaqor.Performance -- run streams instan
 
 ## Pass or fail
 
-`run` fails when a value is more than 20% worse than in `accepted/<scenario>.json` (`margin=0.2`), when a value is missing, or when a target of the
-scenario is missed.
+`run` checks the scenario's targets even before you accept a result. Once `accept` creates
+`tests/Portaqor.Performance/accepted/<scenario>.json`, local runs also fail if a comparable value is missing or
+more than 20% worse than in that file (`margin=0.2`).
 
 | Exit code | Meaning |
 | --- | --- |

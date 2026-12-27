@@ -6,8 +6,12 @@ same transaction as the result of the request that started it.
 
 ## Start a job from a page
 
-Register a handler and call `.StartableByPages()`. This example checks that the contact can write to the case
-and saves the reason for closing it in a named step.
+Register a handler and call `.StartableByPages()`. The example below defines a new `case.close` job. It
+assumes a text column named `smp_closereason` on `smp_case`. The job checks that the contact can write to
+the case and saves the reason for closing it in a named step.
+
+To try a job in the [local sample](try.md) without adding a column or handler, use
+[`case.checklist`](../../samples/Sample.Host/Cases/CaseModule.cs) with `{ caseId, checks: 2, seconds: 1 }`.
 
 ```csharp
 p.Job<CloseCase, None>("case.close")
@@ -119,7 +123,7 @@ See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays 
 
 | Staff action | When to use it | What carries over |
 | --- | --- | --- |
-| **Retry failed job** | You fixed the cause of a failure | Same job ID, input and saved steps |
+| **Retry failed job** | You fixed the cause of a [retryable failure](operations.md#intervene-in-a-job) | Same job ID, input and saved steps |
 | **Resubmit as new job** | You can safely repeat all the work, such as rebuilding a report | Same input and contact, new ID and step keys. Previous answers stay with the original job |
 
 Add `.Resubmittable()` before `.Handle(...)` to offer the second action to staff.

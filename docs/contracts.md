@@ -701,6 +701,9 @@ handler.
 
 ### Waiting for input
 
+This example adds a `case.close` job. It assumes your table has an `smp_closereason` column.
+The [sample job](guides/jobs.md) uses `case.checklist`.
+
 ```csharp
 p.Job<CloseCase, None>("case.close", version: 2)
     .OnRecord("smp_case", input => input.CaseId, Privilege.Write)
@@ -1489,7 +1492,7 @@ Content-Type: application/json
 | Header | Needed | Content |
 | --- | --- | --- |
 | `Authorization` | By contacts | `Bearer` and the token of the portal. Never in the address, a cookie or the body |
-| `Portaqor-Client` | Always | Version of the client. The service accepts 1.1.x, 1.0.x and 0.9.x, including pre-releases |
+| `Portaqor-Client` | Always | Version of the client. The service accepts 1.1.x and 1.0.x, including pre-releases |
 | `Idempotency-Key` | For everything that is not `ReadOnly`, also cancel and input | Contacts: 16 to 128 letters, digits, `-` or `_`. Visitors: 32 random bytes as 43 characters of Base64url |
 | `Portaqor-Job-Key` | By visitors, for their job | The idempotency key that started the job. It opens only this job, and never together with a token |
 | `Portaqor-Info` | No | [Declared fields](#context) as a JSON object of texts, at most 2 KB. Characters beyond ASCII as `\uXXXX` |

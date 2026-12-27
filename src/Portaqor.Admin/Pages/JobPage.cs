@@ -43,7 +43,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ? Html.Of($"""<p class="note warn"><a href="#sending">Review this delivery</a>. {(request.CanChange ? "Before using Send again, check whether the receiver already processed the message." : "Check with the receiver before asking an administrator to resend the message.")}</p>""")
                 : Html.Of($"""<p class="note warn">This job no longer has a linked delivery. Check <a href="/admin/webhooks">Webhooks</a> for a later attempt.</p>"""))}
             {Html.If(running && job.Time("lease_until") < observed, () => Html.Of($"""<p class="note warn">The worker lease has expired. Check <a href="/admin#instances">Instances</a> and refresh this job to see whether another worker took over.</p>"""))}
-            {Html.If(settings.Paused && job.Text("state") == "queued" && !job.Is("released"), () => Html.Of($"""<p class="note warn">Jobs are paused after a restore. To resume processing, run <span class="code">work release</span>.</p>"""))}
+            {(settings.Paused && job.Text("state") == "queued" && !job.Is("released") ? Parts.Paused : default)}
             {Parts.Sections(("about", "Details", true), ("timeline", "Timeline", true), ("steps", "Steps", steps.Count > 0),
                 ("inputs", "Inputs", inputs.Count > 0), ("sending", "Webhook", sending.Count > 0), ("log", "Log", true))}
             <section aria-labelledby="about"><h2 id="about">About this job</h2>

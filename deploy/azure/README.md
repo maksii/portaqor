@@ -1,7 +1,24 @@
 # Azure reference deployment
 
 Deploy a host to Azure Container Apps with Azure Database for PostgreSQL, Key Vault, managed identities and Application
-Insights. The templates run the sample host of `samples/Sample.Host` with its sign-in settings.
+Insights. The templates default to [Sample.Host](../../samples/Sample.Host/Program.cs).
+
+## Choose the host
+
+- **Sample.Host** needs a test environment with the `smp_*` tables, columns, relationships, portal permissions
+  and data shown in the [simulated environment](../../samples/environment/mirage/model.mjs). Enable change
+  tracking on `smp_order` for the order catch-up. The [Dataverse solution](../dataverse-solution/README.md)
+  supplies security roles only. Give both application users a separate role for the sample tables.
+- **Your own host** needs its own image and settings. The Azure variant in the
+  [installation guide](../../docs/guides/installation.md) adapts ServiceDesk to use the `Sample__SignIn__*`
+  managed identity settings that `app.bicep` supplies. Omit callers your host does not register.
+
+If you keep ServiceDesk's original certificate-based sign-in, use its two application users in place of step 2.
+In `settings`, set `SignIn__TenantId`, `SignIn__Pages__ClientId`, `SignIn__Jobs__ClientId`,
+`SignIn__Pages__CertificateFile` and `SignIn__Jobs__CertificateFile`. Point the files at the corresponding
+PEMs under `/keys` and map them to vault secrets in `keyFiles`.
+
+## Resources
 
 | Part | Template |
 | --- | --- |
@@ -32,11 +49,12 @@ You need the Azure CLI. The steps change your subscription and your Dataverse.
 2. Import [the solution](../dataverse-solution/README.md) into Dataverse, and create an
    [application user](https://learn.microsoft.com/power-platform/admin/manage-application-users#create-an-application-user)
    for each of the outputs `pagesClientId` and `jobsClientId`, with the role `Portaqor Service`.
-3. Register an app in Entra ID for staff, with the redirect address `<url>/admin/signin-oidc`, and give staff their roles.
-4. Put every secret that your settings name into the vault (output `vaultName`): portal public keys, staff certificate,
-   caller key hashes, webhook secrets. You need the role "Key Vault Secrets Officer".
-5. Build the image with [deploy/Dockerfile](../Dockerfile), push it to your registry and give the identity `host` (output
-   `hostPrincipalId`) the role `AcrPull`.
+3. Register an app in Entra ID for staff, with the redirect address `<url>/admin/signin-oidc`, and give staff their
+   `Portaqor Admin` or `Portaqor Viewer` role in Dataverse.
+4. Put every secret that your settings name into the vault (output `vaultName`), including portal public keys,
+   staff certificate, caller key hashes and the sample's data protection certificate. You need the role "Key Vault Secrets Officer".
+5. Build your host image (use [deploy/Dockerfile](../Dockerfile) for Sample.Host), push it to your registry and
+   give the identity `host` (output `hostPrincipalId`) the role `AcrPull`.
 6. Copy [example.bicepparam](example.bicepparam) to `app.local.bicepparam`, fill it in and deploy:
 
    ```sh
@@ -69,7 +87,10 @@ Read [Upgrade](../../docs/guides/upgrade.md) first.
 
 A new secret value reaches the app within 30 minutes, or at once with `az containerapp revision restart`.
 
-## Check a deployment
+## Check a sample deployment
+
+Run this from the repository root with an existing test case. The optional flow check writes a comment and needs
+`Portaqor__Callers__flow__KeyHashes__0` in `settingsFromVault` to enable the sample's flow caller.
 
 ```bash
 node deploy/azure/smoke.mjs url=https://<service> origin=https://<portal> site=<site> case-number=<number> postcode=<postcode>

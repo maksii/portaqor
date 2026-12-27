@@ -46,7 +46,7 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
     }
 
     [Theory]
-    [InlineData("/admin", "worker-1", "5,312", "Unavailable", "1,234", ">API<", ">Worker<")]
+    [InlineData("/admin", "worker-1", "1.0.0", "5,312", "Unavailable", "1,234", ">API<", ">Worker<")]
     [InlineData("/admin/jobs", "old.type", "FA1K-ED01", "erp", "65%")]
     [InlineData("/admin/jobs/01900000-0000-7000-8000-000000000001", "Row 12 is broken", "load", "approval", "The import stopped at row 12", "https://telemetry.example.test/trace/0af7651916cd43dd8448eb211c80319c?ref=FA1K-ED01")]
     [InlineData("/admin/schedules", "nightly", "0 2 * * *", "Europe/Berlin")]
@@ -73,6 +73,25 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
         Assert.All(expected, part => Assert.Contains(part, text, StringComparison.Ordinal));
         // A viewer is not offered what would be refused. Signing out is for everybody.
         Assert.Equal(["/admin/api/sign-out"], Post().Matches(text).Select(match => match.Groups[1].Value));
+    }
+
+    [Fact]
+    public async Task Paused_pages_explain_how_to_release_a_group_and_restart_schedules()
+    {
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?> { ["Portaqor:Paused"] = "true" });
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        foreach (var address in new[] { "/admin", $"/admin/jobs/{StoredWorld.Queued}" })
+        {
+            var text = (await browser.OpenAsync(address)).Text;
+            Assert.Contains("work list", text, StringComparison.Ordinal);
+            Assert.Contains("work release --site NAME --type TYPE", text, StringComparison.Ordinal);
+            Assert.Contains("Portaqor:Paused", text, StringComparison.Ordinal);
+        }
+
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET released = true WHERE id = $1", StoredWorld.Queued);
+        var released = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Queued}")).Text;
+        Assert.DoesNotContain("work release", released, StringComparison.Ordinal);
     }
 
     [Fact]

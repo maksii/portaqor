@@ -95,11 +95,14 @@ Choose the person on the sign-in page. `describe` lists every contact.
 | --- | --- |
 | `ada` | Cases of the account North on `customers`: read, change, create, delete. Imports orders |
 | `bram` | Reads the cases of North and changes his own. Approves imports |
-| `cleo` | Contact of South without a web role: her own rows only |
+| `cleo` | No explicitly assigned web role. Reads her own rows in South |
 | `petra` | No case from the portal; administrator of a group by the table `smp_access` |
-| `jonas`, `kaia` | Edit and view cases on `suppliers` (enhanced authorization) |
+| `jonas` | Creates and edits his own cases on `suppliers` (enhanced authorization) |
+| `kaia` | Reads the cases of South on `suppliers` (enhanced authorization) |
 | `ada2` | Same name and email as `ada`, in the other organization |
-| `admin`, `viewer`, `neither` | Staff: Portaqor Admin, Portaqor Viewer, no role |
+| `admin`, `teamadmin` | Portaqor Admin, assigned directly to `admin` and through a team to `teamadmin` |
+| `viewer` | Portaqor Viewer, with read-only access to the staff page |
+| `neither` | Basic User with no access to the staff page |
 
 ## Make a call
 

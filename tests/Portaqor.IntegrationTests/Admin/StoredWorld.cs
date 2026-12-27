@@ -87,6 +87,6 @@ internal static class StoredWorld
         INSERT INTO portaqor.shared_state (environment, site, name, scope_key, entry_key, owner, value, expires_at) VALUES ('main', 'customers', 'presence', 'case/1', 'a', 'system:erp', '{"text":"{{{Payload}}}"}', now() + interval '1 hour');
         INSERT INTO portaqor.log_switch (id, environment, kind, value, created_by, expires_at) VALUES ('{{{Id(50)}}}', NULL, 'operation', 'case.update', 'command', now() + interval '40 minutes');
         INSERT INTO portaqor.instance (id, name, version, roles, job_slots, health, started_at, seen_at)
-        VALUES ('{{{Id(90)}}}', 'worker-1', '0.9.0', '{Worker}', 8, '{"dataverse":{"available":0,"dataverse.main.jobs.limit":52,"dataverse.main.jobs.running":7,"dataverse.main.jobs.remaining_requests":5312},"postgresql":{"available":1}}', now() - interval '3 days', now());
+        VALUES ('{{{Id(90)}}}', 'worker-1', '1.0.0', '{Worker}', 8, '{"dataverse":{"available":0,"dataverse.main.jobs.limit":52,"dataverse.main.jobs.running":7,"dataverse.main.jobs.remaining_requests":5312},"postgresql":{"available":1}}', now() - interval '3 days', now());
         """;
 }

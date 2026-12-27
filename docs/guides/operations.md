@@ -47,7 +47,7 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 
 | Page | What it shows and does |
 | --- | --- |
-| Overview | Warnings, queue, connections, instances, refused calls |
+| Overview | Notices from the current instance, queue, connections, instances, refused calls |
 | Jobs | Filter by job ID, state, type, contact or reference. Open a job for its worker, progress, steps, log and audit |
 | Schedules | Next and last runs. An Admin can run one now |
 | Problems, Find a reference | Denied and failed calls, and everything with one reference |
@@ -56,8 +56,9 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 | Temporary data | Temporary files and events for pages |
 | Detailed logging | Switch it on and off |
 
-Both staff roles can inspect jobs. Only a confirmed `Portaqor Admin` can make changes.
-Read the warnings on Overview after every start.
+Both `Portaqor Viewer` and `Portaqor Admin` can inspect jobs. Only a confirmed `Portaqor Admin` can make changes.
+After each start, check **Notices** on **Overview** for each instance. If work is paused, follow the
+[recovery steps](backup-and-restore.md#after-a-restore) before releasing any group of jobs.
 
 ### Follow a job
 
@@ -84,7 +85,7 @@ Read the warnings on Overview after every start.
   requires an opted-in job such as the sample `case.checklist`, the current job version and an eligible
   successful or failed run. The service checks access again. A job can have only one direct resubmission.
   Follow **Original job** or **Resubmitted as** between the two pages. Both job audits show the single
-  resubmission entry, which names the administrator and links to the new job. It uses the original
+  resubmission entry, which shows the administrator's Entra object ID and links to the new job. It uses the original
   reference. You can find it by either reference while both jobs are retained.
 
 On **Schedules**, **Run now** adds a run between scheduled times. Check the last job first. The

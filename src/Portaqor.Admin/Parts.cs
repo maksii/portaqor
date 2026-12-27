@@ -16,6 +16,14 @@ internal static class Parts
 {
     public static Html None { get; } = Html.Of($"""<span class="none">None</span>""");
 
+    public static Html Paused { get; } = Html.Of(
+        $"""
+        <p class="note warn">Automatic schedules are paused. Workers can run only released jobs, including webhook deliveries.
+        Review unfinished work with <span class="code">work list</span>. Use <span class="code">work release --site NAME --type TYPE</span>
+        only when every job in that group can run. When all remaining work is safe to run, remove <span class="code">Portaqor:Paused</span>
+        and restart all instances to resume automatic schedules.</p>
+        """);
+
     /// <summary>A table with headings that a screen reader knows, or a sentence when there are no rows. The first column names the row.</summary>
     public static Html Table(string caption, IReadOnlyList<AdminRow> rows, string empty, params Column[] columns) => rows.Count == 0
         ? Html.Of($"""<p class="empty">{empty}</p>""")

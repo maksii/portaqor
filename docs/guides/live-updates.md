@@ -59,11 +59,16 @@ The notice reports a visit and skips all tabs of the sender. It can't tell you w
 
 **Maintenance.** Only the **Notice Publisher** web role can call `maintenance.announce`. Use `BroadcastAsync` for public information only.
 It reaches connected pages on the caller's site, including visitors following a report with its key. The [shared script](../../samples/environment/pages/sample.js)
-uses `follow({ messages: true }, …)` for signed-in visitors even when they have no rows or jobs. The 0.9 preview client
-requires a topic, so the sample follows a signed-in page scope or reuses a visible case scope with that client.
+uses `follow({ messages: true }, …)` for signed-in visitors even when they have no rows or jobs.
 The [public page](../../samples/environment/pages/sample-status.js) listens for progress and notices on the same subscription
 only during the report. **Notice sent** confirms publication. A reconnect can replay a missed notice,
 but the sample hides it if maintenance has already started.
+
+**Upgrading from 1.0.0.** [Upgrade every API instance](upgrade.md#check-compatibility) before enabling visits and
+maintenance notices. The 1.0.0 server has no handlers for them. The 1.0.0 browser client can still receive messages
+from the upgraded server when following a scope or job. The sample uses the signed-in `page` scope with key `notices`
+or reuses a visible case scope to stay within the topic limit. For public reports it uses `follow({ jobs: [job] }, …)`
+with `onJob` and `onMessage`. Message-only subscriptions and the `onMessage` option on `job.finished` require client 1.1.
 
 The [header](../../samples/environment/pages/header.html) gets the current UTC time from Liquid on each page load.
 The script adds elapsed time since navigation, so changing the device clock won't hide a warning or revive an expired one.

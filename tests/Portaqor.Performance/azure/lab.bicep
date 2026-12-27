@@ -107,7 +107,7 @@ resource containerApps 'Microsoft.App/containerApps@2025-01-01' = [
   }
 ]
 
-// Contributor, on these four apps only.
+// Contributor on the lab apps, including any load generators.
 resource mayChange 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
   for (app, i) in apps: {
     name: guid(containerApps[i].id, runner.id)
