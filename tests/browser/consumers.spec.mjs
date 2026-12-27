@@ -422,3 +422,52 @@ test('a frozen form hides its draft until a fresh read and discards it on a conc
     await changeSet('main', [{ method: 'DELETE', path: `smp_cases(${caseId})` }]);
   }
 });
+
+test('Chromium and Firefox share one active review recipient and the survivor takes over', async ({ open, playwright, connectOptions }) => {
+  const caseId = crypto.randomUUID(), number = unique(), title = 'Review ' + number;
+  const body = (await sample('case-board.html')).replace('https://api.example.com', backend)
+    .replace('CASE_ID', caseId).replace('ORDER_ID', orderId(1));
+  // The runner's Playwright server lives on the same Docker network as both sample hosts and the portal.
+  const firefox = connectOptions ? await playwright.firefox.connect(connectOptions.wsEndpoint) : await playwright.firefox.launch();
+  const checks = new Set(), receipts = [], errors = [];
+  const board = page => page.locator('portaqor-case-board');
+  const request = page => board(page).getByRole('button', { name: 'Request review' }).click();
+  const visitBoard = context => visit(async (person, address) => {
+    const page = await open(person, address, { context });
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('response', response => {
+      if (!response.ok() || response.request().method() !== 'POST' || !response.url().endsWith('/notifications')) return;
+      const { subscriptions, acknowledge } = response.request().postDataJSON();
+      if (subscriptions?.some(item => item.type === 'board.review' && item.key === caseId)) checks.add(page);
+      if (acknowledge?.length) receipts.push(page);
+    });
+    return page;
+  }, 'ada', body);
+  try {
+    await loadRows('smp_case', [{ smp_caseid: caseId, smp_number: number, smp_title: title, smp_accountid: accountId(2) }]);
+    const pages = [await visitBoard(), await visitBoard(await firefox.newContext())];
+    for (const page of pages) {
+      await expect(board(page)).toContainText(title);
+      expect(await page.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')).toBe(true);
+    }
+    await expect.poll(() => checks.size).toBe(2);
+    checks.clear();
+    await request(pages[0]);
+    await expect.poll(() => checks.size).toBe(2);
+    await expect.poll(() => receipts.length).toBe(1);
+    const [winner] = receipts, survivor = pages.find(page => page !== winner);
+    await expect(board(winner)).toContainText('Review requested');
+    await expect(board(survivor)).not.toContainText('Review requested');
+
+    await winner.close();
+    await request(survivor);
+    await expect(board(survivor)).toContainText('Review requested');
+    await expect.poll(() => receipts.length).toBe(2);
+    expect(receipts[1] === survivor).toBe(true);
+    await survivor.close();
+    expect(errors).toEqual([]);
+  } finally {
+    await firefox.close();
+    await changeSet('main', [{ method: 'DELETE', path: `smp_cases(${caseId})` }]);
+  }
+});
