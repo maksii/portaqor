@@ -46,6 +46,7 @@ internal sealed partial class RegistrationsBuilder
         if (_registered.HasAdmin && _settings.Admin is null) _problems.Add("Portaqor:Admin is required, because the staff page was added with AddAdmin.");
         foreach (var stamp in _registered.Stamps) Stamp(stamp);
 
+        var scopes = Collect(_registered.Scopes, Scope, scope => scope.Name, "scope");
         var operations = new Dictionary<string, OperationDefinition>(StringComparer.Ordinal);
         var jobs = new Dictionary<string, JobDefinition>(StringComparer.Ordinal);
         var files = new Dictionary<string, FilesDefinition>(StringComparer.Ordinal);
@@ -62,7 +63,7 @@ internal sealed partial class RegistrationsBuilder
                 case DraftKind.Job when Job(draft) is { } job && _problems.Count == before:
                     Add(jobs, job.Name, job, job.Label);
                     break;
-                case DraftKind.Files when Files(draft, operations) is { } notes && _problems.Count == before:
+                case DraftKind.Files when Files(draft, operations, scopes) is { } notes && _problems.Count == before:
                     Add(files, notes.Name, notes, draft.Label);
                     break;
             }
@@ -76,13 +77,12 @@ internal sealed partial class RegistrationsBuilder
             if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
         }
 
-        var scopes = Collect(_registered.Scopes, Scope, scope => scope.Name, "scope");
         var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, scopes), message => message.Name, "message");
         Once(messages.Values, message => message.Content.Type, message => $"message {message.Name}");
         var states = Collect(_registered.States, state => State(state.Name, state.Type, state.Scope, state.ExpiresAfter, scopes), state => state.Name, "state");
         var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn), service => service.Name, "service");
         Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
-        var callers = Collect(_registered.Callers, Caller, caller => caller.Name, "caller");
+        var callers = Collect(_registered.Callers, caller => Caller(caller, jobs), caller => caller.Name, "caller");
         Unregistered("Callers", _settings.Callers.Keys, _registered.Callers.Select(caller => caller.Name));
         var webhooks = Collect(_registered.Webhooks, webhook => Webhook(webhook.Type, webhook.Payload), webhook => webhook.Type, "webhook");
         Once(webhooks.Values, webhook => webhook.Content.Type, webhook => $"webhook {webhook.Type}");
@@ -217,7 +217,7 @@ internal sealed partial class RegistrationsBuilder
         else RuleFits(label, rule, draft.Target ?? TargetKind.None, draft.Table, ownerAllowed: true);
     }
 
-    private FilesDefinition? Files(CallDraft draft, Dictionary<string, OperationDefinition> operations)
+    private FilesDefinition? Files(CallDraft draft, Dictionary<string, OperationDefinition> operations, Dictionary<string, ScopeDefinition> scopes)
     {
         var label = draft.Label;
         var table = Table(label, draft.Table, "table");
@@ -226,6 +226,16 @@ internal sealed partial class RegistrationsBuilder
         RuleRequired(label, "Notes", draft.Notes);
         if (draft.Rule is { } rule) RuleFits(label, rule, TargetKind.Record, draft.Table);
         if (draft.Actions is FileActions.None) _problems.Add($"{label}: Can is required: name the actions that exist.");
+        if (draft.ChangeScope is { } name)
+        {
+            if (!scopes.TryGetValue(name, out var scope)) _problems.Add($"{label}: the scope '{name}' is not registered, or has a problem of its own.");
+            else if (scope.Data.Table != table) _problems.Add($"{label}: AnnounceChanges needs a scope on records of '{table}'.");
+            else
+            {
+                foreach (var site in sites.Where(site => !scope.IsOn(site)))
+                    _problems.Add($"{label}: the scope '{name}' does not exist on the site '{site.Name}'.");
+            }
+        }
         var file = File(label, "Accepts", draft.File);
         if ((draft.Actions & (FileActions.Upload | FileActions.Replace)) != 0 && draft.File is null) _problems.Add($"{label}: Accepts is required for upload and replace.");
         Limits(label, draft);
@@ -488,6 +498,7 @@ internal sealed partial class RegistrationsBuilder
         return new ScopeDefinition
         {
             Name = draft.Name,
+            Presence = draft.Presence,
             Data = new DataRules { Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, Named = draft.Table is null ? Privilege.None : Privilege.Read },
             Sites = sites,
             SharedWith = OtherSites(label, draft.SharedWith, sites),
@@ -541,7 +552,7 @@ internal sealed partial class RegistrationsBuilder
         void Missing(string key) => _problems.Add($"{settings.Path}:{key} is required for the sign-in of the {label}.");
     }
 
-    private CallerDefinition? Caller(CallerDraft draft)
+    private CallerDefinition? Caller(CallerDraft draft, Dictionary<string, JobDefinition> jobs)
     {
         var label = $"caller {draft.Name}";
         Report(label, draft.Problems);
@@ -577,6 +588,9 @@ internal sealed partial class RegistrationsBuilder
         {
             var eventLabel = $"{label}, event {entry.Name}";
             Name(eventLabel, entry.Name);
+            if (entry.Starts is { } start && SystemJob(eventLabel, start.Job, new Originator(OriginatorKind.System, Name: draft.Name), sites, jobs) is { } job
+                && job.Input.Type != start.Input)
+                _problems.Add($"{eventLabel}: '{job.Name}' expects input of type {job.Input.Type.Name}. Starts gives it {start.Input.Name}.");
             if (Event(eventLabel, entry) is { } definition) Add(events, entry.Name, definition, eventLabel);
         }
 
@@ -585,11 +599,38 @@ internal sealed partial class RegistrationsBuilder
         void Missing(string key) => _problems.Add($"{settings.Path}:{key} is required for the sign-in of the {label}.");
     }
 
+    private JobDefinition? SystemJob(string label, string name, Originator originator, List<SiteRuntime> sites, Dictionary<string, JobDefinition> jobs)
+    {
+        if (!jobs.TryGetValue(name, out var job))
+        {
+            _problems.Add($"{label}: the job '{name}' is not registered, or has a problem of its own.");
+            return null;
+        }
+
+        var schedule = originator.Kind is OriginatorKind.Schedule;
+        if ((schedule && !job.Data.Rule.Contains<SystemsRule>()) || !CanStart(job.Data.Rule, originator))
+            _problems.Add(schedule ? $"{label}: the start rule of the job '{name}' must accept Rule.Systems()." : $"{label}: this caller cannot start the job '{name}'.");
+        if (job.File is not null) _problems.Add($"{label}: the job '{name}' needs a file, which {(schedule ? "a schedule" : "an event")} cannot give.");
+        foreach (var site in sites.Where(site => !job.Sites.Contains(site))) _problems.Add($"{label}: the job '{name}' does not exist on the site '{site.Name}'.");
+        return job;
+    }
+
+    // Reject impossible registrations. The worker always evaluates the full rule with the actual input.
+    private static bool CanStart(Rule rule, Originator caller) => rule switch
+    {
+        SystemsRule or CustomRule { Advice: null } => true,
+        CallersRule callers => callers.Allows(caller),
+        AllRule all => all.Parts.All(part => CanStart(part, caller)),
+        AnyRule any => any.Parts.Any(part => CanStart(part, caller)),
+        _ => false,
+    };
+
     private EventDefinition? Event(string label, EventDraft draft)
     {
         var kind = draft.Caller.SignIn.Kind;
         Report(label, draft.Problems);
-        if (draft.Handler is null) _problems.Add($"{label}: Handle is required.");
+        var handler = draft.Handler ?? draft.Starts?.Handler;
+        if (handler is null || (draft.Handler is not null && draft.Starts is not null)) _problems.Add($"{label}: choose exactly one of Handle or Starts.");
         if (draft.IsDataverse && kind is not CallerSignInKind.ApiKey) _problems.Add($"{label}: a Dataverse webhook can only send a key in a header. Use CallerSignIn.ApiKey.");
         var hasOwnId = draft.IsDataverse || kind is CallerSignInKind.StandardWebhooks;
         var named = (draft.IdField is null ? 0 : 1) + (draft.IdHeader is null ? 0 : 1);
@@ -606,7 +647,7 @@ internal sealed partial class RegistrationsBuilder
         }
         if (draft.Attempts < 1) _problems.Add($"{label}: Attempts must be 1 or more.");
         if (draft.TimeLimit is { } limit && (limit <= TimeSpan.Zero || limit > TimeSpan.FromDays(1))) _problems.Add($"{label}: TimeLimit must be more than zero and at most one day.");
-        if (Input(label, draft.Type) is not { } input || draft.Handler is null) return null;
+        if (Input(label, draft.Type) is not { } input || handler is null) return null;
         if (draft.Table is not null && !Names.IsColumn(draft.Table)) _problems.Add($"{label}: expected a table logical name such as smp_case.");
         DataverseActionDefinition? action = null;
         if (draft.ActionMessage is { } message)
@@ -629,10 +670,11 @@ internal sealed partial class RegistrationsBuilder
             Table = draft.Table,
             Action = action,
             IgnoresOwnChanges = draft.IgnoresOwnChanges,
+            Starts = draft.Starts?.Job,
             MaxFailures = draft.Attempts ?? 5,
             TimeLimit = draft.TimeLimit ?? OneHour,
             Logs = draft.Logs,
-            Handler = draft.Handler,
+            Handler = handler,
         };
     }
 
@@ -670,15 +712,9 @@ internal sealed partial class RegistrationsBuilder
             return null;
         }
 
-        if (!jobs.TryGetValue(draft.Job, out var job))
-        {
-            _problems.Add($"{label}: the job '{draft.Job}' is not registered, or has a problem of its own.");
-            return null;
-        }
-
-        if (!job.Data.Rule.Contains<SystemsRule>()) _problems.Add($"{label}: the start rule of the job '{job.Name}' must accept Rule.Systems().");
-        if (job.File is not null) _problems.Add($"{label}: the job '{job.Name}' needs a file, which a schedule cannot give.");
-        foreach (var site in sites.Where(site => !job.Sites.Contains(site))) _problems.Add($"{label}: the job '{job.Name}' does not exist on the site '{site.Name}'.");
+        if (SystemJob(label, draft.Job, new Originator(OriginatorKind.Schedule, Name: draft.Name), sites, jobs) is not { } job) return null;
+        if (job.Data.Target is TargetKind.FoundRecord)
+            _problems.Add($"{label}: the job '{job.Name}' must use OnRecord with an ID selector so the schedule can store the row before the worker checks access.");
         byte[]? input = null;
         try
         {

@@ -32,6 +32,7 @@ internal enum PageEventKind
     Message,
     Others,
     Self,
+    Audience,
 }
 
 /// <summary>
@@ -42,6 +43,10 @@ internal static class Topics
     public static string Job(SiteRuntime site, Guid jobId) => $"{Of(site)}/job/{jobId:D}";
 
     public static string Broadcast(SiteRuntime site) => $"{Of(site)}/broadcast";
+
+    /// <summary>A separate address so older instances never treat an audience message as an ordinary scope message.</summary>
+    public static string Audience(SiteRuntime site, string? scope = null, ScopeKey key = default) =>
+        scope is null ? $"{Of(site)}/audience" : $"{Of(site)}/audience/{scope}/{key.Value}";
 
     /// <summary>For messages to one contact.</summary>
     public static string Contact(SiteRuntime site, Guid contactId) => $"{Of(site)}/contact/{contactId:D}";

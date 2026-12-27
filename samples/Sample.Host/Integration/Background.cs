@@ -28,6 +28,7 @@ public static class Background
             if (environment.Primary && hasCaller("flow")) Flow.Register(p, environment);
             if (environment.Primary && hasCaller("erp")) Erp.RegisterCaller(p, environment.Sites);
             if (environment.Primary) OrderReview.Register(p, environment.Sites, hasCaller);
+            if (environment.Primary) OrderAlerts.Register(p, environment.Sites, hasCaller);
         }
     }
 

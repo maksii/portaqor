@@ -43,6 +43,47 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task An_older_check_on_another_tab_cannot_restore_revoked_web_roles()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var call = Call(_contact);
+        var first = _streams.Open(NewPage(false).Http, call, [new FollowedTopic(Question.AboutContact)], null);
+        var older = new Dictionary<Question, TopicAnswer> { [Question.AboutContact] = new(ScopeAnswer.Allowed, "contact", Roles: ["Agent"]) };
+        _streams.Begin(first, older, null, []);
+        var askedAt = _time.GetTimestamp();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var recent = _streams.Open(NewPage(false).Http, call, [new FollowedTopic(Question.AboutContact)], null);
+        _streams.Begin(recent, new Dictionary<Question, TopicAnswer> { [Question.AboutContact] = new(ScopeAnswer.Allowed, "contact", Roles: []) }, null, []);
+        _streams.Apply(first.Receiver, older, askedAt);
+        Assert.Empty(recent.AudienceRoles!);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_queued_audience_frame_is_checked_again_before_the_queue_drains(bool revoke)
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var page = NewPage(isFrozen: false);
+        var stream = _streams.Open(page.Http, Call(_contact), [new FollowedTopic(Question.AboutContact)], null);
+        var opening = _streams.Begin(stream, Answers(["A"]), null, []);
+        var message = new StoredEvent(new EventPosition(1001, 1), "main/customers/audience", EventKinds.Audience, "private", null,
+            """{"roles":["A"],"contacts":[],"data":{"text":"hidden"}}"""u8.ToArray());
+        await _streams.DeliverAsync([message], TestContext.Current.CancellationToken);
+        if (revoke) _streams.Apply(stream.Receiver, Answers([]), _time.GetTimestamp());
+        else _streams.EndAll();
+        page.Begin(stream, opening);
+        var text = await page.EndAsync(_streams);
+        if (revoke) Assert.DoesNotContain("hidden", text, StringComparison.Ordinal);
+        else Assert.Contains("hidden", text, StringComparison.Ordinal);
+
+        static Dictionary<Question, TopicAnswer> Answers(string[] roles) => new()
+        {
+            [Question.AboutContact] = new TopicAnswer(ScopeAnswer.Allowed, "contact", Audience: "main/customers/audience", Roles: roles),
+        };
+    }
+
+    [Fact]
     public async Task A_first_stream_counts_its_topics_once_and_ignores_the_contact_for_the_limit()
     {
         var settings = _model.Settings with { Live = _model.Settings.Live with { TopicsPerContact = 1 } };

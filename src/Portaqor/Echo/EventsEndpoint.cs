@@ -29,7 +29,7 @@ internal sealed record FollowedScope(string Name, string Key);
 /// </summary>
 internal sealed class EventsEndpoint(
     IPageEdge edge, LiveStreams streams, TopicQuestions questions, EventStore store, Registrations registrations, PortaqorSettings settings, IRedactor redactor,
-    ILogger<EventsEndpoint> logger) : IEndpointModule
+    ILogger<EventsEndpoint> logger, TimeProvider time) : IEndpointModule
 {
     /// <summary>Name of the call in logs and for staff.</summary>
     public const string Name = "events";
@@ -82,10 +82,11 @@ internal sealed class EventsEndpoint(
     private async Task StreamAsync(PageCaller caller, Question?[] asked, FollowRequest request, CancellationToken cancellationToken)
     {
         var (http, call) = (caller.Http, caller.Call);
-        var stream = streams.Open(http, call, [.. QuestionsOf(call, asked).Select(question => new FollowedTopic(question))], caller.ExpiresAt);
+        var requested = QuestionsOf(call, asked).ToArray();
+        var stream = streams.Open(http, call, [.. questions.TopicsOf(requested)], caller.ExpiresAt);
         try
         {
-            var answers = await questions.AskAsync(call, [.. stream.Topics.Select(topic => topic.Question)], OpenLimit, cancellationToken);
+            var answers = await questions.AskAsync(call, requested, OpenLimit, cancellationToken);
             var refused = Refused(asked, answers);
             ReportRefused(call, request, refused);
 
@@ -109,7 +110,7 @@ internal sealed class EventsEndpoint(
             IReadOnlyList<StoredEvent>? events;
             try
             {
-                events = await store.ReadMissedAsync(missed.Topics, missed.From, missed.To, call.Originator.ContactId, cancellationToken);
+                events = await store.ReadMissedAsync(missed.Topics, missed.Starts, missed.From, missed.To, call.Originator.ContactId, missed.Roles, cancellationToken);
             }
             catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
             {
@@ -144,7 +145,12 @@ internal sealed class EventsEndpoint(
     private async Task AnswerOnceAsync(PageCaller caller, Question?[] asked, FollowRequest request, CancellationToken cancellationToken)
     {
         var (http, call, after) = (caller.Http, caller.Call, request.After);
+        var askedAt = time.GetTimestamp();
         var answers = await questions.AskAsync(call, [.. QuestionsOf(call, asked)], AskLimit, cancellationToken);
+        // An ordinary one-off read is never a heartbeat. Older hosts ignore this optional media type parameter.
+        if (http.Request.GetTypedHeaders().Accept is [var type] && type.Parameters.Any(parameter =>
+                parameter.Name.Equals("presence", StringComparison.OrdinalIgnoreCase) && parameter.Value.Equals("1", StringComparison.Ordinal)))
+            await LiveStreams.WaitForPublicationAsync(streams.PollPresence(call, answers, askedAt, caller.ExpiresAt), cancellationToken);
         var refused = Refused(asked, answers);
         ReportRefused(call, request, refused);
         // Taken before the events are read, so that nothing falls between this answer and the next one.
@@ -153,15 +159,24 @@ internal sealed class EventsEndpoint(
             throw new PortaqorException(ErrorCode.Unavailable, "Not every rule could be checked.") { RetryAfter = TimeSpan.FromSeconds(5) };
 
         var position = state.Position;
-        string[] topics = [.. answers.Values.Where(answer => answer.Answer is ScopeAnswer.Allowed).SelectMany(answer => answer.Addresses)];
         IReadOnlyList<StoredEvent>? events = [];
         if (after is not null)
         {
-            events = EventPosition.TryRead(after, state.Mark, out var from) ? await store.ReadMissedAsync(topics, from.Value, position, call.Originator.ContactId, cancellationToken) : null;
+            var contact = answers.GetValueOrDefault(Question.AboutContact);
+            string[] topics = [.. questions.TopicsOf(answers.Keys).Select(topic => topic.Grant(call.Site, answers[topic.Question], contact))
+                .Where(answer => answer.Answer is ScopeAnswer.Allowed).SelectMany(answer => answer.Addresses)];
+            events = EventPosition.TryRead(after, state.Mark, out var from)
+                ? await store.ReadMissedAsync(topics, [], from.Value, position, call.Originator.ContactId, contact.Roles ?? [], cancellationToken)
+                : null;
             // Another instance can be some moments ahead.
             if (events is not null && from > position) position = from.Value;
         }
 
+        // Waiting for replay capacity and reading the events can outlast the grant. Leave the position unchanged for a fresh poll.
+        if (caller.ExpiresAt is { } expiry && time.GetUtcNow() >= expiry)
+            throw new PortaqorException(ErrorCode.SignIn, "The sign-in expired during the poll.");
+        if (time.GetElapsedTime(askedAt) >= LiveStreams.MostAge)
+            throw new PortaqorException(ErrorCode.Unavailable, "The access check expired during the poll.") { RetryAfter = TimeSpan.FromSeconds(1) };
         if (http.Features.Get<AnswerBody>()?.TryKeep(SizeOf(events)) == false) events = null;
 
         http.Response.ContentType = "application/json";

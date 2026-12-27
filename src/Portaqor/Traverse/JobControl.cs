@@ -86,10 +86,11 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         var record = schedule.Input is { } input && registrations.Jobs.TryGetValue(schedule.JobType, out var job) && job.RecordId is { } id
             ? new RowReference(job.Data.Table!, id(job.Input.ReadLenient(input, services)))
             : (RowReference?)null;
+        var context = StoredContext.Empty with { Schedule = run, Sites = [.. schedule.Sites.Select(site => site.Name)] };
         return
         [
             DbValue.Of(schedule.JobType), DbValue.Of(schedule.JobVersion), DbValue.Of(schedule.MaxFailures), DbValue.Of(Reference.New()),
-            DbValue.Json((StoredContext.Empty with { Schedule = run }).Write()), DbValue.Json(schedule.Input), DbValue.Of(record?.Table), DbValue.Of(record?.Id),
+            DbValue.Json(context.Write()), DbValue.Json(schedule.Input), DbValue.Of(record?.Table), DbValue.Of(record?.Id),
         ];
     }
 }

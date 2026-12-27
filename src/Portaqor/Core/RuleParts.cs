@@ -52,6 +52,13 @@ internal sealed class SystemsRule : Rule
     public override string ToString() => "systems";
 }
 
+internal sealed class CallersRule(IReadOnlyList<string> names) : Rule
+{
+    public bool Allows(Originator originator) => originator is { Kind: OriginatorKind.System, Name: { } name } && names.Contains(name, StringComparer.Ordinal);
+
+    public override string ToString() => $"callers({string.Join(", ", names)})";
+}
+
 internal sealed class OwnerRule : Rule
 {
     public override string ToString() => "owner";

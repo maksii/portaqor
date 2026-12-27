@@ -19,5 +19,6 @@ internal static class EchoSetup
         services.AddSingleton<IRetentionTask, StateSweep>();
         services.AddHostedService<EventReader>();
         services.AddHostedService<StreamWatch>();
+        services.AddHostedService<PresenceWriter>();
     }
 }

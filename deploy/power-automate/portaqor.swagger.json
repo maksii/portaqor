@@ -29,7 +29,7 @@
             "x-ms-summary": "Caller",
             "description": "Name of the caller as the service registers it.",
             "x-ms-url-encoding": "single",
-            "x-example": "flow"
+            "x-example": "orderflow"
           },
           {
             "name": "event",
@@ -37,7 +37,7 @@
             "required": true,
             "type": "string",
             "x-ms-summary": "Event",
-            "description": "Use case.note for the sample host or order.changed for the order example.",
+            "description": "Use case.note for caller flow or order.changed for caller orderflow.",
             "x-ms-url-encoding": "single",
             "x-example": "order.changed"
           },

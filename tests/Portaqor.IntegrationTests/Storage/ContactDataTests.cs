@@ -143,12 +143,47 @@ public sealed class ContactDataTests(PostgresFixture postgres)
             new Dictionary<string, int>
             {
                 ["jobs"] = 4, ["jobSteps"] = 1, ["jobInputs"] = 1, ["jobTimeline"] = 1, ["requests"] = 1, ["events"] = 2, ["sharedState"] = 3, ["incomingEvents"] = 1,
-                ["webhookDeliveries"] = 1, ["temporaryFiles"] = 1, ["audit"] = 2, ["requestProblems"] = 2, ["logEntries"] = 2, ["logSwitches"] = 1,
+                ["webhookDeliveries"] = 1, ["temporaryFiles"] = 1, ["audit"] = 2, ["requestProblems"] = 2, ["logEntries"] = 2, ["logSwitches"] = 1, ["presence"] = 1,
             },
             counts);
         Assert.DoesNotContain("boris", output.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("anna-other", output.ToString(), StringComparison.Ordinal);
         Assert.Equal("marker-\"anna\"-main", export.RootElement.GetProperty("jobs")[0].GetProperty("input").GetString());
+    }
+
+    [Fact]
+    public async Task Audience_exports_hide_other_recipients_and_erasure_removes_the_address()
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
+        var (sender, recipient, other) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await test.ExecuteAsync("""
+            INSERT INTO portaqor.event (environment, site, topic, kind, contact_id, subject, payload)
+            VALUES ('main', 'site', 'main/site/scope/form/private-key/audience', 'audience', $1, 'notice',
+                    jsonb_build_object('contacts', jsonb_build_array($2::uuid, $3::uuid), 'roles', jsonb_build_array('managers'), 'data', '{"note":"hello"}'::jsonb))
+            """, Uuid(sender), Uuid(recipient), Uuid(other));
+
+        foreach (var contact in new[] { sender, recipient })
+        {
+            await using var output = new StringWriter();
+            await Create(test).ExportAsync("main", contact, output, Token);
+            using var export = JsonDocument.Parse(output.ToString());
+            var item = Assert.Single(export.RootElement.GetProperty("events").EnumerateArray());
+            Assert.Equal("audience", item.GetProperty("kind").GetString());
+            if (contact == sender)
+                Assert.Equal("hello", item.GetProperty("payload").GetProperty("note").GetString());
+            else
+            {
+                // A recipient may never have had permission to follow the scope.
+                Assert.Equal(JsonValueKind.Null, item.GetProperty("payload").ValueKind);
+                Assert.Equal(JsonValueKind.Null, item.GetProperty("topic").ValueKind);
+                Assert.Equal(JsonValueKind.Null, item.GetProperty("subject").ValueKind);
+            }
+            Assert.DoesNotContain(other.ToString(), output.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("managers", output.ToString(), StringComparison.Ordinal);
+        }
+
+        await Create(test).EraseAsync(Entry(), recipient, _ => { }, Token);
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.event"));
     }
 
     [Fact]

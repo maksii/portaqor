@@ -160,12 +160,19 @@ test('the second of two changes of one case is a conflict, not an overwrite @eve
 test('files are saved by the browser, never shown, and deleted by their owner only @every-browser', async ({ open }) => {
   const page = await open('ada');
   const dialog = await openCase(page, 'C-1001');
+  const viewer = await openCase(await open('ada'), 'C-1001');
+  await expect(viewer.locator('#files li').filter({ hasText: 'answer.txt' })).toBeVisible();
   const id = unique();
+  const otherCopy = viewer.locator('#files li').filter({ hasText: id });
   const name = `quote " and é ${id}.txt`;
   const content = `<script>window.parent.document.title = 'ran'</script> ${id}`;
   await dialog.getByLabel('File', { exact: true }).setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(content) });
   await dialog.getByRole('button', { name: 'Upload' }).click();
   await expect(dialog.getByRole('status').filter({ hasText: 'Uploaded.' })).toBeVisible();
+  // The other tab learns that the case changed and reads the list with the same note permissions.
+  await expect(otherCopy).toBeVisible();
+  await expect(otherCopy.getByRole('button', { name: /^Delete/ })).toHaveCount(1);
+  await expect(viewer.locator('#files li').filter({ hasText: 'private-bram.txt' })).toHaveCount(0);
 
   const address = page.url();
   const download = page.waitForEvent('download');
@@ -199,6 +206,7 @@ test('files are saved by the browser, never shown, and deleted by their owner on
   await remove.click();
   await expect(dialog.locator('#file-message')).toHaveText('Deleted.');
   await expect(own).toHaveCount(0);
+  await expect(otherCopy).toHaveCount(0);
 
   await dialog.getByLabel('File', { exact: true }).setInputFiles({ name: `page-${id}.html`, mimeType: 'text/html', buffer: Buffer.from(content) });
   await dialog.getByRole('button', { name: 'Upload' }).click();

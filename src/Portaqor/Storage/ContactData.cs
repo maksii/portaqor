@@ -48,8 +48,15 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
               FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2 ORDER BY created_at
             """),
         ("events", """
-            SELECT site, topic, kind, subject, payload, created_at
-              FROM portaqor.event WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0) ORDER BY tx, seq
+            SELECT site, CASE WHEN kind <> 'audience' OR contact_id = $2 THEN topic END AS topic, kind,
+                   CASE WHEN kind <> 'audience' OR contact_id = $2 THEN subject END AS subject,
+                   CASE WHEN kind <> 'audience' THEN payload WHEN contact_id = $2 THEN payload->'data' END AS payload, created_at
+              FROM portaqor.event WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
+                  OR (kind = 'audience' AND (payload->'contacts') ? $2::uuid::text)) ORDER BY tx, seq
+            """),
+        ("presence", """
+            SELECT site, scope, scope_key, max(expires_at) AS expires_at FROM portaqor.live_presence
+             WHERE environment = $1 AND contact_id = $2 GROUP BY site, scope, scope_key ORDER BY 1, 2, 3
             """),
         ("sharedState", """
             SELECT site, name, scope_key, entry_key, value, changed_at, expires_at FROM portaqor.shared_state
@@ -106,8 +113,10 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         """
         DELETE FROM portaqor.event
          WHERE environment = $1 AND (contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
+                                     OR (kind = 'audience' AND (payload->'contacts') ? $2::uuid::text)
                                      OR subject IN (SELECT portaqor.contact_jobs($1, $2)::text))
         """,
+        "DELETE FROM portaqor.live_presence WHERE environment = $1 AND (contact_id = $2 OR strpos(scope_key, $2::uuid::text) > 0)",
         "DELETE FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2)))",
         """
         UPDATE portaqor.job_input i SET originator_kind = 'erased', contact_id = NULL, value = '{}'

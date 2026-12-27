@@ -16,6 +16,10 @@ internal static class Parameters
 
     public static NpgsqlParameter Transaction(ulong value) => new NpgsqlParameter<ulong> { NpgsqlDbType = NpgsqlDbType.Xid8, TypedValue = value };
 
+    public static NpgsqlParameter Transactions(ulong[] values) => new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Xid8, Value = values };
+
+    public static NpgsqlParameter Numbers(long[] values) => new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = values };
+
     public static NpgsqlParameter Number(long value) => new NpgsqlParameter<long> { TypedValue = value };
 
     public static NpgsqlParameter Number(int value) => new NpgsqlParameter<int> { TypedValue = value };

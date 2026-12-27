@@ -123,6 +123,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public FileActions Actions { get; set; }
 
+    public string? ChangeScope { get; set; }
+
     public void SetRule(Rule rule) => Rule = Owner.Use(rule);
 
     public void SetWatch(Rule rule) => Watch = Owner.Use(rule);
@@ -143,6 +145,8 @@ internal sealed record LinkDraft(string Name, string Table, Func<object, Guid?>?
 /// <summary>What <see cref="ScopeBuilder"/> writes down.</summary>
 internal sealed class ScopeDraft(string name) : Draft<ScopeDraft>
 {
+    public PresenceMode Presence { get; set; }
+
     public string Name { get; } = name;
 
     public string? Table { get; set; }
@@ -210,6 +214,8 @@ internal sealed class EventDraft(CallerDraft caller, string name, Type type) : D
     public Func<object, string?>? IdField { get; set; }
 
     public string? IdHeader { get; set; }
+
+    public (string Job, Type Input, CallHandler Handler)? Starts { get; set; }
 
     public int? Attempts { get; set; }
 

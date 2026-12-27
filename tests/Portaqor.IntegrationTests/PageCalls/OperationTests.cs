@@ -351,6 +351,8 @@ public sealed class OperationTests(PostgresFixture postgres)
         Assert.Equal("200", (await world.RunAsync(Ada, "upload", new Question("x"), key, file: ("a.txt", hello))).Outcome);
         // The browser writes another border every time.
         Assert.Equal("200", (await world.RunAsync(Ada, "upload", new Question("x"), key, file: ("a.txt", hello))).Outcome);
+        // A streamed operation keeps the hash of the bytes. A new name alone cannot start a second upload.
+        Assert.Equal("200", (await world.RunAsync(Ada, "upload", new Question("x"), key, file: ("renamed.txt", hello))).Outcome);
         Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "upload", new Question("x"), key, file: ("a.txt", Encoding.UTF8.GetBytes("hellO")))).Outcome);
         Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "upload", new Question("y"), key, file: ("a.txt", hello))).Outcome);
         Assert.Equal(["hello"], _cases.Received);

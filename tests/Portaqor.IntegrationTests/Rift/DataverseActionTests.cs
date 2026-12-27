@@ -80,6 +80,38 @@ public sealed class DataverseActionTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Starting_a_named_job_checks_its_business_rule_against_the_mapped_input()
+    {
+        await using var world = await RiftWorld.StartAsync(postgres, p =>
+        {
+            p.Caller("plugin", CallerSignIn.ApiKey("x-api-key")).Event<ReviewRequested>("order.review")
+                .EventId(input => input.RequestId.ToString("D")).Starts("review", input => new Order(input.OrderId));
+            p.Job<Order, None>("review").WithoutRecord("Only for an approved order.")
+                .Allow(Rule.All(Rule.Callers("plugin"), Rule.Custom<Approved>()))
+                .Handle((_, _, _) => Task.FromResult(None.Value));
+        }, new() { ["Portaqor:Callers:plugin:KeyHashes"] = Hash(PluginKey) }, runsJobs: true);
+
+        Task<Answer> RequestAsync(Guid order) => world.SendAsync("plugin", "order.review",
+            new JsonObject { ["OrderId"] = order, ["RequestId"] = Guid.NewGuid() }.ToJsonString(), ("x-api-key", PluginKey));
+        Assert.Equal(HttpStatusCode.Accepted, (await RequestAsync(Guid.NewGuid())).Status);
+        await world.WaitForJobsAsync("denied", 1);
+        Assert.Equal((1, 1), await world.CountAsync());
+        Assert.Equal(HttpStatusCode.Accepted, (await RequestAsync(Approved.Id)).Status);
+        await world.WaitForJobsAsync("succeeded", 2);
+        Assert.Equal((2, 3), await world.CountAsync());
+    }
+
+    public sealed record Order(Guid Id);
+
+    public sealed class Approved : IAccessEvaluator
+    {
+        public static Guid Id { get; } = Guid.NewGuid();
+
+        public Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken) =>
+            Task.FromResult(question.Input is Order order && order.Id == Id ? AccessAnswer.Allow() : AccessAnswer.Deny("Approval missing."));
+    }
+
+    [Fact]
     public async Task The_native_receiver_requires_its_organization_action_and_declared_parameters()
     {
         await using var world = await StartAsync();

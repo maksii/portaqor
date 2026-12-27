@@ -55,6 +55,9 @@ internal sealed record JobStart
 
     public string? EventId { get; init; }
 
+    /// <summary>The destination of a declarative job trigger at receipt, absent for ordinary handlers.</summary>
+    public string? EventJob { get; init; }
+
     /// <summary>
     /// Key of a row of <c>incoming_event</c> that the same unit of work adds before. The job is then stored only when that row names
     /// this job, so a repeated event starts nothing.
@@ -75,7 +78,7 @@ internal sealed record JobStart
         Type = job.Name,
         Version = job.Version,
         MaxFailures = job.MaxFailures,
-        Sites = call.Sites,
+        Sites = call.Sites.Count == 1 ? call.Sites : [.. call.Sites.Where(job.Sites.Contains)],
         Originator = call.Originator,
         VisitorKeyHash = call.Start.VisitorKeyHash,
         Reference = call.Reference,

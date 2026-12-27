@@ -48,6 +48,30 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Audience_delivery_uses_current_web_roles_even_on_a_stream_without_scopes()
+    {
+        await using var product = await StartAsync(_time);
+        await using var ada = await OpenAsync(product, _ada);
+        await using var ben = await OpenAsync(product, _ben, _case);
+        await ada.UntilAsync("ready");
+        await ben.UntilAsync("ready");
+        var live = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers").Live;
+        var agents = new LiveAudience(roles: ["Agent"]);
+        await live.SendAsync("case", _case, agents, new Comment("private"), Token);
+        await live.SendAsync(agents, new Greeting("one"), Token);
+        const string First = """message {"type":"greeting","data":{"text": "one"}}""";
+        await ada.ShowsAsync(First);
+        await ben.ShowsAsync(First);
+
+        product.Site.Website.Unassign(_ada, _role);
+        await Task.Delay(TimeSpan.FromSeconds(65.0 / Factor), Token);
+        await live.SendAsync(agents, new Greeting("two"), Token);
+        await live.SendAsync(new LiveAudience(contacts: [_ada]), new Greeting("direct"), Token);
+        await ada.ShowsAsync(First, """message {"type":"greeting","data":{"text": "direct"}}""");
+        await ben.ShowsAsync(First, """message {"type":"greeting","data":{"text": "two"}}""");
+    }
+
+    [Fact]
     public async Task Only_active_contacts_and_visitors_with_the_right_job_key_receive_site_notices()
     {
         await using var product = await StartAsync(TimeProvider.System);
@@ -203,6 +227,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     {
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
         p.Message<Comment>("comment.added", "case");
+        p.Message<Greeting>("greeting");
         p.Broadcast<Maintenance>("maintenance");
         p.Job<Order, Order>("order").WithoutRecord("Invented for tests.").Allow(Rule.Custom<Everybody>()).StartableByPages().Public(new PublicLimits(10, 100, 1000, 1000), input => input.Text)
             .Handle(async (context, input, cancellationToken) =>

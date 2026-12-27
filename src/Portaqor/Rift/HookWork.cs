@@ -29,6 +29,10 @@ internal sealed partial class HookWork(Registrations registrations, IRedactor re
     private static async Task<WorkResult> RunAsync(EventDefinition definition, WorkAttempt attempt, IRedactor redactor, CancellationToken cancellationToken)
     {
         var call = attempt.Call;
+        if (call.Originator.Kind != OriginatorKind.System || call.Originator.Name != definition.Caller)
+            throw new PortaqorException(ErrorCode.Denied, "The stored caller no longer matches this event.");
+        if (attempt.EventJob != definition.Starts)
+            throw new PortaqorException(ErrorCode.Denied, "The stored job destination no longer matches this event.");
         // A deployment may keep the caller and event names while changing the checks at receipt.
         if (attempt.Version == 1)
         {

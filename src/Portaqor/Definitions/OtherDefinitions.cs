@@ -5,9 +5,13 @@ using Portaqor.Configuration;
 
 namespace Portaqor.Definitions;
 
+internal enum PresenceMode { Off, Counts, Viewers }
+
 /// <summary>Something pages can follow.</summary>
 internal sealed class ScopeDefinition
 {
+    public PresenceMode Presence { get; init; }
+
     public required string Name { get; init; }
 
     /// <summary>With a table the key is the ID of a row, checked with Read.</summary>
@@ -71,16 +75,19 @@ internal sealed class EventDefinition
 
     public string JobType => WorkNames.Hook(Caller, Name);
 
-    // Version 1 had no record of which checks the receiver made. Older workers cannot claim these versions.
-    public const int LatestJobVersion = 5;
+    /// <summary>The job selected by Starts. Null for a regular event handler.</summary>
+    public string? Starts { get; init; }
 
-    public int JobVersion => this switch
+    // Versions 2–5 distinguish receipt checks. Versions 6–9 also pin the destination so older workers cannot claim them.
+    public const int LatestJobVersion = 9;
+
+    public int JobVersion => (Starts is null ? 0 : 4) + (this switch
     {
         { IsDataverse: false } => 2,
         { Action: not null } => 5,
         { Table: not null } => 4,
         _ => 3,
-    };
+    });
 }
 
 /// <summary>An outside service.</summary>

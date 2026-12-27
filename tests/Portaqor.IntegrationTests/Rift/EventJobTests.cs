@@ -67,6 +67,61 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_deployment_cannot_redirect_a_saved_event_to_another_job_or_handler()
+    {
+        var handled = new ConcurrentQueue<string>();
+        Task<RiftWorld> HostAsync(string? database) => RiftWorld.StartAsync(postgres, p =>
+        {
+            var erp = p.Caller("erp", CallerSignIn.ApiKey("X-Key"));
+            p.Caller("other", CallerSignIn.ApiKey("X-Key")).Event<None>("unrelated").EventIdHeader("x-id").Handle((_, _, _) => Task.CompletedTask);
+            foreach (var name in (string[])["before", "after"])
+                p.Job<None, None>(name).WithoutRecord("test").Allow(Rule.Callers("erp", "other")).Handle((_, _, _) =>
+                {
+                    handled.Enqueue(name);
+                    return Task.FromResult(None.Value);
+                });
+            void Register(string name, string? job)
+            {
+                var delivery = erp.Event<None>(name).EventIdHeader("x-id");
+                if (job is not null) delivery.Starts(job);
+                else delivery.Handle((_, _, _) =>
+                {
+                    handled.Enqueue(name);
+                    return Task.CompletedTask;
+                });
+            }
+
+            Register("changed", database is null ? "before" : "after");
+            Register("added", database is null ? null : "after");
+            Register("removed", database is null ? "before" : null);
+            Register("kept", "before");
+            Register("mismatch", "before");
+        }, new()
+        {
+            ["Portaqor:Callers:erp:KeyHashes"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}",
+            ["Portaqor:Callers:other:KeyHashes"] = "sha256:" + new string('b', 64),
+        },
+            sites: _sites, database: database, runsJobs: database is not null);
+
+        string database;
+        await using (var receiver = await HostAsync(null))
+        {
+            database = receiver.Product.Database;
+            foreach (var name in (string[])["changed", "added", "removed", "kept", "mismatch"])
+                Assert.Equal(HttpStatusCode.Accepted, (await receiver.SendAsync("erp", name, "{}", ("X-Key", Key), ("x-id", name))).Status);
+            await receiver.ExecuteAsync("UPDATE portaqor.job SET originator_name = 'other' WHERE job_type = 'hook:erp:mismatch'");
+        }
+
+        await using var worker = await HostAsync(database);
+        await Eventually.PassesAsync(async () =>
+            Assert.Equal(5L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE job_type LIKE 'hook:%' AND finished_at IS NOT NULL")));
+        Assert.Equal(4L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'denied'"));
+        await worker.WaitForJobsAsync("succeeded", 2);
+        Assert.Equal(["before"], handled);
+        Assert.Equal(4L, await worker.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE job_type LIKE 'hook:%' AND job_version > 5"));
+    }
+
+    [Fact]
     public async Task A_handler_that_fails_runs_again_with_the_same_event_and_the_sender_never_hears_of_it()
     {
         _handler = context => context.Attempt < 3 ? throw new InvalidOperationException("Not yet.") : Task.CompletedTask;

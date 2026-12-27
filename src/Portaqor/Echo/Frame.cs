@@ -47,6 +47,8 @@ internal sealed class Frame : StreamItem
 
     public string Name { get; }
 
+    public AudienceRecipients? Recipients { get; private init; }
+
     /// <summary>Null for what has no place among the events.</summary>
     public EventPosition? Position { get; }
 
@@ -81,8 +83,8 @@ internal sealed class Frame : StreamItem
                 json.WriteEndObject();
             }
 
-            var name = stored.Kind is EventKinds.Others or EventKinds.Self ? EventKinds.Message : stored.Kind;
-            return new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position);
+            var name = stored.Kind is EventKinds.Others or EventKinds.Self or EventKinds.Audience ? EventKinds.Message : stored.Kind;
+            return new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position) { Recipients = stored.Audience?.Recipients };
         }
         catch (Exception exception)
         {
@@ -121,6 +123,13 @@ internal sealed class Frame : StreamItem
             case EventKinds.State:
                 json.WriteString("name", stored.Subject);
                 WriteScope(json, topic, fields);
+                return true;
+            case EventKinds.Audience:
+                if (stored.Audience is not { } audience || !topic[fields[2]].SequenceEqual("audience") || fields.Length is not (3 or 5)) return false;
+                json.WriteString("type", stored.Subject);
+                if (fields.Length == 5) WriteScope(json, topic, fields);
+                json.WritePropertyName("data");
+                json.WriteRawValue(audience.Data.GetRawText(), skipInputValidation: true);
                 return true;
             case EventKinds.Self:
             case EventKinds.Others:
@@ -162,6 +171,11 @@ internal sealed class CatchUp : StreamItem
 
     /// <summary>Empty when only <see cref="Safe"/> changes.</summary>
     public required string[] Topics { get; init; }
+
+    /// <summary>One position per address for holds that began at different times. Empty if all start at From.</summary>
+    public EventPosition[] Starts { get; init; } = [];
+
+    public string[] Roles { get; init; } = [];
 
     public required EventPosition From { get; init; }
 

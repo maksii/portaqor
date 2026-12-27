@@ -29,6 +29,7 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
         new(20, "log_switch", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
         new(21, "staff_session", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
         new(22, "instance", "seen_at", TimeSpan.FromHours(1), _ => TimeSpan.FromDays(1)),
+        new(25, "live_presence", "expires_at", TimeSpan.FromSeconds(10), _ => TimeSpan.Zero),
     ];
 
     // A Dataverse contact change also names the contact in the job input. If its event key expires first,

@@ -25,6 +25,8 @@ internal static class SampleRows
         VALUES ($2, 'site', 'typing', 'case/' || $1::uuid, 'entry', 'contact:' || $3::uuid, to_jsonb($4::text), now() + interval '1 hour'),
                ($2, 'site', 'typing', 'case/' || $1::uuid, $3::uuid::text, 'system:s', to_jsonb($4::text), now() + interval '1 hour'),
                ($2, 'site', 'draft', 'contact/' || $3::uuid, $1::uuid::text, 'system:s', to_jsonb($4::text), now() + interval '1 hour');
+        INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, expires_at)
+        VALUES ($2, 'site', 'form', $1::uuid::text, $3, $1, now() + interval '30 seconds');
         INSERT INTO portaqor.incoming_event (key_hash, environment, site, caller, event, event_id, contact_id, job_id, reference)
         VALUES (sha256($1::text::bytea), $2, 'site', 'caller', 'event', $1::uuid::text, $3, $5, $1::uuid::text);
         INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, state, finished_at, reference, input)

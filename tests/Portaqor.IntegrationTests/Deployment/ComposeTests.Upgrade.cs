@@ -53,6 +53,8 @@ public sealed partial class ComposeTests
         var upgraded = await ComposeAsync(TimeSpan.FromMinutes(3), "run", "--rm", "--no-deps", "upgrade");
         Assert.Contains("0004_audit_job_index.sql is applied.", upgraded, StringComparison.Ordinal);
         Assert.Contains("0005_job_resubmission.sql is applied.", upgraded, StringComparison.Ordinal);
+        Assert.Contains("0006_live_presence.sql is applied.", upgraded, StringComparison.Ordinal);
+        Assert.Contains("0007_live_presence_index.sql is applied.", upgraded, StringComparison.Ordinal);
         await StepAsync(load, "upgrade", ReleasedVersion, ReleasedVersion);
 
         // One instance after the other. Each step waits until the new one answers before the next one is touched.

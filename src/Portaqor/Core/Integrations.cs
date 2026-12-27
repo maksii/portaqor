@@ -130,7 +130,7 @@ public sealed class CallerBuilder
 public sealed record DataverseChange(string Message, RowReference Row, IReadOnlyList<string> Columns, DateTimeOffset OccurredAt);
 
 /// <summary>
-/// An incoming event. It is stored, acknowledged and then handled as a job. <c>Handle</c> ends the registration. An event ID
+/// An incoming event. It is stored, acknowledged and then handled as a job. End with <c>Handle</c> or <c>Starts</c>. An event ID
 /// is required, except for Standard Webhooks and Dataverse webhooks.
 /// </summary>
 public sealed class EventBuilder<TEvent> where TEvent : class
@@ -175,6 +175,25 @@ public sealed class EventBuilder<TEvent> where TEvent : class
         ArgumentNullException.ThrowIfNull(fields);
         _draft.Once(nameof(Logs)).Logs = body => fields((TEvent)body);
         return this;
+    }
+
+    /// <summary>Queues the named job with this event as input, in a saved step. The job checks the incoming caller's access.</summary>
+    public void Starts(string job) => Starts(job, static input => input);
+
+    /// <summary>
+    /// Maps the event to the named job's input and queues it in a saved step. Keep the mapping free of side effects.
+    /// The worker validates the mapped input and checks the caller against the job's start rule.
+    /// </summary>
+    public void Starts<TInput>(string job, Func<TEvent, TInput> map) where TInput : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(job);
+        ArgumentNullException.ThrowIfNull(map);
+        _draft.Once(nameof(Starts)).Starts = (job, typeof(TInput), async (context, input, cancellationToken) =>
+        {
+            var delivery = (EventContext)context;
+            await delivery.StepAsync("queue", (_, stop) => delivery.Jobs.StartAsync(job, map((TEvent)input), stop), cancellationToken);
+            return None.Value;
+        });
     }
 
     /// <summary>The code to run.</summary>

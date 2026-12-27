@@ -1,4 +1,6 @@
+using Portaqor.Configuration;
 using Portaqor.Definitions;
+using Portaqor.Threshold;
 
 namespace Portaqor.Echo;
 
@@ -20,6 +22,9 @@ internal sealed class FollowedTopic(Question question)
 {
     public Question Question { get; } = question;
 
+    /// <summary>Scoped audience messages require both the scope and the contact permission.</summary>
+    public bool IsAudience { get; init; }
+
     /// <summary>Addresses from the grant, including site broadcasts where applicable. Empty until the first permission.</summary>
     public string[] Addresses { get; set; } = [];
 
@@ -27,4 +32,12 @@ internal sealed class FollowedTopic(Question question)
     /// The events after this position wait, because nobody knows whether they are allowed. Null while they are delivered.
     /// </summary>
     public EventPosition? HeldFrom { get; set; }
+
+    public TopicAnswer Grant(SiteRuntime site, TopicAnswer answer, TopicAnswer contact)
+    {
+        if (!IsAudience || answer.Answer != ScopeAnswer.Allowed) return answer;
+        return contact.Answer == ScopeAnswer.Allowed
+            ? new TopicAnswer(ScopeAnswer.Allowed, Topics.Audience(site, Question.Scope!.Name, Question.Key))
+            : new TopicAnswer(contact.Answer, null);
+    }
 }

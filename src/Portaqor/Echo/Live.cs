@@ -7,6 +7,8 @@ namespace Portaqor.Echo;
 /// <inheritdoc cref="ILive"/>
 internal sealed class Live(CallState call, Registrations registrations, CallScopes scopes, IEventPublisher events) : ILive
 {
+    public required ILivePresence Presence { get; init; }
+
     /// <summary>Only a hint without data, and pages are checked when they receive it. So the key needs no question here.</summary>
     public Task ChangedAsync(string scope, ScopeKey key, CancellationToken cancellationToken)
     {
@@ -17,6 +19,40 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
 
     public Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         SendScopedAsync(scope, key, message, PageEventKind.Message, cancellationToken);
+
+    public Task SendAsync<TMessage>(LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        SendAudienceAsync(null, default, audience, message, cancellationToken);
+
+    public Task SendAsync<TMessage>(string scope, ScopeKey key, LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        SendAudienceAsync(scopes.Find(scope), key, audience, message, cancellationToken);
+
+    private async Task SendAudienceAsync<TMessage>(
+        ScopeDefinition? scope, ScopeKey key, LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class
+    {
+        ArgumentNullException.ThrowIfNull(audience);
+        ArgumentNullException.ThrowIfNull(message);
+        if (call.IsPublic) throw new PortaqorException(ErrorCode.Denied, "Visitors cannot target an audience.");
+        call.Effects.ThrowIfReadOnly("message");
+        var type = Find(typeof(TMessage));
+        if (type.IsBroadcast || (scope is null ? type.Scopes.Count > 0 : !type.Scopes.Contains(scope.Name)))
+            throw new InvalidOperationException($"The registration of '{type.Name}' does not allow this audience.");
+        if (scope is not null)
+        {
+            CallScopes.CheckKey(scope, key);
+            await scopes.AllowAsync(scope, key, cancellationToken);
+        }
+
+        var sites = scope is null ? call.Sites : scopes.Sites(scope);
+        var content = AudienceMessage.Write(audience, type.Content.Write(message));
+        await call.SaveAsync("message", Add, cancellationToken);
+
+        void Add(UnitOfWork work)
+        {
+            // Even a shared scope cannot share its contact IDs or the meaning of its web role names.
+            foreach (var site in sites)
+                events.Add(work, new PageEvent(site, Topics.Audience(site, scope?.Name, key), PageEventKind.Audience, type.Name, call.Originator.ContactId, content));
+        }
+    }
 
     public Task SendToOthersAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
         SendScopedAsync(scope, key, message, PageEventKind.Others, cancellationToken);

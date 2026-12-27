@@ -20,6 +20,10 @@ class Portaqor.AccessQuestion
     virtual SiteInfo Site { get; }
     virtual String? ScopeKey { get; }
     virtual String? Table { get; }
+sealed class Portaqor.ActiveScope : IEquatable<ActiveScope>
+    Int32 ContactCount { get; init; }
+    String Key { get; init; }
+    new(String Key, Int32 ContactCount)
 enum Portaqor.AdviceOutcome
     Allowed = 2
     Conditional = 1
@@ -129,6 +133,8 @@ sealed class Portaqor.EventBuilder<TEvent>
     EventBuilder<TEvent> TimeLimit(TimeSpan limit)
     Void Handle(Func<EventContext, TEvent, CancellationToken, Task> handler)
     Void Handle<THandler>()
+    Void Starts(String job)
+    Void Starts<TInput>(String job, Func<TEvent, TInput> map)
 class Portaqor.EventContext : WorkContext
     new()
     virtual String EventId { get; }
@@ -152,6 +158,7 @@ enum Portaqor.FileActions
     Upload = 4
 sealed class Portaqor.FilesBuilder : RuleBuilder<FilesBuilder>
     FilesBuilder Accepts(Int32 maxMb, String[] extensions)
+    FilesBuilder AnnounceChanges(String scope)
     FilesBuilder Can(FileActions actions)
     FilesBuilder Notes(Rule rule)
 interface Portaqor.IAccessCache
@@ -193,9 +200,16 @@ interface Portaqor.ILive
     abstract Task ChangedAsync(String scope, ScopeKey key, CancellationToken cancellationToken)
     abstract Task SendAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
     abstract Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken)
+    virtual ILivePresence Presence { get; }
     virtual Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken)
+    virtual Task SendAsync<TMessage>(LiveAudience audience, TMessage message, CancellationToken cancellationToken)
+    virtual Task SendAsync<TMessage>(String scope, ScopeKey key, LiveAudience audience, TMessage message, CancellationToken cancellationToken)
     virtual Task SendToOthersAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
     virtual Task SendToSelfAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
+interface Portaqor.ILivePresence
+    abstract Task<Int32> CountAsync(String scope, ScopeKey key, CancellationToken cancellationToken)
+    abstract Task<Page<ActiveScope>> ActiveAsync(String scope, PageRequest page, CancellationToken cancellationToken)
+    abstract Task<Page<Guid>> ViewersAsync(String scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken)
 interface Portaqor.INewRecords
     abstract Task<BulkResult> CreateManyAsync(IReadOnlyList<Object> rows, CancellationToken cancellationToken)
     abstract Task<Guid> CreateAsync(Object values, CancellationToken cancellationToken)
@@ -275,6 +289,8 @@ class Portaqor.ListContext : OperationContext
 class Portaqor.ListJobContext : JobContext
     new()
     virtual IRecordList List { get; }
+sealed class Portaqor.LiveAudience
+    new(IReadOnlyCollection<String>? roles = null, IReadOnlyCollection<Guid>? contacts = null)
 enum Portaqor.Missed
     RunOnce = 1
     Skip = 0
@@ -403,6 +419,7 @@ abstract class Portaqor.Rule
     static Rule All(Rule[] rules)
     static Rule Any(Rule[] rules)
     static Rule Baseline()
+    static Rule Callers(String[] names)
     static Rule Custom<TEvaluator>(String[] decidesBy)
     static Rule Owner()
     static Rule Path(String name)
@@ -437,6 +454,7 @@ sealed class Portaqor.ScopeBuilder
     ScopeBuilder OnRecord(String table)
     ScopeBuilder OnSites(String[] sites)
     ScopeBuilder SharedWith(String[] sites)
+    ScopeBuilder TrackPresence(Boolean includeContactIds = False)
     ScopeBuilder WithoutRecord(String reason)
 struct Portaqor.ScopeKey : IEquatable<ScopeKey>
     String Value { get; }

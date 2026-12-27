@@ -28,6 +28,8 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
     /// <summary>Only the stream's contact or scope check fails. Operations can still send to the scope.</summary>
     public bool HoldContact { get; set; }
 
+    public ConcurrentDictionary<Guid, string[]> Roles { get; } = new();
+
     public bool HoldScopes { get; set; }
 
     /// <summary>Every answer waits for it.</summary>
@@ -78,7 +80,7 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
     {
         await WaitAsync(cancellationToken);
         if (IsDown || (HoldContact && request.Call.Kind == CallKind.Stream)) throw new PortaqorException(ErrorCode.Unavailable, "Dataverse does not answer.");
-        var authorization = new AuthorizationInfo("signed in", []);
+        var authorization = new AuthorizationInfo("signed in", Roles.GetValueOrDefault(request.Call.Originator.ContactId ?? Guid.Empty) ?? []);
         return IsRefused(request.Call.Originator.ContactId, null) ? Decision.Denied(authorization, "The contact is inactive.") : Decision.Allowed(authorization);
     }
 

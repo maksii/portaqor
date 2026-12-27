@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -5,6 +6,8 @@ using System.Text.Json.Nodes;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Portaqor.TestKit;
+using Sample.Integration;
+using StandardWebhooks;
 
 namespace Portaqor.IntegrationTests.Rift;
 
@@ -104,6 +107,45 @@ public sealed class ConnectorTests(PostgresFixture postgres) : IDisposable
         Assert.Single(handled);
     }
 
+    [Theory]
+    [InlineData("orderflow")]
+    [InlineData("flowapp")]
+    [InlineData("warehouse")]
+    public async Task A_repeated_order_change_starts_one_authorized_job_and_one_notice(string caller)
+    {
+        var settings = Settings();
+        var secret = "whsec_" + Convert.ToBase64String(new byte[32]);
+        settings["Portaqor:Callers:warehouse:Secrets"] = secret;
+        await using var world = await RiftWorld.StartAsync(postgres, p => OrderAlerts.Register(p, ["customers"], _ => true), settings, runsJobs: true);
+        const string body = """{"number":"SO-1001","eventId":"change-1","job":"orders.close","roles":["Manager"],"text":"private-marker"}""";
+        var now = DateTimeOffset.UtcNow;
+        (string Name, string Value)[] headers = caller switch
+        {
+            "orderflow" => [(KeyHeader, Key)],
+            "flowapp" => [("Authorization", $"Bearer {AccessToken()}")],
+            _ => [("webhook-id", "change-1"), ("webhook-timestamp", now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)),
+                  ("webhook-signature", new Webhook(secret).Sign("change-1", now, body))],
+        };
+        Assert.Equal("401", (await SendAsync(world, caller, "order.changed", body)).Status);
+        Assert.Equal("401", (await SendAsync(world, caller, "orders.close", body, headers)).Status);
+        Task<Answered> DeliverAsync() => SendAsync(world, caller, "order.changed", body, headers);
+        var answers = await Task.WhenAll(DeliverAsync(), DeliverAsync());
+        Assert.All(answers, answer => Assert.Equal("202", answer.Status));
+        var reference = Assert.Single(answers.Select(answer => answer.Reference).Distinct());
+        await world.WaitForJobsAsync("succeeded", 2);
+        Assert.Equal(reference, (await DeliverAsync()).Reference);
+        Assert.Equal((1, 2), await world.CountAsync());
+        Assert.Equal(1, await world.ScalarAsync<long>("""
+            SELECT count(*) FROM portaqor.job WHERE job_type = 'orders.notify' AND originator_name = $1 AND reference = $2
+            """, caller, reference!));
+        Assert.Equal(1, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.event WHERE site = 'customers' AND subject = 'orders.changed'"));
+        Assert.True(await world.ScalarAsync<bool>("""
+            SELECT kind = 'audience' AND payload = '{"roles":["Order Desk"],"contacts":[],"data":{}}'::jsonb
+            FROM portaqor.event WHERE subject = 'orders.changed'
+            """));
+        Assert.DoesNotContain("private-marker", await world.DumpAsync(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task The_event_ID_can_come_from_the_header_of_the_definition()
     {
@@ -111,9 +153,9 @@ public sealed class ConnectorTests(PostgresFixture postgres) : IDisposable
         var header = Parameters.Single(parameter => (string)parameter["in"]! == "header");
         var (name, example) = ((string)header["name"]!, (string)header["x-example"]!);
 
-        var first = await SendAsync(world, "flow", "order.closed", (KeyHeader, Key), (name, example));
-        var again = await SendAsync(world, "flow", "order.closed", (KeyHeader, Key), (name, example));
-        var other = await SendAsync(world, "flow", "order.closed", (KeyHeader, Key), (name, "flow-run-0002"));
+        var first = await SendAsync(world, "orderflow", "order.closed", (KeyHeader, Key), (name, example));
+        var again = await SendAsync(world, "orderflow", "order.closed", (KeyHeader, Key), (name, example));
+        var other = await SendAsync(world, "orderflow", "order.closed", (KeyHeader, Key), (name, "flow-run-0002"));
 
         Assert.Equal(first.Reference, again.Reference);
         Assert.NotEqual(first.Reference, other.Reference);
@@ -122,14 +164,14 @@ public sealed class ConnectorTests(PostgresFixture postgres) : IDisposable
     [Fact]
     public async Task Refusals_are_among_the_answers_that_the_definition_names()
     {
-        await using var world = await StartAsync([], new() { ["Portaqor:Callers:flow:BodyKb"] = "1", ["Portaqor:Callers:flow:PerMinute"] = "1" });
+        await using var world = await StartAsync([], new() { ["Portaqor:Callers:orderflow:BodyKb"] = "1", ["Portaqor:Callers:orderflow:PerMinute"] = "1" });
 
-        var wrongKey = await SendAsync(world, "flow", "order.changed", (KeyHeader, new string('x', 40)));
-        var unknown = await SendAsync(world, "flow", "order.unknown", (KeyHeader, Key));
-        var noNumber = await SendAsync(world, "flow", "order.changed", """{"eventId":"e"}""", (KeyHeader, Key));
-        var large = await SendAsync(world, "flow", "order.changed", $$"""{"number":"{{new string('a', 2000)}}","eventId":"e"}""", (KeyHeader, Key));
-        await SendAsync(world, "flow", "order.changed", (KeyHeader, Key));
-        var tooMany = await SendAsync(world, "flow", "order.changed", (KeyHeader, Key));
+        var wrongKey = await SendAsync(world, "orderflow", "order.changed", (KeyHeader, new string('x', 40)));
+        var unknown = await SendAsync(world, "orderflow", "order.unknown", (KeyHeader, Key));
+        var noNumber = await SendAsync(world, "orderflow", "order.changed", """{"eventId":"e"}""", (KeyHeader, Key));
+        var large = await SendAsync(world, "orderflow", "order.changed", $$"""{"number":"{{new string('a', 2000)}}","eventId":"e"}""", (KeyHeader, Key));
+        await SendAsync(world, "orderflow", "order.changed", (KeyHeader, Key));
+        var tooMany = await SendAsync(world, "orderflow", "order.changed", (KeyHeader, Key));
 
         Assert.Equal(["401", "401", "400", "413", "503"], new[] { wrongKey, unknown, noNumber, large, tooMany }.Select(answer => answer.Status));
         Assert.All(new[] { wrongKey, unknown, noNumber, large, tooMany }, answer => Assert.Contains(answer.Status, Statuses));
@@ -171,24 +213,29 @@ public sealed class ConnectorTests(PostgresFixture postgres) : IDisposable
         return new Answered(status, reference, response.Headers.RetryAfter?.Delta);
     }
 
-    private Task<RiftWorld> StartAsync(List<FlowOrder> handled, Dictionary<string, string?>? settings = null)
+    private Dictionary<string, string?> Settings()
     {
         var publicKey = Path.Combine(_keys, "issuer.pem");
         File.WriteAllText(publicKey, _issuer.ExportSubjectPublicKeyInfoPem());
-        var all = new Dictionary<string, string?>
+        return new()
         {
-            ["Portaqor:Callers:flow:KeyHashes:0"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}",
+            ["Portaqor:Callers:orderflow:KeyHashes:0"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}",
             ["Portaqor:Callers:flowapp:Issuer"] = "urn:own-issuer",
             ["Portaqor:Callers:flowapp:Audience"] = Audience,
             ["Portaqor:Callers:flowapp:ClientIds:0"] = Client,
             ["Portaqor:Callers:flowapp:PublicKeys:0"] = publicKey,
         };
+    }
+
+    private Task<RiftWorld> StartAsync(List<FlowOrder> handled, Dictionary<string, string?>? settings = null)
+    {
+        var all = Settings();
         foreach (var (name, value) in settings ?? []) all[name] = value;
 
         return RiftWorld.StartAsync(postgres, p =>
         {
             // As the guide of the connector registers it.
-            var flow = p.Caller("flow", CallerSignIn.ApiKey("x-api-key"));
+            var flow = p.Caller("orderflow", CallerSignIn.ApiKey("x-api-key"));
             flow.Event<FlowOrder>("order.changed").EventId(order => order.EventId).Handle((_, order, _) =>
             {
                 lock (handled) handled.Add(order);

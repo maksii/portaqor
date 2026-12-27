@@ -10,6 +10,36 @@ const url = new URL(route.replace('{caller}', 'flow').replace('{event}', 'case.n
 const keyHeader = connector.securityDefinitions.api_key.name;
 const eventHeader = operation.post.parameters.find((parameter) => parameter.in === 'header').name;
 
+test('a connector job sends the Order Desk notice only to its role', async ({ open }) => {
+  const ada = await open('ada', '/orders');
+  const bram = await open('bram', '/orders');
+  for (const page of [ada, bram]) {
+    await page.evaluate(async () => {
+      const { portaqor } = await import('/sample.js');
+      window.orderUpdates = [];
+      await new Promise((resolve, reject) => portaqor.follow({ scopes: [{ name: 'page', key: 'orders' }] }, {
+        onReady: resolve, onEnd: reject,
+        onMessage(message) { if (message.type === 'orders.changed') window.orderUpdates.push(message.data); },
+      }));
+    });
+  }
+
+  const orderUrl = new URL(route.replace('{caller}', 'orderflow').replace('{event}', 'order.changed'), backend);
+  const body = JSON.stringify({ number: 'SO-1001', eventId: unique(), roles: ['Order Approver'] });
+  const send = key => fetch(orderUrl, {
+    method: 'POST', redirect: 'error', body, headers: { 'content-type': connector.consumes[0], [keyHeader]: key },
+  });
+  expect((await send(process.env.PQ_FLOW_KEY)).status).toBe(401);
+  const answer = await send(process.env.PQ_ORDER_KEY);
+  expect(answer.status).toBe(202);
+  await expect(ada.locator('#order-alert')).toHaveText('An order changed. Check your order data before importing.');
+  // Wait for a later message to pass through both streams before checking the count.
+  await ada.evaluate(async () => (await import('/sample.js')).portaqor.run('maintenance.announce', { minutes: 15 }));
+  for (const page of [ada, bram]) await expect(page.locator('header [data-maintenance]')).toHaveText(/^Planned maintenance/);
+  expect(await ada.evaluate(() => window.orderUpdates)).toEqual([{}]);
+  expect(await bram.evaluate(() => window.orderUpdates)).toEqual([]);
+});
+
 test('a Power Automate event reaches the open case once after a retry @every-browser', async ({ open }) => {
   const first = await openCase(await open('ada'), 'C-1001');
   const other = await openCase(await open('bram'), 'C-1002');

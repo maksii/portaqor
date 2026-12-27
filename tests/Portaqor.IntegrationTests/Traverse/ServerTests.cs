@@ -74,7 +74,11 @@ public sealed class ServerTests(PostgresFixture postgres)
     [Fact]
     public async Task A_lost_notification_connection_delays_jobs_by_the_polling_time_only()
     {
-        await using var product = await Product.StartAsync(postgres, p => p.Job<Note, Answer>("quick").WithoutRecord("test").Allow(Rule.Systems()).Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        await using var product = await Product.StartAsync(postgres, p =>
+        {
+            JobCaller.Register(p, "test", "customers");
+            p.Job<Note, Answer>("quick").WithoutRecord("test").Allow(Rule.Systems()).Handle((_, _, _) => Task.FromResult(new Answer("")));
+        }, new() { Settings = JobCaller.Settings("test") });
         await using var database = NpgsqlDataSource.Create(product.Database);
         const string Listeners = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND query ILIKE 'LISTEN%'";
         await Eventually.PassesAsync(async () => Assert.Equal(1L, await ScalarAsync(Listeners)));
@@ -97,6 +101,7 @@ public sealed class ServerTests(PostgresFixture postgres)
             await Eventually.PassesAsync(async () => Assert.Equal(0L, await ScalarAsync("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL")), TimeSpan.FromSeconds(3));
         }
 
+        Assert.Equal(3L, await ScalarAsync("SELECT count(*) FROM portaqor.job WHERE state = 'succeeded'"));
         Assert.InRange((double)(await ScalarAsync("SELECT max(extract(epoch FROM started_at - created_at))::float8 FROM portaqor.job"))!, 0, 1.5);
         await end.CancelAsync();
         await cutting;

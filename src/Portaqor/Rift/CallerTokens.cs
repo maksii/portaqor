@@ -98,13 +98,17 @@ internal sealed partial class CallerTokens : IDisposable
     private static void CheckClient(Issuer issuer, JsonWebToken jwt)
     {
         var clients = ClientClaims.Select(claim => jwt.TryGetPayloadValue<string>(claim, out var client) ? client : null).OfType<string>().ToList();
-        if (clients.Count == 0 || clients.Any(client => !issuer.Settings.ClientIds.Contains(client, StringComparer.OrdinalIgnoreCase)))
+        if (clients.Count == 0 || clients.Any(client => !issuer.Settings.ClientIds.Any(allowed => SameId(client, allowed))))
             throw new CallerRefusedException("The token belongs to a client that is not in ClientIds.");
-        if (issuer.Tenant is { } tenant && (!jwt.TryGetPayloadValue<string>("tid", out var tid) || !string.Equals(tid, tenant, StringComparison.OrdinalIgnoreCase)))
+        if (issuer.Tenant is { } tenant && (!jwt.TryGetPayloadValue<string>("tid", out var tid) || !SameId(tid, tenant)))
             throw new CallerRefusedException("The token belongs to another tenant.");
         // Entra ID writes scp only when a person signed in, and a person is not the calling system.
         if ((issuer.IsEntra || IsOfEntra(jwt)) && jwt.TryGetPayloadValue<object>("scp", out _)) throw new CallerRefusedException("The token was given to a person and not to the client itself.");
     }
+
+    // Only canonical GUIDs have case-insensitive spelling. Other issuers may distinguish clients by case.
+    private static bool SameId(string? value, string allowed) =>
+        value == allowed || (value is { Length: 36 } && Guid.TryParseExact(value, "D", out _) && value.Equals(allowed, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// A version 2.0 token of Entra ID by what it says, for an issuer whose host name does not tell it, such as an external tenant with its own domain.

@@ -99,11 +99,11 @@ internal sealed class EchoWorld : IAsyncDisposable
 
     /// <summary>The same question with <c>Accept: application/json</c>.</summary>
     public async Task<(int Status, JsonElement Body)> AskAsync(
-        Guid? contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", string? jobKey = null)
+        Guid? contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", string? jobKey = null, bool polling = false)
     {
         using var client = Client(contact, site, on);
         using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/{site}/events") { Content = JsonContent.Create(new { jobs = jobs ?? [], scopes = scopes ?? [], after }) };
-        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd(polling ? "application/json; presence=1" : "application/json");
         if (jobKey is not null) request.Headers.Add("Portaqor-Job-Key", jobKey);
         using var response = await client.SendAsync(request);
         return ((int)response.StatusCode, await response.Content.ReadFromJsonAsync<JsonElement>());
@@ -156,6 +156,8 @@ internal sealed class EchoWorld : IAsyncDisposable
     {
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
         p.Scope("topic").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn());
+        p.Scope("page").WithoutRecord("A page with counts only.").Allow(Rule.SignedIn()).TrackPresence();
+        p.Scope("form").WithoutRecord("A form with viewers.").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true);
         p.Message<Comment>("comment.added", "case", "topic");
         p.Message<Visit>("visit.started", "topic");
         p.Message<Greeting>("greeting");

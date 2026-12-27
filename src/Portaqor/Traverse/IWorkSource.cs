@@ -65,7 +65,11 @@ internal sealed record WorkType
 /// <c>Input</c>: As stored.<br/>
 /// <c>Failures</c>: Failed attempts before this one.
 /// </remarks>
-internal sealed record WorkAttempt(CallState Call, int Version, ReadOnlyMemory<byte> Input, int Failures, int MaxFailures);
+internal sealed record WorkAttempt(CallState Call, int Version, ReadOnlyMemory<byte> Input, int Failures, int MaxFailures)
+{
+    /// <summary>The job the event was registered to start when it arrived.</summary>
+    public string? EventJob { get; init; }
+}
 
 /// <summary>How an attempt ended without an exception.</summary>
 internal sealed record WorkResult

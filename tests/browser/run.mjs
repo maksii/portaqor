@@ -33,11 +33,13 @@ const ports = await prefix(process.env).catch(error => fail(error.message));
 const project = `pq-browser-${process.pid}`;
 const temporary = [];
 const flowKey = randomBytes(32).toString('hex');
+const orderKey = randomBytes(32).toString('hex');
 const env = {
   ...process.env, SAMPLE_PORTS: ports, PLAYWRIGHT_VERSION: version, PORTAQOR_SAMPLE_IMAGE: image, PORTAQOR_BRANDED_IMAGE: branded,
   // Bake would ask for the context of each build, also of those that this run does not need.
   COMPOSE_BAKE: 'false',
   Portaqor__Callers__flow__KeyHashes__0: 'sha256:' + createHash('sha256').update(flowKey).digest('hex'),
+  Portaqor__Callers__orderflow__KeyHashes__0: 'sha256:' + createHash('sha256').update(orderKey).digest('hex'),
 };
 // One image for both instances, built once. The packages of the lock files keep the build away from nuget.org.
 if (!env.PORTAQOR_PACKAGES) {
@@ -75,7 +77,7 @@ try {
     status = await new Promise((resolve) => {
       spawn(process.execPath, [path.join(playwright, 'cli.js'), 'test', '-c', path.join(here, 'playwright.config.mjs'), ...process.argv.slice(2)], {
         cwd: root, stdio: 'inherit',
-        env: { ...env, PQ_FLOW_KEY: flowKey, PQ_COMPOSE: JSON.stringify(compose), PORTAQOR_TESTS_BRANDED: withBranded ? '1' : '' },
+        env: { ...env, PQ_FLOW_KEY: flowKey, PQ_ORDER_KEY: orderKey, PQ_COMPOSE: JSON.stringify(compose), PORTAQOR_TESTS_BRANDED: withBranded ? '1' : '' },
       }).on('exit', (code) => resolve(code ?? 1));
     });
   }

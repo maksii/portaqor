@@ -40,6 +40,7 @@ internal sealed class EventPublisher : IEventPublisher
         PageEventKind.Message => EventKinds.Message,
         PageEventKind.Others => EventKinds.Others,
         PageEventKind.Self => EventKinds.Self,
+        PageEventKind.Audience => EventKinds.Audience,
         // Their events need the version of the job, so the statements that change a job write them.
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "The statements for jobs write their own events."),
     };
@@ -54,4 +55,5 @@ internal static class EventKinds
     public const string Message = "message";
     public const string Others = "others";
     public const string Self = "self";
+    public const string Audience = "audience";
 }

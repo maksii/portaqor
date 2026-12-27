@@ -93,6 +93,7 @@ internal sealed partial class RuleReader(
             RolesRule roles => new(caller.Model is { } model && roles.Names.Any(name => model.HasRole(caller.Roles, name)) ? Yes : Refuse($"The caller has none of the web roles {string.Join(", ", roles.Names)}.")),
             SignedInRule => new(caller.ContactId is not null ? Yes : Refuse("Nobody is signed in.")),
             SystemsRule => new(caller.IsSystem ? Yes : Refuse("The caller is neither a system nor a schedule.")),
+            CallersRule callers => new(callers.Allows(caller.Call.Originator) ? Yes : Refuse("The calling system is not on the allowed list.")),
             OwnerRule => new(question.IsOwner ? Yes : Refuse("The caller does not own the job.")),
             AllRule all => AllAsync(all, privilege, question, cancellationToken),
             AnyRule any => AnyAsync(any, privilege, question, cancellationToken),

@@ -23,11 +23,22 @@ public interface IJobs
 /// <summary>Tells pages about changes. A message has at most 64 KB.</summary>
 public interface ILive
 {
+    /// <summary>Active authorized subscriptions on scopes that opted in.</summary>
+    ILivePresence Presence => throw new NotSupportedException("This implementation cannot read presence.");
+
     /// <summary>Says that something changed. Pages that may see it then read it again.</summary>
     Task ChangedAsync(string scope, ScopeKey key, CancellationToken cancellationToken);
 
     /// <summary>Sends a registered message to the pages that follow a scope.</summary>
     Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class;
+
+    /// <summary>Sends one registered message per signed-in stream matching any of the contacts or web roles on this call's sites.</summary>
+    Task SendAsync<TMessage>(LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot target an audience.");
+
+    /// <summary>Limits the audience to authorized streams following this scope and key on this call's sites.</summary>
+    Task SendAsync<TMessage>(string scope, ScopeKey key, LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot target a scoped audience.");
 
     /// <summary>Sends a scoped message to the other contacts following this key. Excludes every tab of the sending contact.</summary>
     Task SendToOthersAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>

@@ -48,6 +48,16 @@ public sealed class HookTokenTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Opaque_client_and_tenant_names_are_case_sensitive_while_GUIDs_allow_either_case()
+    {
+        await using var world = await StartAsync(new() { ["Portaqor:Callers:flow:ClientIds:1"] = "Client-A" });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(world, Create(claims => claims["azp"] = "client-a"))).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(world, Create(claims => claims["tid"] = "Tenant-1"))).Status);
+        Assert.Equal(HttpStatusCode.Accepted, (await SendAsync(world, Create(claims => claims["azp"] = "Client-A"))).Status);
+        Assert.Equal(HttpStatusCode.Accepted, (await SendAsync(world, Create(claims => claims["azp"] = Client.ToUpperInvariant()))).Status);
+    }
+
+    [Fact]
     public async Task Every_wrong_token_is_refused()
     {
         await using var world = await StartAsync();

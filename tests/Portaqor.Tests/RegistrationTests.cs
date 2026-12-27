@@ -378,6 +378,25 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_scheduled_record_job_must_name_its_row_before_the_worker_checks_access()
+    {
+        var input = new CaseInput(Guid.NewGuid(), null, null);
+        var problem = TestModel.OneProblem(p =>
+        {
+            p.Job<CaseInput, None>("review").OnRecord("smp_case", Privilege.Read)
+                .Allow(Rule.All(Rule.Systems(), Rule.Custom<Evaluator>())).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Schedule("daily", "0 3 * * *", "UTC").Starts("review", input);
+        });
+        Assert.Contains("OnRecord", problem, StringComparison.Ordinal);
+        TestModel.Valid(p =>
+        {
+            p.Job<CaseInput, None>("review").OnRecord("smp_case", i => i.CaseId, Privilege.Read)
+                .Allow(Rule.All(Rule.Systems(), Rule.Custom<Evaluator>())).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Schedule("daily", "0 3 * * *", "UTC").Starts("review", input);
+        });
+    }
+
+    [Fact]
     public void Files_become_operations_with_the_right_privileges()
     {
         var registrations = TestModel.Valid(p => p.Files("case.files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All).Accepts(5, ".pdf"));

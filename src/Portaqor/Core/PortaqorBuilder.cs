@@ -169,8 +169,8 @@ public sealed class PortaqorBuilder
     /// </summary>
     /// <param name="name">Type name in the stream.</param>
     /// <param name="scopes">
-    /// Scopes it may be sent to; the scope's rule is checked for each receiver. Without a scope it can be sent only to one
-    /// contact.
+    /// Scopes it may be sent to. The scope's rule is checked for each receiver. Without a scope it can be sent to one
+    /// contact or an audience of contacts and web roles.
     /// </param>
     public PortaqorBuilder Message<TMessage>(string name, params string[] scopes) where TMessage : class
     {

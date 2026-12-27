@@ -177,21 +177,25 @@ internal sealed partial class JobAttempt : IDisposable
     };
 
     /// <summary>
-    /// All sites of the calling system or schedule with the one of the job first. An empty list means the registration
-    /// no longer covers the stored site. Build the call for its audit, then deny it before the handler.
+    /// A retry cannot gain sites added to the caller, schedule or job since it was queued.
+    /// If the original site is no longer allowed, build the call for its audit and deny it before the handler.
     /// </summary>
     private IReadOnlyList<SiteRuntime> FindSites()
     {
         var name = _job.Originator.Name ?? "";
         var registered = _job.Originator.Kind switch
         {
-            // A schedule always needs its registration. System work also includes internal jobs such as outgoing webhooks.
             OriginatorKind.Schedule => _services.Registrations.Schedules.GetValueOrDefault(name)?.Sites ?? [],
-            OriginatorKind.System => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites,
+            // Outgoing deliveries belong to Portaqor, not to an incoming caller.
+            OriginatorKind.System when _type.Kind != CallKind.Webhook => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites ?? [],
             _ => null,
         };
         if (registered is null) return [_site];
-        return registered.Contains(_site) ? [_site, .. registered.Where(site => site != _site)] : [];
+        if (!registered.Contains(_site) || !Allowed(_site)) return [];
+        return [_site, .. registered.Where(site => site != _site && Allowed(site))];
+
+        bool Allowed(SiteRuntime site) => (_job.Context.Sites?.Contains(site.Name, StringComparer.Ordinal) ?? true)
+            && (_type.Definition?.Sites.Contains(site) ?? true);
     }
 
     private void Open(CallState call)
@@ -261,7 +265,8 @@ internal sealed partial class JobAttempt : IDisposable
             if (definition.AuditRequired) await StoreIntentionAsync(call, stop);
         }
 
-        return await _type.RunAsync(new WorkAttempt(call, _job.Version, _job.Input, _job.Failures, _job.MaxFailures), stop);
+        var attempt = new WorkAttempt(call, _job.Version, _job.Input, _job.Failures, _job.MaxFailures) { EventJob = _job.Context.EventJob };
+        return await _type.RunAsync(attempt, stop);
     }
 
     /// <summary>Binds the input, decides about the access and opens the file.</summary>

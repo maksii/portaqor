@@ -143,8 +143,10 @@ public sealed class JobStartTests(PostgresFixture postgres)
         var first = await world.StartJobAsync(Ada, "import", new Input("x"), key, file: ("a.txt", hello));
         var second = await world.StartJobAsync(Ada, "import", new Input("x"), key, file: ("a.txt", hello));
         var other = await world.StartJobAsync(Ada, "import", new Input("x"), key, file: ("a.txt", Encoding.UTF8.GetBytes("hellO")));
+        var renamed = await world.StartJobAsync(Ada, "import", new Input("x"), key, file: ("renamed.txt", hello));
 
         Assert.Equal((202, 202, "422 key_reused"), (first.Status, second.Status, other.Outcome));
+        Assert.Equal("422 key_reused", renamed.Outcome);
         Assert.Equal(first.Text, second.Text);
         Assert.Equal("400 invalid", (await world.StartJobAsync(Ada, "import", new Input("x"))).Outcome);
         world.Access.Refused[Ben] = true;
@@ -163,8 +165,10 @@ public sealed class JobStartTests(PostgresFixture postgres)
         var first = await world.StartJobAsync(null, "public.import", input, key, file: ("a.txt", hello));
         var second = await world.StartJobAsync(null, "public.import", input, key, file: ("a.txt", hello));
         var other = await world.StartJobAsync(null, "public.import", input, key, file: ("a.txt", Encoding.UTF8.GetBytes("hellO")));
+        var renamed = await world.StartJobAsync(null, "public.import", input, key, file: ("renamed.txt", hello));
 
         Assert.Equal((202, 202, "422 key_reused"), (first.Status, second.Status, other.Outcome));
+        Assert.Equal((202, first.Text), (renamed.Status, renamed.Text));
         Assert.Equal((first.Text, 1), (second.Text, _botChecks));
         // The key opens the job later. Only its hash is stored.
         var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.ASCII.GetBytes(key)));

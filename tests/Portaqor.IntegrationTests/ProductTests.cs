@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using Portaqor.Hosting;
+using Portaqor.IntegrationTests.Traverse;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests;
@@ -58,13 +59,19 @@ public sealed class ProductTests(PostgresFixture postgres)
     public async Task A_stopped_service_hands_its_jobs_to_the_other_instance_at_once()
     {
         var firstRuns = 0;
-        await using var first = await Product.StartAsync(postgres, p => p.Job<Order, None>("long").WithoutRecord("test").Allow(Rule.Systems()).Handle(async (context, _, cancellationToken) =>
+        var settings = JobCaller.Settings("test");
+        settings["Portaqor:Workers:Count"] = "8";
+        await using var first = await Product.StartAsync(postgres, p =>
         {
-            if (context.Attempt > 1) return None.Value;
-            Interlocked.Increment(ref firstRuns);
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-            return None.Value;
-        }), new() { Settings = new Dictionary<string, string?> { ["Portaqor:Workers:Count"] = "8" } });
+            JobCaller.Register(p, "test", "customers");
+            p.Job<Order, None>("long").WithoutRecord("test").Allow(Rule.Systems()).Handle(async (context, _, cancellationToken) =>
+            {
+                if (context.Attempt > 1) return None.Value;
+                Interlocked.Increment(ref firstRuns);
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                return None.Value;
+            });
+        }, new() { Settings = settings });
         using var test = new Storage.TestDatabase(first.Database);
         for (var i = 0; i < 8; i++)
         {

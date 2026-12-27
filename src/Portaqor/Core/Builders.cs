@@ -514,6 +514,16 @@ public sealed class FilesBuilder : RuleBuilder<FilesBuilder>
         return this;
     }
 
+    /// <summary>
+    /// Send a change notice after each successful upload, replacement or deletion. The scope must follow records of this
+    /// table on every site where these files are available. Pages follow the record ID and read the list with their own permissions.
+    /// </summary>
+    public FilesBuilder AnnounceChanges(string scope)
+    {
+        Draft.Once(nameof(AnnounceChanges)).ChangeScope = scope ?? "";
+        return this;
+    }
+
     /// <summary>Required for upload and replace: largest file and accepted types, such as <c>.pdf</c>.</summary>
     public FilesBuilder Accepts(int maxMb, params string[] extensions)
     {
@@ -584,6 +594,16 @@ public sealed class ScopeBuilder
     public ScopeBuilder Allow(Rule rule)
     {
         _draft.Once(nameof(Allow)).Rule = _owner.Use(rule);
+        return this;
+    }
+
+    /// <summary>
+    /// Count distinct contacts following keys of this scope on each site. Only opt in on scopes intended to indicate presence.
+    /// Set <paramref name="includeContactIds"/> to allow server handlers to read the viewer IDs as well.
+    /// </summary>
+    public ScopeBuilder TrackPresence(bool includeContactIds = false)
+    {
+        _draft.Once(nameof(TrackPresence)).Presence = includeContactIds ? PresenceMode.Viewers : PresenceMode.Counts;
         return this;
     }
 
