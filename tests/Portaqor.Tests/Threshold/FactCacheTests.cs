@@ -187,6 +187,53 @@ public sealed class FactCacheTests
     }
 
     [Fact]
+    public async Task Recreating_an_evicted_key_cannot_revive_a_request_from_before_a_clear()
+    {
+        var cache = Cache(capacity: 10);
+        var captured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _source = async (keys, token) =>
+        {
+            var answer = Truth(keys);
+            if (captured.TrySetResult()) await release.Task.WaitAsync(token);
+            return answer;
+        };
+        var old = GetAsync(cache);
+        await captured.Task.WaitAsync(Token);
+        cache.Clear("ada");
+        _truth = 2;
+        Assert.Equal(2, await GetAsync(cache));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        for (var i = 1; i <= 10; i++) await GetAsync(cache, key: $"{i}");
+        Assert.DoesNotContain(cache.Active(), item => item.Key == "ada");
+        Assert.Equal(2, await GetAsync(cache));
+        release.SetResult();
+        Assert.Equal(2, await old);
+    }
+
+    [Fact]
+    public async Task A_failed_batch_never_publishes_a_partial_refresh()
+    {
+        var cache = Cache();
+        await GetAsync(cache);
+        await GetAsync(cache, key: "ben");
+        _source = (_, _) => Task.FromResult(new Dictionary<string, Fact<int>> { ["ada"] = new(2) });
+        await Assert.ThrowsAsync<PortaqorException>(() => cache.RefreshAsync(["ada", "ben"], Token));
+        Assert.Equal(1, await GetAsync(cache));
+    }
+
+    [Fact]
+    public async Task A_failed_first_read_leaves_no_key_to_refresh()
+    {
+        var cache = Cache();
+        _source = (_, _) => throw new PortaqorException(ErrorCode.Unavailable, "Away.");
+        await Assert.ThrowsAsync<PortaqorException>(() => GetAsync(cache));
+        _source = (keys, _) => Task.FromResult(Truth(keys));
+        await cache.RefreshAsync(["ada"], Token);
+        Assert.Single(_loads);
+    }
+
+    [Fact]
     public async Task Facts_that_change_all_the_time_are_an_outage_and_no_endless_loop()
     {
         var cache = Cache();

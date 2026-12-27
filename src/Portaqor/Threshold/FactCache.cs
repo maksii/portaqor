@@ -36,7 +36,9 @@ internal sealed class FactCache<TKey, T>(
 
     private readonly Lock _lock = new();
     private readonly Dictionary<TKey, Entry> _entries = [];
-    private long _generation;
+    // Order reads and clears even when they have the same timestamp. A recreated key starts after every previous read.
+    private long _sequence;
+    private long _clearedAll;
     private long _weight;
 
     /// <summary>A fact that is at most <paramref name="maxAge"/> old. Zero always asks.</summary>
@@ -49,11 +51,11 @@ internal sealed class FactCache<TKey, T>(
             bool joined;
             lock (_lock)
             {
-                if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry());
+                if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
                 Remember(entry, maxAge);
-                if (entry.Fact is { } known && maxAge > TimeSpan.Zero && entry.FactGeneration == Generation(entry)
+                if (entry.Fact is { } known && maxAge > TimeSpan.Zero && entry.Stored > Cleared(entry)
                     && time.GetElapsedTime(entry.AsOf) <= maxAge && !IsOver(known)) return new Known<T>(known.Value, entry.AsOf);
-                joined = maxAge > TimeSpan.Zero && entry.Loading is { } running && running.Generations[key] == Generation(entry)
+                joined = maxAge > TimeSpan.Zero && entry.Loading is { } running && running.Started > Cleared(entry)
                     && time.GetElapsedTime(running.AsOf) is var runs && runs <= maxAge && runs <= DataverseClient.JoinedFor;
                 loading = joined ? entry.Loading! : Start([key], purpose);
                 loading.Waiters++;
@@ -93,7 +95,7 @@ internal sealed class FactCache<TKey, T>(
                 .. from item in _entries
                    let entry = item.Value
                    where entry.Loading is null && entry.Fact is not null && entry.Age > TimeSpan.Zero && time.GetElapsedTime(entry.AskedAt) <= ActiveFor
-                   select (item.Key, entry.FactGeneration == Generation(entry) ? entry.Age - time.GetElapsedTime(entry.AsOf) : TimeSpan.Zero),
+                   select (item.Key, entry.Stored > Cleared(entry) ? entry.Age - time.GetElapsedTime(entry.AsOf) : TimeSpan.Zero),
             ];
         }
     }
@@ -103,7 +105,7 @@ internal sealed class FactCache<TKey, T>(
     {
         lock (_lock)
         {
-            if (_entries.TryGetValue(key, out var entry)) entry.Generation++;
+            if (_entries.TryGetValue(key, out var entry)) entry.Cleared = ++_sequence;
         }
     }
 
@@ -113,18 +115,17 @@ internal sealed class FactCache<TKey, T>(
         {
             foreach (var (key, entry) in _entries)
             {
-                if (isMeant(key)) entry.Generation++;
+                if (isMeant(key)) entry.Cleared = ++_sequence;
             }
         }
     }
 
     public void ClearAll()
     {
-        lock (_lock) _generation++;
+        lock (_lock) _clearedAll = ++_sequence;
     }
 
-    // Both only grow, so the sum never comes back to an old value.
-    private long Generation(Entry entry) => _generation + entry.Generation;
+    private long Cleared(Entry entry) => Math.Max(_clearedAll, entry.Cleared);
 
     private bool IsOver(Fact<T> fact) => fact.NotAfter is { } end && time.GetUtcNow() >= end;
 
@@ -139,7 +140,7 @@ internal sealed class FactCache<TKey, T>(
 
     private Loading Start(IReadOnlyList<TKey> keys, DataversePurpose purpose)
     {
-        var loading = new Loading { AsOf = time.GetTimestamp(), Generations = keys.ToDictionary(key => key, key => Generation(_entries[key])) };
+        var loading = new Loading { AsOf = time.GetTimestamp(), Started = ++_sequence, Keys = keys };
         foreach (var key in keys) _entries[key].Loading = loading;
         // The work belongs to nobody in particular, so it must not carry the log scope or the time measurement of the first caller.
         using (ExecutionContext.SuppressFlow()) _ = Task.Run(() => RunAsync(loading, keys, purpose), CancellationToken.None);
@@ -151,26 +152,28 @@ internal sealed class FactCache<TKey, T>(
         try
         {
             var facts = await load(keys, purpose, loading.End.Token);
+            foreach (var key in keys)
+                if (!facts.ContainsKey(key)) throw new PortaqorException(ErrorCode.Failed, "The answer of Dataverse lacks a fact that was asked for.");
             var usable = new Dictionary<TKey, T>(keys.Count);
             lock (_lock)
             {
                 foreach (var key in keys)
                 {
-                    if (!facts.TryGetValue(key, out var fact)) throw new PortaqorException(ErrorCode.Failed, "The answer of Dataverse lacks a fact that was asked for.");
-                    if (!_entries.TryGetValue(key, out var entry) || Generation(entry) != loading.Generations[key] || IsOver(fact)) continue;
+                    var fact = facts[key];
+                    if (!_entries.TryGetValue(key, out var entry) || loading.Started <= Cleared(entry) || IsOver(fact)) continue;
                     usable.Add(key, fact.Value);
-                    if (entry.Fact is null || entry.FactGeneration != Generation(entry) || loading.AsOf >= entry.AsOf) Store(entry, fact, loading.AsOf);
+                    if (loading.Started > entry.Stored) Store(entry, fact, loading);
                 }
 
+                Forget(loading, keys);
                 Trim();
             }
 
-            Finish(loading, keys);
             loading.Done.SetResult(usable);
         }
         catch (Exception exception)
         {
-            Finish(loading, keys);
+            lock (_lock) Forget(loading, keys);
             loading.Done.SetException(exception is OperationCanceledException && !loading.End.IsCancellationRequested
                 ? new PortaqorException(ErrorCode.Unavailable, "Dataverse did not answer a permission check in time.", exception)
                 : exception);
@@ -197,7 +200,7 @@ internal sealed class FactCache<TKey, T>(
                 if (--loading.Waiters == 0 && !loading.Done.Task.IsCompleted)
                 {
                     isLast = true;
-                    Forget(loading, loading.Generations.Keys);
+                    Forget(loading, loading.Keys);
                 }
             }
 
@@ -218,25 +221,22 @@ internal sealed class FactCache<TKey, T>(
         }
     }
 
-    private void Finish(Loading loading, IEnumerable<TKey> keys)
-    {
-        lock (_lock) Forget(loading, keys);
-    }
-
     private void Forget(Loading loading, IEnumerable<TKey> keys)
     {
         foreach (var key in keys)
         {
-            if (_entries.TryGetValue(key, out var entry) && entry.Loading == loading) entry.Loading = null;
+            if (!_entries.TryGetValue(key, out var entry) || entry.Loading != loading) continue;
+            entry.Loading = null;
+            if (entry.Fact is null) _entries.Remove(key);
         }
     }
 
-    private void Store(Entry entry, Fact<T> fact, long asOf)
+    private void Store(Entry entry, Fact<T> fact, Loading loading)
     {
         _weight += weigh(fact.Value) - (entry.Fact is { } old ? weigh(old.Value) : 0);
         entry.Fact = fact;
-        entry.AsOf = asOf;
-        entry.FactGeneration = Generation(entry);
+        entry.AsOf = loading.AsOf;
+        entry.Stored = loading.Started;
     }
 
     private void Trim()
@@ -256,10 +256,9 @@ internal sealed class FactCache<TKey, T>(
 
         public long AsOf { get; set; }
 
-        public long FactGeneration { get; set; }
+        public long Stored { get; set; }
 
-        /// <summary>Grows when the fact is cleared.</summary>
-        public long Generation { get; set; }
+        public long Cleared { get; set; }
 
         public Loading? Loading { get; set; }
 
@@ -275,7 +274,9 @@ internal sealed class FactCache<TKey, T>(
     {
         public required long AsOf { get; init; }
 
-        public required Dictionary<TKey, long> Generations { get; init; }
+        public required long Started { get; init; }
+
+        public required IReadOnlyList<TKey> Keys { get; init; }
 
         public int Waiters { get; set; }
 

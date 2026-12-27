@@ -144,11 +144,8 @@ internal static partial class SettingsLoader
 
     private static string? Origin(SettingsReader section, string text)
     {
-        if (Uri.TryCreate(text, UriKind.Absolute, out var origin) && origin.Scheme is "https" or "http" && origin.AbsolutePath == "/"
-            && origin.Query.Length + origin.Fragment.Length + origin.UserInfo.Length == 0 && !text.EndsWith('/')
-            && (origin.Scheme == "https" || origin.IsLoopback))
-            return origin.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
-        section.Problem("Origin", $"must be scheme and host, such as https://portal.example.com, without a path or slash at the end, not '{text}'.");
+        if (SiteRuntime.NormalizeOrigin(text) is { } origin) return origin;
+        section.Problem("Origin", "must be scheme and host, such as https://portal.example.com, without a path or slash at the end.");
         return null;
     }
 

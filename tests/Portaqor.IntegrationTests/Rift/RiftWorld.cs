@@ -179,6 +179,10 @@ internal sealed class ScriptedConnection(IApplicationConnection real) : IApplica
     public Task<IReadOnlyList<IReadOnlyList<Row>>> QueryManyAsync(EnvironmentRuntime environment, IReadOnlyList<FetchQuery> queries, DataversePurpose purpose, CancellationToken cancellationToken) =>
         real.QueryManyAsync(environment, queries, purpose, cancellationToken);
 
+    public Task<IReadOnlyList<Row>?> FindRowsAsync(
+        EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
+        real.FindRowsAsync(environment, table, columns, where, most, purpose, cancellationToken);
+
     public Task<IReadOnlyList<Guid>?> FindIdsAsync(EnvironmentRuntime environment, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
         real.FindIdsAsync(environment, table, where, most, purpose, cancellationToken);
 

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using CsCheck;
 using Portaqor.Configuration;
 using Portaqor.Tether;
@@ -134,6 +135,39 @@ public sealed class PredicateTests
         Assert.Equal(Related("account", "accountid", "customerid", Equal("accountid", Ids[0])).Key, fitted.Key);
     }
 
+    [Theory]
+    [InlineData("contactid")]
+    [InlineData("grantid")]
+    [InlineData("membership")]
+    public async Task A_dated_grant_must_still_belong_to_the_same_contact_when_its_dates_are_read(string via)
+    {
+        var contact = AfterImageTests.Table("contact", ("grantid", ColumnKind.Lookup, ["grant"]));
+        var many = new ManyToManyRelationship("membership", "members", "contact", "contactid", "grant", "grantid");
+        var grant = AfterImageTests.Table("grant", ("contactid", ColumnKind.Lookup, ["contact"]), ("until", ColumnKind.Time, []))
+            with { ManyToMany = new[] { many }.ToFrozenDictionary(item => item.Name) };
+        var link = TableLink.ByName(grant, contact, via)!;
+        var until = new LevelCondition("until", [(CompareOperator.GreaterThan, null)], false, "until > now");
+        var path = new AccessPath("grants", Privilege.Read, [new PathLevel(link, [until], null, $"grant via {via}")]);
+        var owner = Ids[0];
+        var dataverse = new Connection(() => [Ids[2]])
+        {
+            Rows = (columns, where, most) =>
+            {
+                Assert.Equal(["until"], columns);
+                Assert.Equal(PathReader.MostIds, most);
+                return where.Key == link.Where(Equal(contact.PrimaryKey, owner)).Key
+                    ? [new Row("grant", Ids[2], new Dictionary<string, object?> { ["until"] = DateTimeOffset.UtcNow.AddMinutes(5) })]
+                    : [];
+            },
+        };
+        var reader = new PathReader(dataverse, TimeProvider.System);
+        async Task<int> CountAsync() => (await reader.ReadAsync(path, 1, Environment, Ids[0], DataversePurpose.Pages, TestContext.Current.CancellationToken)).Value.Count;
+        Assert.Equal(1, await CountAsync());
+        owner = Ids[1];
+        Assert.Equal(0, await CountAsync());
+        Assert.Empty(dataverse.Asked);
+    }
+
     [Fact]
     public async Task An_environment_without_nested_joins_gets_none()
     {
@@ -151,7 +185,7 @@ public sealed class PredicateTests
         Assert.Equal(Related("account", "accountid", "accountid", Equal("primarycontactid", Ids[2])).Key, fitted.Key);
     }
 
-    private sealed class Catalog : ITableCatalog
+    internal sealed class Catalog : ITableCatalog
     {
         private static readonly Dictionary<string, TableInfo> Tables = new[]
         {
@@ -162,8 +196,8 @@ public sealed class PredicateTests
         public ValueTask<TableInfo?> FindAsync(EnvironmentRuntime environment, string table, CancellationToken cancellationToken) => new(Tables.GetValueOrDefault(table));
     }
 
-    /// <summary>Knows only the one question that the planner asks.</summary>
-    private sealed class Connection(Func<IReadOnlyList<Guid>?> find) : IApplicationConnection
+    /// <summary>Answers bounded queries for IDs or grant values.</summary>
+    internal sealed class Connection(Func<IReadOnlyList<Guid>?> find) : IApplicationConnection
     {
         /// <summary>The tables of the questions.</summary>
         public List<string> Asked { get; } = [];
@@ -174,7 +208,14 @@ public sealed class PredicateTests
             return Task.FromResult(find());
         }
 
-        public Task<IReadOnlyList<Row>> QueryAsync(EnvironmentRuntime environment, FetchQuery query, DataversePurpose purpose, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Func<IReadOnlyCollection<string>, RowPredicate, int, IReadOnlyList<Row>?>? Rows { get; init; }
+
+        public Task<IReadOnlyList<Row>?> FindRowsAsync(
+            EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
+            Task.FromResult(Rows is null ? throw new NotSupportedException() : Rows(columns, where, most));
+
+        public Task<IReadOnlyList<Row>> QueryAsync(EnvironmentRuntime environment, FetchQuery query, DataversePurpose purpose, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
 
         public Task<Guid> ReadOrganizationAsync(EnvironmentRuntime environment, CancellationToken cancellationToken) => throw new NotSupportedException();
 

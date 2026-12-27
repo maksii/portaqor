@@ -33,6 +33,7 @@ internal sealed partial class RuleReader
         var preview = question with { Rule = rule, Baseline = BaselineAs.Filtered };
         var outcome = AdviceOutcome.Allowed;
         RuleAdvice? denied = null;
+        HashSet<string>? checkedFilters = null;
         // Even after the first missing right, check the others. An unsupported check must never look like a lack of rights.
         foreach (var privilege in question.Under is null ? Each : Each.Append(ParentAppend))
         {
@@ -49,6 +50,8 @@ internal sealed partial class RuleReader
 
             if (question is { Kind: TargetKind.Record, RecordId: { } id, Changes: null })
             {
+                // Identical filters on this row have the same outcome. A refusal already names the first missing right.
+                if (!(checkedFilters ??= new(StringComparer.Ordinal)).Add(answer.Where.Key)) continue;
                 var predicate = RowPredicate.AllOf(RowPredicate.Equal(key, id), answer.Where);
                 var (where, why) = await planner.FitAsync(caller.Environment, table, predicate, 0, 0, caller.Purpose, cancellationToken);
                 if (why is not null) return (null, why);
@@ -70,7 +73,7 @@ internal sealed partial class RuleReader
             if ((permission.Fault ?? SiteModelReader.Chain(site, permission)) is { } problem) return problem;
             for (var current = permission; ; current = site.Permissions[current.Parent!.Value])
             {
-                if (current.Roles.Any(id => site.Roles.GetValueOrDefault(id) is { IsActive: true, IsUnreadable: true }))
+                if (current.Roles.Any(id => site.Roles.GetValueOrDefault(id) is null or { IsActive: true, IsUnreadable: true }))
                     return "A web role of a table permission cannot be checked.";
                 if (current.Scope is PermissionScope.Custom && (site.Site.Model is not Configuration.PermissionModel.Enhanced || current.QueryColumns is null || current.QueryJoins))
                     return "A Custom table permission cannot be checked.";

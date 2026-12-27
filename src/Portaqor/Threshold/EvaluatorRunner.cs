@@ -28,7 +28,8 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
             {
                 var target = question.Table is null
                     ? new QuestionTarget(ScopeKey: question.ScopeKey, Input: question.Input)
-                    : new QuestionTarget(question.Table, question.Privileges, question.RecordId, question.Parent, Input: question.Input, Changes: question.Changes);
+                    : new QuestionTarget(question.Table, question.Privileges, question.RecordId, question.Parent, Input: question.Input,
+                        Changes: question.Changes?.ToDictionary(entry => entry.Key, entry => WriteRules.CopyValue(entry.Value), StringComparer.Ordinal));
                 var asked = new AccessQuestion(question.Call, target, advice, question.Caller.RoleNames);
                 // On a thread of its own: code that blocks before its first await would otherwise hold the time limit too.
                 var token = both.Token;

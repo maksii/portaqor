@@ -166,6 +166,21 @@ public sealed class SettingsTests
     }
 
     [Fact]
+    public void Neither_configured_origins_nor_origin_headers_can_contain_another_url_component()
+    {
+        var site = Assert.Single(TestModel.Create().Require().Sites.Sites);
+        foreach (var origin in new[]
+        {
+            "https://other@portal.example.com", "https://portal.example.com#other", "https://portal.example.com/.",
+            "https://portal.example.com/other/..", "https://portal.example.com:", "https://portal.example.com ",
+        })
+        {
+            Assert.False(site.HasOrigin(origin), origin);
+            Assert.Contains("Portaqor:Site:Origin", TestModel.OneProblem(changes: ("Portaqor:Site:Origin", origin)), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void A_plain_key_of_a_caller_is_refused_and_never_repeated()
     {
         var problems = TestModel.Create(

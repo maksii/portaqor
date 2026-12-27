@@ -28,6 +28,35 @@ public sealed class PortalTokenTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Audience_and_application_must_both_match_the_exact_client_id()
+    {
+        using var pinned = new PinnedKeys(_portal);
+        var verifier = await pinned.VerifierAsync();
+        var token = _portal.Create(Ada).With(t => t.Claims["aud"] = _portal.ClientId + "/");
+        Assert.Equal(new TokenResult.Refused(TokenFailure.Client), await verifier.VerifyAsync(pinned.Customers, token.Sign(), Token));
+    }
+
+    [Fact]
+    public async Task An_ambiguous_header_is_refused_even_when_the_payload_is_valid()
+    {
+        using var pinned = new PinnedKeys(_portal);
+        var verifier = await pinned.VerifierAsync();
+        var token = _portal.Create(Ada);
+        var text = token.SignText("""{"typ":"JWT","alg":"RS256","typ":"JWT"}""", token.Claims.ToJsonString());
+        Assert.IsType<TokenResult.Refused>(await verifier.VerifyAsync(pinned.Customers, text, Token));
+    }
+
+    [Fact]
+    public async Task Clock_tolerance_cannot_make_an_inverted_lifetime_valid()
+    {
+        using var pinned = new PinnedKeys(_portal);
+        var verifier = await pinned.VerifierAsync();
+        var now = pinned.Time.GetUtcNow().ToUnixTimeSeconds();
+        var token = _portal.Create(Ada).With(t => (t.Claims["nbf"], t.Claims["exp"]) = (now + 5, now - 5));
+        Assert.IsType<TokenResult.Refused>(await verifier.VerifyAsync(pinned.Customers, token.Sign(), Token));
+    }
+
+    [Fact]
     public async Task Every_hostile_token_is_refused_for_its_own_reason()
     {
         using var pinned = new PinnedKeys(_portal);

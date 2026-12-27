@@ -42,9 +42,17 @@ internal sealed class SiteRuntime(SiteSettings settings, EnvironmentRuntime envi
 
     /// <summary>True for an <c>Origin</c> header of this portal, however its scheme, host and default port are written.</summary>
     public bool HasOrigin(string origin) =>
-        _origins.Contains(origin)
-        || (Uri.TryCreate(origin, UriKind.Absolute, out var parsed) && parsed.PathAndQuery == "/" && !origin.EndsWith('/')
-            && _origins.Contains(parsed.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped)));
+        _origins.Contains(origin) || (NormalizeOrigin(origin) is { } normalized && _origins.Contains(normalized));
+
+    /// <summary>Compare the whole input, because Uri can discard credentials, fragments and normalized path segments.</summary>
+    internal static string? NormalizeOrigin(string text)
+    {
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var origin) || origin.Scheme is not ("https" or "http")
+            || (origin.Scheme == "http" && !origin.IsLoopback)) return null;
+        var normalized = origin.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
+        return text.Equals(normalized, StringComparison.OrdinalIgnoreCase)
+            || (origin.IsDefaultPort && text.Equals($"{normalized}:{origin.Port}", StringComparison.OrdinalIgnoreCase)) ? normalized : null;
+    }
 
     public override string ToString() => Name;
 }
