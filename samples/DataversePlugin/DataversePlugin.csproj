@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net462</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Sample.DataversePlugin</AssemblyName>
+    <RootNamespace>Sample.DataversePlugin</RootNamespace>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(PluginKeyFile)' != ''">
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>$(PluginKeyFile)</AssemblyOriginatorKeyFile>
+    <OutputPath>bin/$(Configuration)/signed/</OutputPath>
+    <IntermediateOutputPath>obj/$(Configuration)/signed/</IntermediateOutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(PluginTests)' == 'true'">
+    <OutputType>Exe</OutputType>
+    <AssemblyName>DataversePlugin.Tests</AssemblyName>
+    <OutputPath>bin/$(Configuration)/tests/</OutputPath>
+    <IntermediateOutputPath>obj/$(Configuration)/tests/</IntermediateOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- These packages only apply to the Dataverse sandbox. Keep the references identical on Windows and Unix. -->
+    <PackageVersion Include="Microsoft.CrmSdk.CoreAssemblies" Version="9.0.2.60" />
+    <PackageReference Include="Microsoft.CrmSdk.CoreAssemblies" PrivateAssets="all" />
+    <PackageVersion Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" PrivateAssets="all" />
+    <!-- Pin the SDK's transitive dependencies to releases with MIT licence expressions. -->
+    <PackageVersion Include="System.Memory" Version="4.6.3" />
+    <PackageVersion Include="System.Threading.Tasks.Extensions" Version="4.6.3" />
+    <PackageVersion Include="System.ValueTuple" Version="4.6.2" />
+    <Reference Include="System.Net.Http" />
+    <Compile Remove="Tests.cs" Condition="'$(PluginTests)' != 'true'" />
+  </ItemGroup>
+</Project>

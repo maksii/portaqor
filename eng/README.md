@@ -11,7 +11,11 @@ Logs are in `artifacts/checks`, packages in `artifacts/packages` and `artifacts/
 ## What you need
 
 Use Docker with Compose, Node.js 26.13.1 or later in the 26.x line, the .NET SDK of `global.json`, Git and OpenSSL.
-On Windows, use Git Bash.
+The Dataverse setup tests use PowerShell 7 (`pwsh`). The plug-in tests need .NET Framework 4.6.2 or later on Windows, or Mono on Linux and macOS
+(`sudo apt-get install mono-devel` on Ubuntu, `brew install mono` on macOS). On Windows, use Git Bash.
+
+Run `bash eng/check.sh build dataverse-plugin power-platform` to build the solution and test the plug-in
+and Power Platform samples locally. These tests use no live environment.
 
 The full suite runs [Paqvilo Mirage](../docs/guides/paqvilo.md#get-it) both as a separate Node.js process and in Docker.
 From the repository root, install the CLI and pull the image before running the checks.
@@ -99,6 +103,8 @@ Logs for each step are in `artifacts/checks/logs`.
 | `bicep`, `compose` | A template or Compose file is invalid or has a warning |
 | `azure-smoke` | The Azure smoke script mishandles simulated job and stream responses |
 | `azure-metrics` | The metrics collector requests the wrong time window or misreports simulated CPU usage |
+| `dataverse-plugin` | The .NET Framework plug-in test program fails to build or run |
+| `power-platform` | A model-driven app, Server Logic or canvas app sample test fails, or any of the three folders runs no tests |
 | `baseline`, `deploy` | The previous release cannot be verified or a Compose, browser compatibility, upgrade or rollback test fails |
 | `paqvilo` | The [CLI installer](../docs/guides/paqvilo.md#get-it) fails |
 | `site` | The [website](../site/README.md) does not build |

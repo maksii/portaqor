@@ -37,6 +37,25 @@ prepare() { (cd src/client && npm ci --ignore-scripts --prefer-offline && npm ru
   node scripts/cdn.mjs --check && npm run pack:check); }
 # CI makes a restore that differs from the lock files an error.
 build() { CI=true dotnet build Portaqor.slnx -c Release -m:8 --nologo; }
+# The solution builds the plug-in DLL. Build the same sources with the test entry point in a separate folder.
+plugin() {
+  local program=samples/DataversePlugin/bin/Release/tests/net462/DataversePlugin.Tests.exe
+  CI=true dotnet build samples/DataversePlugin -c Release -p:PluginTests=true --nologo || return 1
+  if [ -n "$exe" ]; then "$program"; else mono "$program"; fi || return 1
+  pwsh -NoLogo -NoProfile -File samples/DataversePlugin/setup/Test-SubmitReview.ps1
+}
+adapters() {
+  local area
+  for area in model-driven server-logic canvas; do
+    echo "Testing $area"
+    # Node can succeed with no matches and counts an empty test file as a passing test named after the file.
+    node --test --test-reporter=tap "samples/power-platform/$area/*.test.mjs" | awk '
+      { print }
+      /^ok [0-9]+ - .*\.test\.mjs$/ { empty++ }
+      /^# pass / { ran = ($3 > empty) }
+      END { if (!ran) { print "No sample test ran"; exit 1 } }' || return 1
+  done
+}
 # A file that only adds to another names in its first lines how the two are used: docker compose -f first.yml -f second.yml. It is checked
 # that way, in a copy where each settings file that is made from an example exists and is empty.
 compose() { local copy file line name args other count=0
@@ -76,6 +95,8 @@ step private release private
 step bicep release bicep
 step azure-smoke node --test deploy/azure/smoke.test.mjs
 step azure-metrics bash tests/Portaqor.Performance/azure/collect.test.sh
+step dataverse-plugin plugin
+step power-platform adapters
 step compose compose
 step site site
 step paqvilo paqvilo

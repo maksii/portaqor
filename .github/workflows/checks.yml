@@ -33,7 +33,7 @@ jobs:
       matrix:
         include:
           - group: static
-            steps: client-build build licences vulnerabilities private bicep azure-smoke azure-metrics compose site paqvilo unit kit client-unit browser packages sign image leaks
+            steps: client-build build licences vulnerabilities private bicep azure-smoke azure-metrics dataverse-plugin power-platform compose site paqvilo unit kit client-unit browser packages sign image leaks
           - group: pages
             steps: client-build build pages pages-slow leaks
           - group: live
@@ -49,6 +49,11 @@ jobs:
           private-names: ${{ secrets.PORTAQOR_PRIVATE_NAMES }}
           # Only the tests of the sample pages open Chrome and Edge, and their image is by far the largest.
           branded-browsers: ${{ matrix.group == 'pages' }}
+      - name: Install Mono for the .NET Framework plug-in tests
+        if: matrix.group == 'static'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mono-devel
       - run: bash eng/check.sh ${{ inputs.release && '--release' || '' }} ${{ matrix.steps }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
