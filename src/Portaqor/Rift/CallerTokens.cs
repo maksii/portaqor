@@ -126,13 +126,14 @@ internal sealed partial class CallerTokens : IDisposable
         RequireSignedTokens = true,
         ValidIssuer = issuer.Settings.Issuer,
         ValidAudience = issuer.Settings.Audience,
+        IgnoreTrailingSlashWhenValidatingAudience = false,
         RequireAudience = true,
         RequireExpirationTime = true,
         // The rule of the library, with the clock of the service.
         LifetimeValidator = (notBefore, expires, _, _) =>
         {
             var now = _time.GetUtcNow().UtcDateTime;
-            return expires >= now - ClockDifference && !(notBefore > now + ClockDifference);
+            return expires >= now - ClockDifference && !(notBefore >= expires) && !(notBefore > now + ClockDifference);
         },
     };
 

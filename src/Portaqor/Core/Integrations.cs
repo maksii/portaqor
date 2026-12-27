@@ -147,7 +147,7 @@ public sealed class EventBuilder<TEvent> where TEvent : class
         return this;
     }
 
-    /// <summary>The header that holds the event ID.</summary>
+    /// <summary>The header that holds the event ID. The ID is stored with the job. Use a dedicated header without credentials.</summary>
     public EventBuilder<TEvent> EventIdHeader(string header)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(header);

@@ -64,16 +64,18 @@ internal sealed partial class ServiceTokens(string service, HttpMessageInvoker s
     {
         try
         {
-            using var json = JsonDocument.Parse(body);
+            using var json = JsonDocument.Parse(body, new JsonDocumentOptions { AllowDuplicateProperties = false });
             var root = json.RootElement;
-            if (response.IsSuccessStatusCode && Text(root, "access_token") is { Length: > 0 } value) return new Token(value, since, Usable(root));
-            // Only the code: the description can repeat what was sent.
-            var code = Text(root, "error") is { } error && ErrorName().IsMatch(error) ? error : "no reason";
+            if (response.IsSuccessStatusCode && Text(root, "access_token") is { } value && BearerToken().IsMatch(value)) return new Token(value, since, Usable(root));
+            // Even the error field can echo credentials. Only repeat recognised OAuth errors.
+            var error = Text(root, "error");
+            var code = error is "invalid_request" or "invalid_client" or "invalid_grant" or "unauthorized_client" or "unsupported_grant_type" or "invalid_scope" ? error : "no reason";
             throw new PortaqorException(ErrorCode.Failed, $"The token address of the service '{service}' refused the sign-in: {(int)response.StatusCode}, {code}.");
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
-            throw new PortaqorException(ErrorCode.Failed, $"The token address of the service '{service}' answered {(int)response.StatusCode} without valid JSON.", exception);
+            // A parser exception can include part of the token response.
+            throw new PortaqorException(ErrorCode.Failed, $"The token address of the service '{service}' answered {(int)response.StatusCode} without valid JSON.");
         }
     }
 
@@ -93,8 +95,8 @@ internal sealed partial class ServiceTokens(string service, HttpMessageInvoker s
 
     private static string? Text(JsonElement answer, string name) => answer.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.String ? value.GetString() : null;
 
-    [GeneratedRegex(@"\A[A-Za-z0-9_.-]{1,64}\z", RegexOptions.CultureInvariant)]
-    private static partial Regex ErrorName();
+    [GeneratedRegex(@"\A[A-Za-z0-9._~+/-]+=*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex BearerToken();
 
     private sealed record Token(string Value, long Since, TimeSpan Usable);
 }

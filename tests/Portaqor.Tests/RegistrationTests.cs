@@ -433,6 +433,19 @@ public sealed class RegistrationTests
         Assert.NotNull(typeof(CallerBuilder).GetMethod(nameof(CallerBuilder.DataverseEvent)));
     }
 
+    [Theory]
+    [InlineData("X-Key")]
+    [InlineData("aUthorization")]
+    [InlineData("Proxy-Authorization")]
+    [InlineData("Cookie")]
+    public void Stored_event_ids_cannot_come_from_credential_headers(string header)
+    {
+        var problem = TestModel.OneProblem(p =>
+            p.Caller("erp", CallerSignIn.ApiKey("x-key")).Event<Approval>("changed").EventIdHeader(header).Handle((_, _, _) => Task.CompletedTask),
+            null, ("Portaqor:Callers:erp:KeyHashes:0", "sha256:" + new string('a', 64)));
+        Assert.Contains("credential", problem, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_dataverse_action_names_one_message_and_its_inputs_and_owns_the_event_id()
     {

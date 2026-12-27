@@ -27,7 +27,7 @@ internal static class ErrorMapper
     internal static readonly TimeSpan UsualPause = TimeSpan.FromSeconds(5);
 
     private const int MostFields = 50;
-    private const int MostMessages = 10;
+    internal const int MostMessages = 10;
     private const int LongestMessage = 500;
 
     /// <param name="exception">What ended the call.</param>

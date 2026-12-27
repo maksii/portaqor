@@ -78,6 +78,21 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         await SucceedsAsync(host);
     }
 
+    [Theory]
+    [InlineData("secret-1\r\nX-Other: value")]
+    [InlineData("secret-1\0")]
+    [InlineData("  ")]
+    public async Task A_reloaded_key_must_still_be_one_header_value(string key)
+    {
+        var host = Host(ServiceSignIn.ApiKey("X-Key"), ("Key", "key-1"));
+        host.Change(OutboundHost.Key + "Key", key);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client().GetAsync("orders", Token));
+
+        Assert.DoesNotContain("secret-1", error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(_service.Requests);
+    }
+
     [Fact]
     public async Task A_token_that_the_service_has_forgotten_is_replaced_once()
     {
@@ -127,6 +142,10 @@ public sealed class ServiceSignInTests : IAsyncLifetime
     [InlineData(200, "no json")]
     [InlineData(200, "[]")]
     [InlineData(200, """{"access_token":5}""")]
+    [InlineData(200, """{"access_token":"secret-1","access_token":"another"}""")]
+    [InlineData(200, """{"access_token":"secret-1\r\nX-Other: value"}""")]
+    [InlineData(200, """{"access_token":"   "}""")]
+    [InlineData(400, """{"error":"secret-1"}""")]
     [InlineData(400, """{"error":"<script> secret-1"}""")]
     [InlineData(302, "")]
     public async Task An_unusable_token_answer_is_a_failure_that_repeats_nothing_of_it(int status, string body)
@@ -138,7 +157,9 @@ public sealed class ServiceSignInTests : IAsyncLifetime
 
         Assert.Equal(ErrorCode.Failed, error.Code);
         Assert.DoesNotContain("script", error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-1", error.ToString(), StringComparison.Ordinal);
         Assert.Empty(_receiver.Requests);
+        Assert.Empty(_service.Requests);
     }
 
     [Fact]

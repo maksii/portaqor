@@ -44,20 +44,21 @@ internal sealed class OutboundFactory : IOutboundFactory, IDisposable
     public HttpClient CreateClient(CallState call, string service)
     {
         if (!_services.TryGetValue(service, out var channel)) throw new InvalidOperationException($"The service '{service}' is not registered.");
-        HttpMessageHandler chain = new ServiceConnection(channel, call, _time);
+        var connection = new ServiceConnection(channel, call, _time);
+        HttpMessageHandler chain;
         if (channel.SignIn.CreateHandler is { } create)
         {
             // From the scope of the call, which also disposes it.
             var own = create(call.Services);
-            own.InnerHandler = chain;
+            own.InnerHandler = connection;
             chain = own;
         }
         else
         {
-            chain = new ServiceSignInHandler(channel, call, chain);
+            chain = new ServiceSignInHandler(channel, call, connection);
         }
 
-        return new HttpClient(new ServiceHandler(channel, call, _redactor, _logger, chain), disposeHandler: false)
+        return new HttpClient(new ServiceHandler(channel, call, _redactor, _logger, chain, connection), disposeHandler: false)
         {
             BaseAddress = channel.Settings.Url,
             // Each attempt has its own limit, and the call has one for everything.

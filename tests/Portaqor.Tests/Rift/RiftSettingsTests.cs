@@ -1,4 +1,6 @@
 using System.Text;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Time.Testing;
 using Portaqor.Rift;
 using Portaqor.TestKit;
 
@@ -89,6 +91,20 @@ public sealed class WebhookSignatureTests
 
     [Fact]
     public void The_published_example_has_the_published_signature() => Assert.Equal(Signature, WebhookSignature.Sign([Secret], Id, Timestamp, Body));
+
+    [Fact]
+    public async Task A_header_without_a_usable_signature_is_refused_before_reading_the_body()
+    {
+        var registrations = TestModel.Valid(
+            p => p.Caller("signed", CallerSignIn.StandardWebhooks()).Event<RiftSettingsTests.Change>("change").Handle((_, _, _) => Task.CompletedTask),
+            changes: ("Portaqor:Callers:signed:Secrets", Secret));
+        var time = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(Timestamp));
+        using var tokens = new CallerTokens(registrations, new TestEnvironment(), time);
+        var verifier = new CallerVerifier(tokens, time);
+        var headers = new HeaderDictionary { ["webhook-id"] = Id, ["webhook-timestamp"] = "1614265330", ["webhook-signature"] = "v2,unknown v1,short" };
+
+        await Assert.ThrowsAsync<CallerRefusedException>(async () => await verifier.CheckHeadersAsync(registrations.Callers["signed"], headers, TestContext.Current.CancellationToken));
+    }
 
     [Fact]
     public void Two_secrets_give_two_signatures()

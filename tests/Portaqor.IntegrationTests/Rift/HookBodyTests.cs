@@ -120,7 +120,7 @@ public sealed class HookBodyTests(PostgresFixture postgres)
 
     /// <summary>The headers of a signature that nobody can check before the body is there.</summary>
     private static string Signed(string id) =>
-        $"webhook-id: {id}\r\nwebhook-timestamp: {DateTimeOffset.UtcNow.ToUnixTimeSeconds()}\r\nwebhook-signature: v1,AAAA\r\n";
+        $"webhook-id: {id}\r\nwebhook-timestamp: {DateTimeOffset.UtcNow.ToUnixTimeSeconds()}\r\nwebhook-signature: v1,{Convert.ToBase64String(new byte[32])}\r\n";
 
     /// <summary>Sends the headers and a part of the body from one sender, and leaves the rest.</summary>
     private static async Task<Socket> SendAsync(RiftWorld world, string from, int announced, byte[] part, string caller = "standard", string? headers = null)

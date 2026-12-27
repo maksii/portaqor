@@ -69,6 +69,34 @@ public sealed class InputContractTests
         else Refused(json);
     }
 
+    [Theory]
+    [InlineData("""[{"product":"A"}]""", "[0].count")]
+    [InlineData("""[{"product":"A","count":"two"}]""", "[0].count")]
+    public void A_field_in_a_top_level_array_keeps_its_index(string json, string expected)
+    {
+        var contract = new InputContract(typeof(Line[]));
+        var error = Assert.Throws<PortaqorException>(() => contract.Read(Encoding.UTF8.GetBytes(json), NoServices.Instance));
+        Assert.Equal([expected], error.Fields!.Keys);
+    }
+
+    [Fact]
+    public void A_custom_validator_cannot_overfill_the_field_and_message_limits()
+    {
+        var contract = new InputContract(typeof(ManyErrors));
+        var error = Assert.Throws<PortaqorException>(() => contract.Validate(new ManyErrors(), NoServices.Instance));
+        Assert.Equal(20, error.Fields!.Count);
+        Assert.Equal(10, error.Fields["first"].Length);
+    }
+
+    private sealed class ManyErrors : IValidatableObject
+    {
+        public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        {
+            for (var i = 0; i < 50; i++) yield return new ValidationResult("Invalid", ["first"]);
+            yield return new ValidationResult("Invalid", Enumerable.Range(1, 50).Select(i => $"field{i}"));
+        }
+    }
+
     [Fact]
     public void The_null_character_in_a_result_is_replaced()
     {

@@ -63,6 +63,7 @@ public sealed class HookTokenTests(PostgresFixture postgres) : IAsyncLifetime
             ["other issuer"] = Create(claims => claims["iss"] = "https://evil.example.com"),
             ["issuer with a slash"] = Create(claims => claims["iss"] = Issuer + "/"),
             ["other audience"] = Create(claims => claims["aud"] = "api://other"),
+            ["audience with a slash"] = Create(claims => claims["aud"] = Audience + "/"),
             ["no audience"] = Create(claims => claims["aud"] = null),
             ["other client"] = Create(claims => claims["azp"] = Guid.NewGuid().ToString()),
             ["no client"] = Create(claims => claims["azp"] = null),
@@ -70,6 +71,12 @@ public sealed class HookTokenTests(PostgresFixture postgres) : IAsyncLifetime
             ["expired"] = Create(claims => claims["exp"] = _time.GetUtcNow().AddMinutes(-2).ToUnixTimeSeconds()),
             ["no end"] = Create(claims => claims["exp"] = null),
             ["not yet"] = Create(claims => claims["nbf"] = _time.GetUtcNow().AddMinutes(2).ToUnixTimeSeconds()),
+            ["zero lifetime"] = Create(claims => claims["exp"] = claims["nbf"]),
+            ["ends before it begins"] = Create(claims =>
+            {
+                claims["nbf"] = _time.GetUtcNow().AddSeconds(10).ToUnixTimeSeconds();
+                claims["exp"] = _time.GetUtcNow().AddSeconds(-10).ToUnixTimeSeconds();
+            }),
             ["other tenant"] = Create(claims => claims["tid"] = Guid.NewGuid().ToString()),
             ["no tenant"] = Create(claims => claims["tid"] = null),
             ["other key"] = Create(key: other, keyId: "k1"),

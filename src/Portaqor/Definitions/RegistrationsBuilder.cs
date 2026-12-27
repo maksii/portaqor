@@ -595,7 +595,15 @@ internal sealed partial class RegistrationsBuilder
         var named = (draft.IdField is null ? 0 : 1) + (draft.IdHeader is null ? 0 : 1);
         if (hasOwnId && named > 0) _problems.Add($"{label}: the event ID is known here. Remove EventId and EventIdHeader.");
         if (!hasOwnId && named != 1) _problems.Add($"{label}: say where the event ID is, with exactly one of EventId and EventIdHeader. Without it a repeated event would run twice.");
-        if (draft.IdHeader is not null && !Names.IsHeader(draft.IdHeader)) _problems.Add($"{label}: '{draft.IdHeader}' is not a header name.");
+        if (draft.IdHeader is { } header)
+        {
+            if (!Names.IsHeader(header)) _problems.Add($"{label}: '{header}' is not a header name.");
+            else if (header.Equals(draft.Caller.SignIn.Header, StringComparison.OrdinalIgnoreCase)
+                || header.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+                || header.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)
+                || header.Equals("Cookie", StringComparison.OrdinalIgnoreCase))
+                _problems.Add($"{label}: EventIdHeader is stored with the job. Choose a separate header that carries no credential.");
+        }
         if (draft.Attempts < 1) _problems.Add($"{label}: Attempts must be 1 or more.");
         if (draft.TimeLimit is { } limit && (limit <= TimeSpan.Zero || limit > TimeSpan.FromDays(1))) _problems.Add($"{label}: TimeLimit must be more than zero and at most one day.");
         if (Input(label, draft.Type) is not { } input || draft.Handler is null) return null;
