@@ -57,7 +57,7 @@ internal sealed class EchoWorld : IAsyncDisposable
 
     public static async Task<EchoWorld> StartAsync(
         PostgresFixture postgres, Dictionary<string, string?>? settings = null, TimeProvider? time = null, bool oneSite = false, string? database = null,
-        Action<IServiceCollection>? services = null)
+        Action<IServiceCollection>? services = null, IReadOnlyCollection<Type?>? without = null)
     {
         var world = new EchoWorld { Time = time ?? TimeProvider.System };
         var main = await new FakeDataverse("main").StartAsync();
@@ -74,6 +74,7 @@ internal sealed class EchoWorld : IAsyncDisposable
         {
             Sites = sites,
             Database = database,
+            Without = without ?? [],
             // Some tests open the streams of one contact again and again. The product itself allows 60 in a minute.
             Settings = new Dictionary<string, string?>(settings ?? []) { ["Portaqor:Limits:PerMinute"] = "10000" },
             Services = all =>

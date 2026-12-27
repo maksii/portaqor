@@ -127,7 +127,7 @@ internal sealed partial class LiveStreams
         {
             if (stream.PresenceReady is null) continue;
             var until = !stream.HasEnded && stream.Topics.Any(topic => topic.Question == Question.AboutContact && topic.HeldFrom is null)
-                ? Math.Min(stream.EndsAt, receiver.AnsweredAt + Ticks(MostAge)) : 0;
+                ? Math.Min(stream.EndsAt, stream.CheckedAt + Ticks(MostAge)) : 0;
             Include(stream, until);
         }
 

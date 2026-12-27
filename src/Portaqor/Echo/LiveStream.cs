@@ -53,7 +53,8 @@ internal sealed class LiveStream
 
     public string[]? AudienceRoles { get; set; }
 
-    public long OpenedAt { get; init; }
+    /// <summary>Start of the check that supplied this stream's grants. A new tab has its own until the first shared refresh.</summary>
+    public long CheckedAt { get; set; }
 
     /// <summary>By the clock of <see cref="TimeProvider.GetTimestamp"/>.</summary>
     public long EndsAt { get; set; }

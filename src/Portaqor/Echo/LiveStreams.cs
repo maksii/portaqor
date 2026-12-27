@@ -107,12 +107,11 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             if (receiver.Streams.Count == 0)
             {
                 _receivers.Add(key, receiver);
-                receiver.AnsweredAt = now;
                 // After a restart all pages come at once. Their checks are spread over the whole time.
                 receiver.CheckAt = now + Ticks(CheckEvery * Random.Shared.NextDouble());
             }
 
-            var stream = new LiveStream(this, http, receiver, topics, visitor) { OpenedAt = now, EndsAt = now + Ticks(lifetime), Beat = _streams.Count % BeatEvery };
+            var stream = new LiveStream(this, http, receiver, topics, visitor) { CheckedAt = now, EndsAt = now + Ticks(lifetime), Beat = _streams.Count % BeatEvery };
             receiver.Streams.Add(stream);
             _streams.Add(stream);
             _bySite[call.Site] = _bySite.GetValueOrDefault(call.Site) + 1;
@@ -151,8 +150,10 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             if (isDelayed) Send(stream, Frame.Delayed);
             if (stream.Topics.Count == 0) End(stream, Frame.EndOfPermission);
             if (_isStopping) End(stream, Frame.EndForRestart);
-            // Some rule did not answer in time. It is asked again at once, and the page has its stream already.
-            if (IsOpen(answers)) stream.Receiver.CheckAt = time.GetTimestamp();
+            // A shared check can start while this tab is opening and miss it. Keep the tab's own deadline,
+            // or ask again at once if an opening rule could not answer.
+            var next = IsOpen(answers) ? time.GetTimestamp() : stream.CheckedAt + Ticks(CheckEvery);
+            stream.Receiver.CheckAt = Math.Min(stream.Receiver.CheckAt, next);
             var ready = Frame.Ready(mark, from, refused);
             return isLost ? [ready, Frame.Lost(mark, from)] : [ready];
         }
@@ -223,7 +224,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                     {
                         var stream = followers[index];
                         if (now >= stream.EndsAt) End(stream, Frame.EndOfTime);
-                        else if (time.GetElapsedTime(stream.Receiver.AnsweredAt, now) >= MostAge) Hold(stream);
+                        else if (time.GetElapsedTime(stream.CheckedAt, now) >= MostAge) Hold(stream);
                     }
                 }
 
@@ -253,7 +254,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         lock (_lock)
         {
             var now = time.GetTimestamp();
-            return now < stream.EndsAt && time.GetElapsedTime(stream.Receiver.AnsweredAt, now) < MostAge
+            return now < stream.EndsAt && time.GetElapsedTime(stream.CheckedAt, now) < MostAge
                 && audience.Includes(stream) && stream.Topics.Any(topic => topic.HeldFrom is null && topic.Addresses.Contains(audience.Topic));
         }
     }
@@ -298,11 +299,11 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                 if (!stream.HasBegun) continue;
                 else if (now >= stream.EndsAt) End(stream, Frame.EndOfTime);
                 else if (stream.Beat == _beat) Send(stream, Frame.Alive);
+                if (time.GetElapsedTime(stream.CheckedAt, now) >= MostAge) Hold(stream);
             }
 
             foreach (var receiver in _receivers.Values)
             {
-                if (time.GetElapsedTime(receiver.AnsweredAt, now) >= MostAge) Hold(receiver);
                 if (receiver.IsChecking || now < receiver.CheckAt) continue;
                 receiver.IsChecking = true;
                 receiver.CheckAt = now + Ticks(CheckEvery);
@@ -328,16 +329,23 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             var now = time.GetTimestamp();
             if (time.GetElapsedTime(askedAt, now) >= MostAge)
             {
-                Hold(receiver);
+                foreach (var stream in receiver.Streams)
+                    if (stream.HasBegun && stream.CheckedAt <= askedAt) Hold(stream);
                 receiver.CheckAt = now;
                 return;
             }
 
-            receiver.AnsweredAt = askedAt;
-            if (IsOpen(answers)) receiver.CheckAt = now + Ticks(CheckAgain);
+            // A timeout must not postpone another device's scheduled refresh.
+            if (IsOpen(answers)) receiver.CheckAt = Math.Min(receiver.CheckAt, now + Ticks(CheckAgain));
             // A newer tab already has a more recent answer of its own.
-            foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun && !stream.HasEnded && stream.OpenedAt <= askedAt && now < stream.EndsAt))
+            foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun && !stream.HasEnded && stream.CheckedAt <= askedAt && now < stream.EndsAt))
+            {
+                // A tab may still have been opening when QuestionsOf took its snapshot. The shared answer
+                // cannot extend the lifetime of a grant it did not check.
+                if (stream.Topics.All(topic => answers.ContainsKey(topic.Question))) stream.CheckedAt = askedAt;
                 Apply(stream, answers, isFirst: false);
+            }
+
             PresenceChanged(receiver);
         }
     }
@@ -412,11 +420,6 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         // A fresh page has no history to fetch. The queue still needs the safe position.
         string[] addresses = isFirst && from == _state!.Position ? [] : [.. allowed.SelectMany(topic => topic.Addresses)];
         Send(stream, CatchUpOf(stream, addresses, from, isFirst, starts));
-    }
-
-    private void Hold(Receiver receiver)
-    {
-        foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun)) Hold(stream);
     }
 
     private void Hold(LiveStream stream)

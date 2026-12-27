@@ -1,5 +1,8 @@
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Echo;
 using Portaqor.TestKit;
+using Portaqor.Threshold;
 
 namespace Portaqor.IntegrationTests.Echo;
 
@@ -129,6 +132,102 @@ public sealed class AudienceTests(PostgresFixture postgres)
         Assert.False(response.Body.TryGetProperty("events", out _));
         Assert.False(response.Body.TryGetProperty("position", out _));
         Assert.Equal(["greeting"], Types((await world.AskAsync(_reader, after: before)).Body));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_new_device_receives_its_own_grant_while_the_first_device_is_waiting_for_a_recheck(bool replay)
+    {
+        var clock = new PollClock();
+        // Keep HTTP, the reader and the presence writer live. Drive the watch manually to choose when its answers arrive.
+        await using var world = await EchoWorld.StartAsync(postgres, time: clock, oneSite: true, without: [typeof(StreamWatch)]);
+        var watch = world.First.Services.GetRequiredService<LiveStreams>();
+        await using var desktop = await world.OpenAsync(_reader, [new { name = "form", key = "a" }]);
+        await desktop.UntilAsync("ready");
+        clock.Advance(31);
+        var receiver = Assert.Single(watch.Tick());
+        var askedAt = clock.GetTimestamp();
+        var old = watch.QuestionsOf(receiver).ToDictionary(question => question, _ => new TopicAnswer(ScopeAnswer.Unknown, null));
+        clock.Advance(32);
+        world.Rules.Roles[_reader] = ["Manager"];
+        var live = world.System().Live;
+        var audience = new LiveAudience(["Manager"]);
+        if (replay)
+        {
+            await live.SendAsync(audience, new Greeting("new"), Token);
+            await Eventually.PassesAsync(async () => Assert.Equal(["greeting"], Types((await world.AskAsync(_reader, after: desktop.Position)).Body)));
+        }
+
+        await using var phone = await world.OpenAsync(_reader, [new { name = "form", key = "b" }], after: replay ? desktop.Position : null);
+        await phone.UntilAsync("ready");
+        if (!replay) await live.SendAsync(audience, new Greeting("new"), Token);
+        await phone.UntilAsync(() => phone.HasEnded || phone.Events.Any(item => item.Event == "message"), "the new grant", TimeSpan.FromSeconds(4));
+        Assert.False(phone.HasEnded);
+        Assert.Equal(1, await live.Presence.CountAsync("form", "b", Token));
+        Assert.Equal(0, await live.Presence.CountAsync("form", "a", Token));
+        Assert.Single(desktop.Events);
+
+        // A timeout of the earlier check must not move this device's next refresh beyond its own deadline.
+        clock.Advance(52);
+        watch.Apply(receiver, old, askedAt);
+        clock.Advance(60);
+        Assert.Same(receiver, Assert.Single(watch.Tick()));
+        var questions = world.First.Services.GetRequiredService<TopicQuestions>();
+        var current = watch.QuestionsOf(receiver);
+        Assert.Equal(3, current.Count);
+        world.Rules.Roles[_reader] = ["Reviewer"];
+        var now = clock.GetTimestamp();
+        watch.Apply(receiver, await questions.AskAsync(world.Call(_reader), current, TimeSpan.FromSeconds(2), Token), now);
+        await live.SendAsync(audience, new Greeting("old"), Token);
+        await live.SendAsync(new LiveAudience(["Reviewer"], [_reader]), new Greeting("current"), Token);
+        const string Current = """message {"type":"greeting","data":{"text": "current"}}""";
+        await desktop.ShowsAsync(Current);
+        await phone.ShowsAsync("""message {"type":"greeting","data":{"text": "new"}}""", Current);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_shared_refresh_cannot_extend_a_new_form_that_was_still_opening_when_it_began(bool refreshFinishesFirst)
+    {
+        var clock = new PollClock();
+        await using var world = await EchoWorld.StartAsync(postgres, time: clock, oneSite: true, without: [typeof(StreamWatch)]);
+        var watch = world.First.Services.GetRequiredService<LiveStreams>();
+        await using var desktop = await world.OpenAsync(_reader, [new { name = "form", key = "a" }]);
+        await desktop.UntilAsync("ready");
+        clock.Advance(27);
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        world.Rules.Gate = pending.Task;
+        var opening = world.OpenAsync(_reader, [new { name = "form", key = "b" }]);
+        await Eventually.TrueAsync(() => world.Rules.Questions.Any(check => check.Scopes.Contains("form/b")));
+        var openingAt = clock.GetTimestamp();
+        clock.Advance(30);
+        var receiver = Assert.Single(watch.Tick());
+        var askedAt = clock.GetTimestamp();
+        var requested = watch.QuestionsOf(receiver);
+        Assert.Equal(2, requested.Count);
+        world.Rules.Gate = Task.CompletedTask;
+        var questions = world.First.Services.GetRequiredService<TopicQuestions>();
+        var answers = await questions.AskAsync(world.Call(_reader), requested, TimeSpan.FromSeconds(2), Token);
+        if (refreshFinishesFirst) watch.Apply(receiver, answers, askedAt);
+        pending.SetResult();
+        await using var phone = await opening;
+        await phone.UntilAsync("ready");
+        Assert.Equal(3, watch.QuestionsOf(receiver).Count);
+        if (!refreshFinishesFirst) watch.Apply(receiver, answers, askedAt);
+
+        // The phone's first grant started at 27. The answer at 30 did not cover its form.
+        Assert.True(clock.GetElapsedTime(openingAt, receiver.CheckAt) <= LiveStreams.CheckEvery);
+        clock.Advance(56);
+        Assert.Same(receiver, Assert.Single(watch.Tick()));
+        world.Rules.Refuse(_reader, "form/b");
+        var now = clock.GetTimestamp();
+        watch.Apply(receiver, await questions.AskAsync(world.Call(_reader), watch.QuestionsOf(receiver), TimeSpan.FromSeconds(2), Token), now);
+        await phone.UntilAsync("end");
+        Assert.Equal("""end {"reason":"permission"}""", phone.Events[^1].ToString());
+        await world.System().Live.SendAsync("form", "a", new FormEdit(1), Token);
+        await desktop.ShowsAsync("""message {"type":"form.edited","scope":"form","key":"a","data":{"viewers": 1}}""");
     }
 
     private sealed class PollClock : TimeProvider

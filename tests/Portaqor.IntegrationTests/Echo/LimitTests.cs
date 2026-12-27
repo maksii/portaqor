@@ -46,6 +46,80 @@ public sealed class LimitTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Simultaneous_devices_share_the_limit_on_each_instance_and_reconnect_during_a_burst()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, new() { ["Portaqor:Live:StreamsPerContact"] = "3" }, oneSite: true);
+        Product[] hosts = [world.First, await world.AddInstanceAsync()];
+        var token = TestContext.Current.CancellationToken;
+        var sender = Guid.NewGuid();
+        world.Rules.Roles[_contact] = ["Manager", "Reviewer"];
+        var audience = new LiveAudience(["Manager", "Reviewer"], [_contact]);
+        var live = world.System().Live;
+        object[] form = [new { name = "form", key = "a" }];
+        await using var outside = await world.OpenAsync(sender);
+        await outside.UntilAsync("ready");
+        var active = new List<PageStream>();
+        try
+        {
+            var groups = await Task.WhenAll(hosts.Select(host => Task.WhenAll(Enumerable.Range(0, 5)
+                .Select(_ => world.OpenAsync(_contact, form, on: host)))));
+            active.AddRange(groups.SelectMany(group => group));
+            foreach (var group in groups)
+            {
+                Assert.Equal(3, group.Count(stream => stream.Status == HttpStatusCode.OK));
+                Assert.Equal(2, group.Count(stream => stream.Status == HttpStatusCode.TooManyRequests));
+            }
+
+            var accepted = groups.Select(group => group.Where(stream => stream.Status == HttpStatusCode.OK).ToArray()).ToArray();
+            await Task.WhenAll(accepted.SelectMany(group => group).Select(stream => stream.UntilAsync("ready")));
+            await live.SendAsync(audience, new Greeting("first"), token);
+            await Task.WhenAll(accepted.SelectMany(group => group).Select(stream => stream.UntilAsync("message")));
+            // Even while full, a separate device can poll and the same contact counts only once.
+            Assert.Equal(200, (await world.AskAsync(_contact, form, polling: true)).Status);
+            Assert.Equal(1, await live.Presence.CountAsync("form", "a", token));
+            var moving = accepted.SelectMany(group => group.Skip(1)).ToArray();
+            var after = moving.Select(stream => stream.Position).ToArray();
+            Assert.All(after, Assert.NotNull);
+            foreach (var stream in moving) active.Remove(stream);
+            await Task.WhenAll(moving.Select(stream => stream.DisposeAsync().AsTask()));
+            await Eventually.TrueAsync(() => hosts[0].Services.GetRequiredService<LiveStreams>().Count == 2
+                && hosts[1].Services.GetRequiredService<LiveStreams>().Count == 1);
+
+            await live.SendAsync(audience, new Greeting("offline"), token);
+            var reconnecting = Task.WhenAll(after.Select((position, index) =>
+                world.OpenAsync(_contact, form, after: position, on: hosts[index < 2 ? 1 : 0])));
+            var messages = Enumerable.Range(0, 24).Select(number => $"item-{number}").ToArray();
+            var publishing = Task.WhenAll(messages.Select((message, index) =>
+                world.Call(sender, hosts[index % hosts.Length]).Live.SendAsync(audience, new Greeting(message), token)));
+            var back = await reconnecting;
+            active.AddRange(back);
+            await publishing;
+            await live.BroadcastAsync(new Maintenance(3), token);
+            await outside.ShowsAsync("""message {"type":"maintenance","data":{"minutes": 3}}""");
+            var expected = messages.Append("offline").Order(StringComparer.Ordinal).ToArray();
+            string?[]? order = null;
+            foreach (var page in accepted.Select(group => group[0]).Concat(back))
+            {
+                await page.UntilAsync(() => page.Events.Any(item => item.Event == "message" && item.Text("type") == "maintenance"), "the final notice");
+                var delivered = page.Events.Where(item => item.Event == "message" && item.Text("type") == "greeting")
+                    .Select(item => JsonElement.Parse(item.Data).GetProperty("data").GetProperty("text").GetString()).ToArray();
+                if (back.Contains(page)) Assert.DoesNotContain("first", delivered);
+                else Assert.Single(delivered, text => text == "first");
+                var burst = delivered.Where(text => text != "first").ToArray();
+                Assert.Equal(expected, burst.Order(StringComparer.Ordinal));
+                order ??= burst;
+                Assert.Equal(order, burst);
+            }
+
+            Assert.Equal(1, await live.Presence.CountAsync("form", "a", token));
+        }
+        finally
+        {
+            foreach (var stream in active) await stream.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task All_streams_of_a_contact_together_follow_a_limited_number_of_topics()
     {
         await using var world = await EchoWorld.StartAsync(postgres, new() { ["Portaqor:Live:TopicsPerContact"] = "60" }, oneSite: true);
