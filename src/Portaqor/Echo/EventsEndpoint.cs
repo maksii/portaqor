@@ -97,7 +97,9 @@ internal sealed class EventsEndpoint(
             http.Response.Headers["X-Accel-Buffering"] = "no";
             http.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
 
-            await stream.RunAsync(streams.Begin(stream, answers, request.After, refused), CatchUpAsync, cancellationToken);
+            var opening = streams.Begin(stream, answers, request.After, refused);
+            call.IsEventStream = true;
+            await stream.RunAsync(opening, CatchUpAsync, cancellationToken);
         }
         finally
         {

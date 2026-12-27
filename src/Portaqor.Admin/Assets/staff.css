@@ -505,7 +505,7 @@ button:disabled { cursor: not-allowed; opacity: .65; }
 .flow-map path { vector-effect: non-scaling-stroke; stroke-width: 1.6; }
 .flow-map .traffic { stroke: #73f5df; stroke-dasharray: 8 14; stroke-width: 3; stroke-linecap: round; }
 @media (prefers-reduced-motion: no-preference) {
-  #dashboard:not(.still) .traffic { animation: flow 2s linear infinite; }
+  #dashboard.live .traffic { animation: flow 2s linear infinite; }
 }
 @keyframes flow { to { stroke-dashoffset: -44; } }
 .incoming, .targets > div { background: #192e50; border: 1px solid #456392; border-radius: .55rem; padding: .625rem .875rem; }

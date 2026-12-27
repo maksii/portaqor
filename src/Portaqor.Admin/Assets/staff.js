@@ -203,7 +203,7 @@ if (dashboard) {
   const state = (text, tone) => {
     if (update.textContent !== text) update.textContent = text;
     update.className = 'state ' + tone;
-    dashboard.classList.toggle('still', tone !== 'good');
+    dashboard.classList.toggle('live', tone === 'good');
   };
   const ready = () => paused ? state('Paused', 'quiet') : state('Live · 10 s', 'good');
   const schedule = () => {
@@ -211,8 +211,8 @@ if (dashboard) {
     if (!document.hidden && !paused && !ended) timer = setTimeout(() => read(false), 10_000);
   };
   // Do not move a keyboard user, interrupt copying, or close an open breakdown.
-  const reading = () => dashboard.contains(document.activeElement) ||
-    !document.getSelection().isCollapsed || dashboard.querySelector('details[open]');
+  const reading = (replaceOpen = false) => dashboard.contains(document.activeElement) ||
+    !document.getSelection().isCollapsed || (!replaceOpen && dashboard.querySelector('details[open]'));
 
   function read(manual) {
     if (pending || ended || document.hidden) return;
@@ -223,6 +223,8 @@ if (dashboard) {
     }
 
     clearTimeout(timer);
+    // Refresh now may replace an already open breakdown, but leave one opened during the wait alone.
+    const replaceOpen = manual && !!dashboard.querySelector('details[open]');
     const request = pending = new XMLHttpRequest();
     request.open('GET', '/admin' + location.search);
     request.setRequestHeader('X-Portaqor-Staff', '1');
@@ -240,7 +242,10 @@ if (dashboard) {
         state('Session ended', 'bad');
         pause.hidden = refresh.hidden = true;
         dashboard.replaceChildren();
-        document.getElementById('sign-in-again').hidden = false;
+        document.querySelector('.account').remove();
+        const signIn = document.getElementById('sign-in-again');
+        signIn.href = '/admin' + location.search;
+        signIn.hidden = false;
         return;
       }
       const next = request.response?.getElementById('dashboard');
@@ -254,8 +259,8 @@ if (dashboard) {
         location.reload();
         return;
       }
-      if (!manual && reading()) {
-        state('On hold', 'quiet');
+      if (reading(replaceOpen)) {
+        state(paused ? 'Paused' : 'On hold', 'quiet');
         return;
       }
       localTimes(next);
@@ -270,9 +275,13 @@ if (dashboard) {
     pause.querySelector('span').textContent = paused ? 'Resume updates' : 'Pause updates';
     pause.classList.toggle('paused', paused);
     pending?.abort();
-    ready();
-    schedule();
-    if (!paused) read(true);
+    if (paused) {
+      ready();
+      clearTimeout(timer);
+    } else {
+      state('Updating', 'quiet');
+      read(false);
+    }
   });
   refresh.addEventListener('click', () => read(true));
   document.addEventListener('visibilitychange', () => {

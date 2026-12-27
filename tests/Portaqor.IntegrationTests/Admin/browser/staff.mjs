@@ -204,6 +204,7 @@ const checks = {
     assert.deepEqual(reads, []);
 
     const other = await context.newPage();
+    await other.setViewportSize({ width: 1280, height: 900 });
     await other.goto(`${world.staff}/admin/jobs/${world.queued}`);
     await other.getByRole('button', { name: 'Cancel job' }).click();
     await other.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click();
@@ -218,6 +219,28 @@ const checks = {
     assert.equal(await page.evaluate(reflow), undefined);
     assert.equal(new URL(page.url()).search, '?site=customers');
 
+    // Keep the last snapshot on a failed refresh. Resuming must wait for a usable response.
+    const refresh = page.getByRole('button', { name: 'Refresh now' });
+    await page.route(page.url(), route => route.fulfill({ contentType: 'text/html', body: '<p>Unavailable</p>' }), { times: 1 });
+    await refresh.press('Enter');
+    await state.filter({ hasText: 'Stale' }).waitFor();
+    assert.equal(await queued.innerText(), '0');
+    await page.getByRole('button', { name: 'Pause updates' }).press('Enter');
+    const held = Promise.withResolvers();
+    await page.route(page.url(), route => { held.resolve(route); }, { times: 1 });
+    await page.getByRole('button', { name: 'Resume updates' }).press('Enter');
+    const request = await held.promise;
+    assert.equal(await state.innerText(), 'Updating');
+    assert.equal(await page.locator('#dashboard.live').count(), 0);
+    const breakdown = page.getByText('Minute breakdown', { exact: true });
+    await breakdown.press('Enter');
+    await request.continue();
+    await state.filter({ hasText: 'On hold' }).waitFor();
+    assert.ok(await page.locator('#dashboard details[open]').isVisible());
+    await breakdown.press('Enter');
+    await refresh.press('Enter');
+    await state.filter({ hasText: 'Live' }).waitFor();
+
     const running = page.getByRole('link', { name: 'Running jobs' });
     await running.focus();
     const count = reads.length;
@@ -231,6 +254,8 @@ const checks = {
     await state.filter({ hasText: 'Session ended' }).waitFor();
     assert.equal(await page.locator('#dashboard').textContent(), '');
     assert.ok(await page.locator('#sign-in-again').isVisible());
+    assert.equal(await page.locator('#sign-in-again').getAttribute('href'), '/admin?site=customers');
+    assert.equal(await page.locator('.account').count(), 0);
     await page.clock.fastForward(30_000);
     assert.equal(reads.length, count + 1);
     assert.deepEqual(problems.filter(text => !text.includes('status of 401')), []);

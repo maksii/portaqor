@@ -30,7 +30,7 @@ internal enum CallKind
     /// <summary>An attempt to send an outgoing webhook. No consumer code runs, so there is no context.</summary>
     Webhook,
 
-    /// <summary>A live stream.</summary>
+    /// <summary>A live stream, event poll or notification request.</summary>
     Stream,
 }
 
@@ -82,6 +82,9 @@ internal sealed class CallState
 
     /// <summary>The sender left the service waiting for the body, or broke it off.</summary>
     public bool IsBodyUnsent { get; set; }
+
+    /// <summary>True once the call starts serving events, so the stream's lifetime is excluded from response times.</summary>
+    public bool IsEventStream { get; set; }
 
     /// <summary>What is known from the beginning.</summary>
     public CallStart Start { get; }

@@ -12,6 +12,29 @@ public sealed class DashboardTests(PostgresFixture postgres)
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Dashboard_links_keep_explicit_filters_even_with_one_configured_site()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, reference)
+            VALUES (gen_random_uuid(), 'main', 'former', 'former.site', 1, 'system', 'erp', 'W41T-0002'),
+                   (gen_random_uuid(), 'former', 'customers', 'former.environment', 1, 'system', 'erp', 'W41T-0003');
+            """);
+        var viewer = await site.SignInAsync(StaffSite.Vik);
+        const string address = "/admin/jobs?state=queued&environment=main&site=customers";
+        var page = await viewer.OpenAsync("/admin?environment=main&site=customers");
+        Assert.Contains(address, WebUtility.HtmlDecode(page.Text), StringComparison.Ordinal);
+        var all = await viewer.OpenAsync("/admin/jobs?state=queued");
+        Assert.Contains("former.site", all.Text, StringComparison.Ordinal);
+        Assert.Contains("former.environment", all.Text, StringComparison.Ordinal);
+        var scoped = await viewer.OpenAsync(address);
+        Assert.Contains("old.type", scoped.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("former.site", scoped.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("former.environment", scoped.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_background_refresh_needs_a_current_staff_session_and_never_opens_sign_in()
     {
         await using var site = await StaffSite.StartAsync(postgres);
@@ -116,6 +139,25 @@ public sealed class DashboardTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Event_polls_and_notification_calls_count_as_completed_portal_requests()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await EchoWorld.IsReadingAsync(site.Product);
+        using var client = site.Product.Client(StoredWorld.Contact);
+        using var poll = new HttpRequestMessage(HttpMethod.Post, "/v1/customers/events") { Content = JsonContent.Create(new { notices = true }) };
+        poll.Headers.Accept.ParseAdd("application/json");
+        using var events = await client.SendAsync(poll, Token);
+        Assert.Equal(HttpStatusCode.OK, events.StatusCode);
+        using var notices = await client.PostAsJsonAsync("/v1/customers/notifications", new { acknowledge = new[] { Guid.Empty } }, Token);
+        Assert.Equal(HttpStatusCode.BadRequest, notices.StatusCode);
+
+        var dashboard = site.Product.Services.GetRequiredService<DashboardData>();
+        var snapshot = await dashboard.ReadAsync("main", "customers", Token);
+        Assert.Equal(2, snapshot.Activity.Sum(minute => minute.Requests));
+        Assert.Equal(1, snapshot.Activity.Sum(minute => minute.Rejected));
+    }
+
+    [Fact]
     public async Task Two_tabs_following_a_job_count_as_one_contact_until_the_last_tab_closes()
     {
         await using var site = await StaffSite.StartAsync(postgres);
@@ -143,6 +185,7 @@ public sealed class DashboardTests(PostgresFixture postgres)
             var snapshot = await dashboard.ReadAsync("main", "customers", Token);
             Assert.Equal(contacts, snapshot.Contacts);
             Assert.Equal(streams, snapshot.Streams);
+            Assert.Equal(0, snapshot.Activity.Sum(minute => minute.Requests));
         });
     }
 }

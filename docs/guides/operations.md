@@ -75,7 +75,7 @@ Recommendations make no changes.
 | --- | --- |
 | Active contacts | Signed-in contacts with an open stream on this instance count once per site across tabs. **Live connections** counts every stream, including visitors. |
 | Activity flow | Each request counts once per branch with measured time outside authorization. Highlights show traffic this minute. |
-| Request history | Totals and averages include completed portal calls with 4xx or 5xx responses. They exclude streams, disconnects and pre-sign-in refusals. |
+| Request history | Totals and averages cover completed portal calls, including event polls, notification requests and calls that returned 4xx or 5xx. They exclude event streams, disconnects and pre-sign-in refusals. |
 | Job attempts | Completed attempts on this instance, including retries, incoming events and webhook deliveries. These count separately from requests. |
 | Jobs | Running, queued and waiting jobs across instances. Queue wait starts when an attempt is due. |
 | Refused requests | Pre-sign-in refusals and rejected incoming events across instances. The top 100 groups by site and reason cover the last day. |
