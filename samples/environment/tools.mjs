@@ -29,7 +29,11 @@ async function admin(portal, method, path, body) {
   const response = await fetch(api + path, {
     method, headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf }, body: body && JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`${method} ${path} answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
+  if (!response.ok) {
+    const detail = response.status === 409 ? await response.clone().json().catch(() => null) : null;
+    throw new Error(`${method} ${path} answered ${response.status}: ${(await response.text()).slice(0, 300)}`,
+      { cause: { status: response.status, code: detail?.error?.code } });
+  }
   return response;
 }
 
@@ -117,10 +121,19 @@ async function change(organization, path, method, body) {
  */
 export async function loadRows(table, rows, organization = 'main') {
   const portal = Object.values(environment.organizations[organization].portals)[0];
-  const state = await (await fetch(`${portal.origin}/_sim/api/state/export`)).json();
-  const { [`${table}id`]: _, ...common } = state.tables[table][0];
-  for (const row of rows) state.tables[table].push({ ...common, ...row });
-  await admin(portal, 'POST', '/state/import', state);
+  for (let attempt = 1; ; attempt++) {
+    const state = await (await fetch(`${portal.origin}/_sim/api/state/export`)).json();
+    const { [`${table}id`]: _, ...common } = state.tables[table][0];
+    for (const row of rows) state.tables[table].push({ ...common, ...row });
+    try {
+      await admin(portal, 'POST', '/state/import', state);
+      return;
+    } catch (error) {
+      // A webhook may have changed asyncoperation since the export. Mirage applied nothing. Re-read all tables.
+      if (attempt === 5 || error.cause?.status !== 409 || error.cause.code !== 'StateConflict') throw error;
+      await new Promise(resolve => setTimeout(resolve, 250 * attempt));
+    }
+  }
 }
 
 // ---------------------------------------------------------------- changes while everything runs
