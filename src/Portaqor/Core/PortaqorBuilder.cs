@@ -45,6 +45,8 @@ public sealed class PortaqorBuilder
 
     internal List<Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>>> TokenSources { get; } = [];
 
+    internal bool DiscardsResults { get; set; }
+
     /// <summary>Set by the administration package. Its settings are then required.</summary>
     internal bool HasAdmin { get; set; }
 
@@ -67,6 +69,17 @@ public sealed class PortaqorBuilder
     {
         ArgumentNullException.ThrowIfNull(getToken);
         TokenSources.Add(getToken);
+        return this;
+    }
+
+    /// <summary>
+    /// Stores for no operation of this host what it answered, only that it succeeded. A single one can still say <c>KeepResult</c>. An operation that
+    /// answers <see cref="None"/> is not affected, because there is nothing in its answer. See
+    /// <see cref="OperationBuilder{TContext,TInput,TResult}.DiscardResult"/>.
+    /// </summary>
+    public PortaqorBuilder DiscardResults()
+    {
+        DiscardsResults = true;
         return this;
     }
 

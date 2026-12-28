@@ -10,13 +10,16 @@ public sealed class LiveAudience
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(roles?.Count ?? 0, 64, nameof(roles));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(contacts?.Count ?? 0, 256, nameof(contacts));
-        Roles = roles is null ? [] : [.. roles.Distinct(StringComparer.Ordinal)];
-        Contacts = contacts is null ? [] : [.. contacts.Distinct()];
-        if (Roles.Length == 0 && Contacts.Length == 0) throw new ArgumentException("Supply at least one web role or contact.");
+        Roles = Array.AsReadOnly<string>(roles is null ? [] : [.. roles.Distinct(StringComparer.Ordinal)]);
+        Contacts = Array.AsReadOnly<Guid>(contacts is null ? [] : [.. contacts.Distinct()]);
+        if (Roles.Count == 0 && Contacts.Count == 0) throw new ArgumentException("Supply at least one web role or contact.");
         if (Roles.Any(role => string.IsNullOrWhiteSpace(role) || role.Contains('\0'))) throw new ArgumentException("Supply valid web role names.", nameof(roles));
         if (Contacts.Contains(Guid.Empty)) throw new ArgumentException("Supply non-empty contact IDs.", nameof(contacts));
     }
 
-    internal string[] Roles { get; }
-    internal Guid[] Contacts { get; }
+    /// <summary>The web roles, each once.</summary>
+    public IReadOnlyList<string> Roles { get; }
+
+    /// <summary>The contact IDs, each once.</summary>
+    public IReadOnlyList<Guid> Contacts { get; }
 }

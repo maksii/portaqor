@@ -22,6 +22,10 @@ internal static class RegistrationNotes
             if (Also(data) is { } also) yield return also;
         }
 
+        // One line for all: most hosts want this, but whoever is responsible for personal data has to know it.
+        if (model.Registrations.Operations.Values.Where(operation => operation.StoresResult).Select(operation => operation.Name).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } stored)
+            yield return $"PostgreSQL keeps the results of these operations for {model.Settings.Retention.RequestKeys}, for repeated calls: {string.Join(", ", stored)}. Add DiscardResult where a result has personal data.";
+
         // A live scope sends the events and messages of a row to everybody who passes its rule.
         foreach (var scope in model.Registrations.Scopes.Values.OrderBy(scope => scope.Name, StringComparer.Ordinal))
         {
@@ -32,7 +36,18 @@ internal static class RegistrationNotes
 
     /// <summary>The handler does not use these rights, so nothing else in the registration shows who is refused.</summary>
     private static string? Also(DataRules data) =>
-        (data.Also & ~data.Named) is not Privilege.None and var also ? $"{data.Label} also requires {also} on the row of '{data.Table}'. The handler gets no right from it." : null;
+        (data.Also & ~data.Named) is not Privilege.None and var also
+            ? $"{data.Label} also requires {also} on the row of '{data.Table}'. The handler gets no right from it.{(PassWithout(data.Rule) is { } open ? $" Whoever passes {open} needs no such right." : "")}"
+            : null;
+
+    /// <summary>A part of "any" that is the same for every privilege.</summary>
+    private static Rule? PassWithout(Rule rule) => rule switch
+    {
+        AnyRule any => any.Parts.FirstOrDefault(part => !part.AsksForPrivileges) ?? any.Parts.Select(PassWithout).FirstOrDefault(part => part is not null),
+        // All parts of "all" must be open.
+        AllRule all => all.Parts.Select(part => part.AsksForPrivileges ? PassWithout(part) : part).ToList() is var parts && parts.All(part => part is not null) ? all : null,
+        _ => null,
+    };
 
     private static string? IsOpen(DataRules data) =>
         data.Table is not null && OpensEveryRow(data.Rule) ? $"{data.Label} opens every row of '{data.Table}' to everybody who passes {data.Rule}." : null;

@@ -97,6 +97,12 @@ public abstract class Rule
     /// <summary>This rule and every rule inside it.</summary>
     internal virtual IEnumerable<Rule> SelfAndParts() => [this];
 
+    /// <summary>
+    /// Whether the rule can refuse somebody for the lack of a privilege. The others answer the same for each: whoever has the web role of <see cref="Roles"/>, for
+    /// example, may do anything. In "all" one part is enough, and of "any" it must hold for one, because the others are open on purpose.
+    /// </summary>
+    internal bool AsksForPrivileges => SelfAndParts().Any(part => part is BaselineRule or PathRule or CustomRule);
+
     internal bool Contains<TRule>() where TRule : Rule => SelfAndParts().Any(part => part is TRule);
 
     // "All" of nothing would allow everything, so an empty or incomplete list never becomes a rule.

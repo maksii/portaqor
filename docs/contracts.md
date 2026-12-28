@@ -168,6 +168,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `ExpectsVersion(input => version)` | The call is a `conflict` when the row has changed since the page read this version. Null or empty skips the check. Use an input field marked `[Required]` to require a version |
 | `RequiresAlso(privileges)` | The caller also needs these rights on the row, or on every row of a list. The handler gets nothing from them. See [reading for editors](guides/permissions.md#read-only-for-people-who-may-write) |
 | `ReadOnly()` | The handler changes nothing and needs no idempotency key. Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
+| `DiscardResult()` | Store only that the call succeeded. Without this, the result of an operation that writes is [kept for a retry](guides/personal-data.md#results-of-operations). `KeepResult()` is the exception when the host calls `p.DiscardResults()` |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
 | `OnSites(sites)` | Only on these sites. Default: all |
 | `Limits(bodyKb, perMinute)` | Default: 1024 KB without a file, and 60 calls a minute for each contact on each instance |
@@ -199,7 +200,8 @@ Inputs and results use camelCase JSON properties. Enums serialize as strings.
 - `None` as input or result is `{}`. `OutgoingFile` as result sends a file, always as a download.
 
 Throw an exception to reject a request. Use `InvalidField` for a message the page can show beside a field,
-or `InvalidFields` with a dictionary to report several fields at once. Keep internal details out of these messages. Other exception messages stay on the server.
+or `InvalidFields` with a dictionary to report several at once: up to 50 fields with 10 messages of 500 characters each. Keep internal
+details out of these messages. Other exception messages stay on the server. A job has no fields to show, so a page only sees that it failed.
 
 ```csharp
 p.Operation<ShipOrder, None>("order.ship")
@@ -347,8 +349,11 @@ public sealed class ContractSystem : IAccessEvaluator
 #### Test an evaluator
 
 An answer shows its `Kind`, `RecordIds` and `Reason`, so a unit test can check a rule without a host. Build the rows
-that a rule or handler reads with `Row.Create`. Values are what Dataverse sends: a choice as its number, a
-date as text or `DateTimeOffset`.
+that a rule or handler reads with `Row.Create`. Give a choice as its number, a date and time as `DateTimeOffset` and a column
+with only a date as `DateOnly`. A row from Dataverse also has its primary key as a column, so add `smp_caseid` if your code reads it.
+
+You can also create a `PortalIdentity` for a test double of `IPortalIdentityVerifier`, and read the `Roles` and `Contacts` of
+a `LiveAudience` that your handler sent.
 
 ```csharp
 public sealed class RegionRule : IAccessEvaluator
@@ -609,6 +614,8 @@ p.Files("case.files", "smp_case")
   the row: Read for list and download, Write for the rest.
 - An upload asks `Allow` for `Read` and `Append` on the row: an access path there has to allow `read` and `append`.
 - `Can` takes `List`, `Download`, `Upload`, `Replace`, `Delete` or `All`.
+- `RequiresAlso(Privilege.Write)` limits all of them to people who [may also change the row](guides/permissions.md#read-only-for-people-who-may-write).
+- `DiscardResult()` keeps the names of uploaded files [out of PostgreSQL](guides/personal-data.md#results-of-operations).
 - Lists have 50 files a page, newest first. [Which notes are files](architecture.md#files).
 - Only the uploader can replace or delete a file.
 - Optionally add [`AnnounceChanges("case")`](guides/files.md#tell-other-pages) to send a `changed` event for
@@ -1363,7 +1370,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Retention:Problems` | `30.00:00:00` | Denied and failed calls |
 | `Retention:Deliveries` | `30.00:00:00` | Deliveries of webhooks. One that is still being tried stays |
 | `Retention:EventKeys` | `30.00:00:00` | How long a repeated event is recognized |
-| `Retention:RequestKeys` | `1.00:00:00` | How long a repeated call gets the first result |
+| `Retention:RequestKeys` | `1.00:00:00` | How long a repeated call gets the first result, and how long that result is stored |
 | `Retention:StreamEvents` | `00:10:00` | How long a page can replay missed live events |
 | `Retention:Notifications` | `1.00:00:00` | How long a `OneActiveTab` notification remains available for a claim, from 1 second to 3,650 days |
 | `Retention:TemporaryFiles` | `1.00:00:00` | Longest life of a temporary file. Cannot be longer |
@@ -1667,7 +1674,7 @@ For public visitors the random key itself distinguishes requests.
 | The first call | The repeated call gets |
 | --- | --- |
 | Succeeded | The same result |
-| Succeeded, but the result is larger than 64 KB, was a file, or the row is deleted | Status 200 with the code `already_done` |
+| Succeeded, but the result is larger than 64 KB, was a file or [is discarded](guides/personal-data.md#results-of-operations), or the row is deleted | Status 200 with the code `already_done` |
 | Failed before anything could have changed | A new attempt with the same key |
 | Still runs | `in_progress` |
 | Failed or stopped after something could have changed | `outcome_unknown`. Nothing is repeated |

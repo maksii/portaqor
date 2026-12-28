@@ -133,8 +133,15 @@ public sealed record EditChoices(string Smp_Title);
 ```
 
 A contact who may only read the case gets `denied`. The handler still cannot change the row, because the extra
-right only decides who may call. On `OnList` the query returns only rows with all the rights, and a live scope takes
-`RequiresAlso` as well. Run [`check`](../contracts.md#commands-and-health) to list every extra right.
+right only decides who may call. Run [`check`](../contracts.md#commands-and-health) to list every extra right.
+
+- On `OnList` the query returns only rows with all the rights.
+- Live scopes, jobs and [files](../contracts.md#files) take `RequiresAlso` as well. On a job it applies to starting, watching,
+  cancelling and sending input, wherever the rule asks for rights on the row.
+- The rule must ask for rights: `Rule.Baseline()`, `Rule.Path` or `Rule.Custom`. Startup fails for a rule such as `Rule.Roles` alone,
+  which would let everybody pass who may read. With `Rule.Any(Rule.Baseline(), Rule.Roles("Manager"))` a manager needs no further right.
+- On an [`Enhanced`](#the-permission-model) site, lists and live scopes judge the extra right by the table permissions and record filters.
+  The Dataverse roles of the contact's user still decide when something is written.
 
 ### When your application decides
 

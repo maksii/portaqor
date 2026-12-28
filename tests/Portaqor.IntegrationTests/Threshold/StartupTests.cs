@@ -136,7 +136,9 @@ public sealed class StartupTests
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var errors = (await world.CheckAsync()).Errors;
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"The check took {watch.Elapsed}.");
+        // The number of requests does not depend on how busy the computer is. One for each table would be more than a hundred.
+        Assert.InRange(world.Dataverse.Requests.All.Count, 1, 30);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(25), $"The check took {watch.Elapsed}.");
         Assert.Contains("operation move", Assert.Single(errors), StringComparison.Ordinal);
         Assert.Contains("'smp_caseid'", errors[0], StringComparison.Ordinal);
         Assert.Equal(Others, TablesAsked(world).Count(table => table.StartsWith("smp_other", StringComparison.Ordinal)));
@@ -151,6 +153,41 @@ public sealed class StartupTests
 
         Assert.Contains("'smp_caseid'", Assert.Single((await world.CheckAsync()).Errors), StringComparison.Ordinal);
         Assert.Equal(Others, TablesAsked(world).Count(table => table.StartsWith("smp_other", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("500 Internal Server Error")]
+    [InlineData("429 Too Many Requests")]
+    public async Task A_table_that_fails_inside_a_batch_is_asked_again_alone(string status)
+    {
+        await using var world = await ManyTablesAsync(p => p.Operation<CaseInput, None>("move").OnRecord("smp_task", input => input.CaseId, Privilege.Write).Lookup("smp_caseid", "smp_case").Allow(Rule.Baseline()).Handle(NeverAsync));
+        var failed = 0;
+        world.Dataverse.Faults.Add(Fault.ChangedBody(text =>
+        {
+            const string Fine = "HTTP/1.1 200 OK";
+            var at = text.IndexOf(Fine, StringComparison.Ordinal);
+            if (at < 0) return text;
+            failed++;
+            return $"{text[..at]}HTTP/1.1 {status}{text[(at + Fine.Length)..]}";
+        }), request => request.Table == "$batch" && request.Body.Split("EntityDefinitions(").Length > 4);
+
+        Assert.Contains("'smp_caseid'", Assert.Single((await world.CheckAsync()).Errors), StringComparison.Ordinal);
+        Assert.True(failed > 0);
+    }
+
+    /// <summary>A round that does not end in time starts again, so with sites one after the other a slow environment might never open.</summary>
+    [Fact]
+    public async Task The_sites_of_an_environment_are_checked_side_by_side()
+    {
+        await using var world = await AccessWorld.StartAsync(
+            p => p.Operation<CaseInput, None>("case.read").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).ReadOnly().Handle(NeverAsync),
+            [.. Enumerable.Range(0, 10).Select(i => new PortalPlan($"site{i}"))]);
+        world.Dataverse.Faults.Add(Fault.Delay(TimeSpan.FromMilliseconds(300)), request => request.Table == "$batch");
+        Assert.Empty((await world.CheckAsync()).Errors);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Empty((await world.CheckAsync()).Errors);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), $"The second check took {watch.Elapsed}.");
     }
 
     [Fact]

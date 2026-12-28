@@ -45,7 +45,7 @@
       let retry, deferred = 1000;
 
       // Start alongside the case but never make it wait for the ERP. Only refresh a quote on request or after a pause.
-      const waiting = 'Loading ERP price…';
+      const waiting = 'Loading ERP price…', interrupted = 'No connection. Trying again…';
       async function loadPrice(signal) {
         quote = waiting;
         if (ready) price.textContent = waiting;
@@ -104,6 +104,8 @@
           if (requested) review.textContent = 'Review requested.';
         },
         onMode(mode) {
+          if (mode === 'connecting' && ready) message.textContent = interrupted;
+          else if (message.textContent === interrupted) message.textContent = '';
           if (mode !== 'paused') return;
           quote = undefined;
           hideCase();

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Files;
 using Portaqor.IntegrationTests.Echo;
 using Portaqor.IntegrationTests.PageCalls;
@@ -42,6 +43,22 @@ public sealed class NoteTests(PostgresFixture postgres)
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task A_discarded_result_of_an_upload_leaves_no_file_name_behind()
+    {
+        await using var world = await NoteWorld.StartAsync(postgres, register: p =>
+            p.Files("quiet", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.Upload).Accepts(1, ".txt").DiscardResult());
+
+        foreach (var (set, isStored) in new[] { ("quiet", false), ("case.files", true) })
+        {
+            var answer = await world.UploadAsync(world.Ada, $"Invented Person {set}.txt", "contents"u8.ToArray(), set);
+            Assert.Equal(200, answer.Status);
+            Assert.Contains("Invented Person", answer.Text, StringComparison.Ordinal);
+            await using var command = world.Product.Services.GetRequiredService<Portaqor.Storage.IDatabase>().Source.CreateCommand($"SELECT string_agg(k::text, ' ') FROM portaqor.request_key k WHERE k::text LIKE '%{set}%'");
+            Assert.Equal(isStored, ((string)(await command.ExecuteScalarAsync(Token))!).Contains("Invented Person", StringComparison.Ordinal));
+        }
+    }
 
     [Fact]
     public async Task Only_a_viewer_of_the_record_can_replay_its_file_change()

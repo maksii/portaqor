@@ -254,6 +254,34 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
         Assert.Equal(0L, await World.ScalarAsync($"SELECT count(*) FROM portaqor.event WHERE topic LIKE '%{_key}'"));
     }
 
+    [Fact]
+    public async Task Clearing_a_state_is_stored_with_other_work_or_not_at_all()
+    {
+        var call = World.Call(_contact);
+        for (var i = 0; i < 3; i++) await call.State.SetAsync("presence", _key, $"entry-{i}", new Presence("here"), Token);
+        var units = World.First.Services.GetRequiredService<WorkUnits>();
+        var (failing, working) = (units.Begin(), units.Begin());
+        foreach (var work in new[] { failing, working })
+        {
+            await call.InUnitOfWorkAsync(work, async () =>
+            {
+                await call.State.ClearAsync("presence", _key, Token);
+                return 0;
+            });
+        }
+
+        failing.Add(WorkPhase.Write, "SELECT portaqor.require(false, 'PQ004')", []);
+        await Assert.ThrowsAsync<PortaqorException>(() => failing.CommitAsync(Token));
+        Assert.Equal(3, (await call.State.GetAsync<Presence>("presence", _key, Token)).Count);
+        Assert.Equal(3L, await EventsAsync());
+
+        await working.CommitAsync(Token);
+        Assert.Empty(await call.State.GetAsync<Presence>("presence", _key, Token));
+        Assert.Equal(4L, await EventsAsync());
+
+        Task<object?> EventsAsync() => World.ScalarAsync($"SELECT count(*) FROM portaqor.event WHERE topic LIKE '%{_key}'");
+    }
+
     [Theory]
     [InlineData("unknown", "topic key")]
     [InlineData("presence", "wrong key")]

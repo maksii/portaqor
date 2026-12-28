@@ -30,7 +30,7 @@ public sealed class Row
     /// Every column that the code reads, named as described at <see cref="IRecord"/>, such as <c>statuscode</c>, <c>statuscode@label</c>,
     /// <c>alias.column</c> or <c>@version</c>. An empty column is null. Values have the types that can be written: text, a number, true or false, a
     /// Guid, a <see cref="RowReference"/>, a DateTimeOffset, a DateOnly, a choice or an int[]. A column that is missing here throws in
-    /// <see cref="Get{T}"/>, like one that was not read.
+    /// <see cref="Get{T}"/>, like one that was not read. A row of Dataverse always has its primary key too, so add it if the code reads it as a column.
     /// </param>
     public static Row Create(string table, Guid id, IReadOnlyDictionary<string, object?> values)
     {
@@ -40,7 +40,13 @@ public sealed class Row
         foreach (var (column, value) in values)
         {
             if (string.IsNullOrWhiteSpace(column)) throw new ArgumentException("Every column needs a name.", nameof(values));
-            copy.Add(column, ColumnConverter.FromConsumer(value, column));
+            copy.Add(column, ColumnConverter.FromConsumer(value, column) switch
+            {
+                // Dataverse sends small whole numbers without telling their type, and its rows are read once.
+                long number and >= int.MinValue and <= int.MaxValue => (int)number,
+                int[] choices => choices.ToArray(),
+                var other => other,
+            });
         }
 
         return new Row(table, id, copy);

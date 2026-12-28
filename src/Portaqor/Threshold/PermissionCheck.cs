@@ -14,18 +14,31 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
     public async Task CheckAsync(StartupReport report, EnvironmentRuntime environment, CancellationToken cancellationToken)
     {
         await probe.RunAsync(environment, cancellationToken);
-        var isReadable = true;
-        foreach (var site in environment.Sites)
+        // StartupReport is not made for several writers, so each site only collects.
+        var found = await Task.WhenAll(environment.Sites.Select(SiteAsync));
+        foreach (var (error, warnings) in found)
         {
+            if (error is not null) report.Error(error);
+            foreach (var warning in warnings) report.Warning(warning);
+        }
+
+        var isReadable = found.All(site => site.Error is null);
+        if (isReadable) await review.WarmAsync(environment, TimeSpan.FromMinutes(1), cancellationToken);
+        foreach (var mistake in await review.MistakesAsync(environment, cancellationToken)) report.Error(mistake);
+        if (!isReadable) return;
+        foreach (var change in await review.AccessChangesAsync(environment, TimeSpan.FromMinutes(1), cancellationToken)) report.Error(change);
+        await review.NoteAsync(environment, TimeSpan.FromMinutes(1), cancellationToken);
+
+        async Task<(string? Error, List<string> Warnings)> SiteAsync(SiteRuntime site)
+        {
+            List<string> warnings = [];
             try
             {
                 await facts.SiteAsync(site, TimeSpan.Zero, DataversePurpose.Pages, cancellationToken);
             }
             catch (Exception exception) when (CallerReader.IsRefusal(exception))
             {
-                report.Error($"The permissions of the site '{site.Name}' cannot be read: {exception.Message}");
-                isReadable = false;
-                continue;
+                return ($"The permissions of the site '{site.Name}' cannot be read: {exception.Message}", warnings);
             }
 
             try
@@ -35,25 +48,21 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
             }
             catch (Exception exception) when (CallerReader.IsRefusal(exception))
             {
-                report.Warning($"The contacts of the site '{site.Name}' cannot be read, so nobody has access there: {exception.Message}");
+                warnings.Add($"The contacts of the site '{site.Name}' cannot be read, so nobody has access there: {exception.Message}");
             }
 
-            if (site.Model is not PermissionModel.Enhanced) continue;
+            if (site.Model is not PermissionModel.Enhanced) return (null, warnings);
             try
             {
                 await dataverse.QueryAsync(environment, FetchQuery.From("recordfilter").Select("fetchxml").Where("recordfilterid", Comparison.Equal, Guid.CreateVersion7()), DataversePurpose.Pages, cancellationToken);
             }
             catch (Exception exception) when (CallerReader.IsRefusal(exception))
             {
-                report.Warning($"The record filters of the site '{site.Name}' cannot be read, so its table permissions refuse: {exception.Message}");
+                warnings.Add($"The record filters of the site '{site.Name}' cannot be read, so its table permissions refuse: {exception.Message}");
             }
-        }
 
-        if (isReadable) await review.WarmAsync(environment, TimeSpan.FromMinutes(1), cancellationToken);
-        foreach (var mistake in await review.MistakesAsync(environment, cancellationToken)) report.Error(mistake);
-        if (!isReadable) return;
-        foreach (var change in await review.AccessChangesAsync(environment, TimeSpan.FromMinutes(1), cancellationToken)) report.Error(change);
-        await review.NoteAsync(environment, TimeSpan.FromMinutes(1), cancellationToken);
+            return (null, warnings);
+        }
     }
 }
 

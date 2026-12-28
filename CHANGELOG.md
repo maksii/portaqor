@@ -7,28 +7,43 @@
 - [Tell pages when somebody opens or leaves a form](docs/guides/presence.md#keep-the-count-current) with
   `TrackPresence(announceChanges: true)` and the client handler `onPresence`. Tabs, reconnects and planned stream ends stay silent.
 - Register reads for people who may write with [`RequiresAlso`](docs/guides/permissions.md#read-only-for-people-who-may-write).
-  It works on operations, jobs and live scopes and gives the handler no extra right.
+  It works on operations, jobs, files and live scopes and gives the handler no extra right.
+- Keep results with personal data out of PostgreSQL with [`DiscardResult`](docs/guides/personal-data.md#results-of-operations)
+  on an operation or on files, or `p.DiscardResults()` for the whole host. A repeated call then gets `already_done`.
+- Keep a draft or another value in the tab for the signed-in user with [`client.tabStore`](src/client/README.md#keep-a-draft).
+  It survives a reload and is removed at sign-out or when another user signs in.
+- Show an outage while a page waits for a job with `job.finished(onState, { onMode })`.
 - Remove all entries of a shared state with `State.ClearAsync`, which sends one event.
 - Report several refused fields at once with `PortaqorException.InvalidFields`, and read them in `Fields`.
 - Test access evaluators and row mappings [without a host](docs/contracts.md#test-an-evaluator).
-  `AccessAnswer` shows its `Kind`, `RecordIds` and `Reason`, and `Row.Create` builds a row.
+  `AccessAnswer` shows its `Kind`, `RecordIds` and `Reason`, and `Row.Create` builds a row. Tests can also create
+  a `PortalIdentity` and read the recipients of a `LiveAudience`.
 
 ### Fixed
 
 - Startup checks no longer ask Dataverse about every table that has a table permission. A host that only reads
-  asks for the tables that lead to its own. Other hosts load the remaining tables in batches.
+  asks for the tables that lead to its own. Other hosts load the remaining tables in batches. Several sites of an
+  environment are checked at the same time.
+- A page that opens in a background tab no longer requests a token or live updates until somebody looks at it.
 - The browser client reports an outage once with `onMode('connecting', error)`, also when the first
-  connection fails or a component starts during the outage. Before, a page could wait in silence.
+  connection fails or a component starts during the outage. Before, a page could wait in silence. After an outage
+  in which requests hung, it returns from polling to a live stream.
 - `/health/dependencies` answers 503 and names the environments whose startup checks are open.
   Each repeated round that does not finish is logged.
 - The package descriptions on NuGet.org no longer start with HTML.
+- The personal data guide now says that Portaqor stores the results of operations that write, for 24 hours by default,
+  and that erasing a contact does not remove a name from the results of other people. `check` lists these operations.
 
 ### Before you upgrade
 
+- Review which operations return personal data or data that depends on roles, and add `DiscardResult` to them.
 - `/health/ready` now stays at 503 while no Dataverse environment is checked. Before, a host with a single
   unreachable environment became ready after 90 seconds although it could not serve a call.
+  The container then stays unhealthy, and the proxy of the single-host Compose setup waits for it.
+  See [how to find the reason](docs/guides/operations.md#health).
 - An alert on `/health/dependencies` can now fire during a start. Never use this address for restarts or traffic.
 - Update every host before you register a scope with `announceChanges`. Older browser clients ignore the new event.
+- The core of the browser client grew to just under 16 KiB gzipped. It was under 15 KiB.
 
 No database migration is needed from 1.1.0 or 1.1.1. From 1.0.0, follow the [upgrade steps](docs/guides/upgrade.md).
 

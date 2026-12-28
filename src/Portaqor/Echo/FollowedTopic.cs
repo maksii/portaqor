@@ -33,6 +33,9 @@ internal sealed class FollowedTopic(Question question)
     /// </summary>
     public EventPosition? HeldFrom { get; set; }
 
+    /// <summary>The last answer was no, which has ended the stream. The other topics of the stream are still allowed.</summary>
+    public bool IsRefused { get; set; }
+
     public TopicAnswer Grant(SiteRuntime site, TopicAnswer answer, TopicAnswer contact)
     {
         if (!IsAudience || answer.Answer != ScopeAnswer.Allowed) return answer;

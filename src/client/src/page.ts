@@ -49,7 +49,11 @@ export class PageWatch {
       this.#visibility(true);
     }, { signal });
     document.addEventListener('visibilitychange', () => this.#visibility(), { signal });
-    if (document.visibilityState === 'hidden') this.#visibility();
+    // Opened in the background, restored with the window or prerendered: nobody has seen this page yet.
+    if (document.visibilityState === 'hidden') {
+      this.#background = now();
+      this.hidden = true;
+    }
   }
 
   get idle(): boolean {

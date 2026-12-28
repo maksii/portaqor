@@ -32,7 +32,7 @@ internal sealed class Explainer(RuleReader rules, AccessFacts facts, BaselineCom
                 var (_, _, reason) = MappedUserDirectory.Find(model, caller.ContactId!.Value, caller.Contact);
                 lines.Add(reason is not null ? $"No mapped user: {reason}"
                     : caller.ActsAsUser
-                        ? "The mapped user was found. The site acts as this user (ActAs: PortalUser): single rows, lists and writes are asked as this user, so Dataverse applies its privileges, record filters and column security, and the table permissions below must allow as well. A list that mixes the baseline with other rules, and events, are asked as the application with the record filters."
+                        ? "The mapped user was found. The site acts as this user (ActAs: PortalUser): single rows, lists and writes are asked as this user, so Dataverse applies its privileges, record filters and column security, and the table permissions below must allow as well. A list that mixes the baseline with other rules or requires more than Read, and events, are asked as the application with the record filters."
                         : "The mapped user was found. The application asks (ActAs: Application): the table permissions below and the record filters that the portal stored for this user must both allow.");
             }
         }

@@ -7,7 +7,8 @@ import { Notifications } from './notifications.ts';
 import { Pace } from './pace.ts';
 import { PageWatch } from './page.ts';
 import { SavedJobs } from './saved.ts';
-import { Tabs } from './tabs.ts';
+import { TabData } from './store.ts';
+import { sessionKey, Tabs } from './tabs.ts';
 import { times } from './time.ts';
 import { TokenSource } from './token.ts';
 import { encodeInput, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
@@ -20,6 +21,8 @@ import type {
   MountOptions,
   Scope,
   Subscription,
+  TabStorage,
+  TabStore,
   Topics,
   View,
   WorkOptions,
@@ -50,6 +53,8 @@ export interface Client {
 export class Client extends EventTarget {
   readonly #visitor: boolean;
   readonly #saved: SavedJobs;
+  readonly #data: TabData | undefined;
+  readonly #storage: ClientOptions['jobStorage'];
   readonly #tokens: TokenSource | undefined;
   readonly #transport: Transport;
   readonly #page: PageWatch;
@@ -80,7 +85,13 @@ export class Client extends EventTarget {
     const information = informationHeader(options.information);
     this.#visitor = clientId === undefined;
     this.#saved = new SavedJobs(base, options);
+    this.#storage = options.jobStorage;
     if (clientId !== undefined) {
+      this.#data = new TabData(sessionKey('portaqor.tab', base, options), async () => {
+        if (this.#ended) throw this.#ended;
+        await this.#tokens!.get(times.tokenForCall);
+        return this.#saved.owner!;
+      });
       this.#tokens = new TokenSource(clientId, {
         mayRenew: () => this.#mayRenew(),
         turn: signal => this.#pace.turn('token', signal),
@@ -198,6 +209,17 @@ export class Client extends EventTarget {
   /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */
   forgetJob(name: string, job?: Job): void {
     if (!this.#ended) this.#saved.forget(name, job);
+  }
+
+  /**
+   * Keep a value of the page in this tab, for the signed-in user only. Another user never gets it, and it is removed
+   * at sign-out. Uses `jobStorage` unless you pass a storage, for example `() => sessionStorage`.
+   */
+  tabStore<T = unknown>(name: string, storage: (() => TabStorage) | undefined = this.#storage): TabStore<T> {
+    if (!this.#data || !storage || typeof name !== 'string') {
+      throw new PortaqorError('invalid', 'A tab store needs a name, storage and a portal client ID.');
+    }
+    return this.#data.store(name, storage);
   }
 
   /** A job that was started before. A visitor's job needs the key that {@link Client.startJob} returned with it. */
@@ -356,7 +378,9 @@ export class Client extends EventTarget {
   }
 
   #stop(error: PortaqorError): void {
-    this.#saved.clear(error.code === 'sign_in' || error.code === 'other_user');
+    const signedOut = error.code === 'sign_in' || error.code === 'other_user';
+    this.#saved.clear(signedOut);
+    if (signedOut) this.#data?.clear();
     // Signing out already discarded the token. Only a permanent end cancels the shared renewal.
     if (this.#ended) this.#tokens?.close(error);
     this.#notifications?.close();

@@ -345,7 +345,7 @@ internal sealed class LabDatabase(string connectionString) : IDatabase, IAsyncDi
         {
             return await Source.OpenConnectionAsync(cancellationToken);
         }
-        catch (Exception exception) when (exception is NpgsqlException or TimeoutException)
+        catch (Exception exception) when (DatabaseErrors.IsLostConnection(exception))
         {
             throw new PortaqorException(ErrorCode.Unavailable, "PostgreSQL cannot be reached.", exception);
         }

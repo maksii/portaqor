@@ -20,7 +20,8 @@ internal static class EchoSetup
         services.AddSingleton<IRetentionTask>(services => services.GetRequiredService<NotificationStore>());
         services.AddSingleton<IRetentionTask, EventRetention>();
         services.AddSingleton<IRetentionTask, StateSweep>();
-        services.AddSingleton<IRetentionTask, PresenceSweep>();
+        services.AddSingleton<PresenceSweep>();
+        services.AddSingleton<IRetentionTask>(services => services.GetRequiredService<PresenceSweep>());
         services.AddHostedService<EventReader>();
         services.AddHostedService<StreamWatch>();
         services.AddHostedService<PresenceWriter>();

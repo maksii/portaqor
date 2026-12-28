@@ -393,7 +393,7 @@ public static partial class Packages
     }
 
     /// <summary>The words between two tags stay. An image goes with the space behind it, so that a heading does not begin with one.</summary>
-    private static string WithoutHtml(string text) => OutsideCode(text, HtmlTag(), _ => "");
+    private static string WithoutHtml(string text) => OutsideCode(text, HtmlTag(), match => match.Value.StartsWith("<br", StringComparison.OrdinalIgnoreCase) ? " " : "");
 
     /// <summary>Gives every relative link outside code to <paramref name="change"/>, with whether it is shown as an image.</summary>
     private static string Links(string text, Func<string, bool, string> change) => OutsideCode(text, Link(), match =>
@@ -406,12 +406,15 @@ public static partial class Packages
 
     private static string OutsideCode(string text, Regex pattern, Func<Match, string> change)
     {
-        var fenced = false;
+        string? fence = null;
         var lines = text.Split('\n');
         for (var line = 0; line < lines.Length; line++)
         {
-            if (lines[line].TrimStart().StartsWith("```", StringComparison.Ordinal)) fenced = !fenced;
-            else if (!fenced)
+            var start = lines[line].TrimStart();
+            // The other kind of fence can stand inside as text.
+            if (fence is null) fence = start.StartsWith("```", StringComparison.Ordinal) ? "```" : start.StartsWith("~~~", StringComparison.Ordinal) ? "~~~" : null;
+            else if (start.StartsWith(fence, StringComparison.Ordinal)) (fence, start) = (null, "```");
+            if (fence is null && !start.StartsWith("```", StringComparison.Ordinal))
                 // Between backticks it is an example.
                 lines[line] = pattern.Replace(lines[line], match => lines[line].AsSpan(0, match.Index).Count('`') % 2 == 1 ? match.Value : change(match));
         }
@@ -422,12 +425,14 @@ public static partial class Packages
     [GeneratedRegex("""(?:(?<image>!)?\[[^\]]*\]\(|^\s*\[[^\]]+\]:\s+|(?:src|href)=")(?<target>[^)\s"]+)""")]
     private static partial Regex Link();
 
-    // A whole tag or comment of one line. An address between angle brackets is Markdown.
-    [GeneratedRegex("""<img\s[^>]*> ?|<!--.*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^>]*)?/?>""")]
+    private const string Elements = "a|abbr|b|blockquote|br|center|code|dd|del|details|div|dl|dt|em|figcaption|figure|font|h[1-6]|hr|i|img|ins|kbd|li|ol|p|picture|pre|q|s|samp|small|source|span|strike|strong|sub|summary|sup|svg|table|tbody|td|tfoot|th|thead|tr|tt|u|ul|var|video";
+
+    // A whole tag or comment of one line. An address between angle brackets is Markdown, and List<T> is neither.
+    [GeneratedRegex("<img\\s(?:[^>\"]|\"[^\"]*\")*> ?|<!--.*?-->|</?(?:" + Elements + ")(?:\\s(?:[^>\"]|\"[^\"]*\")*)?/?>", RegexOptions.IgnoreCase)]
     private static partial Regex HtmlTag();
 
     // Also one that goes on in the next line.
-    [GeneratedRegex("""<!--.*|</?[A-Za-z][A-Za-z0-9-]*(?:[\s/>].*|$)""")]
+    [GeneratedRegex("<!--.*|</?(?:" + Elements + ")(?:[\\s/>].*|$)", RegexOptions.IgnoreCase)]
     private static partial Regex HtmlStart();
 
     private static string Text(Stream stream)

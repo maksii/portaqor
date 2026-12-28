@@ -101,13 +101,15 @@ internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Re
         SELECT (SELECT count(*) FROM gone), (SELECT count(*) FROM told)
         """;
 
-    private readonly string[] _announcing = [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesPresence).Select(scope => scope.Name)];
+    private readonly string[] _announcing = Announcing(registrations);
+
+    public static string[] Announcing(Registrations registrations) => [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesPresence).Select(scope => scope.Name)];
 
     public string Name => "presence";
 
     public int Lock => PresenceWriter.Lock;
 
-    // With the wait of a closed tab and the spread of the runner this stays below 2 seconds.
+    // For what an instance has left behind. The writer runs it too, as soon as a tab that it has seen closing is gone for good.
     public TimeSpan Every => TimeSpan.FromMilliseconds(800);
 
     public async Task<bool> RunBatchAsync(CancellationToken cancellationToken)

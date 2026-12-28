@@ -85,6 +85,8 @@ export class Live {
   #position: string | null = null;
   readonly #heard: Moment = now();
   #refreshDue = false;
+  /** Why the last attempt failed, until one succeeds. */
+  #outage: PortaqorError | undefined;
   #resting = false;
 
   constructor(host: LiveHost) {
@@ -128,7 +130,8 @@ export class Live {
   wake(stale = false): void {
     if (!this.#followers.size) return;
     if (this.#refreshDue && !stale && this.#mode === 'paused' && !this.#resting) return;
-    if (stale || since(this.#heard) > times.silence) this.#pause();
+    // An outage that pages know of goes on. Without a connection there is none that could be frozen.
+    if (stale || (this.#mode !== 'connecting' && since(this.#heard) > times.silence)) this.#pause();
     if (this.#mode !== 'live') this.#round.abort();
   }
 
@@ -189,6 +192,8 @@ export class Live {
   /** New followers need a new request only when the open one does not carry their topics. */
   #join(): void {
     this.#gathering = undefined;
+    // The next attempt can be minutes away.
+    if (this.#outage && this.#mode === 'connecting') this.#setMode('connecting', this.#outage);
     const carried = this.#carried;
     const followers = [...this.#followers];
     const waiting = followers.filter(follower => !follower.ready);
@@ -221,7 +226,7 @@ export class Live {
     while (this.#followers.size > 0) {
       this.#round = new AbortController();
       const { signal } = this.#round;
-      let opened = now();
+      let opened: Moment | undefined;
       let delay: number;
       let broken = true;
       let cause: PortaqorError | undefined;
@@ -258,8 +263,9 @@ export class Live {
             pollingSince = now();
             continue;
           }
-          lost = since(opened) >= times.healthy ? 0 : lost + 1;
-          delay = pause(lost);
+          lost = since(opened!) >= times.healthy ? 0 : lost + 1;
+          // Others may see this page as gone when it is away for longer than a second.
+          delay = lost || ![...this.#followers].some(({ handlers }) => handlers.onPresence) ? pause(lost) : Math.random() * times.presence;
           cause = new PortaqorError('network');
         } else if (error instanceof PortaqorError && error.code === 'idle') {
           // Waits for the user, who wakes this loop up.
@@ -268,12 +274,14 @@ export class Live {
         } else if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'network' || error.code === 'unavailable')) {
           cause = error;
           if (error.retryAfter) this.#host.defer(error.retryAfter);
-          if (error.code === 'limited') {
+          if (opened && error.code === 'limited') {
             // Too many streams of this user. Questions do not need one, so for a new page this is no outage yet.
             switching = !pollingSince;
             pollingSince ??= now();
             delay = times.poll;
           } else {
+            // When not even a question is answered, no proxy holds streams back. Try one again.
+            pollingSince = undefined;
             delay = pause(++lost);
           }
         } else {
@@ -283,9 +291,12 @@ export class Live {
           this.#position = null;
           // Nothing has failed yet for that follower.
           this.#mode = 'connecting';
+          this.#outage = undefined;
           broken = false;
           delay = 0;
         }
+        // Only a lost connection misses nothing: the next one goes on at its position.
+        if (!this.#open && broken && !switching) this.#outage = cause;
       } finally {
         this.#carried = undefined;
         this.#open = false;
@@ -297,6 +308,7 @@ export class Live {
     }
     this.#running = false;
     this.#mode = 'connecting';
+    this.#outage = undefined;
   }
 
   /** Waits until the round is aborted. */
@@ -362,7 +374,7 @@ export class Live {
           if (event.event === 'ready') {
             // A ready after a delay asks the page to read again. A replay checkpoint only moves the position.
             const opening = !this.#open;
-            const readAgain = behind !== undefined || (opening && first);
+            const readAgain = behind !== undefined || (opening && (first || !!this.#outage));
             clearInterval(behind);
             behind = undefined;
             this.#opened(asked, data['refused'], 'live');
@@ -415,7 +427,7 @@ export class Live {
   async #poll(signal: AbortSignal): Promise<void> {
     const asked = this.#ask();
     const started = now();
-    const first = this.#position === null;
+    const first = this.#position === null || !!this.#outage;
     const limit = AbortSignal.any([signal, AbortSignal.timeout(times.tokenRequest)]);
     let answer: Record<string, unknown>;
     try {
@@ -499,6 +511,7 @@ export class Live {
   #announce(reset: boolean, readAgain: boolean, opening = false): void {
     // Recovery needs a snapshot even when the cursor is valid and the server has no missed events.
     reset ||= this.#refreshDue;
+    this.#outage = undefined;
     this.#refreshDue = false;
     for (const follower of [...this.#followers]) {
       if (follower.ready ? readAgain && !reset : this.#carries(follower)) {
@@ -657,8 +670,7 @@ export class Live {
     for (const follower of [...this.#followers]) {
       if (follower.mode !== mode && (follower.mode || !knownOnly)) {
         follower.mode = mode;
-        if (cause) tell(follower, 'onMode', mode, cause);
-        else tell(follower, 'onMode', mode);
+        tell(follower, 'onMode', mode, cause);
       }
     }
   }

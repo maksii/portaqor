@@ -171,7 +171,10 @@ sealed class Portaqor.FilesBuilder : RuleBuilder<FilesBuilder>
     FilesBuilder Accepts(Int32 maxMb, String[] extensions)
     FilesBuilder AnnounceChanges(String scope)
     FilesBuilder Can(FileActions actions)
+    FilesBuilder DiscardResult()
+    FilesBuilder KeepResult()
     FilesBuilder Notes(Rule rule)
+    FilesBuilder RequiresAlso(Privilege privileges)
 interface Portaqor.IAccessCache
     abstract ValueTask ClearContactAsync(Guid contactId, CancellationToken cancellationToken)
     abstract ValueTask ClearSiteAsync(String site, CancellationToken cancellationToken)
@@ -306,6 +309,8 @@ class Portaqor.ListJobContext : JobContext
     new()
     virtual IRecordList List { get; }
 sealed class Portaqor.LiveAudience
+    IReadOnlyList<Guid> Contacts { get; }
+    IReadOnlyList<String> Roles { get; }
     new(IReadOnlyCollection<String>? roles = null, IReadOnlyCollection<Guid>? contacts = null)
 enum Portaqor.LiveDelivery
     AllTabs = 0
@@ -316,6 +321,8 @@ enum Portaqor.Missed
 sealed class Portaqor.None : IEquatable<None>
     static None Value { get; }
 sealed class Portaqor.OperationBuilder<TContext, TInput, TResult> : CallBuilder<OperationBuilder<TContext, TInput, TResult>, TInput>
+    OperationBuilder<TContext, TInput, TResult?> DiscardResult()
+    OperationBuilder<TContext, TInput, TResult?> KeepResult()
     OperationBuilder<TContext, TInput, TResult?> ReadOnly()
     Void Handle(Func<TContext, TInput, CancellationToken, Task<TResult?>> handler)
     Void Handle<THandler>()
@@ -357,6 +364,7 @@ sealed class Portaqor.PortalIdentity
     DateTimeOffset ExpiresAt { get; }
     Guid ContactId { get; }
     SiteInfo Site { get; }
+    new(SiteInfo site, Guid contactId, DateTimeOffset expiresAt)
 sealed class Portaqor.PortaqorBuilder
     CallerBuilder Caller(String name, CallerSignIn signIn)
     CatchUpBuilder CatchUp(String name, String table)
@@ -369,6 +377,7 @@ sealed class Portaqor.PortaqorBuilder
     PortaqorBuilder Broadcast<TMessage>(String name)
     PortaqorBuilder Broadcast<TMessage>(String name, LiveDelivery delivery)
     PortaqorBuilder DataverseToken(Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
+    PortaqorBuilder DiscardResults()
     PortaqorBuilder Message<TMessage>(String name, LiveDelivery delivery, String[] scopes)
     PortaqorBuilder Message<TMessage>(String name, String[] scopes)
     PortaqorBuilder Service(String name, ServiceSignIn signIn)

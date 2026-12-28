@@ -92,20 +92,21 @@ export class Job<TResult = unknown> {
 
   /**
    * Follows the job until it ends and returns its final state, also when the job failed or was cancelled.
-   * Use onMessage for site broadcasts and contact messages while the job is followed.
+   * Use onMessage for site broadcasts and contact messages while the job is followed, and onMode to show an outage.
    * Rejects only when the page cannot follow the job any longer.
    */
   finished(
     onState?: (state: JobState<TResult>) => void,
-    options: { signal?: AbortSignal | undefined; onMessage?: FollowHandlers['onMessage'] } = {},
+    options: { signal?: AbortSignal | undefined; onMessage?: FollowHandlers['onMessage']; onMode?: FollowHandlers['onMode'] } = {},
   ): Promise<JobState<TResult>> {
-    const { signal } = options;
+    const { signal, onMessage, onMode } = options;
     return new Promise<JobState<TResult>>((resolve, reject) => {
       signal?.throwIfAborted();
       const subscription = this.#client.follow(
         { jobs: [this] },
         {
-          ...(options.onMessage && { onMessage: options.onMessage }),
+          ...(onMessage && { onMessage }),
+          ...(onMode && { onMode }),
           onJob: state => {
             const current = state as JobState<TResult>;
             if (isFinal(current.state)) {

@@ -86,7 +86,8 @@ public sealed class PresenceChangeTests(PostgresFixture postgres) : PresenceChan
         for (var i = 0; i < 3; i++)
         {
             await stream.DisposeAsync();
-            await Task.Delay(100, Token);
+            // The third time the connection was lost, and the page takes most of a second.
+            await Task.Delay(i < 2 ? 100 : 800, Token);
             stream = await world.OpenAsync(ben, [Desk(), Desk($"other-{i}")]);
             await stream.UntilAsync("ready");
         }
@@ -187,6 +188,92 @@ public sealed class PresenceRotationTests(PostgresFixture postgres) : PresenceCh
     }
 }
 
+/// <summary>Checks and refusals that say nothing about whether somebody is there.</summary>
+public sealed class PresenceCheckTests(PostgresFixture postgres) : PresenceChanges(postgres)
+{
+    [Fact]
+    public async Task A_check_that_is_answered_slowly_is_no_departure()
+    {
+        await using var world = await AnnouncingAsync();
+        await using var ben = await world.OpenAsync(Guid.NewGuid(), [Desk()]);
+        await ben.UntilAsync("ready");
+        // The first check of a receiver falls at a random moment. The next one follows about 25 seconds later.
+        await NextCheckAsync();
+        await SettleAsync();
+        var before = await EventsAsync(world);
+        var gate = new TaskCompletionSource();
+        world.Rules.Gate = gate.Task;
+        await NextCheckAsync();
+        await Task.Delay(TimeSpan.FromSeconds(5.5), Token);
+        gate.SetResult();
+        await SettleAsync();
+        Assert.Equal(before, await EventsAsync(world));
+        Assert.Equal(1, await world.System().Live.Presence.CountAsync("desk", "a", Token));
+
+        async Task NextCheckAsync()
+        {
+            var asked = world.Rules.Questions.Count;
+            await Eventually.TrueAsync(() => Task.FromResult(world.Rules.Questions.Count > asked), TimeSpan.FromSeconds(40));
+        }
+    }
+
+    [Fact]
+    public async Task Losing_one_topic_is_a_departure_from_that_topic_only()
+    {
+        await using var world = await AnnouncingAsync();
+        var ben = Guid.NewGuid();
+        var stream = await world.OpenAsync(ben, [Desk("a"), Desk("b")]);
+        await stream.UntilAsync("ready");
+        await SettleAsync();
+        var before = (await CountAsync("a"), await CountAsync("b"));
+
+        world.Rules.Refuse(ben, "desk/b");
+        await stream.UntilAsync(() => stream.HasEnded, "the end", TimeSpan.FromSeconds(40));
+        await stream.DisposeAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(0, await world.System().Live.Presence.CountAsync("desk", "b", Token)));
+        // The client waits up to 5 seconds after such an end.
+        await Task.Delay(TimeSpan.FromSeconds(4.5), Token);
+        Assert.Equal(1, await world.System().Live.Presence.CountAsync("desk", "a", Token));
+        await using var again = await world.OpenAsync(ben, [Desk("a")]);
+        await again.UntilAsync("ready");
+        await SettleAsync();
+
+        Assert.Equal((before.Item1, before.Item2 + 1), (await CountAsync("a"), await CountAsync("b")));
+
+        async Task<long> CountAsync(string key) => (long)(await world.ScalarAsync($"SELECT count(*) FROM portaqor.event WHERE kind = 'presence' AND topic LIKE '%/desk/{key}'"))!;
+    }
+
+    /// <summary>Two instances that write at once would each see the lease of the other, and nobody would announce the end of the last one.</summary>
+    [Fact]
+    public async Task Arrivals_and_departures_of_all_instances_wait_for_each_other_and_an_erased_contact_leaves()
+    {
+        await using var world = await AnnouncingAsync();
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var watcher = await world.OpenAsync(ada, [Desk()]);
+        await watcher.UntilAsync("ready");
+        await SettleAsync();
+        var before = Told(watcher);
+
+        await using (var connection = await world.First.Services.GetRequiredService<IDatabase>().OpenAsync(Token))
+        await using (var transaction = await connection.BeginTransactionAsync(Token))
+        {
+            await using (var held = new Npgsql.NpgsqlCommand(PresenceWriter.LockStatement, connection, transaction)) await held.ExecuteNonQueryAsync(Token);
+            await using var arriving = await world.OpenAsync(ben, [Desk()]);
+            await Task.Delay(1500, Token);
+            Assert.Equal(1, await world.System().Live.Presence.CountAsync("desk", "a", Token));
+            await transaction.RollbackAsync(Token);
+            await watcher.UntilAsync(() => Told(watcher) == before + 1, "the arrival");
+        }
+
+        await watcher.UntilAsync(() => Told(watcher) == before + 2, "the departure");
+        await using var page = await world.OpenAsync(ben, [Desk()]);
+        await watcher.UntilAsync(() => Told(watcher) == before + 3, "the second arrival");
+        await world.First.Services.GetRequiredService<ContactData>().EraseAsync(global::Portaqor.Vestige.AuditEntry.ForCommand("main", null, "contact.erase"), ben, _ => { }, Token);
+        await watcher.UntilAsync(() => Told(watcher) == before + 4, "the erased contact");
+        Assert.Equal(1, await world.System().Live.Presence.CountAsync("desk", "a", Token));
+    }
+}
+
 /// <summary>Instances that stop or vanish.</summary>
 public sealed class PresenceInstanceTests(PostgresFixture postgres) : PresenceChanges(postgres)
 {
@@ -197,8 +284,8 @@ public sealed class PresenceInstanceTests(PostgresFixture postgres) : PresenceCh
         await using var watcher = await world.OpenAsync(Guid.NewGuid(), [Desk()]);
         await watcher.UntilAsync("ready");
         await SettleAsync();
-        // A lease ends 30 seconds after the last check, and the sweep adds one or two: 35 seconds are enough.
-        Assert.Equal(true, await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '30 seconds') FROM portaqor.live_presence"));
+        // A lease ends 32.5 seconds after the last check, and the sweep adds one or two: 35 seconds are enough.
+        Assert.Equal(true, await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '32.5 seconds') FROM portaqor.live_presence"));
         var before = Told(watcher);
         await world.ExecuteAsync("""
             INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, expires_at)

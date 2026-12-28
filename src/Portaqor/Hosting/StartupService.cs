@@ -22,7 +22,8 @@ internal sealed partial class StartupService(
     private static readonly TimeSpan CheckTime = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// How long the check of an environment keeps a new instance out of service. It ends within the start period of the health check of the image.
+    /// How long the check of an environment keeps a new instance out of service. It ends within the start period of the health check of the image,
+    /// unless no environment is checked at all.
     /// </summary>
     private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(90);
 

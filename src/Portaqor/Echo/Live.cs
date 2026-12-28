@@ -50,7 +50,7 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         {
             // The same size limit includes the lists of recipients in either delivery mode.
             EventPublisher.Limited(content, type.Name);
-            var notice = new Notification(type.Name, payload, scope?.Name, scope is null ? null : key.Value, audience.Roles, audience.Contacts);
+            var notice = new Notification(type.Name, payload, scope?.Name, scope is null ? null : key.Value, [.. audience.Roles], [.. audience.Contacts]);
             await NotifyAsync(sites, notice, cancellationToken, EventKinds.Audience, recipients: AudienceMessage.Write(audience, "{}"u8.ToArray()));
             return;
         }

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PortaqorError } from '../../src/errors.ts';
 import type { Client, FollowHandlers, Topics } from '../../src/index.ts';
 import { pause } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
 import { ada, bram, Fake, problem } from '../fake-server.ts';
-import { connect, fake, reported, setup, show, until, wait } from './page.ts';
+import { connect, fake, input, page, reported, setup, show, until, wait } from './page.ts';
 
 setup();
 
@@ -906,7 +907,9 @@ test('each outage is told once, and the planned end of a stream is none', async 
     fake.lastStream.drop();
     await until(() => fake.callsTo('events').length >= calls + 3);
     down = false;
-    await until(() => log.at(-1) === 'live');
+    const before = log.length;
+    await until(() => log.at(-1) === 'ready' && log.length > before);
+    assert.deepEqual(log.slice(before), ['live', 'ready']);
     assert.equal(log.filter(line => line === 'connecting').length, outage);
   }
 });
@@ -949,4 +952,108 @@ test('a page over the limit whose questions are refused as well is told', async 
   await until(() => log.length > 0);
   await until(() => fake.callsTo('events').length >= 4);
   assert.deepEqual(log, ['connecting']);
+});
+
+test('after failed attempts a page reads again, and after a lost connection only what it missed', async () => {
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  fake.lastStream.drop();
+  await until(() => log.length === 4);
+  await wait(20);
+  assert.deepEqual(log, ['live', 'ready', 'connecting', 'live']);
+  let down = true;
+  fake.onOpen = () => (down ? problem(503, 'unavailable') : undefined) as never;
+  const calls = fake.callsTo('events').length;
+  fake.lastStream.drop();
+  await until(() => fake.callsTo('events').length >= calls + 2);
+  down = false;
+  await until(() => log.length === 7);
+  assert.deepEqual(log.slice(4), ['connecting', 'live', 'ready']);
+});
+
+test('a component that starts while the client waits out an outage is told at once', async () => {
+  fake.onOpen = () => problem(503, 'unavailable', {}, { 'Retry-After': '60' });
+  const client = connect();
+  const { log } = record(client);
+  await until(() => log.length > 0);
+  const late = record(client, { scopes: other });
+  await until(() => late.log.length > 0);
+  assert.deepEqual([log, late.log, fake.callsTo('events').length], [['connecting'], ['connecting'], 1]);
+});
+
+test('input during a long outage does not repeat the signal', async () => {
+  times.silence = 30;
+  fake.onOpen = () => problem(503, 'unavailable');
+  const { log } = record(connect());
+  await until(() => log.length > 0);
+  for (let i = 0; i < 3; i++) {
+    await wait(50);
+    input();
+  }
+  await wait(20);
+  assert.deepEqual(log, ['connecting']);
+});
+
+test('after an outage in which requests hang, the page gets a stream again', async () => {
+  Object.assign(times, { ready: 30, tokenRequest: 60, poll: 10 });
+  let down = true;
+  fake.onOpen = () => (down ? { hang: true } : undefined) as never;
+  const { log } = record(connect());
+  await until(() => log.length > 0);
+  down = false;
+  await until(() => log.includes('ready'));
+  assert.deepEqual(log, ['connecting', 'live', 'ready']);
+});
+
+test('a token provider over its own limit is an outage from the first attempt', async () => {
+  times.poll = 5000;
+  const { log } = record(connect({ tokenProvider: () => Promise.reject(new PortaqorError('limited')) }));
+  await until(() => log.length > 0);
+  assert.deepEqual(log, ['connecting']);
+});
+
+test('a page that opens in the background asks for nothing until it is shown', async () => {
+  times.hidden = 20;
+  page.visibilityState = 'hidden';
+  const client = connect();
+  const { log } = record(client);
+  let reads = 0;
+  client.mount({ scopes: other }, { read: async () => { reads++; } });
+  await wait(100);
+  assert.deepEqual([fake.tokenRequests.length, fake.callsTo('events').length, reads, log], [0, 0, 0, ['paused']]);
+  show('visible');
+  await until(() => log.includes('ready') && reads === 1);
+  await wait(30);
+  assert.deepEqual([fake.tokenRequests.length, fake.callsTo('events').length, reads, log], [1, 1, 1, ['paused', 'live', 'ready']]);
+
+  // The time in the background counts only for a page that has been seen.
+  times.hidden = 5000;
+  show('hidden');
+  await wait(30);
+  show('visible');
+  await wait(30);
+  assert.equal(fake.callsTo('events').length, 1);
+});
+
+test('a page that waits for a job is told of an outage', async () => {
+  const client = connect();
+  fake.onOpen = () => problem(503, 'unavailable');
+  const seen: unknown[] = [];
+  const stop = new AbortController();
+  const finished = client.job(ada).finished(undefined, { signal: stop.signal, onMode: (mode, error) => seen.push(mode, error?.code) });
+  await until(() => seen.length > 0);
+  assert.deepEqual(seen, ['connecting', 'unavailable']);
+  stop.abort(new Error('left'));
+  await assert.rejects(finished, /left/);
+});
+
+test('a page that hears who comes and goes returns within a second after a lost connection', async () => {
+  // Any other page would now wait for minutes.
+  Object.assign(times, { reconnect: 600_000, reconnectMost: 600_000, presence: 700, healthy: 0 });
+  const { log } = record(connect(), undefined, { onPresence: () => {} });
+  await until(() => log.includes('ready'));
+  const lost = Date.now();
+  fake.streams[0]!.drop();
+  await until(() => fake.callsTo('events').length === 2);
+  assert.ok(Date.now() - lost < 1000);
 });

@@ -59,6 +59,12 @@ internal sealed class OperationDefinition : CallDefinition
     /// </summary>
     public required bool ReadOnly { get; init; }
 
+    /// <summary>Only the success is stored for a repeated call, never the result.</summary>
+    public bool DiscardsResult { get; init; }
+
+    /// <summary>The result of a call is stored until its key expires, and there is something in it.</summary>
+    public bool StoresResult => !ReadOnly && !DiscardsResult && !ReturnsFile && Result.Type != typeof(None);
+
     /// <summary>One of the five file operations. Evaluators do not see their input, because it is a type of Portaqor.</summary>
     public bool IsFileAction { get; init; }
 

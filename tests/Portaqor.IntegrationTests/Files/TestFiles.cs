@@ -31,6 +31,17 @@ internal sealed class TestFiles : IAsyncDisposable
         var services = new ServiceCollection();
         if (scanner is not null) services.AddSingleton(scanner);
         _services = services.BuildServiceProvider();
+        var valid = Model(_services, register, settings);
+        (Settings, Sites, Registrations) = (valid.Settings, valid.Sites, valid.Registrations);
+        var slots = new PostgresFileStore(database);
+        Temporary = new TemporaryFiles(database, database.Units, slots, store ?? slots, Settings, Log);
+        Incoming = new IncomingFiles(Temporary, Settings, time ?? TimeProvider.System);
+        Calls = new CallFactory(null!, null!, null!, dataverse!, null!, null!, database.Units, TimeProvider.System, NullLoggerFactory.Instance);
+    }
+
+    /// <summary>Two sites with what a test registers.</summary>
+    public static PortaqorModel Model(IServiceProvider services, Action<PortaqorBuilder>? register, params (string Key, string Value)[] settings)
+    {
         var configuration = new Dictionary<string, string?>
         {
             ["ConnectionStrings:Portaqor"] = "Host=localhost",
@@ -52,12 +63,7 @@ internal sealed class TestFiles : IAsyncDisposable
         var builder = new PortaqorBuilder(new ServiceCollection());
         builder.DataverseToken((_, _) => Task.FromResult(new DataverseToken("token", DateTimeOffset.MaxValue)));
         register?.Invoke(builder);
-        var valid = new PortaqorModel(new ConfigurationBuilder().AddInMemoryCollection(configuration).Build(), builder, _services).Require();
-        (Settings, Sites, Registrations) = (valid.Settings, valid.Sites, valid.Registrations);
-        var slots = new PostgresFileStore(database);
-        Temporary = new TemporaryFiles(database, database.Units, slots, store ?? slots, Settings, Log);
-        Incoming = new IncomingFiles(Temporary, Settings, time ?? TimeProvider.System);
-        Calls = new CallFactory(null!, null!, null!, dataverse!, null!, null!, database.Units, TimeProvider.System, NullLoggerFactory.Instance);
+        return new PortaqorModel(new ConfigurationBuilder().AddInMemoryCollection(configuration).Build(), builder, services).Require();
     }
 
     public TestDatabase Database { get; }

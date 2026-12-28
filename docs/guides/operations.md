@@ -16,6 +16,13 @@ While startup checks are open, `/health/dependencies` answers 503 and shows `che
 environment if there are several. Calls to that environment get `unavailable`. The host repeats the checks and logs
 the open reasons each time a round does not finish.
 
+With a single environment, `/health/ready` stays at 503 until Dataverse answers. The container is then unhealthy, and in the
+[single-host setup](installation.md) the proxy does not start. Read the open reasons in the log or ask the host itself:
+
+```bash
+docker compose exec host bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /health/dependencies HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && cat <&3'
+```
+
 A ready instance can still have a dependency outage. Monitor [dependency health](../contracts.md#commands-and-health)
 separately and alert on low database disk space. The health checks cannot detect a full disk.
 

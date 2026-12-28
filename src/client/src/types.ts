@@ -2,7 +2,7 @@ import type { PortaqorError } from './errors.ts';
 import type { Job } from './job.ts';
 
 // Workers that import the notification helper have no DOM Storage declaration.
-interface JobStorage {
+export interface TabStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -26,9 +26,22 @@ export interface ClientOptions {
   /** Additional information that the server has declared, such as page or language. At most 2 KB. */
   information?: Readonly<Record<string, string>> | undefined;
   /** Opt in to resuming named jobs in this tab after reload. By default handles stay in memory. */
-  jobStorage?: (() => JobStorage) | undefined;
+  jobStorage?: (() => TabStorage) | undefined;
   /** The tab could not store jobs, or saved data was corrupt. The job still runs. */
   onStorageError?: (error: PortaqorError) => void;
+}
+
+/**
+ * One value of the page in this tab, such as an unsent form and its `key`. It belongs to the signed-in user: after a
+ * reload the same user gets it back, and for anybody else it is gone. Each method first confirms who is signed in, so
+ * it rejects like a call when nobody is, and with `unavailable` when the browser blocks the storage or it is full.
+ */
+export interface TabStore<T = unknown> {
+  /** The stored value, or undefined. */
+  get(): Promise<T | undefined>;
+  /** Stores a value that JSON can hold. */
+  set(value: T): Promise<void>;
+  remove(): Promise<void>;
 }
 
 /** Request to the host's token provider. Return null if signed out and throw on a temporary failure. */
@@ -184,7 +197,8 @@ export interface FollowHandlers {
   onMessage?: (message: Message) => void;
   /**
    * The way in which updates arrive has changed. `connecting` is told once per outage, also when the first attempt
-   * fails, with the error when a request failed. The client keeps trying, and `onReady` or `onReset` follows the recovery.
+   * fails, with the error when a request failed. The client keeps trying. The recovery is told with `live` or `polling`,
+   * and with `onReady` or `onReset` unless only the connection was lost and the next one brings everything missed.
    */
   onMode?: (mode: LiveMode, error?: PortaqorError) => void;
   /** These topics are not or no longer allowed. The others are still followed. */

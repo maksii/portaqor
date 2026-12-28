@@ -104,6 +104,7 @@ internal static class LogContexts
         "ServiceChannel.LogBreak",
         "ServiceChannel.LogWorks",
         "StartupService.LogNote",
+        "StartupService.LogOpen",
         "StartupService.LogReady",
         "UnitOfWork.LogRepeat",
         "UnitOfWork.LogOutage",

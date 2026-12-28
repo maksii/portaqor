@@ -61,7 +61,7 @@ message and review the [portal settings](installation.md#2-the-portal).
 | `limited` | Too many calls | Wait for `Retry-After` |
 | `failed` | An error in your handler | Read the exception in the log |
 | `in_progress` | The first request is still running | Wait, then retry with the same [idempotency key](../contracts.md#repeated-requests) and content |
-| `already_done` | The change succeeded but the result cannot be replayed | Refresh the record. Do not repeat the change |
+| `already_done` | The change succeeded but its result is not kept, for example because of [`DiscardResult`](personal-data.md#results-of-operations) | Refresh the record. Do not repeat the change |
 | `outcome_unknown` | The change may have happened | Check the current state and the original reference before deciding whether a new request is safe |
 | `key_reused` | Different content used the same key | Use a fresh key for each distinct change |
 | `unavailable` | A dependency is unavailable or the instance is full | See `/health/dependencies` |

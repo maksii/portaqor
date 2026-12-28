@@ -94,6 +94,9 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public bool ReadOnly { get; set; }
 
+    /// <summary>Null when neither <c>DiscardResult</c> nor <c>KeepResult</c> was called. Then the host decides.</summary>
+    public bool? DiscardsResult { get; set; }
+
     public Type InputType { get; init; } = typeof(None);
 
     public Type ResultType { get; init; } = typeof(None);

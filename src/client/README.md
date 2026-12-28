@@ -2,7 +2,7 @@
 
 Use the [Portaqor browser client](https://www.npmjs.com/package/portaqor) on Microsoft Power Pages
 to call backend operations, follow jobs, transfer files and receive live updates. The client keeps the
-portal token in memory and renews it when needed. The core has no runtime dependencies and is under 15 KiB gzipped.
+portal token in memory and renews it when needed. The core has no runtime dependencies and is under 16 KiB gzipped.
 
 The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optionally
 [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). See the [setup guide](../../docs/guides/installation.md#6-your-host).
@@ -169,7 +169,7 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `clientId` | Client ID of the portal, in the same letter case as in the configuration. Leave it out for visitors |
 | `tokenProvider` | Optional [host function](#sign-in-from-a-host-app) that supplies a Power Pages token. Requires `clientId` |
 | `sessionScope` | Optional stable, nonempty name for [separate apps on one origin](#tabs-browsers-and-long-absences). Use a public name such as `case-editor` |
-| `jobStorage`, `onStorageError` | Optional [tab storage for named jobs](#resume-a-job) and a callback if it fails |
+| `jobStorage`, `onStorageError` | Optional tab storage for [named jobs](#resume-a-job) and [drafts](#keep-a-draft), and a callback if saving a job fails |
 | `information` | [Declared fields](../../docs/contracts.md#context) sent with every call, as text values. At most 2 KB, not trusted by the server |
 
 | Method | Result |
@@ -180,6 +180,7 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `job(id, key)` | A job that was started before. Sends nothing |
 | `resumeJob(name, onPending?)`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
 | `jobs()` | The user's unfinished jobs and those of the last 24 hours |
+| `tabStore(name, storage?)` | [A value kept in this tab](#keep-a-draft) for the signed-in user |
 | `mount(topics, options)` | A [view](#mount-a-page-or-component) with automatic reads and teardown |
 | `follow(topics, handlers)` | [Live updates](#live-updates) |
 | `close()` | Ends everything, for pages that replace their content without a reload |
@@ -253,7 +254,7 @@ job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { fi
 | --- | --- |
 | `id`, `key` | The key exists only for a visitor's job |
 | `state()` | Current [state](../../docs/contracts.md#job-states), progress, data and result |
-| `finished(onState, { signal, onMessage })` | Follows the job and returns its final state, also when it failed. Optional `onMessage` receives messages on that stream |
+| `finished(onState, { signal, onMessage, onMode })` | Follows the job and returns its final state, also when it failed. Optional `onMessage` receives messages on that stream, and `onMode` tells about [outages](#live-updates) |
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |
 | `cancel()` | Asks the job to stop |
 
@@ -320,6 +321,30 @@ to `forgetJob` protects a newer job in the same slot. Forgetting a handle leaves
 Reuse slot names. A slow earlier start cannot replace a newer start in the same document and store.
 The client drops an unreadable slot on a definitive access refusal. A job can wait for input for days,
 so elapsed time alone does not remove its handle.
+
+## Keep a draft
+
+`tabStore` keeps a value in the tab, so an unsaved form survives a reload. Only the user who stored it gets it back.
+
+```js
+const draft = client.tabStore('comment-' + caseId, () => sessionStorage);
+
+const saved = await draft.get();
+if (saved) input.value = saved.text;
+input.addEventListener('change', () => draft.set({ text: input.value, version }));
+
+async function save() {
+  await client.run('case.comment', { caseId, text: input.value });
+  await draft.remove();
+}
+```
+
+- `get()` returns a copy or `undefined`, `set(value)` takes anything JSON can hold, and `remove()` deletes the value.
+- Leave the second argument out if the client has `jobStorage`.
+- At sign-out, and when the client meets a different user, all values are removed. The storage holds a hash in place of the user's ID
+  and no token. The values themselves are readable for every script on the page, so keep secrets out.
+- Each method first confirms the session. It rejects with `sign_in` when nobody is signed in and with `unavailable` when the
+  browser blocks the storage or it is full.
 
 ## Live updates
 
@@ -389,7 +414,7 @@ Handle each notice in one place on the page. On reconnect a notice can arrive ag
 | `onPresence({ scope, key })` | A contact came or left, in a scope that [announces this](../../docs/guides/presence.md#keep-the-count-current). Read the count |
 | `onMessage({ type, scope, key, data })` | The server has sent a message. Contact messages and site broadcasts omit `scope` and `key` |
 | `onJob(state)` | At the start and after every change of a job |
-| `onMode(mode, error)` | `live`, `polling` (every 5 seconds), `connecting` or `paused`. `connecting` means that updates are interrupted, and comes once per outage with its `error`, also if the first connection fails |
+| `onMode(mode, error)` | `live`, `polling` (every 5 seconds), `connecting` or `paused`. `connecting` means that updates are interrupted, and comes once per outage with its `error`, also if the first connection fails. When updates work again, `live` or `polling` follows |
 | `onRefused(topics)` | Not allowed, or it does not exist. The other topics continue |
 | `onEnd(error)` | Following has ended for good |
 
@@ -521,6 +546,7 @@ Pass job handles from the same client that follows them.
   Give two independent apps with the same settings different `sessionScope` values. Keep the same name
   in every tab of one app. A scope separates coordination, without granting access. Other browsers,
   profiles and devices renew independently and can learn of sign-out at different times.
+- **Opened in the background.** A page that starts hidden requests no token and no updates until the user first looks at it.
 - **Returning after sleep.** A hidden tab pauses live updates after 30 seconds. A page freeze or
   `pagehide` pauses them immediately. On return from suspension the client checks the session and
   refreshes even with a valid event cursor. A mounted view cancels its old read and requests a fresh
@@ -528,7 +554,7 @@ Pass job handles from the same client that follows them.
   rebuild the screen. Some notices may already have expired.
 - **Drafts and saves.** Hide sensitive content on `paused` until a fresh authorized read succeeds.
   Keep an unsaved draft and its original version separate from the new snapshot. Clear them on
-  [sign-out or account change](#sign-out). A pause leaves a pending `view.once` action in place.
+  [sign-out or account change](#sign-out), or let [`tabStore`](#keep-a-draft) do both. A pause leaves a pending `view.once` action in place.
   Automatic retries stop after ten minutes, sooner for work still in progress. After an uncertain
   result check the current record before submitting again.
 
@@ -710,7 +736,7 @@ never write data into the page as HTML.
 
 ```bash
 npm ci
-npm run build           # type check, modules, classic scripts, declarations, gzip limits of 15 KiB (core) and 3 KiB (helper)
+npm run build           # type check, modules, classic scripts, declarations, gzip limits of 16 KiB (core) and 3 KiB (helper)
 npm test                # Node, with a small fake server
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript

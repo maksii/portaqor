@@ -201,6 +201,38 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_further_privilege_counts_for_everything_about_a_job_and_for_files()
+    {
+        var job = TestModel.Valid(p => p.Job<CaseInput, None>("a").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).RequiresAlso(Privilege.Write)
+            .Watch(Rule.Baseline()).Cancel(Rule.Baseline()).Input<None>("approval", Rule.Baseline()).Handle(NothingFor)).Jobs.Values.Single();
+        Assert.All([job.Data, job.Watch, job.Cancel, job.Inputs.Values.Single().Rules], data => Assert.Equal(Privilege.Read | Privilege.Write, data.Required));
+
+        var files = TestModel.Valid(p => Files(p).RequiresAlso(Privilege.Write)).Operations;
+        Assert.Equal(Privilege.Read | Privilege.Write, files["files.list"].Data.Required);
+        Assert.Equal(Privilege.Read | Privilege.Append | Privilege.Write, files["files.upload"].Data.Required);
+        Assert.Contains("RequiresAlso", TestModel.OneProblem(p => Files(p).RequiresAlso(Privilege.Create)), StringComparison.Ordinal);
+
+        static FilesBuilder Files(PortaqorBuilder p) => p.Files("files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All).Accepts(1, ".pdf");
+    }
+
+    /// <summary>These rules give the same answer for every privilege, so the further one would never be asked for.</summary>
+    [Fact]
+    public void A_further_privilege_needs_a_rule_that_asks_for_it()
+    {
+        foreach (var rule in new[] { Rule.SignedIn(), Rule.Roles("Editor"), Rule.Any(Rule.SignedIn(), Rule.Roles("Editor")) })
+        {
+            Assert.Contains("RequiresAlso", TestModel.OneProblem(p => p.Operation<CaseInput, None>("a").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(rule).RequiresAlso(Privilege.Write).ReadOnly().Handle(NothingFor)), StringComparison.Ordinal);
+            Assert.Contains("RequiresAlso", TestModel.OneProblem(p => p.Scope("s").OnRecord("smp_case").Allow(rule).RequiresAlso(Privilege.Write)), StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("Whoever passes", NoteOf(Rule.All(Rule.Baseline(), Rule.Roles("Editor"))), StringComparison.Ordinal);
+        // Meant like this, but a reviewer has to see it.
+        Assert.Contains("Whoever passes roles(Manager) needs no such right.", NoteOf(Rule.Any(Rule.Baseline(), Rule.Roles("Manager"))), StringComparison.Ordinal);
+
+        static string NoteOf(Rule rule) => Hosting.RegistrationNotes.Of(TestModel.Create(p => p.Scope("s").OnRecord("smp_case").Allow(rule).RequiresAlso(Privilege.Write))).Single(note => note.Contains("also requires", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void A_stamped_column_is_no_lookup_and_no_parent()
     {
         static void Stamp(PortaqorBuilder p) => p.StampOriginator("smp_case", onCreate: "smp_requestedby");
@@ -617,6 +649,37 @@ public sealed class RegistrationTests
         Assert.Equal(2, notes.Count);
         Assert.Contains("operation all opens every row of 'smp_case'", notes[0], StringComparison.Ordinal);
         Assert.Contains("The ERP checks it.", notes[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_operation_or_the_whole_host_discards_results_and_the_rest_is_listed_for_reviewers()
+    {
+        static void Register(PortaqorBuilder p)
+        {
+            p.Operation<CaseInput, Guid>("by-default").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, _, _) => Task.FromResult(Guid.Empty));
+            p.Operation<CaseInput, Guid>("discards").WithoutRecord("test").Allow(Rule.SignedIn()).DiscardResult().Handle((_, _, _) => Task.FromResult(Guid.Empty));
+            p.Operation<CaseInput, Guid>("keeps").WithoutRecord("test").Allow(Rule.SignedIn()).KeepResult().Handle((_, _, _) => Task.FromResult(Guid.Empty));
+            p.Operation<CaseInput, Guid>("reads").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle((_, _, _) => Task.FromResult(Guid.Empty));
+            p.Operation<CaseInput, None>("nothing").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(NothingFor);
+            p.Files("files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All).Accepts(1, ".pdf");
+            p.Files("silent", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All).Accepts(1, ".pdf").DiscardResult();
+        }
+
+        static string Stored(Hosting.PortaqorModel model) => string.Join(' ', model.Require().Registrations.Operations.Values.Where(operation => operation.StoresResult).Select(operation => operation.Name).Order(StringComparer.Ordinal));
+        static string Discarding(Hosting.PortaqorModel model) => string.Join(' ', model.Registrations.Operations.Values.Where(operation => operation.DiscardsResult).Select(operation => operation.Name).Order(StringComparer.Ordinal));
+
+        var usual = TestModel.Create(Register);
+        Assert.Equal("by-default files.replace files.upload keeps", Stored(usual));
+        Assert.Contains(Hosting.RegistrationNotes.Of(usual), note => note.StartsWith("PostgreSQL keeps the results of these operations for 1.00:00:00, for repeated calls: by-default, files.replace, files.upload, keeps.", StringComparison.Ordinal));
+
+        // An empty answer tells nothing, so a repeated call goes on getting it.
+        var careful = TestModel.Create(p => Register(p.DiscardResults()));
+        Assert.Equal("keeps", Stored(careful));
+        Assert.DoesNotContain("nothing", Discarding(careful), StringComparison.Ordinal);
+        Assert.DoesNotContain("files.delete", Discarding(careful), StringComparison.Ordinal);
+
+        Assert.Contains("never stored", TestModel.OneProblem(p => p.Operation<CaseInput, Guid>("a").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().DiscardResult().Handle((_, _, _) => Task.FromResult(Guid.Empty))), StringComparison.Ordinal);
+        Assert.Contains("DiscardResult or KeepResult is called twice", TestModel.OneProblem(p => p.Operation<CaseInput, Guid>("a").WithoutRecord("test").Allow(Rule.SignedIn()).DiscardResult().KeepResult().Handle((_, _, _) => Task.FromResult(Guid.Empty))), StringComparison.Ordinal);
     }
 
     [Fact]

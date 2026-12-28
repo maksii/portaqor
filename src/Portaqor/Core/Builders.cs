@@ -285,6 +285,24 @@ public sealed class OperationBuilder<TContext, TInput, TResult> : CallBuilder<Op
         return this;
     }
 
+    /// <summary>
+    /// Stores only that the call succeeded, not what it answered. Otherwise the answer stays in PostgreSQL for <c>Retention:RequestKeys</c>, so
+    /// that a repeated call gets it again. Use this when the answer has personal data, or depends on the roles of the caller: a repeated call does
+    /// nothing and gets <c>already_done</c>, and the page reads the record again.
+    /// </summary>
+    public OperationBuilder<TContext, TInput, TResult> DiscardResult()
+    {
+        Draft.Once("DiscardResult or KeepResult").DiscardsResult = true;
+        return this;
+    }
+
+    /// <summary>Stores the answer for a repeated call although the host called <see cref="PortaqorBuilder.DiscardResults"/>.</summary>
+    public OperationBuilder<TContext, TInput, TResult> KeepResult()
+    {
+        Draft.Once("DiscardResult or KeepResult").DiscardsResult = false;
+        return this;
+    }
+
     /// <summary>The code to run.</summary>
     public void Handle(Func<TContext, TInput, CancellationToken, Task<TResult>> handler)
     {
@@ -528,12 +546,39 @@ public sealed class FilesBuilder : RuleBuilder<FilesBuilder>
     }
 
     /// <summary>
+    /// Further privileges on the record that the caller must have for each of these actions, such as <see cref="Privilege.Write"/> for files that only editors see.
+    /// </summary>
+    /// <param name="privileges">Any except <see cref="Privilege.Create"/>.</param>
+    public FilesBuilder RequiresAlso(Privilege privileges)
+    {
+        Draft.Once(nameof(RequiresAlso)).Also = privileges;
+        return this;
+    }
+
+    /// <summary>
     /// Send a change notice after each successful upload, replacement or deletion. The scope must follow records of this
     /// table on every site where these files are available. Pages follow the record ID and read the list with their own permissions.
     /// </summary>
     public FilesBuilder AnnounceChanges(string scope)
     {
         Draft.Once(nameof(AnnounceChanges)).ChangeScope = scope ?? "";
+        return this;
+    }
+
+    /// <summary>
+    /// Stores only that an upload or a replacement succeeded, not the name, size and type of the file. Otherwise they stay in PostgreSQL for <c>Retention:RequestKeys</c>, so
+    /// that a repeated call gets them again. With this it does nothing and gets <c>already_done</c>, and the page reads the list again.
+    /// </summary>
+    public FilesBuilder DiscardResult()
+    {
+        Draft.Once("DiscardResult or KeepResult").DiscardsResult = true;
+        return this;
+    }
+
+    /// <summary>Stores the answer for a repeated call although the host called <see cref="PortaqorBuilder.DiscardResults"/>.</summary>
+    public FilesBuilder KeepResult()
+    {
+        Draft.Once("DiscardResult or KeepResult").DiscardsResult = false;
         return this;
     }
 

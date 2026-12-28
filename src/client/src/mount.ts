@@ -3,7 +3,7 @@ import { PortaqorError } from './errors.ts';
 import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
 import { orAborted } from './time.ts';
-import type { MountOptions, Subscription, Topics, View } from './types.ts';
+import type { Change, MountOptions, Subscription, Topics, View } from './types.ts';
 
 /** A page, dialog or component owns its reads and actions, but shares the client's connections and token. */
 export function mount<T>(client: Client, topics: Topics, options: MountOptions<T>): View {
@@ -101,7 +101,8 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
       if (!signal.aborted) return handlers.onChanged?.(change);
     },
     onState(change) { if (ready && !suspended) return handlers.onState?.(change); },
-    onPresence(change) { if (ready && !suspended) return handlers.onPresence?.(change); },
+    // Following with this handler makes the page come back sooner after a lost connection.
+    ...(handlers.onPresence && { onPresence(change: Change) { if (ready && !suspended) return handlers.onPresence?.(change); } }),
     onReset() {
       suspended = false;
       refresh();

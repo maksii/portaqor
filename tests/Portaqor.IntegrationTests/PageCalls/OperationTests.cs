@@ -194,6 +194,61 @@ public sealed class OperationTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_discarded_result_is_nowhere_in_the_database_and_a_repeated_call_only_hears_of_the_success()
+    {
+        await using var world = await StartAsync(instances: 2);
+        _cases.Work = (_, _, _) => Task.FromResult("Invented Person");
+        var (discarded, kept) = (NewKey(), NewKey());
+
+        var first = await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), discarded);
+        Assert.Equal(("200", "Invented Person"), (first.Outcome, first.Json.GetProperty("text").GetString()));
+        Assert.Equal("done|200|", await world.QueryAsync<string>("SELECT concat_ws('|', state, status, coalesce(result::text, '')) FROM portaqor.request_key"));
+        Assert.Equal(0L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.audit_entry a WHERE a::text LIKE '%Invented%'"));
+
+        foreach (var instance in new[] { world.First, world.Second })
+        {
+            var again = await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), discarded, on: instance);
+            Assert.Equal("200 already_done", again.Outcome);
+            Assert.DoesNotContain("Invented", again.Text, StringComparison.Ordinal);
+        }
+
+        Assert.Equal((1, 1, 1L), (_cases.Runs, _cases.Writes, await EffectsAsync(world)));
+        Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "case.peek", new Save(Case, "two"), discarded)).Outcome);
+        world.Access.Refused[Ada] = true;
+        Assert.Equal("403 denied", (await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), discarded)).Outcome);
+        world.Access.Refused.Clear();
+
+        // Without the option nothing has changed.
+        await world.RunAsync(Ada, "case.save", new Save(Case, "one"), kept);
+        Assert.Contains("Invented Person", (await world.RunAsync(Ada, "case.save", new Save(Case, "one"), kept)).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_result_that_an_older_version_stored_is_not_repeated_once_the_operation_discards_it()
+    {
+        await using var world = await StartAsync();
+        var key = NewKey();
+        await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), key);
+        await world.QueryAsync<string>("""UPDATE portaqor.request_key SET result = '{"text":"Invented Person","run":1}' RETURNING state""");
+
+        var again = await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), key);
+        Assert.Equal(("200 already_done", 1), (again.Outcome, _cases.Runs));
+        Assert.DoesNotContain("Invented", again.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Every_field_that_a_handler_refuses_reaches_the_page()
+    {
+        await using var world = await StartAsync();
+        _cases.Work = (_, _, _) => throw PortaqorException.InvalidFields(new Dictionary<string, string[]> { ["from"] = ["Choose a date."], ["to"] = ["Too late.", "Not a workday."] });
+
+        var answer = await world.RunAsync(Ada, "case.save", new Save(Case, "one"), NewKey());
+
+        Assert.Equal("400 invalid", answer.Outcome);
+        Assert.Equal("""{"from":["Choose a date."],"to":["Too late.","Not a workday."]}""", answer.Json.GetProperty("errors").GetRawText());
+    }
+
+    [Fact]
     public async Task A_result_over_64_KB_is_not_repeated()
     {
         await using var world = await StartAsync();

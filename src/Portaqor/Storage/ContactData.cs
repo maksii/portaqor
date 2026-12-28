@@ -2,6 +2,8 @@ using System.Data;
 using System.Globalization;
 using Npgsql;
 using NpgsqlTypes;
+using Portaqor.Definitions;
+using Portaqor.Echo;
 using Portaqor.Traverse;
 using Portaqor.Vestige;
 
@@ -11,7 +13,7 @@ namespace Portaqor.Storage;
 /// Everything that this database holds about one contact in one environment. Values that a consumer wrote about this person into the job of
 /// somebody else are not found.
 /// </summary>
-internal sealed class ContactData(IDatabase database, WorkUnits units, IJobControl jobs, IAuditTrail audit, IEnumerable<IRetentionTask> tasks, TimeProvider time)
+internal sealed class ContactData(IDatabase database, WorkUnits units, IJobControl jobs, IAuditTrail audit, IEnumerable<IRetentionTask> tasks, Registrations registrations, TimeProvider time)
 {
     /// <summary>A running job ends at its time limit at the latest, and the content of a file goes with the next sweep.</summary>
     private static readonly TimeSpan Longest = TimeSpan.FromHours(1);
@@ -148,7 +150,6 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         """,
         $"DELETE FROM portaqor.notification WHERE environment = $1 AND ({NotificationMatch})",
         "DELETE FROM portaqor.notification_receipt WHERE environment = $1 AND contact_id = $2",
-        "DELETE FROM portaqor.live_presence WHERE environment = $1 AND (contact_id = $2 OR strpos(scope_key, $2::uuid::text) > 0)",
         "DELETE FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2)))",
         """
         UPDATE portaqor.job_input i SET originator_kind = 'erased', contact_id = NULL, value = '{}'
@@ -173,6 +174,17 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
          WHERE environment = $1 AND (contact_id = $2 OR record_table = 'contact' AND record_id = $2)
         """,
     ];
+
+    /// <summary>Under the lock of <see cref="PresenceWriter"/>. $3 has the scopes that tell who comes and goes. A key that names the contact gets no event.</summary>
+    private const string ErasePresence = """
+        WITH gone AS (
+            DELETE FROM portaqor.live_presence WHERE environment = $1 AND (contact_id = $2 OR strpos(scope_key, $2::uuid::text) > 0)
+         RETURNING environment, site, scope, scope_key, expires_at
+        )
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject)
+        SELECT DISTINCT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope FROM gone
+         WHERE scope = ANY ($3) AND expires_at > now() AND strpos(scope_key, $2::uuid::text) = 0
+        """;
 
     /// <summary>Writes one JSON object with a list for each kind of data. File contents are not in it, only their names.</summary>
     public async Task ExportAsync(string environment, Guid contactId, TextWriter output, CancellationToken cancellationToken)
@@ -272,6 +284,9 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     {
         var work = units.Begin();
         foreach (var sql in Erasure) work.Add(WorkPhase.Write, sql, Key(entry.Environment, contactId));
+        work.Add(WorkPhase.Write, PresenceWriter.LockStatement, []);
+        work.Add(WorkPhase.Write, ErasePresence, [.. Key(entry.Environment, contactId), Parameters.Texts(PresenceSweep.Announcing(registrations))]);
+        work.Ring(Hints.Event);
         audit.AddComplete(work, entry, AuditOutcome.Succeeded, []);
         work.Ring(Hints.Log);
         // Erasing twice changes nothing, and the entry is stored once.

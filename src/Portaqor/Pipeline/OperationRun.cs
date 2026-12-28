@@ -177,7 +177,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
     private async Task FinishAsync(UnitOfWork? work, byte[]? json)
     {
         _stage = Stage.Commit;
-        if (work is not null) Services.Keys.Finish(work, Key!, new StoredAnswer(StatusCodes.Status200OK, json, RecordDeleted: Call.RecordDeleted, FileHash: _file?.Hash));
+        if (work is not null) Services.Keys.Finish(work, Key!, new StoredAnswer(StatusCodes.Status200OK, operation.DiscardsResult ? null : json, RecordDeleted: Call.RecordDeleted, FileHash: _file?.Hash));
         else if (_intention is not null)
         {
             work = Services.Units.Begin();
@@ -210,7 +210,8 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
         }
 
         _stage = Stage.Done;
-        await WriteAsync(stored);
+        // An instance of an older version, or this one before the option, can have stored more than may be repeated now.
+        await WriteAsync(operation.DiscardsResult ? stored with { Result = null } : stored);
     }
 
     private async Task SendAsync(OutgoingFile file, CancellationToken cancellationToken)

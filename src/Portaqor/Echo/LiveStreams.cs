@@ -26,6 +26,11 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     public static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(28);
 
     /// <summary>
+    /// The same where pages hear who comes and goes. A slow answer has then more time before the contact counts as gone.
+    /// </summary>
+    private static readonly TimeSpan CheckAnnouncedEvery = TimeSpan.FromSeconds(25);
+
+    /// <summary>
     /// A permission counts this long after the question about it. Facts were at most as old then, so access ends within 60 seconds. After it
     /// events wait for the next answer.
     /// </summary>
@@ -178,7 +183,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             if (_isStopping) End(stream, Frame.EndForRestart);
             // A shared check can start while this tab is opening and miss it. Keep the tab's own deadline,
             // or ask again at once if an opening rule could not answer.
-            var next = IsOpen(answers) ? time.GetTimestamp() : stream.CheckedAt + Ticks(CheckEvery);
+            var next = IsOpen(answers) ? time.GetTimestamp() : stream.CheckedAt + Ticks(EveryOf(stream.Receiver));
             stream.Receiver.CheckAt = Math.Min(stream.Receiver.CheckAt, next);
             var ready = Frame.Ready(mark, from, refused);
             return isLost ? [ready, Frame.Lost(mark, from)] : [ready];
@@ -335,7 +340,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             {
                 if (receiver.IsChecking || now < receiver.CheckAt) continue;
                 receiver.IsChecking = true;
-                receiver.CheckAt = now + Ticks(CheckEvery);
+                receiver.CheckAt = now + Ticks(EveryOf(receiver));
                 due.Add(receiver);
             }
         }
@@ -393,6 +398,8 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     // Under the lock
     // ---------------------------------------------------------------------------------------------------------------------
 
+    private static TimeSpan EveryOf(Receiver receiver) => receiver.Streams.Any(stream => stream.AnnouncesPresence) ? CheckAnnouncedEvery : CheckEvery;
+
     private void ThrowIfFull(SiteRuntime site, IPAddress? visitor)
     {
         if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
@@ -428,6 +435,8 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                     isHeldNow |= Hold(stream, topic);
                     break;
                 default:
+                    foreach (var other in stream.Topics)
+                        other.IsRefused = answers.TryGetValue(other.Question, out var last) && other.Grant(stream.Receiver.Site, last, contact).Answer is ScopeAnswer.Refused;
                     // The page opens its stream again and learns which topic was refused.
                     End(stream, Frame.EndOfPermission);
                     return;

@@ -57,6 +57,9 @@ internal sealed class LiveStream
     /// <summary>First presence publication for an opted-in form. Other streams never wait for the writer.</summary>
     public Task? PresenceReady { get; set; }
 
+    /// <summary>Pages of others hear when this contact comes and goes.</summary>
+    public bool AnnouncesPresence { get; set; }
+
     public string[]? AudienceRoles { get; set; }
 
     /// <summary>Start of the check that supplied this stream's grants. A new tab has its own until the first shared refresh.</summary>

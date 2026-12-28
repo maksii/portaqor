@@ -1,3 +1,4 @@
+using System.Net;
 using Portaqor.IntegrationTests.PageCalls;
 using Portaqor.TestKit;
 
@@ -23,8 +24,18 @@ public sealed class RequiresAlsoTests(PostgresFixture postgres)
                 await context.Record.UpdateAsync(new { smp_title = "sneaked" }, token);
                 return new Found(1);
             });
+        // It names nothing that could fail for another reason: only the right itself is missing.
+        p.Operation<CaseInput, Found>("case.remove").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).RequiresAlso(Privilege.Delete)
+            .Handle(async (context, _, token) =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => context.Record.DeleteAsync(token));
+                return new Found(1);
+            });
         p.Operation<None, Found>("case.editable").OnList("smp_case").Reads("smp_title").Allow(Rule.Baseline()).ReadOnly().RequiresAlso(Privilege.Write)
             .Handle(async (context, _, token) => new Found((await context.List.QueryAsync<CaseLine>(FetchQuery.From("smp_case").Select("smp_title"), new PageRequest(), token)).Items.Count));
+        p.Job<CaseInput, Found>("case.import").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).RequiresAlso(Privilege.Write)
+            .StartableByPages().Watch(Rule.Baseline()).Cancel(Rule.Baseline()).Input<Found>("go", Rule.Baseline())
+            .Handle(async (context, _, token) => (await context.WaitForAsync<Found>("go", TimeSpan.FromHours(1), token)).Value);
         p.Scope("case.edit").OnRecord("smp_case").Allow(Rule.Baseline()).RequiresAlso(Privilege.Write);
         p.Scope("case.view").OnRecord("smp_case").Allow(Rule.Baseline());
     }
@@ -37,8 +48,8 @@ public sealed class RequiresAlsoTests(PostgresFixture postgres)
         site.Dataverse.Add("smp_case", OfAda, new { smp_title = "Pump", smp_contactid = Ada });
         site.Dataverse.Add("smp_case", OfBen, new { smp_title = "Valve", smp_contactid = Ben });
         var (editor, reader) = (site.Website.Role("Editor"), site.Website.Role("Reader"));
-        site.Website.Permission("edit", "smp_case", Scope.Contact, Rights.Read | Rights.Write, [editor], "smp_contact_smp_case");
-        site.Website.Permission("read", "smp_case", Scope.Contact, Rights.Read, [reader], "smp_contact_smp_case");
+        site.Website.Permission("edit", "smp_case", Scope.Contact, Rights.Read | Rights.Write | Rights.Delete, [editor], "smp_contact_smp_case");
+        site.Website.Permission("read", "smp_case", Scope.Global, Rights.Read, [reader]);
         site.Website.Assign(Ada, editor);
         site.Website.Assign(Ben, reader);
     }
@@ -65,9 +76,41 @@ public sealed class RequiresAlsoTests(PostgresFixture postgres)
         Assert.True(none.Status == 403 || none.Json.GetProperty("count").GetInt32() == 0, $"{none.Status}");
 
         Assert.NotEqual(200, (await RunAsync(Ada, "case.sneak", new { caseId = OfAda }, withKey: true)).Status);
+        var remove = await RunAsync(Ada, "case.remove", new { caseId = OfAda }, withKey: true);
+        Assert.True(remove.Status == 200, remove.Text);
+        Assert.Equal((403, "denied"), Of(await RunAsync(Ben, "case.remove", new { caseId = OfBen }, withKey: true)));
         Assert.DoesNotContain(product.Dataverse.Requests.Writes, write => write.Table == "smp_case");
 
         static (int, string?) Of(PageAnswer answer) => (answer.Status, answer.Json.GetProperty("code").GetString());
+    }
+
+    /// <summary>Ben sees the case of Ada, but may not change it.</summary>
+    [Fact]
+    public async Task A_job_for_editors_is_closed_to_a_reader_in_every_way()
+    {
+        await using var product = await Product.StartAsync(postgres, Register, new ProductOptions { Prepare = Prepare });
+        Task<PageAnswer> PostAsync(Guid contact, string path, object input) =>
+            new PageCall(product.Url, product.Site.Name, product.Site.Portal.Url, product.Site.Portal.Token(contact), path, input).SendAsync();
+        async Task<HttpStatusCode> ReadAsync(Guid contact, string job)
+        {
+            using var client = product.Client(contact);
+            using var response = await client.GetAsync(new Uri($"/v1/customers/jobs/{job}", UriKind.Relative), Token);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(403, (await PostAsync(Ben, "jobs/case.import", new { caseId = OfAda })).Status);
+        var started = await PostAsync(Ada, "jobs/case.import", new { caseId = OfAda });
+        Assert.True(started.Status == 202, started.Text);
+        var id = started.Json.GetProperty("id").GetString()!;
+
+        Assert.Equal(HttpStatusCode.OK, await ReadAsync(Ada, id));
+        int[] refused = [403, 404];
+        Assert.Contains((int)await ReadAsync(Ben, id), refused);
+        var input = new { name = "go", value = new { count = 7 } };
+        Assert.Contains((await PostAsync(Ben, $"jobs/{id}/input", input)).Status, refused);
+        Assert.Contains((await PostAsync(Ben, $"jobs/{id}/cancel", new { })).Status, refused);
+        var sent = await PostAsync(Ada, $"jobs/{id}/input", input);
+        Assert.True(sent.Status is >= 200 and < 300, sent.Text);
     }
 
     [Fact]
@@ -81,6 +124,12 @@ public sealed class RequiresAlsoTests(PostgresFixture postgres)
             await using var stream = await Echo.PageStream.OpenAsync(product.Client(contact), "customers", new { scopes = new object[] { new { name = "case.edit", key }, new { name = "case.view", key } } });
             await stream.UntilAsync("ready");
             Assert.Equal($$"""{"refused":{{refused}}}""", stream.Events[0].Data);
+
+            // Behind a proxy that holds streams back the page asks again and again.
+            using var client = product.Client(contact);
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+            using var poll = await System.Net.Http.Json.HttpClientJsonExtensions.PostAsJsonAsync(client, "/v1/customers/events", new { scopes = new object[] { new { name = "case.edit", key } } }, Token);
+            Assert.Equal(refused, System.Text.Json.JsonElement.Parse(await poll.Content.ReadAsStringAsync(Token)).GetProperty("refused").GetRawText());
         }
 
         var (_, output) = await product.RunAsync("check");

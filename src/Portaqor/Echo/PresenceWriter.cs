@@ -27,14 +27,23 @@ internal sealed partial class LiveStreams
     // A scope that announces changes keeps a contact for these times, because a page that comes back within them has never been away. Whoever reads the
     // count meanwhile must get the one that was announced, so the lease itself waits.
 
-    /// <summary>A page that follows something else opens its stream again at once. The end of a closed tab must be told within 2 seconds.</summary>
-    private static readonly TimeSpan Closing = TimeSpan.FromMilliseconds(500);
+    /// <summary>
+    /// A page that follows something else opens its stream again at once, one that handles these announcements within a second after its connection broke,
+    /// and a reload can be as quick. The end of a closed tab must be told within 2 seconds.
+    /// </summary>
+    public static readonly TimeSpan Closing = TimeSpan.FromMilliseconds(1200);
 
     /// <summary>After the ordinary end of a stream the page waits up to a second before the next one.</summary>
     private static readonly TimeSpan Renewing = TimeSpan.FromSeconds(3);
 
-    /// <summary>After the end of an instance the page waits up to 5 seconds before it goes to another one.</summary>
+    /// <summary>After the end of an instance, or when another topic was refused, the page waits up to 5 seconds before it opens the next stream.</summary>
     public static readonly TimeSpan Moving = TimeSpan.FromSeconds(8);
+
+    /// <summary>
+    /// The answer to a check that was slow. The contact counts meanwhile, or everybody would hear of a departure and an arrival. A lost instance is
+    /// still told within 35 seconds.
+    /// </summary>
+    private static readonly TimeSpan Answering = TimeSpan.FromSeconds(2.5);
 
     private sealed class Polls
     {
@@ -132,6 +141,7 @@ internal sealed partial class LiveStreams
     {
         if (!stream.Topics.Any(IsTracked)) return;
         stream.PresenceReady = _saved.Task;
+        stream.AnnouncesPresence = stream.Topics.Any(topic => IsTracked(topic) && topic.Question.Scope!.AnnouncesPresence);
         PresenceChanged(stream.Receiver);
     }
 
@@ -159,13 +169,13 @@ internal sealed partial class LiveStreams
         void Include(LiveStream stream)
         {
             var site = receiver.Site;
-            var isKnown = stream.Topics.Any(topic => topic.Question == Question.AboutContact && topic.HeldFrom is null);
+            var isKnown = stream.Topics.Any(topic => topic.Question == Question.AboutContact && topic is { HeldFrom: null, IsRefused: false });
             current ??= [];
             foreach (var topic in stream.Topics)
             {
                 if (!IsTracked(topic)) continue;
                 var viewer = new Viewer(site.Environment.Name, site.Name, topic.Question.Scope!.Name, topic.Question.Key.Value, contact);
-                var lease = isKnown && topic.HeldFrom is null ? LeaseOf(stream, stream == removed, topic.Question.Scope.AnnouncesPresence) : default;
+                var lease = isKnown && topic is { HeldFrom: null, IsRefused: false } ? LeaseOf(stream, stream == removed, topic.Question.Scope.AnnouncesPresence) : default;
                 current[viewer] = lease.With(current.GetValueOrDefault(viewer));
             }
         }
@@ -175,9 +185,8 @@ internal sealed partial class LiveStreams
     {
         var isOpen = !isRemoved && !stream.HasEnded;
         if (!isAnnounced) return isOpen ? new(Math.Min(stream.EndsAt, stream.CheckedAt + Ticks(MostAge)), IsOpen: true) : default;
-        if (isOpen) return new(Math.Min(stream.EndsAt + Ticks(Renewing), stream.CheckedAt + Ticks(MostAge)), IsOpen: true);
-        if (stream.EndedBy == Frame.EndOfPermission) return default;
-        var wait = stream.EndedBy == Frame.EndOfTime ? Renewing : stream.EndedBy == Frame.EndForRestart ? Moving : Closing;
+        if (isOpen) return new(Math.Min(stream.EndsAt + Ticks(Renewing), stream.CheckedAt + Ticks(MostAge + Answering)), IsOpen: true);
+        var wait = stream.EndedBy == Frame.EndOfTime ? Renewing : stream.EndedBy == Frame.EndForRestart || stream.EndedBy == Frame.EndOfPermission ? Moving : Closing;
         return new(time.GetTimestamp() + Ticks(wait), IsOpen: false);
     }
 
@@ -218,7 +227,7 @@ internal sealed partial class LiveStreams
 
 /// <summary>Publish only changed grants, outside the stream lock. An instance never removes another instance's lease.</summary>
 internal sealed partial class PresenceWriter(
-    LiveStreams streams, Registrations registrations, PortaqorSettings settings, IDatabase database, IInstance instance, IChangeSignal signal, TimeProvider time,
+    LiveStreams streams, Registrations registrations, PortaqorSettings settings, IDatabase database, IInstance instance, IChangeSignal signal, PresenceSweep sweep, TimeProvider time,
     ILogger<PresenceWriter> logger, IRedactor redactor) : BackgroundService
 {
     private const string Save = """
@@ -288,10 +297,14 @@ internal sealed partial class PresenceWriter(
     /// <summary>After an event. When everybody comes back at once, each event makes all pages of a key read, so an instance sends two in a second at most.</summary>
     private static readonly TimeSpan PauseAfterEvent = TimeSpan.FromMilliseconds(500);
 
-    public static NpgsqlBatchCommand TakeLock() =>
-        new($"SELECT pg_advisory_xact_lock({AdvisoryLocks.Space}, $1)") { Parameters = { new NpgsqlParameter<int> { TypedValue = Lock } } };
+    public static readonly string LockStatement = $"SELECT pg_advisory_xact_lock({AdvisoryLocks.Space}, {Lock})";
 
-    private readonly string[] _announcing = [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesPresence).Select(scope => scope.Name)];
+    public static NpgsqlBatchCommand TakeLock() => new(LockStatement);
+
+    private readonly string[] _announcing = PresenceSweep.Announcing(registrations);
+
+    /// <summary>When the leases of closed tabs run out. The sweep then tells it at once, so the short wait can be as long as possible.</summary>
+    private readonly Queue<long> _closings = [];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -303,7 +316,7 @@ internal sealed partial class PresenceWriter(
         {
             while (true)
             {
-                await streams.WaitForPresenceAsync(stoppingToken);
+                await WaitAsync(stoppingToken);
                 await Task.Delay(failed ? TimeSpan.FromSeconds(1) : announced ? PauseAfterEvent : TimeSpan.FromMilliseconds(20), time, stoppingToken);
                 var (rows, saved) = streams.TakePresence();
                 try
@@ -313,6 +326,7 @@ internal sealed partial class PresenceWriter(
                     foreach (var kind in rows.GroupBy(row => _announcing.Contains(row.Key.Scope)))
                         foreach (var group in kind.Chunk(1000)) announced |= await WriteAsync(group, kind.Key, stoppingToken);
                     if (announced) signal.Ring(Hints.Event);
+                    if (IsClosingOver()) await sweep.RunBatchAsync(stoppingToken);
                     failed = false;
                 }
                 catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
@@ -349,6 +363,34 @@ internal sealed partial class PresenceWriter(
         }
     }
 
+    /// <summary>Until something changes, or a closed tab has had its time.</summary>
+    private async Task WaitAsync(CancellationToken cancellationToken)
+    {
+        var changes = streams.WaitForPresenceAsync(cancellationToken);
+        if (!_closings.TryPeek(out var at))
+        {
+            await changes;
+            return;
+        }
+
+        var now = time.GetTimestamp();
+        if (at <= now) return;
+        try { await changes.WaitAsync(time.GetElapsedTime(now, at), time, cancellationToken); }
+        catch (TimeoutException) { }
+    }
+
+    private bool IsClosingOver()
+    {
+        var isOver = false;
+        while (_closings.TryPeek(out var at) && at <= time.GetTimestamp())
+        {
+            _closings.Dequeue();
+            isOver = true;
+        }
+
+        return isOver;
+    }
+
     /// <summary>True when it has written an event.</summary>
     private async Task<bool> WriteAsync(KeyValuePair<Viewer, Lease>[] group, bool isAnnounced, CancellationToken cancellationToken)
     {
@@ -373,6 +415,9 @@ internal sealed partial class PresenceWriter(
         if (isAnnounced) command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [.. group.Select(row => row.Value.IsOpen)] });
         batch.BatchCommands.Add(command);
         await batch.ExecuteNonQueryAsync(cancellationToken);
+        var closing = isAnnounced ? group.Where(row => !row.Value.IsOpen && row.Value.Until > now && time.GetElapsedTime(now, row.Value.Until) <= LiveStreams.Closing).Select(row => row.Value.Until).DefaultIfEmpty().Max() : 0;
+        // PostgreSQL has counted from a moment before this one, so then every one of these leases is over.
+        if (closing > 0) _closings.Enqueue(time.GetTimestamp() + closing - now);
         return isAnnounced && command.RecordsAffected > 0;
     }
 

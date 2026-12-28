@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Portaqor.Storage;
@@ -284,6 +285,7 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         jobs ?? new JobControlOfTest(),
         audit ?? new AuditOfTest(),
         [new Sweep(test)],
+        Files.TestFiles.Model(new ServiceCollection().BuildServiceProvider(), register: null).Registrations,
         TimeProvider.System);
 
     /// <summary>Rows of one environment, or without one, that contain the ID or the marker anywhere.</summary>

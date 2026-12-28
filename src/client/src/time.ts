@@ -24,6 +24,8 @@ export const times = {
   streamAgain: 300_000,
   reconnect: 5_000,
   reconnectMost: 30_000,
+  /** The same after a healthy stream of a page that hears who comes and goes. */
+  presence: 700,
   /** A stream that lived this long was healthy, so the next reconnect starts with a short delay. */
   healthy: 10_000,
   hidden: 30_000,

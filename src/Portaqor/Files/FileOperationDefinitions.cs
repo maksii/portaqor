@@ -9,17 +9,17 @@ namespace Portaqor.Files;
 internal static class FileOperationDefinitions
 {
     public static OperationDefinition Create(
-        FilesDefinition files, FileActions action, CallDraft draft, FrozenSet<SiteRuntime> sites, PortaqorSettings settings) => action switch
+        FilesDefinition files, FileActions action, CallDraft draft, FrozenSet<SiteRuntime> sites, PortaqorSettings settings, Func<Type, bool> discards) => action switch
         {
-            FileActions.List => Create<FileListInput, FilePage>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, input, cancellationToken) =>
+            FileActions.List => Create<FileListInput, FilePage>(files, action, draft, sites, settings, discards, input => input.RecordId, async (operations, context, input, cancellationToken) =>
                 await operations.ListAsync(context.Call, files, input, cancellationToken)),
-            FileActions.Upload => Create<FileUploadInput, FileInfo>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, _, cancellationToken) =>
+            FileActions.Upload => Create<FileUploadInput, FileInfo>(files, action, draft, sites, settings, discards, input => input.RecordId, async (operations, context, _, cancellationToken) =>
                 await operations.UploadAsync(context.Call, files, cancellationToken)),
-            FileActions.Download => Create<FileInput, OutgoingFile>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, input, cancellationToken) =>
+            FileActions.Download => Create<FileInput, OutgoingFile>(files, action, draft, sites, settings, discards, input => input.RecordId, async (operations, context, input, cancellationToken) =>
                 await operations.DownloadAsync(context.Call, files, input, cancellationToken)),
-            FileActions.Replace => Create<FileInput, FileInfo>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, input, cancellationToken) =>
+            FileActions.Replace => Create<FileInput, FileInfo>(files, action, draft, sites, settings, discards, input => input.RecordId, async (operations, context, input, cancellationToken) =>
                 await operations.ReplaceAsync(context.Call, files, input, cancellationToken)),
-            FileActions.Delete => Create<FileInput, None>(files, action, draft, sites, settings, input => input.RecordId, async (operations, context, input, cancellationToken) =>
+            FileActions.Delete => Create<FileInput, None>(files, action, draft, sites, settings, discards, input => input.RecordId, async (operations, context, input, cancellationToken) =>
             {
                 await operations.DeleteAsync(context.Call, files, input, cancellationToken);
                 return None.Value;
@@ -33,6 +33,7 @@ internal static class FileOperationDefinitions
         CallDraft draft,
         FrozenSet<SiteRuntime> sites,
         PortaqorSettings settings,
+        Func<Type, bool> discards,
         Func<TInput, Guid> recordId,
         Func<IFileOperations, PortaqorContext, TInput, CancellationToken, Task<object?>> run)
     {
@@ -54,6 +55,7 @@ internal static class FileOperationDefinitions
                 Named = action is FileActions.Upload && (draft.Rule!.Contains<BaselineRule>() || draft.Rule.Contains<PathRule>())
                     ? Privilege.Read | Privilege.Append
                     : Privilege.Read,
+                Also = draft.Also ?? Privilege.None,
             },
             RecordId = input => recordId((TInput)input),
             MaxDecisionAge = draft.MaxDecisionAge ?? settings.MaxDecisionAge,
@@ -74,6 +76,7 @@ internal static class FileOperationDefinitions
                 return result;
             },
             ReadOnly = readOnly,
+            DiscardsResult = discards(typeof(TResult)),
             IsFileAction = true,
             ExpectsVersion = null,
         };

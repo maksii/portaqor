@@ -613,6 +613,10 @@ public sealed class ReleaseCheckTests : IDisposable
         Assert.Contains("<p id=\"message\"></p>", packed, StringComparison.Ordinal);
         Assert.Empty(Packages.Html(packed));
 
+        // What only looks like HTML stays, and words do not grow together.
+        const string similar = "A `List<b>` is a Task<string>, not List<T>.<br>Next <img alt=\"a > b\" src=\"x\"> line\n~~~html\n```\n<b>one</b>\n~~~\n<i>two</i>";
+        Assert.Equal("A `List<b>` is a Task<string>, not List<T>. Next line\n~~~html\n```\n<b>one</b>\n~~~\ntwo", Packages.PackedReadme(similar, "", repository, "v1.0.0"));
+
         // The files that the two registries show.
         foreach (var folder in new[] { "", "src/Portaqor.Admin", "src/client" })
         {

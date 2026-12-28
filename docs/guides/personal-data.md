@@ -39,7 +39,8 @@ If jobs are still running or files are in use after an hour, run the command aga
 command does not undo job cancellations.
 
 Disable access before erasure. An open, authorized stream can renew its presence until the next access
-check. Erasure deletes that contact's presence in the selected environment and removes queued live events
+check. Erasure deletes that contact's presence in the selected environment, which
+[tells open pages](presence.md#keep-the-count-current) if the scope announces changes, and removes queued live events
 addressed to the contact by ID. Removing one such event also removes it from replay for its other recipients.
 
 For retained notifications, erasure deletes the contact's receipts and removes the contact from
@@ -47,23 +48,66 @@ recipient lists. When other contacts or roles remain, they can still claim the n
 its `notice` event was removed. Erasure deletes the whole notification when the contact is the sole
 target, the sender or the excluded contact, or when their GUID appears in the scope key.
 
-Neither command searches for mentions in another person's job or covers Dataverse, backups or telemetry.
+Erasure deletes the [stored results](#results-of-operations) of the contact's own calls. A name that another person's
+call returned stays in that person's stored results until they expire. Neither command searches for mentions in another
+person's job or results, or covers Dataverse, backups or telemetry.
 
 ## What Portaqor stores
 
 | Stored | Personal data in it |
 | --- | --- |
+| [Results of operations](#results-of-operations) | Contact ID, and what an operation that writes returned to the page. Kept for 24 hours by default |
 | Jobs and steps | Contact ID, and what your input, result and messages say |
 | Audit, failed calls, logs of the staff page | Contact IDs |
 | Incoming events | The declared fields of the body |
 | Webhooks, shared state, page events | Your messages and values, contact IDs, targeted web roles |
 | Notifications and receipts | Message, sender, site, scope and key, selected roles and contacts, exclusions and claim or acknowledgement details. Kept for 24 hours by default, including after acknowledgement |
-| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID and expiry. A grant lasts at most 30 seconds. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
+| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID and expiry. A grant lasts at most 30 seconds, or 32.5 if the scope announces changes. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
 | Temporary files | The file, at most 24 hours |
 | Staff sessions | Name and Entra object ID of staff |
 
 After `Retention:Notifications` elapses, claims and acknowledgements stop immediately.
 Cleanup runs in batches every minute and deletes expired notifications with their receipts.
+
+### Results of operations
+
+If a page loses the connection during a write, it sends the call again and gets the first result. For this, Portaqor
+stores the JSON result of every operation without `ReadOnly` in the table `portaqor.request_key`, up to 64 KB for each call,
+and deletes it after `Retention:RequestKeys`. A repeated call checks the caller's permission again but returns
+the result as it was, even if the caller's roles have changed since and the handler would now leave a value out.
+
+Add `DiscardResult` when a result holds personal data or depends on roles.
+
+```csharp
+p.Operation<InviteKey, Invitation>("invitation.send")
+    .OnRecord("smp_invitation", input => input.InvitationId, Privilege.Write)
+    .Allow(Rule.Baseline())
+    .Reads("smp_name")
+    .Writes("smp_senton")
+    .DiscardResult()
+    .Handle(async (context, _, cancel) =>
+    {
+        await context.Record.UpdateAsync(new { Smp_SentOn = DateTimeOffset.UtcNow }, cancel);
+        return await context.Record.ReadAsync<Invitation>(cancel);
+    });
+
+public sealed record InviteKey(Guid InvitationId);
+public sealed record Invitation(string Smp_Name);
+```
+
+Portaqor then stores only that the call succeeded. A repeated call does not run the handler again and gets
+[`already_done`](../contracts.md#what-a-retry-returns). In the browser client `run` returns `undefined`, so read the record again.
+Results that were stored before you added the option are no longer returned and expire as usual.
+
+- `Files(…).DiscardResult()` does the same for uploads and replacements, whose results hold the file name.
+- `p.DiscardResults()` makes this the default for the whole host. Use `KeepResult()` for an operation whose page needs
+  the first result, such as the ID of a new row. Empty results are always repeated.
+- `<your host> check` lists the operations whose results are stored.
+
+### Reduce what is stored
+
+`DiscardResult` covers operations and files. The input, result and messages of a job stay until the job is deleted, because
+pages and staff read them there. Return IDs from a job and let an operation read the names.
 
 Keep names, email addresses and free text out of job inputs when an ID is enough. Set how long data stays with the
 [retention settings](../contracts.md#database-limits-and-retention). Only include fields in `Logs` when needed, because

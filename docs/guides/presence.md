@@ -59,8 +59,13 @@ const editors = client.mount({ scopes: [{ name: 'case-editors', key: caseId }] }
 
 - Pages get one event when a contact opens the first tab and one when the last tab is gone. More tabs, renewed
   checks and the [planned end of a stream](../contracts.md#live-stream) send nothing.
-- A closed tab is announced within about two seconds. Until then the contact still counts, so a page
-  that reloads does not leave and come back. A page that [polls](#when-counts-change) leaves within 20 seconds.
+- A closed tab is announced within about two seconds. Until then the contact still counts, so a page that reloads
+  or reconnects within a second does not leave and come back. After a lost connection, a page that handles `onPresence`
+  returns in this time if the host answers. A slower return is announced as a departure and an arrival.
+- A page that [polls](#when-counts-change) leaves within 20 seconds.
+- A tab in the background pauses after 30 seconds and then counts as gone, although its form is still open. It
+  counts again when the user returns.
+- A contact who loses access to one scope leaves that scope and stays in the others on the page.
 - If a host crashes, its contacts are announced within 35 seconds. When a host stops normally, its
   contacts have about 8 seconds to reach another one before they count as gone.
 - When many people come and go together, one event can stand for several of them.
@@ -92,7 +97,8 @@ protected and bound to the caller, operation, site and query. People can enter a
 
 - A stream counts after the contact and the scope pass their checks. Portaqor normally publishes
   presence before `onReady`, waiting at most one second. A slow check or database can delay visibility.
-  Closing the last stream removes its lease, after a short wait if the scope [announces changes](#keep-the-count-current). Checks renew it about every 28 seconds. A held or
+  Closing the last stream removes its lease, after a short wait if the scope [announces changes](#keep-the-count-current).
+  Checks renew it about every 28 seconds, or every 25 seconds if the scope announces changes. A held or
   revoked grant stops contributing when the change reaches the database.
 - Behind a buffering proxy, the current browser client signals an ongoing follow on each poll with
   `Accept: application/json; presence=1` on `POST /v1/{site}/events`. An ordinary JSON request
@@ -101,7 +107,8 @@ protected and bound to the caller, operation, site and query. People can enter a
   Overlapping polls and streams still count once. Older clients that poll without the signal are omitted.
   Each instance tracks polling for up to `Live.StreamsPerInstance` site and contact pairs, with
   up to `Live.TopicsPerContact` keys each. Extra keys can still receive events while absent from counts.
-- A lease ends no later than token expiry or 30 seconds from its authorization check. If a host
+- A lease ends no later than token expiry or 30 seconds from its authorization check. If the scope announces changes,
+  it lasts up to 2.5 seconds longer, so a slow check is not taken for a departure. If a host
   crashes, reads ignore expired rows immediately. Database failover can temporarily clear presence.
   [Personal data](personal-data.md) describes retention, export and erasure.
 
