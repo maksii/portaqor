@@ -17,6 +17,9 @@ internal sealed class StartupState
     /// <summary>True when <see cref="IsReady"/> and no environment waits for its check.</summary>
     public bool IsAllChecked => _unchecked is { Count: 0 };
 
+    /// <summary>The environments that wait for their check, by name. Null before <see cref="IsReady"/>.</summary>
+    public IReadOnlyList<EnvironmentRuntime>? Unchecked => _unchecked is { } open ? [.. open.OrderBy(environment => environment.Name, StringComparer.Ordinal)] : null;
+
     /// <summary>
     /// Ends when <see cref="IsReady"/> becomes true. Every background loop waits for it first: a hosted service starts also when PostgreSQL does
     /// not answer yet, and then nobody has looked at the version of its schema.

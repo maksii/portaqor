@@ -35,10 +35,40 @@ dialog.addEventListener('close', () => form.close(), { once: true });
 ```
 
 Ten signed-in contacts following the same form count as ten, even if each has several tabs
-connected to different instances. This includes the caller if they are following. Joining and
-leaving do not send a notification. To show a fresh count after an edit, read the count in
-the save handler and [send a message](live-updates.md) to that scope and key. The
-[sample case module](../../samples/Sample.Host/Cases/CaseModule.cs) does this.
+connected to different instances. This includes the caller if they are following.
+
+## Keep the count current
+
+By default, joining and leaving do not send a notification. To tell the pages, register the scope with
+`announceChanges`. The option requires Portaqor 1.1.2 on every host and in the browser client.
+
+```csharp
+p.Scope("case-editors").OnRecord("smp_case").Allow(Rule.Baseline()).TrackPresence(announceChanges: true);
+```
+
+Add an operation `case.editors` that counts this scope, as `case.viewers` does above. Handle `onPresence` and read
+the count again. The event holds only the scope and key, so your operation still decides who sees a number or a name.
+
+```js
+const editors = client.mount({ scopes: [{ name: 'case-editors', key: caseId }] }, {
+  read: signal => client.run('case.editors', { caseId }, { signal }),
+  onData({ count }) { viewers.textContent = String(count); },
+  onPresence: () => editors.refresh()
+});
+```
+
+- Pages get one event when a contact opens the first tab and one when the last tab is gone. More tabs, renewed
+  checks and the [planned end of a stream](../contracts.md#live-stream) send nothing.
+- A closed tab is announced within about two seconds. Until then the contact still counts, so a page
+  that reloads does not leave and come back. A page that [polls](#when-counts-change) leaves within 20 seconds.
+- If a host crashes, its contacts are announced within 35 seconds. When a host stops normally, its
+  contacts have about 8 seconds to reach another one before they count as gone.
+- When many people come and go together, one event can stand for several of them.
+- A page can hear of its own arrival. In a scope shared across sites, only the site whose count changed is told.
+
+Without the option, you can still show a fresh count after an edit. Read the count in the save handler and
+[send a message](live-updates.md) to that scope and key, as the
+[sample case module](../../samples/Sample.Host/Cases/CaseModule.cs) does.
 
 ## Find active pages and viewers
 
@@ -62,7 +92,7 @@ protected and bound to the caller, operation, site and query. People can enter a
 
 - A stream counts after the contact and the scope pass their checks. Portaqor normally publishes
   presence before `onReady`, waiting at most one second. A slow check or database can delay visibility.
-  Closing the last stream removes its lease. Checks renew it about every 28 seconds. A held or
+  Closing the last stream removes its lease, after a short wait if the scope [announces changes](#keep-the-count-current). Checks renew it about every 28 seconds. A held or
   revoked grant stops contributing when the change reaches the database.
 - Behind a buffering proxy, the current browser client signals an ongoing follow on each poll with
   `Accept: application/json; presence=1` on `POST /v1/{site}/events`. An ordinary JSON request

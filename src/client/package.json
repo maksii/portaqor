@@ -1,6 +1,6 @@
 {
   "name": "portaqor",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "JavaScript and TypeScript client for Portaqor on Microsoft Power Pages. Call backend operations, track jobs, transfer files and receive live updates.",
   "author": "Portaqor contributors",
   "homepage": "https://maksii.github.io/portaqor/guides/browser-integration.html",
@@ -14,15 +14,15 @@
   },
   "type": "module",
   "sideEffects": false,
-  "jsdelivr": "./dist/portaqor-client-1.1.1.classic.js",
+  "jsdelivr": "./dist/portaqor-client-1.1.2.classic.js",
   "exports": {
     ".": {
       "types": "./dist/types/index.d.ts",
-      "default": "./dist/portaqor-client-1.1.1.js"
+      "default": "./dist/portaqor-client-1.1.2.js"
     },
     "./browser": {
       "types": "./dist/types/browser.d.ts",
-      "default": "./dist/portaqor-client-1.1.1.browser.js"
+      "default": "./dist/portaqor-client-1.1.2.browser.js"
     }
   },
   "files": [

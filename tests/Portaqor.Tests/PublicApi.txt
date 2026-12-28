@@ -1,9 +1,18 @@
 sealed class Portaqor.AccessAnswer
+    AccessAnswerKind Kind { get; }
+    IReadOnlyCollection<Guid> RecordIds { get; }
+    String? Reason { get; }
     static AccessAnswer Allow()
     static AccessAnswer AllowAll()
     static AccessAnswer AllowOnly(IReadOnlyCollection<Guid> recordIds)
     static AccessAnswer Deny(String reason)
     static AccessAnswer FollowRule()
+enum Portaqor.AccessAnswerKind
+    Allow = 1
+    AllowAll = 3
+    AllowOnly = 2
+    Deny = 0
+    FollowRule = 4
 class Portaqor.AccessQuestion
     new()
     virtual Guid? RecordId { get; }
@@ -48,6 +57,7 @@ abstract class Portaqor.CallBuilder<TSelf, TInput> : RuleBuilder<TSelf>
     TSelf Public(PublicLimits limits, Func<TInput?, String> reference)
     TSelf Reads(String[] columns)
     TSelf ReadsFrom(String joinedTable, String[] columns)
+    TSelf RequiresAlso(Privilege privileges)
     TSelf Writes(String[] columns)
 sealed class Portaqor.CallerBuilder
     CallerBuilder OnSites(String[] sites)
@@ -239,6 +249,7 @@ interface Portaqor.ISharedState
     abstract Task SetAsync<TValue>(String name, ScopeKey key, String entry, TValue value, CancellationToken cancellationToken)
     abstract Task<Boolean> TrySetAsync<TValue>(String name, ScopeKey key, String entry, TValue value, CancellationToken cancellationToken)
     abstract Task<IReadOnlyDictionary<String, TValue>> GetAsync<TValue>(String name, ScopeKey key, CancellationToken cancellationToken)
+    virtual Task ClearAsync(String name, ScopeKey key, CancellationToken cancellationToken)
 interface Portaqor.ITemporaryFileStore
     abstract Task DeleteAsync(Guid id, CancellationToken cancellationToken)
     abstract Task SaveAsync(Guid id, Stream content, CancellationToken cancellationToken)
@@ -385,9 +396,11 @@ abstract class Portaqor.PortaqorContext
     virtual Void AddAuditNote(String text)
 sealed class Portaqor.PortaqorException : Exception, ISerializable
     ErrorCode Code { get; }
+    IReadOnlyDictionary<String, String[]>? Fields { get; }
     String? PlugInMessage { get; }
     new(ErrorCode code, String logMessage, Exception? innerException = null)
     static PortaqorException InvalidField(String field, String message)
+    static PortaqorException InvalidFields(IReadOnlyDictionary<String, String[]> fields)
 static class Portaqor.PortaqorHostExtensions
     static IEndpointRouteBuilder MapPortaqor(IEndpointRouteBuilder endpoints)
     static Task<Int32> RunPortaqorAsync(WebApplication app, String[] args)
@@ -416,6 +429,7 @@ sealed class Portaqor.Row
     Guid Id { get; }
     String Table { get; }
     T? Get<T>(String column)
+    static Row Create(String table, Guid id, IReadOnlyDictionary<String, Object?> values)
 struct Portaqor.RowReference : IEquatable<RowReference>
     Guid Id { get; init; }
     String Table { get; init; }
@@ -463,8 +477,10 @@ sealed class Portaqor.ScopeBuilder
     ScopeBuilder Allow(Rule rule)
     ScopeBuilder OnRecord(String table)
     ScopeBuilder OnSites(String[] sites)
+    ScopeBuilder RequiresAlso(Privilege privileges)
     ScopeBuilder SharedWith(String[] sites)
-    ScopeBuilder TrackPresence(Boolean includeContactIds = False)
+    ScopeBuilder TrackPresence(Boolean includeContactIds = False, Boolean announceChanges = False)
+    ScopeBuilder TrackPresence(Boolean includeContactIds)
     ScopeBuilder WithoutRecord(String reason)
 struct Portaqor.ScopeKey : IEquatable<ScopeKey>
     String Value { get; }

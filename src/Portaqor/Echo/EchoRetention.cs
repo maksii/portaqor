@@ -75,3 +75,55 @@ internal sealed class StateSweep(IDatabase database, IChangeSignal signal, Regis
         return false;
     }
 }
+
+/// <summary>
+/// Removes the leases that ran out in scopes that announce changes, and tells their pages: a closed tab after its short wait, and everybody whom an
+/// instance that no longer exists has left behind. Leases of the other scopes go with <see cref="TableRetention"/>, a minute later and in silence.
+/// </summary>
+internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Registrations registrations) : IRetentionTask
+{
+    private const int Rows = 1000;
+
+    private const string Statement = """
+        WITH gone AS (
+            DELETE FROM portaqor.live_presence WHERE ctid = ANY (ARRAY(
+                SELECT ctid FROM portaqor.live_presence WHERE expires_at <= now() AND scope = ANY ($1) ORDER BY expires_at LIMIT $2 FOR UPDATE))
+         RETURNING environment, site, scope, scope_key, contact_id
+        ), told AS (
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject)
+            SELECT DISTINCT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope FROM gone g
+             WHERE NOT EXISTS (
+                SELECT 1 FROM portaqor.live_presence p
+                 WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (g.environment, g.site, g.scope, g.scope_key, g.contact_id)
+                   AND p.expires_at > now())
+         RETURNING 1
+        )
+        SELECT (SELECT count(*) FROM gone), (SELECT count(*) FROM told)
+        """;
+
+    private readonly string[] _announcing = [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesPresence).Select(scope => scope.Name)];
+
+    public string Name => "presence";
+
+    public int Lock => PresenceWriter.Lock;
+
+    // With the wait of a closed tab and the spread of the runner this stays below 2 seconds.
+    public TimeSpan Every => TimeSpan.FromMilliseconds(800);
+
+    public async Task<bool> RunBatchAsync(CancellationToken cancellationToken)
+    {
+        if (_announcing.Length == 0) return false;
+        await using var connection = await database.OpenAsync(cancellationToken);
+        await using var batch = new NpgsqlBatch(connection)
+        {
+            BatchCommands = { PresenceWriter.TakeLock(), new NpgsqlBatchCommand(Statement) { Parameters = { Parameters.Texts(_announcing), Parameters.Number(Rows) } } },
+        };
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        var (gone, told) = (reader.GetInt64(0), reader.GetInt64(1));
+        await reader.CloseAsync();
+        if (told > 0) signal.Ring(Hints.Event);
+        return gone == Rows;
+    }
+}

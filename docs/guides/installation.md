@@ -227,7 +227,7 @@ download the matching [npm client](https://www.npmjs.com/package/portaqor) for t
 The last command gives it the same filename as the GitHub download.
 
 ```bash
-version=1.1.1
+version=1.1.2
 mkdir -p release &&
 npm pack "portaqor@$version" --ignore-scripts --pack-destination release &&
 mv "release/portaqor-$version.tgz" "release/portaqor-client-$version.tgz"
@@ -242,7 +242,7 @@ Use the GitHub CLI or download every [release file](https://github.com/maksii/po
 and skip the `gh` command. Verify the signature and checksums before using the files.
 
 ```bash
-version=1.1.1
+version=1.1.2
 gh release download v$version --repo maksii/portaqor --dir release    # or download every file of the release in a browser
 cd release
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
@@ -264,13 +264,13 @@ For a different tag, follow the installation guide in that checkout so the brows
 ```bash
 cd -P . &&
 git clone https://github.com/maksii/portaqor &&
-git -C portaqor checkout v1.1.1 &&      # the release that you build
-version=1.1.1-dev.g$(git -C portaqor rev-parse --short HEAD) &&
+git -C portaqor checkout v1.1.2 &&      # the release that you build
+version=1.1.2-dev.g$(git -C portaqor rev-parse --short HEAD) &&
 dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
 dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
 (cd portaqor/src/client && npm ci && npm run build &&
   archive=$(npm pack --silent) &&
-  mv "$archive" "../../../release/portaqor-client-1.1.1.tgz")
+  mv "$archive" "../../../release/portaqor-client-1.1.2.tgz")
 ```
 
 ### Create the ASP.NET Core project
@@ -459,18 +459,18 @@ If the check fails, see [startup troubleshooting](troubleshooting.md#the-service
 1. **Extract the browser client.** In the service folder containing `release`, run this command.
 
    ```bash
-   tar -xzf release/portaqor-client-1.1.1.tgz package/dist/portaqor-client-1.1.1.js
+   tar -xzf release/portaqor-client-1.1.2.tgz package/dist/portaqor-client-1.1.2.js
    ```
 
 2. **Upload the [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files).** In the management app,
-   open **Content** > **Web Files** > **New**. Set **Name** and **Partial URL** to `portaqor-client-1.1.1.js`.
+   open **Content** > **Web Files** > **New**. Set **Name** and **Partial URL** to `portaqor-client-1.1.2.js`.
    Choose the website, its home page as **Parent Page** and *Published* as **Publishing State**. Save, then
    select the extracted file under **File Content** > **Choose File**. For the standard data model, attach it to a note
    on the web file record.
 
    Dataverse blocks `.js` attachments by default. If necessary, [temporarily allow JavaScript uploads](https://learn.microsoft.com/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
    in **Settings** > **Product** > **Privacy + Security** > **Blocked Attachments**. Restore the block after uploading.
-   Check that `https://portal.example.com/portaqor-client-1.1.1.js` serves the script. If necessary, restart the site.
+   Check that `https://portal.example.com/portaqor-client-1.1.2.js` serves the script. If necessary, restart the site.
 3. **Check the [content security policy](https://learn.microsoft.com/en-us/power-pages/security/manage-content-security-policy).**
    Allow your API in `connect-src`, preserving other required sources. For example, `connect-src 'self' https://api.example.com;`.
 4. **Create a page.** In design studio, select **Pages** > **+ Page** > **Other ways to add a page**.
@@ -482,7 +482,7 @@ If the check fails, see [startup troubleshooting](troubleshooting.md#the-service
 ```html
 <p id="out" role="status">Asking…</p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.1.js';
+  import { createClient } from '/portaqor-client-1.1.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const out = document.getElementById('out');

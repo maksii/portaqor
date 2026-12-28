@@ -337,7 +337,8 @@ public static partial class Packages
     }
 
     /// <summary>
-    /// The text with each relative link made absolute, to the source on GitHub. An image gets the address of its bytes.
+    /// The text with each relative link made absolute, to the source on GitHub. An image gets the address of its bytes. HTML outside code is taken out,
+    /// because NuGet.org shows it as text.
     /// </summary>
     /// <param name="text">A Markdown file of the repository.</param>
     /// <param name="folder">Its folder from the root of the repository, "" for the root.</param>
@@ -348,7 +349,7 @@ public static partial class Packages
         var name = repository.Replace("git@github.com:", "https://github.com/", StringComparison.Ordinal).TrimEnd('/');
         if (name.EndsWith(".git", StringComparison.Ordinal)) name = name[..^4];
         name = new Uri(name).AbsolutePath.Trim('/');
-        return Links(text, (target, isImage) =>
+        return Links(WithoutHtml(text), (target, isImage) =>
         {
             // "Uri" resolves "../" as a browser does.
             var path = new Uri(new Uri($"https://root/{(folder.Length == 0 ? "" : folder + "/")}"), target);
@@ -374,10 +375,36 @@ public static partial class Packages
         var links = RelativeLinks(text);
         if (links.Count > 0) report.Problems.Add($"{package}: its README has relative links, which its page cannot follow: {string.Join(", ", links)}.");
         else report.Checked.Add($"{package}: every link of its README is absolute");
+        var html = Html(text);
+        if (html.Count > 0) report.Problems.Add($"{package}: its README has HTML, which NuGet.org shows as text: {string.Join(", ", html)}.");
+        else report.Checked.Add($"{package}: its README has no HTML outside code");
     }
 
+    /// <summary>The HTML of a Markdown file outside code.</summary>
+    public static IReadOnlyList<string> Html(string text)
+    {
+        var found = new List<string>();
+        OutsideCode(text, HtmlStart(), match =>
+        {
+            found.Add(match.Value.Trim());
+            return match.Value;
+        });
+        return found;
+    }
+
+    /// <summary>The words between two tags stay. An image goes with the space behind it, so that a heading does not begin with one.</summary>
+    private static string WithoutHtml(string text) => OutsideCode(text, HtmlTag(), _ => "");
+
     /// <summary>Gives every relative link outside code to <paramref name="change"/>, with whether it is shown as an image.</summary>
-    private static string Links(string text, Func<string, bool, string> change)
+    private static string Links(string text, Func<string, bool, string> change) => OutsideCode(text, Link(), match =>
+    {
+        var target = match.Groups["target"];
+        if (target.Value.StartsWith('#') || Uri.TryCreate(target.Value, UriKind.Absolute, out var absolute) && !absolute.IsFile) return match.Value;
+        var isImage = match.Groups["image"].Success || match.Value.StartsWith("src=", StringComparison.Ordinal);
+        return string.Concat(match.Value.AsSpan(0, target.Index - match.Index), change(target.Value, isImage), match.Value.AsSpan(target.Index - match.Index + target.Length));
+    });
+
+    private static string OutsideCode(string text, Regex pattern, Func<Match, string> change)
     {
         var fenced = false;
         var lines = text.Split('\n');
@@ -385,15 +412,8 @@ public static partial class Packages
         {
             if (lines[line].TrimStart().StartsWith("```", StringComparison.Ordinal)) fenced = !fenced;
             else if (!fenced)
-                lines[line] = Link().Replace(lines[line], match =>
-                {
-                    var target = match.Groups["target"];
-                    // Between backticks it is an example, not a link.
-                    if (lines[line].AsSpan(0, match.Index).Count('`') % 2 == 1) return match.Value;
-                    if (target.Value.StartsWith('#') || Uri.TryCreate(target.Value, UriKind.Absolute, out var absolute) && !absolute.IsFile) return match.Value;
-                    var isImage = match.Groups["image"].Success || match.Value.StartsWith("src=", StringComparison.Ordinal);
-                    return string.Concat(match.Value.AsSpan(0, target.Index - match.Index), change(target.Value, isImage), match.Value.AsSpan(target.Index - match.Index + target.Length));
-                });
+                // Between backticks it is an example.
+                lines[line] = pattern.Replace(lines[line], match => lines[line].AsSpan(0, match.Index).Count('`') % 2 == 1 ? match.Value : change(match));
         }
         return string.Join('\n', lines);
     }
@@ -401,6 +421,14 @@ public static partial class Packages
     // Inline links and images, a definition of a reference, and the two HTML attributes.
     [GeneratedRegex("""(?:(?<image>!)?\[[^\]]*\]\(|^\s*\[[^\]]+\]:\s+|(?:src|href)=")(?<target>[^)\s"]+)""")]
     private static partial Regex Link();
+
+    // A whole tag or comment of one line. An address between angle brackets is Markdown.
+    [GeneratedRegex("""<img\s[^>]*> ?|<!--.*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^>]*)?/?>""")]
+    private static partial Regex HtmlTag();
+
+    // Also one that goes on in the next line.
+    [GeneratedRegex("""<!--.*|</?[A-Za-z][A-Za-z0-9-]*(?:[\s/>].*|$)""")]
+    private static partial Regex HtmlStart();
 
     private static string Text(Stream stream)
     {

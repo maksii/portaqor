@@ -82,9 +82,10 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
         var data = request.Rules;
         var question = Question(caller, request);
         var (ways, refused) = await rules.WaysAsync(question, cancellationToken);
-        // One query cannot be sent as two callers, and as the user of the contact it cannot join what that user may not read. Then the application
-        // asks with the records and the stored filters.
-        if (RuleReader.ActsForContact(question) && (ways.Count > 1 || (ways is [{ As: not null } only] && only.Beside.CountLinks() > 0)))
+        // One query cannot be sent as two callers, and as the user of the contact it cannot join what that user may not read. Dataverse also applies only
+        // the right to read to a list, so it would not say which rows the user may change. Then the application asks with the records and the stored filters.
+        var isMoreThanRead = (question.Privileges & ~Privilege.Read) is not Privilege.None;
+        if (RuleReader.ActsForContact(question) && (ways.Count > 1 || (ways is [{ As: not null } only] && (isMoreThanRead || only.Beside.CountLinks() > 0))))
         {
             var mixed = await rules.AskAsync(question, cancellationToken);
             (ways, refused) = (mixed.IsNothing ? [] : [RowWay.Application(mixed.Where)], mixed);

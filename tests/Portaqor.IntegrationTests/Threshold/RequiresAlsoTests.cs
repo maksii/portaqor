@@ -1,0 +1,97 @@
+using Portaqor.IntegrationTests.PageCalls;
+using Portaqor.TestKit;
+
+namespace Portaqor.IntegrationTests.Threshold;
+
+/// <summary>A call that reads and is meant for people who may change the row. The handler gets no right from the further question.</summary>
+public sealed class RequiresAlsoTests(PostgresFixture postgres)
+{
+    private static readonly Guid Ada = Guid.CreateVersion7();
+    private static readonly Guid Ben = Guid.CreateVersion7();
+    private static readonly Guid OfAda = Guid.CreateVersion7();
+    private static readonly Guid OfBen = Guid.CreateVersion7();
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private static void Register(PortaqorBuilder p)
+    {
+        p.Operation<CaseInput, Found>("case.options").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).ReadOnly().RequiresAlso(Privilege.Write)
+            .Handle((_, _, _) => Task.FromResult(new Found(1)));
+        p.Operation<CaseInput, Found>("case.sneak").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Reads("smp_title").Allow(Rule.Baseline()).RequiresAlso(Privilege.Write)
+            .Handle(async (context, _, token) =>
+            {
+                await context.Record.UpdateAsync(new { smp_title = "sneaked" }, token);
+                return new Found(1);
+            });
+        p.Operation<None, Found>("case.editable").OnList("smp_case").Reads("smp_title").Allow(Rule.Baseline()).ReadOnly().RequiresAlso(Privilege.Write)
+            .Handle(async (context, _, token) => new Found((await context.List.QueryAsync<CaseLine>(FetchQuery.From("smp_case").Select("smp_title"), new PageRequest(), token)).Items.Count));
+        p.Scope("case.edit").OnRecord("smp_case").Allow(Rule.Baseline()).RequiresAlso(Privilege.Write);
+        p.Scope("case.view").OnRecord("smp_case").Allow(Rule.Baseline());
+    }
+
+    private static void Prepare(ProductSite site)
+    {
+        site.Dataverse.Table("smp_Case", table => table.Lookup("smp_ContactId", "contact", "smp_contact_smp_case"), name: "smp_Title");
+        site.Dataverse.Add("contact", Ada, new { fullname = "Ada" });
+        site.Dataverse.Add("contact", Ben, new { fullname = "Ben" });
+        site.Dataverse.Add("smp_case", OfAda, new { smp_title = "Pump", smp_contactid = Ada });
+        site.Dataverse.Add("smp_case", OfBen, new { smp_title = "Valve", smp_contactid = Ben });
+        var (editor, reader) = (site.Website.Role("Editor"), site.Website.Role("Reader"));
+        site.Website.Permission("edit", "smp_case", Scope.Contact, Rights.Read | Rights.Write, [editor], "smp_contact_smp_case");
+        site.Website.Permission("read", "smp_case", Scope.Contact, Rights.Read, [reader], "smp_contact_smp_case");
+        site.Website.Assign(Ada, editor);
+        site.Website.Assign(Ben, reader);
+    }
+
+    [Fact]
+    public async Task A_contact_who_may_only_read_is_refused_and_the_handler_can_write_nothing()
+    {
+        await using var product = await Product.StartAsync(postgres, Register, new ProductOptions { Prepare = Prepare });
+
+        // As the client sends a read-only operation: without a key.
+        Task<PageAnswer> RunAsync(Guid contact, string operation, object input, bool withKey = false) =>
+            new PageCall(product.Url, product.Site.Name, product.Site.Portal.Url, product.Site.Portal.Token(contact), $"operations/{operation}", input)
+            {
+                Change = request => { if (!withKey) request.Headers.Remove("Idempotency-Key"); },
+            }.SendAsync();
+
+        Assert.Equal(200, (await RunAsync(Ada, "case.options", new { caseId = OfAda })).Status);
+        Assert.Equal((403, "denied"), Of(await RunAsync(Ben, "case.options", new { caseId = OfBen })));
+        Assert.Equal((403, "denied"), Of(await RunAsync(Ada, "case.options", new { caseId = OfBen })));
+
+        // The list holds the rows that the contact may change, not those that it sees.
+        Assert.Equal(1, (await RunAsync(Ada, "case.editable", new { })).Json.GetProperty("count").GetInt32());
+        var none = await RunAsync(Ben, "case.editable", new { });
+        Assert.True(none.Status == 403 || none.Json.GetProperty("count").GetInt32() == 0, $"{none.Status}");
+
+        Assert.NotEqual(200, (await RunAsync(Ada, "case.sneak", new { caseId = OfAda }, withKey: true)).Status);
+        Assert.DoesNotContain(product.Dataverse.Requests.Writes, write => write.Table == "smp_case");
+
+        static (int, string?) Of(PageAnswer answer) => (answer.Status, answer.Json.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task A_scope_for_editors_refuses_a_reader_and_check_names_the_further_right()
+    {
+        await using var product = await Product.StartAsync(postgres, Register, new ProductOptions { Prepare = Prepare });
+        await Echo.EchoWorld.IsReadingAsync(product);
+        foreach (var (contact, row, refused) in new[] { (Ada, OfAda, "[]"), (Ben, OfBen, "[0]") })
+        {
+            var key = row.ToString("D");
+            await using var stream = await Echo.PageStream.OpenAsync(product.Client(contact), "customers", new { scopes = new object[] { new { name = "case.edit", key }, new { name = "case.view", key } } });
+            await stream.UntilAsync("ready");
+            Assert.Equal($$"""{"refused":{{refused}}}""", stream.Events[0].Data);
+        }
+
+        var (_, output) = await product.RunAsync("check");
+        Assert.Contains("operation case.options also requires Write on the row of 'smp_case'", output, StringComparison.Ordinal);
+        Assert.Contains("scope case.edit also requires Write", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("scope case.view also", output, StringComparison.Ordinal);
+    }
+
+    public sealed record CaseInput(Guid CaseId);
+
+    public sealed record Found(int Count);
+
+    public sealed record CaseLine(string? Smp_title);
+}

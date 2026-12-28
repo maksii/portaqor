@@ -79,7 +79,7 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
   const callbacks: Callbacks = {
     ...handlers,
     [original]: handlers.onMessage,
-    onMode(mode) {
+    onMode(mode, error) {
       if (mode === 'paused') {
         // A read made before sleep can return after the session changed. Keep actions and their keys intact.
         suspended = true;
@@ -87,7 +87,7 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
         snapshot?.abort();
         snapshot = undefined;
       }
-      if (!signal.aborted) return handlers.onMode?.(mode);
+      if (!signal.aborted) return handlers.onMode?.(mode, error);
     },
     onReady() {
       ready = true;
@@ -101,6 +101,7 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
       if (!signal.aborted) return handlers.onChanged?.(change);
     },
     onState(change) { if (ready && !suspended) return handlers.onState?.(change); },
+    onPresence(change) { if (ready && !suspended) return handlers.onPresence?.(change); },
     onReset() {
       suspended = false;
       refresh();

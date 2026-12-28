@@ -50,22 +50,42 @@ internal sealed class RegistrationReview(AccessFacts facts, AccessColumns column
     }
 
     /// <summary>
+    /// Reads the tables of the permissions that reach a registered table, so that the first calls do not wait for one after the other. Nothing depends on
+    /// it: what is missing is read when it is needed.
+    /// </summary>
+    public async Task WarmAsync(EnvironmentRuntime environment, TimeSpan maxAge, CancellationToken cancellationToken)
+    {
+        var used = RuleOnRows.In(registrations, environment).Where(rule => rule.Rule.Contains<BaselineRule>()).ToList();
+        var tables = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var site in environment.Sites)
+        {
+            var model = (await facts.SiteAsync(site, maxAge, DataversePurpose.Pages, cancellationToken)).Value;
+            foreach (var table in used.Where(rule => rule.Sites.Contains(site)).SelectMany(rule => rule.Data.Under is { } under ? [rule.Table, under.Table] : new[] { rule.Table }).Distinct())
+                tables.UnionWith(BaselineCompiler.TablesOfChains(model, table));
+        }
+
+        await catalog.WarmAsync(environment, tables, cancellationToken);
+    }
+
+    /// <summary>
     /// Registrations that could change access without saying so. It depends on the permissions of all sites, so it is asked again with
     /// each refresh.
     /// </summary>
     public async Task<List<string>> AccessChangesAsync(EnvironmentRuntime environment, TimeSpan maxAge, CancellationToken cancellationToken)
     {
+        // Which columns decide depends on the tables of all permissions of all sites. A host that writes none of them does not need to know.
+        if (registrations.Stamps.Count == 0 && !RuleOnRows.Registered(registrations, environment).Any(entry => MayChangeAccess(entry.Data))) return [];
         var found = new List<string>();
         var decide = await columns.OfAsync(environment, maxAge, DataversePurpose.Pages, cancellationToken);
         foreach (var (data, _) in RuleOnRows.Registered(registrations, environment))
         {
             if (data.Table is not { } name || await catalog.FindAsync(environment, name, cancellationToken) is not { } table) continue;
-            foreach (var written in data.Writes.Concat(data.Lookups.Select(link => link.Name)).Concat(data.Links.Select(link => link.Name)).Distinct().Where(written => !data.ChangesAccess.Contains(written)))
+            foreach (var written in Unconfirmed(data).Distinct())
             {
                 if (AccessColumns.Decides(decide, table, written) is { } what) found.Add($"{data.Label}: '{written}' of '{name}' decides about access ({what}). When that is intended, name it in ChangesAccess.");
             }
 
-            if (data.Named.HasFlag(Privilege.Delete) && !data.DeletesChildRows && AccessColumns.RemovedWith(decide, table) is { } more) found.Add($"{data.Label}: {more}. When that is intended, add DeletesChildRows.");
+            if (DeletesUnconfirmed(data) && AccessColumns.RemovedWith(decide, table) is { } more) found.Add($"{data.Label}: {more}. When that is intended, add DeletesChildRows.");
         }
 
         foreach (var stamp in registrations.Stamps.Values)
@@ -93,6 +113,14 @@ internal sealed class RegistrationReview(AccessFacts facts, AccessColumns column
             notices.Set($"roles/{site.Name}", [.. used[site].Where(entry => !names.Contains(entry.name)).Select(entry => $"{entry.Label} asks for the web role '{entry.name}', which is not an active role of this site.")], site.Environment, site);
         }
     }
+
+    private static bool MayChangeAccess(DataRules data) => data.Table is not null && (Unconfirmed(data).Any() || DeletesUnconfirmed(data));
+
+    /// <summary>What a handler may write without <c>ChangesAccess</c>.</summary>
+    private static IEnumerable<string> Unconfirmed(DataRules data) =>
+        data.Writes.Concat(data.Lookups.Concat(data.Links).Select(link => link.Name)).Where(written => !data.ChangesAccess.Contains(written));
+
+    private static bool DeletesUnconfirmed(DataRules data) => data.Named.HasFlag(Privilege.Delete) && !data.DeletesChildRows;
 
     private bool IsUsedAnywhere(string path) => RuleOnRows.Everywhere(registrations).SelectMany(entry => RuleOnRows.RulesOf(entry.Data))
         .SelectMany(used => used.Rule.SelfAndParts()).OfType<PathRule>().Any(rule => rule.Name == path);

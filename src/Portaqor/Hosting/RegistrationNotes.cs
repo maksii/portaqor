@@ -19,14 +19,20 @@ internal static class RegistrationNotes
             // Nobody checks this ID, so the reason must hold.
             if (data.Target is TargetKind.None && call.Input.HasId) yield return $"{call.Label} has no record, but its input has an ID that nothing checks. Its reason: {data.Reason}";
             if (IsOpen(data) is { } open) yield return open;
+            if (Also(data) is { } also) yield return also;
         }
 
         // A live scope sends the events and messages of a row to everybody who passes its rule.
         foreach (var scope in model.Registrations.Scopes.Values.OrderBy(scope => scope.Name, StringComparer.Ordinal))
         {
             if (IsOpen(scope.Data) is { } open) yield return open;
+            if (Also(scope.Data) is { } also) yield return also;
         }
     }
+
+    /// <summary>The handler does not use these rights, so nothing else in the registration shows who is refused.</summary>
+    private static string? Also(DataRules data) =>
+        (data.Also & ~data.Named) is not Privilege.None and var also ? $"{data.Label} also requires {also} on the row of '{data.Table}'. The handler gets no right from it." : null;
 
     private static string? IsOpen(DataRules data) =>
         data.Table is not null && OpensEveryRow(data.Rule) ? $"{data.Label} opens every row of '{data.Table}' to everybody who passes {data.Rule}." : null;

@@ -123,7 +123,7 @@ internal sealed partial class RegistrationsBuilder
         var label = draft.Label;
         if (draft.ReadOnly && (draft.Writes.Count + draft.Lookups.Count + draft.Links.Count > 0
             || (draft.Privilege & (Privilege.Create | Privilege.Write | Privilege.Delete)) != 0))
-            _problems.Add($"{label}: ReadOnly does not fit columns, links or privileges that change something.");
+            _problems.Add($"{label}: ReadOnly does not fit columns, links or privileges that change something. To ask only whether the caller has such a privilege, name it in RequiresAlso.");
         if (draft.ExpectsVersion is not null && draft.Target is not TargetKind.Record) _problems.Add($"{label}: ExpectsVersion needs OnRecord with the field that holds the ID.");
         if (draft.PublicLimits is not null && draft.TimeLimit is not null) _problems.Add($"{label}: a public operation takes its time limit from PublicLimits. Remove TimeLimit.");
         return new OperationDefinition
@@ -173,7 +173,7 @@ internal sealed partial class RegistrationsBuilder
             Name(inputLabel, name);
             JobRule(inputLabel, rule, draft);
             if (Input(inputLabel, type) is { } contract)
-                Add(inputs, name, new JobInputDefinition(name, contract, parts.Data.For(inputLabel, rule ?? Rule.Owner(), parts.Data.Named)), inputLabel);
+                Add(inputs, name, new JobInputDefinition(name, contract, parts.Data.For(inputLabel, rule ?? Rule.Owner(), parts.Data.Named | parts.Data.Also)), inputLabel);
         }
 
         JobRule($"{label}, Watch", draft.Watch, draft);
@@ -200,7 +200,7 @@ internal sealed partial class RegistrationsBuilder
             StartableByPages = draft.StartableByPages,
             Resubmittable = draft.Resubmittable,
             Watch = parts.Data.For($"{label}, Watch", draft.Watch ?? Rule.Owner(), parts.Data.Table is null ? Privilege.None : Privilege.Read),
-            Cancel = parts.Data.For($"{label}, Cancel", draft.Cancel ?? Rule.Owner(), parts.Data.Named),
+            Cancel = parts.Data.For($"{label}, Cancel", draft.Cancel ?? Rule.Owner(), parts.Data.Named | parts.Data.Also),
             Inputs = Freeze(inputs),
             MaxFailures = draft.Attempts ?? 5,
             AtMost = draft.AtMost,
@@ -310,6 +310,7 @@ internal sealed partial class RegistrationsBuilder
             if (draft.PublicLimits is not null && !rule.Contains<CustomRule>()) _problems.Add($"{label}: a public registration needs a Custom rule.");
         }
 
+        Also(label, draft.Also, target);
         Columns(draft, target);
         var publicRule = Public(draft);
         var file = File(label, "AcceptsFile", draft.File);
@@ -328,6 +329,7 @@ internal sealed partial class RegistrationsBuilder
                 Table = draft.Table,
                 Reason = draft.Reason,
                 Named = draft.Privilege,
+                Also = draft.Also ?? Privilege.None,
                 Reads = Set(draft.Reads),
                 ReadsFrom = draft.ReadsFrom.Where(entry => entry.Table is not null).GroupBy(entry => entry.Table)
                     .ToFrozenDictionary(group => group.Key, group => Set(group.Select(entry => entry.Column)), StringComparer.Ordinal),
@@ -344,6 +346,16 @@ internal sealed partial class RegistrationsBuilder
             input,
             result);
         return true;
+    }
+
+    /// <summary>The privileges of <c>RequiresAlso</c> are asked about a row that exists.</summary>
+    private void Also(string label, Privilege? also, TargetKind target)
+    {
+        if (also is not { } privileges) return;
+        if (target is not (TargetKind.Record or TargetKind.FoundRecord or TargetKind.List)) _problems.Add($"{label}: RequiresAlso needs OnRecord or OnList, because it asks about rows that exist.");
+        if (privileges is Privilege.None) _problems.Add($"{label}: RequiresAlso needs a privilege.");
+        if ((privileges & ~DataRules.KnownPrivileges) != 0) _problems.Add($"{label}: RequiresAlso names an unknown privilege.");
+        if (privileges.HasFlag(Privilege.Create)) _problems.Add($"{label}: RequiresAlso is about existing rows, and Create is about new ones.");
     }
 
     private static FrozenSet<string> Set(IEnumerable<string> names) => names.Where(name => name is not null).ToFrozenSet(StringComparer.Ordinal);
@@ -493,13 +505,16 @@ internal sealed partial class RegistrationsBuilder
         else if (draft.Table is null && string.IsNullOrWhiteSpace(draft.Reason)) _problems.Add($"{label}: WithoutRecord needs a reason.");
         if (draft.Table is not null) Table(label, draft.Table, "table");
         var target = draft.Table is null ? TargetKind.None : TargetKind.Record;
+        if (draft.Also is not null && draft.Table is null) _problems.Add($"{label}: RequiresAlso needs OnRecord, because it asks about a row.");
+        else Also(label, draft.Also, target);
         if (draft.Rule is null) return null;
         RuleFits(label, draft.Rule, target, draft.Table);
         return new ScopeDefinition
         {
             Name = draft.Name,
             Presence = draft.Presence,
-            Data = new DataRules { Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, Named = draft.Table is null ? Privilege.None : Privilege.Read },
+            AnnouncesPresence = draft.AnnouncesPresence,
+            Data = new DataRules { Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, Named = draft.Table is null ? Privilege.None : Privilege.Read, Also = draft.Also ?? Privilege.None },
             Sites = sites,
             SharedWith = OtherSites(label, draft.SharedWith, sites),
         };

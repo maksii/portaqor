@@ -12,6 +12,9 @@ internal sealed class ScopeDefinition
 {
     public PresenceMode Presence { get; init; }
 
+    /// <summary>Followers are told when a contact joins or leaves a key. Never without <see cref="Presence"/>.</summary>
+    public bool AnnouncesPresence { get; init; }
+
     public required string Name { get; init; }
 
     /// <summary>With a table the key is the ID of a row, checked with Read.</summary>

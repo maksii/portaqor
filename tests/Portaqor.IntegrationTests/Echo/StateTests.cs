@@ -68,6 +68,7 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
             () => state.SetAsync("presence", _key, "ada", new Presence("x"), Token),
             () => state.TrySetAsync("presence", _key, "ada", new Presence("x"), Token),
             () => state.RemoveAsync("presence", _key, "system", Token),
+            () => state.ClearAsync("presence", _key, Token),
         })
         {
             Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(act)).Code);
@@ -93,6 +94,7 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
             () => call.State.SetAsync("presence", _key, "ada", new Presence("x"), Token),
             () => call.State.TrySetAsync("presence", _key, "ada", new Presence("x"), Token),
             () => call.State.RemoveAsync("presence", _key, "ada", Token),
+            () => call.State.ClearAsync("presence", _key, Token),
         })
         {
             await Assert.ThrowsAnyAsync<Exception>(act);
@@ -100,6 +102,30 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
 
         Assert.Equal("here", Assert.Single(await call.State.GetAsync<Presence>("presence", _key, Token)).Value.Status);
         Assert.Equal(1L, await World.ScalarAsync($"SELECT count(*) FROM portaqor.event WHERE topic LIKE '%{_key}'"));
+    }
+
+    [Fact]
+    public async Task Clearing_a_state_removes_every_entry_with_one_event_and_an_empty_one_tells_nothing()
+    {
+        var state = World.Call(_contact).State;
+        for (var i = 0; i < 10; i++) await state.SetAsync("presence", _key, $"entry-{i}", new Presence("here"), Token);
+        await state.SetAsync("brief", _key, "other-state", new Greeting("stays"), Token);
+        await state.SetAsync("presence", $"{_key}-other", "other-key", new Presence("stays"), Token);
+        await using var there = await World.OpenAsync(Guid.CreateVersion7(), [new { name = "topic", key = _key }], on: fixture.Second);
+        // The stream can begin before the events of the entries. This one is behind them.
+        await World.ChangeAsync(_key);
+        await there.UntilAsync("changed");
+        var before = there.Events.Count;
+
+        await state.ClearAsync("presence", _key, Token);
+        await state.ClearAsync("presence", _key, Token);
+        await World.ChangeAsync(_key);
+
+        await there.UntilAsync(() => there.Events.Count(received => received.Event == "changed") == 2, "the marker");
+        Assert.Equal([Announced, $$"""changed {"scope":"topic","key":"{{_key}}"}"""], there.Events.Skip(before).Select(received => received.ToString()));
+        Assert.Empty(await state.GetAsync<Presence>("presence", _key, Token));
+        Assert.Single(await state.GetAsync<Greeting>("brief", _key, Token));
+        Assert.Single(await state.GetAsync<Presence>("presence", $"{_key}-other", Token));
     }
 
     [Fact]

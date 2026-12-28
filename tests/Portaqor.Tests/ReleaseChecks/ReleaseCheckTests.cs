@@ -576,7 +576,7 @@ public sealed class ReleaseCheckTests : IDisposable
         Assert.Equal("[contract](https://github.com/example/thing/blob/v1.2.3/docs/contracts.md#errors)", client);
         Assert.Contains("[Tutorial](https://github.com/example/thing/blob/v1.2.3/docs/guides/tutorial.md)", packed, StringComparison.Ordinal);
         Assert.Contains("![mark](https://raw.githubusercontent.com/example/thing/v1.2.3/docs/images/mark.svg)", packed, StringComparison.Ordinal);
-        Assert.Contains("<img src=\"https://raw.githubusercontent.com/example/thing/v1.2.3/docs/images/mark.svg\">", packed, StringComparison.Ordinal);
+        Assert.Contains("mark.svg) [MIT](https://github.com/example/thing/blob/v1.2.3/LICENSE)", packed, StringComparison.Ordinal);
         Assert.Contains("[ref]: https://github.com/example/thing/blob/v1.2.3/docs/README.md", packed, StringComparison.Ordinal);
         Assert.Contains("<a href=\"/SignIn\">", packed, StringComparison.Ordinal);
         Assert.Contains("`<script src=\"...\">`", packed, StringComparison.Ordinal);
@@ -589,6 +589,42 @@ public sealed class ReleaseCheckTests : IDisposable
         var report = new Report();
         Packages.CheckPackage(Package("dead.nupkg", expected.ToJsonString(), readme: "[Tutorial](docs/guides/tutorial.md)"), "Thing", expected, "abc123", report);
         Assert.Contains("docs/guides/tutorial.md", Assert.Single(report.Problems), StringComparison.Ordinal);
+    }
+
+    /// <summary>NuGet.org shows HTML as text, so the page of the package would begin with the source of an image.</summary>
+    [Fact]
+    public void A_packed_readme_has_no_html_and_html_fails_the_package_check()
+    {
+        const string repository = "https://github.com/example/thing";
+        const string readme = """
+            # <img src="docs/images/mark.svg" width="32" align="absmiddle" alt=""> Thing
+
+            Version <!--version-->1.0.0<!--/--> is <b>new</b>, see <https://example.com/a> and `<script src="...">`.
+
+            ```html
+            <p id="message"></p>
+            ```
+            """;
+
+        var packed = Packages.PackedReadme(readme, "", repository, "v1.0.0");
+
+        Assert.StartsWith("# Thing\n", packed.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+        Assert.Contains("Version 1.0.0 is new, see <https://example.com/a> and `<script src=\"...\">`.", packed, StringComparison.Ordinal);
+        Assert.Contains("<p id=\"message\"></p>", packed, StringComparison.Ordinal);
+        Assert.Empty(Packages.Html(packed));
+
+        // The files that the two registries show.
+        foreach (var folder in new[] { "", "src/Portaqor.Admin", "src/client" })
+        {
+            var text = Packages.PackedReadme(File.ReadAllText(Path.Combine(Repository.Root, folder, "README.md")), folder, repository, "v1.0.0");
+            Assert.Empty(Packages.Html(text));
+            Assert.Matches("^# [A-Za-z]", text);
+        }
+
+        var expected = Sbom.Document(Sbom.Component("library", "Thing", "1.0.0", "pkg:nuget/Thing@1.0.0", "MIT", null), []);
+        var report = new Report();
+        Packages.CheckPackage(Package("html.nupkg", expected.ToJsonString(), readme: "# <img src=\"https://example.com/mark.svg\"> Thing"), "Thing", expected, "abc123", report);
+        Assert.Contains("<img", Assert.Single(report.Problems), StringComparison.Ordinal);
     }
 
     private string Folder(string relative) => Path.Combine(_folder, relative);

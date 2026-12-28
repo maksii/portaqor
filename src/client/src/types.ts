@@ -175,10 +175,18 @@ export interface FollowHandlers {
   onChanged?: (change: Change) => void;
   /** Temporary shared state has changed. */
   onState?: (change: StateChange) => void;
+  /**
+   * Somebody has joined or left a scope that announces presence. Read who is there with an operation. Several changes
+   * within about a second can arrive as one.
+   */
+  onPresence?: (change: Change) => void;
   /** Return a promise for asynchronous handling. Only successful OneActiveTab deliveries are acknowledged. */
   onMessage?: (message: Message) => void;
-  /** The way in which updates arrive has changed. */
-  onMode?: (mode: LiveMode) => void;
+  /**
+   * The way in which updates arrive has changed. `connecting` is told once per outage, also when the first attempt
+   * fails, with the error when a request failed. The client keeps trying, and `onReady` or `onReset` follows the recovery.
+   */
+  onMode?: (mode: LiveMode, error?: PortaqorError) => void;
   /** These topics are not or no longer allowed. The others are still followed. */
   onRefused?: (topics: RefusedTopic[]) => void;
   /** Following has ended for good, for example because the user has signed out. Not called after `close`. */

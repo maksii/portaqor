@@ -12,9 +12,29 @@ namespace Portaqor.Echo;
 
 internal readonly record struct Viewer(string Environment, string Site, string Scope, string Key, Guid Contact);
 
+/// <summary>How long a contact counts for a key.</summary>
+/// <param name="Until">By the clock of <see cref="TimeProvider.GetTimestamp"/>. 0 ends it at once.</param>
+/// <param name="IsOpen">False when no page has the key open any more, and the time only waits for one that comes back.</param>
+internal readonly record struct Lease(long Until, bool IsOpen)
+{
+    public Lease With(Lease other) => new(Math.Max(Until, other.Until), IsOpen || other.IsOpen);
+}
+
 internal sealed partial class LiveStreams
 {
     private static readonly TimeSpan PollLifetime = TimeSpan.FromSeconds(15);
+
+    // A scope that announces changes keeps a contact for these times, because a page that comes back within them has never been away. Whoever reads the
+    // count meanwhile must get the one that was announced, so the lease itself waits.
+
+    /// <summary>A page that follows something else opens its stream again at once. The end of a closed tab must be told within 2 seconds.</summary>
+    private static readonly TimeSpan Closing = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>After the ordinary end of a stream the page waits up to a second before the next one.</summary>
+    private static readonly TimeSpan Renewing = TimeSpan.FromSeconds(3);
+
+    /// <summary>After the end of an instance the page waits up to 5 seconds before it goes to another one.</summary>
+    public static readonly TimeSpan Moving = TimeSpan.FromSeconds(8);
 
     private sealed class Polls
     {
@@ -27,7 +47,7 @@ internal sealed partial class LiveStreams
     }
 
     private readonly Dictionary<(SiteRuntime Site, Guid Contact), Polls> _polls = [];
-    private Dictionary<Viewer, long> _pending = [];
+    private Dictionary<Viewer, Lease> _pending = [];
     private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _saved = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -59,7 +79,7 @@ internal sealed partial class LiveStreams
                 _polls.Add(owner, polls = new Polls());
             }
 
-            Dictionary<Viewer, long>? changed = null;
+            Dictionary<Viewer, Lease>? changed = null;
             var stale = polls.RefusedAt >= askedAt;
             if (!active && !stale) polls.RefusedAt = askedAt;
             foreach (var row in polls.Grants)
@@ -68,7 +88,7 @@ internal sealed partial class LiveStreams
                 else if (!active && row.Value.CheckedAt <= askedAt)
                 {
                     polls.Grants.Remove(row.Key);
-                    (changed ??= [])[row.Key] = 0;
+                    (changed ??= [])[row.Key] = default;
                 }
             }
 
@@ -90,7 +110,7 @@ internal sealed partial class LiveStreams
                     if (!polls.Grants.Remove(viewer)) continue;
                 }
 
-                (changed ??= [])[viewer] = 0;
+                (changed ??= [])[viewer] = default;
             }
 
             if (changed is null) return null;
@@ -119,41 +139,53 @@ internal sealed partial class LiveStreams
     /// Under the stream lock. Only this contact's tabs need to be inspected. Every tab with a current grant can extend
     /// the lease, but neither a closed tab nor a held contact or scope may keep it alive.
     /// </summary>
-    private void PresenceChanged(Receiver receiver, LiveStream? removed = null, Dictionary<Viewer, long>? current = null)
+    private void PresenceChanged(Receiver receiver, LiveStream? removed = null, Dictionary<Viewer, Lease>? current = null)
     {
         if (receiver.Originator.ContactId is not { } contact) return;
-        if (removed is not null) Include(removed, 0);
+        if (removed is not null) Include(removed);
         foreach (var stream in receiver.Streams)
-        {
-            if (stream.PresenceReady is null) continue;
-            var until = !stream.HasEnded && stream.Topics.Any(topic => topic.Question == Question.AboutContact && topic.HeldFrom is null)
-                ? Math.Min(stream.EndsAt, stream.CheckedAt + Ticks(MostAge)) : 0;
-            Include(stream, until);
-        }
+            if (stream.PresenceReady is not null) Include(stream);
 
         if (current is null) return;
         var polls = _polls.GetValueOrDefault((receiver.Site, contact));
-        foreach (var row in current) QueuePresence(row.Key, Math.Max(row.Value, polls?.Grants.GetValueOrDefault(row.Key).Until ?? 0));
+        foreach (var row in current)
+        {
+            var polled = polls?.Grants.GetValueOrDefault(row.Key).Until ?? 0;
+            QueuePresence(row.Key, row.Value.With(new Lease(polled, polled > 0)));
+        }
+
         _wake.TrySetResult();
 
-        void Include(LiveStream stream, long until)
+        void Include(LiveStream stream)
         {
             var site = receiver.Site;
+            var isKnown = stream.Topics.Any(topic => topic.Question == Question.AboutContact && topic.HeldFrom is null);
             current ??= [];
             foreach (var topic in stream.Topics)
             {
                 if (!IsTracked(topic)) continue;
                 var viewer = new Viewer(site.Environment.Name, site.Name, topic.Question.Scope!.Name, topic.Question.Key.Value, contact);
-                current[viewer] = Math.Max(topic.HeldFrom is null ? until : 0, current.GetValueOrDefault(viewer));
+                var lease = isKnown && topic.HeldFrom is null ? LeaseOf(stream, stream == removed, topic.Question.Scope.AnnouncesPresence) : default;
+                current[viewer] = lease.With(current.GetValueOrDefault(viewer));
             }
         }
     }
 
+    private Lease LeaseOf(LiveStream stream, bool isRemoved, bool isAnnounced)
+    {
+        var isOpen = !isRemoved && !stream.HasEnded;
+        if (!isAnnounced) return isOpen ? new(Math.Min(stream.EndsAt, stream.CheckedAt + Ticks(MostAge)), IsOpen: true) : default;
+        if (isOpen) return new(Math.Min(stream.EndsAt + Ticks(Renewing), stream.CheckedAt + Ticks(MostAge)), IsOpen: true);
+        if (stream.EndedBy == Frame.EndOfPermission) return default;
+        var wait = stream.EndedBy == Frame.EndOfTime ? Renewing : stream.EndedBy == Frame.EndForRestart ? Moving : Closing;
+        return new(time.GetTimestamp() + Ticks(wait), IsOpen: false);
+    }
+
     // A long outage must not accumulate unbounded keys from disconnected pages. Dropped grants refresh on the next check.
-    private void QueuePresence(Viewer viewer, long until)
+    private void QueuePresence(Viewer viewer, Lease lease)
     {
         if (_pending.Count < (long)Limits.StreamsPerInstance * Limits.TopicsPerStream || _pending.ContainsKey(viewer))
-            _pending[viewer] = until;
+            _pending[viewer] = lease;
     }
 
     public Task WaitForPresenceAsync(CancellationToken cancellationToken)
@@ -161,7 +193,7 @@ internal sealed partial class LiveStreams
         lock (_lock) return _wake.Task.WaitAsync(cancellationToken);
     }
 
-    public (Dictionary<Viewer, long> Rows, TaskCompletionSource Saved) TakePresence()
+    public (Dictionary<Viewer, Lease> Rows, TaskCompletionSource Saved) TakePresence()
     {
         lock (_lock)
         {
@@ -173,7 +205,7 @@ internal sealed partial class LiveStreams
         }
     }
 
-    public void RetryPresence(Dictionary<Viewer, long> rows)
+    public void RetryPresence(Dictionary<Viewer, Lease> rows)
     {
         lock (_lock)
         {
@@ -186,7 +218,7 @@ internal sealed partial class LiveStreams
 
 /// <summary>Publish only changed grants, outside the stream lock. An instance never removes another instance's lease.</summary>
 internal sealed partial class PresenceWriter(
-    LiveStreams streams, Registrations registrations, PortaqorSettings settings, IDatabase database, IInstance instance, TimeProvider time,
+    LiveStreams streams, Registrations registrations, PortaqorSettings settings, IDatabase database, IInstance instance, IChangeSignal signal, TimeProvider time,
     ILogger<PresenceWriter> logger, IRedactor redactor) : BackgroundService
 {
     private const string Save = """
@@ -203,22 +235,84 @@ internal sealed partial class PresenceWriter(
         ON CONFLICT (environment, site, scope, scope_key, contact_id, instance_id) DO UPDATE SET expires_at = excluded.expires_at
         """;
 
+    /// <summary>
+    /// For scopes that announce changes. An event is written for a key when a contact comes without a lease anywhere, or loses the last one, and once for
+    /// all contacts of the statement. Under <see cref="Lock"/>, or two instances could each see the lease of the other and stay silent.
+    /// </summary>
+    private const string Announce = """
+        WITH changes AS (
+            SELECT * FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::uuid[], $7::interval[], $8::boolean[])
+                c(environment, site, scope, scope_key, contact_id, remaining, is_open)
+        ), gone AS (
+            DELETE FROM portaqor.live_presence p USING changes c
+             WHERE p.instance_id = $1 AND c.remaining <= interval '0'
+               AND (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (c.environment, c.site, c.scope, c.scope_key, c.contact_id)
+         RETURNING p.environment, p.site, p.scope, p.scope_key, p.contact_id
+        ), saved AS (
+            INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, expires_at)
+            SELECT environment, site, scope, scope_key, contact_id, $1, now() + remaining FROM changes c
+             WHERE remaining > interval '0' AND (is_open OR EXISTS (
+                SELECT 1 FROM portaqor.live_presence p
+                 WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id, p.instance_id) = (c.environment, c.site, c.scope, c.scope_key, c.contact_id, $1)
+                   AND p.expires_at > now()))
+            ON CONFLICT (environment, site, scope, scope_key, contact_id, instance_id) DO UPDATE SET expires_at = excluded.expires_at
+            RETURNING environment, site, scope, scope_key, contact_id
+        ), changed AS (
+            SELECT s.environment, s.site, s.scope, s.scope_key FROM saved s
+             WHERE NOT EXISTS (
+                SELECT 1 FROM portaqor.live_presence p
+                 WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (s.environment, s.site, s.scope, s.scope_key, s.contact_id)
+                   AND p.expires_at > now())
+            UNION
+            SELECT g.environment, g.site, g.scope, g.scope_key FROM gone g
+             WHERE NOT EXISTS (
+                SELECT 1 FROM portaqor.live_presence p
+                 WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (g.environment, g.site, g.scope, g.scope_key, g.contact_id)
+                   AND p.instance_id <> $1 AND p.expires_at > now())
+        )
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject)
+        SELECT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope FROM changed
+        """;
+
+    // Announced contacts have a moment to appear on another instance. Its sweep, or the one of the next start, tells who did not.
+    private const string Leave = """
+        WITH kept AS (
+            UPDATE portaqor.live_presence SET expires_at = now() + $3 WHERE instance_id = $1 AND scope = ANY ($2) AND expires_at > now()
+        )
+        DELETE FROM portaqor.live_presence WHERE instance_id = $1 AND scope <> ALL ($2)
+        """;
+
+    /// <summary>For everything that decides whether a lease was the first or the last one. The task <see cref="PresenceSweep"/> has the number.</summary>
+    public const int Lock = 27;
+
+    /// <summary>After an event. When everybody comes back at once, each event makes all pages of a key read, so an instance sends two in a second at most.</summary>
+    private static readonly TimeSpan PauseAfterEvent = TimeSpan.FromMilliseconds(500);
+
+    public static NpgsqlBatchCommand TakeLock() =>
+        new($"SELECT pg_advisory_xact_lock({AdvisoryLocks.Space}, $1)") { Parameters = { new NpgsqlParameter<int> { TypedValue = Lock } } };
+
+    private readonly string[] _announcing = [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesPresence).Select(scope => scope.Name)];
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!settings.Workers.Api || registrations.Scopes.Values.All(scope => scope.Presence == PresenceMode.Off)) return;
         var touched = false;
         var failed = false;
+        var announced = false;
         try
         {
             while (true)
             {
                 await streams.WaitForPresenceAsync(stoppingToken);
-                await Task.Delay(failed ? TimeSpan.FromSeconds(1) : TimeSpan.FromMilliseconds(20), time, stoppingToken);
+                await Task.Delay(failed ? TimeSpan.FromSeconds(1) : announced ? PauseAfterEvent : TimeSpan.FromMilliseconds(20), time, stoppingToken);
                 var (rows, saved) = streams.TakePresence();
                 try
                 {
                     touched = true;
-                    foreach (var group in rows.Chunk(1000)) await WriteAsync(group, stoppingToken);
+                    announced = false;
+                    foreach (var kind in rows.GroupBy(row => _announcing.Contains(row.Key.Scope)))
+                        foreach (var group in kind.Chunk(1000)) announced |= await WriteAsync(group, kind.Key, stoppingToken);
+                    if (announced) signal.Ring(Hints.Event);
                     failed = false;
                 }
                 catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
@@ -241,9 +335,9 @@ internal sealed partial class PresenceWriter(
                 try
                 {
                     await using var connection = await database.OpenAsync(limit.Token);
-                    await using var command = new NpgsqlCommand("DELETE FROM portaqor.live_presence WHERE instance_id = $1", connection)
+                    await using var command = new NpgsqlCommand(Leave, connection)
                     {
-                        Parameters = { Parameters.Id(instance.Id) },
+                        Parameters = { Parameters.Id(instance.Id), Parameters.Texts(_announcing), Parameters.Time(LiveStreams.Moving) },
                     };
                     await command.ExecuteNonQueryAsync(limit.Token);
                 }
@@ -255,11 +349,15 @@ internal sealed partial class PresenceWriter(
         }
     }
 
-    private async Task WriteAsync(KeyValuePair<Viewer, long>[] group, CancellationToken cancellationToken)
+    /// <summary>True when it has written an event.</summary>
+    private async Task<bool> WriteAsync(KeyValuePair<Viewer, Lease>[] group, bool isAnnounced, CancellationToken cancellationToken)
     {
         await using var connection = await database.OpenAsync(cancellationToken);
         var now = time.GetTimestamp();
-        await using var command = new NpgsqlCommand(Save, connection)
+        // One transaction and one round trip, so a slow instance does not hold the lock.
+        await using var batch = new NpgsqlBatch(connection);
+        if (isAnnounced) batch.BatchCommands.Add(TakeLock());
+        var command = new NpgsqlBatchCommand(isAnnounced ? Announce : Save)
         {
             Parameters =
             {
@@ -269,10 +367,13 @@ internal sealed partial class PresenceWriter(
                 Parameters.Texts([.. group.Select(row => row.Key.Scope)]),
                 Parameters.Texts([.. group.Select(row => row.Key.Key)]),
                 new NpgsqlParameter<Guid[]> { TypedValue = [.. group.Select(row => row.Key.Contact)] },
-                new NpgsqlParameter<TimeSpan[]> { TypedValue = [.. group.Select(row => row.Value > now ? time.GetElapsedTime(now, row.Value) : TimeSpan.Zero)] },
+                new NpgsqlParameter<TimeSpan[]> { TypedValue = [.. group.Select(row => row.Value.Until > now ? time.GetElapsedTime(now, row.Value.Until) : TimeSpan.Zero)] },
             },
         };
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        if (isAnnounced) command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [.. group.Select(row => row.Value.IsOpen)] });
+        batch.BatchCommands.Add(command);
+        await batch.ExecuteNonQueryAsync(cancellationToken);
+        return isAnnounced && command.RecordsAffected > 0;
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Presence could not be updated. Leases expire automatically. {Error}")]

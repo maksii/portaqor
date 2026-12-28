@@ -58,7 +58,7 @@ Neither command searches for mentions in another person's job or covers Datavers
 | Incoming events | The declared fields of the body |
 | Webhooks, shared state, page events | Your messages and values, contact IDs, targeted web roles |
 | Notifications and receipts | Message, sender, site, scope and key, selected roles and contacts, exclusions and claim or acknowledgement details. Kept for 24 hours by default, including after acknowledgement |
-| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID and expiry. A grant lasts at most 30 seconds. Expired records are swept in batches every 10 seconds |
+| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID and expiry. A grant lasts at most 30 seconds. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
 | Temporary files | The file, at most 24 hours |
 | Staff sessions | Name and Entra object ID of staff |
 

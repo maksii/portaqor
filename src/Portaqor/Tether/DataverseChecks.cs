@@ -61,8 +61,7 @@ internal sealed class NamesCheck(ITableCatalog catalog, Registrations registrati
         var mistakes = new List<string>();
         var unknown = new SortedSet<string>(StringComparer.Ordinal);
         var registered = RuleOnRows.Registered(registrations, environment).Select(entry => entry.Data).ToList();
-        // All tables side by side, because each one is a request.
-        await Task.WhenAll(registered.SelectMany(TablesOf).Distinct(StringComparer.Ordinal).Select(name => catalog.FindAsync(environment, name, cancellationToken).AsTask()));
+        await catalog.WarmAsync(environment, registered.SelectMany(TablesOf), cancellationToken);
         foreach (var data in registered.Where(data => data.Table is not null)) await CheckAsync(data);
         foreach (var files in registrations.Files.Values.Where(files => registered.Any(data => files.Notes.Values.Contains(data))))
         {

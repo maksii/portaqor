@@ -82,15 +82,6 @@ internal sealed class AnyRule(IReadOnlyList<Rule> parts) : Rule
     public override string ToString() => $"any({string.Join(", ", Parts)})";
 }
 
-internal enum AccessAnswerKind
-{
-    Deny,
-    Allow,
-    AllowOnly,
-    AllowAll,
-    FollowRule,
-}
-
 /// <summary>What an evaluator is asked about.</summary>
 internal sealed record QuestionTarget(
     string? Table = null,

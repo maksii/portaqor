@@ -236,7 +236,26 @@ public class AccessQuestion
     public virtual IDataverse AsApplication(string reason) => Call.AsApplication(reason);
 }
 
-/// <summary>Answer of an <see cref="IAccessEvaluator"/>.</summary>
+/// <summary>Which answer an <see cref="AccessAnswer"/> is.</summary>
+public enum AccessAnswerKind
+{
+    /// <summary><see cref="AccessAnswer.Deny"/>.</summary>
+    Deny = 0,
+
+    /// <summary><see cref="AccessAnswer.Allow"/>.</summary>
+    Allow = 1,
+
+    /// <summary><see cref="AccessAnswer.AllowOnly"/>.</summary>
+    AllowOnly = 2,
+
+    /// <summary><see cref="AccessAnswer.AllowAll"/>.</summary>
+    AllowAll = 3,
+
+    /// <summary><see cref="AccessAnswer.FollowRule"/>.</summary>
+    FollowRule = 4,
+}
+
+/// <summary>Answer of an <see cref="IAccessEvaluator"/>. Its properties are for tests of an evaluator.</summary>
 public sealed class AccessAnswer
 {
     private AccessAnswer(AccessAnswerKind kind, IReadOnlyCollection<Guid> recordIds, string? reason)
@@ -246,11 +265,14 @@ public sealed class AccessAnswer
         Reason = reason;
     }
 
-    internal AccessAnswerKind Kind { get; }
+    /// <summary>Which of the answers this is.</summary>
+    public AccessAnswerKind Kind { get; }
 
-    internal IReadOnlyCollection<Guid> RecordIds { get; }
+    /// <summary>The rows of <see cref="AllowOnly"/>, else empty.</summary>
+    public IReadOnlyCollection<Guid> RecordIds { get; }
 
-    internal string? Reason { get; }
+    /// <summary>The reason of <see cref="Deny"/>, else null. Only for logs and tests: never send it to the page.</summary>
+    public string? Reason { get; }
 
     /// <summary>
     /// Allows the known row, the new row, or something without a row. For a list, and for a record the evaluator must find, this

@@ -51,6 +51,9 @@ internal sealed class LiveStream
 
     public bool HasEnded => _hasEnded;
 
+    /// <summary>What the server told the page at the end. Null while the stream is open, and when the page or the connection ended it.</summary>
+    public Frame? EndedBy { get; private set; }
+
     /// <summary>First presence publication for an opted-in form. Other streams never wait for the writer.</summary>
     public Task? PresenceReady { get; set; }
 
@@ -74,6 +77,7 @@ internal sealed class LiveStream
     public bool TryEnd(Frame reason)
     {
         if (_hasEnded) return true;
+        EndedBy = reason;
         var added = _items.Writer.TryWrite(reason);
         Close();
         return added;

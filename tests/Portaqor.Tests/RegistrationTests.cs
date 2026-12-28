@@ -188,6 +188,19 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_further_privilege_is_asked_and_gives_the_handler_nothing()
+    {
+        var operation = TestModel.Valid(p => Case(p, Privilege.Read).ReadOnly().RequiresAlso(Privilege.Write).Handle(NothingFor)).Operations.Values.Single();
+        Assert.Equal((true, Privilege.Read, Privilege.Write, Privilege.Read | Privilege.Write), (operation.ReadOnly, operation.Data.Named, operation.Data.Also, operation.Data.Required));
+
+        Assert.Contains("RequiresAlso", TestModel.OneProblem(p => Case(p, Privilege.Write).ReadOnly().Handle(NothingFor)), StringComparison.Ordinal);
+        Assert.Contains("RequiresAlso", TestModel.OneProblem(p => Case(p, Privilege.Read).RequiresAlso(Privilege.None).Handle(NothingFor)), StringComparison.Ordinal);
+        Assert.Contains("RequiresAlso", TestModel.OneProblem(p => Case(p, Privilege.Read).RequiresAlso(Privilege.Create).Handle(NothingFor)), StringComparison.Ordinal);
+        Assert.Contains("Privilege.Write", TestModel.OneProblem(p => Case(p, Privilege.Read).RequiresAlso(Privilege.Write).Writes("smp_title").Handle(NothingFor)), StringComparison.Ordinal);
+        Assert.Contains("RequiresAlso", TestModel.OneProblem(p => p.Scope("s").WithoutRecord("r").Allow(Rule.SignedIn()).RequiresAlso(Privilege.Write)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_stamped_column_is_no_lookup_and_no_parent()
     {
         static void Stamp(PortaqorBuilder p) => p.StampOriginator("smp_case", onCreate: "smp_requestedby");

@@ -49,6 +49,7 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
             }
         }
 
+        if (isReadable) await review.WarmAsync(environment, TimeSpan.FromMinutes(1), cancellationToken);
         foreach (var mistake in await review.MistakesAsync(environment, cancellationToken)) report.Error(mistake);
         if (!isReadable) return;
         foreach (var change in await review.AccessChangesAsync(environment, TimeSpan.FromMinutes(1), cancellationToken)) report.Error(change);

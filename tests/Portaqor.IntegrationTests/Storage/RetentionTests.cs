@@ -23,7 +23,7 @@ public sealed class RetentionTests(PostgresFixture postgres)
             ["webhook_delivery"] = TimeSpan.FromDays(30), ["request_problem"] = TimeSpan.FromDays(30), ["log_entry"] = TimeSpan.FromDays(30),
             ["refusal_count"] = TimeSpan.FromDays(30), ["schedule_run"] = TimeSpan.FromDays(30), ["audit_entry"] = TimeSpan.FromDays(180),
             ["counter"] = TimeSpan.Zero, ["log_switch"] = TimeSpan.Zero, ["staff_session"] = TimeSpan.Zero, ["instance"] = TimeSpan.FromDays(1),
-            ["live_presence"] = TimeSpan.Zero,
+            ["live_presence"] = TimeSpan.FromMinutes(1),
         };
         Assert.Equal(defaults.Keys.Order(), TableRetention.Tables.Select(table => table.Name).Order());
 

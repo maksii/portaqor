@@ -41,8 +41,8 @@ With at least two instances, you can keep serving requests during a rolling upgr
    ```bash
    cd -P . &&
    git -C portaqor fetch --tags &&
-   git -C portaqor checkout v1.1.1 &&       # the release that you upgrade to
-   version=1.1.1-dev.g$(git -C portaqor rev-parse --short HEAD) &&
+   git -C portaqor checkout v1.1.2 &&       # the release that you upgrade to
+   version=1.1.2-dev.g$(git -C portaqor rev-parse --short HEAD) &&
    dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
    dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
    (cd portaqor/src/client && npm ci && npm run build) &&
@@ -72,7 +72,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
 4. Run `<new host> check`, then replace one instance at a time. Send traffic to a new one only when
    `/health/ready` returns 200. Verify a signed-in operation and check Overview for warnings. Confirm
    that workers recognize the queued job types and versions. Readiness alone cannot tell you whether
-   every Dataverse environment is available.
+   every Dataverse environment is available, so check that `/health/dependencies` returns 200 as well.
 
    Route staff traffic to updated hosts before using [job and schedule controls](operations.md#intervene-in-a-job).
    Refresh open staff pages before resuming webhook deliveries. The new page sends the environment

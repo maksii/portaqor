@@ -166,6 +166,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `ChangesAccess(columns)` | Required when a column or relationship you change affects access |
 | `DeletesChildRows()` | Needed when deleting the row also deletes other rows |
 | `ExpectsVersion(input => version)` | The call is a `conflict` when the row has changed since the page read this version. Null or empty skips the check. Use an input field marked `[Required]` to require a version |
+| `RequiresAlso(privileges)` | The caller also needs these rights on the row, or on every row of a list. The handler gets nothing from them. See [reading for editors](guides/permissions.md#read-only-for-people-who-may-write) |
 | `ReadOnly()` | The handler changes nothing and needs no idempotency key. Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
 | `OnSites(sites)` | Only on these sites. Default: all |
@@ -197,8 +198,8 @@ Inputs and results use camelCase JSON properties. Enums serialize as strings.
 - Declare every field. Using `object`, `JsonElement`, `JsonNode` or extension data prevents startup.
 - `None` as input or result is `{}`. `OutgoingFile` as result sends a file, always as a download.
 
-Throw an exception to reject a request. Use `InvalidField` for a message the page can show beside a field.
-Keep internal details out of that message. Other exception messages stay on the server.
+Throw an exception to reject a request. Use `InvalidField` for a message the page can show beside a field,
+or `InvalidFields` with a dictionary to report several fields at once. Keep internal details out of these messages. Other exception messages stay on the server.
 
 ```csharp
 p.Operation<ShipOrder, None>("order.ship")
@@ -342,6 +343,41 @@ public sealed class ContractSystem : IAccessEvaluator
 - `Input` is the validated input, `Changes` the new values. Name in `decidesBy` every column that the rule looks at.
 - A rule can be asked again, for a running job or a followed row.
 - When Dataverse or a service is not reachable, the page gets `unavailable`.
+
+#### Test an evaluator
+
+An answer shows its `Kind`, `RecordIds` and `Reason`, so a unit test can check a rule without a host. Build the rows
+that a rule or handler reads with `Row.Create`. Values are what Dataverse sends: a choice as its number, a
+date as text or `DateTimeOffset`.
+
+```csharp
+public sealed class RegionRule : IAccessEvaluator
+{
+    public Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken) =>
+        Task.FromResult(Decide(question.RecordId is { } id ? [id] : []));
+
+    public static AccessAnswer Decide(params Guid[] rows) =>
+        rows is [] ? AccessAnswer.Deny("No region.") : AccessAnswer.AllowOnly(rows);
+
+    public static bool IsOpen(Row row) => row.Get<int?>("statuscode") == 1;
+}
+
+public static class RegionRuleTests
+{
+    public static void Run()
+    {
+        var id = Guid.NewGuid();
+        var answer = RegionRule.Decide(id);
+        if (answer.Kind != AccessAnswerKind.AllowOnly || !answer.RecordIds.Contains(id)) throw new InvalidOperationException("One row expected.");
+        if (RegionRule.Decide() is not { Kind: AccessAnswerKind.Deny, Reason: "No region." }) throw new InvalidOperationException("A refusal expected.");
+
+        var row = Row.Create("smp_case", id, new Dictionary<string, object?> { ["statuscode"] = 1 });
+        if (!RegionRule.IsOpen(row)) throw new InvalidOperationException("An open case expected.");
+    }
+}
+```
+
+`PortaqorException.Fields` holds the messages of `InvalidField` and `InvalidFields` in the same way.
 
 ### Optional rule checks
 
@@ -922,7 +958,8 @@ public sealed record Editing(Guid? Contact);
 | `OnSites`, `SharedWith` | Where the scope exists, and other sites of the environment that also get its events |
 | `Message<T>(name, scopes)` | A message for these scopes. Omit scopes to address signed-in contacts or web roles across the site. Register each type once |
 | `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
-| `TrackPresence(includeContactIds: false)` | Opt a scope into distinct contact counts and discovery. Set the flag to true only if handlers need to list identities |
+| `RequiresAlso(privileges)` | A follower also needs these rights on the row, for example Write in a scope for editors |
+| `TrackPresence(includeContactIds: false, announceChanges: false)` | Opt a scope into distinct contact counts and discovery. Set the first flag only if handlers need to list identities. Set the second to [tell pages](guides/presence.md#keep-the-count-current) when a contact comes or leaves |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
 | `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |
 | `State<T>(name, scope, expiresAfter)` | Shared values that end by themselves after 1 second to 1 day |
@@ -941,6 +978,7 @@ public sealed record Editing(Guid? Contact);
 | `Live.Presence.ActiveAsync(scope, page)` | Lists active keys visible to the caller with a contact count for each |
 | `Live.Presence.ViewersAsync(scope, key, page)` | Lists contact IDs for an authorized key when identity tracking is explicitly enabled |
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
+| `State.ClearAsync` | Removes every entry of a key at once and sends one `state` event. An empty state sends none |
 | `State.TrySetAsync` | Sets an entry unless somebody else holds it. It informs people and does not protect data |
 
 A handler that runs for a contact reaches only keys that the scope's rule allows them. A message or value has at most
@@ -1549,8 +1587,8 @@ Use [separate probes](guides/operations.md#health) for restarts, traffic and dep
 | Address | Answer |
 | --- | --- |
 | `/health/live` | 200 while the process runs |
-| `/health/ready` | 503 until startup checks complete. If a Dataverse environment is unreachable, the host can report 200 after 90 seconds |
-| `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse counts as unavailable if either application user gets no response to `WhoAmI`. A throttling response still counts as a response. Use only for monitoring |
+| `/health/ready` | 503 until startup checks complete. With several Dataverse environments the host reports 200 after 90 seconds if at least one is checked. The others are named at `/health/dependencies` |
+| `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse counts as unavailable if either application user gets no response to `WhoAmI`. A throttling response still counts as a response. While startup checks are open, the answer is 503 with `"checks": "waiting"`, or `"checks.<environment>": "waiting"` for each unchecked environment if there are several. The entry disappears when the checks succeed. Use only for monitoring |
 
 ## HTTP API
 
@@ -1687,7 +1725,7 @@ Errors have the [problem format](https://www.rfc-editor.org/rfc/rfc9457.html), w
 | 500 | `failed` | Something went wrong in the handler |
 | 503 | `unavailable` | A dependency is unavailable or Dataverse is overloaded. When `Retry-After` is present, wait and resend the same request |
 
-Pages receive validation messages you expose with `InvalidField`. Other exception messages and Dataverse
+Pages receive validation messages you expose with `InvalidField` or `InvalidFields`. Other exception messages and Dataverse
 details stay out of the response. Staff can [trace the reference](guides/operations.md#logs-and-the-reference-number).
 
 An instance with no memory for another connection answers it with `503` and `Retry-After`, without CORS headers, and
@@ -1722,6 +1760,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | `job` | `id`, `state`, `version`, `percent`, `step` | A job has changed. Ignore an older `version` |
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
+| `presence` | `scope`, `key` | A contact came to the key or left it, in a scope that [announces this](guides/presence.md#keep-the-count-current). Read the count |
 | `message` | `type`, `scope`, `key`, `data` | A registered message. Contact messages and site broadcasts omit `scope` and `key` |
 | `notice` | `{}` | Check for [pending notifications](#claim-and-acknowledge-notifications). The hint contains no message or audience data |
 | `end` | `reason`: `time`, `permission` or `restart` | The stream ends. Open the next one with the last position |

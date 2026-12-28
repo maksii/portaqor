@@ -4,7 +4,7 @@ namespace Portaqor;
 public sealed record ActiveScope(string Key, int ContactCount);
 
 /// <summary>
-/// Approximate live presence on the call's site. Only scopes registered with <see cref="ScopeBuilder.TrackPresence"/> participate.
+/// Approximate live presence on the call's site. Only scopes registered with <see cref="ScopeBuilder.TrackPresence(bool, bool)"/> participate.
 /// A subscription signals interest. Never use these observations to decide access.
 /// </summary>
 public interface ILivePresence

@@ -844,3 +844,109 @@ test('the simulated stream is closed to further callbacks as soon as it ends', a
   assert.equal(stream.closed, true);
   follow.close();
 });
+
+test('an outage before the first connection is told once, with its reason, and the recovery as well', async () => {
+  let down = true;
+  fake.onOpen = () => (down ? problem(503, 'unavailable') : undefined) as never;
+  const errors: unknown[] = [];
+  const client = connect();
+  const { log } = record(client, { scopes }, {
+    onMode: (mode, error) => {
+      log.push(mode);
+      errors.push(error?.code);
+    },
+  });
+  await until(() => fake.callsTo('events').length >= 4);
+  assert.deepEqual(log, ['connecting']);
+  assert.deepEqual(errors, ['unavailable']);
+
+  // A component that mounts during the outage hears of it too.
+  const late = record(client, { scopes: other });
+  await until(() => late.log.length > 0);
+  const calls = fake.callsTo('events').length;
+  await until(() => fake.callsTo('events').length >= calls + 2);
+  assert.deepEqual(late.log, ['connecting']);
+  assert.deepEqual(log, ['connecting']);
+
+  down = false;
+  await until(() => log.includes('ready') && late.log.includes('ready'));
+  assert.deepEqual(log, ['connecting', 'live', 'ready']);
+  assert.deepEqual(late.log, ['connecting', 'live', 'ready']);
+  assert.deepEqual(errors, ['unavailable', undefined]);
+});
+
+test('a server that cannot be reached at all is an outage of the network', async () => {
+  let down = true;
+  fake.onOpen = () => (down ? { drop: true } : undefined) as never;
+  const modes: unknown[] = [];
+  connect().mount({ scopes }, { onMode: (mode, error) => modes.push([mode, error?.code]) });
+  await until(() => fake.callsTo('events').length >= 3);
+  assert.deepEqual(modes, [['connecting', 'network']]);
+  down = false;
+  await until(() => modes.length === 2);
+  assert.deepEqual(modes[1], ['live', undefined]);
+});
+
+test('each outage is told once, and the planned end of a stream is none', async () => {
+  times.healthy = 0;
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  for (let i = 2; i <= 4; i++) {
+    fake.lastStream.end('time');
+    await until(() => fake.streams.length === i);
+  }
+  await wait(30);
+  assert.ok(!log.includes('connecting'), log.join());
+
+  let down = true;
+  fake.onOpen = () => (down ? problem(503, 'unavailable') : undefined) as never;
+  for (let outage = 1; outage <= 2; outage++) {
+    down = true;
+    const calls = fake.callsTo('events').length;
+    fake.lastStream.drop();
+    await until(() => fake.callsTo('events').length >= calls + 3);
+    down = false;
+    await until(() => log.at(-1) === 'live');
+    assert.equal(log.filter(line => line === 'connecting').length, outage);
+  }
+});
+
+test('a page that follows again from its end is not told of a failure that is not its own', async () => {
+  fake.user = null;
+  const client = connect();
+  let next: ReturnType<typeof record> | undefined;
+  record(client, { scopes }, {
+    onEnd: () => {
+      fake.user = ada;
+      next ??= record(client);
+    },
+  });
+  await until(() => next?.log.includes('ready'));
+  assert.deepEqual(next?.log, ['live', 'ready']);
+});
+
+test('presence changes reach the followers of the key, and a mounted view once it is ready', async () => {
+  const client = connect();
+  const mine: unknown[] = [], others: unknown[] = [], seen: unknown[] = [];
+  const { log } = record(client, { scopes }, { onPresence: change => mine.push(change) });
+  record(client, { scopes: other }, { onPresence: change => others.push(change) });
+  client.mount({ scopes }, { onPresence: change => seen.push(change) });
+  await until(() => log.includes('ready'));
+  fake.lastStream.send('presence', { scope: 'case', key: ada }, '2');
+  fake.lastStream.send('presence', { scope: 'case' }, '3');
+  await until(() => seen.length === 1);
+  await wait(10);
+  assert.deepEqual(mine, [{ scope: 'case', key: ada }]);
+  assert.deepEqual(seen, mine);
+  assert.deepEqual(others, []);
+  assert.deepEqual(reported, []);
+});
+
+test('a page over the limit whose questions are refused as well is told', async () => {
+  times.poll = 10;
+  fake.onOpen = () => problem(429, 'limited');
+  const { log } = record(connect());
+  await until(() => log.length > 0);
+  await until(() => fake.callsTo('events').length >= 4);
+  assert.deepEqual(log, ['connecting']);
+});

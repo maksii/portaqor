@@ -127,6 +127,7 @@ internal sealed class Frame : StreamItem
 
                 return true;
             case EventKinds.Changed:
+            case EventKinds.Presence:
                 WriteScope(json, topic, fields);
                 return true;
             case EventKinds.State:

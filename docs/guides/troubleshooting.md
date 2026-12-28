@@ -20,7 +20,8 @@ Fix the reported errors and run it again.
 | System Administrator | An application user has too many rights | Give it only the [roles it needs](installation.md#4-dataverse) |
 | `has a private key` | A key file holds the private key | Remove it and [replace the certificate](certificate-replacement.md#the-portals-signing-certificate) |
 | `decides about access` | A column you write also controls access | Name it in `ChangesAccess`, if intended |
-| Not ready, or 503 after the start | PostgreSQL or Dataverse does not answer | Check the connection. The host retries automatically |
+| Not ready, or 503 after the start | PostgreSQL or Dataverse does not answer | Check the connection. The host retries automatically and logs `Startup checks are still open` with the reasons |
+| Ready, but one site answers `unavailable` | The checks of its Dataverse environment are open | Look for `checks.<environment>` at `/health/dependencies` |
 
 ## A page gets sign_in
 
@@ -96,6 +97,7 @@ recognize a duplicate.
 
 | Symptom | Cause | What to do |
 | --- | --- | --- |
+| Mode `connecting` | The service cannot be reached, or answers with an error | Read the second argument of [`onMode`](../../src/client/README.md#live-updates). The client keeps trying |
 | Mode `polling` | A proxy may buffer the stream | Turn buffering off |
 | Updates arrive late | A connection pooler | Set `Database:DirectConnectionString` |
 | Repeated `reset` with `delayed` | A long database transaction can hold up events | Check `portaqor.database.oldest_transaction` and [set time limits](installation.md#5-postgresql) |

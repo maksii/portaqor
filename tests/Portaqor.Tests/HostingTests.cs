@@ -89,6 +89,53 @@ public sealed class HostingTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
         time.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, """{"checks.other":"waiting"}"""), await DependenciesAsync(app));
+    }
+
+    [Fact]
+    public async Task An_instance_without_a_checked_environment_is_never_ready_and_says_so()
+    {
+        var (time, logs, works) = (new FakeTimeProvider(), new Lines(), false);
+        await using var app = Create([], services =>
+        {
+            services.AddSingleton<TimeProvider>(time);
+            services.AddLogging(logging => logging.AddProvider(logs));
+            services.AddSingleton<IDependencyHealth>(new Dependency("dataverse", () => true));
+            services.AddSingleton<IEnvironmentCheck>(new EnvironmentCheck(30, (report, _, _) =>
+            {
+                if (!Volatile.Read(ref works)) report.Waiting("The check did not end in time.");
+                return Task.CompletedTask;
+            }));
+        });
+        await app.StartAsync(Token);
+        for (var i = 0; i < 40; i++)
+        {
+            time.Advance(TimeSpan.FromSeconds(5));
+            await Task.Delay(5, Token);
+        }
+
+        // Every call would get 503, so an instance that took calls would only take the place of one that serves.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, """{"checks":"waiting","dataverse":"available"}"""), await DependenciesAsync(app));
+        // The notice is logged once, and each further round leaves its own line.
+        var rounds = logs.All.Where(line => line.StartsWith("Startup checks are still open", StringComparison.Ordinal)).ToList();
+        Assert.True(rounds.Count >= 3, $"{rounds.Count} rounds");
+        Assert.All(rounds, round => Assert.Contains("The check did not end in time.", round, StringComparison.Ordinal));
+
+        Volatile.Write(ref works, true);
+        await WaitAsync(() =>
+        {
+            time.Advance(TimeSpan.FromSeconds(5));
+            return app.Services.GetRequiredService<StartupState>().IsAllChecked;
+        });
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+        Assert.Equal((HttpStatusCode.OK, """{"dataverse":"available"}"""), await DependenciesAsync(app));
+    }
+
+    private static async Task<(HttpStatusCode, string)> DependenciesAsync(WebApplication app)
+    {
+        using var response = await app.GetTestClient().GetAsync(new Uri("/health/dependencies", UriKind.Relative), Token);
+        return (response.StatusCode, await response.Content.ReadAsStringAsync(Token));
     }
 
     [Fact]
@@ -386,6 +433,22 @@ public sealed class HostingTests
         public int Order => order;
 
         public Task CheckAsync(StartupReport report, EnvironmentRuntime environment, CancellationToken cancellationToken) => run(report, environment, cancellationToken);
+    }
+
+    /// <summary>Every logged message.</summary>
+    private sealed class Lines : ILoggerProvider, ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> All { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => All.Enqueue(formatter(state, exception));
+
+        public void Dispose() { }
     }
 
     private sealed class Dependency(string name, Func<bool> ask) : IDependencyHealth

@@ -109,18 +109,39 @@ internal sealed class BaselineCompiler(ITableCatalog catalog, RecordFilterParser
     public async ValueTask<IReadOnlyList<(string Table, string Name)>> SourcesAsync(SiteModel site, TablePermission permission, CancellationToken cancellationToken)
     {
         if (permission.Scope is PermissionScope.Custom) return [.. (permission.QueryColumns ?? []).Select(column => (permission.Table, column))];
-        var upper = permission.Scope switch
-        {
-            PermissionScope.Contact => "contact",
-            PermissionScope.Account => "account",
-            PermissionScope.Parent when permission.Parent is { } id => site.Permissions.GetValueOrDefault(id)?.Table,
-            _ => null,
-        };
-        if (upper is null || upper.Length == 0) return [];
+        if (Upper(site, permission) is not { } upper) return [];
         var environment = site.Site.Environment;
         return await catalog.FindAsync(environment, permission.Table, cancellationToken) is { } own && await catalog.FindAsync(environment, upper, cancellationToken) is { } up
             && Link(environment, own, up, permission.Relationship) is { } link ? [link.Source] : [];
     }
+
+    /// <summary>The two tables whose metadata <see cref="SourcesAsync"/> needs, or none.</summary>
+    public static IEnumerable<string> TablesOfSources(SiteModel site, TablePermission permission) => Upper(site, permission) is { } upper ? [permission.Table, upper] : [];
+
+    /// <summary>The tables of all chains that reach a table, for every role.</summary>
+    public static IEnumerable<string> TablesOfChains(SiteModel site, string table)
+    {
+        foreach (var leaf in site.On(table))
+        {
+            var seen = new HashSet<Guid>();
+            for (var current = leaf; current is { Counts: true } && seen.Count < MostLevels && seen.Add(current.Id);)
+            {
+                yield return current.Table;
+                if (Upper(site, current) is not { } upper) break;
+                yield return upper;
+                current = current is { Scope: PermissionScope.Parent, Parent: { } id } ? site.Permissions.GetValueOrDefault(id) : null;
+            }
+        }
+    }
+
+    /// <summary>The table that a relationship of this permission leads to, or null.</summary>
+    private static string? Upper(SiteModel site, TablePermission permission) => permission.Scope switch
+    {
+        PermissionScope.Contact => "contact",
+        PermissionScope.Account => "account",
+        PermissionScope.Parent when permission.Parent is { } id => site.Permissions.GetValueOrDefault(id)?.Table is { Length: > 0 } table ? table : null,
+        _ => null,
+    };
 
     /// <summary>Null when the relationship does not exist between the two tables.</summary>
     public TableLink? Link(EnvironmentRuntime environment, TableInfo own, TableInfo up, string? relationship)

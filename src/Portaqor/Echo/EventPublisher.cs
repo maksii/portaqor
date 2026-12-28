@@ -58,4 +58,7 @@ internal static class EventKinds
     public const string Self = "self";
     public const string Audience = "audience";
     public const string Notice = "notice";
+
+    /// <summary>Written only by the statements that change the leases of a scope that announces them.</summary>
+    public const string Presence = "presence";
 }

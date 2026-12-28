@@ -112,6 +112,13 @@ public interface ISharedState
 
     /// <summary>Removes an entry.</summary>
     Task RemoveAsync(string name, ScopeKey key, string entry, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Removes every entry of a key, whoever set it. Pages are told once for all of them, and not at all when there was none. This is part of the
+    /// same transaction as <see cref="RemoveAsync"/>.
+    /// </summary>
+    Task ClearAsync(string name, ScopeKey key, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This implementation cannot clear shared state.");
 }
 
 /// <summary>
@@ -255,8 +262,8 @@ public sealed class PortaqorException : Exception
     /// </summary>
     public string? PlugInMessage { get; internal init; }
 
-    /// <summary>Messages for the page by field, only for <see cref="ErrorCode.Invalid"/>.</summary>
-    internal IReadOnlyDictionary<string, string[]>? Fields { get; }
+    /// <summary>Messages for the page by field, only for <see cref="ErrorCode.Invalid"/>. Null when no field was named.</summary>
+    public IReadOnlyDictionary<string, string[]>? Fields { get; }
 
     /// <summary>When a repetition makes sense. Sent as <c>Retry-After</c>, and used as the delay of a job.</summary>
     internal TimeSpan? RetryAfter { get; init; }
@@ -270,10 +277,32 @@ public sealed class PortaqorException : Exception
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(field);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
-        return InvalidFields(new Dictionary<string, string[]> { [field] = [message] });
+        return Refuse(new Dictionary<string, string[]> { [field] = [message] });
     }
 
-    internal static PortaqorException InvalidFields(IReadOnlyDictionary<string, string[]> fields) => new(fields);
+    /// <summary>
+    /// Refuses the input as <see cref="ErrorCode.Invalid"/> because of several fields, so that the page can show all of them at once.
+    /// </summary>
+    /// <param name="fields">
+    /// The messages for the page by the name of the field as the page sends it. At least one field, and at least one message for each.
+    /// </param>
+    public static PortaqorException InvalidFields(IReadOnlyDictionary<string, string[]> fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        // A copy: the caller may go on collecting in the same dictionary.
+        var copy = new Dictionary<string, string[]>(fields.Count, StringComparer.Ordinal);
+        foreach (var (field, messages) in fields)
+        {
+            if (string.IsNullOrWhiteSpace(field)) throw new ArgumentException("Every field needs a name.", nameof(fields));
+            if (messages is null || messages.Length == 0 || messages.Any(string.IsNullOrWhiteSpace)) throw new ArgumentException($"The field '{field}' needs at least one message, and none may be empty.", nameof(fields));
+            if (!copy.TryAdd(field, [.. messages])) throw new ArgumentException($"The field '{field}' is named twice.", nameof(fields));
+        }
+
+        return copy.Count > 0 ? Refuse(copy) : throw new ArgumentException("Name at least one field.", nameof(fields));
+    }
+
+    /// <summary>For input that Portaqor itself has checked. The messages of an attribute of the consumer can be empty.</summary>
+    internal static PortaqorException Refuse(IReadOnlyDictionary<string, string[]> fields) => new(fields);
 }
 
 /// <summary>Fails a job without another attempt.</summary>

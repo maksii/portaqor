@@ -44,7 +44,7 @@ internal sealed record RuleOnRows(string Table, Rule Rule, DataRules Data, IRead
 /// Columns and relationships that decide about access, over all sites of an environment. Whoever may write one could move a
 /// row to where he has no rights, or give rights to somebody. Such a write needs <c>ChangesAccess</c>.
 /// </summary>
-internal sealed class AccessColumns(AccessFacts facts, BaselineCompiler baseline, Registrations registrations)
+internal sealed class AccessColumns(AccessFacts facts, BaselineCompiler baseline, ITableCatalog catalog, Registrations registrations)
 {
     /// <summary>
     /// Tables of the system that disappear with a row and that nobody misses. Notes and activities are not here: they are content.
@@ -72,6 +72,9 @@ internal sealed class AccessColumns(AccessFacts facts, BaselineCompiler baseline
             [("contact", "emailaddress1")] = "the sign-in of a contact",
             [("contact", "mobilephone")] = "the sign-in of a contact",
         };
+        // A portal can have permissions on more than a hundred tables, and each one alone is a request.
+        await catalog.WarmAsync(
+            environment, models.SelectMany(model => model.Permissions.Values.Where(permission => permission.Counts).SelectMany(permission => BaselineCompiler.TablesOfSources(model, permission))), cancellationToken);
         foreach (var model in models)
         {
             foreach (var permission in model.Permissions.Values.Where(permission => permission.Counts))

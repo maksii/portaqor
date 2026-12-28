@@ -11,7 +11,7 @@ namespace Portaqor.Echo;
 /// <summary>The answer about one topic, with its address when it is allowed.</summary>
 internal readonly record struct TopicAnswer(ScopeAnswer Answer, string? Address, string? Broadcast = null, string? Audience = null, string[]? Roles = null)
 {
-    // A broadcast follows exactly the same grant, hold, replay and revocation as the underlying permission.
+    // A broadcast, or the presence of a shared scope, follows exactly the same grant, hold, replay and revocation as the underlying permission.
     public string[] Addresses => (Broadcast, Audience) switch
     {
         (null, null) => [Address!],
@@ -97,7 +97,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
     private async Task<IEnumerable<TopicAnswer>> AskScopesAsync(CallState call, List<Question> questions, CancellationToken cancellationToken)
     {
         var answers = await access.DecideScopesAsync(call, [.. questions.Select(question => (question.Scope!, question.Key))], MaxAge, cancellationToken);
-        return questions.Zip(answers, (question, answer) => new TopicAnswer(answer, AddressOf(call.Site, question)));
+        return questions.Zip(answers, (question, answer) => new TopicAnswer(answer, AddressOf(call.Site, question), PresenceOf(call.Site, question)));
     }
 
     private async Task<IEnumerable<TopicAnswer>> AskContactAsync(CallState call, CancellationToken cancellationToken)
@@ -107,6 +107,9 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
             _broadcasts ? Topics.Broadcast(call.Site) : null, _audiences ? Topics.Audience(call.Site) : null,
             decision.IsAllowed && (_audiences || _audienceScopes.Count > 0) ? [.. decision.Authorization.Roles] : null)];
     }
+
+    private static string? PresenceOf(SiteRuntime site, Question question) =>
+        question.Scope is { AnnouncesPresence: true, SharedWith.Count: > 0 } scope ? Topics.Presence(site, scope.Name, question.Key) : null;
 
     private static string AddressOf(SiteRuntime site, Question question) =>
         Topics.Scope(site, question.Scope!.SharedWith.Count > 0, question.Scope.Name, question.Key);

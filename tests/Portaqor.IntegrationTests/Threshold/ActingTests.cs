@@ -65,6 +65,29 @@ public sealed class ActingTests : IAsyncLifetime
         Assert.Null(await _world.UpdateAsync(Change with { Rule = rule }, contact, row, new { smp_title = "changed" }, site));
     }
 
+    /// <summary>Dataverse filters a list by what the user may read, so a list of what the contact may change needs the filter of Portaqor.</summary>
+    [Fact]
+    public async Task A_list_that_needs_more_than_read_holds_only_the_rows_with_that_right()
+    {
+        var reader = _site.Role("Reader");
+        _site.Permission("all of the account", "smp_case", Scope.Account, Rights.Read, [reader], "smp_account_smp_case");
+        _site.Assign(_ada, reader);
+        var shared = _d.Add("smp_case", new { smp_title = "shared", smp_accountid = _north });
+        var rules = Ask.Rules(Rule.Baseline(), Privilege.Read, target: TargetKind.List);
+
+        Assert.Equal([_ofAda, shared], (await RowsAsync(rules)).Order());
+        Assert.Equal([_ofAda], await RowsAsync(rules with { Also = Privilege.Write }));
+
+        async Task<List<Guid>> RowsAsync(DataRules rules)
+        {
+            var call = _world.Call(null, _ada, null, "enhanced");
+            var decision = await _world.DecideAsync(rules, call);
+            Assert.True(decision.IsAllowed, decision.Reason);
+            var page = await _world.Get<IDataverseConnection>().QueryAsync(call, decision.Access!, rules, FetchQuery.From("smp_case"), new PageRequest(), AccessWorld.Token);
+            return [.. page.Items.Select(row => row.Id)];
+        }
+    }
+
     [Fact]
     public async Task Every_request_for_rows_of_the_baseline_names_the_user_and_nothing_else_does()
     {

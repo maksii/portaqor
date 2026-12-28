@@ -45,6 +45,9 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public Privilege Privilege { get; set; }
 
+    /// <summary>What <c>RequiresAlso</c> names.</summary>
+    public Privilege? Also { get; set; }
+
     public Func<object, Guid>? RecordId { get; set; }
 
     public Rule? Rule { get; private set; }
@@ -146,6 +149,11 @@ internal sealed record LinkDraft(string Name, string Table, Func<object, Guid?>?
 internal sealed class ScopeDraft(string name) : Draft<ScopeDraft>
 {
     public PresenceMode Presence { get; set; }
+
+    public bool AnnouncesPresence { get; set; }
+
+    /// <summary>What <c>RequiresAlso</c> names.</summary>
+    public Privilege? Also { get; set; }
 
     public string Name { get; } = name;
 

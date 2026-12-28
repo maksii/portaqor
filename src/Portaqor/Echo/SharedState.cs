@@ -76,6 +76,20 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         INSERT INTO portaqor.event (environment, site, topic, kind, subject) SELECT $1, $2, $6, 'state', $3 FROM gone
         """;
 
+    /// <summary>One event for all entries, and none without an entry. Locked in one order, so two of them cannot wait for each other.</summary>
+    private const string Clear = """
+        WITH entries AS (
+            SELECT entry_key FROM portaqor.shared_state
+             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4
+             ORDER BY entry_key FOR UPDATE
+        ), gone AS (
+            DELETE FROM portaqor.shared_state
+             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4 AND entry_key IN (SELECT entry_key FROM entries)
+         RETURNING 1
+        )
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject) SELECT $1, $2, $5, 'state', $3 WHERE EXISTS (SELECT 1 FROM gone)
+        """;
+
     public async Task<IReadOnlyDictionary<string, TValue>> GetAsync<TValue>(string name, ScopeKey key, CancellationToken cancellationToken) where TValue : class
     {
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
@@ -178,6 +192,24 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
                 [
                     Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(name), Parameters.Text(state.Scope), Parameters.Text(entry),
                     Parameters.Text(state.TopicOf(site)),
+                ]);
+            }
+
+            work.Ring(Hints.Event);
+        }, cancellationToken);
+    }
+
+    public async Task ClearAsync(string name, ScopeKey key, CancellationToken cancellationToken)
+    {
+        call.Effects.ThrowIfReadOnly("change of shared state");
+        var state = await OpenAsync(name, key, null, cancellationToken);
+        await call.SaveAsync("change of shared state", work =>
+        {
+            foreach (var site in state.InLockOrder)
+            {
+                work.Add(WorkPhase.Write, Clear,
+                [
+                    Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(name), Parameters.Text(state.Scope), Parameters.Text(state.TopicOf(site)),
                 ]);
             }
 

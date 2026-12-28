@@ -14,7 +14,7 @@ your access rules. Power Apps users can start jobs through a Dataverse plug-in.
 
 <!--/home-->
 
-[Version <!--version-->1.1.1<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE) · [How it works](architecture.md)
+[Version <!--version-->1.1.2<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE) · [How it works](architecture.md)
 
 <!--/home-->
 

@@ -9,8 +9,12 @@ For an outage, check [dependencies](#health) and [what still works](#when-someth
 | Address | Use it for |
 | --- | --- |
 | `/health/live` | Restart a process that stops responding |
-| `/health/ready` | Route traffic when it returns 200. Normally this follows startup checks. If a Dataverse environment does not respond, the host can become ready after 90 seconds |
+| `/health/ready` | Route traffic when it returns 200. This follows the startup checks. If one of several Dataverse environments does not respond, the host becomes ready for the others after 90 seconds |
 | `/health/dependencies` | Monitor Dataverse, PostgreSQL and the staff sign-in certificate. Never use this check to trigger restarts |
+
+While startup checks are open, `/health/dependencies` answers 503 and shows `checks` as `waiting`, with the name of the
+environment if there are several. Calls to that environment get `unavailable`. The host repeats the checks and logs
+the open reasons each time a round does not finish.
 
 A ready instance can still have a dependency outage. Monitor [dependency health](../contracts.md#commands-and-health)
 separately and alert on low database disk space. The health checks cannot detect a full disk.

@@ -33,9 +33,11 @@ internal sealed partial class StartupService(
     /// <summary>
     /// Whether a balancer should send calls here, which <c>/health/ready</c> answers. The start has finished, and every environment is checked:
     /// an instance that only could answer 503 must not take the place of one that serves. An environment that stays unchecked holds this back for
-    /// <see cref="LongestWait"/> only, because an outage of one must not keep the instance out of service.
+    /// <see cref="LongestWait"/> only, because an outage of one must not keep the instance out of service for the others. Without any checked
+    /// environment there is nothing to serve, however long that lasts.
     /// </summary>
-    public bool TakesCalls => state.IsReady && (state.IsAllChecked || time.GetElapsedTime(_startedAt) >= LongestWait);
+    public bool TakesCalls => state.IsReady
+        && (state.IsAllChecked || (time.GetElapsedTime(_startedAt) >= LongestWait && model.Sites.Environments.Any(state.IsChecked)));
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
@@ -137,7 +139,10 @@ internal sealed partial class StartupService(
             while (open.Count > 0)
             {
                 await Task.Delay(Pause, time, cancellationToken);
-                open = (await RunAsync(open, cancellationToken)).Open;
+                var round = await RunAsync(open, cancellationToken);
+                open = round.Open;
+                // The notices are logged only once. Without this line a start that never succeeds would look as if nobody tried any more.
+                if (open.Count > 0) LogOpen(logger, (long)time.GetElapsedTime(_startedAt).TotalSeconds, string.Join(' ', round.Errors.Concat(round.Waiting)));
             }
         }
         catch (OperationCanceledException)
@@ -148,6 +153,9 @@ internal sealed partial class StartupService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Note}")]
     private static partial void LogNote(ILogger logger, string note);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Startup checks are still open after {Seconds} seconds and are repeated: {Reasons}")]
+    private static partial void LogOpen(ILogger logger, long seconds, string reasons);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "All startup checks succeeded.")]
     private static partial void LogReady(ILogger logger);

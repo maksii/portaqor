@@ -53,7 +53,7 @@ docker compose -f deploy/compose.yml up -d --wait
 [JavaScript client](src/client/README.md) · [.NET reference](docs/contracts.md) · [Architecture](docs/architecture.md) ·
 [Security](docs/guides/security.md) · [Troubleshooting](docs/guides/troubleshooting.md)
 
-Version <!--version-->1.1.1<!--/--> · [Stable release](https://github.com/maksii/portaqor/releases/latest) ·
+Version <!--version-->1.1.2<!--/--> · [Stable release](https://github.com/maksii/portaqor/releases/latest) ·
 [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [MIT license](LICENSE)
 
 Portaqor is an independent project, not affiliated with or endorsed by Microsoft.

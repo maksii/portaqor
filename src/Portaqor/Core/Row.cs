@@ -21,6 +21,31 @@ public sealed class Row
         Values = values;
     }
 
+    /// <summary>
+    /// Makes a row, for a test of code that reads one. It is no row of Dataverse: nothing checks that the table, its columns or the ID exist.
+    /// </summary>
+    /// <param name="table">Logical name of the table.</param>
+    /// <param name="id">ID of the row.</param>
+    /// <param name="values">
+    /// Every column that the code reads, named as described at <see cref="IRecord"/>, such as <c>statuscode</c>, <c>statuscode@label</c>,
+    /// <c>alias.column</c> or <c>@version</c>. An empty column is null. Values have the types that can be written: text, a number, true or false, a
+    /// Guid, a <see cref="RowReference"/>, a DateTimeOffset, a DateOnly, a choice or an int[]. A column that is missing here throws in
+    /// <see cref="Get{T}"/>, like one that was not read.
+    /// </param>
+    public static Row Create(string table, Guid id, IReadOnlyDictionary<string, object?> values)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+        ArgumentNullException.ThrowIfNull(values);
+        var copy = new Dictionary<string, object?>(values.Count, StringComparer.Ordinal);
+        foreach (var (column, value) in values)
+        {
+            if (string.IsNullOrWhiteSpace(column)) throw new ArgumentException("Every column needs a name.", nameof(values));
+            copy.Add(column, ColumnConverter.FromConsumer(value, column));
+        }
+
+        return new Row(table, id, copy);
+    }
+
     /// <summary>Table of the row.</summary>
     public string Table { get; }
 

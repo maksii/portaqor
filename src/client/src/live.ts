@@ -51,7 +51,8 @@ interface Follower {
   scopes: Map<string, Scope>;
   /** The page has been told to read the current state. */
   ready: boolean;
-  mode: LiveMode;
+  /** What the page was told last. Undefined until the first answer or the first failure. */
+  mode: LiveMode | undefined;
   closed: AbortController;
 }
 
@@ -106,7 +107,7 @@ export class Live {
       jobs: new Map(jobs.map(id => [id, undefined])),
       scopes: new Map(scopes.map(scope => [scopeId(scope), scope])),
       ready: false,
-      mode: 'connecting',
+      mode: undefined,
       closed: new AbortController(),
     };
     this.#followers.add(follower);
@@ -223,6 +224,8 @@ export class Live {
       let opened = now();
       let delay: number;
       let broken = true;
+      let cause: PortaqorError | undefined;
+      let switching = false;
       try {
         if (this.#host.hidden()) {
           await this.#rest(signal);
@@ -257,14 +260,17 @@ export class Live {
           }
           lost = since(opened) >= times.healthy ? 0 : lost + 1;
           delay = pause(lost);
+          cause = new PortaqorError('network');
         } else if (error instanceof PortaqorError && error.code === 'idle') {
           // Waits for the user, who wakes this loop up.
           await this.#rest(signal).catch(() => undefined);
           continue;
         } else if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'network' || error.code === 'unavailable')) {
+          cause = error;
           if (error.retryAfter) this.#host.defer(error.retryAfter);
           if (error.code === 'limited') {
-            // Too many streams of this user. Questions do not need one.
+            // Too many streams of this user. Questions do not need one, so for a new page this is no outage yet.
+            switching = !pollingSince;
             pollingSince ??= now();
             delay = times.poll;
           } else {
@@ -275,6 +281,9 @@ export class Live {
           // The page may have followed again from its `onEnd`. That follower gets its own request, after the pause
           // that `prepare` keeps: following cuts the sleep below short.
           this.#position = null;
+          // Nothing has failed yet for that follower.
+          this.#mode = 'connecting';
+          broken = false;
           delay = 0;
         }
       } finally {
@@ -282,7 +291,7 @@ export class Live {
         this.#open = false;
       }
       if (broken) {
-        this.#setMode('connecting');
+        this.#setMode('connecting', cause, switching);
       }
       await sleep(delay, signal).catch(() => undefined);
     }
@@ -547,6 +556,7 @@ export class Live {
     } else if (scoped) {
       for (const follower of [...group]) {
         if (event === 'changed') tell(follower, 'onChanged', { scope, key });
+        else if (event === 'presence') tell(follower, 'onPresence', { scope, key });
         else if (event === 'state') tell(follower, 'onState', { name: String(data['name']), scope, key });
       }
     }
@@ -641,12 +651,14 @@ export class Live {
     if (this.#reading.get(id) === read) this.#reading.delete(id);
   }
 
-  #setMode(mode: LiveMode): void {
+  /** Each page hears of a mode once, however many attempts fail in it. */
+  #setMode(mode: LiveMode, cause?: PortaqorError, knownOnly = false): void {
     this.#mode = mode;
     for (const follower of [...this.#followers]) {
-      if (follower.mode !== mode) {
+      if (follower.mode !== mode && (follower.mode || !knownOnly)) {
         follower.mode = mode;
-        tell(follower, 'onMode', mode);
+        if (cause) tell(follower, 'onMode', mode, cause);
+        else tell(follower, 'onMode', mode);
       }
     }
   }

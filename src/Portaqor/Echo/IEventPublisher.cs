@@ -57,6 +57,12 @@ internal static class Topics
     public static string Scope(SiteRuntime site, bool isShared, string scope, ScopeKey key) =>
         isShared ? $"{site.Environment.Name}/*/scope/{scope}/{key.Value}" : $"{Of(site)}/scope/{scope}/{key.Value}";
 
+    /// <summary>
+    /// A shared scope counts each site by itself, so its pages also follow the address of their own site. The statements in <see cref="PresenceWriter"/>
+    /// make the same text.
+    /// </summary>
+    public static string Presence(SiteRuntime site, string scope, ScopeKey key) => Scope(site, isShared: false, scope, key);
+
     private static string Of(SiteRuntime site) => $"{site.Environment.Name}/{site.Name}";
 }
 

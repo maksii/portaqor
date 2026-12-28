@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
@@ -78,6 +79,18 @@ public abstract class CallBuilder<TSelf, TInput> : RuleBuilder<TSelf> where TSel
     public TSelf Reads(params string[] columns)
     {
         Draft.Reads.AddRange(columns);
+        return Self;
+    }
+
+    /// <summary>
+    /// Further privileges on the row that the caller must have, although the handler does not use them. For example a read-only operation that lists the
+    /// current editors only to somebody who may change the record: <c>RequiresAlso(Privilege.Write)</c>. On a list only rows with all of these
+    /// privileges are found. The handler gets no right from it: it can still do only what the first step names.
+    /// </summary>
+    /// <param name="privileges">Any except <see cref="Privilege.Create"/>. Only after <c>OnRecord</c> and <c>OnList</c>.</param>
+    public TSelf RequiresAlso(Privilege privileges)
+    {
+        Draft.Once(nameof(RequiresAlso)).Also = privileges;
         return Self;
     }
 
@@ -573,7 +586,7 @@ public sealed class ScopeBuilder
         _draft = draft;
     }
 
-    /// <summary>One row of this table for each scope key. The rule is checked with Read.</summary>
+    /// <summary>One row of this table for each scope key. The rule is checked with Read, and with what <see cref="RequiresAlso"/> names.</summary>
     public ScopeBuilder OnRecord(string table)
     {
         _draft.Once(nameof(OnRecord)).Table = table;
@@ -598,14 +611,34 @@ public sealed class ScopeBuilder
     }
 
     /// <summary>
-    /// Count distinct contacts following keys of this scope on each site. Only opt in on scopes intended to indicate presence.
-    /// Set <paramref name="includeContactIds"/> to allow server handlers to read the viewer IDs as well.
+    /// Further privileges on the row that a follower must have, such as <see cref="Privilege.Write"/> for a scope that only editors follow. Handlers
+    /// that use the scope for a contact are checked in the same way. Only after <see cref="OnRecord"/>.
     /// </summary>
-    public ScopeBuilder TrackPresence(bool includeContactIds = false)
+    /// <param name="privileges">Any except <see cref="Privilege.Create"/>.</param>
+    public ScopeBuilder RequiresAlso(Privilege privileges)
     {
-        _draft.Once(nameof(TrackPresence)).Presence = includeContactIds ? PresenceMode.Viewers : PresenceMode.Counts;
+        _draft.Once(nameof(RequiresAlso)).Also = privileges;
         return this;
     }
+
+    /// <summary>
+    /// Count distinct contacts following keys of this scope on each site. Only opt in on scopes intended to indicate presence.
+    /// </summary>
+    /// <param name="includeContactIds">Allows server handlers to read the viewer IDs as well.</param>
+    /// <param name="announceChanges">
+    /// Tells every follower of a key when a contact joins it with a first page or leaves it with the last one. The event has only the scope and the key,
+    /// never who it was: pages read what they may see through an operation of yours. A contact who comes back within moments is not announced.
+    /// </param>
+    public ScopeBuilder TrackPresence(bool includeContactIds = false, bool announceChanges = false)
+    {
+        _draft.Once(nameof(TrackPresence)).Presence = includeContactIds ? PresenceMode.Viewers : PresenceMode.Counts;
+        _draft.AnnouncesPresence = announceChanges;
+        return this;
+    }
+
+    /// <summary>For hosts that were compiled against an older version.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public ScopeBuilder TrackPresence(bool includeContactIds) => TrackPresence(includeContactIds, announceChanges: false);
 
     /// <summary>Limits this to the named sites.</summary>
     public ScopeBuilder OnSites(params string[] sites)

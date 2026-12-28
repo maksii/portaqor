@@ -114,6 +114,28 @@ public sealed record CloseCase(Guid CaseId);
 public sealed record CaseClosed;
 ```
 
+### Read only for people who may write
+
+Some reads are meant for editors, such as the choices of an edit form. Register the operation with Read and
+add `RequiresAlso`. It stays read-only and needs no idempotency key.
+
+```csharp
+p.Operation<EditForm, EditChoices>("case.edit-form")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .RequiresAlso(Privilege.Write)
+    .Reads("smp_title")
+    .ReadOnly()
+    .Handle((context, _, cancel) => context.Record.ReadAsync<EditChoices>(cancel));
+
+public sealed record EditForm(Guid CaseId);
+public sealed record EditChoices(string Smp_Title);
+```
+
+A contact who may only read the case gets `denied`. The handler still cannot change the row, because the extra
+right only decides who may call. On `OnList` the query returns only rows with all the rights, and a live scope takes
+`RequiresAlso` as well. Run [`check`](../contracts.md#commands-and-health) to list every extra right.
+
 ### When your application decides
 
 For a Portaqor operation, choose `Rule.Custom<T>()` to make your own decision after token and active-contact checks.
