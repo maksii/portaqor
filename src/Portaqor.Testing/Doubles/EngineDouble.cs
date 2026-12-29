@@ -33,7 +33,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
     private readonly PortaqorModel _model;
     private readonly ManualTime _time = new();
     private readonly List<JobDouble> _jobs = [];
-    private readonly List<SentMessage> _messages = [];
+    private readonly List<(SentMessage Message, MessageStamp? Stamp, DateTimeOffset? Expires)> _messages = [];
     private readonly List<object> _webhooks = [];
     private readonly Dictionary<(string Name, string Key, string Entry), (byte[] Json, string Owner, DateTimeOffset ExpiresAt)> _state = [];
     private readonly Dictionary<(string Scope, string Key), MemoryViewer[]> _viewers = [];
@@ -104,7 +104,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
     {
         get
         {
-            lock (_lock) return [.. _messages];
+            lock (_lock) return [.. _messages.Select(entry => entry.Message)];
         }
     }
 
@@ -138,6 +138,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(time, TimeSpan.Zero);
         _time.Advance(time);
+        lock (_lock) _messages.RemoveAll(entry => entry.Expires <= Now);
         foreach (var job in Jobs) job.PassDeadline();
     }
 
@@ -422,9 +423,14 @@ public sealed partial class EngineDouble : IAsyncDisposable
         lock (_lock) _jobs.Add(job);
     }
 
-    internal void Add(SentMessage message)
+    internal void Add(SentMessage message, MessageStamp? stamp)
     {
-        lock (_lock) _messages.Add(message);
+        lock (_lock) _messages.Add((message, stamp, Now + stamp?.Lifetime));
+    }
+
+    internal void Withdraw(Guid id, string origin, string sender)
+    {
+        lock (_lock) _messages.RemoveAll(entry => entry.Stamp is { } stamp && stamp.Id == id && stamp.Origin == origin && stamp.Sender == sender);
     }
 
     internal void AddWebhook(object payload)

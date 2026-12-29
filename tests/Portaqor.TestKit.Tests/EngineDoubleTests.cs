@@ -170,6 +170,60 @@ public sealed class EngineDoubleTests
     }
 
     [Fact]
+    public async Task Changing_the_message_after_a_send_cannot_change_what_the_page_received()
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Broadcast<List<int>>("rows");
+            p.Operation<Note, Copied>("send").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
+            {
+                var values = new List<int> { 1 };
+                await context.Live.BroadcastAsync("rows", values, cancel);
+                values.Add(2);
+                return new Copied(input.Text);
+            });
+        });
+
+        await engine.CallAsync<Copied>("send", new Note("send"), cancellationToken: Cancel);
+        Assert.Equal([1], Assert.IsType<List<int>>(Assert.Single(engine.Messages).Message));
+    }
+
+    [Fact]
+    public async Task Named_sends_expire_and_only_the_sender_can_withdraw_them_on_commit()
+    {
+        Guid sent = default;
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Broadcast<Notice>("one").KeptFor(TimeSpan.FromSeconds(1)).Broadcast<Notice>("two");
+            p.Operation<Note, Copied>("send").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
+            {
+                if (input.Text == "send")
+                {
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => context.Live.BroadcastAsync(new Notice("ambiguous"), cancel));
+                    await context.Live.BroadcastAsync("one", new Notice("short"), cancel);
+                    sent = await context.Live.BroadcastAsync("two", new Notice("long"), cancel);
+                }
+                else
+                {
+                    await context.Live.WithdrawAsync(sent, cancel);
+                    if (input.Text == "abort") throw new PortaqorException(ErrorCode.Conflict, "Aborted.");
+                }
+
+                return new Copied(input.Text);
+            });
+        });
+        var sender = new CallDouble();
+        await engine.CallAsync<Copied>("send", new Note("send"), sender, Cancel);
+        Assert.Equal(["one", "two"], engine.Messages.Select(message => message.Name));
+        engine.Advance(TimeSpan.FromSeconds(1));
+        await engine.CallAsync<Copied>("send", new Note("withdraw"), new CallDouble(), Cancel);
+        await Assert.ThrowsAsync<PortaqorException>(() => engine.CallAsync<Copied>("send", new Note("abort"), sender, Cancel));
+        Assert.Equal("two", Assert.Single(engine.Messages).Name);
+        await engine.CallAsync<Copied>("send", new Note("withdraw"), sender, Cancel);
+        Assert.Empty(engine.Messages);
+    }
+
+    [Fact]
     public async Task What_a_failed_operation_stores_is_not_visible()
     {
         var locks = 0;

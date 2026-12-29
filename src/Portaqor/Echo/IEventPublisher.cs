@@ -22,7 +22,7 @@ internal interface IEventPublisher
 /// <c>ContactId</c>: Whom it is about, for export and erasure.<br/>
 /// <c>Payload</c>: UTF-8 JSON without U+0000, or null.
 /// </remarks>
-internal sealed record PageEvent(SiteRuntime Site, string Topic, PageEventKind Kind, string Subject, Guid? ContactId, byte[]? Payload);
+internal sealed record PageEvent(SiteRuntime Site, string Topic, PageEventKind Kind, string Subject, Guid? ContactId, byte[]? Payload, MessageStamp? Stamp = null);
 
 internal enum PageEventKind
 {

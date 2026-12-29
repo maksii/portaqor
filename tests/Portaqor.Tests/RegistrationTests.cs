@@ -550,6 +550,9 @@ public sealed class RegistrationTests
         }
 
         TestModel.Valid(p => Two(p, LiveDelivery.AllTabs, LiveDelivery.AllTabs));
+        var both = TestModel.Valid(p => Two(p.Broadcast<JobEnded>("custom"), LiveDelivery.OneActiveTab, LiveDelivery.OneActiveTab));
+        Assert.False(both.Messages["job.ended"].IsBroadcast);
+        Assert.True(both.Messages["custom"].IsBroadcast);
         Assert.Contains("NotifyStarter", TestModel.OneProblem(p => Two(p, LiveDelivery.AllTabs, LiveDelivery.OneActiveTab)), StringComparison.Ordinal);
         Assert.Throws<ArgumentException>(() => Rule.Callers("ended"));
     }
@@ -851,11 +854,24 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Each_message_has_its_own_lifetime_and_keeps_its_delivery_modes_upper_limit()
+    {
+        var messages = TestModel.Valid(p => p.Message<Approval>("default").Message<Approval>("short").KeptFor(TimeSpan.FromSeconds(1))
+            .Broadcast<Approval>("long", LiveDelivery.OneActiveTab).KeptFor(TimeSpan.FromHours(2))).Messages;
+        Assert.Null(messages["default"].Lifetime);
+        Assert.Equal(TimeSpan.FromSeconds(1), messages["short"].Lifetime);
+        Assert.Equal(TimeSpan.FromHours(2), messages["long"].Lifetime);
+        Assert.Throws<InvalidOperationException>(() => TestModel.Create(p => p.KeptFor(TimeSpan.FromSeconds(1))));
+        Assert.Contains("KeptFor", TestModel.OneProblem(p => p.Message<Approval>("bad").KeptFor(TimeSpan.Zero)), StringComparison.Ordinal);
+        Assert.Contains("KeptFor", TestModel.OneProblem(p => p.Broadcast<Approval>("bad").KeptFor(TimeSpan.FromMinutes(11))), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Messages_and_states_need_their_scopes()
     {
         Assert.Contains("'case' is not registered", TestModel.OneProblem(p => p.Message<Approval>("m", "case")), StringComparison.Ordinal);
         Assert.Contains("'case' is not registered", TestModel.OneProblem(p => p.State<Approval>("s", "case", TimeSpan.FromSeconds(30))), StringComparison.Ordinal);
-        Assert.Contains("Use one type for each", TestModel.OneProblem(p => p.Message<Approval>("m").Message<Approval>("n")), StringComparison.Ordinal);
+        Assert.Equal(2, TestModel.Valid(p => p.Message<Approval>("m").Message<Approval>("n")).Messages.Count);
         Assert.Contains("exactly one of OnRecord", TestModel.OneProblem(p => p.Scope("x").OnRecord("smp_case").WithoutRecord("r").Allow(Rule.Baseline())), StringComparison.Ordinal);
     }
 
@@ -940,7 +956,8 @@ public sealed class RegistrationTests
         Assert.False(registered["direct"].IsBroadcast);
         Assert.True(registered["announcement"].IsBroadcast);
         Assert.Contains("'missing' is not registered", TestModel.OneProblem(p => p.Message<Approval>("note", LiveDelivery.OneActiveTab, "missing")), StringComparison.Ordinal);
-        Assert.Contains("Use one type for each", TestModel.OneProblem(p => p.Message<Approval>("note").Broadcast<Approval>("other", LiveDelivery.OneActiveTab)), StringComparison.Ordinal);
+        Assert.Equal(2, TestModel.Valid(p => p.Message<Approval>("note").Broadcast<Approval>("other", LiveDelivery.OneActiveTab)).Messages.Count);
+        Assert.Contains("note", TestModel.OneProblem(p => p.Message<Approval>("note").Broadcast<Approval>("note")), StringComparison.Ordinal);
         Assert.Contains("delivery", TestModel.OneProblem(p => p.Message<Approval>("note", (LiveDelivery)42)), StringComparison.Ordinal);
         Assert.Contains("delivery", TestModel.OneProblem(p => p.Broadcast<Approval>("note", (LiveDelivery)42)), StringComparison.Ordinal);
         Assert.Throws<ArgumentNullException>(() => TestModel.Create(p => p.Message<Approval>("note", null!)));

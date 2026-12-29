@@ -24,7 +24,8 @@ internal sealed class Registrations
 
     public required FrozenDictionary<string, MessageDefinition> Messages { get; init; }
 
-    public required FrozenDictionary<Type, MessageDefinition> MessagesByType { get; init; }
+    /// <summary>Null where the sender has to name one of several registrations.</summary>
+    public required FrozenDictionary<Type, MessageDefinition?> MessagesByType { get; init; }
 
     public required FrozenDictionary<string, StateDefinition> States { get; init; }
 

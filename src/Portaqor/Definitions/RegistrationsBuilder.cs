@@ -84,8 +84,7 @@ internal sealed partial class RegistrationsBuilder
             if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
         }
 
-        var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, message.Delivery, scopes), message => message.Name, "message");
-        Once(messages.Values, message => message.Content.Type, message => $"message {message.Name}");
+        var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, message.Delivery, message.Lifetime, scopes), message => message.Name, "message");
         var states = Collect(_registered.States, state => State(state.Name, state.Type, state.Scope, state.ExpiresAfter, scopes), state => state.Name, "state");
         var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn, service.Limits), service => service.Name, "service");
         Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
@@ -112,7 +111,8 @@ internal sealed partial class RegistrationsBuilder
             Disabled = _disabledLabels,
             Scopes = Freeze(scopes),
             Messages = Freeze(messages),
-            MessagesByType = messages.Values.DistinctBy(message => message.Content.Type).ToFrozenDictionary(message => message.Content.Type),
+            MessagesByType = messages.Values.GroupBy(message => message.Content.Type)
+                .ToFrozenDictionary(group => group.Key, group => group.Count() == 1 ? group.Single() : null),
             States = Freeze(states),
             Callers = Freeze(callers),
             Services = Freeze(services),
@@ -668,12 +668,14 @@ internal sealed partial class RegistrationsBuilder
         };
     }
 
-    private MessageDefinition? Message(string name, Type type, string[] scopes, bool isBroadcast, LiveDelivery delivery, Dictionary<string, ScopeDefinition> known)
+    private MessageDefinition? Message(string name, Type type, string[] scopes, bool isBroadcast, LiveDelivery delivery, TimeSpan? lifetime, Dictionary<string, ScopeDefinition> known)
     {
         var label = $"message {name}";
         if (!Enum.IsDefined(delivery)) _problems.Add($"{label}: delivery must be AllTabs or OneActiveTab.");
+        var maximum = delivery == LiveDelivery.OneActiveTab ? _settings.Retention.Notifications : _settings.Retention.StreamEvents;
+        if (lifetime < TimeSpan.FromSeconds(1) || lifetime > maximum) _problems.Add($"{label}: KeptFor must be between one second and {maximum}.");
         foreach (var scope in scopes.Where(scope => !known.ContainsKey(scope))) _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
-        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast, delivery) : null;
+        return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast, delivery, lifetime) : null;
     }
 
     private StateDefinition? State(string name, Type type, string scope, TimeSpan expiresAfter, Dictionary<string, ScopeDefinition> known)

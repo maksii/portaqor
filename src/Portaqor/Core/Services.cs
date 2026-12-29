@@ -65,6 +65,41 @@ public interface ILive
 
     /// <summary>Sends a registered message to one contact.</summary>
     Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken) where TMessage : class;
+
+    /// <summary>Sends a registered message to the pages that follow a scope. Selects the registration by name and returns the ID for withdrawal.</summary>
+    Task<Guid> SendAsync<TMessage>(string name, string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot send a named message.");
+
+    /// <summary>Sends a registered message to signed-in contacts matching any listed ID or web role on this call's sites. Selects the registration by name and returns the ID for withdrawal.</summary>
+    Task<Guid> SendAsync<TMessage>(string name, LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot send a named message.");
+
+    /// <summary>Limits the audience to authorized streams following this scope and key on this call's sites. Selects the registration by name and returns the ID for withdrawal.</summary>
+    Task<Guid> SendAsync<TMessage>(string name, string scope, ScopeKey key, LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot send a named message.");
+
+    /// <summary>Sends a scoped message to the other contacts following this key. Excludes every tab of the sending contact. Selects the registration by name and returns the ID for withdrawal.</summary>
+    Task<Guid> SendToOthersAsync<TMessage>(string name, string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot send a named message.");
+
+    /// <summary>Sends a scoped message only to the sending contact's pages following this key. Selects the registration by name and returns the ID for withdrawal.</summary>
+    Task<Guid> SendToSelfAsync<TMessage>(string name, string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot send a named message.");
+
+    /// <summary>Sends a registered broadcast on the sites of this call. Only <see cref="LiveDelivery.AllTabs"/> includes visitor job streams. Selects the registration by name and returns the ID for withdrawal.</summary>
+    Task<Guid> BroadcastAsync<TMessage>(string name, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot send a named message.");
+
+    /// <summary>Sends a registered message to one contact. Selects the registration by name and returns the ID for withdrawal.</summary>
+    Task<Guid> SendToContactAsync<TMessage>(string name, Guid contactId, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
+        throw new NotSupportedException("This implementation cannot send a named message.");
+
+    /// <summary>
+    /// Removes a named send from replay and pending notifications. Only the original sender on the originating site can do this.
+    /// An unknown or already withdrawn ID has no effect. Deliveries already in progress cannot be recalled.
+    /// </summary>
+    Task WithdrawAsync(Guid messageId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This implementation cannot withdraw a message.");
 }
 
 /// <summary>Identifies one scope: a row ID, or the consumer's own key.</summary>

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Npgsql;
 using Portaqor.Storage;
+using Portaqor.Traverse;
 
 namespace Portaqor.Echo;
 
@@ -19,6 +20,25 @@ internal sealed record StoredEvent(EventPosition Position, string Topic, string 
 
     /// <summary>From the commit to the moment it was read, by the clock of the database.</summary>
     public TimeSpan Age { get; init; }
+
+    /// <summary>A live delivery that can expire or be withdrawn while the frame waits in memory.</summary>
+    public MessageCheck? Check { get; init; }
+}
+
+/// <summary>Share a pending check across simultaneous writes of a frame. A later write asks again.</summary>
+internal sealed class MessageCheck(EventStore store, EventPosition position, Guid messageId)
+{
+    private readonly Lock _lock = new();
+    private Task<bool>? _pending;
+
+    public Task<bool> IsCurrentAsync()
+    {
+        lock (_lock)
+        {
+            if (_pending is not { IsCompleted: false }) _pending = store.IsCurrentAsync(position, messageId, CancellationToken.None);
+            return _pending;
+        }
+    }
 }
 
 /// <summary>Where an instance starts to read.</summary>
@@ -63,9 +83,10 @@ internal sealed class EventStore(IDatabase database) : IDisposable
 
     // Only rows below every running transaction: nothing can appear behind them later, in whatever order the transactions end.
     private const string Next = """
-        SELECT tx, seq, topic, kind, subject, revision, payload, clock_timestamp() - created_at, contact_id
+        SELECT tx, seq, topic, kind, subject, revision, payload, clock_timestamp() - created_at, contact_id, message_id
           FROM portaqor.event
          WHERE (tx, seq) > ($1, $2) AND tx < (SELECT pg_snapshot_xmin(pg_current_snapshot()))
+           AND (expires_at IS NULL OR expires_at > statement_timestamp())
          ORDER BY tx, seq
          LIMIT $3
         """;
@@ -81,6 +102,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                 SELECT x.* FROM portaqor.event x
                  CROSS JOIN LATERAL (VALUES (CASE WHEN x.kind = 'notice' THEN x.subject ELSE x.kind END)) AS route(kind)
                  WHERE x.topic = t.topic AND (x.tx, x.seq) > (coalesce(t.tx, $2), coalesce(t.seq, $3)) AND (x.tx, x.seq) <= ($4, $5)
+                   AND (x.expires_at IS NULL OR x.expires_at > statement_timestamp())
                    AND ($12::boolean OR x.kind <> 'notice')
                    AND (route.kind <> 'others' OR x.contact_id <> $8)
                    AND (route.kind <> 'self' OR x.contact_id = $8)
@@ -203,12 +225,27 @@ internal sealed class EventStore(IDatabase database) : IDisposable
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>A slow stream may still hold a live frame that was withdrawn on another instance.</summary>
+    public async Task<bool> IsCurrentAsync(EventPosition position, Guid messageId, CancellationToken cancellationToken)
+    {
+        var found = await database.QueryAsync("""
+            SELECT 1 FROM portaqor.event
+             WHERE tx = $1 AND seq = $2 AND message_id = $3 AND (expires_at IS NULL OR expires_at > statement_timestamp())
+            """, [Parameters.Transaction(position.Transaction), Parameters.Number(position.Number), Parameters.Id(messageId)], _ => true, cancellationToken);
+        return found.Count != 0;
+    }
+
     public void Dispose() => _places.Dispose();
 
-    private static async Task<List<StoredEvent>> ReadAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    private async Task<List<StoredEvent>> ReadAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
     {
         var events = new List<StoredEvent>();
-        while (await reader.ReadAsync(cancellationToken)) events.Add(Read(reader));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var stored = Read(reader);
+            events.Add(reader.IsDBNull(9) ? stored : stored with { Check = new MessageCheck(this, stored.Position, reader.GetGuid(9)) });
+        }
+
         return events;
     }
 

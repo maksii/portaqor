@@ -262,6 +262,13 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         var small = await NextAsync("small");
         Assert.Equal("""{"name":"Zoë","rows":7}""", small.GetProperty("data").GetRawText());
         Assert.False(small.TryGetProperty("dataOmitted", out _));
+        // PostgreSQL's extra spaces must not put a 1,024-byte array over the wire limit.
+        var exact = (await NextAsync("exact")).GetProperty("data");
+        Assert.Equal(1024, exact.GetRawText().Length);
+        Assert.Equal(10, exact[510].GetInt32());
+        var oneOver = await NextAsync("oneOver");
+        Assert.True(oneOver.GetProperty("dataOmitted").GetBoolean());
+        Assert.False(oneOver.TryGetProperty("data", out _));
         // Almost 4 KB, and one that is just too large for an event but not for the row of the event.
         foreach (var step in new[] { "large", "over" })
         {
@@ -355,7 +362,9 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         {
             (string Step, object? Data)[] reports =
             [
-                ("small", new { name = "Zoë", rows = 7 }), ("large", new { name = new string('x', 4000) }), ("over", new { name = new string('x', 1100) }),
+                ("small", new { name = "Zoë", rows = 7 }),
+                ("exact", new int[510].Append(10).ToArray()), ("oneOver", new int[510].Append(100).ToArray()),
+                ("large", new { name = new string('x', 4000) }), ("over", new { name = new string('x', 1100) }),
                 ("again", new { rows = 1 }), ("none", null), ("last", new { rows = 2 }),
             ];
             foreach (var (step, value) in reports)

@@ -65,7 +65,7 @@ internal sealed record JobShown(string Job, ScopeDefinition Scope)
 
 /// <summary>A message for pages.</summary>
 /// <remarks><c>Scopes</c>: Empty for broadcasts and for messages to one contact.</remarks>
-internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast, LiveDelivery Delivery);
+internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast, LiveDelivery Delivery, TimeSpan? Lifetime);
 
 /// <summary>Temporary shared state.</summary>
 internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition Scope, TimeSpan ExpiresAfter);
