@@ -1,0 +1,42 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/setup"]
+    schedule: { interval: weekly }
+    commit-message: { prefix: "chore(ci)" }
+    groups:
+      workflow-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directories: ["/src/client", "/site", "/eng/paqvilo"]
+    schedule: { interval: weekly }
+    commit-message: { prefix: "chore(npm)" }
+    groups:
+      compatible:
+        update-types: [minor, patch]
+
+  # Resolve all projects against the central Directory.Packages.props.
+  - package-ecosystem: nuget
+    directory: "/"
+    schedule: { interval: weekly }
+    commit-message: { prefix: "chore(nuget)" }
+    groups:
+      compatible:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directories: ["/deploy", "/tests/browser", "/tests/Portaqor.Performance", "/tests/Portaqor.Performance/azure"]
+    schedule: { interval: weekly }
+    commit-message: { prefix: "chore(images)" }
+    groups:
+      base-images:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker-compose
+    directories: ["/deploy", "/tests/browser", "/samples/environment"]
+    schedule: { interval: weekly }
+    commit-message: { prefix: "chore(compose)" }
+    groups:
+      services:
+        update-types: [minor, patch]
