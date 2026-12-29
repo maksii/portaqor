@@ -23,6 +23,14 @@ internal sealed record PageFailure(string? Reason, byte[]? Details, bool Details
         _ => null,
     };
 
+    public static PageFailure? Of(Exception? error, FailureDisclosure disclosure) => disclosure switch
+    {
+        FailureDisclosure.Full => Of(error),
+        FailureDisclosure.ReasonOnly when error is PortaqorException { Reason: { } reason } => new(reason, null, false),
+        FailureDisclosure.ReasonOnly when error is PermanentJobException { Reason: { } reason } => new(reason, null, false),
+        _ => null,
+    };
+
     /// <summary>A page compares it, so it is no text: letters, digits and <c>_ - .</c> only.</summary>
     public static string? CheckReason(string? reason)
     {

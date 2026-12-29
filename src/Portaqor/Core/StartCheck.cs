@@ -1,13 +1,13 @@
 namespace Portaqor;
 
 /// <summary>
-/// A check of the host that belongs to the start, for example of its own options. Register it with <see cref="PortaqorBuilder.StartCheck{TCheck}"/>. It
+/// A check of the host that belongs to the start, for example of its own options. Register it with <see cref="PortaqorBuilder.StartCheck{TCheck}()"/>. It
 /// must not change anything, because the command <c>check</c> runs it too.
 /// </summary>
 public interface IStartCheck
 {
     /// <summary>
-    /// Reports what it finds. An exception counts as an error, and <see cref="ErrorCode.Unavailable"/> or no answer within 30 seconds as waiting.
+    /// Reports what it finds. An exception counts as an error, and <see cref="ErrorCode.Unavailable"/> or no answer within its timeout (30 seconds by default) as waiting.
     /// </summary>
     Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken);
 }

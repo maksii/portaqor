@@ -8,6 +8,22 @@ namespace Portaqor.Tests.Files;
 public sealed class FilesCheckTests
 {
     [Fact]
+    public async Task Only_a_registration_that_requires_the_scanner_stops_the_start_when_it_is_missing()
+    {
+        var valid = TestModel.Create(p =>
+        {
+            string[] names = ["public", "private"];
+            foreach (var name in names)
+                p.Operation<None, None>(name).WithoutRecord("test").Allow(Rule.SignedIn()).AcceptsFile(1, ".pdf")
+                    .InspectFiles(new FileInspection { RequireScanner = name == "private" }).Handle((_, _, _) => Task.FromResult(None.Value));
+        }).Require();
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var report = new StartupReport();
+        await new FilesCheck(provider.GetRequiredService<IServiceProviderIsService>(), valid.Settings, valid.Registrations).CheckAsync(report, TestContext.Current.CancellationToken);
+        Assert.Contains("private", Assert.Single(report.Errors), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_required_scanner_that_is_missing_stops_the_start()
     {
         Assert.Contains("RequireScanner", Assert.Single(await ErrorsAsync(isScanned: false, 1, ("Portaqor:Files:RequireScanner", "true"))), StringComparison.Ordinal);

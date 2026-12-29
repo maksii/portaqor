@@ -270,7 +270,7 @@ internal sealed partial class PageEdge(
             return;
         }
 
-        var error = ErrorMapper.Map(cause, mayRepeat: !call.Effects.Possible);
+        var error = ErrorMapper.Map(cause, mayRepeat: !call.Effects.Possible, visit.Definition?.FailureDisclosure ?? FailureDisclosure.Full);
         var (status, code, _) = ErrorCodes.Describe(error.Code);
         // Everything that fails takes the same time, so that only the answer tells what happened, and it tells nothing.
         if (visit.Definition?.Public is not null && !http.Response.HasStarted) await publicCalls.HideTimeAsync(call.Timings, CancellationToken.None);

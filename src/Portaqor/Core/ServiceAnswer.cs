@@ -3,6 +3,19 @@ using System.Net;
 
 namespace Portaqor;
 
+/// <summary>How an action handles an unsuccessful service response.</summary>
+public enum ServiceFailure
+{
+    /// <summary>Use the built-in status mapping.</summary>
+    Default,
+    /// <summary>End the job without another attempt.</summary>
+    Permanent,
+    /// <summary>Try again later without counting a failed attempt.</summary>
+    Temporary,
+    /// <summary>Count a failed attempt against the job's budget.</summary>
+    Counted,
+}
+
 /// <summary>What the answer of an outside service means for the work that asked it.</summary>
 public static class ServiceAnswer
 {
@@ -21,8 +34,16 @@ public static class ServiceAnswer
     /// </summary>
     /// <param name="response">The answer of a client from <see cref="PortaqorContext.Service"/>.</param>
     /// <param name="action">What was asked for, such as <c>Ship order</c>. It is stored and logged, so it must be a fixed text without data.</param>
-    public static HttpResponseMessage EnsureAccepted(this HttpResponseMessage response, string action)
+    public static HttpResponseMessage EnsureAccepted(this HttpResponseMessage response, string action) =>
+        EnsureAccepted(response, action, static _ => ServiceFailure.Default);
+
+    /// <summary>
+    /// Classifies unsuccessful responses for this action by status. The callback never gets the body, address or headers.
+    /// Use <see cref="ServiceFailure.Default"/> for the usual classification. Successes pass through unchanged.
+    /// </summary>
+    public static HttpResponseMessage EnsureAccepted(this HttpResponseMessage response, string action, Func<HttpStatusCode, ServiceFailure> classify)
     {
+        ArgumentNullException.ThrowIfNull(classify);
         ArgumentNullException.ThrowIfNull(response);
         ArgumentException.ThrowIfNullOrWhiteSpace(action);
         if (response.IsSuccessStatusCode) return response;
@@ -31,14 +52,22 @@ public static class ServiceAnswer
         var status = response.StatusCode;
         // Nobody reads it any more, and it holds one of the parallel calls of the service.
         response.Dispose();
-        throw status switch
+        var failure = classify(status);
+        if (failure == ServiceFailure.Default) failure = status switch
         {
             // A client of Portaqor reports 429, 502, 503 and 504 itself, so these get here only from another client.
             HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
-                or HttpStatusCode.RequestTimeout => new PortaqorException(ErrorCode.Unavailable, message) { RetryAfter = retryAfter },
-            HttpStatusCode.NotImplemented => new PermanentJobException(message),
-            >= HttpStatusCode.InternalServerError => new PortaqorException(ErrorCode.Failed, message),
-            _ => new PermanentJobException(message),
+                or HttpStatusCode.RequestTimeout => ServiceFailure.Temporary,
+            HttpStatusCode.NotImplemented => ServiceFailure.Permanent,
+            >= HttpStatusCode.InternalServerError => ServiceFailure.Counted,
+            _ => ServiceFailure.Permanent,
+        };
+        throw failure switch
+        {
+            ServiceFailure.Temporary => new PortaqorException(ErrorCode.Unavailable, message) { RetryAfter = retryAfter },
+            ServiceFailure.Permanent => new PermanentJobException(message),
+            ServiceFailure.Counted => new PortaqorException(ErrorCode.Failed, message),
+            _ => new ArgumentOutOfRangeException(nameof(classify)),
         };
     }
 

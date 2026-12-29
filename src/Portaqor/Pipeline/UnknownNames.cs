@@ -8,9 +8,11 @@ namespace Portaqor.Pipeline;
 /// What a developer reads when a page uses a name that nobody registered. Only in the environment "Development": everywhere else such a name answers
 /// exactly like one that the caller may not use, or strangers could find out which names exist.
 /// </summary>
-internal sealed class UnknownNames(Registrations registrations, IHostEnvironment environment)
+internal sealed class UnknownNames(Registrations registrations, IHostEnvironment environment, PortaqorSettings settings)
 {
     private const int LongestName = 100;
+
+    public bool Enabled => environment.IsDevelopment() && !settings.HideDevelopmentHints;
 
     /// <summary>For <see cref="PageRoute.Hint"/>. Null outside Development.</summary>
     public Func<SiteRuntime, string>? OfOperation(string? name) => Hint(name, "operation", (name, _) =>
@@ -28,7 +30,7 @@ internal sealed class UnknownNames(Registrations registrations, IHostEnvironment
     /// <param name="find">Null when the name is registered, but not for this site.</param>
     private Func<SiteRuntime, string>? Hint(string? name, string kind, Func<string, SiteRuntime, string?> find)
     {
-        if (name is null || !environment.IsDevelopment()) return null;
+        if (name is null || !Enabled) return null;
         return site =>
         {
             var text = IsDisabled(name, kind) ? $"Portaqor:Disabled switches the {kind} '{name}' off."

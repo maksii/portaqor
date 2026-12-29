@@ -81,13 +81,13 @@ internal sealed partial class RegistrationsBuilder
             }
         }
 
-        foreach (var shown in jobs.Values.Where(job => !_disabled.Contains(job.Name)).SelectMany(job => job.ShownOn).GroupBy(shown => shown.Shown!.Scope)) shown.Key.ShownJobs = [.. shown];
+        foreach (var shown in jobs.Values.Where(job => !JobDisabled(job.Name)).SelectMany(job => job.ShownOn).GroupBy(shown => shown.Shown!.Scope)) shown.Key.ShownJobs = [.. shown];
 
         // Repeated names are also found among registrations that have other problems.
         foreach (var twice in _registered.Calls.GroupBy(draft => (draft.Kind, draft.Name)).Where(group => group.Count() > 1))
             _problems.Add($"{twice.First().Label} is registered {twice.Count()} times.");
         Disabled(operations, files);
-        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null && !_disabled.Contains(job.Name)))
+        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null && !JobDisabled(job.Name)))
         {
             if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
         }
@@ -114,8 +114,8 @@ internal sealed partial class RegistrationsBuilder
         return new Registrations
         {
             Operations = Freeze(operations),
-            Jobs = jobs.Where(job => !_disabled.Contains(job.Key)).ToFrozenDictionary(StringComparer.Ordinal),
-            DisabledJobs = jobs.Where(job => _disabled.Contains(job.Key)).ToFrozenDictionary(StringComparer.Ordinal),
+            Jobs = jobs.Where(job => !JobDisabled(job.Key)).ToFrozenDictionary(StringComparer.Ordinal),
+            DisabledJobs = jobs.Where(job => JobDisabled(job.Key)).ToFrozenDictionary(StringComparer.Ordinal),
             Disabled = _disabledLabels,
             Scopes = Freeze(scopes),
             Messages = Freeze(messages),
@@ -136,6 +136,8 @@ internal sealed partial class RegistrationsBuilder
         };
     }
 
+    private bool JobDisabled(string name) => _disabled.Count > 0 && (_disabled.Contains(name) || _disabled.Contains($"job {name}"));
+
     /// <summary>
     /// Takes out what is switched off, after all of it was judged: nobody should find its mistakes only when they switch it on. The jobs stay until the
     /// schedules and events that start them are judged as well.
@@ -143,18 +145,23 @@ internal sealed partial class RegistrationsBuilder
     private void Disabled(Dictionary<string, OperationDefinition> operations, Dictionary<string, FilesDefinition> files)
     {
         if (_disabled.Count == 0) return;
-        var known = _registered.Calls.Select(draft => draft.Name).Concat(operations.Keys).ToHashSet(StringComparer.Ordinal);
+        var known = _registered.Calls.Select(draft => draft.Name).Concat(_registered.Calls.Select(draft => draft.Label))
+            .Concat(operations.Keys).Concat(operations.Values.Select(operation => operation.Label)).ToHashSet(StringComparer.Ordinal);
         foreach (var name in _disabled.Where(name => !known.Contains(name)).Order(StringComparer.Ordinal))
             _problems.Add($"Portaqor:Disabled names '{name}', which is not a registered operation, job or files registration.");
-        _disabledLabels.AddRange(_registered.Calls.Where(draft => _disabled.Contains(draft.Name)).Select(draft => draft.Label).Order(StringComparer.Ordinal));
-        foreach (var name in _disabled)
+        _disabledLabels.AddRange(_registered.Calls.Where(draft => _disabled.Contains(draft.Name) || _disabled.Contains(draft.Label))
+            .Select(draft => draft.Label).Order(StringComparer.Ordinal));
+        foreach (var name in files.Keys.Where(name => _disabled.Contains(name) || _disabled.Contains($"files {name}")).ToArray())
         {
-            if (files.Remove(name, out var made))
-            {
-                foreach (var action in made.Notes.Keys) operations.Remove(FileOperationDefinitions.NameOf(made, action));
-            }
+            var made = files[name];
+            files.Remove(name);
+            foreach (var action in made.Notes.Keys) operations.Remove(FileOperationDefinitions.NameOf(made, action));
+        }
 
-            if (operations.Remove(name, out var operation) && !_disabledLabels.Contains(operation.Label)) _disabledLabels.Add(operation.Label);
+        foreach (var operation in operations.Values.Where(operation => _disabled.Contains(operation.Name) || _disabled.Contains(operation.Label)).ToArray())
+        {
+            operations.Remove(operation.Name);
+            if (!_disabledLabels.Contains(operation.Label)) _disabledLabels.Add(operation.Label);
         }
     }
 
@@ -183,6 +190,7 @@ internal sealed partial class RegistrationsBuilder
             PerMinute = draft.PerMinute ?? _settings.Limits.PerMinute,
             TimeLimit = draft.PublicLimits is { } limits ? TimeSpan.FromSeconds(limits.Seconds) : draft.TimeLimit ?? _settings.Limits.Duration,
             AuditRequired = draft.AuditRequired,
+            FailureDisclosure = draft.FailureDisclosure,
             Public = parts.Public,
             File = parts.File,
             Logs = draft.Logs,
@@ -246,6 +254,7 @@ internal sealed partial class RegistrationsBuilder
             PerMinute = draft.PerMinute ?? _settings.Limits.PerMinute,
             TimeLimit = draft.TimeLimit ?? OneHour,
             AuditRequired = draft.AuditRequired,
+            FailureDisclosure = draft.FailureDisclosure,
             Public = parts.Public,
             File = parts.File,
             Logs = draft.Logs,
@@ -566,6 +575,7 @@ internal sealed partial class RegistrationsBuilder
     {
         if (draft.File is not var (maxMb, extensions))
         {
+            if (draft.Inspection is not null) _problems.Add($"{label}: InspectFiles needs {method}.");
             if (draft.FileCheck is not null) _problems.Add($"{label}: ChecksFile needs {method}.");
             return null;
         }
@@ -579,7 +589,20 @@ internal sealed partial class RegistrationsBuilder
             else known.Add(extension);
         }
 
-        return new FileRule(maxMb * 1024L * 1024L, known.ToFrozenSet(StringComparer.Ordinal), draft.FileCheck);
+        if (draft.Inspection is { } inspection)
+        {
+            if (draft.FileCheck is null && (inspection.CheckTimeout is not null || inspection.HideCheckMessage))
+                _problems.Add($"{label}: CheckTimeout and HideCheckMessage need ChecksFile.");
+            CheckTime(inspection.ScanTimeout, nameof(inspection.ScanTimeout));
+            CheckTime(inspection.CheckTimeout, nameof(inspection.CheckTimeout));
+        }
+
+        return new FileRule(maxMb * 1024L * 1024L, known.ToFrozenSet(StringComparer.Ordinal), draft.FileCheck) { Inspection = draft.Inspection };
+
+        void CheckTime(TimeSpan? time, string option)
+        {
+            if (time < TimeSpan.FromSeconds(1) || time > OneHour) _problems.Add($"{label}: {option} must be from one second to one hour.");
+        }
     }
 
     private void Limits(string label, CallDraft draft)
@@ -738,6 +761,12 @@ internal sealed partial class RegistrationsBuilder
 
             // The settings have reported it.
             if (!Enum.IsDefined(chosen)) return null;
+            if (signIn.Allowed is { } allowed && !allowed.Contains(chosen))
+            {
+                _problems.Add($"{settings.Path}:SignIn: {chosen} is not allowed for {label}. Choose one of {string.Join(", ", allowed)}.");
+                return null;
+            }
+
             signIn = signIn.Choose(chosen, settings.KeyHeader);
             if (signIn.Kind is ServiceSignInKind.ApiKey && signIn.Header is null)
             {
@@ -843,7 +872,7 @@ internal sealed partial class RegistrationsBuilder
                 _problems.Add($"{eventLabel}: '{job.Name}' expects input of type {job.Input.Type.Name}. Starts gives it {start.Input.Name}.");
             if (Event(eventLabel, entry) is not { } definition) continue;
             // It answers like an event that does not exist. An accepted one that nobody works on would be lost.
-            if (entry.Starts is { } off && _disabled.Contains(off.Job)) _disabledLabels.Add(eventLabel);
+            if (entry.Starts is { } off && JobDisabled(off.Job)) _disabledLabels.Add(eventLabel);
             else Add(events, entry.Name, definition, eventLabel);
         }
 
@@ -988,7 +1017,7 @@ internal sealed partial class RegistrationsBuilder
             _problems.Add($"{label}: the input does not fit the job '{job.Name}': {exception.Message}");
         }
 
-        if (_disabled.Contains(job.Name))
+        if (JobDisabled(job.Name))
         {
             _disabledLabels.Add(label);
             return null;

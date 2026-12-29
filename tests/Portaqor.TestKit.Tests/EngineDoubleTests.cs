@@ -79,6 +79,25 @@ public sealed class EngineDoubleTests
     }
 
     [Fact]
+    public async Task A_private_job_keeps_diagnostics_in_the_double_and_withholds_failure_data()
+    {
+        await using var engine = new EngineDouble(p => p.Job<Note, None>("copy").WithoutRecord("test").Allow(Rule.SignedIn())
+            .FailureDisclosure(FailureDisclosure.CodeOnly).Handle((context, input, _) =>
+            {
+                if (input.Text == "fail") throw new PermanentJobException("private") { Reason = "closed" };
+                context.PartlySucceeded([new ItemFailure(1, "private")]);
+                return Task.FromResult(None.Value);
+            }));
+        var failed = engine.StartJob("copy", new Note("fail"));
+        Assert.Equal(JobState.Failed, await failed.RunAsync(Cancel));
+        Assert.Null(failed.Reason);
+        Assert.IsType<PermanentJobException>(failed.Error);
+        var partial = engine.StartJob("copy", new Note("partial"));
+        Assert.Equal(JobState.PartlySucceeded, await partial.RunAsync(Cancel));
+        Assert.Empty(partial.ItemFailures);
+    }
+
+    [Fact]
     public async Task A_step_result_that_is_no_JSON_fails()
     {
         await using var engine = Copying(async (context, cancel) =>

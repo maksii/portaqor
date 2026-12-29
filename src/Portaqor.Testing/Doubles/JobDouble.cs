@@ -461,13 +461,13 @@ public sealed class JobDouble
         else if (error is null)
         {
             _result = handler.Result;
-            ItemFailures = run.Failures;
+            ItemFailures = _definition.FailureDisclosure == FailureDisclosure.Full ? run.Failures : [];
             End(run.Failures.Count == 0 ? JobState.Succeeded : JobState.PartlySucceeded, null, null);
         }
         else
         {
             Error = error;
-            var reason = PageFailure.Of(error)?.Reason;
+            var reason = PageFailure.Of(error, _definition.FailureDisclosure)?.Reason;
             switch (error)
             {
                 case PermanentJobException permanent:

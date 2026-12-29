@@ -73,6 +73,14 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
     /// <summary>The attempt that would have waited ended the job instead, because its cancellation was requested.</summary>
     public bool EndedCancelled { get; private set; }
 
+    public bool HasItemFailures
+    {
+        get
+        {
+            lock (_lock) return _failures.Count != 0;
+        }
+    }
+
     /// <summary>Items that failed, as JSON, or null when there are none.</summary>
     public byte[]? ItemFailures
     {

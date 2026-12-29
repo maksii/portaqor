@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Npgsql;
+using Portaqor.Definitions;
 
 namespace Portaqor.Traverse;
 
@@ -95,15 +96,16 @@ internal sealed record StoredJob
     /// <summary>What a page may see. Undefined for access checks.</summary>
     public required JsonElement Wire { get; init; }
 
-    public static StoredJob Read(NpgsqlDataReader reader)
+    public static StoredJob Read(NpgsqlDataReader reader, Registrations registrations)
     {
+        var type = reader.GetString(2);
         var state = reader.GetString(10);
         var isFinished = reader.GetBoolean(11);
         return new StoredJob
         {
             Id = reader.GetGuid(0),
             Site = reader.GetString(1),
-            Type = reader.GetString(2),
+            Type = type,
             Version = reader.GetInt32(3),
             Originator = ReadOriginator(reader, 4),
             VisitorKeyHash = reader.Get<byte[]>(7),
@@ -113,7 +115,7 @@ internal sealed record StoredJob
             State = state,
             IsFinished = isFinished,
             CancelState = reader.Get<string>(14),
-            Wire = reader.FieldCount > AccessColumnCount ? WriteWire(reader, state, isFinished) : default,
+            Wire = reader.FieldCount > AccessColumnCount ? WriteWire(reader, state, isFinished, registrations.Jobs.GetValueOrDefault(type)?.FailureDisclosure ?? FailureDisclosure.CodeOnly) : default,
         };
     }
 
@@ -130,7 +132,7 @@ internal sealed record StoredJob
         reader.IsDBNull(ordinal + 1) ? null : reader.GetGuid(ordinal + 1),
         reader.Get<string>(ordinal + 2));
 
-    private static JsonElement WriteWire(NpgsqlDataReader reader, string state, bool isFinished)
+    private static JsonElement WriteWire(NpgsqlDataReader reader, string state, bool isFinished, FailureDisclosure disclosure)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -152,17 +154,25 @@ internal sealed record StoredJob
             Text("step", AccessColumnCount + 2);
             Json("data", AccessColumnCount + 3);
             Json("result", AccessColumnCount + 4);
-            Json("failures", AccessColumnCount + 5);
+            if (disclosure == FailureDisclosure.Full) Json("failures", AccessColumnCount + 5);
             Text("waitingFor", AccessColumnCount + 6);
             if (!reader.IsDBNull(AccessColumnCount + 7)) writer.WriteString("deadline", reader.GetFieldValue<DateTimeOffset>(AccessColumnCount + 7));
             // The code of an attempt that is repeated would look like an end.
             if (isFinished) Text("code", AccessColumnCount + 8);
-            Text("message", AccessColumnCount + 10);
-            Json("fields", AccessColumnCount + 11);
+            // The registration can have become stricter since this job finished.
+            if (disclosure == FailureDisclosure.Full)
+            {
+                Text("message", AccessColumnCount + 10);
+                Json("fields", AccessColumnCount + 11);
+            }
+
             if (reader.GetBoolean(AccessColumnCount + 12)) writer.WriteBoolean("discarded", true);
-            Text("reason", AccessColumnCount + 13);
-            Json("details", AccessColumnCount + 14);
-            if (!reader.IsDBNull(AccessColumnCount + 15) && reader.GetBoolean(AccessColumnCount + 15)) writer.WriteBoolean("detailsOmitted", true);
+            if (disclosure != FailureDisclosure.CodeOnly) Text("reason", AccessColumnCount + 13);
+            if (disclosure == FailureDisclosure.Full)
+            {
+                Json("details", AccessColumnCount + 14);
+                if (!reader.IsDBNull(AccessColumnCount + 15) && reader.GetBoolean(AccessColumnCount + 15)) writer.WriteBoolean("detailsOmitted", true);
+            }
             writer.WriteString("reference", reader.GetString(AccessColumnCount + 9));
             writer.WriteEndObject();
 

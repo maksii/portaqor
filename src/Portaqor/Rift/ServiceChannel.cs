@@ -11,8 +11,6 @@ namespace Portaqor.Rift;
 /// <summary>What all calls of one service share: connections, slots, retries, circuit breaker and token.</summary>
 internal sealed partial class ServiceChannel : IDisposable
 {
-    private const int Retries = 2;
-
     /// <summary>A service that asks for a longer wait gets it from the job or the page, not from a call that holds a worker.</summary>
     private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(5);
 
@@ -49,10 +47,10 @@ internal sealed partial class ServiceChannel : IDisposable
                 },
             })
             .Build();
-        Repeated = new ResiliencePipelineBuilder<HttpResponseMessage> { TimeProvider = time }
+        Repeated = Settings.MaxRetries == 0 ? Once : new ResiliencePipelineBuilder<HttpResponseMessage> { TimeProvider = time }
             .AddRetry(new RetryStrategyOptions<HttpResponseMessage>
             {
-                MaxRetryAttempts = Retries,
+                MaxRetryAttempts = Settings.MaxRetries,
                 BackoffType = DelayBackoffType.Exponential,
                 UseJitter = true,
                 Delay = TimeSpan.FromMilliseconds(500),

@@ -424,7 +424,17 @@ public sealed class ServiceSignIn
     /// <param name="keyHeader">The header for <c>ApiKey</c>. The setting <c>KeyHeader</c> wins over it.</param>
     public static ServiceSignIn FromSettings(string? keyHeader = null) => new(ServiceSignInKind.Settings, keyHeader);
 
-    /// <summary>What the settings chose, in place of <see cref="FromSettings"/>.</summary>
+    /// <summary>Only these choices of <c>SignIn</c> are allowed. For an API key the settings must also name the header.</summary>
+    public static ServiceSignIn FromSettings(ConfiguredSignIn allowed, params ConfiguredSignIn[] also)
+    {
+        ArgumentNullException.ThrowIfNull(also);
+        if (!Enum.IsDefined(allowed) || also.Any(choice => !Enum.IsDefined(choice))) throw new ArgumentOutOfRangeException(nameof(allowed));
+        return new ServiceSignIn(ServiceSignInKind.Settings) { Allowed = [allowed, .. also] };
+    }
+
+    internal ConfiguredSignIn[]? Allowed { get; private init; }
+
+    /// <summary>What the settings chose, in place of <see cref="FromSettings(string)"/>.</summary>
     internal ServiceSignIn Choose(ConfiguredSignIn chosen, string? header) => chosen switch
     {
         ConfiguredSignIn.ApiKey => new(ServiceSignInKind.ApiKey, header ?? Header),
@@ -455,11 +465,15 @@ internal enum ServiceSignInKind
 }
 
 /// <summary>The values of the setting <c>SignIn</c>.</summary>
-internal enum ConfiguredSignIn
+public enum ConfiguredSignIn
 {
+    /// <summary>A managed identity of the host.</summary>
     ManagedIdentity,
+    /// <summary>OAuth client credentials with a secret or certificate.</summary>
     ClientCredentials,
+    /// <summary>A key in a request header.</summary>
     ApiKey,
+    /// <summary>Unauthenticated requests.</summary>
     None,
 }
 
@@ -474,4 +488,19 @@ public sealed record ServiceLimits
 
     /// <summary>Largest answer, from 1 to 1024 MB. Default 10.</summary>
     public int? MaxResponseMb { get; init; }
+
+    /// <summary>Extra transport attempts for repeatable requests, from 0 to 5. Default 2. Zero disables these retries.</summary>
+    public int? MaxRetries { get; init; }
+
+    /// <summary>After a 401 with a built-in bearer token, refresh it and repeat once if possible. Default true.</summary>
+    public bool? RefreshOnUnauthorized { get; init; }
+
+    /// <summary>Log the method, status and time of each call. Defaults to true. Warnings and health counters remain active.</summary>
+    public bool? LogCalls { get; init; }
+
+    /// <summary>Time for the built-in provider to obtain a token, one second to ten minutes. Default ten seconds.</summary>
+    public TimeSpan? TokenTimeout { get; init; }
+
+    /// <summary>Shorten the reuse of built-in tokens, from zero to one day. Zero shares only requests already in progress.</summary>
+    public TimeSpan? TokenReuse { get; init; }
 }

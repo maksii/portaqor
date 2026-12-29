@@ -66,6 +66,7 @@ internal static class FileOperationDefinitions
             PerMinute = draft.PerMinute ?? settings.Limits.PerMinute,
             TimeLimit = draft.TimeLimit ?? (action is FileActions.Upload or FileActions.Replace or FileActions.Download ? TimeSpan.FromMinutes(10) : settings.Limits.Duration),
             AuditRequired = draft.AuditRequired,
+            FailureDisclosure = draft.FailureDisclosure,
             Public = null,
             File = takesFile ? files.File : null,
             Logs = null,

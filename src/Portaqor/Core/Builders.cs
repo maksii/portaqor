@@ -16,6 +16,22 @@ public abstract class RuleBuilder<TSelf> where TSelf : RuleBuilder<TSelf>
 
     private protected TSelf Self => (TSelf)this;
 
+    /// <summary>Limit failure information returned to pages. The default is <see cref="Portaqor.FailureDisclosure.Full"/>.</summary>
+    public TSelf FailureDisclosure(FailureDisclosure value)
+    {
+        if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        Draft.Once(nameof(FailureDisclosure)).FailureDisclosure = value;
+        return Self;
+    }
+
+    /// <summary>Require a scanner, shorten upload checks or replace their refusal text for this registration.</summary>
+    public TSelf InspectFiles(FileInspection inspection)
+    {
+        ArgumentNullException.ThrowIfNull(inspection);
+        Draft.Once(nameof(InspectFiles)).Inspection = inspection;
+        return Self;
+    }
+
     /// <summary>Required. Who may do this. For a job: who may start it.</summary>
     public TSelf Allow(Rule rule)
     {

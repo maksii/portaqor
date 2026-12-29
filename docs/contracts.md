@@ -50,7 +50,7 @@ return await app.RunPortaqorAsync(args);
 | `DataverseToken` | Required once. With `PortaqorAzureCredentials` enabled, pass one Azure `TokenCredential` for both purposes, separate credentials for pages and jobs or a function that selects one by `DataversePurpose`. Portaqor requests the scope of each environment and caches each token until shortly before expiry. A custom token provider can use `request.Scope` |
 | `Add<TModule>()` | Calls `Register` on an `IPortaqorModule` with a parameterless constructor |
 | `Services` | The services of the host, for your own classes |
-| `StartCheck<T>()` | Runs your own [check at the start](#check-your-own-settings) and in the command `check` |
+| `StartCheck<T>()` or `StartCheck<T>(timeout)` | Runs your own [check at the start](#check-your-own-settings) and in the command `check` |
 | `AddAdmin()` | Adds the staff page at `/admin`, from the package `Portaqor.Admin`. Needs the settings [`Admin`](#staff-page) |
 | `MapPortaqor` | Maps the [HTTP API](#http-api) and health endpoints |
 | `RunPortaqorAsync` | Runs a [command](#commands-and-health), or serves until shutdown |
@@ -85,7 +85,9 @@ public sealed class ArchiveCheck(IConfiguration settings) : IStartCheck
 
 - Each text starts with the name of the class. Put no secrets into it.
 - The check gets its dependencies from a scope of its own. It can run several times and must not change anything.
-- An exception stops the start, except `ErrorCode.Unavailable`, which counts as `Waiting` like a check that takes more than 30 seconds.
+- An exception stops the start, except `ErrorCode.Unavailable`, which counts as `Waiting` like a check that takes more than 30 seconds by default.
+  To give a check a different deadline, use `p.StartCheck<MyCheck>(TimeSpan.FromSeconds(10))`. The limit is one second to ten minutes.
+  Honour the cancellation token. The host can stop waiting, but it cannot interrupt your code.
 
 ### Register a module
 
@@ -196,6 +198,8 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `ReadOnly()` | The handler changes nothing and needs no idempotency key. It can send a service only GET, HEAD and [marked questions](#questions-by-post). Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
 | `DiscardResult()` | Store only that the call succeeded. Without this, the result of an operation that writes is [kept for a retry](guides/personal-data.md#results-of-operations). `KeepResult()` is the exception when the host calls `p.DiscardResults()` |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
+| `FailureDisclosure(policy)` | Choose which [failure information](#operations) a page may receive |
+| `InspectFiles(options)` | Require a scanner, shorten the time for a scan or check, or hide its refusal text [for one registration](guides/files.md#check-uploads) |
 | `ChecksFile<T>()` | Your class decides [whether the file fits](guides/files.md#check-uploads) this call. A refusal is `invalid` before the handler runs or the job exists |
 | `OnSites(sites)` | Only on these sites. Default: all |
 | `Limits(bodyKb, perMinute)` | Default: 1024 KB without a file, and 60 calls a minute for each contact on each instance |
@@ -251,6 +255,14 @@ public sealed record CloseLines(Guid OrderId, Guid[] LineIds);
 A 4xx answer then has `"reason": "lines_closed"` and `"details": { "lineIds": [ … ] }` beside its `code`. `PermanentJobException` has both too, and
 the [job state](#job-states) shows them. A reason has up to 100 letters, digits, `_`, `-` and dots. Details above 4 KB of JSON are
 replaced by `"detailsOmitted": true`. Everybody who may see the job sees them. HTTP 5xx responses omit both fields.
+
+Choose a disclosure policy per operation, job or files registration. The default is `FailureDisclosure.Full`.
+Use `.FailureDisclosure(FailureDisclosure.ReasonOnly)` to keep the machine-readable reason and leave out
+details, field errors, job messages and individual item failures. With `FailureDisclosure.CodeOnly` the reason
+is also omitted. The status, code, reference and retry instructions remain. A partial success still has that state.
+Restricted jobs withhold the omitted handler failure data from new timeline entries and stored item failures.
+Changing the policy also filters job answers about earlier failures. It does not erase older records.
+Keep secrets out of exceptions under every policy. A test double retains the original exception for diagnosis.
 
 ```csharp
 p.Operation<ShipOrder, None>("order.ship")
@@ -1667,6 +1679,8 @@ public sealed record OrderNumber(string Smp_Number);
 - Sign-ins: `ApiKey(header)`, `ClientCredentials()`, `ManagedIdentity()`, `Handler<T>()` with your `DelegatingHandler`,
   or `None()`. With `FromSettings()` the setting `SignIn` [chooses one of them](#services), for example a key in test and
   a managed identity in production. Addresses and secrets are always settings.
+  To restrict this choice to approved sign-ins, use `ServiceSignIn.FromSettings(ConfiguredSignIn.ManagedIdentity, ConfiguredSignIn.ClientCredentials)`.
+  In this example the host refuses to start if a setting selects `ApiKey` or `None`.
 - A service that needs other limits than the default can say so in code:
   `p.Service("erp", signIn, new ServiceLimits { Timeout = TimeSpan.FromMinutes(2), MaxResponseMb = 50 })`. [Settings](#services) still win.
 - Use relative addresses under the configured base URL. Keep destinations, methods and authentication
@@ -1674,6 +1688,8 @@ public sealed record OrderNumber(string Smp_Number);
 - Reuse the client provided by `context.Service(name)`. Do not dispose it.
 - Portaqor can retry GET, HEAD, [marked questions](#questions-by-post) and calls with one nonblank `Idempotency-Key` up to twice after a lost connection,
   a timeout, 408, 429 or 5xx. It needs a body it can send again. Streams are sent once.
+  Set `MaxRetries` to change the two retries. To suppress both transport retries and the separate retry on a refused token,
+  set `MaxRetries` to 0 and `RefreshOnUnauthorized` to false. Job attempts have a separate budget.
   Use a key without commas. Portaqor treats a comma as a separator between values and sends the write once.
 - For a service that starts work on GET, [mark the request](#changes-by-get). It is then sent once.
 - A custom sign-in handler must preserve the method and idempotency key, even for streams.
@@ -1682,7 +1698,7 @@ public sealed record OrderNumber(string Smp_Number);
   to a path marked with `Changes`. Keep the data and the meaning of any query parameters the same.
   A POST question registered with a query must keep that exact query.
 - A service that stays unreachable gives `unavailable`, and a job tries again later.
-- Each call writes one line to the log with the service, method, status and time, for all its attempts together. The address is not
+- With `LogCalls` (the default), each call writes one line to the log with the service, method, status and time, for all its attempts together. The address is not
   in it, because a path can hold names, IDs and keys as well as a query can.
 - In a `ReadOnly` operation the handler can only use GET, HEAD and marked questions. Anything else, also a [marked GET](#changes-by-get), fails before it is sent.
 
@@ -1710,10 +1726,14 @@ public sealed record ShipmentRequest(Guid OrderId);
 | 400, 401, 403, 404, 409, 413, 422, 425 and the other 4xx, and 501 | `failed` at once, because the same request gets the same answer | `failed` |
 | 3xx | `failed` at once. Portaqor never follows a redirect, so correct the address in the settings or in code | `failed` |
 
+- To change the classification for one action use, for example,
+  `answer.EnsureAccepted("Ship order", status => status == HttpStatusCode.Conflict ? ServiceFailure.Temporary : ServiceFailure.Default)`.
+  The callback receives only the unsuccessful status. `Temporary` waits, `Counted` uses an attempt and `Permanent` ends the job.
+  Portaqor handles 429, 502, 503 and 504 in the transport before this callback.
 - The only text is `Ship order: the service answered 400.` The body, the address and the headers of the answer are never
   stored, logged or shown, because a service can repeat your data or credentials in them. Read the body before the
   call when the page needs something from it. Put no personal data into the name of the action.
-- On a 401 the built-in token provider first requests a fresh token and tries once more if the body can be sent again.
+- On a 401 with `RefreshOnUnauthorized` enabled, the built-in token provider first requests a fresh token and tries once more if the body can be sent again.
   A 401 that reaches `EnsureAccepted` ends the job.
 - When a 409 or a 404 means that the work is already done, look at `StatusCode` before you call it.
 - The refused answer is disposed, so its place is free for the next call.
@@ -1925,6 +1945,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Retention:TemporaryFiles` | `1.00:00:00` | Longest life of a temporary file. Cannot be longer |
 | `Retention:VisitorJobKeys` | `1.00:00:00` | How long a visitor can open a finished job |
 | `Paused` | `false` | Pauses automatic schedules. Workers process only [released jobs](guides/backup-and-restore.md#after-a-restore), including webhook deliveries |
+| `HideDevelopmentHints` | `false` | Hide names in refusals and disable the `explain` endpoint even in Development. Both are always private outside Development |
 | `Disabled` | None | Names of operations, jobs and files registrations that this deployment does not offer. See [switch something off](guides/operations.md#switch-an-operation-or-job-off) |
 
 #### Clean up application data
@@ -1993,13 +2014,18 @@ and `Portaqor:Services:erp:Key`. The browser calls your operation and never need
 | `Timeout` | `00:00:30` | For each attempt, up to 10 minutes |
 | `MaxParallel` | 16 | Simultaneous calls |
 | `MaxResponseMb` | 10 | Largest answer |
+| `MaxRetries` | 2 | From 0 to 5 extra transport attempts for repeatable requests only |
+| `RefreshOnUnauthorized` | `true` | Let the built-in bearer token provider refresh and resend once after 401 |
+| `TokenTimeout` | `00:00:10` | Time to obtain a built-in bearer token, one second to ten minutes |
+| `TokenReuse` | Until shortly before expiry | Shorten token reuse, from zero to one day. `00:00:00` shares only a request for a token already in progress |
+| `LogCalls` | `true` | Log method, status and duration for each call. Warnings and health counters remain active when disabled |
 | `SignIn` | Required for `FromSettings` | `ManagedIdentity`, `ClientCredentials`, `ApiKey` or `None`. An unknown value stops the start, and so does a missing setting of the chosen type |
 | `KeyHeader` | From `FromSettings("x-api-key")` | Request header for `SignIn` `ApiKey`. `Host`, `Idempotency-Key` and content headers cannot carry a key |
 | `Key` | Secret | Nonblank printable ASCII header value for `ApiKey` |
 | `ClientId`, `TokenUrl`, `Scope` | | For `ClientCredentials`. `ManagedIdentity` needs `Scope`, and `ClientId` for a user-assigned identity |
 | `ClientSecret`, or `Certificate:File` and `Certificate:KeyFile` | Secret | For `ClientCredentials`, exactly one of them |
 
-[`ServiceLimits`](#outgoing-calls) in code replace the defaults of `Timeout`, `MaxParallel` and `MaxResponseMb`.
+[`ServiceLimits`](#outgoing-calls) in code replace the defaults of `Timeout`, `MaxParallel`, `MaxResponseMb`, `MaxRetries`, `RefreshOnUnauthorized`, `TokenTimeout`, `TokenReuse` and `LogCalls`.
 
 ### Callers
 
@@ -2116,7 +2142,7 @@ A condition compares one column of the table:
   For example, hiding an expiry date could make an expired grant appear permanent.
 - `create` allows new rows below a parent that the path reaches. Name the parent with `Under`.
 - A path has at most 15 joins. A hierarchy with more than 900 rows is refused.
-- In .NET's `Development`, call `POST /v1/{site}/explain/{operation}` in place of `/operations/` to see which part of the
+- In .NET's `Development`, unless `HideDevelopmentHints` is set, call `POST /v1/{site}/explain/{operation}` in place of `/operations/` to see which part of the
   rule decided. It runs no handler.
 
 ### Staff page
@@ -2171,7 +2197,7 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 | --- | --- |
 | `upgrade [--service-role NAME]` | Creates or updates Portaqor's tables in a database that exists, and gives the named PostgreSQL role the rights that the service needs |
 | `check [--public-url URL]` | Checks settings, registrations, database and Dataverse, and lists open or public registrations and what [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off. Lines with `error:` and `warning:` say what is wrong. Only errors change the exit code. With the address that pages call, it also [checks the settings of the portals](guides/troubleshooting.md#check-the-settings-of-the-portal) |
-| `contract --out FILE` | Writes the names and types of the registrations [for TypeScript](#types-for-typescript) |
+| `contract --out FILE [--site NAME]` | Writes the names and types of the registrations [for TypeScript](#types-for-typescript) |
 | `contact export ID [--dataverse-environment NAME]` | Exports [contact data](guides/personal-data.md) as JSON, including temporary file metadata |
 | `contact erase ID [--dataverse-environment NAME]` | Cancels the jobs of a contact and erases the stored data |
 | `work list` | Lists unfinished work after a restore |
@@ -2199,8 +2225,10 @@ always give the same file, so keep it with the page and let a build [compare it]
 - Add `.Progress<ImportProgress>()` to a job to type the optional `data` in its progress reports. Pass an `ImportProgress` as
   `JobProgress.Data` or leave the data out. The worker checks the type before storing the report. Without a declaration, `data` stays `unknown`.
 - A type with a JSON converter of your own is `unknown`. Rules of data annotations, such as a length, are not in the types.
-- What [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off is left out. Registrations of all sites are in one file, also
-  those with `OnSites`.
+- What [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off is left out. By default registrations of all sites are in one file.
+  With `contract --out contract.d.ts --site customers`, the file contains only operations, jobs and scopes available on that site,
+  their types and related messages, conversations and shared states. A shared job that this site can only watch has input `never`.
+  Messages without a scope remain available. This choice controls generation only. Every call still needs authorization.
 
 ### Health endpoints
 
@@ -2280,7 +2308,7 @@ Content-Type: application/json
 | Visitors | On `events` and `cancel` at most 4 KB |
 | Address | A query string is refused, except the [filters](#find-own-jobs) of the job list |
 | Origin | Use an origin configured for the site. Same-origin requests may omit `Origin`. Send no cookies. An incorrect origin or unknown site returns 403 |
-| Unknown names | 401 without a token, 403 with one, as for missing access. In .NET's `Development` the `title` of the answer says that no operation or job has this name, or why pages cannot use it |
+| Unknown names | 401 without a token, 403 with one, as for missing access. In .NET's `Development`, unless `HideDevelopmentHints` is set, the `title` of the answer says that no operation or job has this name, or why pages cannot use it |
 | Answers | `Cache-Control: no-store`. A page can read `Retry-After` and `Content-Disposition` |
 
 ### Repeated requests

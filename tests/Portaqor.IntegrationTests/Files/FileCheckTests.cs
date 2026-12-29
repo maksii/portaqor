@@ -69,6 +69,20 @@ public sealed class FileCheckTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Each_upload_can_require_a_scan_hide_its_refusal_and_shorten_its_deadlines()
+    {
+        await using var world = await StartAsync(isScanned: true);
+        var refused = await SendAsync(world, "operations/orders.private.upload", "picture");
+        Assert.Equal(400, refused.Status);
+        Assert.DoesNotContain(Refusal, refused.Text, StringComparison.Ordinal);
+        Assert.Equal(["scan", "check"], Steps());
+        Assert.Equal(503, (await SendAsync(world, "operations/orders.private.upload", "blocked scanner")).Status);
+        Assert.Equal(["scan"], Steps());
+        Assert.Equal(503, (await SendAsync(world, "operations/orders.private.upload", "hangs")).Status);
+        await NothingIsLeftAsync(world);
+    }
+
+    [Fact]
     public async Task A_job_that_a_handler_starts_has_its_own_check()
     {
         await using var world = await StartAsync(isScanned: false);
@@ -136,6 +150,14 @@ public sealed class FileCheckTests(PostgresFixture postgres)
                 await context.Jobs.StartAsync("order.import", input, context.File, cancel);
                 return None.Value;
             });
+            if (isScanned) p.Files("orders.private", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.Upload)
+                .Accepts(1, ".txt").ChecksFile<IsOrder>().InspectFiles(new FileInspection
+                {
+                    RequireScanner = true,
+                    ScanTimeout = TimeSpan.FromSeconds(1),
+                    CheckTimeout = TimeSpan.FromSeconds(1),
+                    HideCheckMessage = true,
+                });
             p.Files("order.files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All).Accepts(1, ".txt").ChecksFile<IsOrder>();
         },
         settings: settings);

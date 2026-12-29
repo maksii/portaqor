@@ -54,6 +54,7 @@ internal static partial class SettingsLoader
             MaxDecisionAge = Decisions(reader.Section("Decisions")),
             Paused = reader.Flag("Paused"),
             Disabled = reader.Texts("Disabled"),
+            HideDevelopmentHints = reader.Flag("HideDevelopmentHints"),
             Secrets = secrets,
         };
         reader.Finish();
@@ -307,7 +308,16 @@ internal static partial class SettingsLoader
             Timeout = section.Duration(nameof(ServiceLimits.Timeout), TimeSpan.FromSeconds(30), Second, LongestService),
             MaxParallel = section.Number(nameof(ServiceLimits.MaxParallel), 16, most: MostParallel),
             MaxResponseMb = section.Number(nameof(ServiceLimits.MaxResponseMb), 10, most: LargestResponseMb),
-            StatedLimits = new[] { nameof(ServiceLimits.Timeout), nameof(ServiceLimits.MaxParallel), nameof(ServiceLimits.MaxResponseMb) }.Where(section.Has).ToHashSet(StringComparer.Ordinal),
+            MaxRetries = section.Number(nameof(ServiceLimits.MaxRetries), 2, least: 0, most: 5),
+            TokenTimeout = section.Duration(nameof(ServiceLimits.TokenTimeout), TimeSpan.FromSeconds(10), Second, LongestService),
+            TokenReuse = section.Has(nameof(ServiceLimits.TokenReuse))
+                ? section.Duration(nameof(ServiceLimits.TokenReuse), TimeSpan.Zero, TimeSpan.Zero, TimeSpan.FromDays(1))
+                : null,
+            LogCalls = !section.Has(nameof(ServiceLimits.LogCalls)) || section.Flag(nameof(ServiceLimits.LogCalls)),
+            RefreshOnUnauthorized = !section.Has(nameof(ServiceLimits.RefreshOnUnauthorized)) || section.Flag(nameof(ServiceLimits.RefreshOnUnauthorized)),
+            StatedLimits = new[] { nameof(ServiceLimits.Timeout), nameof(ServiceLimits.MaxParallel), nameof(ServiceLimits.MaxResponseMb),
+                nameof(ServiceLimits.MaxRetries), nameof(ServiceLimits.RefreshOnUnauthorized), nameof(ServiceLimits.LogCalls),
+                nameof(ServiceLimits.TokenTimeout), nameof(ServiceLimits.TokenReuse) }.Where(section.Has).ToHashSet(StringComparer.Ordinal),
             SignIn = section.Text("SignIn") is null ? null : section.Choice("SignIn", UnknownSignIn),
             KeyHeader = section.Text("KeyHeader"),
             Key = section.Secret("Key"),
@@ -325,11 +335,19 @@ internal static partial class SettingsLoader
     public static ServiceSettings WithLimits(ServiceSettings settings, ServiceLimits limits, string label, List<string> problems)
     {
         if (limits.Timeout is { } timeout && (timeout < Second || timeout > LongestService)) problems.Add($"{label}: the limit Timeout must be from {Second:c} to {LongestService:c}.");
+        if (limits.TokenTimeout is { } patience && (patience < Second || patience > LongestService)) problems.Add($"{label}: the limit TokenTimeout must be from {Second:c} to {LongestService:c}.");
+        if (limits.TokenReuse is { } reuse && (reuse < TimeSpan.Zero || reuse > TimeSpan.FromDays(1))) problems.Add($"{label}: the limit TokenReuse must be from zero to one day.");
+        if (limits.MaxRetries is < 0 or > 5) problems.Add($"{label}: the limit MaxRetries must be from 0 to 5.");
         if (limits.MaxParallel is < 1 or > MostParallel) problems.Add($"{label}: the limit MaxParallel must be from 1 to {MostParallel}.");
         if (limits.MaxResponseMb is < 1 or > LargestResponseMb) problems.Add($"{label}: the limit MaxResponseMb must be from 1 to {LargestResponseMb}.");
         return settings with
         {
             Timeout = Pick(nameof(limits.Timeout), limits.Timeout, settings.Timeout),
+            MaxRetries = Pick(nameof(limits.MaxRetries), limits.MaxRetries, settings.MaxRetries),
+            TokenTimeout = Pick(nameof(limits.TokenTimeout), limits.TokenTimeout, settings.TokenTimeout),
+            TokenReuse = settings.TokenReuse ?? limits.TokenReuse,
+            LogCalls = Pick(nameof(limits.LogCalls), limits.LogCalls, settings.LogCalls),
+            RefreshOnUnauthorized = Pick(nameof(limits.RefreshOnUnauthorized), limits.RefreshOnUnauthorized, settings.RefreshOnUnauthorized),
             MaxParallel = Pick(nameof(limits.MaxParallel), limits.MaxParallel, settings.MaxParallel),
             MaxResponseMb = Pick(nameof(limits.MaxResponseMb), limits.MaxResponseMb, settings.MaxResponseMb),
         };

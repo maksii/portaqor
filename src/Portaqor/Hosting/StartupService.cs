@@ -85,7 +85,7 @@ internal sealed partial class StartupService(
     /// <summary>One round of all checks.</summary>
     internal Task<StartupRound> RunAsync(CancellationToken cancellationToken) => RunAsync(
         [
-            .. checks.Select(check => new StartupProbe(check.Order, check.Name, null, check.CheckAsync)),
+            .. checks.Select(check => new StartupProbe(check.Order, check.Name, null, check.CheckAsync, check.TimeLimit)),
             .. from check in environmentChecks
                from environment in model.Sites.Environments
                select new StartupProbe(check.Order, check.GetType().Name, environment, (report, token) => check.CheckAsync(report, environment, token)),
@@ -124,7 +124,8 @@ internal sealed partial class StartupService(
     private async Task<StartupReport> RunAsync(StartupProbe probe, CancellationToken cancellationToken)
     {
         var report = new StartupReport();
-        using var end = new CancellationTokenSource(CheckTime, time);
+        var duration = probe.TimeLimit ?? CheckTime;
+        using var end = new CancellationTokenSource(duration, time);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, end.Token);
         try
         {
@@ -133,7 +134,7 @@ internal sealed partial class StartupService(
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            report.Waiting($"{probe.Name} did not finish within {CheckTime.TotalSeconds} seconds.");
+            report.Waiting($"{probe.Name} did not finish within {duration.TotalSeconds} {(duration.TotalSeconds == 1 ? "second" : "seconds")}.");
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
         {
@@ -180,7 +181,7 @@ internal sealed partial class StartupService(
 }
 
 /// <summary>One check, for one environment or for the whole service.</summary>
-internal sealed record StartupProbe(int Order, string Name, EnvironmentRuntime? Environment, Func<StartupReport, CancellationToken, Task> CheckAsync);
+internal sealed record StartupProbe(int Order, string Name, EnvironmentRuntime? Environment, Func<StartupReport, CancellationToken, Task> CheckAsync, TimeSpan? TimeLimit = null);
 
 /// <summary>What one round of checks found.</summary>
 /// <param name="Errors">With the name of the environment, like the other texts.</param>

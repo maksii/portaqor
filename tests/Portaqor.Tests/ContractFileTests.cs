@@ -13,6 +13,25 @@ namespace Portaqor.Tests
         private const string Header = "// Written by the command \"contract\" of the host. Do not change it by hand: run the command again.\n\n";
 
         [Fact]
+        public void A_site_contract_omits_private_names_and_types_and_keeps_shared_job_results()
+        {
+            var model = TestModel.Create(p =>
+            {
+                p.Operation<Approval, None>("secret").OnList("account").OnSites("customers").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
+                p.Job<Approval, None>("shared").WithoutRecord("test").OnSites("customers").SharedWith("partners").Allow(Rule.SignedIn()).StartableByPages().Handle((_, _, _) => throw new NotSupportedException());
+                p.Scope("hidden").WithoutRecord("test").OnSites("customers").Allow(Rule.SignedIn()).Conversations<Approval>(20, TimeSpan.FromMinutes(5));
+                p.Message<Approval>("hidden.update", "hidden");
+                p.State<Approval>("hidden.state", "hidden", TimeSpan.FromMinutes(10));
+            }, TestModel.Named()).Require();
+
+            var text = ContractCommand.Write(model.Registrations, model.Sites.Find("partners")!);
+            Assert.Contains("'shared': { input: never", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Approval", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("secret", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("hidden", text, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void Every_registration_that_pages_use_is_in_the_file()
         {
             var text = Write(p =>

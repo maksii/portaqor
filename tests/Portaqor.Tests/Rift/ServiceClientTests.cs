@@ -27,6 +27,29 @@ public sealed class ServiceClientTests : IAsyncLifetime
         await _service.DisposeAsync();
     }
 
+    [Theory]
+    [InlineData("0", 1)]
+    [InlineData("1", 2)]
+    public async Task A_service_may_limit_retries_of_repeatable_requests(string retries, int expected)
+    {
+        _service.Script.Always(Reply.Status(503, headers: [("Retry-After", "0")]));
+        var host = Host(ServiceSignIn.None(), ("MaxRetries", retries));
+        await FailsAsync(ErrorCode.Unavailable, () => host.Client().GetAsync("orders", Token));
+        Assert.Equal(expected, _service.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(ServiceFailure.Temporary, ErrorCode.Unavailable)]
+    [InlineData(ServiceFailure.Counted, ErrorCode.Failed)]
+    public void Each_action_may_classify_a_refusal_without_exposing_the_service_body(ServiceFailure policy, ErrorCode expected)
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent("private") };
+        var error = Assert.Throws<PortaqorException>(() => response.EnsureAccepted("write", status => status == HttpStatusCode.Conflict ? policy : ServiceFailure.Default));
+        Assert.Equal(expected, error.Code);
+        Assert.DoesNotContain("private", error.Message, StringComparison.Ordinal);
+        Assert.Throws<ObjectDisposedException>(() => response.Content.ReadAsStream(Token));
+    }
+
     [Fact]
     public async Task An_api_key_goes_into_its_header()
     {
@@ -927,6 +950,16 @@ public sealed class ServiceClientTests : IAsyncLifetime
             if (status is not (429 or 502 or 503 or 504)) Assert.Equal($"Ship order: the service answered {status}.", error.Message);
             foreach (var secret in (string[])["Ada", "4711", "s3cret", "example.com", "127.0.0.1", "elsewhere"]) Assert.DoesNotContain(secret, error.ToString(), StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task A_service_can_omit_call_logs_and_still_count_its_calls()
+    {
+        var host = Host(ServiceSignIn.None(), ("LogCalls", "false"));
+        using var success = await host.Client().GetAsync("orders", Token);
+        Assert.Equal(HttpStatusCode.OK, success.StatusCode);
+        Assert.Equal(1, Assert.Single(host.Factory.Health()).Calls);
+        Assert.DoesNotContain(host.Log.Lines, line => line.Contains("erp answered GET", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -412,15 +412,18 @@ internal sealed partial class JobAttempt : IDisposable
     {
         if (result.Failure is { } failure)
             return Fail("failed", AttemptEnd.Explain("error", failure, _services.Redactor), new InvalidOperationException(failure), result.Finish);
-        var failures = _run.ItemFailures;
-        return new AttemptEnd.Finished(failures is null ? "succeeded" : "partly_succeeded", Result: result.Result, Finish: result.Finish);
+        return new AttemptEnd.Finished(_run.HasItemFailures ? "partly_succeeded" : "succeeded", Result: result.Result, Finish: result.Finish);
     }
 
     /// <summary>What an exception means, as <see cref="WorkType.RunAsync"/> describes it.</summary>
     private AttemptEnd Fail(Exception error) => error switch
     {
         JobLostException => IsLeaseOver ? new AttemptEnd.GivenBack("database", TimeSpan.Zero) { Error = error } : new AttemptEnd.Lost { Error = error },
-        PermanentJobException { Code: var code } => new AttemptEnd.Finished("failed", code ?? "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor, PageFailure.Of(error))) { Error = error },
+        PermanentJobException { Code: var code } when Disclosure != FailureDisclosure.Full =>
+            new AttemptEnd.Finished("failed", code ?? "failed", Detail: PrivateFailure(error)) { Error = error },
+        PermanentJobException { Code: var code } => new AttemptEnd.Finished("failed", code ?? "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor, PageFailure.Of(error, Disclosure))) { Error = error },
+        PortaqorException { Code: ErrorCode.Invalid } when Disclosure != FailureDisclosure.Full =>
+            new AttemptEnd.Finished("failed", "invalid", Detail: PrivateFailure(error)) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid, Fields: { Count: > 0 } fields } refused =>
             new AttemptEnd.Finished("failed", "invalid", Detail: AttemptEnd.Refuse(Explain(refused), fields, _services.Redactor, PageFailure.Of(refused))) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid } => new AttemptEnd.Finished("failed", "invalid", Detail: Describe(error)) { Error = error },
@@ -431,6 +434,11 @@ internal sealed partial class JobAttempt : IDisposable
         _ => Fail("failed", Describe(error), error),
     };
 
+    private FailureDisclosure Disclosure => _type.Definition?.FailureDisclosure ?? FailureDisclosure.Full;
+
+    private byte[] PrivateFailure(Exception error) =>
+        AttemptEnd.Explain("error", "Failure details withheld by the registration.", _services.Redactor, PageFailure.Of(error, Disclosure));
+
     /// <summary>For staff: where it was thrown, with the reason that the log leaves out.</summary>
     private string Explain(PortaqorException refused) =>
         _services.Redactor.Describe(refused).Replace(refused.Message, EnteredValues.Explain(refused, _call?.Entered ?? []), StringComparison.Ordinal);
@@ -440,9 +448,13 @@ internal sealed partial class JobAttempt : IDisposable
         new(code, detail, _job.Failures + 1 >= _job.MaxFailures, finish) { Error = error };
 
     private AttemptEnd.Finished Denied(string? reason, Exception? error) =>
-        new("denied", "denied", Detail: AttemptEnd.Explain("reason", reason ?? "The access of the originator has ended.", _services.Redactor, PageFailure.Of(error))) { Error = error };
+        new("denied", "denied", Detail: error is not null && Disclosure != FailureDisclosure.Full
+            ? PrivateFailure(error)
+            : AttemptEnd.Explain("reason", reason ?? "The access of the originator has ended.", _services.Redactor, PageFailure.Of(error))) { Error = error };
 
-    private byte[] Describe(Exception error) => AttemptEnd.Explain("error", _services.Redactor.Describe(error), _services.Redactor, PageFailure.Of(error));
+    private byte[] Describe(Exception error) => Disclosure == FailureDisclosure.Full
+        ? AttemptEnd.Explain("error", _services.Redactor.Describe(error), _services.Redactor, PageFailure.Of(error))
+        : PrivateFailure(error);
 
     /// <summary>
     /// Before the next attempt of a job that has to wait for something else: what the other side asks for, or 5 seconds that double up to 45 seconds,
@@ -548,7 +560,7 @@ internal sealed partial class JobAttempt : IDisposable
                 _run.Reports.AddLast(work);
                 work.Add(WorkPhase.Write, JobSql.Finish,
                     [id, DbValue.Of(finished.State), DbValue.Json(finished.Result), DbValue.Of(finished.Code), DbValue.Json(finished.Detail), duration,
-                        DbValue.Json(finished.State == "partly_succeeded" ? _run.ItemFailures : null)]);
+                        DbValue.Json(finished.State == "partly_succeeded" && Disclosure == FailureDisclosure.Full ? _run.ItemFailures : null)]);
                 finished.Finish?.Invoke(work);
                 break;
             case AttemptEnd.Failed failed:

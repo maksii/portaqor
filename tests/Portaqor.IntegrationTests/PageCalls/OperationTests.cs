@@ -294,6 +294,27 @@ public sealed class OperationTests(PostgresFixture postgres)
         Assert.Equal("""{"from":["Choose a date."],"to":["Too late.","Not a workday."]}""", answer.Json.GetProperty("errors").GetRawText());
     }
 
+    [Theory]
+    [InlineData(FailureDisclosure.CodeOnly)]
+    [InlineData(FailureDisclosure.ReasonOnly)]
+    public async Task A_call_can_limit_disclosure_of_handler_failures(FailureDisclosure policy)
+    {
+        await using var world = await PageWorld.StartAsync(postgres, p => p.Operation<Save, None>("private").WithoutRecord("test")
+            .Allow(Rule.SignedIn()).FailureDisclosure(policy).Handle((_, input, _) => throw input.Text switch
+            {
+                "invalid" => PortaqorException.InvalidField("name", "private text"),
+                _ => new PortaqorException(ErrorCode.Conflict, "private text") { Reason = "closed", Details = new { Secret = "private text" } },
+            }));
+        foreach (var kind in new[] { "invalid", "conflict" })
+        {
+            var answer = await world.RunAsync(Ada, "private", new Save(Case, kind), NewKey());
+            Assert.Equal(kind, answer.Code);
+            Assert.Equal(kind == "conflict" && policy == FailureDisclosure.ReasonOnly, answer.Json.TryGetProperty("reason", out _));
+            Assert.DoesNotContain("private text", answer.Text, StringComparison.Ordinal);
+            Assert.False(answer.Json.TryGetProperty("errors", out _));
+        }
+    }
+
     [Fact]
     public async Task The_reason_and_details_of_a_handler_reach_the_page_beside_the_code()
     {

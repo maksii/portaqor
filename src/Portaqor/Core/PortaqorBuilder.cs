@@ -348,12 +348,17 @@ public sealed class PortaqorBuilder
     /// error stops the start, and while the check waits for something, <c>/health/ready</c> answers 503.
     /// </summary>
     /// <typeparam name="TCheck">Created by dependency injection for each run, in a scope of its own.</typeparam>
-    public PortaqorBuilder StartCheck<TCheck>() where TCheck : class, IStartCheck
+    public PortaqorBuilder StartCheck<TCheck>() where TCheck : class, IStartCheck => StartCheck<TCheck>(TimeSpan.FromSeconds(30));
+
+    /// <summary>Time for each run of this host check, from one second to ten minutes. The first registration of a check sets its timeout.</summary>
+    public PortaqorBuilder StartCheck<TCheck>(TimeSpan timeout) where TCheck : class, IStartCheck
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.FromSeconds(1));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(timeout, TimeSpan.FromMinutes(10));
         // Two modules may need the same check.
         if (Services.Any(service => service.ServiceType == typeof(HostCheck<TCheck>))) return this;
         Services.TryAddTransient<TCheck>();
-        Services.AddSingleton<HostCheck<TCheck>>();
+        Services.AddSingleton(services => new HostCheck<TCheck>(services.GetRequiredService<IServiceScopeFactory>(), timeout));
         Services.AddSingleton<IStartupCheck>(static services => services.GetRequiredService<HostCheck<TCheck>>());
         return this;
     }

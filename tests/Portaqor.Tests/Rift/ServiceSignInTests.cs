@@ -48,6 +48,36 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         Assert.Equal(2, _service.TokensIssued);
     }
 
+    [Theory]
+    [InlineData("00:00:00", 2)]
+    [InlineData("00:01:00", 1)]
+    public async Task The_host_can_limit_or_disable_token_reuse(string reuse, int count)
+    {
+        _service.Client = ("portaqor", "secret-1");
+        var host = Host(ServiceSignIn.ClientCredentials(), ("ClientId", "portaqor"), ("ClientSecret", "secret-1"),
+            ("TokenUrl", _service.TokenUrl.AbsoluteUri), ("TokenReuse", reuse), ("TokenTimeout", "00:00:05"));
+        await SucceedsAsync(host);
+        await SucceedsAsync(host);
+        Assert.Equal(count, _service.TokensIssued);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await SucceedsAsync(host);
+        Assert.Equal(count + 1, _service.TokensIssued);
+    }
+
+    [Fact]
+    public async Task Token_requests_have_their_own_deadline()
+    {
+        _receiver.Script.Next(Reply.Until(Task.Delay(Timeout.InfiniteTimeSpan, Token)));
+        var host = Host(ServiceSignIn.ClientCredentials(), ("ClientId", "portaqor"), ("ClientSecret", "secret-1"),
+            ("TokenUrl", _receiver.Url + "token"), ("TokenTimeout", "00:00:02"));
+        var question = host.Client().GetAsync("orders", Token);
+        await Eventually.TrueAsync(() => _receiver.Requests.Count == 1);
+        _time.Advance(TimeSpan.FromSeconds(2));
+        var error = await Assert.ThrowsAsync<PortaqorException>(() => question.WaitAsync(TimeSpan.FromSeconds(5), Token));
+        Assert.Equal(ErrorCode.Unavailable, error.Code);
+        Assert.Empty(_service.Requests);
+    }
+
     [Fact]
     public async Task A_replaced_secret_is_used_for_the_next_token()
     {
@@ -92,6 +122,21 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         Assert.DoesNotContain("secret-1", error.ToString(), StringComparison.Ordinal);
         Assert.Empty(_service.Requests);
         Assert.True(Assert.Single(host.Factory.Health()) is { Calls: 1, Failures: 1, LastFailure: not null, LastSuccess: null });
+    }
+
+    [Fact]
+    public async Task A_registration_can_decline_to_resend_after_a_refused_token()
+    {
+        _service.Client = ("portaqor", "secret-1");
+        var host = Host(ServiceSignIn.ClientCredentials(), ("ClientId", "portaqor"), ("ClientSecret", "secret-1"),
+            ("TokenUrl", _service.TokenUrl.AbsoluteUri), ("RefreshOnUnauthorized", "false"));
+        await SucceedsAsync(host);
+        _service.RevokeTokens();
+        using var refused = await host.Client().GetAsync("orders", Token);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Equal(1, _service.TokensIssued);
+        Assert.Equal(2, _service.Requests.Count);
     }
 
     [Fact]

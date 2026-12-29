@@ -67,9 +67,12 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
             effect.End();
             if (effect.HasNoCredential) failed = true;
             if (failed is { } outcome) channel.Health.Record(began, outcome);
-            var milliseconds = (long)time.GetElapsedTime(began).TotalMilliseconds;
-            if ((status ?? effect.Answer) is { } known) LogAnswered(logger, channel.Name, request.Method.Method, (int)known, milliseconds);
-            else if (effect.WasTried) LogUnanswered(logger, channel.Name, request.Method.Method, milliseconds);
+            if (channel.Settings.LogCalls)
+            {
+                var milliseconds = (long)time.GetElapsedTime(began).TotalMilliseconds;
+                if ((status ?? effect.Answer) is { } known) LogAnswered(logger, channel.Name, request.Method.Method, (int)known, milliseconds);
+                else if (effect.WasTried) LogUnanswered(logger, channel.Name, request.Method.Method, milliseconds);
+            }
         }
     }
 
@@ -218,7 +221,7 @@ internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState cal
         if (channel.Tokens is not { } tokens) return await base.SendAsync(request, cancellationToken);
         var token = await SignInAsync(null);
         var response = await base.SendAsync(request, cancellationToken);
-        if (response.StatusCode is not HttpStatusCode.Unauthorized || !ServiceHandler.HasLastingBody(request)) return response;
+        if (response.StatusCode is not HttpStatusCode.Unauthorized || !channel.Settings.RefreshOnUnauthorized || !ServiceHandler.HasLastingBody(request)) return response;
         // The service has forgotten the token, for example after a restart. It has done nothing with the request.
         response.Dispose();
         await SignInAsync(token);

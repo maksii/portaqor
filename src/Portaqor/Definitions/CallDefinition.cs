@@ -39,6 +39,8 @@ internal abstract class CallDefinition
 
     public required bool AuditRequired { get; init; }
 
+    public FailureDisclosure FailureDisclosure { get; init; }
+
     /// <summary>Null when a signed-in contact is needed.</summary>
     public required PublicRule? Public { get; init; }
 
@@ -197,7 +199,10 @@ internal sealed record BotCheckRule(Type Type, Func<IServiceProvider, IBotCheck>
 /// <param name="MaxBytes">Largest file.</param>
 /// <param name="Extensions">Lower case, with the dot.</param>
 /// <param name="Check">Of this registration, beside the scanner of the host.</param>
-internal sealed record FileRule(long MaxBytes, FrozenSet<string> Extensions, FileCheckRule? Check = null);
+internal sealed record FileRule(long MaxBytes, FrozenSet<string> Extensions, FileCheckRule? Check = null)
+{
+    public FileInspection? Inspection { get; init; }
+}
 
 /// <remarks><c>Create</c>: Resolves the check from the services of the call.</remarks>
 internal sealed record FileCheckRule(Type Type, Func<IServiceProvider, IFileCheck> Create);

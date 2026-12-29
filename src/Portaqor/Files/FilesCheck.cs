@@ -15,6 +15,12 @@ internal sealed class FilesCheck(IServiceProviderIsService services, PortaqorSet
         var files = settings.Files;
         var isScanned = services.IsService(typeof(IFileScanner));
         if (files.RequireScanner && !isScanned) report.Error($"Portaqor:Files:RequireScanner is set, but no {nameof(IFileScanner)} is registered.");
+        if (!isScanned && !files.RequireScanner)
+        {
+            foreach (var call in registrations.Jobs.Values.Concat<CallDefinition>(registrations.Operations.Values))
+                if (call.File?.Inspection?.RequireScanner is true) report.Error($"{call.Label}: RequireScanner needs a registered {nameof(IFileScanner)}.");
+        }
+
         // Without a scanner and a check of its own the file of an operation is passed on and never stored.
         var stored = registrations.Jobs.Values.Concat<CallDefinition>(registrations.Operations.Values.Where(operation => isScanned || operation.File?.Check is not null))
             .Where(definition => definition.File is not null);
