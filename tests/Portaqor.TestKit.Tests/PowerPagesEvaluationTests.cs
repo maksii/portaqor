@@ -7,6 +7,51 @@ public sealed class PowerPagesEvaluationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task Sibling_permissions_reuse_their_paths_across_roles_and_denied_checks(bool generate)
+    {
+        await using var d = new FakeDataverse();
+        d.Table("smp_Membership", t => t.Lookup("smp_Contact", "contact", "smp_contact_membership"), name: "smp_Name");
+        d.Table("smp_Order", t => t.Lookup("smp_Membership", "smp_membership", "smp_membership_order"), name: "smp_Name");
+        var site = d.Site("customers", DataModel.Enhanced, enhancedAuthorization: 3);
+        var roles = Enumerable.Range(0, 24).Select(i => site.Role($"Role{i}")).ToArray();
+        var contact = d.Add("contact", new { lastname = "Person" });
+        var membership = d.Add("smp_membership", new { smp_name = "Mine", smp_contact = contact });
+        var order = d.Add("smp_order", new { smp_name = "First", smp_membership = membership });
+        var root = Guid.CreateVersion7();
+        for (var i = 0; i < 96; i++)
+            site.Permission($"Leaf{i}", "smp_order", Scope.Parent, Rights.Read | Rights.Write, [roles[0]], "smp_membership_order", root);
+        site.Permission("Root", "smp_membership", Scope.Contact, Rights.Read, roles, "smp_contact_membership", id: root);
+
+        if (generate)
+        {
+            d.Generate();
+            d.Update("smp_order", order, new { smp_name = "Second" });
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            d.Generate();
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(bytes < 7 * 1024 * 1024, $"Regenerating filters allocated {bytes} bytes.");
+            foreach (var role in roles)
+                foreach (var right in new[] { Rights.Read, Rights.Write })
+                    Assert.NotNull(d.Find("recordfilter", site.RecordFilterOf(role, right, "smp_order")));
+        }
+        else
+        {
+            Assert.Empty(site.Allowed(contact, Rights.Read, "smp_order"));
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var denied = site.Allowed(contact, Rights.Read, "smp_order");
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Empty(denied);
+            Assert.True(bytes < 4096, $"Checking a denied contact allocated {bytes} bytes.");
+        }
+        site.Assign(contact, roles[^1]);
+        Assert.Equal([order], site.Allowed(contact, Rights.Write, "smp_order"));
+        site.SetActive(root, false);
+        Assert.Empty(site.Allowed(contact, Rights.Write, "smp_order"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task One_request_checks_each_activity_table_with_its_own_filter(bool taskFirst)
     {
         await using var d = new FakeDataverse();

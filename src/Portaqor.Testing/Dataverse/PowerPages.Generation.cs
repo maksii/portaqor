@@ -82,9 +82,10 @@ public sealed partial class PowerPagesSite
         if (Model != DataModel.Enhanced || Lagging || _generated == _d.Store.Version) return;
         // Only a portal with enhanced authorization switched on generates anything.
         if (_d.Store.Find("powerpagesite", WebsiteId)?["enhancedauthorization"] is not 3) return;
-        var (_, permissions, roles) = Load();
+        var model = Load();
+        var (_, permissions, roles) = model;
         // All roles use the same permission chains. Keep their order, including for shared activity filters.
-        var chains = permissions.Where(leaf => leaf.Active && leaf.Table is not null).ToDictionary(leaf => leaf.Id, leaf => ChainOf(permissions, leaf));
+        var chains = model.Chains.Where(ParentsReadable).ToDictionary(chain => chain[0].Id, chain => new GeneratedFilter(chain));
         var byRight = RightFields.Select(field =>
         {
             var groups = permissions.Where(leaf => leaf.Active && leaf.Table is not null && leaf.Rights.HasFlag(field.Right)).ToLookup(leaf => leaf.Table!);
@@ -106,7 +107,7 @@ public sealed partial class PowerPagesSite
     }
 
     private void AddPrivileges(List<PortalPrivilege> privileges, Guid webRole, Guid securityRole,
-        (Rights Right, ILookup<string, Rule> Groups, string[] Tables) group, Dictionary<Guid, List<Rule>?> chains)
+        (Rights Right, ILookup<string, Rule> Groups, string[] Tables) group, Dictionary<Guid, GeneratedFilter> chains)
     {
         var (right, groups, tables) = group;
         // Activity tables share one privilege, so their filters are one query.
@@ -122,15 +123,21 @@ public sealed partial class PowerPagesSite
                 continue;
             }
 
-            var text = everything
-                ? $"""<fetch mapping="logical"><entity name="{table.Name}" /></fetch>"""
-                : $"""<fetch mapping="logical"><entity name="{table.Name}"><filter type="and"><filter type="or">{string.Concat(branches)}</filter></filter></entity></fetch>""";
-            privileges.Add(Store(securityRole, right, table, text));
+            privileges.Add(Store(securityRole, right, table, FilterText(table, everything, branches)));
         }
 
         if (activities.Count > 0)
             privileges.Add(Store(securityRole, right, activities[0].Table,
                 $"""<fetch mapping="logical"><entity name="activitypointer"><filter type="and"><filter type="or">{string.Concat(activities.Select(entry => entry.Filter))}</filter></filter></entity></fetch>"""));
+    }
+
+    private static string FilterText(TableModel table, bool everything, List<string> branches)
+    {
+        if (everything) return $"""<fetch mapping="logical"><entity name="{table.Name}" /></fetch>""";
+        // Join the wrapper and branches once. A large filter can otherwise need two equally large strings.
+        branches.Insert(0, $"""<fetch mapping="logical"><entity name="{table.Name}"><filter type="and"><filter type="or">""");
+        branches.Add("</filter></filter></entity></fetch>");
+        return string.Concat(branches);
     }
 
     private static void AddActivityFilters(List<(TableModel Table, string Filter)> activities, TableModel table, bool everything, List<string> branches)
@@ -140,7 +147,7 @@ public sealed partial class PowerPagesSite
     }
 
     private (bool Everything, List<string> Branches) Filters(Guid webRole, Rights right, string name, IEnumerable<Rule> leaves,
-        Dictionary<Guid, List<Rule>?> chains)
+        Dictionary<Guid, GeneratedFilter> chains)
     {
         var everything = false;
         var branches = new List<string>();
@@ -148,8 +155,8 @@ public sealed partial class PowerPagesSite
         if (right == Rights.Read && name == "account") branches.Add(Link("contact", "parentcustomerid", "accountid", "any", Own("contact", "contactid", "inner")));
         foreach (var leaf in leaves)
         {
-            if (chains[leaf.Id] is not { } chain || !chain[^1].Roles.Contains(webRole)) continue;
-            var branch = Branch(chain, 0, "any");
+            if (!chains.TryGetValue(leaf.Id, out var filter)) continue;
+            var branch = filter.For(this, webRole);
             everything |= branch == "";
             if (!string.IsNullOrEmpty(branch)) branches.Add(branch);
         }
@@ -196,19 +203,30 @@ public sealed partial class PowerPagesSite
     }
 
     // Read on every parent: what a portal generates below a parent without it has not been seen, so this gives nothing.
-    private static List<Rule>? ChainOf(List<Rule> permissions, Rule leaf)
+    private static bool ParentsReadable(List<Rule> chain)
     {
-        var chain = new List<Rule>();
-        Rule? current = leaf;
-        while (current is { Active: true } && chain.Count < 16 && !chain.Contains(current))
-        {
-            if (chain.Count > 0 && !current.Rights.HasFlag(Rights.Read)) return null;
-            chain.Add(current);
-            if (current.Scope != (int)Scope.Parent) return chain;
-            current = permissions.Find(rule => rule.Id == chain[^1].Parent);
-        }
+        for (var i = 1; i < chain.Count; i++)
+            if (!chain[i].Rights.HasFlag(Rights.Read)) return false;
+        return true;
+    }
 
-        return null;
+    // Each role and privilege gets the same XML for a leaf. Keep it only for this generation and
+    // leave a custom query untouched until one of its root roles actually uses it.
+    private sealed class GeneratedFilter(List<Rule> chain)
+    {
+        private bool _ready;
+        private string? _branch;
+
+        public string? For(PowerPagesSite site, Guid webRole)
+        {
+            if (!chain[^1].Roles.Contains(webRole)) return null;
+            if (!_ready)
+            {
+                _branch = site.Branch(chain, 0, "any");
+                _ready = true;
+            }
+            return _branch;
+        }
     }
 
     /// <summary>The part of a filter for one permission: empty for every row, null when it gives none.</summary>
