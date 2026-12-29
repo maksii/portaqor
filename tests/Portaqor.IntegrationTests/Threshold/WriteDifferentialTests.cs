@@ -25,7 +25,7 @@ public sealed class WriteDifferentialTests(ITestOutputHelper output)
         var (askedYes, askedNo) = (0, 0);
         await using var user = await AccessWorld.StartAsync(
             portals: [new PortalPlan("enhanced", DataModel.Enhanced, "Enhanced", ActAs: "PortalUser")],
-            prepare: d => d.Limits.RequestsPerFiveMinutes = int.MaxValue);
+            prepare: PortalModel.Prepare);
         await using var app = await AccessWorld.StartAsync(portals: [new PortalPlan("enhanced", DataModel.Enhanced, "Enhanced")], like: user);
         var (site, d) = (user.Site, user.Dataverse);
 
