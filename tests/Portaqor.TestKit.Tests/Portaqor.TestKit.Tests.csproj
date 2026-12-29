@@ -9,11 +9,16 @@
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="xunit.v3" />
+    <ProjectReference Include="../../src/Portaqor.Testing/Portaqor.Testing.csproj" />
+    <!-- Both hold the temporary PostgreSQL, so the types of the tool need a name of their own. -->
+    <ProjectReference Include="../../src/Portaqor.Tool/Portaqor.Tool.csproj" Aliases="tool" />
     <ProjectReference Include="../Portaqor.TestKit/Portaqor.TestKit.csproj" />
-    <!-- A separate program for the process tests. It is built with the tests, but not used as a library. -->
+    <Using Include="Portaqor.Testing" />
+    <!-- Separate programs for the process tests. They are built with the tests, but not used as libraries. -->
     <ProjectReference Include="SampleHost/SampleHost.csproj" ReferenceOutputAssembly="false" />
-    <Compile Remove="SampleHost/**" />
-    <Content Remove="SampleHost/**" />
-    <None Remove="SampleHost/**" />
+    <ProjectReference Include="DevHost/DevHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Remove="SampleHost/**;DevHost/**" />
+    <Content Remove="SampleHost/**;DevHost/**" />
+    <None Remove="SampleHost/**;DevHost/**" />
   </ItemGroup>
 </Project>

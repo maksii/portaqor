@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <ErrorLog>$(PortaqorSonarDirectory)/$(MSBuildProjectName).sarif,version=2.1</ErrorLog>
+  </PropertyGroup>
+  <ItemGroup>
+    <Analyzer Include="$(PortaqorSonarDirectory)/analyzers/SonarAnalyzer.CSharp.dll" />
+    <EditorConfigFiles Include="$(MSBuildThisFileDirectory)sonar-dotnet.globalconfig" />
+  </ItemGroup>
+</Project>

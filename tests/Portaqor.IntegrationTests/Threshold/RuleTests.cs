@@ -31,6 +31,28 @@ public sealed class RuleTests : IAsyncLifetime
     private PowerPagesSite _site = null!;
     private Guid _role, _ada, _mine, _other, _third;
 
+    /// <summary>The most frequent question of staff: has the contact no access, or is the record closed?</summary>
+    [Fact]
+    public async Task A_refusal_names_the_part_of_the_rule_that_refused()
+    {
+        var both = Ask.Rules(Rule.All(Rule.Baseline(), Rule.Custom<Evaluator>()), Privilege.Read);
+        _evaluator.Gives(AccessAnswer.Allow());
+        Assert.True((await _world.DecideAsync(both, _ada, _mine)).IsAllowed);
+        var access = (await _world.DecideAsync(both, _ada, _other)).Reason!;
+        Assert.Contains("the part 'baseline", access, StringComparison.Ordinal);
+
+        _evaluator.Gives(AccessAnswer.Deny("The case is closed."));
+        var closed = (await _world.DecideAsync(both, _ada, _mine)).Reason!;
+        Assert.Contains("The case is closed.", closed, StringComparison.Ordinal);
+
+        _evaluator.Gives(AccessAnswer.AllowOnly(_third));
+        var filtered = (await _world.DecideAsync(both, _ada, _mine)).Reason!;
+        Assert.Contains("Evaluator does not name", filtered, StringComparison.Ordinal);
+        Assert.Equal(3, new[] { access, closed, filtered }.Distinct().Count());
+
+        Assert.Equal("Refused fields: section.", PortaqorException.InvalidField("section", "Unknown section.").Message);
+    }
+
     public async ValueTask InitializeAsync()
     {
         _world = await AccessWorld.StartAsync(settings: new() { ["Portaqor:Limits:Evaluator"] = "00:00:01" }, services: services => services.AddSingleton(_evaluator));
@@ -72,7 +94,7 @@ public sealed class RuleTests : IAsyncLifetime
 
     [Fact]
     public void There_is_no_negation_in_the_public_API() =>
-        Assert.Equal(["Advised", "All", "Any", "Baseline", "Callers", "Custom", "Owner", "Path", "Roles", "SignedIn", "Systems"],
+        Assert.Equal(["Advised", "All", "Any", "Baseline", "Callers", "Custom", "MayCreate", "MayCreate", "Owner", "Path", "Roles", "SignedIn", "Systems", "Where", "WhereRow"],
             typeof(Rule).GetMethods().Where(method => method.IsStatic).Select(method => method.Name).Order());
 
     [Fact]
@@ -114,36 +136,68 @@ public sealed class RuleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task An_evaluator_that_fails_or_answers_late_or_wrongly_denies()
+    public async Task An_evaluator_that_fails_or_answers_late_or_wrongly_never_allows()
     {
         var custom = Rule.Custom<Evaluator>();
         var never = new TaskCompletionSource<AccessAnswer>();
-        (string Name, Func<AccessQuestion, CancellationToken, Task<AccessAnswer>> Answer)[] broken =
+        using var release = new CancellationTokenSource();
+        var resume = release.Token;
+        // Keep the evaluator blocked before it can return a task, even after its own budget expires.
+        Task<AccessAnswer> Block()
+        {
+            using var gate = new ManualResetEventSlim();
+            using var registration = resume.Register(gate.Set);
+            if (!gate.Wait(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken))
+                throw new InvalidOperationException("The caller stayed blocked after the evaluator deadline.");
+            return Task.FromResult(AccessAnswer.AllowOnly(_other));
+        }
+        // Without an answer nobody can tell: nothing is allowed, and the caller hears that it is an outage.
+        (string Name, bool IsRefusal, Func<AccessQuestion, CancellationToken, Task<AccessAnswer>> Answer)[] broken =
         [
-            ("throws at once", (_, _) => throw new InvalidOperationException("secret detail")),
-            ("fails later", async (_, _) => { await Task.Yield(); throw new HttpRequestException("away"); }),
-            ("is cancelled", (_, _) => Task.FromCanceled<AccessAnswer>(new CancellationToken(true))),
-            ("gives null", (_, _) => Task.FromResult<AccessAnswer>(null!)),
-            ("has no task", (_, _) => null!),
-            ("names an empty ID", (_, _) => Task.FromResult(AccessAnswer.AllowOnly(_other, Guid.Empty))),
-            ("names too many", (_, _) => Task.FromResult(AccessAnswer.AllowOnly([_other, .. Enumerable.Range(0, 500).Select(_ => Guid.CreateVersion7())]))),
-            ("never answers", (_, _) => never.Task),
-            ("answers too late", async (_, _) => { await Task.Delay(1500, CancellationToken.None); return AccessAnswer.AllowOnly(_other); }),
-            ("blocks its thread", (_, _) => { Thread.Sleep(1500); return Task.FromResult(AccessAnswer.AllowOnly(_other)); }),
+            ("throws at once", true, (_, _) => throw new InvalidOperationException("secret detail")),
+            ("fails later", true, async (_, _) => { await Task.Yield(); throw new HttpRequestException("away"); }),
+            ("is cancelled", false, (_, _) => Task.FromCanceled<AccessAnswer>(new CancellationToken(true))),
+            ("has its own limit", false, (_, _) => Task.FromException<AccessAnswer>(new TimeoutException("late"))),
+            ("gives null", true, (_, _) => Task.FromResult<AccessAnswer>(null!)),
+            ("has no task", true, (_, _) => null!),
+            ("names an empty ID", true, (_, _) => Task.FromResult(AccessAnswer.AllowOnly(_other, Guid.Empty))),
+            ("names too many", true, (_, _) => Task.FromResult(AccessAnswer.AllowOnly([_other, .. Enumerable.Range(0, 500).Select(_ => Guid.CreateVersion7())]))),
+            ("never answers", false, (_, _) => never.Task),
+            ("answers too late", false, async (_, _) => { await Task.Delay(1500, CancellationToken.None); return AccessAnswer.AllowOnly(_other); }),
+            ("blocks its thread", false, (_, _) => Block()),
         ];
-        await Task.WhenAll(broken.Select(async entry =>
+        try
+        {
+            await Task.WhenAll(broken.Select(CheckAsync));
+        }
+        finally
+        {
+            await release.CancelAsync();
+        }
+
+        async Task CheckAsync((string Name, bool IsRefusal, Func<AccessQuestion, CancellationToken, Task<AccessAnswer>> Answer) entry)
         {
             // Each one has its own evaluator, because they wait at the same time.
             var evaluator = new Evaluator { Answer = entry.Answer };
             await using var world = await AccessWorld.StartAsync(settings: new() { ["Portaqor:Limits:Evaluator"] = "00:00:01" }, services: services => services.AddSingleton(evaluator));
             var ada = world.Contact();
             var mine = world.Dataverse.Add("smp_case", _other, new { smp_title = "other" });
-            Assert.False(await world.MayAsync(Privilege.Read, ada, mine, custom), entry.Name);
-            Assert.True(await world.ListAsync(ada, custom) is null or { Count: 0 }, entry.Name);
+            if (entry.IsRefusal)
+            {
+                Assert.False(await world.MayAsync(Privilege.Read, ada, mine, custom), entry.Name);
+                Assert.True(await world.ListAsync(ada, custom) is null or { Count: 0 }, entry.Name);
+                Assert.False(await world.MayAsync(Privilege.Read, ada, mine, Rule.All(Rule.SignedIn(), custom)), entry.Name);
+            }
+            else
+            {
+                Assert.Equal(ErrorCode.Unavailable, (await Assert.ThrowsAsync<PortaqorException>(() => world.MayAsync(Privilege.Read, ada, mine, custom))).Code);
+                Assert.Equal(ErrorCode.Unavailable, (await Assert.ThrowsAsync<PortaqorException>(() => world.ListAsync(ada, custom))).Code);
+                Assert.Equal(ErrorCode.Unavailable, (await Assert.ThrowsAsync<PortaqorException>(() => world.MayAsync(Privilege.Read, ada, mine, Rule.All(Rule.SignedIn(), custom)))).Code);
+            }
+
             // Next to a rule that allows, only that one counts.
             Assert.True(await world.MayAsync(Privilege.Read, ada, mine, Rule.Any(custom, Rule.SignedIn())), entry.Name);
-            Assert.False(await world.MayAsync(Privilege.Read, ada, mine, Rule.All(Rule.SignedIn(), custom)), entry.Name);
-        }));
+        }
     }
 
     /// <summary>An evaluator that says "I cannot ask" is no refusal, or a stream would tell the browser that access has ended.</summary>

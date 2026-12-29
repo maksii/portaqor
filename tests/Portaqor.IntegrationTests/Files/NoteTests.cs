@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Files;
 using Portaqor.IntegrationTests.Echo;
 using Portaqor.IntegrationTests.PageCalls;
@@ -42,6 +43,61 @@ public sealed class NoteTests(PostgresFixture postgres)
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task A_discarded_result_of_an_upload_leaves_no_file_name_behind()
+    {
+        await using var world = await NoteWorld.StartAsync(postgres, register: p =>
+            p.Files("quiet", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.Upload).Accepts(1, ".txt").DiscardResult());
+
+        foreach (var (set, isStored) in new[] { ("quiet", false), ("case.files", true) })
+        {
+            var answer = await world.UploadAsync(world.Ada, $"Invented Person {set}.txt", "contents"u8.ToArray(), set);
+            Assert.Equal(200, answer.Status);
+            Assert.Contains("Invented Person", answer.Text, StringComparison.Ordinal);
+            await using var command = world.Product.Services.GetRequiredService<Portaqor.Storage.IDatabase>().Source.CreateCommand($"SELECT string_agg(k::text, ' ') FROM portaqor.request_key k WHERE k::text LIKE '%{set}%'");
+            Assert.Equal(isStored, ((string)(await command.ExecuteScalarAsync(Token))!).Contains("Invented Person", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task The_host_can_expire_an_upload_answer_before_the_receipt_even_if_the_file_registration_asks_for_longer()
+    {
+        await using var world = await NoteWorld.StartAsync(postgres, register: p =>
+        {
+            p.Files("brief", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.Upload)
+                .Accepts(1, ".txt").KeepResultFor(TimeSpan.FromMinutes(30));
+            p.LimitResultRetention(TimeSpan.FromMinutes(2));
+        });
+        var key = PageWorld.NewKey();
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var data = world.Product.Services.GetRequiredService<Portaqor.Storage.ContactData>();
+        const string name = "short-lived-answer.txt";
+        async Task<PageAnswer> SendAsync(string text)
+        {
+            using var request = world.Request(world.Product.Url, world.Ada, "operations/brief.upload",
+                NoteWorld.Form(new { recordId = world.Case }, name, new ByteArrayContent(Encoding.UTF8.GetBytes(text))));
+            request.Headers.Remove("Idempotency-Key");
+            request.Headers.Add("Idempotency-Key", key);
+            using var response = await client.SendAsync(request, Token);
+            return await PageAnswer.ReadAsync(response);
+        }
+
+        Assert.Equal("200", (await SendAsync("original")).Outcome);
+        Assert.Contains(name, (await SendAsync("original")).Text, StringComparison.Ordinal);
+        using var before = new StringWriter(CultureInfo.InvariantCulture);
+        await data.ExportAsync("main", world.Ada, before, Token);
+        Assert.Contains(name, before.ToString(), StringComparison.Ordinal);
+        await using var expire = world.Product.Services.GetRequiredService<Portaqor.Storage.IDatabase>().Source.CreateCommand(
+            "UPDATE portaqor.request_key SET result_until = now() - interval '1 minute' WHERE result_until = created_at + interval '2 minutes' AND result IS NOT NULL");
+        Assert.Equal(1, await expire.ExecuteNonQueryAsync(Token));
+        using var after = new StringWriter(CultureInfo.InvariantCulture);
+        await data.ExportAsync("main", world.Ada, after, Token);
+        Assert.DoesNotContain(name, after.ToString(), StringComparison.Ordinal);
+        Assert.Equal("200 already_done", (await SendAsync("original")).Outcome);
+        Assert.Equal("422 key_reused", (await SendAsync("modified")).Outcome);
+        Assert.Single(world.Dataverse.Rows("annotation"));
+    }
 
     [Fact]
     public async Task Only_a_viewer_of_the_record_can_replay_its_file_change()
@@ -621,6 +677,7 @@ public sealed class NoteTests(PostgresFixture postgres)
     public async Task Every_action_needs_a_known_number_of_requests(string set, int list, int download, int upload, int replace, int delete)
     {
         await using var world = await NoteWorld.StartAsync(postgres);
+        await Product.WaitForChangeListenerAsync(world.Product);
         var id = world.Note("own.pdf", subject: NoteWorld.By(world.Ada));
         await world.NamesAsync(world.Ada, set: set);
         await world.UploadAsync(world.Ada, "a.pdf", TestContent.Pdf(10), set);

@@ -43,6 +43,7 @@ internal sealed class Cases
             .Logs(input => new { input.Id }).Handle(SaveAsync);
         p.Operation<Save, Saved>("case.audited").OnRecord("smp_case", input => input.Id, Privilege.Write).Allow(Rule.Baseline()).Writes("smp_text").RequireAudit().Handle(SaveAsync);
         p.Operation<Save, Saved>("case.quick").OnRecord("smp_case", input => input.Id, Privilege.Write).Allow(Rule.Baseline()).Writes("smp_text").TimeLimit(TimeSpan.FromSeconds(1)).Handle(SaveAsync);
+        p.Operation<Save, Saved>("case.peek").OnRecord("smp_case", input => input.Id, Privilege.Write).Allow(Rule.Baseline()).Writes("smp_text").DiscardResult().Handle(SaveAsync);
         p.Operation<Save, None>("case.delete").OnRecord("smp_case", input => input.Id, Privilege.Delete).Allow(Rule.Baseline()).Handle((context, input, _) =>
         {
             context.Call.Effects.Begin("deletion");

@@ -11,7 +11,7 @@ namespace Portaqor.Threshold;
 /// </remarks>
 internal sealed class LinkedRows(RuleReader rules, ITableCatalog catalog, Caller caller, DataRules data, bool asUser)
 {
-    // Only an evaluator decides by the single row. Every other answer is good for all rows of an import.
+    // Only an evaluator, or a question about a new row below it, decides by the single row. Every other answer is good for all rows of an import.
     private readonly Dictionary<(LinkRule Link, Guid? Id, Privilege Privilege), RowPredicate> _known = [];
 
     /// <summary>What must hold for the linked row.</summary>
@@ -28,7 +28,7 @@ internal sealed class LinkedRows(RuleReader rules, ITableCatalog catalog, Caller
     private async ValueTask<RowQuestion> QuestionAsync(LinkRule link, Guid id, Privilege privilege, CancellationToken cancellationToken)
     {
         if (await catalog.FindAsync(caller.Environment, link.Table, cancellationToken) is not { } table) throw new InvalidOperationException($"{data.Label}: the linked table '{link.Table}' does not exist.");
-        (LinkRule, Guid?, Privilege) key = (link, link.Rule.Contains<CustomRule>() ? id : null, privilege);
+        (LinkRule, Guid?, Privilege) key = (link, link.Rule.AsksEachRow ? id : null, privilege);
         if (!_known.TryGetValue(key, out var where))
         {
             var question = new RuleQuestion

@@ -25,8 +25,7 @@ public sealed class DataverseSignIn(IConfiguration settings)
     public async Task<DataverseToken> TokenAsync(DataverseTokenRequest request, CancellationToken cancellationToken)
     {
         var credential = _credentials.GetOrAdd((request.Environment, request.Purpose), key => Create(key.Environment, key.Purpose));
-        var scope = new Uri(request.Url, ".default").AbsoluteUri;
-        var token = await credential.GetTokenAsync(new TokenRequestContext([scope]), cancellationToken);
+        var token = await credential.GetTokenAsync(new TokenRequestContext([request.Scope]), cancellationToken);
         return new DataverseToken(token.Token, token.ExpiresOn);
     }
 

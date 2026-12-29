@@ -5,7 +5,7 @@ using Portaqor.Definitions;
 using Portaqor.Tether;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 
@@ -49,7 +49,7 @@ public sealed class ActingTests : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _world.DisposeAsync();
 
-    private IEnumerable<Portaqor.TestKit.DataverseRequest> RowRequests(int after = 0) => _d.Requests.Operations.Where(request =>
+    private IEnumerable<Portaqor.Testing.DataverseRequest> RowRequests(int after = 0) => _d.Requests.Operations.Where(request =>
         request.Number > after && (request.Table == "smp_case" || request.Address.Contains("RetrievePrincipalAccess", StringComparison.Ordinal))
         && !request.Address.StartsWith("EntityDefinitions", StringComparison.Ordinal));
 
@@ -63,6 +63,30 @@ public sealed class ActingTests : IAsyncLifetime
         Assert.True(await _world.MayAsync(Privilege.Read, contact, row, rule, site: site));
         Assert.Contains(row, (await _world.ListAsync(contact, rule, site: site))!);
         Assert.Null(await _world.UpdateAsync(Change with { Rule = rule }, contact, row, new { smp_title = "changed" }, site));
+    }
+
+    /// <summary>Dataverse filters a list by what the user may read, so a list of what the contact may change needs the filter of Portaqor.</summary>
+    [Fact]
+    public async Task A_list_that_needs_more_than_read_holds_only_the_rows_with_that_right()
+    {
+        var reader = _site.Role("Reader");
+        _site.Permission("all of the account", "smp_case", Scope.Account, Rights.Read, [reader], "smp_account_smp_case");
+        _site.Assign(_ada, reader);
+        var shared = _d.Add("smp_case", new { smp_title = "shared", smp_accountid = _north });
+        var rules = Ask.Rules(Rule.Baseline(), Privilege.Read, target: TargetKind.List);
+
+        HashSet<Guid> expected = [_ofAda, shared];
+        Assert.Equal(expected, (await RowsAsync(rules)).ToHashSet());
+        Assert.Equal([_ofAda], await RowsAsync(rules with { Also = Privilege.Write }));
+
+        async Task<List<Guid>> RowsAsync(DataRules rules)
+        {
+            var call = _world.Call(null, _ada, null, "enhanced");
+            var decision = await _world.DecideAsync(rules, call);
+            Assert.True(decision.IsAllowed, decision.Reason);
+            var page = await _world.Get<IDataverseConnection>().QueryAsync(call, decision.Access!, rules, FetchQuery.From("smp_case"), new PageRequest(), AccessWorld.Token);
+            return [.. page.Items.Select(row => row.Id)];
+        }
     }
 
     [Fact]

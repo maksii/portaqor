@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Both names of a tool: "dotnet portaqor" finds the program dotnet-portaqor. -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dotnet-portaqor</ToolCommandName>
+    <IsPackable>true</IsPackable>
+    <PackageId>Portaqor.Tool</PackageId>
+    <Description>Run a Portaqor application on your computer with one command: a temporary PostgreSQL, the schema and the settings for a simulated Power Pages portal and Dataverse. Everything ends together.</Description>
+    <PackageProjectUrl>https://maksii.github.io/portaqor/guides/paqvilo.html</PackageProjectUrl>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReleaseNotes>https://github.com/maksii/portaqor/releases/tag/v$(Version)</PackageReleaseNotes>
+    <Authors>Portaqor contributors</Authors>
+    <Copyright>Copyright (c) 2026 Portaqor contributors</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>power-pages;dataverse;power-platform;aspnetcore;development;simulator;dotnet-tool</PackageTags>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <!-- The host of the developer decides about its language, and the tool writes no numbers. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The same temporary PostgreSQL as in the tests. As source, so that the tool brings neither the test host nor ASP.NET Core. -->
+    <Compile Include="../Portaqor.Testing/FreePort.cs" LinkBase="Testing" />
+    <Compile Include="../Portaqor.Testing/Postgres/TemporaryPostgres.cs" LinkBase="Testing" />
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="../../docs/images/mark.png" Pack="true" PackagePath="icon.png" />
+    <InternalsVisibleTo Include="Portaqor.TestKit.Tests" />
+  </ItemGroup>
+</Project>

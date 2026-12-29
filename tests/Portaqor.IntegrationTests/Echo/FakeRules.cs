@@ -16,6 +16,8 @@ internal sealed record ScopeQuestion(string Site, Guid? Contact, string[] Scopes
 /// </summary>
 internal sealed class FakeRules : IAccessControl, IJobAccess
 {
+    public Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     private readonly ConcurrentDictionary<string, bool> _refused = new();
     private readonly ConcurrentDictionary<Guid, (string Site, string Owner)> _jobs = new();
 
@@ -55,7 +57,7 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
     public void Allow(Guid? contact, string? scope = null) => _refused.TryRemove($"{contact}|{scope}", out _);
 
     public async Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(
-        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken)
+        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken)
     {
         Questions.Enqueue(new ScopeQuestion(call.Site.Name, call.Originator.ContactId, [.. scopes.Select(scope => $"{scope.Scope.Name}/{scope.Key.Value}")], maxAge));
         await WaitAsync(cancellationToken);
@@ -66,6 +68,9 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
             return IsRefused(call.Originator.ContactId, name) || IsRefused(null, name) || IsRefused(null, $"{call.Site.Name}:{name}") ? ScopeAnswer.Refused : ScopeAnswer.Allowed;
         })];
     }
+
+    public Task<(Guid Id, bool MayReuse)?> FindSingleAsync(CallState call, JobStart start, Portaqor.Files.StoredFile? file, TimeSpan maxAge, CancellationToken cancellationToken) =>
+        throw new NotSupportedException();
 
     public async Task<IReadOnlyList<(ScopeAnswer Answer, SiteRuntime? Site)>> DecideManyAsync(
         CallState call, IReadOnlyList<Guid> jobIds, TimeSpan maxAge, CancellationToken cancellationToken)

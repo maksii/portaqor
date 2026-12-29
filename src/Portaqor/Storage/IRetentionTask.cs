@@ -9,8 +9,8 @@ internal interface IRetentionTask
     string Name { get; }
 
     /// <summary>
-    /// Second number of the advisory lock that elects the instance. A fixed number for each task, never derived from the name: two versions
-    /// run side by side during an upgrade, and two names could meet.
+    /// Second number of a built-in task's advisory lock. Fixed across versions that run side by side during an upgrade.
+    /// Zero for application tasks, which use their own lock space.
     /// </summary>
     int Lock { get; }
 

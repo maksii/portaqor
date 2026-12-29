@@ -102,6 +102,41 @@ public sealed class DeliveryTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_receiver_can_set_a_retry_delay_attempt_budget_and_pause_conditions()
+    {
+        _receiver.Script.Always(Reply.Status(500));
+        await using var world = await StartAsync(new()
+        {
+            [Endpoint + "Attempts"] = "2",
+            [Endpoint + "RetryDelay"] = "00:02:00",
+            [Endpoint + "PauseAfterFailures"] = "2",
+            [Endpoint + "PauseAfter"] = "00:00:00",
+        });
+        await SendAsync(world);
+        await WaitForTriesAsync(world, 1);
+        Assert.False(await IsPausedAsync(world));
+        var delay = await world.ScalarAsync<TimeSpan>("SELECT run_after - last_try_at FROM portaqor.job j JOIN portaqor.webhook_delivery d ON d.job_id = j.id WHERE state = 'queued'");
+        Assert.InRange(delay, TimeSpan.FromSeconds(119), TimeSpan.FromSeconds(121));
+        await HurryAsync(world);
+        await world.WaitForJobsAsync("failed", 1);
+        Assert.True(await IsPausedAsync(world));
+        Assert.Equal(2, _receiver.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_receiver_can_refuse_a_message_after_a_shorter_wait()
+    {
+        _receiver.Script.Next(Reply.Status(500));
+        await using var world = await StartAsync(new() { [Endpoint + "MaxAge"] = "00:02:00", [Endpoint + "RetryDelay"] = "00:01:00" });
+        await SendAsync(world);
+        await WaitForTriesAsync(world, 1);
+        await world.ExecuteAsync("UPDATE portaqor.job SET created_at = now() - interval '3 minutes'");
+        await HurryAsync(world);
+        await world.WaitForJobsAsync("failed", 1);
+        Assert.Single(_receiver.Requests);
+    }
+
+    [Fact]
     public async Task There_are_ten_attempts_and_the_last_one_comes_before_three_days()
     {
         _receiver.Script.Always(Reply.Status(500));
@@ -200,6 +235,41 @@ public sealed class DeliveryTests(PostgresFixture postgres) : IAsyncLifetime
         await AgainAsync(world, delivery);
         await _receiver.WaitForAsync(3);
         await IsConflictAsync(() => AgainAsync(world, Guid.NewGuid()));
+    }
+
+    [Fact]
+    public async Task Preparing_a_large_delivery_avoids_a_second_copy_of_the_envelope()
+    {
+        await using var world = await StartAsync(runsJobs: false);
+        var call = Call(world);
+        var units = world.Product.Services.GetRequiredService<WorkUnits>();
+        var payload = new CaseClosed(Guid.NewGuid(), new string('x', 768 * 1024));
+        var oversized = new CaseClosed(Guid.NewGuid(), new string('x', 1024 * 1024));
+        // The serializer rents buffers. Use the smallest warmed measurement in case another test took one.
+        await MeasureAsync();
+        var (written, refused) = await MeasureAsync();
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var next = await MeasureAsync();
+            written = Math.Min(written, next.Item1);
+            refused = Math.Min(refused, next.Item2);
+        }
+        Assert.True(written < 3500 * 1024, $"{written} bytes to prepare a delivery");
+        Assert.True(refused < 1600 * 1024, $"{refused} bytes to reject an oversized delivery");
+        Assert.Equal(0, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.webhook_delivery"));
+
+        Task<(long, long)> MeasureAsync() => call.InUnitOfWorkAsync(units.Begin(), async () =>
+        {
+            // Measure only synchronous preparation, excluding the database and any work after an await.
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var prepared = call.Webhooks.SendAsync(payload, RiftWorld.Token);
+            var written = GC.GetAllocatedBytesForCurrentThread() - before;
+            await prepared;
+            before = GC.GetAllocatedBytesForCurrentThread();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => call.Webhooks.SendAsync(oversized, RiftWorld.Token));
+            var refused = GC.GetAllocatedBytesForCurrentThread() - before;
+            return (written, refused);
+        });
     }
 
     [Fact]

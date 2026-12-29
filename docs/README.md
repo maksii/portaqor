@@ -14,7 +14,7 @@ your access rules. Power Apps users can start jobs through a Dataverse plug-in.
 
 <!--/home-->
 
-[Version <!--version-->1.1.1<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE) · [How it works](architecture.md)
+[Version <!--version-->1.1.2<!--/-->](../CHANGELOG.md) · [MIT License](../LICENSE) · [How it works](architecture.md)
 
 <!--/home-->
 
@@ -58,7 +58,7 @@ other sees it immediately. Only one of them has permission to delete the case.
 
 - **[Dataverse permissions](guides/permissions.md)** Combine web roles and table permissions with your own C# rules.
 - **[External APIs](guides/implicit-grant.md#call-an-external-service)** Call a service for the verified contact and keep its credentials on the server.
-- **[Live updates](guides/live-updates.md#follow-a-case)** Stream edits to open forms and [see who is viewing a record](guides/presence.md).
+- **[Live updates](guides/live-updates.md#follow-a-case)** Follow edits over HTTP or [SignalR](guides/signalr.md) and [see who is viewing a record](guides/presence.md).
 - **[Notifications](guides/live-updates.md#notify-contacts-and-web-roles)** Target contacts or web roles. Deliver to every tab or [one active tab across browsers](guides/live-updates.md#notify-one-active-tab).
 - **[Background jobs](guides/jobs.md)** Run a [file import](guides/files.md) after the tab closes or schedule deadline reminders.
 
@@ -94,7 +94,9 @@ related jobs, audit entries and logs.
 
 <!--home:more-->
 
-[NuGet core](https://www.nuget.org/packages/Portaqor) · [NuGet Admin](https://www.nuget.org/packages/Portaqor.Admin) · [npm client](https://www.npmjs.com/package/portaqor) · [Install the packages](guides/installation.md#6-your-host)
+[NuGet core](https://www.nuget.org/packages/Portaqor) · [NuGet Admin](https://www.nuget.org/packages/Portaqor.Admin) · [NuGet Testing](https://www.nuget.org/packages/Portaqor.Testing) · [NuGet Tool](https://www.nuget.org/packages/Portaqor.Tool) · [npm client](https://www.npmjs.com/package/portaqor) · [Install the packages](guides/installation.md#6-your-host)
+
+[1.1.2 pull request and checks](https://github.com/maksii/portaqor/pull/6) · [Performance](performance.md)
 
 [All guides](guides/README.md) · [Build your first service](guides/tutorial.md) · [JavaScript client](../src/client/README.md) · [.NET reference](contracts.md) · [Troubleshooting](guides/troubleshooting.md)
 

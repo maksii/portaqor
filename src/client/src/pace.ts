@@ -1,13 +1,13 @@
-import { now, since, sleep, times, type Moment } from './time.ts';
+import { checkAbort, createController, now, since, sleep, times, type Moment } from './time.ts';
 
 interface Line {
   /** When the allowance for requests without a wait is full again. */
-  full: Moment | undefined;
-  retryAt: Moment | undefined;
+  full?: Moment;
+  retryAt?: Moment;
   /** Connections in a row that ended for the page without the server having accepted one. */
   ends: number;
   /** The last of them, and how long to wait after it. */
-  ended: Moment | undefined;
+  ended?: Moment | undefined;
   wait: number;
 }
 
@@ -25,9 +25,9 @@ export class Pace {
   #swept = now();
 
   /** Resolves when `what` may be asked for now, and counts it. An aborted wait counts nothing. */
-  async turn(what: string, signal: AbortSignal = new AbortController().signal): Promise<void> {
+  async turn(what: string, signal: AbortSignal = createController().signal): Promise<void> {
     for (;;) {
-      signal.throwIfAborted();
+      checkAbort(signal);
       const line = this.#line(what);
       const full = remaining(line.full);
       const earliest = full - (times.burst - 1) * times.refill;
@@ -38,7 +38,7 @@ export class Pace {
         return;
       }
       // A timer can wake after the computer has slept for days. Check both clocks on every turn.
-      await sleep(Math.min(2_147_483_647, Math.ceil(delay)), signal);
+      await sleep(delay, signal);
     }
   }
 
@@ -74,7 +74,7 @@ export class Pace {
     }
     let line = this.#lines.get(what);
     if (!line) {
-      line = { full: undefined, retryAt: undefined, ends: 0, ended: undefined, wait: 0 };
+      line = { ends: 0, wait: 0 };
       this.#lines.set(what, line);
     }
     return line;
@@ -92,5 +92,17 @@ function remaining(deadline?: Moment): number {
 
 /** Random, so that a restart of the server does not bring every page back in the same moment. */
 export function pause(lost: number): number {
-  return Math.random() * Math.min(times.reconnectMost, times.reconnect * 2 ** Math.max(0, lost - 1));
+  return jitter(Math.min(times.reconnectMost, times.reconnect * 2 ** Math.max(0, lost - 1)));
+}
+
+/** Sample whole milliseconds within the interval. Discard excess values instead of rounding or wrapping. */
+export function jitter(interval: number): number {
+  if (interval <= 1) return 0;
+  const mask = 2 ** Math.ceil(Math.log2(interval)) - 1;
+  for (const word of crypto.getRandomValues(new Uint32Array(64))) {
+    const delay = word & mask;
+    if (delay < interval) return delay;
+  }
+  // With a faulty source, take the full delay instead of spinning.
+  return interval;
 }

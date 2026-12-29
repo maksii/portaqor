@@ -4,7 +4,7 @@ using Portaqor.Calls;
 using Portaqor.Tether;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Tether;
 
@@ -22,7 +22,8 @@ public sealed class WriteTests : IAsyncLifetime
     {
         var dataverse = await TetherWorld.DataverseAsync();
         dataverse.Table("smp_Plain", t => t.WithoutBulkMessages().Text("smp_Code").Key("smp_CodeKey", "smp_code"), name: "smp_Name");
-        dataverse.Role("Portaqor").Grant(Rights.All, "smp_plain");
+        dataverse.Table("smp_Reading", t => t.OfKind("Elastic").Text("smp_Code").Key("smp_CodeKey", "smp_code"), name: "smp_Name");
+        dataverse.Role("Portaqor").Grant(Rights.All, "smp_plain", "smp_reading");
         _world = await TetherWorld.StartAsync(p =>
         {
             p.Operation<None, None>("case.update").OnRecord("smp_case", _ => _case, Privilege.Write | Privilege.Delete).Reads("smp_title", "smp_number", "smp_kind")
@@ -32,11 +33,12 @@ public sealed class WriteTests : IAsyncLifetime
             p.Operation<None, None>("case.read").OnRecord("smp_case", _ => _case, Privilege.Read).Reads("smp_title").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
             p.Operation<None, None>("case.create").OnCreate("smp_case").Writes("smp_title", "smp_number").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
             p.Operation<None, None>("plain.create").OnCreate("smp_plain").Writes("smp_code").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
+            p.Operation<None, None>("reading.create").OnCreate("smp_reading").Writes("smp_code").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
         }, dataverse);
         _account = Dataverse.Add("account", new { name = "North" });
         _other = Dataverse.Add("account", new { name = "South" });
         _case = Dataverse.Add("smp_case", new { smp_title = "Pump", smp_number = "C-1", smp_kind = 1, smp_accountid = _account });
-        foreach (var table in new[] { "smp_case", "account", "contact", "smp_tag", "smp_plain", "smp_task" }) await _world.Catalog.FindAsync(_world.Environment, table, Token);
+        foreach (var table in new[] { "smp_case", "account", "contact", "smp_tag", "smp_plain", "smp_reading", "smp_task" }) await _world.Catalog.FindAsync(_world.Environment, table, Token);
         Dataverse.Requests.Clear();
     }
 
@@ -248,6 +250,32 @@ public sealed class WriteTests : IAsyncLifetime
         Assert.False(await IsLinkedAsync());
     }
 
+    [Fact]
+    public async Task Removing_a_link_that_does_not_exist_succeeds()
+    {
+        var call = await RecordCallAsync();
+        var tag = Dataverse.Add("smp_tag", new { smp_name = "Urgent" });
+        var missing = Fault.Error(404, "0x80040217", "The link does not exist.");
+
+        // Both answers that Dataverse can have for it.
+        await call.Record.UnlinkAsync("smp_case_tag", tag, Token);
+        Dataverse.Faults.Next(missing);
+        await call.Record.UnlinkAsync("smp_case_tag", tag, Token);
+        Dataverse.Delete("smp_tag", tag);
+        await call.Record.UnlinkAsync("smp_case_tag", tag, Token);
+
+        // The same answer about a link that is there, for example to somebody who may not see one of the rows, stays a failure.
+        tag = Dataverse.Add("smp_tag", new { smp_name = "Late" });
+        await call.Record.LinkAsync("smp_case_tag", tag, Token);
+        Dataverse.Faults.Next(missing);
+        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => call.Record.UnlinkAsync("smp_case_tag", tag, Token))).Code);
+        Dataverse.Faults.Next(Fault.Error(403, "0x80042f09", "Principal lacks prvAppendTo."));
+        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => call.Record.UnlinkAsync("smp_case_tag", tag, Token))).Code);
+        // So does a row that does not exist itself.
+        var application = call.AsApplication("test");
+        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => application.UnlinkAsync(new("smp_case", Guid.NewGuid()), "smp_case_tag", new("smp_tag", tag), Token))).Code);
+    }
+
     // Create -----------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -345,6 +373,53 @@ public sealed class WriteTests : IAsyncLifetime
         Assert.Equal(219, Dataverse.Rows("smp_case").Count(row => ((string?)row["smp_number"])?.StartsWith("N-", StringComparison.Ordinal) == true));
         // The third message had no bad row.
         Assert.Equal(2, Dataverse.Requests.All.Count(request => request.Table == "$batch"));
+    }
+
+    /// <summary>Microsoft: elastic tables have no transactions, so a bulk message can store some rows and still be an error.</summary>
+    [Fact]
+    public async Task Rows_that_an_elastic_table_kept_from_a_refused_bulk_message_count_as_created()
+    {
+        List<Guid> kept = [];
+        Dataverse.Faults.Add(Fault.Error(400, "0x80040203", "One row is bad."), request =>
+        {
+            if (!request.Address.Contains("CreateMultiple", StringComparison.Ordinal)) return false;
+            foreach (var row in System.Text.Json.Nodes.JsonNode.Parse(request.Body!)!["Targets"]!.AsArray().Take(2))
+            {
+                kept.Add(Guid.Parse((string)row!["smp_readingid"]!));
+                Dataverse.Add("smp_reading", kept[^1], new { smp_code = (string)row["smp_code"]! });
+            }
+
+            return true;
+        }, 1);
+        Dataverse.Add("smp_reading", new { smp_code = "N-2" });
+
+        var result = await _world.Call("reading.create").NewRecords.CreateManyAsync([.. Enumerable.Range(0, 4).Select(i => (object)new { smp_code = $"N-{i}" })], Token);
+
+        Assert.Equal([new(2, "conflict")], result.Failures);
+        Assert.Equal(kept, result.Ids.Take(2).Select(id => id!.Value));
+        Assert.Equal(4, Dataverse.Rows("smp_reading").Count);
+    }
+
+    /// <summary>After a refused bulk message nobody could tell a row of this call from one of somebody else.</summary>
+    [Fact]
+    public async Task Rows_with_chosen_ids_get_an_answer_each_from_an_elastic_table()
+    {
+        var foreign = Guid.NewGuid();
+        // It comes after the question whether the IDs are free.
+        Dataverse.Faults.Add(Fault.Delay(TimeSpan.Zero), request =>
+        {
+            if (request.Table != "$batch" || request.Parts.All(part => part.Method != "POST")) return false;
+            Dataverse.Add("smp_reading", foreign, new { smp_code = "foreign" });
+            return true;
+        }, 1);
+        RowCreate[] rows = [new(Guid.NewGuid(), new { smp_code = "N-0" }), new(foreign, new { smp_code = "N-1" }), new(Guid.NewGuid(), new { smp_code = "N-2" })];
+
+        var result = await _world.Call("reading.create").NewRecords.CreateManyAsync(rows, Token);
+
+        Assert.Equal([new(1, "conflict")], result.Failures);
+        Assert.Equal([rows[0].Id, null, rows[2].Id], result.Ids);
+        Assert.Equal("foreign", Dataverse.Find("smp_reading", foreign)!["smp_code"]);
+        Assert.DoesNotContain(Dataverse.Requests.All, request => request.Address.Contains("CreateMultiple", StringComparison.Ordinal));
     }
 
     /// <summary>The result of the call has a code only, so the reason is in the log, once, however many rows it hit.</summary>
@@ -527,6 +602,38 @@ public sealed class WriteTests : IAsyncLifetime
         Assert.Equal((first, result.Ids[3]), (result.Ids[1], result.Ids[150]));
         Assert.Equal(150, Dataverse.Rows("smp_case").Count(row => ((string?)row["smp_number"])?.StartsWith("K-", StringComparison.OrdinalIgnoreCase) == true));
         Assert.Equal(("Last", "Row 149"), (Dataverse.Find("smp_case", result.Ids[3]!.Value)!["smp_title"], Dataverse.Find("smp_case", result.Ids[149]!.Value)!["smp_title"]));
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(100, 1)]
+    [InlineData(101, 2)]
+    [InlineData(201, 3)]
+    public async Task Distinct_updates_send_one_message_per_hundred_and_never_batch_a_single_row(int count, int requests)
+    {
+        var dataverse = _world.Call().AsApplication("test");
+        var rows = Enumerable.Range(0, count).Select(i =>
+            new RowUpdate(Dataverse.Add("smp_case", new { smp_number = $"U-{i}" }), new { smp_title = $"New {i}" })).ToArray();
+
+        var result = await dataverse.UpdateManyAsync("smp_case", rows, Token);
+
+        Assert.Empty(result.Failures);
+        Assert.Equal(requests, Dataverse.Requests.All.Count);
+        Assert.DoesNotContain(Dataverse.Requests.All, request => request.Table == "$batch");
+        for (var i = 0; i < count; i++) Assert.Equal($"New {i}", Dataverse.Find("smp_case", rows[i].Id)!["smp_title"]);
+    }
+
+    [Fact]
+    public async Task Repeated_updates_keep_the_order_of_each_row_even_when_new_rows_follow_repetitions()
+    {
+        var dataverse = _world.Call().AsApplication("test");
+        var ids = Enumerable.Range(0, 3).Select(i => Dataverse.Add("smp_case", new { smp_number = $"U-{i}" })).ToArray();
+        int[] order = [0, 0, 1, 2, 1, 0, 1];
+        var rows = order.Select((index, i) => new RowUpdate(ids[index], new { smp_title = $"New {i}" })).ToArray();
+
+        Assert.Empty((await dataverse.UpdateManyAsync("smp_case", rows, Token)).Failures);
+        Assert.Equal(3, Dataverse.Requests.All.Count);
+        for (var i = 0; i < ids.Length; i++) Assert.Equal($"New {Array.LastIndexOf(order, i)}", Dataverse.Find("smp_case", ids[i])!["smp_title"]);
     }
 
     [Fact]

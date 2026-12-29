@@ -73,6 +73,20 @@ public sealed class FileTypeTests
         Assert.All(Blocks, block => Assert.Equal(expected, IsComplete(mainPart, Zip([.. names]), block)));
 
     [Fact]
+    public void An_Office_directory_may_cross_a_read_boundary_at_any_byte()
+    {
+        var content = Zip("[Content_Types].xml", "xl/workbook.xml");
+        for (var split = 0; split <= content.Length; split++)
+        {
+            var parts = new OfficeParts("xl/workbook");
+            parts.Append(content.AsSpan(0, split));
+            parts.Append([]);
+            parts.Append(content.AsSpan(split));
+            Assert.True(parts.AreComplete());
+        }
+    }
+
+    [Fact]
     public void Entries_outside_the_declared_ZIP_directory_do_not_count()
     {
         var workbook = Zip("[Content_Types].xml", "xl/workbook.xml");

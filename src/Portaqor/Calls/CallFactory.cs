@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Portaqor.Definitions;
 using Portaqor.Echo;
 using Portaqor.Rift;
 using Portaqor.Scry;
@@ -22,7 +23,8 @@ internal sealed class CallFactory(
     WorkUnits units,
     TimeProvider time,
     ILoggerFactory loggers,
-    IRedactor? redactor = null)
+    IRedactor? redactor = null,
+    Registrations? registrations = null)
 {
     public IJobsFactory Jobs { get; } = jobs;
 
@@ -39,6 +41,8 @@ internal sealed class CallFactory(
     public WorkUnits Units { get; } = units;
 
     public TimeProvider Time { get; } = time;
+
+    public AuditLimits HandlerNotes { get; } = registrations?.HandlerNotes ?? AuditLimits.Default;
 
     public IRedactor? Redactor { get; } = redactor;
 

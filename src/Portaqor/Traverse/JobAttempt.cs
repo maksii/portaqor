@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
+using Portaqor.Pipeline;
 using Portaqor.Scry;
 using Portaqor.Storage;
 using Portaqor.Vestige;
@@ -55,11 +56,30 @@ internal sealed partial class JobAttempt : IDisposable
         _leaseSince = claimedAt;
         _startedAt = services.Time.GetTimestamp();
         Lease = new JobLease(job.Id, job.Attempt, instance);
-        _run = new JobRun(services, Lease);
+        _run = new JobRun(services, Lease, () => WhyStopped) { FileId = job.FileId, CreatedAt = job.CreatedAt, Cancelled = () => Stop(StopReason.Cancelled) };
         _gaveUp = new Bell(services.Time);
     }
 
     public JobLease Lease { get; }
+
+    /// <summary>For the handler: whether the job goes on.</summary>
+    private JobStop WhyStopped
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _reason switch
+                {
+                    StopReason.None => JobStop.None,
+                    StopReason.Cancelled => JobStop.Cancelled,
+                    StopReason.TimeLimit => JobStop.TimeLimit,
+                    StopReason.Denied => JobStop.AccessLost,
+                    _ => JobStop.GoesOn,
+                };
+            }
+        }
+    }
 
     private bool IsLeaseOver => _services.Time.GetElapsedTime(Volatile.Read(ref _leaseSince)) > _services.Times.StopAfter;
 
@@ -186,8 +206,8 @@ internal sealed partial class JobAttempt : IDisposable
         var registered = _job.Originator.Kind switch
         {
             OriginatorKind.Schedule => _services.Registrations.Schedules.GetValueOrDefault(name)?.Sites ?? [],
-            // Outgoing deliveries belong to Portaqor, not to an incoming caller.
-            OriginatorKind.System when _type.Kind != CallKind.Webhook => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites ?? [],
+            // Outgoing deliveries and the work after an end belong to Portaqor, not to an incoming caller.
+            OriginatorKind.System when _type.Kind is not (CallKind.Webhook or CallKind.Ended) => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites ?? [],
             _ => null,
         };
         if (registered is null) return [_site];
@@ -265,6 +285,8 @@ internal sealed partial class JobAttempt : IDisposable
             if (definition.AuditRequired) await StoreIntentionAsync(call, stop);
         }
 
+        // The worker may have been suspended between the claim and the handler.
+        call.Gate.ThrowIfClosed();
         var attempt = new WorkAttempt(call, _job.Version, _job.Input, _job.Failures, _job.MaxFailures) { EventJob = _job.Context.EventJob };
         return await _type.RunAsync(attempt, stop);
     }
@@ -278,9 +300,16 @@ internal sealed partial class JobAttempt : IDisposable
             throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} changed its Public setting.");
         var input = definition.ReadStored(_job.Version, _job.Input, call.Services);
         call.Input = input;
+        // A schedule queues the job directly. Its first worker must pass AllowStart before any handler code, even when a previous
+        // worker was lost during the check. A child of a schedule has already passed it when the parent started the child.
+        var start = definition.Start != definition.Data && _job.Originator.Kind == OriginatorKind.Schedule
+            && !_job.Context.ScheduleChild && !_job.Context.ScheduleStarted;
         // A replacement must not reuse the decision cached before staff queued it.
-        call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, fresh: _job.IsResubmission, cancellationToken));
-        if (_job.FileId is { } file) call.File = await _services.Files.OpenAsync(call, file, cancellationToken);
+        call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, fresh: _job.IsResubmission, cancellationToken, isStart: start));
+        if (start)
+            await call.SaveNowAsync(work => work.Add(WorkPhase.Write,
+                "UPDATE portaqor.job SET context = jsonb_set(context, '{scheduleStarted}', 'true') WHERE id = $1", [DbValue.Of(_job.Id)]), cancellationToken);
+        if (_job.FileId is { } file) call.SetFile(await _services.Files.OpenAsync(call, file, cancellationToken));
         if (call.IsDetailed && definition.Logs is { } fields && call.Logger.IsEnabled(LogLevel.Information))
         {
             var text = _services.Redactor.Redact(JsonSerializer.Serialize(fields(input), PortaqorJson.Plain));
@@ -383,44 +412,62 @@ internal sealed partial class JobAttempt : IDisposable
     {
         if (result.Failure is { } failure)
             return Fail("failed", AttemptEnd.Explain("error", failure, _services.Redactor), new InvalidOperationException(failure), result.Finish);
-        var failures = _run.ItemFailures;
-        return new AttemptEnd.Finished(failures is null ? "succeeded" : "partly_succeeded", Result: result.Result, Finish: result.Finish);
+        return new AttemptEnd.Finished(_run.HasItemFailures ? "partly_succeeded" : "succeeded", Result: result.Result, Finish: result.Finish);
     }
 
     /// <summary>What an exception means, as <see cref="WorkType.RunAsync"/> describes it.</summary>
     private AttemptEnd Fail(Exception error) => error switch
     {
         JobLostException => IsLeaseOver ? new AttemptEnd.GivenBack("database", TimeSpan.Zero) { Error = error } : new AttemptEnd.Lost { Error = error },
-        PermanentJobException => new AttemptEnd.Finished("failed", "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor)) { Error = error },
+        PermanentJobException { Code: var code } when Disclosure != FailureDisclosure.Full =>
+            new AttemptEnd.Finished("failed", code ?? "failed", Detail: PrivateFailure(error)) { Error = error },
+        PermanentJobException { Code: var code } => new AttemptEnd.Finished("failed", code ?? "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor, PageFailure.Of(error, Disclosure))) { Error = error },
+        PortaqorException { Code: ErrorCode.Invalid } when Disclosure != FailureDisclosure.Full =>
+            new AttemptEnd.Finished("failed", "invalid", Detail: PrivateFailure(error)) { Error = error },
+        PortaqorException { Code: ErrorCode.Invalid, Fields: { Count: > 0 } fields } refused =>
+            new AttemptEnd.Finished("failed", "invalid", Detail: AttemptEnd.Refuse(Explain(refused), fields, _services.Redactor, PageFailure.Of(refused))) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid } => new AttemptEnd.Finished("failed", "invalid", Detail: Describe(error)) { Error = error },
         PortaqorException { Code: ErrorCode.Denied } => Denied(error.Message, error),
         PortaqorException { Code: ErrorCode.Unavailable } unavailable => new AttemptEnd.GivenBack("unavailable", Pause(unavailable.RetryAfter)) { Error = error },
         CommitUnknownException => new AttemptEnd.GivenBack("database", Pause(null)) { Error = error },
-        PortaqorException { Code: var code } => Fail(ErrorCodes.Text(code), Describe(error), error),
+        PortaqorException { Code: var code } known => Fail(ErrorCodes.Text(code), Describe(error), error) with { RetryAfter = known.RetryAfter },
         _ => Fail("failed", Describe(error), error),
     };
+
+    private FailureDisclosure Disclosure => _type.Definition?.FailureDisclosure ?? _type.FailureDisclosure;
+
+    private byte[] PrivateFailure(Exception error) =>
+        AttemptEnd.Explain("error", "Failure details withheld by the registration.", _services.Redactor, PageFailure.Of(error, Disclosure));
+
+    /// <summary>For staff: where it was thrown, with the reason that the log leaves out.</summary>
+    private string Explain(PortaqorException refused) =>
+        _services.Redactor.Describe(refused).Replace(refused.Message, EnteredValues.Explain(refused, _call?.Entered ?? []), StringComparison.Ordinal);
 
     private AttemptEnd.Failed Fail(string code, byte[]? detail, Exception? error, Action<UnitOfWork>? finish = null) =>
         // The database decides the same way: nobody else changes the count while the job is ours.
         new(code, detail, _job.Failures + 1 >= _job.MaxFailures, finish) { Error = error };
 
     private AttemptEnd.Finished Denied(string? reason, Exception? error) =>
-        new("denied", "denied", Detail: AttemptEnd.Explain("reason", reason ?? "The access of the originator has ended.", _services.Redactor)) { Error = error };
+        new("denied", "denied", Detail: error is not null && Disclosure != FailureDisclosure.Full
+            ? PrivateFailure(error)
+            : AttemptEnd.Explain("reason", reason ?? "The access of the originator has ended.", _services.Redactor, PageFailure.Of(error))) { Error = error };
 
-    private byte[] Describe(Exception error) => AttemptEnd.Explain("error", _services.Redactor.Describe(error), _services.Redactor);
+    private byte[] Describe(Exception error) => Disclosure == FailureDisclosure.Full
+        ? AttemptEnd.Explain("error", _services.Redactor.Describe(error), _services.Redactor, PageFailure.Of(error))
+        : PrivateFailure(error);
 
-    /// <summary>
-    /// Before the next attempt of a job that has to wait for something else: what the other side asks for, or 5 seconds that double up to 45 seconds,
-    /// so that work goes on within a minute after the other side has returned. A random part keeps many jobs from coming back at the same moment.
-    /// </summary>
-    private TimeSpan Pause(TimeSpan? asked)
+    /// <summary>Before the next attempt after an outage. When the other side gives a time, never come back earlier.</summary>
+    private TimeSpan Pause(TimeSpan? asked) => _type.Outage.After(_job.Deferrals, asked);
+
+    /// <summary>Before the next attempt after a failure: what the handler asks for, or the delay of the job.</summary>
+    private TimeSpan RetryDelay(TimeSpan? asked)
     {
-        var pause = asked is { } time && time > TimeSpan.Zero ? time : TimeSpan.FromSeconds(Math.Min(45, 5 * Math.Pow(2, Math.Min(_job.Deferrals, 10))));
-        return pause * (1 + 0.2 * Random.Shared.NextDouble());
-    }
+        if (asked is not null)
+        {
+            var jitter = _type.Kind is CallKind.Job or CallKind.Ended ? _type.Jitter : WorkType.DefaultJitter;
+            return asked.Value * (1 + jitter * Random.Shared.NextDouble());
+        }
 
-    private TimeSpan RetryDelay()
-    {
         var delay = _type.Delays[Math.Min(_job.Failures, _type.Delays.Count - 1)];
         return delay * (1 + _type.Jitter * (2 * Random.Shared.NextDouble() - 1));
     }
@@ -511,12 +558,12 @@ internal sealed partial class JobAttempt : IDisposable
                 _run.Reports.AddLast(work);
                 work.Add(WorkPhase.Write, JobSql.Finish,
                     [id, DbValue.Of(finished.State), DbValue.Json(finished.Result), DbValue.Of(finished.Code), DbValue.Json(finished.Detail), duration,
-                        DbValue.Json(finished.State == "partly_succeeded" ? _run.ItemFailures : null)]);
+                        DbValue.Json(finished.State == "partly_succeeded" && Disclosure == FailureDisclosure.Full ? _run.ItemFailures : null)]);
                 finished.Finish?.Invoke(work);
                 break;
             case AttemptEnd.Failed failed:
                 _run.Reports.AddLast(work);
-                work.Add(WorkPhase.Write, JobSql.Failed, [id, DbValue.Of(failed.Code), DbValue.Json(failed.Detail), DbValue.Of(RetryDelay()), duration], EndedJob.ReadInto(released));
+                work.Add(WorkPhase.Write, JobSql.Failed, [id, DbValue.Of(failed.Code), DbValue.Json(failed.Detail), DbValue.Of(RetryDelay(failed.RetryAfter)), duration], EndedJob.ReadInto(released));
                 failed.Finish?.Invoke(work);
                 break;
             case AttemptEnd.GivenBack given:
@@ -528,6 +575,8 @@ internal sealed partial class JobAttempt : IDisposable
 
         if (end is not AttemptEnd.Waits)
         {
+            // Another job can wait for the lock of this one.
+            if (_type.Definition?.Exclusive is not null || _type.Kind == CallKind.Ended) work.Ring(Hints.Job);
             work.Ring(Hints.Event);
             work.VerifyWith((connection, token) => OwnedJob.IsReleasedAsync(connection, Lease, token));
         }

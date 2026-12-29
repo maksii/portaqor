@@ -15,6 +15,33 @@ public sealed class BackgroundLoopTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Joining_during_a_pending_connection_resets_each_active_cache_once_per_connection()
+    {
+        await using var signal = new ChangeSignal(new FailingDatabase(), NullLogger<ChangeSignal>.Instance);
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var early = 0;
+        var late = 0;
+        var removed = 0;
+        IDisposable? joined = null;
+        using var first = signal.Subscribe("begin", _ =>
+        {
+            // Only one callback runs at a time. Both connections stay queued until we return.
+            using var leaving = signal.Subscribe("before", _ => { }, () => removed++);
+            signal.SetConnected(true);
+            joined = signal.Subscribe("late", _ => { }, () => late++);
+            using var temporary = signal.Subscribe("after", _ => { }, () => removed++);
+            signal.SetConnected(false);
+            signal.SetConnected(true);
+            signal.Receive("end", 1);
+        }, () => early++);
+        using var last = signal.Subscribe("end", _ => delivered.TrySetResult());
+        signal.Receive("begin", 1);
+        await delivered.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        joined?.Dispose();
+        Assert.Equal((2, 2, 0), (early, late, removed));
+    }
+
+    [Fact]
     public async Task Hints_are_sent_again_after_any_failure()
     {
         // What a connection does that Npgsql's own keepalive found broken, and what nobody foresaw.
@@ -36,7 +63,7 @@ public sealed class BackgroundLoopTests
         var time = new FakeTimeProvider();
         var startup = new StartupState();
         startup.Complete([]);
-        await using var services = new ServiceCollection().BuildServiceProvider();
+        await using var services = new ServiceCollection().AddSingleton(model.Require().Registrations).BuildServiceProvider();
         using var service = new InstanceService(database, new Instance(model.Settings), model.Settings, startup, services, time, NullLogger<InstanceService>.Instance);
 
         await service.StartAsync(Token);

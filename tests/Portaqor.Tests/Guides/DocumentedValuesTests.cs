@@ -52,8 +52,9 @@ public sealed partial class DocumentedValuesTests
             var set = Load(($"Portaqor:{row.Key}", row.Value));
             Assert.True(
                 usual.Limits == set.Limits && usual.Retention == set.Retention && usual.Workers == set.Workers && usual.Live == set.Live && usual.Files == set.Files
-                    && usual.MaxDecisionAge == set.MaxDecisionAge && usual.Paused == set.Paused && usual.Database.AutoUpgrade == set.Database.AutoUpgrade
-                    && usual.Proxy.ForwardLimit == set.Proxy.ForwardLimit,
+                    && usual.MaxDecisionAge == set.MaxDecisionAge && usual.MaxRecordAge == set.MaxRecordAge && usual.Paused == set.Paused && usual.Database.AutoUpgrade == set.Database.AutoUpgrade
+                    && usual.Proxy.ForwardLimit == set.Proxy.ForwardLimit && usual.Startup == set.Startup
+                    && usual.Diagnostics == set.Diagnostics && usual.HideDevelopmentHints == set.HideDevelopmentHints,
                 $"contracts.md says that the default of {row.Key} is {row.Value}.");
         });
     }
@@ -65,6 +66,8 @@ public sealed partial class DocumentedValuesTests
     [InlineData("Workers", typeof(WorkerSettings))]
     [InlineData("Live", typeof(LiveSettings))]
     [InlineData("Files", typeof(FileSettings))]
+    [InlineData("Startup", typeof(StartupSettings))]
+    [InlineData("Diagnostics", typeof(DiagnosticSettings))]
     public void Every_setting_has_a_row(string section, Type settings)
     {
         var rows = Defaults(Part("### Database, limits and retention", "### Services"));
@@ -103,9 +106,23 @@ public sealed partial class DocumentedValuesTests
         Assert.Equal(Time(services["Timeout"]), service.Timeout);
         Assert.Equal(Number(services["MaxParallel"]), service.MaxParallel);
         Assert.Equal(Number(services["MaxResponseMb"]), service.MaxResponseMb);
+        Assert.Equal(Number(services["MaxRetries"]), service.MaxRetries);
+        Assert.Equal(bool.Parse(services["RefreshOnUnauthorized"]), service.RefreshOnUnauthorized);
+        Assert.Equal(bool.Parse(services["LogCalls"]), service.LogCalls);
+        Assert.Equal(Time(services["TokenTimeout"]), service.TokenTimeout);
+        Assert.Null(service.TokenReuse);
         Assert.Equal(Number(callers["BodyKb"]), caller.BodyKb);
         Assert.Equal(Number(callers["PerMinute"]), caller.PerMinute);
-        Assert.Equal(Time(endpoints["Timeout"]), settings.WebhookEndpoints["warehouse"].Timeout);
+        Assert.Equal(Time(callers["ReceiveTimeout"]), caller.ReceiveTimeout);
+        Assert.Equal(Time(callers["SignatureWindow"]), caller.SignatureWindow);
+        Assert.Equal(bool.Parse(callers["LogReceipts"]), caller.LogReceipts);
+        var endpoint = settings.WebhookEndpoints["warehouse"];
+        Assert.Equal(Time(endpoints["Timeout"]), endpoint.Timeout);
+        Assert.Equal(Number(endpoints["Attempts"]), endpoint.Attempts);
+        Assert.Equal(Time(endpoints["MaxAge"]), endpoint.MaxAge);
+        Assert.Equal(Number(endpoints["PauseAfterFailures"]), endpoint.PauseAfterFailures);
+        Assert.Equal(Time(endpoints["PauseAfter"]), endpoint.PauseAfter);
+        Assert.Null(endpoint.RetryDelay);
     }
 
     [Fact]

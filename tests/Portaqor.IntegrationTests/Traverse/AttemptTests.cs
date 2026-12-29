@@ -106,6 +106,8 @@ public sealed class AttemptTests(PostgresFixture postgres)
 
         public void Refused(Configuration.SiteRuntime? site, string reference, RefusalReason reason, string? detail, System.Net.IPAddress? address, string? caller = null) =>
             throw new NotSupportedException();
+
+        public void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason) => throw new NotSupportedException();
     }
 
     [Fact]
@@ -144,6 +146,31 @@ public sealed class AttemptTests(PostgresFixture postgres)
 
         await RunUntilAsync(lab, job, "succeeded");
         Assert.Equal("6 0 7", (await lab.ListAsync("SELECT deferrals, failures, attempt FROM portaqor.job WHERE id = $1", job))[0]);
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.Unavailable, 120, 120)]
+    [InlineData(ErrorCode.Conflict, 120, 120)]
+    [InlineData(ErrorCode.Limited, 3 * 86_400, 86_400)]
+    [InlineData(ErrorCode.Conflict, -5, 10)]
+    public async Task A_handler_says_when_the_next_attempt_makes_sense(ErrorCode code, int asked, int expected)
+    {
+        var calls = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("busy").WithoutRecord("test").Allow(Rule.SignedIn()).Attempts(2)
+            .Handle((_, _, _) => Interlocked.Increment(ref calls) == 1
+                ? throw new PortaqorException(code, "Come back later.") { RetryAfter = TimeSpan.FromSeconds(asked) }
+                : Task.FromResult(new Answer("done"))));
+        var instance = await lab.StartAsync();
+        var job = await instance.StartJobAsync("busy", new Note(""), Ada);
+        var failures = code is ErrorCode.Unavailable ? 0 : 1;
+        await Eventually.PassesAsync(async () => Assert.Equal(
+            $"queued 1 {failures}", (await lab.ListAsync("SELECT state, attempt, failures FROM portaqor.job WHERE id = $1", job))[0]));
+        var pause = await lab.ScalarAsync<double>("SELECT extract(epoch FROM run_after - now())::float8 FROM portaqor.job WHERE id = $1", job);
+        Assert.InRange(pause, (asked < 0 ? expected * 0.8 : expected) - 5, expected * 1.2);
+
+        await HurryAsync(lab, job);
+        await lab.WaitForAsync(job, "succeeded");
+        Assert.Equal(2, calls);
     }
 
     [Fact]
@@ -195,6 +222,169 @@ public sealed class AttemptTests(PostgresFixture postgres)
         await lab.WaitForAsync(denied, "denied");
         Assert.Equal(["started", "failed"], await lab.TimelineAsync(invalid));
         Assert.Equal(["started", "denied"], await lab.TimelineAsync(denied));
+    }
+
+    [Theory]
+    [InlineData("permanent", "failed", "failed")]
+    [InlineData("invalid", "failed", "invalid")]
+    [InlineData("denied", "denied", "denied")]
+    [InlineData("repeated", "failed", "conflict")]
+    public async Task The_reason_and_details_of_a_failed_job_reach_its_page(string kind, string state, string code)
+    {
+        var closed = new { LineIds = new[] { 1, 2 }, Name = "a\0b" };
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("copy").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Attempts(1)
+            .Handle((_, input, _) => throw (input.Text switch
+            {
+                "permanent" => new PermanentJobException("Two lines are closed.") { Reason = "lines_closed", Details = closed },
+                "invalid" => new PortaqorException(ErrorCode.Invalid, "server42") { Reason = "lines_closed", Details = closed },
+                "denied" => new PortaqorException(ErrorCode.Denied, "server42") { Reason = "lines_closed", Details = closed },
+                _ => (Exception)new PortaqorException(ErrorCode.Conflict, "server42") { Reason = "lines_closed", Details = closed },
+            })));
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("copy", new Note(kind), Ada);
+        await lab.WaitForAsync(id, state);
+
+        var page = await WireAsync(instance, id);
+
+        Assert.Equal((state, code, "lines_closed"), (page.GetProperty("state").GetString(), page.GetProperty("code").GetString(), page.GetProperty("reason").GetString()));
+        Assert.Equal([1, 2], page.GetProperty("details").GetProperty("lineIds").EnumerateArray().Select(line => line.GetInt32()));
+        Assert.Equal("a\uFFFDb", page.GetProperty("details").GetProperty("name").GetString());
+        Assert.DoesNotContain("server42", page.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(FailureDisclosure.CodeOnly)]
+    [InlineData(FailureDisclosure.ReasonOnly)]
+    public async Task A_job_can_keep_failure_data_out_of_storage_and_page_answers(FailureDisclosure policy)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("copy").WithoutRecord("test").Allow(Rule.SignedIn())
+            .FailureDisclosure(policy).Handle((context, input, _) =>
+            {
+                if (input.Text == "partial")
+                {
+                    context.PartlySucceeded([new ItemFailure(1, "private") { Key = "secret" }]);
+                    return Task.FromResult(new Answer("done"));
+                }
+
+                if (input.Text == "invalid") throw PortaqorException.InvalidField("line", "private");
+                if (input.Text == "denied") throw new PortaqorException(ErrorCode.Denied, "private");
+                throw new PermanentJobException("private") { Reason = "closed", Details = new { Secret = 42 } };
+            }));
+        var instance = await lab.StartAsync();
+        foreach (var kind in new[] { "permanent", "invalid", "denied", "partial" })
+        {
+            var id = await instance.StartJobAsync("copy", new Note(kind), Ada);
+            await lab.WaitForAsync(id, kind switch { "partial" => "partly_succeeded", "denied" => "denied", _ => "failed" });
+            var page = await WireAsync(instance, id);
+            foreach (var field in new[] { "message", "fields", "details", "failures", "detailsOmitted" }) Assert.False(page.TryGetProperty(field, out _), field);
+            Assert.Equal(kind == "permanent" && policy == FailureDisclosure.ReasonOnly, page.TryGetProperty("reason", out _));
+            Assert.True(await lab.ScalarAsync<bool>("SELECT item_failures IS NULL FROM portaqor.job WHERE id = $1", id));
+            Assert.False(await lab.ScalarAsync<bool>("SELECT EXISTS (SELECT FROM portaqor.job_timeline WHERE job_id = $1 AND detail::text LIKE '%private%')", id));
+        }
+    }
+
+    [Fact]
+    public async Task Only_a_watcher_gets_failure_details_after_a_reload_and_only_up_to_four_KB()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("copy").WithoutRecord("test").Allow(Rule.SignedIn()).Watch(Rule.Owner())
+            .Handle((context, input, _) =>
+            {
+                if (input.Text == "partial")
+                {
+                    context.PartlySucceeded([new ItemFailure(3, "closed") { Key = "line_A" }]);
+                    return Task.FromResult(new Answer("done"));
+                }
+
+                // Two more bytes for the quotes in JSON.
+                throw new PermanentJobException("Closed.") { Reason = "closed", Details = new string('x', input.Text == "fits" ? 4094 : 4095) };
+            }));
+        var instance = await lab.StartAsync();
+        var fits = await instance.StartJobAsync("copy", new Note("fits"), Ada);
+        var large = await instance.StartJobAsync("copy", new Note("large"), Ada);
+        var partial = await instance.StartJobAsync("copy", new Note("partial"), Ada);
+        await lab.WaitForAsync(fits, "failed");
+        await lab.WaitForAsync(large, "failed");
+        await lab.WaitForAsync(partial, "partly_succeeded");
+
+        var reader = lab.Add();
+        var access = Get<IJobAccess>(reader);
+        foreach (var id in new[] { fits, large, partial })
+        {
+            var denied = await Assert.ThrowsAsync<PortaqorException>(() => access.FindAsync(reader.Call(Guid.NewGuid()), id, JobAction.Watch, null, TimeSpan.Zero, JobLab.Token));
+            Assert.Equal(ErrorCode.Denied, denied.Code);
+        }
+
+        Assert.Equal(4094, (await WireAsync(reader, fits)).GetProperty("details").GetString()!.Length);
+        var omitted = await WireAsync(reader, large);
+        Assert.Equal("closed", omitted.GetProperty("reason").GetString());
+        Assert.True(omitted.GetProperty("detailsOmitted").GetBoolean());
+        Assert.False(omitted.TryGetProperty("details", out _));
+        Assert.Equal("line_A", (await WireAsync(reader, partial)).GetProperty("failures")[0].GetProperty("key").GetString());
+    }
+
+    [Fact]
+    public async Task Staff_do_not_read_what_somebody_answered_to_a_waiting_job()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("import").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("account").Handle(async (context, _, stop) =>
+        {
+            var account = await context.WaitForAsync<Note>("account", TimeSpan.FromMinutes(5), stop);
+            throw PortaqorException.InvalidField("text", $"{account.Value.Text} is closed.");
+        }));
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("import", new Note("start"), Ada);
+        await lab.WaitForAsync(id, "waiting");
+        await instance.Call(Ada).Jobs.SendInputAsync(id, "account", new Note("DE02120300000000202051"), JobLab.Token);
+        await lab.WaitForAsync(id, "failed");
+
+        var shown = await lab.ScalarAsync<string>("SELECT detail->>'error' FROM portaqor.job_timeline WHERE job_id = $1 AND kind = 'failed'", id);
+        Assert.Contains("Refused fields: text ([entered value] is closed.).", shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("DE02", shown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_fields_that_a_job_refuses_reach_its_page()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("import").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, input, _) => throw (input.Text switch
+        {
+            "one" => PortaqorException.InvalidField("text", "This number is not in use.\0"),
+            "many" => PortaqorException.InvalidFields(Enumerable.Range(1, 60).ToDictionary(number => $"rows[{number}]", _ => Enumerable.Repeat(new string('m', 600), 12).ToArray())),
+            "entered" => PortaqorException.InvalidField("text", $"{input.Text} is not a name."),
+            "secret" => PortaqorException.InvalidField("text", "Refused by https://ada:hunter2@files.example.com."),
+            _ => new PortaqorException(ErrorCode.Invalid, "server42 said no"),
+        })));
+        var instance = await lab.StartAsync();
+
+        var one = await EndAsync("one");
+        Assert.Equal(("failed", "invalid"), (one.GetProperty("state").GetString(), one.GetProperty("code").GetString()));
+        var refused = Assert.Single(one.GetProperty("fields").EnumerateObject());
+        Assert.Equal(("text", "This number is not in use.\uFFFD"), (refused.Name, Assert.Single(refused.Value.EnumerateArray()).GetString()));
+        Assert.False(one.TryGetProperty("message", out _));
+
+        // As many as the answer to a call holds.
+        var many = (await EndAsync("many")).GetProperty("fields").EnumerateObject().ToList();
+        Assert.Equal(50, many.Count);
+        Assert.All(many, field => Assert.Equal((10, 501), (field.Value.GetArrayLength(), field.Value[0].GetString()!.Length)));
+
+        Assert.DoesNotContain("hunter2", (await EndAsync("secret")).GetRawText(), StringComparison.Ordinal);
+
+        // The page of the person shows the value, and staff read the reason without it.
+        Assert.Contains("entered is not a name", (await EndAsync("entered")).GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("Refused fields: text ([entered value] is not a name.).", await lab.ScalarAsync<string>(
+            "SELECT detail->>'error' FROM portaqor.job_timeline WHERE kind = 'failed' ORDER BY seq DESC LIMIT 1"), StringComparison.Ordinal);
+
+        // Nobody wrote this one for a page.
+        var other = await EndAsync("other");
+        Assert.False(other.TryGetProperty("fields", out _));
+        Assert.DoesNotContain("server42", other.GetRawText(), StringComparison.Ordinal);
+
+        async Task<JsonElement> EndAsync(string text)
+        {
+            var job = await instance.StartJobAsync("import", new Note(text), Ada);
+            await lab.WaitForAsync(job, "failed");
+            Assert.Equal(["started", "failed"], await lab.TimelineAsync(job));
+            return await WireAsync(instance, job);
+        }
     }
 
     [Fact]
@@ -316,7 +506,7 @@ public sealed class AttemptTests(PostgresFixture postgres)
             .Handle((_, _, _) => Task.FromResult(new Answer("a private result"))));
         var instance = await lab.StartAsync(new JobInstanceOptions { Services = services => services.AddSingleton<ILogSwitches>(new Detailed()) });
         await lab.WaitForAsync(await instance.StartJobAsync("logs", new Answer("a private text", 4711), Ada), "succeeded");
-        Assert.Contains(lab.Logs, line => line.Contains("4711", StringComparison.Ordinal));
+        Assert.Contains(lab.Logs, line => line.Contains("Input {\"number\":4711}", StringComparison.Ordinal));
         Assert.DoesNotContain(lab.Logs, line => line.Contains("private", StringComparison.Ordinal));
     }
 

@@ -2,18 +2,49 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Portaqor.Admin;
 using Portaqor.IntegrationTests.Echo;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
+using Portaqor.Traverse;
 
 namespace Portaqor.IntegrationTests.Admin;
 
 public sealed class DashboardTests(PostgresFixture postgres)
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Jobs_without_a_worker_are_checked_per_version_instead_of_once_per_job()
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
+        await test.ExecuteAsync("""
+            INSERT INTO portaqor.instance (id, name, version, roles, job_types)
+            SELECT gen_random_uuid(), 'worker', '1', ARRAY['Worker'], ARRAY['import:1'] FROM generate_series(1, 16);
+            INSERT INTO portaqor.instance (id, name, version, roles, job_types, seen_at)
+            VALUES (gen_random_uuid(), 'old', '2', ARRAY['Worker'], ARRAY['import:2'], now() - interval '1 hour');
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, reference, run_after)
+            SELECT gen_random_uuid(), 'main', 'customers', 'import', 1 + n % 2, 'visitor', 'TEST-0001', now() FROM generate_series(1, 10000) n;
+            ANALYZE portaqor.instance;
+            ANALYZE portaqor.job
+            """);
+
+        var unsupported = Assert.Single((await new AdminQueries(test.Database).OverviewAsync(Token))[2]);
+        Assert.Equal(2L, unsupported.Number("job_version"));
+        Assert.Equal(5000L, unsupported.Number("jobs"));
+
+        var plan = (string)(await test.ScalarAsync("EXPLAIN (ANALYZE, FORMAT JSON) " + EngineSql.NobodyKnows))!;
+        var root = JsonElement.Parse(plan)[0].GetProperty("Plan");
+        // Even a nested loop has only two versions to compare with sixteen workers.
+        Assert.True(Comparisons(root) <= 32, plan);
+
+        static long Comparisons(JsonElement node) =>
+            (node.TryGetProperty("Rows Removed by Join Filter", out var removed) ? removed.GetInt64() : 0)
+            + (node.TryGetProperty("Plans", out var children) ? children.EnumerateArray().Sum(Comparisons) : 0);
+    }
 
     [Theory]
     [InlineData(true, "ready.paused", 1, 60)]

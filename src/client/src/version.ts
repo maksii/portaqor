@@ -1,2 +1,2 @@
 /** Sent in the `Portaqor-Client` header. The build fails when it differs from package.json. */
-export const version = '1.1.1';
+export const version = '1.1.2';

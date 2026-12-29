@@ -14,6 +14,11 @@ public sealed class RedactorTests
     private static readonly Redactor Plain = Create();
 
     [Theory]
+    [InlineData("sig=x", "sig=[removed]")]
+    [InlineData("whsec_x", "[removed]")]
+    [InlineData("eyJx.y.", "[removed]")]
+    [InlineData("bAsIc\u2002abcdefgh", "[removed]")]
+    [InlineData("BEARER\tabcdefgh", "[removed]")]
     [InlineData($"before {Token} after", "before [removed] after")]
     [InlineData($"Authorization: Bearer {Token}", "Authorization: [removed]")]
     [InlineData("authorization: bearer opaque.token-1234", "authorization: [removed]")]
@@ -32,7 +37,17 @@ public sealed class RedactorTests
     [InlineData("access_token=abc", "access_token=[removed]")]
     [InlineData("a -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY----- b", "a [removed] b")]
     [InlineData("-----BEGIN RSA PRIVATE KEY-----\nMIIE that was cut", "[removed]")]
+    [InlineData("Cannot open postgres://svc:InventedPw@db.example.test/x now", "Cannot open postgres://[removed]@db.example.test/x now")]
+    [InlineData("https://token-only@api.example.test", "https://[removed]@api.example.test")]
+    [InlineData("amqps://u:p@ss#w?rd@mq.example.test:5671/vhost", "amqps://[removed]@mq.example.test:5671/vhost")]
+    [InlineData("{\"url\":\"redis:\\/\\/:InventedPw@cache.example.test\"}", "{\"url\":\"redis:\\/\\/[removed]@cache.example.test\"}")]
     public void What_looks_like_a_secret_is_removed(string text, string expected) => Assert.Equal(expected, Plain.Redact(text));
+
+    [Theory]
+    [InlineData("Copying from https://svc:InventedPw@files.example.test/a", "Copying from https://[removed]@files.example.test/a")]
+    [InlineData("Tell ada@example.test about https://files.example.test/a", "Tell ada@example.test about https://files.example.test/a")]
+    [InlineData("a\u202Eb", "a\uFFFDb")]
+    public void What_staff_read_shows_no_password_of_an_address(string text, string shown) => Assert.Equal(shown, Redactor.Show(text));
 
     [Theory]
     [InlineData("""{"password":"abc\"hidden"}""")]

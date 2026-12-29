@@ -88,6 +88,39 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task Audience_checks_before_each_write_do_not_allocate_per_receiver()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var stream = _streams.Open(NewPage(false).Http, Call(_contact), [new FollowedTopic(Question.AboutContact)], null);
+        const string Address = "main/customers/audience";
+        var answers = new Dictionary<Question, TopicAnswer>
+        {
+            [Question.AboutContact] = new(ScopeAnswer.Allowed, "contact", Audience: Address, Roles: ["Agent", "Staff"]),
+        };
+        _streams.Begin(stream, answers, null, []);
+        var role = new AudienceRecipients(Address, ["Staff"], []);
+        var other = new AudienceRecipients(Address, ["Other"], []);
+        var wrongTopic = new AudienceRecipients("other", [], [_contact]);
+        Assert.True(_streams.MayWrite(stream, role));
+        Assert.False(_streams.MayWrite(stream, other));
+        Assert.False(_streams.MayWrite(stream, wrongTopic));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var allowed = 0;
+        for (var i = 0; i < 10_000; i++)
+        {
+            if (_streams.MayWrite(stream, role)) allowed++;
+            if (_streams.MayWrite(stream, other)) allowed++;
+            if (_streams.MayWrite(stream, wrongTopic)) allowed++;
+        }
+
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        TestContext.Current.TestOutputHelper?.WriteLine($"30,000 audience checks took {bytes} bytes");
+        Assert.Equal(10_000, allowed);
+        Assert.InRange(bytes, 0, 1024);
+        _streams.Remove(stream);
+    }
+
+    [Fact]
     public async Task A_first_stream_counts_its_topics_once_and_ignores_the_contact_for_the_limit()
     {
         var settings = _model.Settings with { Live = _model.Settings.Live with { TopicsPerContact = 1 } };
@@ -455,6 +488,20 @@ public sealed class LiveStreamsTests
         Assert.Equal(LiveStream.MostWaiting + 1, (await healthy.EventsAsync(LiveStream.MostWaiting + 1)).Length);
     }
 
+    /// <summary>What the tests before have left goes over several collections, for example buffers of a shared pool. It would count as negative here.</summary>
+    private static async Task<long> SettledMemoryAsync()
+    {
+        var (last, now) = (long.MaxValue, GC.GetTotalMemory(forceFullCollection: true));
+        for (var round = 0; round < 50 && last - now > 10_000; round++)
+        {
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+            GC.WaitForPendingFinalizers();
+            (last, now) = (now, GC.GetTotalMemory(forceFullCollection: true));
+        }
+
+        return now;
+    }
+
     /// <summary>Only what this module keeps. The integration tests measure it together with Kestrel.</summary>
     [Fact]
     public async Task An_idle_stream_keeps_less_than_four_kilobytes()
@@ -463,7 +510,7 @@ public sealed class LiveStreamsTests
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
         var pages = Enumerable.Range(0, Count).Select(_ => new Page(isFrozen: false, new Nowhere())).ToList();
         var calls = Enumerable.Range(0, Count).Select(_ => Call(Guid.CreateVersion7())).ToList();
-        var before = GC.GetTotalMemory(forceFullCollection: true);
+        var before = await SettledMemoryAsync();
 
         foreach (var (index, page) in pages.Index())
         {

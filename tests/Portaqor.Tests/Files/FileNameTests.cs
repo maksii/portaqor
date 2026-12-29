@@ -32,6 +32,14 @@ public sealed class FileNameTests
     public void A_name_is_made_harmless(string name, string expected) => Assert.Equal(expected, FileNames.Clean(name));
 
     [Fact]
+    public void A_safe_name_can_be_used_as_it_is()
+    {
+        const string Name = "yearly-report (final).XML";
+        Assert.Same(Name, FileNames.Clean(Name));
+        Assert.Equal(Name, FileNames.Clean(new string('f', 100_000) + "/" + Name));
+    }
+
+    [Fact]
     public void Half_a_character_is_replaced() => Assert.Equal("half\uFFFD.pdf", FileNames.Clean("half\uD83D.pdf"));
 
     [Theory]

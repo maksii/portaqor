@@ -39,6 +39,32 @@ public sealed class OwnershipTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_slow_claim_is_renewed_before_the_handler_runs()
+    {
+        var attempts = new ConcurrentQueue<int>();
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("work").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, _, stop) =>
+        {
+            await context.StepAsync("write", (_, _) => Task.FromResult(true), stop);
+            attempts.Enqueue(context.Attempt);
+            return new Answer("");
+        }));
+        var instance = lab.Add();
+        var job = await instance.StartJobAsync("work", new Note(""), Ada);
+        await using var other = await lab.Source.OpenConnectionAsync(JobLab.Token);
+        await using var claim = await other.BeginTransactionAsync(JobLab.Token);
+        await using (var command = new NpgsqlCommand(EngineSql.Lock, other)) await command.ExecuteNonQueryAsync(JobLab.Token);
+        await instance.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")));
+        // The server has not claimed the job yet. Its lease will be fresh, though the request is older than StopAfter.
+        await Task.Delay(JobLab.Short.StopAfter, JobLab.Token);
+        await claim.CommitAsync(JobLab.Token);
+        await lab.WaitForAsync(job, "succeeded");
+        Assert.Equal([1], attempts);
+        Assert.Equal(["started", "succeeded"], await lab.TimelineAsync(job));
+    }
+
+    [Fact]
     public async Task Many_instances_claim_every_job_once_and_keep_the_limits()
     {
         var most = new ConcurrentQueue<(long Contact, long Site)>();

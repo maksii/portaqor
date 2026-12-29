@@ -29,10 +29,25 @@ public sealed class DashboardActivityTests
             var at = time.GetUtcNow();
             var space = new AdminRow(new Dictionary<string, int>(StringComparer.Ordinal) { ["file_slots_used"] = 0, ["file_slots"] = 1 }, [0, 10]);
             var snapshot = new DashboardSnapshot(at, [], [], [], [], space, [], new Dictionary<string, bool>(StringComparer.Ordinal),
-                0, 0, 0, 0, 0, false, activity.Read("main", site, at));
-            return DashboardSignal.Find(snapshot, 100, TimeSpan.FromMinutes(1)).Any(signal => signal.Link == "/admin/problems");
+                0, 0, 0, 0, null, false, activity.Read("main", site, at));
+            return DashboardSignal.Find(snapshot, TimeSpan.FromMinutes(1)).Any(signal => signal.Link == "/admin/problems");
         }
     }
+
+    [Theory]
+    [InlineData("""{"requests":[]}""", true)]
+    [InlineData("""{"requests":[{"environment":"a","site":"b","minutes":[]}],"live":{"total":1,"limit":2,"sites":[]},"later":5}""", true)]
+    [InlineData("{}", false)]
+    [InlineData("""{"requests":[{"environment":"a","site":"b"}]}""", false)]
+    [InlineData("""{"requests":[null]}""", false)]
+    [InlineData("""{"requests":[{"environment":"a","site":"b","minutes":[null]}]}""", false)]
+    [InlineData("""{"requests":[],"live":{"total":1}}""", false)]
+    [InlineData("""{"requests":[],"live":{"sites":[null]}}""", false)]
+    [InlineData("""{"requests":[],"services":[{"calls":1}]}""", false)]
+    [InlineData("""{"requests":"none"}""", false)]
+    [InlineData("[]", false)]
+    public void A_report_that_is_damaged_or_of_another_version_counts_as_none(string stored, bool isKnown) =>
+        Assert.Equal(isKnown, InstanceReport.Of(new AdminRow(new Dictionary<string, int>(StringComparer.Ordinal) { ["activity"] = 0 }, [stored])).IsKnown);
 
     [Fact]
     public void Request_totals_and_times_belong_to_the_selected_sites_and_exclude_disconnections_and_job_attempts()

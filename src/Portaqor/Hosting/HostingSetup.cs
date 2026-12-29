@@ -17,8 +17,8 @@ using Portaqor.Vestige;
 namespace Portaqor.Hosting;
 
 /// <summary>
-/// Registers everything. Each module has one class <c>{Module}Setup</c> with one method <c>Add(IServiceCollection)</c>. Settings and registrations are
-/// not known yet at that time: modules take them from DI.
+/// Registers everything. Each module has one class <c>{Module}Setup</c> with an <c>Add</c> method.
+/// Modules take validated settings and registrations from DI.
 /// </summary>
 internal static class HostingSetup
 {
@@ -43,9 +43,12 @@ internal static class HostingSetup
         services.AddHostedService<AutomaticUpgrade>();
         services.AddSingleton<StartupService>();
         services.AddHostedService(provider => provider.GetRequiredService<StartupService>());
+        services.AddSingleton<PortalCheck>();
         services.AddSingleton<IPortaqorCommand, CheckCommand>();
+        services.AddSingleton<ContractCommand>();
+        services.AddSingleton<IPortaqorCommand>(provider => provider.GetRequiredService<ContractCommand>());
 
-        StorageSetup.Add(services);
+        StorageSetup.Add(services, registered);
         ScrySetup.Add(services);
         SigilSetup.Add(services);
         TetherSetup.Add(services);

@@ -6,7 +6,7 @@ using Portaqor.Threshold;
 namespace Portaqor.IntegrationTests.Threshold;
 
 /// <summary>The check before the first call: links, access columns, deletes and the permissions of each portal.</summary>
-public sealed class StartupTests
+public sealed partial class StartupTests
 {
     private static readonly Dictionary<string, string?> Company = PathTests.Settings("company", "read", "smp_access via smp_contactid | smp_role = 2", "smp_region via smp_regionid+", "smp_case via smp_regionid");
 
@@ -88,6 +88,113 @@ public sealed class StartupTests
         Assert.Empty(await CheckAsync(isDeclared: true));
     }
 
+    private const int Others = 100;
+
+    /// <summary>A portal with permissions on a hundred tables that the service has nothing to do with, and a slow Dataverse.</summary>
+    private static async Task<AccessWorld> ManyTablesAsync(Action<PortaqorBuilder> register, TimeSpan? delay = null)
+    {
+        var world = await AccessWorld.StartAsync(register, prepare: d =>
+        {
+            for (var i = 0; i < Others; i++) d.Table($"smp_Other{i}", t => t.Lookup("smp_ContactId", "contact", $"smp_contact_smp_other{i}"), name: "smp_Name");
+        });
+        var site = world.Site;
+        var chain = site.Permission("own cases", "smp_case", Scope.Contact, Rights.Read | Rights.Write, [site.AuthenticatedUsers], "smp_contact_smp_case");
+        site.Permission("tasks of cases", "smp_task", Scope.Parent, Rights.Read, [site.AuthenticatedUsers], "smp_case_smp_task", chain);
+        for (var i = 0; i < Others; i++) site.Permission($"other {i}", $"smp_other{i}", Scope.Contact, Rights.Read, [site.AuthenticatedUsers], $"smp_contact_smp_other{i}");
+        if (delay is { } time) world.Dataverse.Faults.Add(Fault.Delay(time), request => request.Table is "$batch" or "EntityDefinitions");
+        return world;
+    }
+
+    private static HashSet<string> TablesAsked(AccessWorld world) =>
+        [.. world.Dataverse.Requests.Operations.Select(request => TablePattern().Match(request.DecodedAddress)).Where(match => match.Success).Select(match => match.Groups[1].Value)];
+
+    [Fact]
+    public async Task A_service_that_only_reads_asks_for_no_table_that_does_not_lead_to_its_own()
+    {
+        await using var world = await ManyTablesAsync(p => p.Operation<CaseInput, None>("task.read").OnRecord("smp_task", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).ReadOnly().Handle(NeverAsync));
+
+        Assert.Empty((await world.CheckAsync()).Errors);
+
+        var asked = TablesAsked(world);
+        Assert.Superset(new HashSet<string> { "smp_task", "smp_case", "contact" }, asked);
+        Assert.DoesNotContain(asked, table => table.StartsWith("smp_other", StringComparison.Ordinal));
+        // The chain is there for the first call.
+        var before = world.Dataverse.Requests.Operations.Count(request => request.Address.StartsWith("EntityDefinitions", StringComparison.Ordinal));
+        await world.DecideAsync("task.read", world.Contact(), new CaseInput(Guid.CreateVersion7()));
+        Assert.Equal(before, world.Dataverse.Requests.Operations.Count(request => request.Address.StartsWith("EntityDefinitions", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task One_write_with_permissions_on_a_hundred_tables_is_checked_in_time_and_still_guards_the_chains()
+    {
+        await using var world = await ManyTablesAsync(p =>
+        {
+            p.Operation<CaseInput, None>("harmless").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Writes("smp_title").Allow(Rule.Baseline()).Handle(NeverAsync);
+            p.Operation<CaseInput, None>("move").OnRecord("smp_task", input => input.CaseId, Privilege.Write).Lookup("smp_caseid", "smp_case").Allow(Rule.Baseline()).Handle(NeverAsync);
+        }, TimeSpan.FromMilliseconds(300));
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var errors = (await world.CheckAsync()).Errors;
+
+        // The number of requests does not depend on how busy the computer is. One for each table would be more than a hundred.
+        Assert.InRange(world.Dataverse.Requests.All.Count, 1, 30);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(25), $"The check took {watch.Elapsed}.");
+        Assert.Contains(world.Dataverse.Requests.All, request => InBatch(request, "contact", "powerpagesite", "adx_website"));
+        Assert.Contains(world.Dataverse.Requests.All, request => InBatch(request, "adx_webrole", "adx_entitypermission", "adx_entitypermission_webrole"));
+        Assert.Contains("operation move", Assert.Single(errors), StringComparison.Ordinal);
+        Assert.Contains("'smp_caseid'", errors[0], StringComparison.Ordinal);
+        Assert.Equal(Others, TablesAsked(world).Count(table => table.StartsWith("smp_other", StringComparison.Ordinal)));
+    }
+
+    private static bool InBatch(DataverseRequest request, params string[] tables) =>
+        tables.All(table => request.Parts.Any(part => TablePattern().Match(part.DecodedAddress).Groups[1].Value == table));
+
+    /// <summary>A gateway in front of Dataverse can refuse a large batch, and one table can fail alone. Neither may hide the others.</summary>
+    [Fact]
+    public async Task Tables_that_a_batch_does_not_answer_are_asked_alone()
+    {
+        await using var world = await ManyTablesAsync(p => p.Operation<CaseInput, None>("move").OnRecord("smp_task", input => input.CaseId, Privilege.Write).Lookup("smp_caseid", "smp_case").Allow(Rule.Baseline()).Handle(NeverAsync));
+        world.Dataverse.Faults.Add(Fault.Error(413, "0x0", "Too large."), request => request.Table == "$batch" && request.Body.Split("EntityDefinitions(").Length > 4);
+
+        Assert.Contains("'smp_caseid'", Assert.Single((await world.CheckAsync()).Errors), StringComparison.Ordinal);
+        Assert.Equal(Others, TablesAsked(world).Count(table => table.StartsWith("smp_other", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("500 Internal Server Error")]
+    [InlineData("429 Too Many Requests")]
+    public async Task A_table_that_fails_inside_a_batch_is_asked_again_alone(string status)
+    {
+        await using var world = await ManyTablesAsync(p => p.Operation<CaseInput, None>("move").OnRecord("smp_task", input => input.CaseId, Privilege.Write).Lookup("smp_caseid", "smp_case").Allow(Rule.Baseline()).Handle(NeverAsync));
+        var failed = 0;
+        world.Dataverse.Faults.Add(Fault.ChangedBody(text =>
+        {
+            const string Fine = "HTTP/1.1 200 OK";
+            var at = text.IndexOf(Fine, StringComparison.Ordinal);
+            if (at < 0) return text;
+            failed++;
+            return $"{text[..at]}HTTP/1.1 {status}{text[(at + Fine.Length)..]}";
+        }), request => request.Table == "$batch" && request.Body.Split("EntityDefinitions(").Length > 4);
+
+        Assert.Contains("'smp_caseid'", Assert.Single((await world.CheckAsync()).Errors), StringComparison.Ordinal);
+        Assert.True(failed > 0);
+    }
+
+    /// <summary>A round that does not end in time starts again, so with sites one after the other a slow environment might never open.</summary>
+    [Fact]
+    public async Task The_sites_of_an_environment_are_checked_side_by_side()
+    {
+        await using var world = await AccessWorld.StartAsync(
+            p => p.Operation<CaseInput, None>("case.read").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).ReadOnly().Handle(NeverAsync),
+            [.. Enumerable.Range(0, 10).Select(i => new PortalPlan($"site{i}"))]);
+        world.Dataverse.Faults.Add(Fault.Delay(TimeSpan.FromMilliseconds(300)), request => request.Table == "$batch");
+        Assert.Empty((await world.CheckAsync()).Errors);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Empty((await world.CheckAsync()).Errors);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), $"The second check took {watch.Elapsed}.");
+    }
+
     [Fact]
     public async Task A_delete_that_takes_other_rows_with_it_stops_the_start()
     {
@@ -136,8 +243,12 @@ public sealed class StartupTests
         site.Permission("circle 2", "smp_case", Scope.Parent, Rights.Read, [role], "smp_case_parent", first, id: second);
         site.Permission("custom", "smp_case", Scope.Custom, Rights.Read, [role], fetchXml: "<fetch><entity name=\"smp_case\"/></fetch>");
         site.PermissionWithContent("broken", "{");
+        // No registration asks about regions, so nobody has to repair this one.
+        site.Permission("elsewhere", "smp_region", Scope.Custom, Rights.Read, [role], fetchXml: "<fetch><entity name=\"smp_region\"/></fetch>");
         Assert.Empty((await world.CheckAsync()).Errors);
         var notices = world.Get<Notices>().Current;
+        Assert.DoesNotContain(notices, notice => notice.Text.Contains("'elsewhere'", StringComparison.Ordinal));
+        Assert.Contains("'elsewhere'", Assert.Single(world.Get<Notices>().Unused).Text, StringComparison.Ordinal);
         foreach (var text in new[] { "'circle 1'", "'circle 2'", "form a circle", "'custom'", "'broken'" }) Assert.Contains(notices, notice => notice.Source == "permissions/customers" && notice.Text.Contains(text, StringComparison.Ordinal));
         Assert.Contains(notices, notice => notice.Source == "roles/customers" && notice.Text.Contains("'Mangaer'", StringComparison.Ordinal));
         Assert.DoesNotContain(notices, notice => notice.Source == "roles/customers" && notice.Text.Contains("'Agent'", StringComparison.Ordinal));
@@ -170,4 +281,7 @@ public sealed class StartupTests
         Assert.Equal([own], (await world.ListAsync(ada, table: "smp_task"))!);
         Assert.True(await world.MayAsync(Privilege.Read, ada, own, table: "smp_task"));
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"EntityDefinitions\(LogicalName='([^']+)'\)")]
+    private static partial System.Text.RegularExpressions.Regex TablePattern();
 }

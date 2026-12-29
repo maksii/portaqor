@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.RegularExpressions;
 using Npgsql;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
@@ -7,6 +8,48 @@ namespace Portaqor.IntegrationTests.Admin;
 
 public sealed class StaffActionTests(PostgresFixture postgres)
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Disabled_actions_have_no_buttons_and_direct_POSTs_are_denied_and_audited(bool all)
+    {
+        var settings = all ? new Dictionary<string, string?> { ["Portaqor:Admin:DisabledActions"] = "*" }
+            : StaffChanges.All.Index().ToDictionary(item => $"Portaqor:Admin:DisabledActions:{item.Index}", item => (string?)item.Item.Name);
+        await using var site = await StaffSite.StartAsync(postgres, settings);
+        await StoredWorld.AddAsync(site.Source, site.Product.Services);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        foreach (var address in new[] { $"jobs/{StoredWorld.Failed}", $"jobs/{StoredWorld.Queued}", $"jobs/{StoredWorld.Succeeded}", "audit", "problems", "logging", "schedules", "sessions", "webhooks" })
+        {
+            var text = (await browser.OpenAsync("/admin/" + address)).Text;
+            foreach (var change in StaffChanges.All)
+                Assert.DoesNotContain(change.Address.Split('?')[0], text, StringComparison.Ordinal);
+        }
+        foreach (var (address, body, name) in StaffChanges.All)
+        {
+            var (status, _) = await browser.PostAsync(address, body);
+            Assert.Equal(HttpStatusCode.Forbidden, status);
+            Assert.Equal("denied", (await site.Source.AuditAsync(name)).Outcome);
+        }
+        Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
+    }
+
+    [Theory]
+    [InlineData("0", HttpStatusCode.Forbidden)]
+    [InlineData("2", HttpStatusCode.BadRequest)]
+    public async Task The_detail_limit_applies_to_staff_buttons_and_direct_POSTs(string hours, HttpStatusCode expected)
+    {
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?> { ["Portaqor:Diagnostics:MaxDetailHours"] = hours });
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var page = (await browser.OpenAsync("/admin/logging")).Text;
+        Assert.DoesNotContain("24 hours", page, StringComparison.Ordinal);
+        if (hours == "0") Assert.DoesNotContain("/admin/api/logging", page, StringComparison.Ordinal);
+        else Assert.Contains("2 hours", page, StringComparison.Ordinal);
+
+        var change = StaffChanges.All.Single(change => change.Name == "log.detail");
+        Assert.Equal(expected, (await browser.PostAsync(change.Address, change.Body)).Status);
+        Assert.Equal(0L, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.log_switch"));
+    }
+
     [Fact]
     public async Task Every_change_works_once_and_every_attempt_is_audited()
     {
@@ -19,6 +62,10 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         Assert.Equal("cancelled", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
         Assert.Equal($"staff:{person}", await site.Source.ScalarAsync<string>("SELECT cancel_requested_by FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
         Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
+        // The page of the job says it in the same words: in its facts, and in its timeline for the request and for the end.
+        var cancelled = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Queued}")).Text;
+        Assert.Equal(3, Regex.Count(cancelled, $"Staff <a class=\"code id\" title=\"{person}\""));
+        Assert.DoesNotContain("staff:", cancelled, StringComparison.Ordinal);
         Assert.Equal((StoredWorld.Queued, "QVEV-ED01"), await JobOfAsync("job.cancel"));
         Assert.Equal((StoredWorld.Failed, "FA1K-ED01"), await JobOfAsync("job.retry"));
         // The retried job stays the contact's own, and the audit says who started it again.
@@ -142,6 +189,22 @@ public sealed class StaffActionTests(PostgresFixture postgres)
             Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", id));
             Assert.Equal(id, (await site.Source.AuditAsync("job.retry")).Job);
         }
+    }
+
+    [Fact]
+    public async Task A_job_without_its_data_says_so_and_cannot_be_started_again()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET input = NULL, discarded_at = now() WHERE id = $1", StoredWorld.Failed);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var page = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Failed}")).Text;
+        Assert.DoesNotContain("Retry failed job", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Resubmit as new job", page, StringComparison.Ordinal);
+        Assert.Contains("cannot be started again", page, StringComparison.Ordinal);
+        Assert.Contains("Data removed", page, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 })).Status);
+        Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
     }
 
     [Fact]
@@ -304,6 +367,39 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         await site.Source.ExecuteAsync("UPDATE portaqor.job SET input = NULL WHERE id = $1", StoredWorld.Succeeded);
         Assert.DoesNotContain("Resubmit as new job", (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Succeeded}")).Text, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Succeeded}/resubmit", new { revision = 1 })).Status);
+    }
+
+    [Fact]
+    public async Task Staff_see_a_lock_the_work_after_an_end_a_reason_and_that_it_is_too_late_to_cancel()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var end = Guid.NewGuid();
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.exclusive_lock (environment, key_hash, name, site, job_id, originator_kind, reference) VALUES ('main', '\x01', 'order', 'customers', $1, 'contact', 'r');
+            """, StoredWorld.Running);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET lock_name = 'order', lock_hash = '\x01', lock_checked = true WHERE id IN ($1, $2)", StoredWorld.Running, StoredWorld.Queued);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET cancel_closed_at = now() WHERE id = $1", StoredWorld.Running);
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, state, reference, ends, single_checked, lock_checked)
+            VALUES ($1, 'main', 'customers', 'ended:import', 1, 'system', 'ended', 'queued', 'r', $2, true, true)
+            """, end, StoredWorld.Failed);
+        await site.Source.ExecuteAsync("INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail) VALUES ($1, 'failed', 6, '{\"message\":\"No.\",\"failure\":{\"reason\":\"order_closed\",\"details\":{\"text\":\"secret-detail\"}}}')", StoredWorld.Failed);
+
+        var running = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Running}")).Text;
+        Assert.Contains("order, held by this job", running, StringComparison.Ordinal);
+        Assert.Contains("Not cancellable since", running, StringComparison.Ordinal);
+        Assert.DoesNotContain($"/admin/api/jobs/{StoredWorld.Running}/cancel", running, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Running}/cancel", new { state = "running", attempt = 1 })).Status);
+        Assert.Null(await site.Source.ScalarAsync<string>("SELECT cancel_requested_by FROM portaqor.job WHERE id = $1", StoredWorld.Running));
+        Assert.Contains($"order, waits for <a href=\"/admin/jobs/{StoredWorld.Running}\"", (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Queued}")).Text, StringComparison.Ordinal);
+
+        var failed = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Failed}")).Text;
+        Assert.Contains($"/admin/jobs/{end}", failed, StringComparison.Ordinal);
+        Assert.Contains("order_closed", failed, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-detail", failed, StringComparison.Ordinal);
+        Assert.Contains($"/admin/jobs/{StoredWorld.Failed}", (await browser.OpenAsync($"/admin/jobs/{end}")).Text, StringComparison.Ordinal);
     }
 
     [Fact]

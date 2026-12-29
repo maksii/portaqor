@@ -60,7 +60,7 @@ internal sealed class ConnectionBoundSetup(IServiceProvider services) : IConfigu
             // One for all endpoints, because the bound is one for the whole server. Services are asked for when a connection needs them.
             gate ??= new ConnectionGate(
                 () => options.Limits.MaxConcurrentConnections, () => services.GetRequiredService<StartupService>().TakesCalls,
-                services.GetRequiredService<ILogger<ConnectionGate>>(), services.GetRequiredService<TimeProvider>());
+                () => services.GetRequiredService<StartupService>().HasStarted, services.GetRequiredService<ILogger<ConnectionGate>>(), services.GetRequiredService<TimeProvider>());
             endpoint.Use(gate.Use);
         });
     }
@@ -71,7 +71,7 @@ internal sealed class ConnectionBoundSetup(IServiceProvider services) : IConfigu
 /// Nothing on it reaches the application, so no second request can pass behind a health check. The first line of HTTP/1.x is all that is
 /// read; a connection with TLS or HTTP/2 is closed without an answer.
 /// </summary>
-internal sealed partial class ConnectionGate(Func<long?> bound, Func<bool> takesCalls, ILogger<ConnectionGate> logger, TimeProvider time)
+internal sealed partial class ConnectionGate(Func<long?> bound, Func<bool> takesCalls, Func<bool> hasStarted, ILogger<ConnectionGate> logger, TimeProvider time)
 {
     private const int LongestLine = 1024;
     private const int MostReadAway = 64 * 1024;
@@ -181,10 +181,16 @@ internal sealed partial class ConnectionGate(Func<long?> bound, Func<bool> takes
         // The preface of HTTP/2 ends in HTTP/2.0.
         if (!line.EndsWith(" HTTP/1.1"u8) && !line.EndsWith(" HTTP/1.0"u8)) return true;
         var request = line[..^" HTTP/1.1".Length];
-        answer = request.SequenceEqual("GET /health/live"u8) ? Healthy
-            : request.SequenceEqual("GET /health/ready"u8) ? (takesCalls() ? Healthy : NotReady)
-            : Full;
+        answer = HealthResponse(request);
         return true;
+    }
+
+    private byte[] HealthResponse(ReadOnlySpan<byte> request)
+    {
+        if (request.SequenceEqual("GET /health/live"u8)) return Healthy;
+        if (request.SequenceEqual("GET /health/ready"u8)) return takesCalls() ? Healthy : NotReady;
+        if (request.SequenceEqual("GET /health/started"u8)) return hasStarted() ? Healthy : NotReady;
+        return Full;
     }
 
     private void Count(string answer, long most)

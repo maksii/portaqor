@@ -14,7 +14,9 @@ test('consumer packages ignore a previous build and leave it available to parall
     const client = await stageClient(folder, path.join(folder, 'worker'));
     await expect(readFile(path.join(client, 'dist/types/index.d.ts'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(previous, 'utf8')).toBe('stale');
-    expect(await readFile(path.join(client, 'src/index.ts'), 'utf8')).toBe(await readFile(path.join(checkout, 'src/index.ts'), 'utf8'));
+    for (const input of ['src/index.ts', 'testing/index.ts', 'tsconfig.testing.json', '../../cdn/integrity.json']) {
+      expect(await readFile(path.join(client, input), 'utf8')).toBe(await readFile(path.join(checkout, input), 'utf8'));
+    }
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

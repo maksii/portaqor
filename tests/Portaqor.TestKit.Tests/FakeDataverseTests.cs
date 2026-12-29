@@ -186,7 +186,7 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         Assert.Equal([_case], site.Allowed(_contact, Rights.Write, "smp_case"));
         Assert.Equal([deep], site.Allowed(_contact, Rights.Delete, "smp_case"));
 
-        // A parent needs no Read. Every level needs a role of the contact and to be active.
+        // A parent needs no Read. Every level must be active.
         site.SetRights(account, Rights.Append);
         Assert.Equal([deep], site.Allowed(_contact, Rights.Delete, "smp_case"));
         Assert.Empty(site.Allowed(_contact, Rights.Read, "account"));
@@ -206,7 +206,7 @@ public sealed class FakeDataverseTests : IAsyncLifetime
     [Theory]
     [InlineData(DataModel.Standard)]
     [InlineData(DataModel.Enhanced)]
-    public void The_oracle_wants_a_role_from_every_level_that_lists_roles(DataModel model)
+    public void Child_roles_neither_restrict_nor_grant_access_to_the_oracle(DataModel model)
     {
         var site = _d.Site("Portal", model);
         var (manager, other) = (site.Role("Manager"), site.Role("Other"));
@@ -218,10 +218,26 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         site.Permission("Below nobody", "smp_case", Scope.Parent, Rights.Delete, [manager], "smp_contact_smp_case", open);
 
         Assert.Equal([_case], site.Allowed(_contact, Rights.Read, "smp_case"));
-        Assert.Empty(site.Allowed(_contact, Rights.Write, "smp_case"));
+        Assert.Equal([_case], site.Allowed(_contact, Rights.Write, "smp_case"));
         Assert.Empty(site.Allowed(_contact, Rights.Delete, "smp_case"));
         site.Assign(_contact, other);
         Assert.Equal([_case], site.Allowed(_contact, Rights.Write, "smp_case"));
+        site.Unassign(_contact, manager);
+        Assert.Empty(site.Allowed(_contact, Rights.Write, "smp_case"));
+    }
+
+    [Fact]
+    public void Generated_filters_use_the_root_roles_for_every_descendant()
+    {
+        var site = _d.Site("Portal", DataModel.Enhanced, enhancedAuthorization: 3);
+        var (manager, other) = (site.Role("Manager"), site.Role("Other"));
+        var user = site.MapUser(_contact);
+        var root = site.Permission("Contacts", "contact", Scope.Self, Rights.Read, [manager]);
+        site.Permission("Cases", "smp_case", Scope.Parent, Rights.Write, [other], "smp_contact_smp_case", root);
+        site.Assign(_contact, manager);
+        Assert.Equal([_case], site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        site.Unassign(_contact, manager).Assign(_contact, other);
+        Assert.Empty(site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
     }
 
     [Fact]
@@ -304,6 +320,131 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         Assert.Contains("0x80041d28", await unknown.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("top='2'", "First")]
+    [InlineData("count='2' page='2'", "Order 0001")]
+    [InlineData("count='2' page='3' paging-cookie='&lt;cookie&gt;&lt;smp_title last=&quot;Order 0499&quot;/&gt;&lt;smp_caseid last=&quot;ffffffff-ffff-ffff-ffff-ffffffffffff&quot;/&gt;&lt;/cookie&gt;'", "Order 0500")]
+    public void A_small_fetch_page_does_not_render_every_matching_row(string paging, string first)
+    {
+        for (var i = 0; i < 1000; i++) _d.Add("smp_case", new { smp_title = $"Order {i:D4}", smp_priority = 1, smp_accountid = _north });
+        var principal = new Principal(_d, _d.SystemUserId, null);
+        var preferences = new Preferences("odata.include-annotations=\"*\"");
+        lock (_d.Store.Gate)
+        {
+            var query = new Testing.FetchXml(_d, principal, _d.Tables["smp_case"],
+                $"<fetch {paging} returntotalrecordcount='true'><entity name='smp_case'><order attribute='smp_title'/></entity></fetch>");
+            query.Run(preferences);
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var page = query.Run(preferences);
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Equal(1002, (int)page["@odata.count"]!);
+            Assert.Equal(2, page["value"]!.AsArray().Count);
+            Assert.Equal(first, (string?)page["value"]![0]!["smp_title"]);
+            Assert.True(bytes < 1024 * 1024, $"Fetching two rows allocated {bytes} bytes.");
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, int.MaxValue)]
+    public async Task A_large_page_number_cannot_wrap_back_to_the_start(bool distinct, int count)
+    {
+        _d.Limits.PageSize = int.MaxValue;
+        using var client = _d.Client();
+        var fetch = $"<fetch page='{int.MaxValue}' count='{count}' distinct='{(distinct ? 1 : 0)}' returntotalrecordcount='true'><entity name='smp_case'><attribute name='smp_title'/></entity></fetch>";
+        using var response = await client.GetAsync($"smp_cases?fetchXml={Uri.EscapeDataString(fetch)}");
+        var page = await ReadAsync(response);
+        Assert.Equal(2, (int)page["@odata.count"]!);
+        Assert.Empty(page["value"]!.AsArray());
+        Assert.Null(page["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"]);
+    }
+
+    [Fact]
+    public async Task A_descending_fetch_cookie_keeps_tied_rows_and_distinct_pages_count_projected_values()
+    {
+        _d.Add("smp_case", new { smp_title = "First" });
+        _d.Add("smp_case", new { smp_title = "Third" });
+        using var client = _d.Client();
+        var titles = new List<string>();
+        var ids = new HashSet<Guid>();
+        var paging = "";
+        for (var i = 0; i < 4; i++)
+        {
+            var page = await PageAsync(i == 0 ? paging : $"page='{int.MaxValue}' {paging}");
+            var row = Assert.Single(page["value"]!.AsArray())!;
+            Assert.True(ids.Add((Guid)row["smp_caseid"]!));
+            titles.Add((string)row["smp_title"]!);
+            var cookie = (string?)page["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"];
+            if (cookie is null) break;
+            var envelope = System.Xml.Linq.XElement.Parse(cookie);
+            Assert.Equal(i == 0 ? 2 : int.MaxValue, (int)envelope.Attribute("pagenumber")!);
+            var encoded = envelope.Attribute("pagingcookie")!.Value;
+            var inner = Uri.UnescapeDataString(Uri.UnescapeDataString(encoded));
+            paging = $"paging-cookie='{System.Security.SecurityElement.Escape(inner)}'";
+        }
+
+        Assert.Equal(["Third", "Second", "First", "First"], titles);
+        var projected = new List<string>();
+        for (var i = 1; i <= 3; i++)
+        {
+            // Distinct pages use offsets, even when a caller sends a cookie from a different query.
+            var distinct = await PageAsync($"distinct='true' page='{i}' {paging}");
+            Assert.Equal(3, (int)distinct["@odata.count"]!);
+            Assert.Null(distinct["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"]);
+            projected.Add((string)Assert.Single(distinct["value"]!.AsArray())!["smp_title"]!);
+        }
+
+        Assert.Equal(["Third", "Second", "First"], projected);
+
+        async Task<JsonNode> PageAsync(string options)
+        {
+            var fetch = $"<fetch count='1' returntotalrecordcount='true' {options}><entity name='smp_case'><attribute name='smp_title'/><order attribute='smp_title' descending='true'/></entity></fetch>";
+            using var response = await client.GetAsync($"smp_cases?fetchXml={Uri.EscapeDataString(fetch)}");
+            return await ReadAsync(response);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void One_table_definition_does_not_build_unrelated_metadata(bool byId)
+    {
+        for (var i = 0; i < 100; i++) _d.Table($"smp_Other{i}", table => table.Text("smp_Info"));
+        const string Name = "smp_other99";
+        var key = byId ? _d.Tables[Name].MetadataId.ToString("D") : $"LogicalName='{Name}'";
+        var principal = new Principal(_d, _d.SystemUserId, null);
+        var request = new ApiRequest("GET", $"EntityDefinitions({key})?$select=LogicalName", new Dictionary<string, string>(), "", principal);
+        ApiResponse result;
+        long bytes;
+        lock (_d.Store.Gate)
+        {
+            _d.Engine.Execute(request);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            result = _d.Engine.Execute(request);
+            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Assert.Equal(Name, (string?)JsonNode.Parse(result.Body!)!["LogicalName"]);
+        Assert.True(bytes < 512 * 1024, $"Reading one table allocated {bytes} bytes.");
+    }
+
+    [Fact]
+    public async Task Keyed_metadata_keeps_the_selected_table_and_cast()
+    {
+        using var client = _d.Client();
+        var table = $"EntityDefinitions({_d.Tables["smp_case"].MetadataId:D})";
+        const string Lookup = "Microsoft.Dynamics.CRM.LookupAttributeMetadata";
+        using var found = await client.GetAsync($"{table}/Attributes(LogicalName='smp_accountid')/{Lookup}?$select=LogicalName,Targets");
+        var column = await ReadAsync(found);
+        Assert.Equal("smp_accountid", (string?)column["LogicalName"]);
+        Assert.Equal("account", (string?)column["Targets"]![0]);
+        using var absent = await client.GetAsync($"{table}/Attributes(LogicalName='smp_missing')");
+        Assert.Equal(HttpStatusCode.NotFound, absent.StatusCode);
+        Assert.Equal("0x80060888", await CodeAsync(absent));
+    }
+
     /// <summary>Observed in Dataverse: table definitions need a privilege for tables, columns, relationships and keys each.</summary>
     [Theory]
     [InlineData("prvReadEntity")]
@@ -368,7 +509,102 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, expired.StatusCode);
     }
 
+    // ------------------------------------------------------------------------------------------------ lookups and enhanced authorization
+
+    [Fact]
+    public void Lookup_order_matches_the_table_after_deleting_and_inserting_rows()
+    {
+        var table = _d.Tables["smp_case"];
+        _d.Add("smp_case", new { smp_title = "Third", smp_number = "C-3", smp_accountid = _north });
+        _d.Delete("smp_case", _case);
+        lock (_d.Store.Gate)
+        {
+            Assert.Single(_d.Store.Where(table, "smp_accountid", _north));
+            _d.Add("smp_case", new { smp_title = "Fourth", smp_number = "C-4", smp_accountid = _north });
+            Assert.Equal(_d.Store.All(table.Name).Where(row => row.LookupId("smp_accountid") == _north),
+                _d.Store.Where(table, "smp_accountid", _north));
+        }
+    }
+
+    [Fact]
+    public void Generated_privileges_track_role_changes_and_ignore_rolled_back_links()
+    {
+        var site = _d.Site("shop", DataModel.Enhanced, enhancedAuthorization: 3);
+        var reader = site.Role("Reader");
+        var editor = site.Role("Editor");
+        site.Permission("Read", "smp_case", Scope.Global, Rights.Read, [reader, editor]);
+        site.Permission("Edit", "smp_case", Scope.Global, Rights.Write, [editor]);
+        var person = _d.Contact("Ada", "Reader");
+        var user = Assert.Single(_d.Rows("powerpagesusermapping")).LookupId("systemuser")!.Value;
+        Assert.Contains(_case, site.SelectedByStoredFilters(user, Rights.Read, "smp_case"));
+        Assert.Empty(site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        lock (_d.Store.Gate)
+        {
+            _d.Store.Atomic(() =>
+            {
+                site.Assign(person, editor);
+                return false;
+            }, keep => keep);
+        }
+        Assert.Empty(site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        site.Assign(person, editor, editor);
+        Assert.Contains(_case, site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        site.Unassign(person, editor);
+        Assert.Empty(site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        Assert.Contains(_case, site.SelectedByStoredFilters(user, Rights.Read, "smp_case"));
+    }
+
+    [Fact]
+    public void The_contact_helper_maps_only_sites_with_enhanced_authorization()
+    {
+        _d.Site("standard", DataModel.Standard);
+        _d.Site("enhanced", DataModel.Enhanced);
+        var first = _d.Site("one", DataModel.Enhanced, enhancedAuthorization: 3);
+        var second = _d.Site("two", DataModel.Enhanced, enhancedAuthorization: 3);
+        var person = _d.Contact("Ada");
+        var mappings = _d.Rows("powerpagesusermapping");
+        Assert.Equal([first.WebsiteId, second.WebsiteId], mappings.Select(mapping => mapping.LookupId("siteid")));
+        Assert.All(mappings, mapping => Assert.Equal(person, mapping.LookupId("contact")));
+        Assert.Equal(2, mappings.Select(mapping => mapping.LookupId("systemuser")).Distinct().Count());
+        _d.Add("contact", new { lastname = "Unmapped" });
+        Assert.Equal(2, _d.Rows("powerpagesusermapping").Count);
+    }
+
     // ------------------------------------------------------------------------------------------------ log and faults
+
+    [Fact]
+    public async Task Keeping_only_selected_requests_does_not_change_their_execution_or_total()
+    {
+        using var client = _d.Client();
+        _d.Requests.Capture = new() { Limit = 1, Include = request => request.Table == "WhoAmI" };
+        var total = await _d.Requests.CountDuringAsync(async () =>
+        {
+            using var first = await client.GetAsync("WhoAmI");
+            using var second = await client.GetAsync("WhoAmI");
+            Assert.Equal(["C-1", "C-2"], await NumbersAsync(client));
+        });
+        Assert.Equal(3, total);
+        Assert.Equal(2, Assert.Single(_d.Requests.All).Number);
+        _d.Requests.Capture = new() { Limit = 0 };
+        using var last = await client.GetAsync("WhoAmI");
+        Assert.Equal(HttpStatusCode.OK, last.StatusCode);
+        Assert.Empty(_d.Requests.Take());
+    }
+
+    [Fact]
+    public async Task Custom_set_names_added_after_start_reach_the_right_table_and_log()
+    {
+        using var client = _d.Client();
+        using var missing = await client.GetAsync("smp_people");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        _d.Table("smp_Person", _ => { }, set: "smp_people");
+        _d.ManyToMany("smp_Case_Person", "smp_case", "smp_person", set: "smp_links");
+        using var people = await client.GetAsync("smp_people");
+        using var links = await client.GetAsync("smp_links");
+        Assert.Equal(HttpStatusCode.OK, people.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, links.StatusCode);
+        Assert.Equal(["smp_people", "smp_person", "smp_case_person"], _d.Requests.Operations.Select(request => request.Table));
+    }
 
     [Fact]
     public async Task Requests_are_counted_and_kept_without_the_token()
@@ -382,8 +618,15 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         Assert.Equal(["smp_case", "smp_case", "account"], _d.Requests.Operations.Select(r => r.Table));
         Assert.Equal(2, _d.Requests.For("smp_case").Count);
         Assert.DoesNotContain(_d.Requests.Writes, r => r.Table != "$batch");
+        Assert.Empty(_d.Requests.Writes);
         Assert.All(_d.Requests.All, r => Assert.DoesNotContain("Authorization", r.Headers.Keys, StringComparer.OrdinalIgnoreCase));
         Assert.All(_d.Requests.All, r => Assert.Equal(("app", 200), (r.Caller, r.Status)));
+        var operations = _d.Requests.Operations;
+        var taken = _d.Requests.Take();
+        await Task.WhenAll(taken.Select(request => request.Finished)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.All(operations, operation => Assert.True(operation.Finished.IsCompletedSuccessfully));
+        Assert.Empty(_d.Requests.Operations);
+        Assert.Equal([taken[0], .. taken[1].Parts], operations);
     }
 
     [Fact]
@@ -454,6 +697,7 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         request.Content.Headers.ContentType = new("multipart/mixed") { Parameters = { new("boundary", "b") } };
         using var response = await client.SendAsync(request);
         Assert.Equal(412, (int)response.StatusCode);
+        Assert.Equal("smp_case", Assert.Single(_d.Requests.Writes).Table);
         Assert.DoesNotContain(_d.Rows("account"), r => Equals(r["name"], "Left over"));
     }
 
@@ -465,12 +709,20 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         _d.Faults.Next(Fault.Until(gate.Task)).Next(Fault.Delay(TimeSpan.FromSeconds(30)));
         var waiting = client.GetAsync("WhoAmI");
         await Eventually.TrueAsync(() => _d.Requests.Count == 1);
+        var running = Assert.Single(_d.Requests.All);
+        var finished = running.Finished;
+        Assert.False(finished.IsCompleted);
         Assert.False(waiting.IsCompleted);
         gate.SetResult();
         Assert.Equal(HttpStatusCode.OK, (await waiting).StatusCode);
+        await finished.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Same(finished, running.Finished);
 
-        using var limit = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetAsync("WhoAmI", limit.Token));
+        using var limit = new CancellationTokenSource();
+        var delayed = client.GetAsync("WhoAmI", limit.Token);
+        await Eventually.TrueAsync(() => _d.Requests.Count == 2);
+        await limit.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delayed);
         await _d.Requests.All[1].Finished.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(_d.Requests.All[1].Aborted);
     }

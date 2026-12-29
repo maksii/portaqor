@@ -11,9 +11,11 @@ namespace Portaqor.Pipeline;
 /// <summary>What a page learns about a failure.</summary>
 /// <remarks>
 /// <c>Fields</c>: Messages by field of the input or name of a header.<br/>
-/// <c>RetryAfter</c>: Null when the same request must not be sent again, or when nothing is known about it.
+/// <c>RetryAfter</c>: Null when the same request must not be sent again, or when nothing is known about it.<br/>
+/// <c>Failure</c>: What the handler adds for the page.<br/>
+/// <c>Title</c>: In place of the usual one, from <see cref="PageRoute.Hint"/>.
 /// </remarks>
-internal sealed record PageError(ErrorCode Code, IReadOnlyDictionary<string, string[]>? Fields = null, TimeSpan? RetryAfter = null)
+internal sealed record PageError(ErrorCode Code, IReadOnlyDictionary<string, string[]>? Fields = null, TimeSpan? RetryAfter = null, PageFailure? Failure = null, string? Title = null)
 {
     public static PageError Invalid(string field, string message) => new(ErrorCode.Invalid, new Dictionary<string, string[]> { [field] = [message] });
 }
@@ -32,16 +34,17 @@ internal static class ErrorMapper
 
     /// <param name="exception">What ended the call.</param>
     /// <param name="mayRepeat">The same request can be sent again, because nothing can have happened yet.</param>
-    public static PageError Map(Exception exception, bool mayRepeat)
+    /// <param name="disclosure">The fields and failure data allowed by the registration.</param>
+    public static PageError Map(Exception exception, bool mayRepeat, FailureDisclosure disclosure = FailureDisclosure.Full)
     {
         switch (exception)
         {
             case PortaqorException { Code: ErrorCode.Limited } limited:
-                return new(ErrorCode.Limited, RetryAfter: limited.RetryAfter ?? UsualPause);
+                return new(ErrorCode.Limited, RetryAfter: limited.RetryAfter ?? UsualPause, Failure: PageFailure.Of(limited, disclosure));
             case PortaqorException { Code: ErrorCode.Unavailable } unavailable:
-                return new(ErrorCode.Unavailable, RetryAfter: mayRepeat ? unavailable.RetryAfter ?? UsualPause : null);
+                return new(ErrorCode.Unavailable, RetryAfter: mayRepeat && !unavailable.NeedsNewInput ? unavailable.RetryAfter ?? UsualPause : null, Failure: PageFailure.Of(unavailable, disclosure));
             case PortaqorException known:
-                return new(known.Code, known.Fields, known.RetryAfter);
+                return new(known.Code, disclosure == FailureDisclosure.Full ? known.Fields : null, known.RetryAfter, PageFailure.Of(known, disclosure));
             case BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge }:
                 return new(ErrorCode.TooLarge);
             case BadHttpRequestException:
@@ -51,7 +54,7 @@ internal static class ErrorMapper
             default:
                 // A database of the consumer uses the same driver, and its outage is one too.
                 return DatabaseErrors.TryTranslate(exception, out var translated) && translated is PortaqorException { Code: ErrorCode.Unavailable }
-                    ? Map(translated, mayRepeat)
+                    ? Map(translated, mayRepeat, disclosure)
                     : new(ErrorCode.Failed);
         }
     }
@@ -66,7 +69,7 @@ internal static class ErrorMapper
         if (response.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = null;
         if (error.RetryAfter is { } pause)
             response.Headers.RetryAfter = Math.Max(1, (long)Math.Ceiling(pause.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
-        return WriteAsync(response, status, code, title, reference, error.Fields, "application/problem+json", cancellationToken);
+        return WriteAsync(response, status, code, error.Title ?? title, reference, error.Fields, "application/problem+json", cancellationToken, error.Failure);
     }
 
     /// <summary>
@@ -78,9 +81,9 @@ internal static class ErrorMapper
 
     private static async Task WriteAsync(
         HttpResponse response, int status, string code, string title, string reference, IReadOnlyDictionary<string, string[]>? fields, string contentType,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, PageFailure? failure = null)
     {
-        var body = Compose(status, code, title, reference, fields);
+        var body = Compose(status, code, title, reference, fields, failure);
         response.StatusCode = status;
         response.ContentType = contentType;
         response.ContentLength = body.Length;
@@ -88,9 +91,10 @@ internal static class ErrorMapper
     }
 
     /// <summary>The names of fields and the messages can repeat what the sender sent, so their length and their number have a bound here.</summary>
-    public static ReadOnlyMemory<byte> Compose(int status, string code, string title, string reference, IReadOnlyDictionary<string, string[]>? fields)
+    public static ReadOnlyMemory<byte> Compose(int status, string code, string title, string reference, IReadOnlyDictionary<string, string[]>? fields, PageFailure? failure = null)
     {
-        var body = new ArrayBufferWriter<byte>(256);
+        if (status is not (>= 400 and < 500)) failure = null;
+        var body = new ArrayBufferWriter<byte>(256 + (failure?.Details?.Length ?? 0) + 64 * Math.Min(fields?.Count ?? 0, MostFields));
         using (var writer = new Utf8JsonWriter(body))
         {
             writer.WriteStartObject();
@@ -101,21 +105,34 @@ internal static class ErrorMapper
             writer.WriteString("reference"u8, reference);
             if (fields is { Count: > 0 })
             {
-                writer.WriteStartObject("errors"u8);
-                foreach (var (field, messages) in fields.Take(MostFields))
-                {
-                    writer.WriteStartArray(Cut(field, InputContract.LongestName));
-                    foreach (var message in messages.Take(MostMessages)) writer.WriteStringValue(Cut(message, LongestMessage));
-                    writer.WriteEndArray();
-                }
-
-                writer.WriteEndObject();
+                writer.WritePropertyName("errors"u8);
+                WriteFields(writer, fields, static text => text);
             }
 
+            failure?.WriteTo(writer);
             writer.WriteEndObject();
         }
 
         return body.WrittenMemory;
+    }
+
+    /// <summary>An object with the messages of each field. The page gets the same for a call and for a job.</summary>
+    /// <param name="writer">Where the value goes.</param>
+    /// <param name="fields">The refused fields.</param>
+    /// <param name="change">What happens to each name and message before it is cut.</param>
+    public static void WriteFields(Utf8JsonWriter writer, IReadOnlyDictionary<string, string[]> fields, Func<string, string> change)
+    {
+        writer.WriteStartObject();
+        var written = 0;
+        foreach (var (field, messages) in fields)
+        {
+            writer.WriteStartArray(Cut(change(field), InputContract.LongestName));
+            foreach (var message in messages.AsSpan(0, Math.Min(messages.Length, MostMessages))) writer.WriteStringValue(Cut(change(message), LongestMessage));
+            writer.WriteEndArray();
+            if (++written == MostFields) break;
+        }
+
+        writer.WriteEndObject();
     }
 
     /// <summary>At most <paramref name="most"/> characters of a text, and a sign that there was more.</summary>

@@ -281,7 +281,7 @@ internal sealed class CheckedList(IDataverseConnection connection, IAccessContro
 }
 
 /// <summary>New rows of the declared table.</summary>
-internal sealed partial class CheckedNewRows(IDataverseConnection connection, IAccessControl access, CallState call) : INewRecords
+internal sealed partial class CheckedNewRows(IDataverseConnection connection, IAccessControl access, ChosenRows chosen, CallState call) : INewRecords
 {
     private const int MostReasons = 10;
 
@@ -296,18 +296,41 @@ internal sealed partial class CheckedNewRows(IDataverseConnection connection, IA
         return create.Id;
     }
 
-    public async Task<BulkResult> CreateManyAsync(IReadOnlyList<object> rows, CancellationToken cancellationToken)
+    public async Task<Guid> CreateAsync(Guid id, object values, CancellationToken cancellationToken)
+    {
+        var answers = await CheckAsync([values], cancellationToken);
+        var create = (answers[0].Create ?? throw answers[0].Refusal!) with { Id = id, IsChosen = true };
+        PortaqorException? error = null;
+        await access.ReportingAsync(call, create.Table, id, null, async () => error = (await CreateChosenAsync([create], cancellationToken))[0]);
+        return error is null ? id : throw error;
+    }
+
+    public Task<BulkResult> CreateManyAsync(IReadOnlyList<object> rows, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(rows);
+        return CreateManyAsync(rows, null, cancellationToken);
+    }
+
+    public Task<BulkResult> CreateManyAsync(IReadOnlyList<RowCreate> rows, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        return CreateManyAsync([.. rows.Select(row => row.Values)], [.. rows.Select(row => row.Id)], cancellationToken);
+    }
+
+    /// <summary><c>ids</c>: The chosen ones, or null.</summary>
+    private async Task<BulkResult> CreateManyAsync(IReadOnlyList<object> rows, IReadOnlyList<Guid>? ids, CancellationToken cancellationToken)
+    {
         if (rows.Count == 0) return new BulkResult([], []);
         var answers = await CheckAsync(rows, cancellationToken);
+        if (ids is not null) answers = [.. answers.Select((answer, i) => answer.Create is { } create ? answer with { Create = create with { Id = ids[i], IsChosen = true } } : answer)];
         var errors = answers.Select(answer => answer.Refusal).ToArray();
         var allowed = Enumerable.Range(0, answers.Count).Where(i => answers[i].Create is not null).ToList();
         if (allowed.Count > 0)
         {
             await access.ReportingAsync(call, WriteReport.RulesOf(call).Table!, null, null, async () =>
             {
-                var results = await connection.CreateManyAsync(call, [.. allowed.Select(i => answers[i].Create!)], cancellationToken);
+                CheckedCreate[] creates = [.. allowed.Select(i => answers[i].Create!)];
+                var results = await (ids is null ? connection.CreateManyAsync(call, creates, cancellationToken) : CreateChosenAsync(creates, cancellationToken));
                 for (var i = 0; i < allowed.Count; i++) errors[allowed[i]] = results[i];
             });
         }
@@ -315,6 +338,9 @@ internal sealed partial class CheckedNewRows(IDataverseConnection connection, IA
         LogRefused(rows.Count, errors);
         return WriteReport.ToResult([.. answers.Select(answer => answer.Create?.Id ?? Guid.Empty)], errors);
     }
+
+    private async Task<IReadOnlyList<PortaqorException?>> CreateChosenAsync(CheckedCreate[] creates, CancellationToken cancellationToken) => await chosen.CreateAsync(
+        call, creates[0].Table, [.. creates.Select(create => create.Id)], some => connection.CreateManyAsync(call, [.. some.Select(i => creates[i])], cancellationToken), cancellationToken);
 
     /// <summary>The result has a code only for a row, so why rows were refused is logged: each reason once.</summary>
     private void LogRefused(int count, IReadOnlyList<PortaqorException?> errors)

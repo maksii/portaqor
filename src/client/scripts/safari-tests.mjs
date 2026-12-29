@@ -8,7 +8,8 @@ import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ada, bram, Fake, problem } from '../tests/fake-server.ts';
+import { ada, bram, fakePortaqor, problem } from '../testing/index.ts';
+import { leavePage, shortReconnectDelays } from '../tests/browser-fixtures.ts';
 
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const files = await Promise.all(
@@ -29,13 +30,22 @@ let driver;
 let session;
 let address = process.env.WEBDRIVER_URL;
 
+// Do not reuse an idle WebDriver socket across a long-running browser command.
+const headers = { Connection: 'close' };
+
 async function wire(method, path, body) {
-  const response = await fetch(address + path, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(90_000) });
-  const { value } = await response.json();
-  if (!response.ok) {
-    throw new Error(`${method} ${path}: ${value?.error} ${value?.message}`);
+  const signal = AbortSignal.timeout(90_000);
+  try {
+    const response = await fetch(address + path, { method, headers, body: body && JSON.stringify(body), signal });
+    const { value } = await response.json();
+    if (!response.ok) {
+      throw new Error(`${method} WebDriver request: ${value?.error} ${value?.message}`);
+    }
+    return value;
+  } finally {
+    // A stalled local driver cannot navigate away or close its own session.
+    if (signal.aborted && driver) driver.kill();
   }
-  return value;
 }
 
 const command = (method, path, body) => wire(method, `/session/${session}${path}`, body);
@@ -70,6 +80,7 @@ async function until(read, expected, timeout = 15_000) {
 }
 
 const log = () => run(() => window.log);
+const followCase = () => run(topics => void globalThis.follow(topics), scope);
 
 before(async () => {
   if (!address) {
@@ -79,9 +90,9 @@ before(async () => {
         server.close(() => done(port));
       });
     });
-    driver = spawn('safaridriver', ['-p', String(port)], { stdio: 'inherit' });
+    driver = spawn('/usr/bin/safaridriver', ['-p', String(port)], { stdio: 'inherit' });
     address = `http://127.0.0.1:${port}`;
-    for (let end = Date.now() + 20_000; !(await fetch(`${address}/status`).catch(() => null)); await sleep(200)) {
+    for (let end = Date.now() + 20_000; !(await fetch(`${address}/status`, { headers }).catch(() => null)); await sleep(200)) {
       assert.ok(Date.now() < end && driver.exitCode === null, 'safaridriver does not answer.');
     }
   }
@@ -96,7 +107,7 @@ before(async () => {
 
 after(async () => {
   try {
-    if (session) {
+    if (session && !driver?.killed) {
       await command('DELETE', '');
     }
   } finally {
@@ -109,7 +120,8 @@ after(async () => {
 let fake;
 
 beforeEach(async () => {
-  fake = await new Fake().start();
+  assert.ok(!driver?.killed, 'Safari WebDriver stopped responding');
+  fake = await fakePortaqor();
   for (const [path, text] of files) {
     fake.pages[path] = { headers: { 'Content-Type': 'text/javascript' }, text };
   }
@@ -117,8 +129,10 @@ beforeEach(async () => {
 
 afterEach(async () => {
   // Leaving the page closes its streams.
-  await command('POST', '/url', { url: 'about:blank' });
-  await fake.stop();
+  if (!fake) return;
+  const portal = fake;
+  fake = undefined;
+  await leavePage(() => driver?.killed ? Promise.resolve() : command('POST', '/url', { url: 'about:blank' }), portal);
 });
 
 /** Serves the HTML as a page of the portal and opens it. The page notes script errors and violations of the policy in `problems`. */
@@ -161,7 +175,9 @@ const code = () => run(() => window.portaqor.run('x').then(() => 'ok', error => 
 
 // ---------------------------------------------------------------- what the client does
 
-test('the module runs under the default policy and leaves no trace of the token', async () => {
+// Register all tests synchronously. Awaiting a registration here would let the runner
+// close the shared browser after the first test. The runner reports each result.
+void test('the module runs under the default policy and leaves no trace of the token', async () => {
   fake.operations['case.update'] = call => ({ json: { title: call.json.title } });
   await open(clientPage(`clientId: 'portaqor', information: { page: '/cases', city: 'Köln' }`));
   const hostile = '<img src=x onerror=alert(1)>';
@@ -180,7 +196,7 @@ test('the module runs under the default policy and leaves no trace of the token'
   assert.deepStrictEqual(await problems(), []);
 });
 
-test('the classic script sets one global', async () => {
+void test('the classic script sets one global', async () => {
   fake.operations['x'] = () => ({ json: 1 });
   await open(`<script src="/portaqor-client-${version}.classic.js"></script>
     <script>window.client = Portaqor.createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });</script>`);
@@ -189,7 +205,7 @@ test('the classic script sets one global', async () => {
   assert.deepStrictEqual(await problems(), []);
 });
 
-test('a policy of the site with connect-src needs the address of Portaqor', async () => {
+void test('a policy of the site with connect-src needs the address of Portaqor', async () => {
   fake.operations['x'] = () => ({ json: 1 });
   const restricted = connect => ({ policy: `script-src 'self' 'nonce-abc'; connect-src ${connect}` });
   await open(clientPage(), restricted(`'self' ${fake.apiUrl}`));
@@ -198,7 +214,7 @@ test('a policy of the site with connect-src needs the address of Portaqor', asyn
   assert.equal(await code(), 'network');
 });
 
-test('both answers of a portal without a signed-in user are recognized', async () => {
+void test('both answers of a portal without a signed-in user are recognized', async () => {
   await open(clientPage());
   fake.user = null;
   assert.equal(await code(), 'sign_in');
@@ -209,7 +225,7 @@ test('both answers of a portal without a signed-in user are recognized', async (
   assert.deepStrictEqual(fake.calls, []);
 });
 
-test('a file is uploaded, and a download arrives as a file with its name', async () => {
+void test('a file is uploaded, and a download arrives as a file with its name', async () => {
   fake.operations['case.files.upload'] = () => ({ json: { id: 'f1' } });
   fake.operations['case.files.download'] = () => ({
     headers: { 'Content-Type': 'text/html', 'Content-Disposition': `attachment; filename*=UTF-8''%C3%BCber%2F1.html` },
@@ -227,13 +243,10 @@ test('a file is uploaded, and a download arrives as a file with its name', async
   assert.deepStrictEqual(saved, { name: 'über_1.html', start: '<script>', title: 'Portal' });
 });
 
-test('a stream delivers at once and continues after every kind of end', async () => {
+void test('a stream delivers at once and continues after every kind of end', async () => {
   await open(clientPage());
-  // The delays are random and would make this test slow.
-  await run(topics => {
-    Math.random = () => 0.01;
-    window.follow(topics);
-  }, scope);
+  await run(shortReconnectDelays);
+  await followCase();
   await until(log, ['live', 'ready']);
   let count = 0;
   for (const end of ['time', 'closed', 'dropped']) {
@@ -248,9 +261,11 @@ test('a stream delivers at once and continues after every kind of end', async ()
     await until(() => fake.streams.length, count + 1);
     assert.equal(fake.lastStream.call.json.after, `p${count}`);
   }
+  assert.equal((await log()).filter(line => line === 'ready').length, 1);
+  assert.deepStrictEqual(await problems(), []);
 });
 
-test('closing a subscription closes the connection', async () => {
+void test('closing a subscription closes the connection', async () => {
   await open(clientPage());
   await run(topics => void (window.subscription = window.follow(topics)), scope);
   await until(log, ['live', 'ready']);
@@ -258,7 +273,7 @@ test('closing a subscription closes the connection', async () => {
   await until(() => fake.lastStream.closed, true);
 });
 
-test('a proxy that holds the stream back: the page asks every 5 seconds', async () => {
+void test('a proxy that holds the stream back: the page asks every 5 seconds', async () => {
   fake.onStream = () => {};
   fake.onPoll = call => ({
     json: {
@@ -267,19 +282,19 @@ test('a proxy that holds the stream back: the page asks every 5 seconds', async 
     },
   });
   await open(clientPage());
-  await run(topics => void window.follow(topics), scope);
+  await followCase();
   await until(log, ['polling', 'ready'], 20_000);
   await until(async () => (await log()).includes(`changed ${ada}`), true);
 });
 
-test('a hidden tab closes its stream after 30 seconds and continues when it is shown', async () => {
+void test('a hidden tab closes its stream after 30 seconds and continues when it is shown', async () => {
   const show = state =>
     run(value => {
       Object.defineProperty(document, 'visibilityState', { value, configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
     }, state);
   await open(clientPage());
-  await run(topics => void window.follow(topics), scope);
+  await followCase();
   await until(log, ['live', 'ready']);
   await show('hidden');
   await until(() => fake.lastStream.closed, true, 45_000);
@@ -289,10 +304,10 @@ test('a hidden tab closes its stream after 30 seconds and continues when it is s
   assert.equal(fake.lastStream.call.json.after, '1');
 });
 
-test('a second tab with another user stops the first one', async () => {
+void test('a second tab with another user stops the first one', async () => {
   fake.operations['x'] = () => ({ json: 1 });
   await open(clientPage());
-  await run(topics => void window.follow(topics), scope);
+  await followCase();
   await until(log, ['live', 'ready']);
   const firstStream = fake.lastStream;
   const first = await command('GET', '/window');
@@ -313,7 +328,7 @@ test('a second tab with another user stops the first one', async () => {
   }
 });
 
-test('tokens of one second never lead to a refused call', async () => {
+void test('tokens of one second never lead to a refused call', async () => {
   fake.lifetime = 1;
   fake.operations['x'] = () => ({ json: 1 });
   await open(clientPage());
@@ -326,7 +341,7 @@ test('tokens of one second never lead to a refused call', async () => {
   assert.ok(fake.tokenRequests.length > 5);
 });
 
-test('errors arrive with their details across origins', async () => {
+void test('errors arrive with their details across origins', async () => {
   fake.operations['x'] = () => problem(429, 'limited', {}, { 'Retry-After': '9' });
   await open(clientPage());
   const error = await run(() =>
@@ -337,7 +352,7 @@ test('errors arrive with their details across origins', async () => {
   assert.deepStrictEqual(error, { is: true, code: 'limited', status: 429, retryAfter: 9, reference: '7KQ2-M4XD' });
 });
 
-test('a visitor follows a job with its key', async () => {
+void test('a visitor follows a job with its key', async () => {
   await open(clientPage(''));
   await run(() =>
     void window.portaqor.startJob('case.report', {}).then(async job => {

@@ -115,6 +115,23 @@ test('anchors are those of GitHub', () => {
 
 const built = (body, head = '') => `<html><head><title>T | Portaqor</title><meta name="description" content="About">${head}</head><body>${body}</body></html>`;
 
+test('a comment never conceals a following resource or joins two fragments into a new tag', () => {
+  const check = body => checkOutput({ dist: folder({ 'index.html': built(body) }), base: '/base/', routes: ['index'] });
+  const image = '<img src="https://example.com/image.png">';
+  assert.deepEqual(check(`<!-- ${image} -->`), []);
+  assert.deepEqual(check('<im<!-- note -->g src="https://example.com/image.png">'), []);
+  assert.match(check(`<!-- note --!>${image}<!-- end -->`).join(), /from elsewhere/);
+});
+
+test('resource checks use the parsed elements and attributes a browser sees', () => {
+  const check = body => checkOutput({ dist: folder({ 'index.html': built(body) }), base: '/base/', routes: ['index'] });
+  assert.match(check('<img SRC = https://example.com/image.png>').join(), /from elsewhere/);
+  assert.match(check('<img src="https&#58;//example.com/image.png">').join(), /from elsewhere/);
+  assert.deepEqual(check('<script>const text = \'<img src="elsewhere.png">\';</script>'), []);
+  assert.deepEqual(check("<a href='#details'>Go</a><p id='details'>Details</p>"), []);
+  assert.match(check('<!-- <p id="missing"> --> <a href="#missing">Page</a>').join(), /no heading/);
+});
+
 test('the built site: everything in it exists, and nothing is loaded from elsewhere', () => {
   const good = folder({ 'index.html': built('<h2 id="x">x</h2><a href="/base/#x">x</a><a href="https://example.com">out</a><img src="data:image/png;base64,">') });
   assert.deepEqual(checkOutput({ dist: good, base: '/base/', routes: ['index'] }), []);
@@ -215,7 +232,7 @@ test('the version is set in one place, and sync writes it into everything that c
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const project = projectOf(root);
   assert.match(source('Directory.Build.props'), new RegExp(`<Version>${project.version}</Version>`));
-  for (const file of ['src/Portaqor/Portaqor.csproj', 'src/Portaqor.Admin/Portaqor.Admin.csproj']) assert.doesNotMatch(source(file), /<Version>/);
+  for (const file of ['src/Portaqor/Portaqor.csproj', 'src/Portaqor.Admin/Portaqor.Admin.csproj', 'src/Portaqor.Testing/Portaqor.Testing.csproj', 'src/Portaqor.Tool/Portaqor.Tool.csproj']) assert.doesNotMatch(source(file), /<Version>/);
   const next = { ...project, version: '9.8.7-rc.6', released: true };
   const written = Object.fromEntries(copies.map(file => [file, apply(file, source(file), next)]));
   for (const file of copies) {
@@ -226,6 +243,7 @@ test('the version is set in one place, and sync writes it into everything that c
   assert.equal(json('src/client/package.json').version, next.version);
   assert.equal(json('src/client/package.json').exports['.'].default, './dist/portaqor-client-9.8.7-rc.6.js');
   assert.equal(json('src/client/package.json').exports['./browser'].default, './dist/portaqor-client-9.8.7-rc.6.browser.js');
+  assert.equal(json('src/client/package.json').exports['./core'].default, './dist/portaqor-client-9.8.7-rc.6.core.js');
   assert.equal(json('src/client/package.json').jsdelivr, './dist/portaqor-client-9.8.7-rc.6.classic.js');
   assert.equal(json('src/client/package-lock.json').version, next.version);
   assert.equal(json('src/client/package-lock.json').packages[''].version, next.version);
@@ -235,11 +253,12 @@ test('the version is set in one place, and sync writes it into everything that c
   assert.equal(json('deploy/power-automate/portaqor.swagger.json').info.version, next.version);
   for (const file of ['README.md', 'docs/README.md']) assert.match(written[file], /<!--version-->9\.8\.7-rc\.6<!--\/-->/, file);
   for (const file of ['src/client/README.md', 'docs/guides/installation.md'])
-    for (const name of written[file].match(/portaqor-client-\d[\w.-]*?(?=(\.browser)?(\.classic)?\.(js|tgz))/g) ?? []) assert.equal(name, 'portaqor-client-9.8.7-rc.6', file);
+    for (const name of written[file].match(/portaqor-client-\d[\w.-]*?(?=(\.(?:browser|core))?(\.classic)?\.(js|tgz))/g) ?? []) assert.equal(name, 'portaqor-client-9.8.7-rc.6', file);
 });
 
-test('switching from a development build to a release and back keeps the browser helper suffixes', () => {
-  const scripts = version => `portaqor-client-${version}.browser.js portaqor-client-${version}.browser.classic.js`;
+test('switching from a development build to a release and back keeps the browser and core suffixes', () => {
+  const scripts = version => ['browser', 'core'].map(name =>
+    `portaqor-client-${version}.${name}.js portaqor-client-${version}.${name}.classic.js`).join(' ');
   const released = apply('src/client/README.md', scripts('2.0.0-rc.1.dev'), { version: '2.0.0' });
   assert.equal(released, scripts('2.0.0'));
   assert.equal(apply('src/client/README.md', released, { version: '2.0.1-dev' }), scripts('2.0.1-dev'));
@@ -273,7 +292,8 @@ test('between releases the install and upgrade guides use the last documented re
   assert.ok(setup.includes('npm pack "portaqor@$version" --ignore-scripts --pack-destination release'));
   assert.ok(sync('docs/guides/browser-integration.md').includes('npm install portaqor@2.0.0-rc.2'));
   assert.ok(setup.includes('version=2.0.0-rc.2\ngh release download v$version'));
-  assert.ok(setup.includes('tar -xzf release/portaqor-client-2.0.0-rc.2.tgz package/dist/portaqor-client-2.0.0-rc.2.js'));
+  assert.ok(setup.includes('tar -xzf release/portaqor-client-2.0.0-rc.2.tgz package/dist/web\n'));
+  assert.ok(setup.includes('`package/dist/web/portaqor-client-2.0.0-rc.2.js`'));
   assert.ok(setup.includes("from '/portaqor-client-2.0.0-rc.2.js'"));
   const tutorial = sync('docs/guides/tutorial.md');
   assert.ok(tutorial.includes(`export VERSION=${version}.g$(git`));

@@ -4,7 +4,7 @@ using Portaqor.Definitions;
 using Portaqor.Hosting;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 
@@ -278,6 +278,25 @@ public class EnhancedTests : IAsyncLifetime
         Assert.True(await world.MayAsync(Privilege.Read, ada, mine, Rule.Roles("Agent")));
         Assert.True(await world.MayAsync(Privilege.Read, ada, mine, Rule.Any(Rule.Baseline(), Rule.Path("own"))));
         Assert.False(await world.MayAsync(Privilege.Read, ada, mine, Rule.All(Rule.Baseline(), Rule.Path("own"))));
+    }
+
+    /// <summary>The start goes on, because other rules work. Its own notice ends with the problem, so the one of the start must not repeat it.</summary>
+    [Fact]
+    public async Task A_wrong_permission_model_is_a_warning_of_the_start()
+    {
+        await using var world = await AccessWorld.StartAsync(portals: [new PortalPlan("site", DataModel.Enhanced), new PortalPlan("other", DataModel.Enhanced)]);
+        Assert.Empty((await world.CheckAsync()).Known);
+
+        world.Site.SetEnhancedAuthorization(3);
+        var report = await world.CheckAsync();
+        Assert.Equal(["The site 'site': The baseline is refused: PermissionModel is Standard, but this portal uses enhanced authorization."], report.Known);
+        Assert.Empty(report.Errors);
+        Assert.DoesNotContain(report.Warnings, warning => warning.Contains("PermissionModel", StringComparison.Ordinal));
+        Assert.Single(world.Get<Notices>().Current, notice => notice.Text.Contains("PermissionModel", StringComparison.Ordinal));
+
+        world.Site.SetEnhancedAuthorization(0);
+        Assert.Empty((await world.CheckAsync()).Known);
+        Assert.DoesNotContain(world.Get<Notices>().Current, notice => notice.Text.Contains("PermissionModel", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -914,7 +933,7 @@ public class EnhancedTests : IAsyncLifetime
         Own();
         if (!hasIt) _d.Update("powerpagecomponent", _role, new { content = """{"authenticatedusersrole":false}""" });
         Assert.Equal(hasIt, (await MixedListAsync())?.Contains(_mine) is true);
-        Assert.Equal(!hasIt, _world.Get<Notices>().Current.Any(notice => notice.Text.Contains("names no security role", StringComparison.Ordinal)));
+        Assert.Equal(!hasIt, _world.Get<Notices>().Current.Concat(_world.Get<Notices>().Unused).Any(notice => notice.Text.Contains("names no security role", StringComparison.Ordinal)));
     }
 
     /// <summary>A role that the mapped user holds but that no counting web role names gives nothing.</summary>
@@ -953,7 +972,7 @@ public class EnhancedTests : IAsyncLifetime
         Assert.False(refused.IsAllowed);
         Assert.Contains("'of North'", refused.Reason, StringComparison.Ordinal);
         Assert.Null(await ListAsync());
-        Assert.Contains(_world.Get<Notices>().Current, notice => notice.Source == "permissions/enhanced" && notice.Text.Contains("'of North'", StringComparison.Ordinal));
+        Assert.Contains(_world.Get<Notices>().Unused, notice => notice.Source == "permissions/enhanced" && notice.Text.Contains("'of North'", StringComparison.Ordinal));
     }
 
     /// <summary>The portal leaves the join out and applies the rest of the query, so the column that the rest compares decides about access there.</summary>
@@ -972,7 +991,8 @@ public class EnhancedTests : IAsyncLifetime
     public async Task A_protected_column_stays_empty_and_cannot_be_asked_for()
     {
         _site.Permission("vaults", "smp_vault", Scope.Account, Rights.Read, [_role], "smp_account_smp_vault");
-        var vault = _d.Add("smp_vault", new { smp_name = "north", smp_accountid = _north, smp_code = "1234" });
+        const string Code = "private-vault-1234";
+        var vault = _d.Add("smp_vault", new { smp_name = "north", smp_accountid = _north, smp_code = Code });
         var rules = Ask.Rules(Rule.Baseline(), Privilege.Read, "smp_vault", TargetKind.List, reads: ["smp_name", "smp_code"]);
         var call = _world.Call(null, _ada, null, "enhanced");
         var decision = await _world.DecideAsync(rules, call);
@@ -990,8 +1010,10 @@ public class EnhancedTests : IAsyncLifetime
         var all = FetchQuery.From("smp_vault").Select("smp_name", "smp_code");
         var row = Assert.Single((await connection.QueryAsync(call, decision.Access!, rules, all, new PageRequest(), AccessWorld.Token)).Items);
         Assert.Equal(vault, row.Id);
-        Assert.DoesNotContain("1234", row.ToString()!, StringComparison.Ordinal);
-        var asked = all.Where("smp_code", Comparison.Equal, "1234");
+        Assert.Null(row.Get<string>("smp_code"));
+        Assert.DoesNotContain(Code, row.ToString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain(Code, System.Text.Json.JsonSerializer.Serialize(row), StringComparison.Ordinal);
+        var asked = all.Where("smp_code", Comparison.Equal, Code);
         Assert.Empty((await connection.QueryAsync(call, decision.Access!, rules, asked, new PageRequest(), AccessWorld.Token)).Items);
 
         // One row is decided as the user too. Of a rule with a second way only the way of the user stays.

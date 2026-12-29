@@ -4,7 +4,7 @@ using Npgsql;
 
 namespace Portaqor.Storage;
 
-/// <summary>What an error of PostgreSQL means. The four own codes are raised by the function <c>portaqor.require</c>.</summary>
+/// <summary>What an error of PostgreSQL means. The six own codes are raised by the function <c>portaqor.require</c>.</summary>
 internal static class DatabaseErrors
 {
     /// <summary>The job belongs to another worker now. Stop the handler and write nothing.</summary>
@@ -19,6 +19,23 @@ internal static class DatabaseErrors
     /// <summary>The state does not allow this, for example an input for a job that has ended.</summary>
     public const string WrongState = "PQ004";
 
+    /// <summary>Other work has the lock from <c>Exclusive</c> that a new job needs.</summary>
+    public const string LockBusy = "PQ005";
+
+    /// <summary>The job has said that it is too late to cancel it.</summary>
+    public const string CancelClosed = "PQ006";
+
+    /// <summary>The unique index that keeps jobs with <c>OneAtATime</c> apart.</summary>
+    private const string SingleJob = "job_single";
+
+    /// <summary>Another job with the same key of <c>OneAtATime</c> is unfinished. Such an error is a <see cref="ErrorCode.Conflict"/> for everybody who does not ask.</summary>
+    public static bool IsSecondJob(Exception exception) =>
+        exception is PortaqorException { Code: ErrorCode.Conflict, InnerException: PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: SingleJob } };
+
+    /// <summary>Other work has the lock of a new job.</summary>
+    public static bool IsLockBusy(Exception exception) =>
+        exception is PortaqorException { Code: ErrorCode.Conflict, InnerException: PostgresException { SqlState: LockBusy } };
+
     /// <summary>Two transactions met. Nothing was stored, so the same batch can be sent again.</summary>
     public static bool CanRepeat(Exception exception) => exception is PostgresException
     {
@@ -30,7 +47,7 @@ internal static class DatabaseErrors
     /// work of the first batch itself.
     /// </summary>
     public static bool IsRefusal(PostgresException exception) =>
-        exception.SqlState is JobLost or LimitReached or KeyTaken or WrongState or PostgresErrorCodes.UniqueViolation;
+        exception.SqlState is JobLost or LimitReached or KeyTaken or WrongState or LockBusy or CancelClosed or PostgresErrorCodes.UniqueViolation;
 
     /// <summary>The connection broke or the server went away. It is not known whether a commit happened.</summary>
     public static bool IsLostConnection(Exception exception) => exception switch
@@ -74,6 +91,12 @@ internal static class DatabaseErrors
             PostgresException { SqlState: LimitReached } => new PortaqorException(ErrorCode.Limited, "A stored limit is reached.", exception),
             PostgresException { SqlState: KeyTaken } => new KeyTakenException(exception),
             PostgresException { SqlState: WrongState } => new PortaqorException(ErrorCode.Conflict, "The stored state does not allow this.", exception),
+            PostgresException { SqlState: CancelClosed } =>
+                new PortaqorException(ErrorCode.Conflict, "The job cannot be cancelled any more.", exception) { Reason = Traverse.JobControl.TooLate },
+            PostgresException { SqlState: LockBusy } =>
+                new PortaqorException(ErrorCode.Conflict, "Other work holds the lock from Exclusive that the new job needs.", exception) { Reason = Traverse.ExclusiveLocks.Busy },
+            PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: SingleJob } =>
+                new PortaqorException(ErrorCode.Conflict, "Another job with the same key of OneAtATime has not ended yet.", exception),
             PostgresException { SqlState: PostgresErrorCodes.QueryCanceled } => new PortaqorException(ErrorCode.Unavailable, "PostgreSQL took too long.", exception),
             _ when CanRepeat(exception) => new PortaqorException(ErrorCode.Unavailable, "PostgreSQL is too busy.", exception),
             _ when IsLostConnection(exception) => new PortaqorException(ErrorCode.Unavailable, "PostgreSQL cannot be reached.", exception),

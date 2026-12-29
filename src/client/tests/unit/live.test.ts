@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Client, FollowHandlers, Topics } from '../../src/index.ts';
-import { pause } from '../../src/pace.ts';
+import { PortaqorError } from '../../src/errors.ts';
+import type { Client, FollowHandlers, JobState, Topics } from '../../src/index.ts';
+import { Pace, pause } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
-import { ada, bram, Fake, problem } from '../fake-server.ts';
-import { connect, fake, reported, setup, show, until, wait } from './page.ts';
+import { ada, bram, fakePortaqor, problem } from '../../testing/index.ts';
+import { connect, fake, input, page, reported, setup, show, signIn, until, wait } from './page.ts';
 
 setup();
 
@@ -302,6 +303,59 @@ test('a job is read at the start, and older or repeated events are ignored', asy
   assert.equal(states.length, 2);
 });
 
+test('progress data comes with the event, and never from an older one', async () => {
+  fake.jobs.set(job, { id: job, type: 'case.import', state: 'running', version: 1, data: { row: 0 } });
+  const states: Record<string, unknown>[] = [];
+  const onJob = (state: object) => states.push({ ...state });
+  // Two parts of the page. What one does with its data is not seen by the other.
+  const client = connect();
+  record(client, { jobs: [job] }, { onJob: state => { onJob(state); if (state.data) (state.data as { row: number }).row = -1; } });
+  const other: unknown[] = [];
+  record(client, { jobs: [job] }, { onJob: state => other.push(state.data ?? state.dataOmitted) });
+  await until(() => states.length === 1 && other.length === 1);
+  const reads = () => fake.callsTo(`jobs/${job}`).length;
+  const before = reads();
+  const event = { id: job, state: 'running' };
+  const shown = { ...event, type: 'case.import' };
+  fake.lastStream.send('job', { ...event, version: 2, percent: 10, data: { row: 1 } }, '2');
+  fake.lastStream.send('job', { ...event, version: 3, percent: 20, dataOmitted: true }, '3');
+  fake.lastStream.send('job', { ...event, version: 4, data: { row: 3 } }, '4');
+  fake.lastStream.send('job', { ...event, version: 5 }, '5');
+  await until(() => states.length === 5 && other.length === 5);
+  assert.deepEqual(states.slice(1).map(({ version, percent, data, dataOmitted }) => [version, percent, dataOmitted, data === undefined]), [
+    [2, 10, undefined, false], [3, 20, true, true], [4, undefined, undefined, false], [5, undefined, undefined, true],
+  ]);
+  assert.deepEqual(states[4], { ...shown, version: 5 });
+  assert.deepEqual(other.slice(1), [{ row: 1 }, true, { row: 3 }, undefined]);
+  assert.equal(reads(), before, 'an event with its data needs no other request');
+});
+
+test('a page that polls gets the same progress data', async () => {
+  times.poll = 20;
+  fake.onOpen = call => (call.headers['accept'] === 'application/json; presence=1' ? undefined : problem(429, 'limited', {}, { 'Retry-After': '0' })) as never;
+  fake.jobs.set(job, { id: job, state: 'running', version: 1 });
+  let events: unknown[] = [];
+  fake.onPoll = () => {
+    const answer = { events, position: '9', reset: null, refused: [] };
+    events = [];
+    return { json: answer };
+  };
+  const states: unknown[] = [];
+  record(connect(), { jobs: [job] }, { onJob: state => states.push(state) });
+  await until(() => states.length === 1);
+  events = [
+    { id: '2', event: 'job', data: { id: job, state: 'running', version: 2, data: { row: 1 } } },
+    { id: '3', event: 'job', data: { id: job, state: 'running', version: 3, dataOmitted: true } },
+    { id: '4', event: 'job', data: { id: job, state: 'running', version: 4 } },
+  ];
+  await until(() => states.length === 4);
+  assert.deepEqual(states.slice(1), [
+    { id: job, state: 'running', version: 2, data: { row: 1 } },
+    { id: job, state: 'running', version: 3, dataOmitted: true },
+    { id: job, state: 'running', version: 4 },
+  ]);
+});
+
 test('a job can be followed to its end with one call', async () => {
   const client = connect();
   const started = await client.startJob<{ rows: number }>('case.import');
@@ -317,6 +371,32 @@ test('a job can be followed to its end with one call', async () => {
   assert.deepEqual((await finished).result, { rows: 3 });
   assert.deepEqual(seen, ['queued ', 'waiting approval', 'running ', 'succeeded ']);
   await until(() => fake.lastStream.closed);
+});
+
+test('a page always knows whether its user may cancel a job', async () => {
+  const client = connect();
+  const { id } = await client.startJob('case.import');
+  const seen: string[] = [];
+  const read = () => fake.callsTo(`jobs/${id}`).length;
+  fake.jobs.set(id, { id, type: 'case.import', state: 'running', version: 1, can: { cancel: true } });
+  const subscription = client.follow({ jobs: [id] }, { onJob: state => seen.push(`${state.state} ${state.can?.cancel}`) });
+  await until(() => seen.length === 1);
+  // An event is the same for everybody, so it says only when nobody can cancel any more.
+  fake.lastStream.send('job', { id, state: 'running', version: 2 }, '2');
+  await until(() => seen.length === 2);
+  fake.lastStream.send('job', { id, state: 'running', version: 3, can: { cancel: false } }, '3');
+  await until(() => seen.length === 3);
+  fake.jobs.set(id, { id, type: 'case.import', state: 'failed', version: 5, can: { cancel: false } });
+  fake.lastStream.send('job', { id, state: 'failed', version: 5, can: { cancel: false } }, '4');
+  await until(() => seen.length === 4);
+  // Staff start it again: only a read knows the right of this user.
+  const before = read();
+  fake.jobs.set(id, { id, type: 'case.import', state: 'queued', version: 6, can: { cancel: true } });
+  fake.lastStream.send('job', { id, state: 'queued', version: 6 }, '5');
+  await until(() => seen.length === 5);
+  assert.deepEqual(seen, ['running true', 'running true', 'running false', 'failed false', 'queued true']);
+  assert.equal(read(), before + 1);
+  subscription.close();
 });
 
 test('a visitor receives broadcasts on the stream that follows a job to its end', async () => {
@@ -426,11 +506,13 @@ test('refused topics are reported once and not asked for again', async () => {
 });
 
 test('a frozen server: reconnect first, questions after the second silence, and a stream again later', async () => {
-  times.silence = 60;
+  // A busy runner can pause longer than a local request. Only the first two streams simulate silence.
+  times.silence = 600;
   times.poll = 20;
-  times.streamAgain = 500;
+  times.streamAgain = 1200;
   let events: unknown[] = [];
   fake.onPoll = () => {
+    times.silence = 2000;
     const answer = { events, position: '9', reset: null, refused: [] };
     events = [];
     return { json: answer };
@@ -447,6 +529,7 @@ test('a frozen server: reconnect first, questions after the second silence, and 
   await until(() => log.at(-1) === 'live');
   assert.equal(fake.streams.length, 3);
   assert.equal(fake.lastStream.call.json.after, '9');
+  assert.equal(log.filter(line => line === 'polling').length, 1);
   assert.equal(log.filter(line => line === 'ready').length, 1);
 });
 
@@ -611,6 +694,78 @@ test('a hidden tab closes its stream after a while and continues when it is show
   assert.deepEqual(log.slice(-2), ['live', 'reset']);
   assert.equal(fake.lastStream.call.json.after, '1');
   assert.equal(log.filter(line => line === 'ready').length, 1);
+});
+
+test('a hidden tab that others count on keeps its stream, and one that the browser suspends does not', async () => {
+  times.hidden = 20;
+  fake.onStream = stream => stream.send('ready', { refused: [], present: true }, '1');
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  show('hidden');
+  await wait(60);
+  assert.equal(fake.lastStream.closed, false);
+  assert.equal(log.includes('paused'), false);
+
+  // The server ends every stream after some minutes. The next one opens although nobody looks at the page.
+  fake.lastStream.send('end', { reason: 'time' });
+  fake.lastStream.end();
+  await until(() => fake.streams.length === 2);
+  fake.lastStream.send('changed', { scope: 'request', key: 'r1' }, '2');
+  await wait(30);
+  assert.equal(fake.lastStream.closed, false);
+
+  page.dispatchEvent(new Event('freeze'));
+  await until(() => fake.lastStream.closed);
+  assert.equal(log.at(-1), 'paused');
+  await wait(40);
+  assert.equal(fake.streams.length, 2);
+  page.dispatchEvent(new Event('resume'));
+  show('visible');
+  await until(() => log.at(-1) === 'reset');
+  assert.equal(fake.streams.length, 3);
+});
+
+test('a hidden tab that polls asks less often and says that it is hidden', async t => {
+  Object.assign(times, { ready: 20, poll: 10, hidden: 40 });
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  fake.onStream = () => undefined;
+  const hidden: number[] = [];
+  fake.onPoll = call => {
+    if (call.headers['accept'] === 'application/json; presence=2') hidden.push(performance.now());
+    return { json: { events: [], position: '1', reset: null, refused: [], present: true } };
+  };
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  show('hidden');
+  // A slow response can fill the whole observation window. Check the time between actual polls.
+  await until(() => hidden.length >= 5);
+  assert.ok(hidden[4]! - hidden[0]! >= 120, 'at most four questions in 120 ms');
+  assert.ok(fake.callsTo('events').slice(-5).every(call => call.headers['accept'] === 'application/json; presence=2'));
+  // One timer when the tab hides and a full background interval after each of four replies.
+  assert.ok(timers.mock.calls.filter(({ arguments: [, ms] }) => ms === times.hidden).length >= 5);
+  assert.equal(log.includes('paused'), false);
+
+  // The page follows nothing any more that others can see.
+  fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [] } });
+  await until(() => log.at(-1) === 'paused');
+});
+
+test('a hidden poll renews a short presence lease before the ordinary background timer', async () => {
+  Object.assign(times, { ready: 20, poll: 10, hidden: 40, hiddenRenew: 50 });
+  let renewals = 0;
+  fake.onStream = () => undefined;
+  fake.onPoll = call => {
+    if (call.headers['accept']?.includes('presence=2')) {
+      times.hidden = 10_000;
+      renewals++;
+    }
+    return { json: { events: [], position: '1', reset: null, refused: [], present: true, shortLease: true } };
+  };
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  show('hidden');
+  await until(() => renewals >= 2);
+  assert.equal(log.includes('paused'), false);
 });
 
 test('an error in one function of the page does not stop the others', async () => {
@@ -795,7 +950,8 @@ test('visitor subscriptions never combine different jobs even when the wrong key
   assert.deepEqual(fake.streams.map(s => s.call.json.jobs).sort(), [[first.id], [second.id]].sort());
 });
 
-test('visitor unsubscribe releases a stream and preserves Retry-After on remount', async () => {
+test('visitor unsubscribe releases a stream and preserves Retry-After on remount', async t => {
+  const deferred = t.mock.method(Pace.prototype, 'defer');
   const client = connect({ clientId: undefined });
   const job = await client.startJob('case.report', {}, { remember: 'report' });
   const first = record(client, { jobs: [job] });
@@ -807,8 +963,9 @@ test('visitor unsubscribe releases a stream and preserves Retry-After on remount
     return problem(503, 'unavailable', {}, { 'Retry-After': '1' });
   };
   fake.lastStream.drop();
-  await until(() => attempts.length > 0);
-  await wait(50);
+  // The dropped stream already reported 'connecting'. Wait for the retry to receive the actual delay.
+  await until(() => deferred.mock.calls.some(({ arguments: [line, delay] }) => line === 'events ' + job.id && delay === 1));
+  assert.equal(attempts.length, 1);
   first.close();
   const resumed = await client.resumeJob('report');
   assert.ok(resumed);
@@ -822,7 +979,7 @@ test('visitor unsubscribe releases a stream and preserves Retry-After on remount
 });
 
 test('passing a job from another client never sends its key to a different backend', async () => {
-  const other = await new Fake().start();
+  const other = await fakePortaqor();
   const visitor = connect({ clientId: undefined });
   const job = await visitor.startJob('case.report');
   const second = connect({ clientId: undefined, url: other.apiUrl });
@@ -843,4 +1000,318 @@ test('the simulated stream is closed to further callbacks as soon as it ends', a
   stream.end('time');
   assert.equal(stream.closed, true);
   follow.close();
+});
+
+test('an outage before the first connection is told once, with its reason, and the recovery as well', async () => {
+  let down = true;
+  fake.onOpen = () => (down ? problem(503, 'unavailable') : undefined) as never;
+  const errors: unknown[] = [];
+  const client = connect();
+  const { log } = record(client, { scopes }, {
+    onMode: (mode, error) => {
+      log.push(mode);
+      errors.push(error?.code);
+    },
+  });
+  await until(() => fake.callsTo('events').length >= 4);
+  assert.deepEqual(log, ['connecting']);
+  assert.deepEqual(errors, ['unavailable']);
+
+  // A component that mounts during the outage hears of it too.
+  const late = record(client, { scopes: other });
+  await until(() => late.log.length > 0);
+  const calls = fake.callsTo('events').length;
+  await until(() => fake.callsTo('events').length >= calls + 2);
+  assert.deepEqual(late.log, ['connecting']);
+  assert.deepEqual(log, ['connecting']);
+
+  down = false;
+  await until(() => log.includes('ready') && late.log.includes('ready'));
+  assert.deepEqual(log, ['connecting', 'live', 'ready']);
+  assert.deepEqual(late.log, ['connecting', 'live', 'ready']);
+  assert.deepEqual(errors, ['unavailable', undefined]);
+});
+
+test('a server that cannot be reached at all is an outage of the network', async () => {
+  let down = true;
+  fake.onOpen = () => (down ? { drop: true } : undefined) as never;
+  const modes: unknown[] = [];
+  connect().mount({ scopes }, { onMode: (mode, error) => modes.push([mode, error?.code]) });
+  await until(() => fake.callsTo('events').length >= 3);
+  assert.deepEqual(modes, [['connecting', 'network']]);
+  down = false;
+  await until(() => modes.length === 2);
+  assert.deepEqual(modes[1], ['live', undefined]);
+});
+
+test('each outage is told once, and the planned end of a stream is none', async () => {
+  times.healthy = 0;
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  for (let i = 2; i <= 4; i++) {
+    fake.lastStream.end('time');
+    await until(() => fake.streams.length === i);
+  }
+  await wait(30);
+  assert.ok(!log.includes('connecting'), log.join());
+
+  let down = true;
+  fake.onOpen = () => (down ? problem(503, 'unavailable') : undefined) as never;
+  for (let outage = 1; outage <= 2; outage++) {
+    down = true;
+    const calls = fake.callsTo('events').length;
+    fake.lastStream.drop();
+    await until(() => fake.callsTo('events').length >= calls + 3);
+    down = false;
+    const before = log.length;
+    await until(() => log.at(-1) === 'ready' && log.length > before);
+    assert.deepEqual(log.slice(before), ['live', 'ready']);
+    assert.equal(log.filter(line => line === 'connecting').length, outage);
+  }
+});
+
+test('a page that follows again from its end is not told of a failure that is not its own', async t => {
+  // Even the shortest backoff must let the failed token turn unwind before the next request.
+  const random = crypto.getRandomValues.bind(crypto);
+  t.mock.method(crypto, 'getRandomValues', (words: ArrayBufferView<ArrayBuffer>) =>
+    words instanceof Uint32Array ? words.fill(0) : random(words));
+  fake.user = null;
+  const client = connect();
+  let next: ReturnType<typeof record> | undefined;
+  record(client, { scopes }, {
+    onEnd: () => {
+      fake.user = ada;
+      next ??= record(client);
+    },
+  });
+  await until(() => next?.log.includes('ready'));
+  assert.deepEqual(next?.log, ['live', 'ready']);
+});
+
+test('presence changes reach the followers of the key, and a mounted view once it is ready', async () => {
+  const client = connect();
+  const mine: unknown[] = [], others: unknown[] = [], seen: unknown[] = [];
+  const { log } = record(client, { scopes }, { onPresence: change => mine.push(change) });
+  record(client, { scopes: other }, { onPresence: change => others.push(change) });
+  client.mount({ scopes }, { onPresence: change => seen.push(change) });
+  await until(() => log.includes('ready'));
+  fake.lastStream.send('presence', { scope: 'case', key: ada }, '2');
+  fake.lastStream.send('presence', { scope: 'case' }, '3');
+  await until(() => seen.length === 1);
+  await wait(10);
+  assert.deepEqual(mine, [{ scope: 'case', key: ada }]);
+  assert.deepEqual(seen, mine);
+  assert.deepEqual(others, []);
+  assert.deepEqual(reported, []);
+});
+
+test('a page over the limit whose questions are refused as well is told', async () => {
+  times.poll = 10;
+  fake.onOpen = () => problem(429, 'limited');
+  const { log } = record(connect());
+  await until(() => log.length > 0);
+  await until(() => fake.callsTo('events').length >= 4);
+  assert.deepEqual(log, ['connecting']);
+});
+
+test('after failed attempts a page reads again, and after a lost connection only what it missed', async () => {
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  fake.lastStream.drop();
+  await until(() => log.length === 4);
+  await wait(20);
+  assert.deepEqual(log, ['live', 'ready', 'connecting', 'live']);
+  let down = true;
+  fake.onOpen = () => (down ? problem(503, 'unavailable') : undefined) as never;
+  const calls = fake.callsTo('events').length;
+  fake.lastStream.drop();
+  await until(() => fake.callsTo('events').length >= calls + 2);
+  down = false;
+  await until(() => log.length === 7);
+  assert.deepEqual(log.slice(4), ['connecting', 'live', 'ready']);
+});
+
+test('a component that starts while the client waits out an outage is told at once', async () => {
+  fake.onOpen = () => problem(503, 'unavailable', {}, { 'Retry-After': '60' });
+  const client = connect();
+  const { log } = record(client);
+  await until(() => log.length > 0);
+  const late = record(client, { scopes: other });
+  await until(() => late.log.length > 0);
+  assert.deepEqual([log, late.log, fake.callsTo('events').length], [['connecting'], ['connecting'], 1]);
+});
+
+test('input during a long outage does not repeat the signal', async () => {
+  times.silence = 30;
+  fake.onOpen = () => problem(503, 'unavailable');
+  const { log } = record(connect());
+  await until(() => log.length > 0);
+  for (let i = 0; i < 3; i++) {
+    await wait(50);
+    input();
+  }
+  await wait(20);
+  assert.deepEqual(log, ['connecting']);
+});
+
+test('after an outage in which requests hang, the page gets a stream again', async () => {
+  const client = connect();
+  await signIn(client);
+  const { ready, tokenRequest } = times;
+  // Both attempts must reach the fake even when the runner pauses while opening a socket.
+  Object.assign(times, { ready: 250, tokenRequest: 500, poll: 10 });
+  fake.onOpen = () => ({ hang: true });
+  const { log } = record(client, { scopes }, {
+    onMode(mode) {
+      log.push(mode);
+      if (mode === 'connecting') {
+        // Only the simulated outage uses short timeouts. The healthy stream has the usual time to answer.
+        Object.assign(times, { ready, tokenRequest });
+        fake.onOpen = undefined;
+      }
+    },
+  });
+  await until(() => log.includes('ready'));
+  assert.deepEqual(fake.callsTo('events').map(call => call.headers['accept']),
+    ['text/event-stream', 'application/json; presence=1', 'text/event-stream']);
+  assert.deepEqual(log, ['connecting', 'live', 'ready']);
+});
+
+test('a token provider over its own limit is an outage from the first attempt', async () => {
+  times.poll = 5000;
+  const { log } = record(connect({ tokenProvider: () => Promise.reject(new PortaqorError('limited')) }));
+  await until(() => log.length > 0);
+  assert.deepEqual(log, ['connecting']);
+});
+
+test('a page that opens in the background asks for nothing until it is shown', async () => {
+  times.hidden = 20;
+  page.visibilityState = 'hidden';
+  const client = connect();
+  const { log } = record(client);
+  let reads = 0;
+  client.mount({ scopes: other }, { read: async () => { reads++; } });
+  await wait(100);
+  assert.deepEqual([fake.tokenRequests.length, fake.callsTo('events').length, reads, log], [0, 0, 0, ['paused']]);
+  show('visible');
+  await until(() => log.includes('ready') && reads === 1);
+  await wait(30);
+  assert.deepEqual([fake.tokenRequests.length, fake.callsTo('events').length, reads, log], [1, 1, 1, ['paused', 'live', 'ready']]);
+
+  // The time in the background counts only for a page that has been seen.
+  times.hidden = 5000;
+  show('hidden');
+  await wait(30);
+  show('visible');
+  await wait(30);
+  assert.equal(fake.callsTo('events').length, 1);
+});
+
+test('a page that waits for a job is told of an outage', async () => {
+  const client = connect();
+  fake.onOpen = () => problem(503, 'unavailable');
+  const seen: unknown[] = [];
+  const stop = new AbortController();
+  const finished = client.job(ada).finished(undefined, { signal: stop.signal, onMode: (mode, error) => seen.push(mode, error?.code) });
+  await until(() => seen.length > 0);
+  assert.deepEqual(seen, ['connecting', 'unavailable']);
+  stop.abort(new Error('left'));
+  await assert.rejects(finished, /left/);
+});
+
+test('a page that hears who comes and goes returns within a second after a lost connection', async () => {
+  // Any other page would now wait for minutes.
+  Object.assign(times, { reconnect: 600_000, reconnectMost: 600_000, presence: 700, healthy: 0 });
+  const { log } = record(connect(), undefined, { onPresence: () => {} });
+  await until(() => log.includes('ready'));
+  const lost = Date.now();
+  fake.streams[0]!.drop();
+  await until(() => fake.callsTo('events').length === 2);
+  assert.ok(Date.now() - lost < 1000);
+});
+
+test('a progress event racing the initial read cannot hide the cancellation right', async () => {
+  const client = connect();
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  fake.onRead = async () => {
+    await held;
+    return { json: { id: job, type: 'report', state: 'running', version: 2, percent: 40, can: { cancel: false } } };
+  };
+  const seen: JobState[] = [];
+  client.follow({ jobs: [job] }, { onJob: state => seen.push(state) });
+  await until(() => fake.callsTo('jobs/' + job).length);
+  fake.lastStream.send('job', { id: job, state: 'running', version: 2, percent: 40 }, '2');
+  await until(() => seen.length);
+  release();
+  await until(() => seen.at(-1)?.can?.cancel === false);
+  assert.equal(seen.at(-1)?.type, 'report');
+});
+
+test('a fresh read after reset updates cancellation rights even when the version has not changed', async () => {
+  const client = connect();
+  fake.jobs.set(job, { id: job, type: 'report', state: 'running', version: 1, can: { cancel: true } });
+  const seen: boolean[] = [];
+  client.follow({ jobs: [job] }, { onJob: state => seen.push(state.can!.cancel) });
+  await until(() => seen.length);
+  fake.jobs.set(job, { id: job, type: 'report', state: 'running', version: 1, can: { cancel: false } });
+  fake.lastStream.send('reset', { reason: 'position' });
+  await until(() => seen.length === 2);
+  assert.deepEqual(seen, [true, false]);
+});
+
+test('closing a stream releases its reader even when fetch ignores abort, preserving split UTF-8 before close', async t => {
+  let cancelled = false;
+  const text = 'event: ready\ndata: {}\n\nevent: message\ndata: {"type":"job.note","data":"🌊"}\n\n';
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(controller) {
+      for (const byte of new TextEncoder().encode(text)) controller.enqueue(Uint8Array.of(byte));
+    },
+    cancel() { cancelled = true; },
+  }), { headers: { 'Content-Type': 'text/event-stream' } }));
+  const { close, log } = record(connect({ tokenProvider: fake.tokenProvider }), { messages: true });
+  await until(() => log.some(line => line.includes('🌊')));
+  close();
+  assert.equal(cancelled, true);
+});
+
+test('resource loads do not reinstall input listeners for every frame', t => {
+  const add = t.mock.method(globalThis, 'addEventListener');
+  connect();
+  const initial = add.mock.callCount();
+  for (let i = 0; i < 50; i++) page.dispatchEvent(new Event('load'));
+  assert.equal(add.mock.callCount(), initial);
+});
+
+test('removing a duplicate polling subscriber leaves the poll timer and remaining scopes alone', async () => {
+  const client = connect({ liveTransport: 'poll', pollInterval: 10 });
+  const first = record(client, { scopes });
+  const second = record(client, { scopes });
+  await until(() => first.log.includes('ready') && second.log.includes('ready'));
+  second.close();
+  await wait(times.gather * 4);
+  assert.equal(fake.callsTo('events').length, 1);
+  // A real change of topics still requests the new set without waiting for the timer.
+  const next = record(client, { scopes: [{ name: 'other', key: ada }] });
+  await until(() => next.log.includes('ready'));
+  assert.equal(fake.callsTo('events').length, 2);
+  first.close();
+  await until(() => fake.callsTo('events').length === 3);
+  assert.deepEqual(fake.callsTo('events').at(-1)?.json.scopes, [{ name: 'other', key: ada }]);
+});
+
+test('a hidden poll pauses at once when the server no longer grants a hidden lease', async () => {
+  const client = connect({ liveTransport: 'poll', hiddenAfter: 0, keepPresenceWhenHidden: true, hiddenPollInterval: 60 });
+  let active = true;
+  fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [], present: active } });
+  const first = record(client, { scopes });
+  await until(() => first.log.includes('ready'));
+  show('hidden');
+  active = false;
+  const next = record(client, { scopes: [{ name: 'other', key: ada }] });
+  await until(() => fake.callsTo('events').length >= 2 && (first.log.includes('paused') || next.log.includes('ready')));
+  assert.equal(first.log.at(-1), 'paused');
+  assert.ok(!next.log.includes('ready'));
+  show('visible');
+  await until(() => first.log.at(-1) === 'reset' && next.log.includes('ready'));
 });

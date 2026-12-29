@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Definitions;
 using Portaqor.Echo;
@@ -171,7 +172,7 @@ public sealed class PresenceTests(PostgresFixture postgres)
         Assert.Equal(200, (await world.AskAsync(viewer, [Form("a"), Form("hidden")], polling: true)).Status);
         Assert.Equal(1, await presence.CountAsync("form", "a", Token));
         Assert.Equal(0, await presence.CountAsync("form", "hidden", Token));
-        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '15 seconds' FROM portaqor.live_presence"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT expires_at <= now() + interval '15 seconds' FROM portaqor.live_presence")));
         await using (var stream = await world.OpenAsync(viewer, [Form("a")]))
         {
             await stream.UntilAsync("ready");
@@ -193,8 +194,41 @@ public sealed class PresenceTests(PostgresFixture postgres)
             [Question.AboutContact] = new(ScopeAnswer.Allowed, "contact"),
             [Question.AboutScope(scope, "a")] = new(ScopeAnswer.Allowed, "scope"),
         };
-        await LiveStreams.WaitForPublicationAsync(streams.PollPresence(world.Call(viewer), granted, earlier, null), Token);
+        var ignored = streams.PollPresence(world.Call(viewer), granted, earlier, null);
+        Assert.NotNull(ignored);
+        Assert.True(ignored.IsCompletedSuccessfully);
+        await LiveStreams.WaitForPublicationAsync(ignored, Token);
         Assert.Equal(0, await presence.CountAsync("form", "a", Token));
+    }
+
+    [Fact]
+    public async Task A_page_is_told_that_it_counts_and_a_hidden_one_that_polls_counts_until_its_slower_timer_asks_again()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres);
+        var viewer = Guid.NewGuid();
+        var presence = world.System().Live.Presence;
+        world.Rules.Refuse(viewer, "form/refused");
+        object topic = new { name = "topic", key = "a" };
+        foreach (var (scopes, expected) in new[] { (new[] { topic, Form("a") }, true), ([topic], false), ([topic, Form("refused")], false) })
+        {
+            await using var stream = await world.OpenAsync(viewer, scopes);
+            await stream.UntilAsync("ready");
+            Assert.Equal(expected, IsPresent(JsonElement.Parse(stream.Events.First(received => received.Event == "ready").Data)));
+            Assert.Equal(expected, IsPresent((await world.AskAsync(viewer, scopes)).Body));
+        }
+
+        await Eventually.PassesAsync(async () => Assert.Equal(0, await presence.CountAsync("form", "a", Token)));
+        var reply = await world.AskAsync(viewer, [Form("a")], isHidden: true);
+        Assert.False(reply.Body.TryGetProperty("shortLease", out _));
+        Assert.Equal(1, await presence.CountAsync("form", "a", Token));
+        const string Between = "SELECT expires_at BETWEEN now() + interval '65 seconds' AND now() + interval '90 seconds' FROM portaqor.live_presence";
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync(Between)));
+
+        // A visible tab of the same contact does not shorten it.
+        await world.AskAsync(viewer, [Form("a")], polling: true);
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync(Between)));
+
+        static bool IsPresent(JsonElement data) => data.TryGetProperty("present", out var present) && present.GetBoolean();
     }
 
     [Fact]
@@ -208,7 +242,7 @@ public sealed class PresenceTests(PostgresFixture postgres)
         Assert.Equal(200, (await world.AskAsync(viewer, [Form("a")], polling: true)).Status);
         Assert.Equal(200, (await world.AskAsync(viewer, [Form("b")], polling: true)).Status);
         Assert.Equal(new ActiveScope("a", 1), Assert.Single((await presence.ActiveAsync("form", new(), Token)).Items));
-        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '10 seconds' FROM portaqor.live_presence"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT expires_at <= now() + interval '10 seconds' FROM portaqor.live_presence")));
 
         world.Rules.Refuse(viewer);
         Assert.Equal(403, (await world.AskAsync(viewer, [Form("b")], polling: true)).Status);

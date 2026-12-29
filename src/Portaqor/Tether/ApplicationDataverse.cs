@@ -10,7 +10,8 @@ namespace Portaqor.Tether;
 
 /// <summary>What <see cref="ApplicationDataverse"/> uses. Singleton.</summary>
 internal sealed record DataverseTools(
-    DataverseClient Client, DataverseTokens Tokens, DataverseReader Reader, DataverseWriter Writer, QueryCompiler Compiler, PageTokens Pages, IAccessControl Access, Registrations Registrations);
+    DataverseClient Client, DataverseTokens Tokens, DataverseReader Reader, DataverseWriter Writer, QueryCompiler Compiler, PageTokens Pages, IAccessControl Access, Registrations Registrations,
+    ChosenRows Chosen);
 
 /// <summary>
 /// Dataverse with all rights of the application user. No permission is checked here. The columns for signing in to the portal stay closed, every
@@ -83,6 +84,12 @@ internal sealed partial class ApplicationDataverse(DataverseTools tools, CallSta
         return row.Id;
     }
 
+    public async Task<Guid> CreateAsync(string table, Guid id, object values, CancellationToken cancellationToken)
+    {
+        RowToWrite[] row = [new(id, await StampAsync(table, RowValues.From(values), true, cancellationToken), true)];
+        return (await CreateChosenAsync(table, id, row, cancellationToken))[0] is { } error ? throw error : id;
+    }
+
     public async Task UpdateAsync(string table, Guid id, object values, CancellationToken cancellationToken) =>
         await UpdateAsync(table, new RowToWrite(id, await StampAsync(table, RowValues.From(values), false, cancellationToken)), cancellationToken);
 
@@ -124,6 +131,14 @@ internal sealed partial class ApplicationDataverse(DataverseTools tools, CallSta
         var creates = new RowToWrite[rows.Count];
         for (var i = 0; i < creates.Length; i++) creates[i] = new RowToWrite(Guid.CreateVersion7(), await StampAsync(table, RowValues.From(rows[i]), true, cancellationToken));
         return WriteReport.ToResult([.. creates.Select(row => row.Id)], await CreateManyAsync(table, creates, cancellationToken));
+    }
+
+    public async Task<BulkResult> CreateManyAsync(string table, IReadOnlyList<RowCreate> rows, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        var creates = new RowToWrite[rows.Count];
+        for (var i = 0; i < creates.Length; i++) creates[i] = new RowToWrite(rows[i].Id, await StampAsync(table, RowValues.From(rows[i].Values), true, cancellationToken), true);
+        return WriteReport.ToResult([.. creates.Select(row => row.Id)], await CreateChosenAsync(table, null, creates, cancellationToken));
     }
 
     public async Task<BulkResult> UpdateManyAsync(string table, IReadOnlyList<RowUpdate> rows, CancellationToken cancellationToken)
@@ -201,6 +216,16 @@ internal sealed partial class ApplicationDataverse(DataverseTools tools, CallSta
     {
         PortaqorException?[] errors = [];
         if (rows.Length > 0) await tools.Access.ReportingAsync(call, table, null, null, async () => errors = await tools.Writer.CreateManyAsync(Sender, table, rows, cancellationToken));
+        return errors;
+    }
+
+    private async Task<PortaqorException?[]> CreateChosenAsync(string table, Guid? id, RowToWrite[] rows, CancellationToken cancellationToken)
+    {
+        PortaqorException?[] errors = [];
+        if (rows.Length == 0) return errors;
+        // Reported also for a row that was there: the attempt that created it may not have come so far.
+        await tools.Access.ReportingAsync(call, table, id, null, async () => errors = await tools.Chosen.CreateAsync(
+            call, table, [.. rows.Select(row => row.Id)], async some => await tools.Writer.CreateManyAsync(Sender, table, [.. some.Select(i => rows[i])], cancellationToken), cancellationToken));
         return errors;
     }
 

@@ -6,6 +6,7 @@ using Portaqor.Definitions;
 using Portaqor.Files;
 using Portaqor.Storage;
 using Portaqor.Tether;
+using Portaqor.Traverse;
 using Portaqor.Vestige;
 
 namespace Portaqor.Pipeline;
@@ -19,6 +20,10 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
     private IReceivedFile? _file;
     private AuditEntry? _intention;
     private Stage _stage;
+    private WorkLock? _lock;
+
+    /// <summary>The handler goes on although nobody waits for it any more, so its lock must stay until the time in it.</summary>
+    private bool _isLeftAlone;
 
     /// <summary>How far the call is. It decides what a failure means.</summary>
     private enum Stage
@@ -89,6 +94,8 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
             return;
         }
 
+        if (operation.LockOf(input) is { } wanted) await TakeLockAsync(input, wanted, asking);
+
         // Only now: before the claim, the repetition of a successful save would be in conflict with its own result.
         if (operation.ExpectsVersion?.Invoke(input) is { Length: > 0 } version && version != Call.Row?.ETag)
             throw new PortaqorException(ErrorCode.Conflict, "The row has another version than the page has seen.");
@@ -114,13 +121,25 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
         }
     }
 
+    private async Task TakeLockAsync(object input, WorkLock wanted, CancellationToken asking)
+    {
+        var hasWaited = await Services.Locks.TakeAsync(Call, operation, wanted, asking);
+        _lock = wanted;
+        // A process that was frozen notices the end of its lock before its next request, and not when a timer comes round.
+        var since = Services.Time.GetTimestamp();
+        Call.Gate.Check = () => Services.Time.GetElapsedTime(since) > operation.TimeLimit + Grace
+            ? new PortaqorException(ErrorCode.OutcomeUnknown, "The time limit was reached, and other work can have the lock.") : null;
+        // What was checked before the wait can be another row now, and the caller can have lost it.
+        if (hasWaited) Call.Allow(await DecideAsync(input, asking, isFresh: true));
+    }
+
     private Task<object?> HandleAsync(object input, CancellationToken working) => operation.Handler(ContextFactory.Create(Call), input, working);
 
     private Task ReceiveAsync(CancellationToken cancellationToken) => Caller.UploadAsync(async () =>
     {
         var part = await Caller.OpenFileAsync(cancellationToken);
         _file = await Services.Files.ReceiveAsync(Call, operation.File!, part.Name, part.ContentType, part.Content, cancellationToken);
-        Call.File = _file.File;
+        Call.SetFile(_file.File);
     });
 
     /// <summary>Takes the key and states the intention for the audit, together when both are needed.</summary>
@@ -166,6 +185,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
             }
             catch (TimeoutException) when (!running.IsCompleted)
             {
+                _isLeftAlone = true;
                 // Nobody knows what it does next, with a client of its own for example.
                 if (!operation.ReadOnly) Call.Effects.Begin("work after the time limit");
                 throw;
@@ -177,7 +197,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
     private async Task FinishAsync(UnitOfWork? work, byte[]? json)
     {
         _stage = Stage.Commit;
-        if (work is not null) Services.Keys.Finish(work, Key!, new StoredAnswer(StatusCodes.Status200OK, json, RecordDeleted: Call.RecordDeleted, FileHash: _file?.Hash));
+        if (work is not null) Services.Keys.Finish(work, Key!, new StoredAnswer(StatusCodes.Status200OK, operation.DiscardsResult || Call.OmitResult ? null : json, RecordDeleted: Call.RecordDeleted, FileHash: _file?.Hash));
         else if (_intention is not null)
         {
             work = Services.Units.Begin();
@@ -186,6 +206,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
         }
         if (work is not null)
         {
+            if (_lock is not null && Call.LockId is { } held) ExclusiveLocks.AddFree(work, Call.Site, _lock, held);
             if (_intention is { } intention) Services.Audit.AddOutcome(work, intention.Id, AuditOutcome.Succeeded, Call.AuditNotes);
             else Services.Audit.AddComplete(work, AuditEntry.For(Call), AuditOutcome.Succeeded, Call.AuditNotes);
             await Call.CommitFinalAsync(work);
@@ -206,11 +227,12 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
                 await using var content = await _file!.File.OpenReadAsync(cancellationToken);
                 await content.CopyToAsync(Stream.Null, cancellationToken);
             });
-            if (!hash.AsSpan().SequenceEqual(_file!.Hash)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
+            if (_file!.Hash is not { } digest || !Key!.Matches(hash, digest)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
         }
 
         _stage = Stage.Done;
-        await WriteAsync(stored);
+        // An instance of an older version, or this one before the option, can have stored more than may be repeated now.
+        await WriteAsync(operation.DiscardsResult ? stored with { Result = null } : stored);
     }
 
     private async Task SendAsync(OutgoingFile file, CancellationToken cancellationToken)
@@ -259,6 +281,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
     private async Task CleanUpAsync(Exception failure)
     {
         if (HasClaimed) await Services.Keys.FailedAsync(Call, Key!);
+        if (_lock is not null && !_isLeftAlone && Call.LockId is { } held) await Services.Locks.FreeAsync(Call.Site, _lock, held);
         if (_intention is null && !Call.Effects.Possible) return;
         try
         {

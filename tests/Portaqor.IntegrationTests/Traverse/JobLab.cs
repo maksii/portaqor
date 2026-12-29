@@ -62,6 +62,8 @@ internal sealed class JobLab : IAsyncDisposable
         CheckAccessEvery = TimeSpan.FromSeconds(0.5),
         AccessTimeLimit = TimeSpan.FromSeconds(1),
         HoldAccess = TimeSpan.FromSeconds(1.5),
+        LongPause = TimeSpan.FromSeconds(0.5),
+        PollInPlace = TimeSpan.FromSeconds(1),
         ReportEvery = TimeSpan.FromSeconds(0.5),
         Grace = TimeSpan.FromSeconds(0.5),
         ShutdownLimit = TimeSpan.FromSeconds(2),
@@ -345,7 +347,7 @@ internal sealed class LabDatabase(string connectionString) : IDatabase, IAsyncDi
         {
             return await Source.OpenConnectionAsync(cancellationToken);
         }
-        catch (Exception exception) when (exception is NpgsqlException or TimeoutException)
+        catch (Exception exception) when (DatabaseErrors.IsLostConnection(exception))
         {
             throw new PortaqorException(ErrorCode.Unavailable, "PostgreSQL cannot be reached.", exception);
         }
@@ -359,6 +361,10 @@ internal sealed class LabInstance(JobLab lab, Guid id) : IInstance
     public Guid Id => id;
 
     public int LivingSlots => lab.LivingSlots;
+
+    public IReadOnlyList<string> SilentScopes => [];
+
+    public Task Announced => Task.CompletedTask;
 }
 
 /// <summary>The doorbell between the instances of one lab.</summary>
@@ -403,6 +409,8 @@ internal sealed class SignalHub : IChangeSignal
 /// <summary>Evaluates rules with scripted facts, so that a test can take access away while a job runs.</summary>
 internal sealed class FakeAccess : IAccessControl
 {
+    public Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     private readonly ConcurrentDictionary<(Guid Contact, string Site), string[]> _roles = new();
 
     /// <summary>Contacts that are not active any more.</summary>
@@ -474,7 +482,7 @@ internal sealed class FakeAccess : IAccessControl
 
     public Task<CheckedLink> CheckLinkAsync(CallState call, DataRules rules, CheckedRow row, string relationship, Guid otherId, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken) =>
+    public Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<ScopeAnswer>>([.. scopes.Select(_ => ScopeAnswer.Allowed)]);
 
     public void AccessChanged(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names) { }
@@ -503,7 +511,7 @@ internal sealed class FakeFiles : IIncomingFiles
     {
         var id = Guid.CreateVersion7();
         Stored[id] = file.Name;
-        return Task.FromResult(new StoredFile(id, file.Name, [1]));
+        return Task.FromResult(new StoredFile(id, file.Name, [1], 1));
     }
 
     public void Attach(UnitOfWork work, Guid fileId, Guid jobId) => work.OnCommitted(() => Attached.Enqueue((fileId, jobId)));
@@ -539,6 +547,8 @@ internal sealed class LabJournal(ConcurrentQueue<(string Work, string? Outcome, 
     public void Completed(CallState call, int? status, string? code, Exception? error) => entries.Enqueue((call.Name, code, error));
 
     public void Refused(SiteRuntime? site, string reference, RefusalReason reason, string? detail, System.Net.IPAddress? address, string? caller = null) => throw new NotSupportedException();
+
+    public void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason) => throw new NotSupportedException();
 }
 
 internal sealed class NoLogSwitches : ILogSwitches

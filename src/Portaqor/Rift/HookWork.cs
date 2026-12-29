@@ -22,6 +22,7 @@ internal sealed partial class HookWork(Registrations registrations, IRedactor re
                OldestVersion = definition.IsDataverse ? 2 : 1,
                Version = EventDefinition.LatestJobVersion,
                Kind = CallKind.Event,
+               FailureDisclosure = definition.FailureDisclosure,
                TimeLimit = definition.TimeLimit,
                RunAsync = (attempt, cancellationToken) => RunAsync(definition, attempt, redactor, dataverse, cancellationToken),
            },

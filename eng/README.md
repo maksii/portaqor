@@ -8,6 +8,24 @@ bash eng/check.sh build licences packages sign    # only the named steps
 
 Logs are in `artifacts/checks`, packages in `artifacts/packages` and `artifacts/signed`, image contents in `artifacts/sbom`.
 
+## Before a push
+
+Install the prerequisites below and put actionlint and ShellCheck on your path. Fetch the remote
+`main` branch. Run `bash eng/verify-push.sh` on a clean commit, passing the remote name if you use
+one other than `origin`. The command runs workflow lint, local analysis of
+[JavaScript and TypeScript](sonar-js/README.md) and [C#](sonar-dotnet.md) changes since the
+merge base, then `bash eng/check.sh --release`. On macOS the hook also runs the built client
+in native Safari. Enable Safari WebDriver on the Mac before the first run with
+`sudo safaridriver --enable`. To repeat just that check, run `npm run test:safari`
+from `src/client` after building the client. A missing required tool
+or a failed step stops the push. These checks build and test local artifacts without publishing them.
+
+The hook accepts one successful run in this worktree for the same commit and merge base for 15 minutes.
+Otherwise it runs the checks itself. A push of several refs at the same commit runs them once.
+Local analysis uses public analyzer packages and needs no server token. GitHub still runs Windows,
+Safari, dependency review, CodeQL and the configured SonarQube quality gate, including coverage and
+duplication. Review those results before merging.
+
 ## What you need
 
 Use Docker with Compose, Node.js 26.13.1 or later in the 26.x line, the .NET SDK of `global.json`, Git and OpenSSL.
@@ -57,9 +75,11 @@ stays in Docker and the client archive in `.portaqor/baseline`. To use another c
 `PORTAQOR_BASELINE` to its absolute path for both installation and tests. A missing download or
 checksum mismatch fails the check. If a cached archive is corrupt, remove that archive and run the installer again.
 
-The test starts two 1.0.0 hosts with schema 0003, applies migrations 0004 through 0012 under load, replaces
+The test starts two 1.0.0 hosts with schema 0003, applies all later migrations under load, replaces
 one host at a time and rolls both back on the upgraded schema. A second test runs the released client
 against the new hosts. The release files stay separate from the current build.
+The worker group also tests the 1.1.1 schema (0012) with existing jobs, shared state and completed
+request keys. It runs the older insert statements again after upgrading to check a mixed deployment.
 
 ## macOS
 
@@ -116,9 +136,42 @@ Logs for each step are in `artifacts/checks/logs`.
 | `image` | An image fails its contents, licence, vulnerability or signing check |
 | `leaks` | A log or output of the run holds a token, a secret or an invented person's name |
 
-On GitHub, `checks.yml` runs the steps in four groups. Add a new step to one group. Require the job `checks` for your branch.
+On GitHub, `checks.yml` runs the steps in eight groups. The worker stress tests run on a separate machine from file and webhook tests.
+The Windows job also runs the development tool against an installed PostgreSQL server. Add a new step to one group. Require the job `checks` for your branch.
 
 The long tests run only when named: `bash eng/check.sh build outages-long` or `bash eng/check.sh build live-long`.
+
+## Repository protection
+
+Require a pull request on `main`, including for administrators. Require an up-to-date branch,
+resolved conversations, linear history and the GitHub Actions checks `checks`, `PR title` and
+`Security gate`. Use the PR title and body when squashing. Block changes and deletion of
+existing `v*` tags. Require full commit pins for external actions.
+
+The [security workflow](../.github/workflows/security.yml) compares dependencies on pull requests
+and runs extended CodeQL queries for Actions, C# and JavaScript/TypeScript on every PR, main push
+and weekly schedule. The separate GitHub code scanning rule blocks missing analysis, errors
+and high or critical security alerts on changed code. The existing package audits still check
+the entire dependency tree. Dependabot groups weekly updates by ecosystem.
+
+### SonarQube
+
+Bind the private `portaqor` project to this repository with the SonarQube GitHub App. Set
+`SONAR_HOST_URL` and a project analysis token in `SONAR_TOKEN`. Use the extended C# and Azure
+Resource Manager profiles and the shared JavaScript and TypeScript profiles. Analyze `main`
+before comparing pull requests. The new-code gate requires no new issues, all hotspots reviewed,
+at most 3% duplication and at least 50% coverage.
+
+The [analysis job](../.github/workflows/sonarqube.yml) runs SonarScanner for .NET around a fresh
+solution build. The test projects and their fixture hosts count as tests. The published testing
+library counts as product code. The job imports .NET unit and test kit coverage as XML and browser client
+unit coverage as LCOV. Integration and browser journeys run separately. Fork and Dependabot
+pull requests run the checks that need no SonarQube credentials.
+
+The runner imports the Roslyn analyzers from the authenticated SonarQube plugin API.
+When upgrading the server plugins, verify the version and both archive checksums in
+[`eng/sonar-analyzers.sh`](sonar-analyzers.sh). After a scanner upgrade, check that the scanner
+uses that cache and the analysis logs show both XML reports and the LCOV report.
 
 ## A release
 
@@ -146,7 +199,8 @@ keeps the latest stable release and publishes the candidate's documentation.
 Once per repository:
 
 - Under **Pages**, choose **GitHub Actions**; in the environment `github-pages`, allow tags `v*`.
-- Set the secret `PORTAQOR_PRIVATE_NAMES`.
+- Run the private-name check locally with the private list or companion before a release.
+  Without a list, hosted checks explicitly declare that part unavailable.
 - Enable **Private vulnerability reporting**.
 - After the first release, make the `ghcr.io` package public.
 
@@ -181,7 +235,9 @@ Set up trusted publishing once per repository.
 1. Limit the GitHub environment `registries` to the `main` branch. Set its variable `NUGET_USER`
    to the NuGet.org username that owns the publishing policy.
 2. In [NuGet.org trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing),
-   select the package owner and allow publishing `Portaqor` and `Portaqor.Admin`.
+   select the package owner and **Push new packages and package versions**. Enter `Portaqor`,
+   `Portaqor.Admin`, `Portaqor.Testing` and `Portaqor.Tool` as separate exact IDs. Add any new ID
+   before tagging its first release and check both archives in `publish.yml`.
 3. For [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), configure
    the unscoped package `portaqor` for GitHub Actions and allow direct publishing.
 4. On both registries use the GitHub owner and repository of this project, workflow filename

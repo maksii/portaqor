@@ -8,6 +8,30 @@ namespace Portaqor.Tests.Storage;
 public sealed partial class MigrationTests
 {
     [Fact]
+    public void The_build_embeds_every_migration_under_its_stable_name()
+    {
+        var files = Directory.EnumerateFiles(Repository.PathOf("src", "Portaqor", "Storage", "Migrations"), "*.sql")
+            .Select(path => "Portaqor.Storage.Migrations." + Path.GetFileName(path));
+        var resources = typeof(Migration).Assembly.GetManifestResourceNames().Where(name => name.EndsWith(".sql", StringComparison.Ordinal));
+        Assert.Equal(files.Order(StringComparer.Ordinal), resources.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Reading_no_resources_names_the_missing_files()
+    {
+        var read = Assert.Throws<InvalidOperationException>(() => Migration.Read([]));
+        Assert.Contains("Portaqor.Storage.Migrations.", read.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Missing_migrations_are_reported_before_opening_a_database()
+    {
+        var migrator = new Migrator(null!, TimeProvider.System);
+        var run = await Assert.ThrowsAsync<InvalidOperationException>(() => migrator.RunAsync([], null, _ => { }, TestContext.Current.CancellationToken));
+        Assert.Contains("Portaqor.Storage.Migrations.", run.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Every_file_only_adds()
     {
         Assert.NotEmpty(Migration.All);
@@ -39,6 +63,60 @@ public sealed partial class MigrationTests
             ("0010_notification_lookup.sql", "F27CC83087CB23389EAE1505A7BB46A38730F7B0AFEBF4B3A031176A7175CE4D"),
             ("0011_notification_receipt_contact.sql", "CB0D6A2AB943FA3AEB47ED961009249E351E7DD2444E7E128D6F5F495F36232E"),
             ("0012_notifications_by_audience.sql", "B8D14FE5D20624D0576670573B62ECD8BA6800C78EAEE6B223D91AFDF0C0A9D1"),
+            // v1.1.2
+            ("0013_staff_page.sql", "CCF4976877F940BCBBD41F3E7AA3D82E55DE73FF41A779371482E51EECF3B7F6"),
+            ("0014_job_site.sql", "D8AF8AEF39DD4FBD2F00AC6CBEB7720DF759CF39F7FB7ECC4AE97E8F9E943B18"),
+            ("0015_audit_entry_site.sql", "652C9F284EB188DFE27E9A4BE2D147D07D17D03DAB8539AC9D42FBCA029CD168"),
+            ("0016_request_problem_site.sql", "A8A710B53EBDEB4F4E98B29606B12BFDE6ED368E73119A9D0B2AA58C4CB53FD3"),
+            ("0017_job_record.sql", "E62334D4CA4EB1A5BBDAB1D3665A57003F2AC24E0E3EFD125F25929DD0CC93C0"),
+            ("0018_audit_entry_record.sql", "0C2443523BC9092ABCD16817692C3085E141579CCF117C5844210F8301224374"),
+            ("0019_request_problem_record.sql", "2150CD639AC8A07975A2BE198FC6D9CC14B3ACDB02CDEF53B8080D7EE6E160C5"),
+            ("0020_job_created.sql", "A3D826BAB4D31079FA7B57A3D2FFF4CF98918FB0EAFE12948552745E3755EACE"),
+            ("0021_audit_entry_staff.sql", "A969FA4DBF071715BF5121C62ECD4E9D39A5A9AF480D00E6D674C6C3DF9C4706"),
+            ("0022_webhook_delivery_site.sql", "00123A669C34BA04FBC15911DB6ABDCD04BBD094BAE50C509BE6114D3F8450FA"),
+            ("0023_job_single.sql", "FCE0F857F23E473F3961002F84AF350645AE5125E7EFD2C5E05EC1313B3D76C3"),
+            ("0024_job_single_index.sql", "CD44D42793AC65F3E4B1672790DB5CC3D8E6EDE14BC2CEA62A4E761EC8699931"),
+            ("0025_job_wait_continue.sql", "3A6D985EAEC447B033622C5F62ADD913C125877D020440702CFEF3A49A4C6A3D"),
+            ("0026_created_row.sql", "8208CE0CC4284A84F7EF42A242C1CA2A5B2BCC6F4A4BBF5E645A8BE7BBF57847"),
+            ("0027_created_row_job_index.sql", "FC0F1B81B57D579FDFFBF3B195D4C0E1C04B5915BAC4CBBB9C3A4BB5E808DA73"),
+            ("0028_job_mixed_hosts.sql", "B3614E34665D9BEB747F9A7A041ED3EE7AFF867B842741955A798A698B12BB37"),
+            ("0029_job_wait_continue_index.sql", "821F564C70955B5527D8BBF2F4FD21BE731FC38B105664B03E95CAC10CCB5514"),
+            ("0030_job_unchecked_index.sql", "18B9B31FBF427BA49BD13A67F7F2E7CFF004E41B3362441B5BE5F4F950E6901A"),
+            ("0031_job_discard_index.sql", "952C4555B5ACE87EC4DB8F5917B3DB56945579500E125F70B855D5F253FA3F88"),
+            ("0032_job_end.sql", "BD1BE0F1B73FDD5DDD3893949E9CC42756AE877356F31CEF593806B884A463D1"),
+            ("0033_job_ends_index.sql", "2C971CDF71CD74F17EBB8C4281024343526C092D097E317F93A70B7DE7ACC41D"),
+            ("0034_exclusive_lock.sql", "3EC249951E30CA8504AEDA23B84103F658CCE4CCDC6379F3106770BC6BC242BB"),
+            ("0035_job_lock_unchecked.sql", "80CDB260176E7F962B35866C2D9DC457FB3818722887666EE747723BB31224C4"),
+            ("0036_job_cancel_closed.sql", "B55F968BB2FB56D7D861CF0C28FB7163CAAEEF62BC4F26A56556454D6F34CA51"),
+            ("0037_live_presence_detail.sql", "FC04B6AC9B0BFF19F21706F5EB512EE2CC1E328F62E4A8AE08D613F82D487433"),
+            ("0038_live_presence_detail_index.sql", "E8DAED285B88D723ECE431BA7805478B483450C5A92224762F761F954659A321"),
+            ("0039_job_shown.sql", "495C36CE62455331B38CB55B52E1A18558C4DCC40655269F25ACFB602A89856A"),
+            ("0040_job_shown_index.sql", "212C37801C7FFCB6609090041BA45F0FBCAA77EEAEE60B042635AF1276F926C0"),
+            ("0041_state_address.sql", "561CF75490D026301E77E231662A9F92F441D0D74804C0E2C75AFB4F42BE00B7"),
+            ("0042_private_state.sql", "6F0DECF741510F58D5862E1F154C31C74B48C1B8D01624539F74B8D2DF244056"),
+            ("0043_message_withdrawal.sql", "8FDCE2F5B306143F303A06D8CDF08809B690053185A97C10E8E50D263D34F897"),
+            ("0044_conversation.sql", "52166AA25968B949CA547D3719F694916BE3028D4F44D33F284AD5AC4303DCE3"),
+            ("0045_host_retention.sql", "6C035774FF28AF8893310CB82996FCDEB6F2BC5D9D54BFA78FCC1A1DA0571E88"),
+            ("0046_event_message_id.sql", "A387AD9138386870BCF47F9DFF3E341AFAF245FC0EBE94A15C922B1481C7644D"),
+            ("0047_event_expires_at.sql", "8F55C08559D93457AABC8E78250A20123580797D53D238AC8394214A58135D9C"),
+            ("0048_notification_message_id.sql", "E14965DD594F520303D7B572BCEDE7DDCECE8CFC904E9F25C3C8A6B27AF98370"),
+            ("0049_notification_expires_at.sql", "DB6EFB1C4214AAED9758340B4FAFEB208D6910FDA37CE59B846BD2A6B77578F2"),
+            ("0050_conversation_revision.sql", "235A2351694135CE471249D1B5B4625BCBEB459D5B759E1E31E11B04B9E2AEB3"),
+            ("0051_live_presence_visit.sql", "081AC9F29F0EEADD3088F751245EDE78F6849D47038E2DB172FD1DE79A34A06F"),
+            ("0052_request_problem_operation.sql", "6E91D36B7E294F02C93B52AD020DCDA5F85DCC36C97B11E687CE46A1F16023A8"),
+            ("0053_incoming_event_reference.sql", "F6E5CD3C35EA6F3EA5D49D8E87176B8DF98E374BA10DC915CDE33BD3C089E19B"),
+            ("0054_request_result.sql", "DD0696FD31304ABB4A360B23EF37FBA1692DE7AF4B15CE054E719A5DA37CB30A"),
+            ("0055_request_result_index.sql", "CE80C2E9BF405E0F6227F49DA9939D012DC79131267DFBBDD726A18E0681B187"),
+            ("0056_conversation_audience.sql", "DBAFA6A1188C90786BCA0C1CA41790FE52C42495F4BBF0A4B91902410D700F84"),
+            ("0057_exclusive_cleanup.sql", "C455F9148178671A19F94763FBBB3E8615D4D38AA795E7BE2EAEEB877CA92847"),
+            ("0058_conversation_entry.sql", "F65694603E4590CC7408695D218C943D6FA438BCAEEF61D3B9B0E9F9E2DE7B9A"),
+            ("0059_conversation_control.sql", "CAA115BBFE14623E684775B9DA9406C72346F5193C90DD94839F25AE89B74491"),
+            ("0060_conversation_previous.sql", "7E9686BFED17B6376B4F9CFA2E81B8E9D1DED3170E4A63D594AAF51769C6CC7E"),
+            ("0061_conversation_forget.sql", "A9CA03FAB65B8E80CF3CE54B2013CA152D078C2219456A508B7B76862D48741C"),
+            ("0062_conversation_observe.sql", "D6168FF9E94AE37DC5B6FD9D9A5E88C7DECD90B2747E5894E9EB9DC8AF7E6F41"),
+            ("0063_conversation_order.sql", "843D6B540BE206BD33B1961A30EB84881F4D9AC90E34D51503485474E2985728"),
+            ("0064_conversation_deadline.sql", "70EB6BAD354E81510882DC6E89D3A88CBBE84A46FDB17818C62D972DA3EF863E"),
+            ("0065_conversation_available.sql", "0B7A5E0007C78C5BE65E18D408BFBFC76372FCF530F67426F3DA9E461FBB64A2"),
         ];
 
         Assert.Equal(released, Migration.All.Take(released.Length).Select(migration => (migration.Name, Convert.ToHexString(migration.Checksum))));

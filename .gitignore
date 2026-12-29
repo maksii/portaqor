@@ -20,6 +20,8 @@ obj/
 artifacts/
 TestResults/
 coverage/
+.sonarqube/
+.scannerwork/
 node_modules/
 dist/
 BenchmarkDotNet.Artifacts/

@@ -98,6 +98,143 @@ public static partial class Packages
         Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], host).Success();
         Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();
         report.Checked.Add($"A clean ASP.NET Core host installed Portaqor.Admin {version} and registered both packages.");
+        CheckAzureCredentials(source, output, feed, work, version, report);
+        CheckTests(source, output, feed, work, version, report);
+        CheckTool(output, work, version, report);
+    }
+
+    /// <summary>The default host needs no Azure packages. A second host opts in using only its own SDK and the local package feed.</summary>
+    private static void CheckAzureCredentials(string source, string output, string feed, string work, string version, Report report)
+    {
+        var host = Directory.CreateDirectory(Path.Combine(work, "consumer-azure")).FullName;
+        File.Copy(Path.Combine(source, "global.json"), Path.Combine(host, "global.json"));
+        var identity = LockFile.Read(Path.Combine(source, "samples", "Sample.Host", "packages.lock.json")).Single(package => package.Name == "Azure.Identity");
+        File.WriteAllText(Path.Combine(host, "Consumer.csproj"), $"""
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+                <PortaqorAzureCredentials>true</PortaqorAzureCredentials>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Portaqor" Version="[{version}]" />
+                <PackageReference Include="Azure.Identity" Version="[{identity.Version}]" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(host, "Program.cs"), """
+            using Azure.Identity;
+            using Microsoft.AspNetCore.Builder;
+            using Portaqor;
+            var builder = WebApplication.CreateBuilder(args);
+            var identity = new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned);
+            builder.AddPortaqor(p => p.DataverseToken(identity));
+            await using var app = builder.Build();
+            app.MapPortaqor();
+            """);
+        Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache-azure")], host).Success();
+        Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();
+        report.Checked.Add("A clean ASP.NET Core host enabled the credential adapter with its own Azure.Identity reference.");
+    }
+
+    /// <summary>The tool, installed as a developer does it, starts under its short name.</summary>
+    private static void CheckTool(string output, string work, string version, Report report)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(work, "consumer-tool")).FullName;
+        // Nothing else may come from another place, and the package needs nothing else.
+        File.WriteAllText(Path.Combine(folder, "nuget.config"), $"""
+            <configuration>
+              <config><add key="globalPackagesFolder" value="{Path.Combine(work, "cache")}" /></config>
+              <packageSources><clear /><add key="built" value="{output}" /></packageSources>
+            </configuration>
+            """);
+        // The SDK remembers in the home of the user where a tool is. This one is deleted after the check, and the next check would look for it there.
+        var home = new Dictionary<string, string> { ["DOTNET_CLI_HOME"] = Path.Combine(work, "home"), ["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false" };
+        Repo.Run("dotnet", ["new", "tool-manifest"], folder, home).Success();
+        Repo.Run("dotnet", ["tool", "install", "Portaqor.Tool", "--version", version], folder, home).Success();
+        if (!Repo.Run("dotnet", ["portaqor", "dev", "--help"], folder, home).Success().Contains("--dataverse", StringComparison.Ordinal))
+            report.Problems.Add("The installed tool does not answer 'dotnet portaqor dev --help'.");
+        else report.Checked.Add($"A clean folder installed Portaqor.Tool {version} and ran 'dotnet portaqor dev --help'.");
+    }
+
+    /// <summary>
+    /// The tests of an application that knows only the NuGet packages: an operation, a job and a live scope against the fakes. Docker is not in
+    /// their way: with the programs of PostgreSQL installed, they run on those.
+    /// </summary>
+    private static void CheckTests(string source, string output, string feed, string work, string version, Report report)
+    {
+        var tests = Directory.CreateDirectory(Path.Combine(work, "consumer-tests")).FullName;
+        File.Copy(Path.Combine(source, "global.json"), Path.Combine(tests, "global.json"));
+        File.WriteAllText(Path.Combine(tests, "ConsumerTests.csproj"), $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>net11.0</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <Nullable>enable</Nullable>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+              </PropertyGroup>
+              <ItemGroup>
+                <!-- Without it, a restore also takes packages that are part of ASP.NET Core, and the local folder does not have them. -->
+                <FrameworkReference Include="Microsoft.AspNetCore.App" />
+                <PackageReference Include="Portaqor.Testing" Version="[{version}]" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(tests, "Program.cs"), """
+            using Portaqor;
+            using Portaqor.Testing;
+
+            using var late = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var cancel = late.Token;
+            var copies = 0;
+            void Register(PortaqorBuilder p)
+            {
+                p.Operation<Order, None>("order.rename").OnRecord("smp_order", order => order.Id, Privilege.Write).Allow(Rule.Roles("Order Manager")).Writes("smp_name")
+                    .Handle(async (context, order, token) =>
+                    {
+                        await context.Record.UpdateAsync(new { smp_name = order.Name }, token);
+                        await context.Live.ChangedAsync("orders", "all", token);
+                        return None.Value;
+                    });
+                p.Job<Order, Order>("order.copy").WithoutRecord("It copies its input.").Allow(Rule.Roles("Order Manager")).StartableByPages()
+                    .Handle((context, order, token) => context.StepAsync("copy", (_, _) =>
+                    {
+                        Interlocked.Increment(ref copies);
+                        return Task.FromResult(order);
+                    }, token));
+                p.Scope("orders").WithoutRecord("One list for all.").Allow(Rule.Roles("Order Manager"));
+            }
+
+            await using var env = await PortaqorTestHost.StartAsync(Register,
+                new PortaqorTestOptions { Prepare = (dataverse, _) => dataverse.Table("smp_Order", table => { }, name: "smp_Name") }, cancel);
+
+            var page = env.PageClient(env.Dataverse.Contact("Ada Example", role: "Order Manager"));
+            var id = env.Dataverse.Add("smp_order", new { smp_name = "one" });
+            await using var live = await page.FollowAsync("orders", "all", cancel);
+            await page.CallAsync<None>("order.rename", new Order(id, "two"), cancel);
+            await live.NextAsync("changed", cancel);
+            await using var other = await env.StartAnotherAsync(cancel);
+            env.LoseWorkerAfter("copy");
+            var job = await page.StartJobAsync("order.copy", new Order(id, "three"), cancel);
+            var result = await job.ResultAsync<Order>(cancel);
+            env.AssertNotStored("Ada Example");
+            if (copies != 1 || result.Name != "three" || (string?)env.Dataverse.Find("smp_order", id)!["smp_name"] != "two") return 1;
+
+            var answer = AccessAnswer.AllowOnly(id);
+            if (answer.Kind != AccessAnswerKind.AllowOnly || answer.RecordIds.Single() != id || AccessAnswer.Deny("closed").Reason != "closed") return 2;
+            var row = Row.Create("smp_order", id, new Dictionary<string, object?> { ["smp_name"] = "four" });
+            await using var engine = new EngineDouble(Register);
+            var copy = engine.StartJob("order.copy", new Order(row.Id, row.Get<string>("smp_name")!));
+            copy.LoseWorkerAfter("copy");
+            if (await copy.RunAsync(cancel) != JobState.Queued || await copy.RunAsync(cancel) != JobState.Succeeded) return 3;
+            return copies == 2 && copy.Result<Order>()?.Name == "four" ? 0 : 4;
+
+            internal sealed record Order(Guid Id, string Name);
+            """);
+        Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], tests).Success();
+        Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], tests).Success();
+        report.Checked.Add($"A clean test project installed Portaqor.Testing {version} and tested an operation, live updates and worker loss in both the host and the double.");
     }
 
     private static (string Source, string Out, string Commit) BuildOnce(string root, string folder, string repository, string? cleanCommit)
@@ -117,11 +254,13 @@ public static partial class Packages
         }
         var client = Path.Combine(source, "src", "client");
         var clientVersion = (string)JsonNode.Parse(File.ReadAllText(Path.Combine(client, "package.json")))!["version"]!;
-        // NuGet.org and npmjs.com show these two files, and have nothing that their relative links lead to.
+        // NuGet.org and npmjs.com show these files, and have nothing that their relative links lead to.
         foreach (var (folderOfReadme, version) in new[]
         {
             ("", Sbom.Identity(source, Sbom.PackableProjects(source)[0]).Version),
             ("src/Portaqor.Admin", Sbom.Identity(source, "src/Portaqor.Admin/Portaqor.Admin.csproj").Version),
+            ("src/Portaqor.Testing", Sbom.Identity(source, "src/Portaqor.Testing/Portaqor.Testing.csproj").Version),
+            ("src/Portaqor.Tool", Sbom.Identity(source, "src/Portaqor.Tool/Portaqor.Tool.csproj").Version),
             ("src/client", clientVersion),
         })
         {
@@ -228,6 +367,28 @@ public static partial class Packages
     {
         var name = Path.GetFileName(package);
         using var archive = ZipFile.OpenRead(package);
+        CheckContents(archive, name, id, expected, report);
+        using var nuspecStream = (archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"{name} has no nuspec.")).Open();
+        var metadata = XDocument.Load(nuspecStream).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
+        if (id is "Portaqor.Admin" or "Portaqor.Testing")
+        {
+            var required = $"[{expected["metadata"]!["component"]!["version"]}]";
+            var core = metadata.Descendants(metadata.Name.Namespace + "dependency").Where(element => (string?)element.Attribute("id") == "Portaqor");
+            if (!core.Select(element => (string?)element.Attribute("version")).SequenceEqual([required]))
+                report.Problems.Add($"{name} must depend on Portaqor {required} because it uses internal APIs.");
+        }
+        CheckMetadata(archive, name, metadata, commit, report);
+        foreach (var assembly in archive.Entries.Where(entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal)))
+        {
+            using var content = Memory(assembly);
+            using var reader = new PEReader(content);
+            if (!reader.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.Reproducible)) report.Problems.Add($"{name}: {assembly.FullName} was not built to be reproducible.");
+        }
+    }
+
+    private static void CheckContents(ZipArchive archive, string name, string id, JsonNode expected, Report report)
+    {
         var list = archive.GetEntry($"{Manifest}/{id}.cdx.json");
         if (list is null) report.Problems.Add($"{name} holds no list of its contents.");
         else
@@ -238,16 +399,10 @@ public static partial class Packages
             if (!found.SequenceEqual(wanted)) report.Problems.Add($"{name}: the list of contents differs from the lock file. Missing: {string.Join(", ", wanted.Except(found))}. Too many: {string.Join(", ", found.Except(wanted))}.");
             else report.Checked.Add($"{name}: the list of contents names the {found.Count} packages of the lock file and the projects");
         }
-        using var nuspecStream = (archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal))
-            ?? throw new InvalidOperationException($"{name} has no nuspec.")).Open();
-        var metadata = XDocument.Load(nuspecStream).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
-        if (id == "Portaqor.Admin")
-        {
-            var required = $"[{expected["metadata"]!["component"]!["version"]}]";
-            var core = metadata.Descendants(metadata.Name.Namespace + "dependency").Where(element => (string?)element.Attribute("id") == "Portaqor");
-            if (!core.Select(element => (string?)element.Attribute("version")).SequenceEqual([required]))
-                report.Problems.Add($"{name} must depend on Portaqor {required} because it uses internal APIs.");
-        }
+    }
+
+    private static void CheckMetadata(ZipArchive archive, string name, XElement metadata, string commit, Report report)
+    {
         var licence = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "license");
         if (licence?.Value != "MIT") report.Problems.Add($"{name} does not say that its licence is MIT.");
         var repository = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "repository");
@@ -263,12 +418,6 @@ public static partial class Packages
             report.Problems.Add($"{name} needs an HTTPS project link.");
         if (string.IsNullOrWhiteSpace(Field("description")) || string.IsNullOrWhiteSpace(Field("tags")))
             report.Problems.Add($"{name} needs a description and tags.");
-        foreach (var assembly in archive.Entries.Where(entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal)))
-        {
-            using var content = Memory(assembly);
-            using var reader = new PEReader(content);
-            if (!reader.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.Reproducible)) report.Problems.Add($"{name}: {assembly.FullName} was not built to be reproducible.");
-        }
     }
 
     /// <summary>Every source file of every symbol file is inside it, or SourceLink leads to it at the commit that was built.</summary>
@@ -337,7 +486,8 @@ public static partial class Packages
     }
 
     /// <summary>
-    /// The text with each relative link made absolute, to the source on GitHub. An image gets the address of its bytes.
+    /// The text with each relative link made absolute, to the source on GitHub. An image gets the address of its bytes. HTML outside code is taken out,
+    /// because NuGet.org shows it as text.
     /// </summary>
     /// <param name="text">A Markdown file of the repository.</param>
     /// <param name="folder">Its folder from the root of the repository, "" for the root.</param>
@@ -348,7 +498,7 @@ public static partial class Packages
         var name = repository.Replace("git@github.com:", "https://github.com/", StringComparison.Ordinal).TrimEnd('/');
         if (name.EndsWith(".git", StringComparison.Ordinal)) name = name[..^4];
         name = new Uri(name).AbsolutePath.Trim('/');
-        return Links(text, (target, isImage) =>
+        return Links(WithoutHtml(text), (target, isImage) =>
         {
             // "Uri" resolves "../" as a browser does.
             var path = new Uri(new Uri($"https://root/{(folder.Length == 0 ? "" : folder + "/")}"), target);
@@ -374,33 +524,75 @@ public static partial class Packages
         var links = RelativeLinks(text);
         if (links.Count > 0) report.Problems.Add($"{package}: its README has relative links, which its page cannot follow: {string.Join(", ", links)}.");
         else report.Checked.Add($"{package}: every link of its README is absolute");
+        var html = Html(text);
+        if (html.Count > 0) report.Problems.Add($"{package}: its README has HTML, which NuGet.org shows as text: {string.Join(", ", html)}.");
+        else report.Checked.Add($"{package}: its README has no HTML outside code");
     }
 
-    /// <summary>Gives every relative link outside code to <paramref name="change"/>, with whether it is shown as an image.</summary>
-    private static string Links(string text, Func<string, bool, string> change)
+    /// <summary>The HTML of a Markdown file outside code.</summary>
+    public static IReadOnlyList<string> Html(string text)
     {
-        var fenced = false;
+        var found = new List<string>();
+        OutsideCode(text, HtmlStart(), match =>
+        {
+            found.Add(match.Value.Trim());
+            return match.Value;
+        });
+        return found;
+    }
+
+    /// <summary>The words between two tags stay. An image goes with the space behind it, so that a heading does not begin with one.</summary>
+    private static string WithoutHtml(string text) => OutsideCode(text, HtmlTag(), match => match.Value.StartsWith("<br", StringComparison.OrdinalIgnoreCase) ? " " : "");
+
+    /// <summary>Gives every relative link outside code to <paramref name="change"/>, with whether it is shown as an image.</summary>
+    private static string Links(string text, Func<string, bool, string> change) => OutsideCode(text, Link(), match =>
+    {
+        var target = match.Groups["target"];
+        if (target.Value.StartsWith('#') || Uri.TryCreate(target.Value, UriKind.Absolute, out var absolute) && !absolute.IsFile) return match.Value;
+        var isImage = match.Groups["image"].Success || match.Value.StartsWith("src=", StringComparison.Ordinal);
+        return string.Concat(match.Value.AsSpan(0, target.Index - match.Index), change(target.Value, isImage), match.Value.AsSpan(target.Index - match.Index + target.Length));
+    });
+
+    private static string OutsideCode(string text, Regex pattern, Func<Match, string> change)
+    {
+        string? fence = null;
         var lines = text.Split('\n');
         for (var line = 0; line < lines.Length; line++)
         {
-            if (lines[line].TrimStart().StartsWith("```", StringComparison.Ordinal)) fenced = !fenced;
-            else if (!fenced)
-                lines[line] = Link().Replace(lines[line], match =>
-                {
-                    var target = match.Groups["target"];
-                    // Between backticks it is an example, not a link.
-                    if (lines[line].AsSpan(0, match.Index).Count('`') % 2 == 1) return match.Value;
-                    if (target.Value.StartsWith('#') || Uri.TryCreate(target.Value, UriKind.Absolute, out var absolute) && !absolute.IsFile) return match.Value;
-                    var isImage = match.Groups["image"].Success || match.Value.StartsWith("src=", StringComparison.Ordinal);
-                    return string.Concat(match.Value.AsSpan(0, target.Index - match.Index), change(target.Value, isImage), match.Value.AsSpan(target.Index - match.Index + target.Length));
-                });
+            var start = lines[line].TrimStart();
+            if (fence is not null)
+            {
+                if (start.StartsWith(fence, StringComparison.Ordinal)) fence = null;
+                continue;
+            }
+
+            fence = OpeningFence(start);
+            if (fence is null)
+                // Between backticks it is an example.
+                lines[line] = pattern.Replace(lines[line], match => lines[line].AsSpan(0, match.Index).Count('`') % 2 == 1 ? match.Value : change(match));
         }
         return string.Join('\n', lines);
+    }
+
+    private static string? OpeningFence(string start)
+    {
+        if (start.StartsWith("```", StringComparison.Ordinal)) return "```";
+        return start.StartsWith("~~~", StringComparison.Ordinal) ? "~~~" : null;
     }
 
     // Inline links and images, a definition of a reference, and the two HTML attributes.
     [GeneratedRegex("""(?:(?<image>!)?\[[^\]]*\]\(|^\s*\[[^\]]+\]:\s+|(?:src|href)=")(?<target>[^)\s"]+)""")]
     private static partial Regex Link();
+
+    private const string Elements = "a|abbr|b|blockquote|br|center|code|dd|del|details|div|dl|dt|em|figcaption|figure|font|h[1-6]|hr|i|img|ins|kbd|li|ol|p|picture|pre|q|s|samp|small|source|span|strike|strong|sub|summary|sup|svg|table|tbody|td|tfoot|th|thead|tr|tt|u|ul|var|video";
+
+    // A whole tag or comment of one line. An address between angle brackets is Markdown, and List<T> is neither.
+    [GeneratedRegex("<img\\s(?:[^>\"]|\"[^\"]*\")*> ?|<!--.*?-->|</?(?:" + Elements + ")(?:\\s(?:[^>\"]|\"[^\"]*\")*)?/?>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlTag();
+
+    // Also one that goes on in the next line.
+    [GeneratedRegex("<!--.*|</?(?:" + Elements + ")(?:[\\s/>].*|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlStart();
 
     private static string Text(Stream stream)
     {

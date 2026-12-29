@@ -15,9 +15,15 @@ internal interface IStartupCheck
     /// </summary>
     int Order { get; }
 
+    /// <summary>Null uses the common 30 seconds.</summary>
+    TimeSpan? TimeLimit => null;
+
+    /// <summary>For messages and notices.</summary>
+    string Name => GetType().Name;
+
     /// <summary>
     /// Reports what it finds. After <see cref="StartupReport.Waiting"/> it is called again every few seconds until it no longer reports it.
-    /// <see cref="ErrorCode.Unavailable"/> and no answer within 30 seconds count as waiting, every other exception as an error.
+    /// <see cref="ErrorCode.Unavailable"/> and no answer within the time limit count as waiting, every other exception as an error.
     /// </summary>
     Task CheckAsync(StartupReport report, CancellationToken cancellationToken);
 }
@@ -41,11 +47,15 @@ internal sealed class StartupReport
     private readonly Lock _lock = new();
     private readonly List<string> _errors = [];
     private readonly List<string> _warnings = [];
+    private readonly List<string> _known = [];
     private readonly List<string> _waiting = [];
 
     public IReadOnlyList<string> Errors => Copy(_errors);
 
     public IReadOnlyList<string> Warnings => Copy(_warnings);
+
+    /// <summary>Warnings that have a notice of their own.</summary>
+    public IReadOnlyList<string> Known => Copy(_known);
 
     public IReadOnlyList<string> WaitingFor => Copy(_waiting);
 
@@ -56,6 +66,12 @@ internal sealed class StartupReport
 
     /// <summary>Something that people should see. It goes to <see cref="Notices"/>.</summary>
     public void Warning(string message) => Add(_warnings, message);
+
+    /// <summary>
+    /// Like <see cref="Warning"/>, for what the check has already put into <see cref="Notices"/>. That notice ends with the problem; one of the
+    /// start would stay until the next start.
+    /// </summary>
+    public void KnownWarning(string message) => Add(_known, message);
 
     /// <summary>Something outside cannot be reached yet, so it could not be checked.</summary>
     public void Waiting(string message) => Add(_waiting, message);

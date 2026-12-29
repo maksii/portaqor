@@ -15,10 +15,32 @@ internal static class EngineSql
     /// </summary>
     public const string Lock = "SELECT pg_advisory_xact_lock(1347375700, 2)";
 
+    // A long queue can wait for the same few locks. Let PostgreSQL hash the held keys once instead of looking them up for every
+    // job. The sets must fit in memory even in a small database. When many jobs hold locks (also while waiting for input), use
+    // the primary key instead. Both paths let a job resume with its own lock. Jobs without locks need neither.
+    private const string LockLimit = "256";
+
+    private const string Held = $"""
+        held AS MATERIALIZED (
+            SELECT environment, key_hash, job_id FROM portaqor.exclusive_lock
+             WHERE until IS NULL OR until >= statement_timestamp() LIMIT {LockLimit}
+        )
+        """;
+
+    private const string LockAvailable = $"""
+        (j.lock_hash IS NULL OR CASE WHEN (SELECT count(*) FROM held) = {LockLimit} THEN NOT EXISTS (
+            SELECT 1 FROM portaqor.exclusive_lock x
+             WHERE x.environment = j.environment AND x.key_hash = j.lock_hash AND x.job_id IS DISTINCT FROM j.id
+               AND (x.until IS NULL OR x.until >= statement_timestamp()))
+         ELSE (j.environment, j.lock_hash) NOT IN (SELECT environment, key_hash FROM held)
+           OR (j.environment, j.lock_hash, j.id) IN (SELECT environment, key_hash, job_id FROM held WHERE job_id IS NOT NULL)
+         END)
+        """;
+
     /// <summary>
     /// $1 free slots, $2 instance, $3 environments, $4 sites, $5 most running for each site, $6 types, $7 lowest and $8 highest version, $9 most running
     /// for each site and type, $10 most running for a contact, $11 most running public jobs of a site, $12 lease, $13 most running for systems,
-    /// $14 most running for one source, $15 most running for systems on one site.
+    /// $14 most running for one source, $15 most running for systems on one site, $16 end-work attempt limits by type for the first claim.
     /// </summary>
     /// <remarks>
     /// <c>lane</c> jumps through the index of the queue, one step for each site, public or not, type and version. So neither thousands of waiting jobs of one
@@ -33,9 +55,14 @@ internal static class EngineSql
     /// ranks is the kind that did not start last. <c>job_turn</c> keeps that in a second row, whose name with a colon no site can have: it has the
     /// time of the last claim that took only work of systems.
     /// </para>
+    /// <para>
+    /// Of the candidates for one free lock of <c>Exclusive</c>, only the oldest takes part in the turn between sites. PostgreSQL may update the
+    /// chosen rows in any order. The trigger <c>job_lock</c> still decides if an operation takes the lock during the claim.
+    /// </para>
     /// </remarks>
     public const string Claim = $"""
         WITH RECURSIVE
+        {Held},
         known_site AS (
             SELECT * FROM unnest($3::text[], $4::text[], $5::int[]) AS s (environment, site, site_max)
         ),
@@ -97,18 +124,21 @@ internal static class EngineSql
             SELECT least($1, ceil($1::numeric / greatest(1, count(DISTINCT (environment, site)))) + 1)::int AS n FROM open_lane
         ),
         candidate AS (
-            SELECT o.environment, o.site, o.is_public, o.job_type, o.site_max, o.type_max, o.site_n, o.public_n, o.type_n,
+            SELECT DISTINCT ON (o.environment, c.lock_hash, CASE WHEN c.lock_hash IS NULL THEN c.id END)
+                   o.environment, o.site, o.is_public, o.job_type, o.site_max, o.type_max, o.site_n, o.public_n, o.type_n,
                    o.source, o.source_n, o.class_n, c.*
               FROM open_lane o CROSS JOIN LATERAL (
-                SELECT j.id, j.run_after, j.contact_id
+                SELECT j.id, j.run_after, j.contact_id, j.lock_hash
                   FROM portaqor.job j
                  WHERE j.state = 'queued'
                    AND j.environment = o.environment AND j.site = o.site AND j.is_public = o.is_public
                    AND j.job_type = o.job_type AND j.job_version = o.job_version
                    AND j.run_after <= statement_timestamp()
                    AND (j.contact_id IS NULL OR j.contact_id <> ALL (o.full_contacts))
+                   AND {LockAvailable}
                  ORDER BY j.run_after, j.id
                  LIMIT (SELECT n FROM take)) c
+             ORDER BY o.environment, c.lock_hash, CASE WHEN c.lock_hash IS NULL THEN c.id END, c.run_after, c.id
         ),
         ranked AS (
             SELECT c.*,
@@ -164,6 +194,8 @@ internal static class EngineSql
         claimed AS (
             UPDATE portaqor.job j
                SET state = 'running', attempt = j.attempt + 1, worker_id = $2,
+                   max_failures = CASE WHEN j.ends IS NOT NULL AND j.attempt = 0 THEN coalesce(($16::jsonb ->> j.job_type)::int, j.max_failures)
+                                       ELSE j.max_failures END,
                    lease_until = clock_timestamp() + $12,
                    started_at = coalesce(j.started_at, clock_timestamp()), revision = j.revision + 1
               FROM locked l
@@ -185,7 +217,7 @@ internal static class EngineSql
         told AS (
             INSERT INTO portaqor.event (environment, site, topic, kind, subject, revision, contact_id, payload)
             SELECT environment, site, environment || '/' || site || '/job/' || id, 'job', id::text, revision, contact_id,
-                   jsonb_build_object('state', state, 'percent', percent, 'step', step)
+                   {JobSql.Payload}
               FROM claimed
         )
         SELECT {ClaimedJob.Columns} FROM claimed
@@ -193,19 +225,25 @@ internal static class EngineSql
 
     /// <summary>
     /// While the deployment is paused: only what staff released, oldest first, without limits. $1 free slots, $2 instance, $3 types, $4 lowest and $5 highest
-    /// version, $6 lease.
+    /// version, $6 lease, $7 end-work attempt limits by type for the first claim.
     /// </summary>
     public const string ClaimPaused = $"""
-        WITH locked AS (
-            SELECT j.id FROM portaqor.job j
+        WITH {Held}, ready AS (
+            SELECT j.id, j.environment, j.lock_hash, j.run_after FROM portaqor.job j
               JOIN unnest($3::text[], $4::int[], $5::int[]) AS t (job_type, min_version, max_version)
                 ON t.job_type = j.job_type AND j.job_version BETWEEN t.min_version AND t.max_version
              WHERE j.state = 'queued' AND j.released AND j.run_after <= statement_timestamp()
+               AND {LockAvailable}
              ORDER BY j.run_after, j.id LIMIT $1
                FOR NO KEY UPDATE OF j SKIP LOCKED
+        ), locked AS (
+            SELECT DISTINCT ON (environment, lock_hash, CASE WHEN lock_hash IS NULL THEN id END) id FROM ready
+             ORDER BY environment, lock_hash, CASE WHEN lock_hash IS NULL THEN id END, run_after, id
         ), claimed AS (
             UPDATE portaqor.job j
                SET state = 'running', attempt = j.attempt + 1, worker_id = $2,
+                   max_failures = CASE WHEN j.ends IS NOT NULL AND j.attempt = 0 THEN coalesce(($7::jsonb ->> j.job_type)::int, j.max_failures)
+                                       ELSE j.max_failures END,
                    lease_until = clock_timestamp() + $6,
                    started_at = coalesce(j.started_at, clock_timestamp()), revision = j.revision + 1
               FROM locked l
@@ -217,7 +255,7 @@ internal static class EngineSql
         ), told AS (
             INSERT INTO portaqor.event (environment, site, topic, kind, subject, revision, contact_id, payload)
             SELECT environment, site, environment || '/' || site || '/job/' || id, 'job', id::text, revision, contact_id,
-                   jsonb_build_object('state', state, 'percent', percent, 'step', step)
+                   {JobSql.Payload}
               FROM claimed
         )
         SELECT {ClaimedJob.Columns} FROM claimed
@@ -268,7 +306,7 @@ internal static class EngineSql
               FROM lost
              WHERE t.id = lost.id
          RETURNING t.id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, revision, attempt, worker_id
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt, worker_id
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'worker_lost', attempt, jsonb_build_object('worker', worker_id, 'next', state) FROM j
@@ -282,7 +320,34 @@ internal static class EngineSql
         SELECT {EndedJob.Columns} FROM j WHERE state <> 'queued'
         """;
 
-    /// <summary>Jobs whose input did not come in time. $1 paused. Returns them.</summary>
+    /// <summary>
+    /// Jobs that go on without the input that did not come in time. $1 paused. Returns them. The stored answer "nobody" makes every later attempt take
+    /// the same way. A job keeps its place at the front of the queue, as with an input.
+    /// </summary>
+    public const string ContinueWaits = $"""
+        WITH late AS (
+            SELECT id, wait_name AS waited, wait_continue AS wait FROM portaqor.job
+             WHERE state = 'waiting' AND wait_deadline = 'infinity' AND wait_continue_at < statement_timestamp() AND (NOT $1::boolean OR released)
+             ORDER BY wait_continue_at LIMIT 200
+               FOR NO KEY UPDATE SKIP LOCKED
+        ), j AS (
+            UPDATE portaqor.job t
+               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, wait_continue_at = NULL, revision = revision + 1
+              FROM late
+             WHERE t.id = late.id
+         RETURNING t.id, environment, site, job_type, contact_id, state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt, waited, wait
+        ), nobody AS (
+            INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT id, waited, 'null', 'deadline', wait FROM j
+                ON CONFLICT DO NOTHING
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail) SELECT id, 'no_input', attempt, jsonb_build_object('input', waited) FROM j
+        ), told AS (
+            {JobSql.Event}
+        )
+        SELECT id FROM j
+        """;
+
+    /// <summary>Jobs that fail because their input did not come in time. $1 paused. Returns them.</summary>
     public const string SweepWaits = $"""
         WITH late AS (
             SELECT id FROM portaqor.job
@@ -296,7 +361,7 @@ internal static class EngineSql
               FROM late
              WHERE t.id = late.id
          RETURNING t.id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, revision, attempt
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'failed', attempt, jsonb_build_object('reason', 'input_deadline') FROM j
@@ -310,14 +375,17 @@ internal static class EngineSql
         SELECT {EndedJob.Columns} FROM j
         """;
 
-    /// <summary>Jobs of a type or version that no living instance can run.</summary>
+    /// <summary>
+    /// Jobs of a type or version that no living instance can run. Compare the supported versions once per group,
+    /// even if a large backlog has built up before a worker can take over.
+    /// </summary>
     public const string NobodyKnows = """
-        SELECT j.environment, j.site, j.job_type, j.job_version, count(*) AS jobs, min(j.created_at) AS oldest
-          FROM portaqor.job j
-         WHERE j.state = 'queued'
-           AND NOT EXISTS (SELECT 1 FROM portaqor.instance i
+        SELECT j.environment, j.site, j.job_type, j.job_version, j.jobs, j.oldest
+          FROM (SELECT environment, site, job_type, job_version, count(*) AS jobs, min(created_at) AS oldest
+                  FROM portaqor.job WHERE state = 'queued' GROUP BY 1, 2, 3, 4) j
+         WHERE NOT EXISTS (SELECT 1 FROM portaqor.instance i
                             WHERE i.stopped_at IS NULL AND i.seen_at > now() - interval '1 minute'
                               AND (j.job_type || ':' || j.job_version) = ANY (i.job_types))
-         GROUP BY 1, 2, 3, 4
+         ORDER BY 1, 2, 3, 4
         """;
 }

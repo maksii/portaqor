@@ -14,6 +14,9 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
     /// <summary>An evaluator that allows more rows is refused.</summary>
     public const int MostIds = 500;
 
+    // Without it Task.Run reports a missing task as cancelled, which looks like an answer that comes too late.
+    private static readonly Task<AccessAnswer> NoTask = Task.FromResult<AccessAnswer>(null!);
+
     private readonly TimeSpan _limit = settings.Limits.Evaluator;
 
     /// <remarks><c>key</c>: Primary key of the table in question.</remarks>
@@ -30,10 +33,10 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
                     ? new QuestionTarget(ScopeKey: question.ScopeKey, Input: question.Input)
                     : new QuestionTarget(question.Table, question.Privileges, question.RecordId, question.Parent, Input: question.Input,
                         Changes: question.Changes?.ToDictionary(entry => entry.Key, entry => WriteRules.CopyValue(entry.Value), StringComparer.Ordinal));
-                var asked = new AccessQuestion(question.Call, target, advice, question.Caller.RoleNames);
+                var asked = new AccessQuestion(question.Call, target, advice, question.Caller);
                 // On a thread of its own: code that blocks before its first await would otherwise hold the time limit too.
                 var token = both.Token;
-                var running = Task.Run(() => rule.Create(question.Call.Services).EvaluateAsync(asked, token), token);
+                var running = Task.Run(() => rule.Create(question.Call.Services).EvaluateAsync(asked, token) ?? NoTask, token);
                 _ = running.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                 var result = await running.WaitAsync(token);
                 answer = result?.Kind is AccessAnswerKind.FollowRule && advice is not null
@@ -42,9 +45,17 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
-                var isLate = limit.IsCancellationRequested;
-                if (exception is PortaqorException { Code: ErrorCode.Unavailable or ErrorCode.Limited } outage) question.Evaluations.Outage = outage;
-                LogFailed(logger, name, isLate ? $"no answer within {_limit.TotalSeconds:0.###} s" : redactor.Describe(exception));
+                var isOurLimit = limit.IsCancellationRequested;
+                // Also a time limit of its own that ran out.
+                var isLate = isOurLimit || exception is TimeoutException or OperationCanceledException;
+                // No answer is not a refusal: nothing is allowed, but the caller may ask again and an open scope stays until somebody can tell.
+                question.Evaluations.Outage = exception switch
+                {
+                    PortaqorException { Code: ErrorCode.Unavailable or ErrorCode.Limited } outage => outage,
+                    _ when isLate => new PortaqorException(ErrorCode.Unavailable, $"{name} did not answer in time.", exception),
+                    _ => question.Evaluations.Outage,
+                };
+                LogFailed(logger, name, isOurLimit ? $"no answer within {_limit.TotalSeconds:0.###} s" : redactor.Describe(exception));
                 answer = Refuse(isLate ? $"{name} did not answer in time." : $"{name} failed.");
             }
         }
@@ -80,6 +91,6 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "The evaluator {Evaluator} counts as refused: {Reason}")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "The evaluator {Evaluator} allows nothing: {Reason}")]
     private static partial void LogFailed(ILogger logger, string evaluator, string reason);
 }

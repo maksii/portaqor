@@ -19,7 +19,7 @@ internal interface IRequestActivity
 
 /// <inheritdoc cref="IRequestJournal"/>
 internal sealed partial class RequestJournal(
-    JournalQueue queue, IRedactor redactor, TimeProvider time, ILogger<RequestJournal> logger, IRequestActivity? activity = null) : IRequestJournal
+    JournalQueue queue, IRedactor redactor, TimeProvider time, ILogger<RequestJournal> logger, PortaqorSettings settings, IRequestActivity? activity = null) : IRequestJournal
 {
     private const int LongestReason = 500;
 
@@ -30,6 +30,10 @@ internal sealed partial class RequestJournal(
     private const string Nothing = "-";
 
     private readonly OncePerMinute _limited = new(time);
+    private readonly OncePerMinute _ended = new(time);
+
+    // An outage holds the streams of everybody. A sample is enough to find the reason, and the rest would push out other problems.
+    private readonly OncePerMinute _held = new(time, 100);
 
     public void Completed(CallState call, int? status, string? code, Exception? error)
     {
@@ -52,7 +56,25 @@ internal sealed partial class RequestJournal(
             if (!logger.IsEnabled(LogLevel.Error)) return;
             // The call may be what is broken, and this line must still be written.
             var originator = call.Start.Originator is { } by ? OriginatorText.Of(by, call.Start.VisitorKeyHash) : "unknown";
-            LogBroken(logger, call.Reference, call.Site.Environment.Name, call.Site.Name, originator, redactor.Describe(exception));
+            LogBroken(logger, call.Reference, call.Site.Environment.Name, call.Site.Name, originator, settings.Diagnostics.OmitReasons ? Nothing : redactor.Describe(exception));
+        }
+    }
+
+    public void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason)
+    {
+        try
+        {
+            var isRefused = code is ErrorCode.Denied;
+            // Each lost scope or job is told. Staff look for the record, and several can have the same reason.
+            var who = $"{call.Site.Environment.Name}/{call.Site.Name} {OriginatorText.Of(call)}";
+            if (!(isRefused ? _ended.IsFirst($"{who} {record} {reason}") : _held.IsFirst(who))) return;
+            foreach (var entry in call.LogScope.Release()) queue.Add(entry);
+            queue.Add(Problem(call, CallParts.Of(call), (short)(isRefused ? 403 : 503), ErrorCodes.Text(code), null) with { Record = record, Reason = settings.Diagnostics.OmitReasons ? null : Line(reason) });
+        }
+        catch (Exception exception)
+        {
+            // The streams must not depend on this.
+            LogBroken(logger, call.Reference, call.Site.Environment.Name, call.Site.Name, OriginatorText.Of(call), settings.Diagnostics.OmitReasons ? Nothing : redactor.Describe(exception));
         }
     }
 
@@ -65,7 +87,7 @@ internal sealed partial class RequestJournal(
         if (caller is not null) tags.Add("caller", caller);
         ScryMetrics.Refused.Add(1, tags);
         if (!logger.IsEnabled(LogLevel.Information)) return;
-        var (line, network) = (detail is null ? Nothing : Line(detail), Network(address) ?? Nothing);
+        var (line, network) = (detail is null || settings.Diagnostics.OmitReasons ? Nothing : Line(detail), Network(address, settings.Diagnostics.OmitNetwork) ?? Nothing);
         // Before sign-in nobody is known. A caller of the server side is known by its address.
         if (caller is null) LogRefused(logger, reference, environment, name, "unknown", text, line, network);
         else
@@ -83,12 +105,15 @@ internal sealed partial class RequestJournal(
         // How long a page stays open says nothing about the service.
         if (!call.IsEventStream || status is >= 400)
         {
-            ScryMetrics.Duration.Record(
-                parts.Total.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "outcome", outcome } });
-            foreach (var (part, spent) in parts.All)
+            if (ScryMetrics.Duration.Enabled)
+                ScryMetrics.Duration.Record(parts.Total.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "outcome", outcome } });
+            if (ScryMetrics.Time.Enabled)
             {
-                if (spent > TimeSpan.Zero)
-                    ScryMetrics.Time.Add(spent.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "part", part } });
+                foreach (var (part, spent) in parts.All)
+                {
+                    if (spent > TimeSpan.Zero)
+                        ScryMetrics.Time.Add(spent.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "part", part } });
+                }
             }
         }
 
@@ -101,9 +126,9 @@ internal sealed partial class RequestJournal(
     }
 
     /// <summary>Enough to see where many refused calls come from, and not the address of one person.</summary>
-    internal static string? Network(IPAddress? address)
+    internal static string? Network(IPAddress? address, bool omit = false)
     {
-        if (address is null) return null;
+        if (omit || address is null) return null;
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
         var length = address.AddressFamily is AddressFamily.InterNetwork ? 24 : 48;
         var bytes = address.GetAddressBytes();
@@ -111,18 +136,23 @@ internal sealed partial class RequestJournal(
         return $"{new IPAddress(bytes)}/{length}";
     }
 
-    private void Log(CallState call, CallParts parts, int? status, string outcome, Exception? error)
+    private static LogLevel Level(CallState call, int? status, string outcome)
     {
         // A body that the sender did not deliver is no fault of the service, and anybody can cause it.
-        var level = call.IsBodyUnsent ? (call.IsPublic ? LogLevel.Information : LogLevel.Warning)
+        return call.IsBodyUnsent ? (call.IsPublic ? LogLevel.Information : LogLevel.Warning)
             : status is >= 500 || outcome is AuditOutcome.Failed ? LogLevel.Error
             : (status is >= 400 and not ClientClosed) || outcome is AuditOutcome.AttemptFailed or AuditOutcome.Denied ? LogLevel.Warning
             : LogLevel.Information;
+    }
+
+    private void Log(CallState call, CallParts parts, int? status, string outcome, Exception? error)
+    {
+        var level = Level(call, status, outcome);
         if (!logger.IsEnabled(level)) return;
         var (environment, site, originator, work, job, rule) = (call.Site.Environment.Name, call.Site.Name, OriginatorText.Of(call), Line(call.Name), call.Lease?.JobId, call.Authorization.Rule);
-        var (kind, reason) = (error?.GetType().Name, Reason(call, error));
+        var (kind, reason) = (error?.GetType().Name, settings.Diagnostics.OmitReasons ? null : Reason(call, error));
         // What Portaqor refuses itself needs no stack.
-        var exception = call.IsBodyUnsent || error is null or PortaqorException { Code: not ErrorCode.Failed } ? null : new RedactedException(reason!, redactor.Describe(error));
+        var exception = settings.Diagnostics.OmitReasons || call.IsBodyUnsent || error is null or PortaqorException { Code: not ErrorCode.Failed } ? null : new RedactedException(reason!, redactor.Describe(error));
         long total = (long)parts.Total.TotalMilliseconds, authorization = (long)parts.Authorization.TotalMilliseconds, dataverse = (long)parts.Dataverse.TotalMilliseconds,
             service = (long)parts.Service.TotalMilliseconds, database = (long)parts.Database.TotalMilliseconds, code = (long)parts.Code.TotalMilliseconds;
         // A value that is there stays what it is for a log store.
@@ -160,7 +190,8 @@ internal sealed partial class RequestJournal(
         Code = code,
         Status = status,
         Rule = call.Authorization.Rule,
-        Reason = Reason(call, error),
+        // For staff, who search by the reference that somebody tells them. The log has the names of the fields only.
+        Reason = settings.Diagnostics.OmitReasons ? null : error is PortaqorException { Fields: not null } refused ? Line(EnteredValues.Explain(refused, call.Entered)) : Reason(call, error),
         Record = call.About,
         DurationMs = (int)Math.Min(parts.Total.TotalMilliseconds, int.MaxValue),
         Timing = JsonSerializer.Serialize(parts.All.ToDictionary(part => part.Name, part => Math.Round(part.Spent.TotalMilliseconds, 1))),
@@ -195,10 +226,8 @@ internal sealed partial class RequestJournal(
     }
 
     /// <summary>Remembers keys for up to a minute.</summary>
-    private sealed class OncePerMinute(TimeProvider time)
+    private sealed class OncePerMinute(TimeProvider time, int most = 10_000)
     {
-        private const int Most = 10_000;
-
         private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
         private long _since = time.GetTimestamp();
 
@@ -213,7 +242,7 @@ internal sealed partial class RequestJournal(
                     _since = time.GetTimestamp();
                 }
 
-                return _seen.Count < Most && _seen.Add(key);
+                return _seen.Count < most && _seen.Add(key);
             }
         }
     }

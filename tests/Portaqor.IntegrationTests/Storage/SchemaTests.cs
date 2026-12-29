@@ -13,7 +13,16 @@ public sealed class SchemaTests(PostgresFixture postgres)
     [InlineData("audit_entry", "environment", "originator_kind")]
     [InlineData("request_problem", "environment", "originator_kind")]
     [InlineData("shared_state", "environment", "site", "owner")]
-    [InlineData("live_presence", "environment", "site", "contact_id", "instance_id", "scope", "scope_key", "expires_at")]
+    [InlineData("ephemeral_state", "environment", "site", "owner")]
+    [InlineData("conversation", "environment", "site", "scope", "scope_key", "id", "contact_id", "participants", "contacts", "audience", "content", "expires_at")]
+    [InlineData("conversation_entry", "environment", "site", "id", "sequence", "contact_id", "viewer_id", "at", "data")]
+    [InlineData("conversation_send", "environment", "site", "id", "contact_id", "request")]
+    [InlineData("live_presence", "viewer_id", "environment", "site", "contact_id", "instance_id", "scope", "scope_key", "since", "expires_at")]
+    [InlineData("conversation_control", "environment", "site", "scope", "scope_key", "id", "recipients", "remaining")]
+    [InlineData("conversation_author", "environment", "site", "id", "viewer_id", "contact_id")]
+    [InlineData("conversation_participant", "environment", "site", "id", "viewer_id", "contact_id")]
+    [InlineData("conversation_change", "environment", "site", "scope", "scope_key", "id", "kind", "at")]
+    [InlineData("live_presence_detail", "environment", "site", "contact_id", "page_id", "scope", "scope_key", "details", "set_at", "expires_at")]
     [InlineData("notification", "id", "environment", "site", "originator_kind", "message_type", "roles", "contacts", "payload", "created_at")]
     [InlineData("notification_receipt", "notification_id", "environment", "site", "contact_id")]
     [InlineData("incoming_event", "environment", "site", "caller")]
@@ -31,6 +40,22 @@ public sealed class SchemaTests(PostgresFixture postgres)
             new NpgsqlParameter<string> { TypedValue = table }, new NpgsqlParameter<string[]> { TypedValue = columns }))!;
 
         Assert.Equal(columns.Order(), required.Order());
+    }
+
+    [Fact]
+    public async Task A_conversation_counts_distinct_visits_across_small_and_large_groups()
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
+        Assert.True(Assert.IsType<bool>(await test.ScalarAsync("""
+            WITH sizes AS (
+                SELECT n, ARRAY(SELECT gen_random_uuid() FROM generate_series(1, n)) AS visits
+                  FROM unnest(ARRAY[2, 20, 21, 1000]) AS n
+            )
+            SELECT bool_and(portaqor.conversation_active(visits, visits, n)
+                        AND NOT portaqor.conversation_active(visits, visits[1:n-1] || visits[1], n)
+                        AND NOT portaqor.conversation_active(visits[1:n-1] || visits[1], visits, n))
+              FROM sizes
+            """)));
     }
 
     [Fact]

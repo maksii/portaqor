@@ -1,0 +1,82 @@
+name: SonarQube
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: sonar-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: SonarQube analysis
+    # Only trusted branches receive the project token. Never use pull_request_target.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Prepare scanner and unit test dependencies
+        run: |
+          dotnet tool install --global dotnet-sonarscanner --version 12.2.0
+          dotnet tool install --global dotnet-coverage --version 18.12.0
+          bash eng/install-paqvilo.sh
+          bash eng/install-tools.sh "$RUNNER_TEMP/tools"
+          npm ci --prefix src/client --ignore-scripts
+          npm run build --prefix src/client
+      - name: Configure C# and web analysis for this revision
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          export TMPDIR="$RUNNER_TEMP/sonar"
+          bash eng/sonar-analyzers.sh
+          args=("/d:sonar.branch.name=$GITHUB_REF_NAME")
+          if [[ -n "$PR" ]]; then
+            args=("/d:sonar.pullrequest.key=$PR" "/d:sonar.pullrequest.branch=$GITHUB_HEAD_REF" "/d:sonar.pullrequest.base=$GITHUB_BASE_REF")
+          fi
+          dotnet sonarscanner begin /k:portaqor "/d:sonar.host.url=${SONAR_HOST_URL:?}" "/d:sonar.token=${SONAR_TOKEN:?}" \
+            "/d:sonar.scm.revision=$REVISION" "${args[@]}" /d:sonar.qualitygate.wait=true /d:sonar.qualitygate.timeout=600 \
+            '/d:sonar.exclusions=**/node_modules/**,**/bin/**,**/obj/**,**/dist/**,**/.portaqor/**,**/artifacts/**,**/.sonarqube/**' \
+            "/d:sonar.cs.vscoveragexml.reportsPaths=$PWD/coverage/dotnet.xml,$PWD/coverage/kit.xml" \
+            "/d:sonar.javascript.lcov.reportPaths=$PWD/coverage/client.info"
+      - name: Build and collect unit coverage
+        env:
+          PORTAQOR_PRIVATE_NAMES: none
+        run: |
+          export PORTAQOR_TOOLS="$RUNNER_TEMP/tools"
+          dotnet build Portaqor.slnx -c Release --no-incremental
+          mkdir -p coverage
+          dotnet-coverage collect -f xml -o coverage/dotnet.xml tests/Portaqor.Tests/bin/Release/net11.0/Portaqor.Tests
+          dotnet-coverage collect -f xml -o coverage/kit.xml tests/Portaqor.TestKit.Tests/bin/Release/net11.0/Portaqor.TestKit.Tests
+          grep -q 'Portaqor.dll' coverage/dotnet.xml
+          grep -q 'Portaqor.Testing.dll' coverage/kit.xml
+          node --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=coverage/client.info --test 'src/client/tests/unit/*.test.ts'
+          test -s coverage/dotnet.xml
+          grep -q '^SF:.*src/client/src/' coverage/client.info
+      - name: Submit the report and wait for the quality gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: dotnet sonarscanner end "/d:sonar.token=${SONAR_TOKEN:?}"

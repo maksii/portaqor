@@ -52,6 +52,30 @@ internal sealed class SettingsReader(IConfiguration root, string path, SettingsF
         return texts;
     }
 
+    /// <summary>A closed set of policy names. An explicit empty list must never enable everything.</summary>
+    public IReadOnlySet<string> Choices(string key, string[] allowed, bool defaultAll = false)
+    {
+        var section = Use(key);
+        if (defaultAll && !_section.GetChildren().Any(child => child.Key.Equals(key, StringComparison.OrdinalIgnoreCase)))
+            return allowed.ToHashSet(StringComparer.Ordinal);
+
+        HashSet<string> chosen = [with(StringComparer.Ordinal)];
+        if (section.Value is { } single && !string.IsNullOrWhiteSpace(single)) Add(single);
+        foreach (var child in section.GetChildren())
+        {
+            if (child.Value is null || child.GetChildren().Any()) Problem(key, "must contain only names.");
+            else Add(child.Value);
+        }
+
+        return chosen;
+
+        void Add(string name)
+        {
+            if (!allowed.Contains(name, StringComparer.Ordinal) || !chosen.Add(name))
+                Problem(key, $"must use each name at most once from {string.Join(", ", allowed)}.");
+        }
+    }
+
     public bool Flag(string key) => Parse(key, false, text => bool.TryParse(text, out var value) ? value : null, "must be true or false.");
 
     public int Number(string key, int otherwise, int least = 1, int most = int.MaxValue) => Parse(
@@ -116,6 +140,10 @@ internal sealed class SettingsReader(IConfiguration root, string path, SettingsF
             findings.Problems.Add($"{entry.Path} is not a valid name. Use {Names.RegistrationForm}.");
         return [.. entries.Select(entry => (entry.Key, new SettingsReader(root, entry.Path, findings)))];
     }
+
+    /// <summary>Every key of this section with its text, for a section whose keys are names from elsewhere. An entry without a text is a problem.</summary>
+    public IReadOnlyList<(string Key, string Text)> Values() =>
+        [.. from child in _section.GetChildren().ToList() let text = Text(child.Key, required: true) where text is not null select (child.Key, text)];
 
     /// <summary>The entries of a list.</summary>
     public IReadOnlyList<SettingsReader> Items(string key) =>

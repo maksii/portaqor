@@ -19,15 +19,30 @@ internal sealed partial class ProgressReports(EngineServices services, CallState
     private Task _storing = Task.CompletedTask;
     private bool _ended;
 
-    /// <summary>Returns at once: a handler does not wait for PostgreSQL to show how far it is.</summary>
-    public void Report(JobProgress progress)
+    /// <summary>The worker and the test double check the same data.</summary>
+    internal static byte[]? WriteData(JobProgress progress, OutputContract? contract)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(progress.Percent, nameof(progress));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(progress.Percent, 100, nameof(progress));
-        var data = progress.Data is { } value ? NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(value, value.GetType(), PortaqorJson.Plain)) : null;
-        if (data?.Length > LargestData) throw new InvalidOperationException($"The progress data has {data.Length} bytes. At most {LargestData} are allowed.");
-        var step = progress.Step?.Replace('\0', '\uFFFD');
-        if (step?.Length > LongestStep) step = step[..(char.IsHighSurrogate(step[LongestStep - 1]) ? LongestStep - 1 : LongestStep)];
+        if (progress.Data is not { } value) return null;
+        if (contract is not null && !contract.Type.IsInstanceOfType(value))
+            throw new InvalidOperationException($"The progress data must be of type {contract.Type.Name}.");
+        var data = contract?.Write(value) ?? NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(value, value.GetType(), PortaqorJson.Plain));
+        if (data.Length > LargestData) throw new InvalidOperationException($"The progress data has {data.Length} bytes. At most {LargestData} are allowed.");
+        return data;
+    }
+
+    internal static string? Step(string? text)
+    {
+        var step = text?.Replace('\0', '\uFFFD');
+        return step?.Length > LongestStep ? step[..(char.IsHighSurrogate(step[LongestStep - 1]) ? LongestStep - 1 : LongestStep)] : step;
+    }
+
+    /// <summary>Returns at once: a handler does not wait for PostgreSQL to show how far it is.</summary>
+    public void Report(JobProgress progress)
+    {
+        var data = WriteData(progress, (call.Definition as JobDefinition)?.Progress);
+        var step = Step(progress.Step);
         NpgsqlParameter[] parameters = [DbValue.Of(lease.JobId), DbValue.Of(progress.Percent), DbValue.Of(step), DbValue.Json(data)];
         lock (_lock)
         {

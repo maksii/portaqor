@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Portaqor.Calls;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 using Portaqor.Echo;
 using Portaqor.Hosting;
 using Portaqor.Scry;
@@ -35,6 +37,11 @@ internal sealed partial class JobEngine(
     private readonly TimeProvider _time = services.Time;
     private readonly Dictionary<(string Environment, string Site), long> _unknown = [];
     private readonly EngineTimes _times = services.Times;
+
+    // A compact override map, serialized once. Jobs without an override keep the limit they were queued with.
+    private readonly byte[] _endAttempts = JsonSerializer.SerializeToUtf8Bytes(
+        catalog.Types.Values.Where(type => type.EndAttempts is not null).ToDictionary(type => type.Name, type => type.EndAttempts), PortaqorJson.Plain);
+
     private readonly WorkerSettings _workers = services.Settings.Workers;
     private readonly bool _isPaused = services.Settings.Paused;
     private readonly Lock _lock = new();
@@ -49,6 +56,10 @@ internal sealed partial class JobEngine(
     private readonly List<IDisposable> _subscriptions = [];
     private Task _claims = Task.CompletedTask;
     private Task _others = Task.CompletedTask;
+
+    /// <summary>Claimed jobs of <see cref="AdoptAndStartAsync"/> that do not run yet. They need a slot too.</summary>
+    private int _adopting;
+
     private bool _isStopping;
     private bool _claiming;
     private bool _renewRequested;
@@ -164,6 +175,7 @@ internal sealed partial class JobEngine(
         try
         {
             await services.Startup.WaitUntilReadyAsync(_stopping.Token);
+            await instance.Announced.WaitAsync(_stopping.Token);
             while (!_stopping.IsCancellationRequested)
             {
                 // A claim that is cut off can still have given jobs to this instance, so it is not cancelled at a stop. Its jobs are given back at once.
@@ -201,7 +213,7 @@ internal sealed partial class JobEngine(
     {
         if (_lostClaims > 0 && _time.GetTimestamp() >= _askLostAfter) await ClaimLostAsync(cancellationToken);
         int free;
-        lock (_lock) free = _workers.Count - _running.Count;
+        lock (_lock) free = _workers.Count - _running.Count - _adopting;
         if (free <= 0) return 0;
         var types = catalog.Types.Values;
         NpgsqlParameter[] parameters;
@@ -210,7 +222,7 @@ internal sealed partial class JobEngine(
             parameters =
             [
                 DbValue.Of(free), DbValue.Of(instance.Id), DbValue.Of(types.Select(type => type.Name)), DbValue.Of(types.Select(type => type.OldestVersion)),
-                DbValue.Of(types.Select(type => type.Version)), DbValue.Of(_times.Lease),
+                DbValue.Of(types.Select(type => type.Version)), DbValue.Of(_times.Lease), DbValue.Json(_endAttempts),
             ];
         }
         else
@@ -231,14 +243,14 @@ internal sealed partial class JobEngine(
                 DbValue.Of(open.Select(_ => share)), DbValue.Of(types.Select(type => type.Name)), DbValue.Of(types.Select(type => type.OldestVersion)),
                 DbValue.Of(types.Select(type => type.Version)), DbValue.Of(types.Select(type => type.AtMostPerSite ?? int.MaxValue)),
                 DbValue.Of(_workers.RunningPerContact), DbValue.Of(_workers.RunningPublicPerSite), DbValue.Of(_times.Lease),
-                DbValue.Of(mostForSystems), DbValue.Of(mostForSource), DbValue.Of(mostForSystemsOfSite),
+                DbValue.Of(mostForSystems), DbValue.Of(mostForSource), DbValue.Of(mostForSystemsOfSite), DbValue.Json(_endAttempts),
             ];
         }
 
         var sentAt = _time.GetTimestamp();
         var jobs = await services.Database.QueryAsync(
             [(EngineSql.Unsynchronized, []), (EngineSql.Lock, []), (_isPaused ? EngineSql.ClaimPaused : EngineSql.Claim, parameters)], ClaimedJob.Read, cancellationToken);
-        StartClaim(jobs, sentAt);
+        await StartClaimAsync(jobs, sentAt, cancellationToken);
         return jobs.Count;
     }
 
@@ -253,12 +265,23 @@ internal sealed partial class JobEngine(
         _lostClaims--;
         _askLostAfter = sentAt + (long)(_times.AskLostAgain.TotalSeconds * _time.TimestampFrequency);
         if (jobs.Count > 0) LogFoundLost(logger, jobs.Count);
-        StartClaim(jobs, sentAt);
+        await StartClaimAsync(jobs, sentAt, cancellationToken);
     }
 
-    private void StartClaim(List<ClaimedJob> jobs, long claimedAt)
+    private async Task StartClaimAsync(List<ClaimedJob> jobs, long claimedAt, CancellationToken cancellationToken)
     {
         if (jobs.Count == 0) return;
+        // The claim can spend most of its time waiting for the lock, before PostgreSQL assigns any leases. A slow answer on the network
+        // looks the same. Verify ownership and take a fresh lease before running any code, including handlers that never use the context.
+        if (_time.GetElapsedTime(claimedAt) >= _times.RenewEvery)
+        {
+            claimedAt = _time.GetTimestamp();
+            var held = await RenewAsync(jobs.Select(job => job.Id), jobs.Select(job => job.Attempt), cancellationToken);
+            jobs.RemoveAll(job => !held.ContainsKey(job.Id));
+            for (var index = 0; index < jobs.Count; index++)
+                if (held[jobs[index].Id]) jobs[index] = jobs[index] with { IsCancelRequested = true };
+        }
+
         List<JobAttempt>? pending = null;
         foreach (var job in jobs)
         {
@@ -269,14 +292,21 @@ internal sealed partial class JobEngine(
     }
 
     /// <summary>Returns an attempt only if it needs a cancellation check before starting.</summary>
-    private JobAttempt? Start(ClaimedJob job, long claimedAt)
+    private JobAttempt? Start(ClaimedJob job, long claimedAt, bool isAdopted = false)
     {
         var type = catalog.Types.GetValueOrDefault(job.Type);
         if (type is null || job.Version > type.Version || job.Version < type.OldestVersion || sites.Find(job.Site) is not { } site || site.Environment.Name != job.Environment
             || !services.Startup.IsChecked(site.Environment))
         {
             // Only the claim after a lost answer and the one of a paused service return such jobs.
-            Track(ReturnAsync(job));
+            Track(ReturnAsync(job, _times.RegisterSchedulesEvery, "not_possible_here"));
+            return null;
+        }
+
+        if (!isAdopted && type.Definition is { } definition && ((definition.SingleKey is not null && !job.IsSingleChecked) || (definition.Exclusive is not null && !job.IsLockChecked)))
+        {
+            lock (_lock) _adopting++;
+            Track(AdoptAndStartAsync(job, definition, site, claimedAt));
             return null;
         }
 
@@ -289,7 +319,7 @@ internal sealed partial class JobEngine(
             previous?.Stop(StopReason.Lost);
             attempt = new JobAttempt(services, job, type, site, instance.Id, claimedAt, previous);
             _running[job.Id] = attempt;
-            checkCancel = !job.IsCancelRequested && (_cancelDuringClaim.Count == MostCancelHints || _cancelDuringClaim.Contains(job.Id));
+            checkCancel = !job.IsCancelRequested && (isAdopted || _cancelDuringClaim.Count == MostCancelHints || _cancelDuringClaim.Contains(job.Id));
         }
 
         Running.Add(1, LiveMetrics.TagsOf(site));
@@ -298,6 +328,36 @@ internal sealed partial class JobEngine(
         if (checkCancel) return attempt;
         Track(RunAsync(attempt));
         return null;
+    }
+
+    /// <summary>A job of an instance without <c>OneAtATime</c> or <c>Exclusive</c> runs only when no other work has its key.</summary>
+    private async Task AdoptAndStartAsync(ClaimedJob job, Definitions.JobDefinition definition, SiteRuntime site, long claimedAt)
+    {
+        bool isFree;
+        try
+        {
+            isFree = await services.Singles.TryAdoptAsync(definition, site, job.Id, _stopping.Token);
+        }
+        catch (Exception exception) when (exception is PortaqorException or OperationCanceledException)
+        {
+            // Without an answer it must not run. The next claim asks again.
+            isFree = false;
+        }
+
+        JobAttempt? attempt = null;
+        try
+        {
+            if (!isFree) await ReturnAsync(job, TimeSpan.FromSeconds(10), "one_at_a_time");
+            else attempt = Start(job, claimedAt, isAdopted: true);
+        }
+        finally
+        {
+            lock (_lock) _adopting--;
+        }
+
+        // Nobody could tell a cancellation to the job until now.
+        if (attempt is not null) await CheckCancellationsAsync([attempt]);
+        else if (!isFree) _bell.Ring();
     }
 
     private async Task CheckCancellationsAsync(List<JobAttempt> attempts)
@@ -326,7 +386,7 @@ internal sealed partial class JobEngine(
     }
 
     /// <summary>Gives a job back that cannot run here now. That is no failure of the job.</summary>
-    private async Task ReturnAsync(ClaimedJob job)
+    private async Task ReturnAsync(ClaimedJob job, TimeSpan pause, string reason)
     {
         try
         {
@@ -336,7 +396,7 @@ internal sealed partial class JobEngine(
             var work = services.Units.Begin(lease);
             // With a pause, or the next claim would return it at once.
             work.Add(WorkPhase.Write, JobSql.GiveBack,
-                [DbValue.Of(job.Id), DbValue.Of(_times.RegisterSchedulesEvery), DbValue.Of("not_possible_here"), DbValue.Of(0)], EndedJob.ReadInto(released));
+                [DbValue.Of(job.Id), DbValue.Of(pause), DbValue.Of(reason), DbValue.Of(0)], EndedJob.ReadInto(released));
             work.VerifyWith((connection, token) => OwnedJob.IsReleasedAsync(connection, lease, token));
             work.Ring(Hints.Event);
             await work.CommitFinalAsync();
@@ -383,13 +443,15 @@ internal sealed partial class JobEngine(
         }
     }
 
+    private async Task<Dictionary<Guid, bool>> RenewAsync(IEnumerable<Guid> jobs, IEnumerable<int> attempts, CancellationToken cancellationToken) =>
+        (await services.Database.QueryAsync(
+            EngineSql.Renew, [DbValue.Of(jobs), DbValue.Of(attempts), DbValue.Of(instance.Id), DbValue.Of(_times.Lease)],
+            reader => (Id: reader.GetGuid(0), IsCancelRequested: reader.GetBoolean(2)), cancellationToken)).ToDictionary(row => row.Id, row => row.IsCancelRequested);
+
     private async Task<int> RenewAllAsync(IReadOnlyList<JobAttempt> attempts, CancellationToken cancellationToken)
     {
         var sentAt = _time.GetTimestamp();
-        var held = (await services.Database.QueryAsync(
-            EngineSql.Renew,
-            [DbValue.Of(attempts.Select(attempt => attempt.Lease.JobId)), DbValue.Of(attempts.Select(attempt => attempt.Lease.Attempt)), DbValue.Of(instance.Id), DbValue.Of(_times.Lease)],
-            reader => (Id: reader.GetGuid(0), IsCancelRequested: reader.GetBoolean(2)), cancellationToken)).ToDictionary(row => row.Id, row => row.IsCancelRequested);
+        var held = await RenewAsync(attempts.Select(attempt => attempt.Lease.JobId), attempts.Select(attempt => attempt.Lease.Attempt), cancellationToken);
         foreach (var attempt in attempts)
         {
             if (!held.TryGetValue(attempt.Lease.JobId, out var isCancelRequested))
@@ -414,9 +476,13 @@ internal sealed partial class JobEngine(
         try
         {
             await services.Startup.WaitUntilReadyAsync(_stopping.Token);
+            // A sweep can end a job without claiming it. The trigger must know its end work by then too.
+            await instance.Announced.WaitAsync(_stopping.Token);
             long? lookedAt = null;
             while (!_stopping.IsCancellationRequested)
             {
+                // Older instances claim such a job half a minute after its start, so this does not wait as the sweeps of leases do.
+                await TryAsync("look for jobs without a key", AdoptAsync);
                 if (_connection.Value < _times.SweepAfterConnected)
                 {
                     await TryAsync("ask PostgreSQL", async token => (await services.Database.QueryAsync("SELECT 1", [], reader => reader.GetInt32(0), token))[0]);
@@ -424,6 +490,7 @@ internal sealed partial class JobEngine(
                 else
                 {
                     await TryAsync("put back jobs of lost workers", token => SweepAsync(EngineSql.SweepLeases, [DbValue.Of(_isPaused)], Swept, token));
+                    await TryAsync("continue after waits", ContinueWaitsAsync);
                     await TryAsync("end waits", token => SweepAsync(EngineSql.SweepWaits, [DbValue.Of(_isPaused)], null, token));
                     if (lookedAt is null || _time.GetElapsedTime(lookedAt.Value) >= TimeSpan.FromMinutes(1))
                     {
@@ -445,11 +512,29 @@ internal sealed partial class JobEngine(
     {
         var ended = await services.Database.QueryAsync(sql, parameters, EndedJob.Read, cancellationToken);
         if (ended.Count == 0) return 0;
+        // Another job can wait for the lock of one of them.
+        signal.Ring(Hints.Job);
         signal.Ring(Hints.Event);
         foreach (var of in ended.GroupBy(job => (job.Environment, job.Site)))
             counter?.Add(of.Count(), new TagList { { "environment", of.Key.Environment }, { "site", of.Key.Site } });
         services.EndedJobs.Write(ended);
         return ended.Count;
+    }
+
+    private async Task<int> AdoptAsync(CancellationToken cancellationToken)
+    {
+        var adopted = await services.Singles.AdoptAllAsync(cancellationToken);
+        if (adopted > 0) signal.Ring(Hints.Job);
+        return adopted;
+    }
+
+    private async Task<int> ContinueWaitsAsync(CancellationToken cancellationToken)
+    {
+        var continued = await services.Database.QueryAsync(EngineSql.ContinueWaits, [DbValue.Of(_isPaused)], reader => reader.GetGuid(0), cancellationToken);
+        if (continued.Count == 0) return 0;
+        signal.Ring(Hints.Job);
+        signal.Ring(Hints.Event);
+        return continued.Count;
     }
 
     /// <summary>During an upgrade such jobs are normal for a short time. Later somebody has to start the version that knows them.</summary>
@@ -460,7 +545,8 @@ internal sealed partial class JobEngine(
             Site: reader.GetString(1),
             Count: reader.GetInt64(4),
             Text: $"No active instance supports {reader.GetString(2)} version {reader.GetInt32(3)} on {reader.GetString(0)}/{reader.GetString(1)}. "
-                + $"{reader.GetInt64(4)} {(reader.GetInt64(4) == 1 ? "job is" : "jobs are")} waiting. Oldest job queued at {reader.GetFieldValue<DateTimeOffset>(5):u}."), cancellationToken);
+                + $"{reader.GetInt64(4)} {(reader.GetInt64(4) == 1 ? "job is" : "jobs are")} waiting. Oldest job queued at {reader.GetFieldValue<DateTimeOffset>(5):u}."
+                + (services.Registrations.DisabledJobs.ContainsKey(reader.GetString(2)) ? " Portaqor:Disabled switches this job off." : "")), cancellationToken);
         notices.Set("jobs/unknown", [.. groups.Select(group => group.Text)], null); // Each text names its own.
         // A portal that had such jobs before stays in the list, so that its value goes back to 0.
         foreach (var portal in _unknown.Keys.ToList()) _unknown[portal] = 0;

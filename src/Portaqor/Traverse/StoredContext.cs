@@ -24,9 +24,17 @@ internal sealed record StoredContext(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string[]? Sites { get; init; }
 
+    /// <summary>A scheduled job has passed its start rule. Direct runs have no caller to check it before queuing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ScheduleStarted { get; init; }
+
     /// <summary>A child inherits the originator but does not count as its own schedule occurrence.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ScheduleChild { get; init; }
+
+    /// <summary>Upper bound at submission. Null keeps the original event format and 1024-byte cap.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LiveProgressBytes { get; init; }
 
     public static StoredContext Empty { get; } = new(new Dictionary<string, string>());
 

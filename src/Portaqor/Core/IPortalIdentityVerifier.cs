@@ -19,7 +19,8 @@ public interface IPortalIdentityVerifier
 /// <summary>The identity in a verified portal token. It grants no rights.</summary>
 public sealed class PortalIdentity
 {
-    internal PortalIdentity(SiteInfo site, Guid contactId, DateTimeOffset expiresAt) => (Site, ContactId, ExpiresAt) = (site, contactId, expiresAt);
+    /// <summary>Makes an identity, for a test with an <see cref="IPortalIdentityVerifier"/> of its own. Only the verifier of the host says who has called.</summary>
+    public PortalIdentity(SiteInfo site, Guid contactId, DateTimeOffset expiresAt) => (Site, ContactId, ExpiresAt) = (site, contactId, expiresAt);
 
     /// <summary>The site whose settings and pinned keys verified the token.</summary>
     public SiteInfo Site { get; }

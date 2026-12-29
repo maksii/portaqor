@@ -4,6 +4,9 @@ For people and coding agents who change the code. A local, ignored file, `.porta
 
 ## Build and test
 
+Run `bash eng/install-hooks.sh` once per clone. Use Conventional Commits for commits and PR
+titles, for example `fix(client): close the stream`. Keep the hooks enabled. See [contributing](CONTRIBUTING.md).
+
 ```bash
 dotnet build Portaqor.slnx -c Release
 tests/Portaqor.Tests/bin/Release/net11.0/Portaqor.Tests    # unit tests
@@ -15,7 +18,7 @@ bash eng/check.sh                                          # every check, see en
 
 | Folder | Holds |
 | --- | --- |
-| `src` | The library, the staff page and the browser client |
+| `src` | The library, the staff page, the package for tests and the browser client |
 | `tests` | Unit, integration, browser and performance tests, and the test kit |
 | `samples` | A sample backend and the simulated environment |
 | `deploy` | Container image, Compose, Azure and Dataverse files |

@@ -18,11 +18,14 @@ internal sealed record Migration(int Version, string Name, string Text, byte[] C
     private const string CompatibleFromLine = "-- portaqor: compatible from ";
     private const string NoTransactionLine = "-- portaqor: no transaction";
 
-    /// <summary>All files of this build, in their order.</summary>
-    public static IReadOnlyList<Migration> All { get; } = Read(
+    // Load on demand so a missing resource reaches the caller directly without a type initializer error.
+    private static readonly Lazy<IReadOnlyList<Migration>> Embedded = new(() => Read(
         from name in Assembly.GetExecutingAssembly().GetManifestResourceNames()
         where name.StartsWith(Folder, StringComparison.Ordinal)
-        select (name[Folder.Length..], ReadResource(name)));
+        select (name[Folder.Length..], ReadResource(name))));
+
+    /// <summary>All files of this build, in their order.</summary>
+    public static IReadOnlyList<Migration> All => Embedded.Value;
 
     /// <summary>The schema that this build was made for.</summary>
     public static int Newest => All[^1].Version;
@@ -42,7 +45,14 @@ internal sealed record Migration(int Version, string Name, string Text, byte[] C
             migrations.Add(new Migration(version, name, text, SHA256.HashData(Encoding.UTF8.GetBytes(text)), compatibleFrom, !header.Contains(NoTransactionLine)));
         }
 
+        RequireFiles(migrations);
         return migrations;
+    }
+
+    internal static void RequireFiles(IReadOnlyList<Migration> migrations)
+    {
+        if (migrations.Count == 0)
+            throw new InvalidOperationException($"No embedded migration resources named '{Folder}*.sql' were found. Rebuild or replace the Portaqor package.");
     }
 
     private static string ReadResource(string name)

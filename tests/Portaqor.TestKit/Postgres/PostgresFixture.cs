@@ -12,7 +12,7 @@ public class PostgresFixture : IAsyncLifetime
     private readonly Lazy<Task<PostgresServer?>> _server;
 
     /// <summary>Creates the fixture. Nothing starts yet.</summary>
-    public PostgresFixture() => _server = new(async () => await PostgresServer.IsDockerAvailableAsync() ? await PostgresServer.StartAsync(Name) : null);
+    public PostgresFixture() => _server = new(async () => await PostgresServer.IsDockerAvailableAsync() ? await PostgresServer.StartSharedAsync(Name) : null);
 
     /// <summary>
     /// Part of the container name. A test project can override it, and whoever shares a machine sets <c>PORTAQOR_TESTS_NAME</c>, so that everybody

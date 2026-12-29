@@ -1,4 +1,6 @@
+using Portaqor.Tether;
 using Portaqor.TestKit;
+using Portaqor.Threshold;
 
 namespace Portaqor.Tests;
 
@@ -131,13 +133,44 @@ public sealed class FetchQueryTests
     [InlineData("<link-entity name='u' from='a' to='b' alias='pq_1'/>")]
     [InlineData("<link-entity name='u' from='a' to='b' alias='x'/><link-entity name='u' from='a' to='b' alias='x'/>")]
     [InlineData("<link-entity name='u' from='a'/>")]
-    [InlineData("<link-entity name='u' from='a' to='b' intersect='true'/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' intersect='maybe'/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' intersect='TRUE'/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' intersect='1'/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' intersect=''/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' visible='maybe'/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' visible='0'/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' visible='false'><attribute name='c'/></link-entity>")]
+    [InlineData("<filter visible='false'><condition attribute='a' operator='null'/></filter>")]
+    [InlineData("<link-entity name='u' from='a' to='b' intersect='true'><attribute name='c'/></link-entity>")]
+    [InlineData("<filter><link-entity name='u' from='a' to='b' link-type='any' intersect='maybe'/></filter>")]
+    [InlineData("<filter intersect='true'><condition attribute='a' operator='null'/></filter>")]
     [InlineData("<filter><link-entity name='u' from='a' to='b'/></filter>")]
     [InlineData("<filter><link-entity name='u' from='a' to='b' link-type='any'><attribute name='c'/></link-entity></filter>")]
     [InlineData("<filter><condition attribute='a' operator='null' entityname='other'/></filter>")]
     [InlineData("<order attribute='a' entityname='other'/>")]
     [InlineData("<link-entity name='u' from='a' to='b' alias='a123456789012345678901234567890b'/>")]
     public void Joins_and_aliases_are_checked(string content) => Refused($"<fetch><entity name='t'>{content}</entity></fetch>");
+
+    /// <summary>Tools of Dataverse write them on the table of a many-to-many relationship. They say nothing about the rows.</summary>
+    [Theory]
+    [InlineData("intersect='true'")]
+    [InlineData("intersect='false'")]
+    [InlineData("visible='true'")]
+    [InlineData("visible='false'")]
+    [InlineData("visible='false' intersect='true'")]
+    public void The_marks_of_a_link_table_change_nothing(string marks)
+    {
+        Assert.Equal(Written(""), Written($" {marks}"));
+
+        static string Written(string mark)
+        {
+            var xml = $"<fetch><entity name='t'><filter><link-entity name='tu' from='tid' to='tid' link-type='any'{mark}/></filter>"
+                + $"<link-entity name='tu' from='tid' to='tid'{mark}><link-entity name='u' from='uid' to='uid' alias='x'><attribute name='c'/></link-entity></link-entity></entity></fetch>";
+            var text = new FetchXml(xml.Length, 0);
+            text.AppendLiteral(xml);
+            return QueryWriter.Write(FetchQuery.Parse(text).Root, "tid", RowPredicate.Everything, new QueryPage(50));
+        }
+    }
 
     [Fact]
     public void Entities_and_large_texts_are_refused()

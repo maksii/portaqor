@@ -381,9 +381,9 @@ internal static class JobScenarios
             .GetField("Claim", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue()!;
         var plan = await containers.SqlAsync($$"""
             BEGIN;
-            PREPARE claim (int, uuid, text[], text[], int[], text[], int[], int[], int[], int, int, interval, int, int, int) AS {{sql}};
+            PREPARE claim (int, uuid, text[], text[], int[], text[], int[], int[], int[], int, int, interval, int, int, int, jsonb) AS {{sql}};
             EXPLAIN (ANALYZE, BUFFERS) EXECUTE claim (8, '00000000-0000-0000-0000-000000000001', '{main,main}', '{customers,partners}', '{1000,1000}',
-                '{tick}', '{1}', '{1}', '{2147483647}', 1000, 1000, '60 seconds', 1000, 1000, 1000);
+                '{tick}', '{1}', '{1}', '{2147483647}', 1000, 1000, '60 seconds', 1000, 1000, 1000, '{}');
             ROLLBACK;
             """);
         await File.WriteAllTextAsync(Path.Combine(containers.Folder, "claim-plan.txt"), plan);

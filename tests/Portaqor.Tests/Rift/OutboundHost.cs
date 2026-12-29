@@ -24,7 +24,7 @@ internal sealed class OutboundHost : IDisposable
 
     public OutboundHost(
         Uri url, ServiceSignIn? signIn = null, TimeProvider? time = null, Func<string, CancellationToken, Task<IPAddress[]>>? resolve = null,
-        Action<IServiceCollection>? add = null, params (string Key, string? Value)[] settings)
+        Action<IServiceCollection>? add = null, Action<PortaqorBuilder>? register = null, params (string Key, string? Value)[] settings)
     {
         Time = time ?? TimeProvider.System;
         var all = TestModel.Short();
@@ -34,6 +34,7 @@ internal sealed class OutboundHost : IDisposable
         _configuration = new ConfigurationBuilder().AddInMemoryCollection(all.Where(entry => entry.Value is not null)).Build();
         var builder = new PortaqorBuilder(new ServiceCollection());
         builder.DataverseToken((_, _) => Task.FromResult(new DataverseToken("token", DateTimeOffset.MaxValue))).Service("erp", signIn ?? ServiceSignIn.None());
+        register?.Invoke(builder);
         _model = new PortaqorModel(_configuration, builder, new ServiceCollection().BuildServiceProvider()).Require();
         Factory = new OutboundFactory(
             _model.Registrations, resolve is null ? new OutboundTransport() : new OutboundTransport(resolve), new ClientCertificates(new TestEnvironment(), Notices, Time), _configuration, null!,

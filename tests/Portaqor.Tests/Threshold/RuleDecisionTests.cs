@@ -4,6 +4,7 @@ using Portaqor.Calls;
 using Portaqor.Definitions;
 using Portaqor.Scry;
 using Portaqor.Threshold;
+using Reference = Portaqor.Calls.Reference;
 
 namespace Portaqor.Tests.Threshold;
 
@@ -36,6 +37,23 @@ public sealed class RuleDecisionTests
         Assert.Equal(["Agent", "Members"], names);
         if (names is IList<string> list) Assert.Throws<NotSupportedException>(() => list[0] = "Manager");
         Assert.Equal(["Members"], model.NamesOf(model.RolesOf([])));
+    }
+
+    [Fact]
+    public void Shared_roles_belong_to_one_contact_snapshot_and_one_site_model()
+    {
+        var site = Assert.Single(TestModel.Create().Require().Sites.Sites);
+        var role = new WebRole(Guid.NewGuid(), "Agent", true, false, false);
+        var original = new SiteModel(site, SiteStorage.Standard, null, [role], [], false);
+        var disabled = new SiteModel(site, SiteStorage.Standard, null, [role with { IsActive = false }], [], false);
+        var contact = new ContactFacts { IsActive = true, AssignedRoles = [role.Id] };
+
+        var resolved = original.Resolve(contact);
+        Assert.Equal(["Agent"], resolved.Names);
+        Assert.Same(resolved, original.Resolve(contact));
+        Assert.Empty(disabled.Resolve(contact).Ids);
+        Assert.Empty(original.Resolve(contact with { IsActive = false }).Ids);
+        Assert.Empty(original.Resolve(contact with { AssignedRoles = [] }).Ids);
     }
 
     [Fact]
@@ -117,7 +135,7 @@ public sealed class RuleDecisionTests
         };
         var catalog = new PredicateTests.Catalog();
         var runner = new EvaluatorRunner(model.Settings, new Redactor(model.Settings), TimeProvider.System, NullLogger<EvaluatorRunner>.Instance);
-        var reader = new RuleReader(null!, new BaselineCompiler(catalog, new RecordFilterParser(catalog)), null!, runner, catalog, TimeProvider.System, new QueryPlanner(_connection, catalog), _connection);
+        var reader = new RuleReader(null!, new BaselineCompiler(catalog, new RecordFilterParser(catalog)), null!, runner, catalog, TimeProvider.System, new QueryPlanner(_connection, catalog), _connection, () => throw new NotSupportedException());
         return await reader.AskAsync(new RuleQuestion
         {
             Caller = caller, Kind = TargetKind.Record, RecordId = Id, Table = "case", Privileges = Privilege.Read | Privilege.Write, Rule = rule, Changes = changes,

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 using Portaqor.Hosting;
 using Portaqor.Tether;
 
@@ -12,7 +13,7 @@ namespace Portaqor.Threshold;
 /// Reads web roles, table permissions and the permission model of a site with one request, in either data model. Whatever has an
 /// unknown shape is ignored and reported to staff.
 /// </summary>
-internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCatalog catalog, Notices notices)
+internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCatalog catalog, Registrations registrations, Notices notices)
 {
     private const int WebRoleType = 11, TablePermissionType = 18;
 
@@ -32,7 +33,10 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
         var classic = classicWebsites is null ? [] : ClassicQueries(site);
         if (enhanced.Count + classic.Count == 0) throw Missing(site);
 
-        var answers = await dataverse.QueryManyAsync(site.Environment, [.. enhanced, .. classic], purpose, cancellationToken);
+        // Query compilation needs the table of each query. Fetch the missing definitions together.
+        FetchQuery[] queries = [.. enhanced, .. classic];
+        await catalog.WarmAsync(site.Environment, queries.Select(query => query.Root.Name), cancellationToken);
+        var answers = await dataverse.QueryManyAsync(site.Environment, queries, purpose, cancellationToken);
         SiteModel model;
         if (enhanced.Count > 0 && answers[0].Count == 1)
         {
@@ -57,71 +61,92 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
             throw Missing(site);
         }
 
-        notices.Set($"permissions/{site.Name}", Problems(model), site.Environment, site);
+        // A portal has many permissions that this service never asks. They stay visible, but nobody has to act on them here.
+        var used = UsedTables(site, model);
+        var problems = Problems(model).ToLookup(problem => problem.Tables?.Any(used.Contains) != false, problem => problem.Text);
+        notices.Set($"permissions/{site.Name}", [.. problems[true]], site.Environment, site, [.. problems[false]]);
         return model;
     }
 
-    /// <summary>What staff should repair on the portal.</summary>
-    internal static List<string> Problems(SiteModel model)
+    /// <summary>Tables that a registration of this site names, with those of the permissions above them. A rule of the application can ask the permissions as well, so each counts.</summary>
+    private HashSet<string> UsedTables(SiteRuntime site, SiteModel model)
     {
-        var problems = new List<string>();
-        if (model.Refusal is { } refusal) problems.Add(refusal);
+        var tables = RuleOnRows.In(registrations, site.Environment).Where(rule => rule.Sites.Contains(site))
+            .SelectMany(rule => rule.Data.Under is { } under ? [rule.Table, under.Table] : new[] { rule.Table }).ToHashSet(StringComparer.Ordinal);
+        // Without its table the permission could be the one that is missing.
+        tables.Add("");
+        var above = new Queue<TablePermission>(model.Permissions.Values.Where(permission => tables.Contains(permission.Table)));
+        var seen = new HashSet<Guid>();
+        while (above.TryDequeue(out var permission))
+        {
+            if (!seen.Add(permission.Id) || permission.Parent is not { } id || !model.Permissions.TryGetValue(id, out var parent)) continue;
+            tables.Add(parent.Table);
+            above.Enqueue(parent);
+        }
+
+        return tables;
+    }
+
+    /// <summary>What staff should repair on the portal, each with the tables it is about. Null: it concerns the whole site.</summary>
+    internal static List<(string[]? Tables, string Text)> Problems(SiteModel model)
+    {
+        var problems = new List<(string[]? Tables, string Text)>();
+        if (model.Refusal is { } refusal) problems.Add((null, refusal));
         foreach (var role in model.Roles.Values.Where(role => role.IsActive && role.IsUnreadable).OrderBy(role => role.Id))
-            problems.Add($"The web role '{role.Name}' ({role.Id}) is ignored because its content cannot be read.");
-        foreach (var name in model.RepeatedNames.Order(StringComparer.Ordinal)) problems.Add($"Several active web roles are called '{name}'. A rule that names this role refuses everybody.");
+            problems.Add((null, $"The web role '{role.Name}' ({role.Id}) is ignored because its content cannot be read."));
+        foreach (var name in model.RepeatedNames.Order(StringComparer.Ordinal)) problems.Add((null, $"Several active web roles are called '{name}'. A rule that names this role refuses everybody."));
         foreach (var permission in model.Permissions.Values.Where(permission => permission.IsActive).OrderBy(permission => permission.Id))
         {
-            var label = $"The table permission '{permission.Name}' ({permission.Id})";
-            if (permission.Fault is { } fault)
-            {
-                problems.Add($"{label} is ignored: {fault}");
-                continue;
-            }
-
-            if (permission.Scope is PermissionScope.Custom && model.Site.Model is PermissionModel.Standard) problems.Add($"{label} is ignored: Custom access works only with enhanced authorization.");
-            if (permission.Scope is PermissionScope.Global && permission.Privileges is not Privilege.None)
-            {
-                foreach (var role in permission.Roles.Where(model.Roles.ContainsKey).Select(id => model.Roles[id]).Where(role => role is { IsActive: true } && (role.IsForAnonymous || role.IsForSignedIn)))
-                    problems.Add($"{label} opens every row of '{permission.Table}' to {(role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in")} ({permission.Privileges}).");
-            }
-
-            // Without Read, the notice above does not tell that the rows below every row are open.
-            if (permission.Scope is PermissionScope.Global && !permission.Privileges.HasFlag(Privilege.Read)
-                && model.Permissions.Values.Any(child => child.Counts && child.Scope is PermissionScope.Parent && child.Parent == permission.Id))
-            {
-                foreach (var role in permission.Roles.Where(model.Roles.ContainsKey).Select(id => model.Roles[id]).Where(role => role is { IsActive: true } && (role.IsForAnonymous || role.IsForSignedIn)))
-                    problems.Add($"{label} gives no Read on '{permission.Table}', and its child permissions still reach the rows below every one of its rows, for {(role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in")}.");
-            }
-
-            if (Chain(model, permission) is { } broken) problems.Add($"{label} grants nothing: {broken}");
+            PermissionProblems(model, permission, problems);
         }
 
-        if (model.Site.Model is PermissionModel.Enhanced)
-        {
-            foreach (var role in model.Roles.Values.Where(role => role is { IsActive: true, IsForAnonymous: false, SecurityRole: null } && model.Permissions.Values.Any(permission => permission.IsActive && permission.Roles.Contains(role.Id))).OrderBy(role => role.Id))
-                problems.Add($"The web role '{role.Name}' ({role.Id}) names no security role of Power Pages, so its table permissions give nothing.");
-        }
+        foreach (var (table, warning) in model.ChildRoleWarnings) problems.Add(([table], warning));
+
+        foreach (var (role, tables) in model.MissingSecurityRoles)
+            problems.Add((tables, $"The web role '{role.Name}' ({role.Id}) names no security role of Power Pages, so its table permissions give nothing."));
 
         foreach (var (table, name) in model.TooWideTables.OrderBy(entry => entry.Key, StringComparer.Ordinal))
-            problems.Add($"The baseline is refused for '{table}': the query of the Custom permission '{name}' joins other tables, and hosted portals leave the joins out.");
+            problems.Add(([table], $"The baseline is refused for '{table}': the query of the Custom permission '{name}' joins other tables, and hosted portals leave the joins out."));
         return problems;
     }
 
-    /// <summary>What is wrong with the chain of a permission, whoever asks. Null when nothing is.</summary>
-    internal static string? Chain(SiteModel model, TablePermission leaf)
+    private static void PermissionProblems(SiteModel model, TablePermission permission, List<(string[]? Tables, string Text)> problems)
     {
-        var seen = new HashSet<Guid>();
-        for (var current = leaf; ;)
+        if (permission.Fault is { } fault)
         {
-            if (!seen.Add(current.Id)) return "its parents form a circle.";
-            if (seen.Count > BaselineCompiler.MostLevels) return $"it has more than {BaselineCompiler.MostLevels} levels.";
-            if (current.Scope is not PermissionScope.Parent) return current.Roles.Count == 0 ? $"'{current.Name}' has no web role." : null;
-            if (current.Parent is not { } id || !model.Permissions.TryGetValue(id, out var parent)) return $"the parent of '{current.Name}' does not exist on this site.";
-            if (!parent.IsActive) return $"its parent '{parent.Name}' is inactive.";
-            if (parent.Fault is not null) return $"its parent '{parent.Name}' is ignored.";
-            current = parent;
+            problems.Add(([permission.Table], $"{Label()} is ignored: {fault}"));
+            return;
+        }
+
+        if (permission.Scope is PermissionScope.Custom && model.Site.Model is PermissionModel.Standard) problems.Add(([permission.Table], $"{Label()} is ignored: Custom access works only with enhanced authorization."));
+        if (permission.Scope is PermissionScope.Global) GlobalProblems(model, permission, Label(), problems);
+        if (Chain(model, permission) is { } broken) problems.Add(([permission.Table], $"{Label()} grants nothing: {broken}"));
+
+        string Label() => $"The table permission '{permission.Name}' ({permission.Id})";
+    }
+
+    private static void GlobalProblems(SiteModel model, TablePermission permission, string label, List<(string[]? Tables, string Text)> problems)
+    {
+        var roles = permission.Roles.Where(model.Roles.ContainsKey).Select(id => model.Roles[id]).Where(role => role is { IsActive: true } && (role.IsForAnonymous || role.IsForSignedIn));
+        if (permission.Privileges is not Privilege.None)
+        {
+            foreach (var role in roles)
+                problems.Add(([permission.Table], $"{label} opens every row of '{permission.Table}' to {Audience(role)} ({permission.Privileges})."));
+        }
+
+        // Without Read, the notice above does not tell that the rows below every row are open.
+        if (!permission.Privileges.HasFlag(Privilege.Read)
+            && model.Permissions.Values.Any(child => child.Counts && child.Scope is PermissionScope.Parent && child.Parent == permission.Id))
+        {
+            foreach (var role in roles)
+                problems.Add(([permission.Table], $"{label} gives no Read on '{permission.Table}', and its child permissions still reach the rows below every one of its rows, for {Audience(role)}."));
         }
     }
+
+    private static string Audience(WebRole role) => role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in";
+
+    /// <summary>What is wrong with the chain of an active permission, whoever asks. Null when nothing is.</summary>
+    internal static string? Chain(SiteModel model, TablePermission leaf) => model.ChainFaults.GetValueOrDefault(leaf.Id);
 
     private static string? Compare(SiteRuntime site, int? state) => (state, site.Model) switch
     {
@@ -286,12 +311,15 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
 
     private static TablePermission Judge(TablePermission permission)
     {
-        var fault = !Enum.IsDefined(permission.Scope) ? $"the scope {(int)permission.Scope} is unknown."
-            : !Names.IsColumn(permission.Table) ? $"'{permission.Table}' is not the name of one table."
-            : RelationshipField((int)permission.Scope) is not null && string.IsNullOrEmpty(permission.Relationship) ? $"{permission.Scope} access needs a relationship."
-            : permission.Scope is PermissionScope.Parent && permission.Parent is null ? "Parent access needs a parent permission."
-            : permission.Scope is PermissionScope.Self && permission.Table != "contact" ? "Self access is only for the table contact."
-            : null;
+        var fault = permission.Scope switch
+        {
+            var scope when !Enum.IsDefined(scope) => $"the scope {(int)scope} is unknown.",
+            _ when !Names.IsColumn(permission.Table) => $"'{permission.Table}' is not the name of one table.",
+            var scope when RelationshipField((int)scope) is not null && string.IsNullOrEmpty(permission.Relationship) => $"{scope} access needs a relationship.",
+            PermissionScope.Parent when permission.Parent is null => "Parent access needs a parent permission.",
+            PermissionScope.Self when permission.Table != "contact" => "Self access is only for the table contact.",
+            _ => null,
+        };
         return fault is null ? permission : permission with { Fault = fault };
     }
 

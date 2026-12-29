@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- The command test starts in an empty output folder, even after a solution build. -->
+  <PropertyGroup Condition="'$(DevHostOutput)' != ''">
+    <OutputPath>$(DevHostOutput)</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Portaqor/Portaqor.csproj" />
+  </ItemGroup>
+</Project>

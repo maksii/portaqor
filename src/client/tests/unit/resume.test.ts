@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SavedJobs } from '../../src/saved.ts';
-import { bram, problem } from '../fake-server.ts';
-import { connect, fake, setup, until } from './page.ts';
+import { times } from '../../src/time.ts';
+import { ada, bram, problem } from '../../testing/index.ts';
+import { connect, fake, setup, until, wait } from './page.ts';
 
 setup();
 
@@ -340,6 +341,16 @@ test('a refused retry after a lost response leaves the original start recoverabl
   assert.equal(fake.callsTo('jobs/report').length, 3);
 });
 
+test('a start refused because of another job leaves nothing to recover', async () => {
+  const { jobStorage } = tab();
+  const page = connect({ jobStorage });
+  fake.onStart = () => problem(409, 'conflict');
+  await assert.rejects(page.startJob('report', {}, { remember: 'slot' }), { code: 'conflict' });
+  let pending = false;
+  assert.equal(await page.resumeJob('slot', () => { pending = true; }), undefined);
+  assert.equal(pending, false);
+});
+
 test('a failed token request before dispatch leaves no pending start after a later refusal', async () => {
   const { jobStorage } = tab();
   const page = connect({ jobStorage });
@@ -541,4 +552,118 @@ test('a rate limit keeps the retry key but only an earlier lost answer needs rec
   const id = crypto.randomUUID();
   fake.onLookup = () => ({ json: { id } });
   assert.equal((await connect({ jobStorage }).resumeJob('slot'))?.id, id);
+});
+
+test('one call with wait returns a start that is confirmed long after its answer was lost', async () => {
+  Object.assign(times, { resume: 10, resumeMost: 40 });
+  const { jobStorage } = tab();
+  fake.onStart = () => ({ drop: true });
+  const lost = connect({ jobStorage });
+  await assert.rejects(lost.startJob('case.import', {}, { remember: 'upload' }), { code: 'network', outcome: 'unknown' });
+  lost.close();
+  const key = fake.callsTo('jobs/case.import')[0]!.headers['idempotency-key'];
+  const starts = fake.callsTo('jobs/case.import').length;
+  let lookups = 0, pending = 0;
+  fake.onLookup = call => {
+    assert.equal(call.headers['idempotency-key'], key);
+    lookups++;
+    if (lookups === 2) return problem(503, 'unavailable', {}, { 'Retry-After': '0' });
+    return lookups < 5 ? { status: 204 } : { json: { id: ada } };
+  };
+  const client = connect({ jobStorage });
+  const job = await client.resumeJob('upload', { wait: true, onPending: () => pending++ });
+  assert.equal(job?.id, ada);
+  assert.equal(pending, 1);
+  assert.equal(lookups, 5);
+  assert.equal(fake.callsTo('jobs/case.import').length, starts);
+  assert.equal((await client.resumeJob('upload'))?.id, ada);
+  assert.equal(lookups, 5);
+});
+
+test('waiting for a start ends with the signal, the session, a refusal or a forgotten name', async () => {
+  Object.assign(times, { resume: 10, resumeMost: 40 });
+  const unresolved = async () => {
+    const { jobStorage } = tab();
+    fake.onStart = () => ({ drop: true });
+    const client = connect({ jobStorage });
+    await assert.rejects(client.startJob('case.import', {}, { remember: 'upload' }));
+    return client;
+  };
+  let lookups = 0;
+  fake.onLookup = () => { lookups++; return { status: 204 }; };
+
+  const aborted = await unresolved();
+  const controller = new AbortController();
+  const reason = new Error('left');
+  const waiting = assert.rejects(aborted.resumeJob('upload', { wait: true, signal: controller.signal }), reason);
+  await until(() => lookups > 1);
+  controller.abort(reason);
+  await waiting;
+  const before = lookups;
+  await wait(100);
+  assert.equal(lookups, before);
+
+  const ended = await unresolved();
+  const closing = assert.rejects(ended.resumeJob('upload', { wait: true }), { code: 'closed' });
+  await until(() => lookups > before);
+  ended.close();
+  await closing;
+
+  const forgotten = await unresolved();
+  const count = lookups;
+  const gone = forgotten.resumeJob('upload', { wait: true });
+  await until(() => lookups > count);
+  forgotten.forgetJob('upload');
+  assert.equal(await gone, undefined);
+
+  const refused = await unresolved();
+  fake.onLookup = () => problem(403, 'denied');
+  await assert.rejects(refused.resumeJob('upload', { wait: true }), { code: 'denied' });
+  assert.deepEqual(refused.rememberedJobs(), []);
+});
+
+test('with name disclosure enabled an empty slot and the list of names send nothing, not even for a token', async () => {
+  const { jobStorage } = tab();
+  const client = connect({ jobStorage, revealJobNamesBeforeSignIn: true });
+  assert.equal(await client.resumeJob('upload'), undefined);
+  assert.equal(await client.resumeJob('upload', { wait: true }), undefined);
+  assert.deepEqual(client.rememberedJobs(), []);
+  assert.equal(fake.tokenRequests.length, 0);
+
+  await client.startJob('case.import', {}, { remember: 'upload' });
+  await client.startJob('case.report', {}, { remember: 'report' });
+  client.close();
+  assert.deepEqual(client.rememberedJobs(), []);
+  const [calls, tokens] = [fake.calls.length, fake.tokenRequests.length];
+  const next = connect({ jobStorage, revealJobNamesBeforeSignIn: true });
+  assert.deepEqual(next.rememberedJobs().sort(), ['report', 'upload']);
+  assert.deepEqual([fake.calls.length, fake.tokenRequests.length], [calls, tokens]);
+
+  // The names of an earlier user go as soon as somebody else is known, and open nothing.
+  fake.user = bram;
+  const other = connect({ jobStorage, revealJobNamesBeforeSignIn: true });
+  assert.equal(await other.resumeJob('upload'), undefined);
+  assert.deepEqual(other.rememberedJobs(), []);
+});
+
+test('a pending start can be recovered without opting in to tab storage', async () => {
+  const client = connect();
+  fake.onStart = () => ({ drop: true });
+  await assert.rejects(client.startJob('report', {}, { remember: 'slot' }), { code: 'network' });
+  assert.deepEqual(client.rememberedJobs(), ['slot']);
+  fake.onLookup = () => ({ json: { id: ada } });
+  assert.equal((await client.resumeJob('slot', { wait: true }))?.id, ada);
+});
+
+test('a resumed job reads reasons, structured details and failed item keys without storing them in the tab', async () => {
+  const { jobStorage, data } = tab();
+  const first = connect({ jobStorage });
+  const job = await first.startJob('import', {}, { remember: 'upload' });
+  first.close();
+  const issue = { reason: 'lines_closed', details: { lines: [2, 4] }, failures: [{ index: 1, reason: 'Closed', key: 'line_closed' }] };
+  fake.updateJob(job.id, { state: 'partly_succeeded', ...issue });
+  const resumed = await connect({ jobStorage }).resumeJob('upload');
+  const { reason, details, failures } = await resumed!.finished();
+  assert.deepEqual({ reason, details, failures }, issue);
+  assert.ok(!JSON.stringify([...data]).includes('closed'));
 });

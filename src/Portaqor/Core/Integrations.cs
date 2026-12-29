@@ -183,6 +183,23 @@ public sealed class EventBuilder<TEvent> where TEvent : class
         return this;
     }
 
+    /// <summary>After authentication, limit the body of this event to 1 to 102400 KB. The caller limit still applies while reading.</summary>
+    public EventBuilder<TEvent> MaxBodyKb(int bodyKb)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(bodyKb, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(bodyKb, 102400);
+        _draft.Once(nameof(MaxBodyKb)).BodyKb = bodyKb;
+        return this;
+    }
+
+    /// <summary>Limit validation information returned to this sender and failure information stored by its event worker.</summary>
+    public EventBuilder<TEvent> FailureDisclosure(FailureDisclosure value)
+    {
+        if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        _draft.Once(nameof(FailureDisclosure)).FailureDisclosure = value;
+        return this;
+    }
+
     /// <summary>Attempts before the event fails. Default 5.</summary>
     public EventBuilder<TEvent> Attempts(int count)
     {
@@ -312,6 +329,67 @@ public sealed class CatchUpBuilder
 /// <param name="IsLast">True for the last page of this run.</param>
 public sealed record ChangeSet(IReadOnlyList<Row> Changed, IReadOnlyList<Guid> Deleted, bool FullRead, bool IsLast);
 
+/// <summary>What an outside service does with certain requests.</summary>
+public sealed class ServiceBuilder
+{
+    private readonly PortaqorBuilder _owner;
+    private readonly string _name;
+
+    internal ServiceBuilder(PortaqorBuilder owner, string name) => (_owner, _name) = (owner, name);
+
+    /// <summary>
+    /// Paths that take a question by POST and change nothing. Such a request counts as a read, like GET: a read-only operation can send it, and
+    /// Portaqor can repeat it. Never name a path that changes, sends or books something, or that accepts a value only once.
+    /// </summary>
+    /// <param name="paths">
+    /// Relative to the registered address, such as <c>versions</c>. A request must have exactly this path, in the same case and with the same query
+    /// string if there is one. There are no patterns.
+    /// </param>
+    public ServiceBuilder Asks(params string[] paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        _owner.Questions.Add((_name, paths));
+        return this;
+    }
+
+    /// <summary>
+    /// Paths where every request changes something, also GET and HEAD, as some old services do. Such a request counts as a write, like POST: it is
+    /// sent once unless it has an <c>Idempotency-Key</c>, and a read-only operation cannot send it.
+    /// </summary>
+    /// <param name="paths">
+    /// Relative to the registered address, such as <c>start-copy</c>, without a query string. It counts with every query string, in any case and
+    /// with or without a slash at the end.
+    /// </param>
+    /// <seealso cref="ServiceRequests.HasEffect"/>
+    public ServiceBuilder Changes(params string[] paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        _owner.ChangingPaths.Add((_name, paths));
+        return this;
+    }
+}
+
+/// <summary>What Portaqor cannot see in a request to a service.</summary>
+public static class ServiceRequests
+{
+    private static readonly HttpRequestOptionsKey<bool> Effect = new("Portaqor.HasEffect");
+
+    /// <summary>
+    /// This request changes something at the service, although it is GET or HEAD. It then counts as a write, like POST: it is sent once unless it
+    /// has an <c>Idempotency-Key</c>, a lost answer ends in <see cref="ErrorCode.OutcomeUnknown"/>, and a read-only operation cannot send it.
+    /// </summary>
+    /// <returns>The same request.</returns>
+    /// <seealso cref="ServiceBuilder.Changes"/>
+    public static HttpRequestMessage HasEffect(this HttpRequestMessage request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        request.Options.Set(Effect, true);
+        return request;
+    }
+
+    internal static bool IsMarked(HttpRequestMessage request) => request.Options.TryGetValue(Effect, out var marked) && marked;
+}
+
 /// <summary>How Portaqor signs in to an outside service. Secrets are read from <c>Portaqor:Services:{name}</c>.</summary>
 public sealed class ServiceSignIn
 {
@@ -355,6 +433,32 @@ public sealed class ServiceSignIn
 
     /// <summary>The service needs no sign-in.</summary>
     public static ServiceSignIn None() => new(ServiceSignInKind.None);
+
+    /// <summary>
+    /// The setting <c>Portaqor:Services:{name}:SignIn</c> says how: <c>ManagedIdentity</c>, <c>ClientCredentials</c>, <c>ApiKey</c> or <c>None</c>. So one
+    /// build can use a managed identity in the cloud and a secret or a key elsewhere. The start checks the other settings of the chosen type.
+    /// </summary>
+    /// <param name="keyHeader">The header for <c>ApiKey</c>. The setting <c>KeyHeader</c> wins over it.</param>
+    public static ServiceSignIn FromSettings(string? keyHeader = null) => new(ServiceSignInKind.Settings, keyHeader);
+
+    /// <summary>Only these choices of <c>SignIn</c> are allowed. For an API key the settings must also name the header.</summary>
+    public static ServiceSignIn FromSettings(ConfiguredSignIn allowed, params ConfiguredSignIn[] also)
+    {
+        ArgumentNullException.ThrowIfNull(also);
+        if (!Enum.IsDefined(allowed) || also.Any(choice => !Enum.IsDefined(choice))) throw new ArgumentOutOfRangeException(nameof(allowed));
+        return new ServiceSignIn(ServiceSignInKind.Settings) { Allowed = [allowed, .. also] };
+    }
+
+    internal ConfiguredSignIn[]? Allowed { get; private init; }
+
+    /// <summary>What the settings chose, in place of <see cref="FromSettings(string)"/>.</summary>
+    internal ServiceSignIn Choose(ConfiguredSignIn chosen, string? header) => chosen switch
+    {
+        ConfiguredSignIn.ApiKey => new(ServiceSignInKind.ApiKey, header ?? Header),
+        ConfiguredSignIn.ClientCredentials => ClientCredentials(),
+        ConfiguredSignIn.ManagedIdentity => ManagedIdentity(),
+        _ => None(),
+    };
 }
 
 internal enum CallerSignInKind
@@ -372,4 +476,48 @@ internal enum ServiceSignInKind
     ManagedIdentity,
     Handler,
     None,
+
+    /// <summary>Only in a registration. The definition has the one that the settings chose.</summary>
+    Settings,
+}
+
+/// <summary>The values of the setting <c>SignIn</c>.</summary>
+public enum ConfiguredSignIn
+{
+    /// <summary>A managed identity of the host.</summary>
+    ManagedIdentity,
+    /// <summary>OAuth client credentials with a secret or certificate.</summary>
+    ClientCredentials,
+    /// <summary>A key in a request header.</summary>
+    ApiKey,
+    /// <summary>Unauthenticated requests.</summary>
+    None,
+}
+
+/// <summary>Limits of one outside service. What is null has the usual default. A setting of the same name wins over the value here.</summary>
+public sealed record ServiceLimits
+{
+    /// <summary>For each attempt, from one second to ten minutes. Default 30 seconds.</summary>
+    public TimeSpan? Timeout { get; init; }
+
+    /// <summary>Simultaneous calls of one instance, from 1 to 1000. Default 16.</summary>
+    public int? MaxParallel { get; init; }
+
+    /// <summary>Largest answer, from 1 to 1024 MB. Default 10.</summary>
+    public int? MaxResponseMb { get; init; }
+
+    /// <summary>Extra transport attempts for repeatable requests, from 0 to 5. Default 2. Zero disables these retries.</summary>
+    public int? MaxRetries { get; init; }
+
+    /// <summary>After a 401 with a built-in bearer token, refresh it and repeat once if possible. Default true.</summary>
+    public bool? RefreshOnUnauthorized { get; init; }
+
+    /// <summary>Log the method, status and time of each call. Defaults to true. Warnings and health counters remain active.</summary>
+    public bool? LogCalls { get; init; }
+
+    /// <summary>Time for the built-in provider to obtain a token, one second to ten minutes. Default ten seconds.</summary>
+    public TimeSpan? TokenTimeout { get; init; }
+
+    /// <summary>Shorten the reuse of built-in tokens, from zero to one day. Zero shares only requests already in progress.</summary>
+    public TimeSpan? TokenReuse { get; init; }
 }

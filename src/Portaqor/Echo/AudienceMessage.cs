@@ -6,8 +6,15 @@ namespace Portaqor.Echo;
 /// <summary>Shared by queued frames so a second check at write time never needs a second copy of the message body.</summary>
 internal sealed record AudienceRecipients(string Topic, HashSet<string> Roles, HashSet<Guid> Contacts)
 {
-    public bool Includes(LiveStream stream) => stream.Receiver.Originator.ContactId is { } id && stream.AudienceRoles is { } roles
-        && (Contacts.Contains(id) || Roles.Overlaps(roles));
+    public bool Includes(LiveStream stream)
+    {
+        if (stream.Receiver.Originator.ContactId is not { } id || stream.AudienceRoles is not { } roles) return false;
+        if (Contacts.Contains(id)) return true;
+        if (Roles.Count == 0) return false;
+        foreach (var role in roles)
+            if (Roles.Contains(role)) return true;
+        return false;
+    }
 }
 
 /// <summary>One stored event. Only Data goes to the page. A malformed envelope must never turn into a broadcast.</summary>

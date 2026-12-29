@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Configuration;
 
 namespace Portaqor;
 
@@ -64,9 +65,60 @@ internal sealed class OwnerRule : Rule
     public override string ToString() => "owner";
 }
 
+/// <summary>A yes or no about the caller, asked with the checks of a real create.</summary>
+/// <remarks>
+/// <c>lookup</c>: The new row is below the row in question.<br/>
+/// <c>input</c>, <c>values</c>: Or the input says which columns it has.
+/// </remarks>
+internal sealed class MayCreateRule(string table, string? lookup, Type? input, Func<object, object>? values) : Rule, IInputRule
+{
+    public string Table { get; } = table;
+
+    public string? Lookup { get; } = lookup;
+
+    public Type? Input { get; } = input;
+
+    public Func<object, object>? Values { get; } = values;
+
+    public override string ToString() => Lookup is null ? $"may-create({Table})" : $"may-create({Table}, {Lookup})";
+}
+
+internal sealed class WhereRule(IReadOnlyList<PathCondition> conditions) : Rule
+{
+    public IReadOnlyList<PathCondition> Conditions { get; } = conditions;
+
+    internal override bool IsAboutCaller => false;
+
+    public override string ToString() => $"where({string.Join(" and ", Conditions)})";
+}
+
+internal sealed class WhereRowRule(string table, Type input, Func<object, Guid> id, IReadOnlyList<PathCondition> conditions) : Rule, IInputRule
+{
+    public string Table { get; } = table;
+
+    public Type? Input { get; } = input;
+
+    public Func<object, Guid> Id { get; } = id;
+
+    public IReadOnlyList<PathCondition> Conditions { get; } = conditions;
+
+    internal override bool IsAboutCaller => false;
+
+    public override string ToString() => $"where-row({Table}, {string.Join(" and ", Conditions)})";
+}
+
+/// <summary>A rule that reads the input of the operation or job.</summary>
+internal interface IInputRule
+{
+    /// <summary>Null when it needs none.</summary>
+    Type? Input { get; }
+}
+
 internal sealed class AllRule(IReadOnlyList<Rule> parts) : Rule
 {
     public IReadOnlyList<Rule> Parts { get; } = parts;
+
+    internal override bool IsAboutCaller => Parts.Any(part => part.IsAboutCaller);
 
     internal override IEnumerable<Rule> SelfAndParts() => Parts.SelectMany(part => part.SelfAndParts()).Prepend(this);
 
@@ -77,18 +129,11 @@ internal sealed class AnyRule(IReadOnlyList<Rule> parts) : Rule
 {
     public IReadOnlyList<Rule> Parts { get; } = parts;
 
+    internal override bool IsAboutCaller => Parts.All(part => part.IsAboutCaller);
+
     internal override IEnumerable<Rule> SelfAndParts() => Parts.SelectMany(part => part.SelfAndParts()).Prepend(this);
 
     public override string ToString() => $"any({string.Join(", ", Parts)})";
-}
-
-internal enum AccessAnswerKind
-{
-    Deny,
-    Allow,
-    AllowOnly,
-    AllowAll,
-    FollowRule,
 }
 
 /// <summary>What an evaluator is asked about.</summary>

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import type { Client } from '../../src/index.ts';
-import type { Call, Fake } from '../fake-server.ts';
+import type { Call, FakePortaqor } from '../../testing/index.ts';
 import { expect, readLog } from './portal.ts';
 
 declare const portaqor: Client;
@@ -13,14 +13,14 @@ type Delivery = Subscription & { deliveryId: string; data: string };
 /** A single user's inbox shared by every browser. Tests can advance lease expiry without a 30-second delay. */
 export class Inbox {
   readonly #pending: Delivery[] = [];
-  readonly #fake: Fake;
+  readonly #fake: FakePortaqor;
   #held: Promise<void> | undefined;
   readonly leased = new Map<string, Delivery>();
   readonly acknowledged: string[] = [];
   readonly released: string[] = [];
   claims = 0;
 
-  constructor(fake: Fake) {
+  constructor(fake: FakePortaqor) {
     this.#fake = fake;
     fake.onNotifications = this.#answer;
   }

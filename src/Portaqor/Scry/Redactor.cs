@@ -31,6 +31,10 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
     // Tokens in three or five parts, headers with credentials, and secrets of webhooks.
     private static readonly Regex Tokens = new(@"\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_.-]*|\b(Bearer|Basic)\s+[a-z0-9._~+/=-]{8,}|\bwhsec_[a-z0-9+/=_-]+", Options);
 
+    // User information of an address: scheme://name:password@host. The name goes too, because some services take a token there. Neither part contains
+    // a slash or an at sign, unless the writer forgot to encode it: then everything up to the last one before the path is removed.
+    private static readonly Regex UserInfo = new(@"\b(?<scheme>[a-z][a-z0-9+.-]*:(\\?/){2})[^\s/\\""'<>]+@", Options | RegexOptions.ExplicitCapture);
+
     // A visitor's idempotency key also opens the public job and its stream.
     private const string SecretName = @"password|passwd|pwd|passphrase|(shared)?access[_-]?(key|token|signature)|(account|api|idempotency|job|portaqor)[_-]?key|portaqor-job-key|__host-portaqor-staff"
         + @"|(client|app)?[_-]?secret|((id|refresh|request)[_-]?)?token|sig";
@@ -96,7 +100,7 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
     /// U+0000 cannot be stored, and one such text would make the statement for all others fail. Control characters and those that change the direction of the text can
     /// make a line look like another.
     /// </summary>
-    private static string Clean(string text)
+    public static string Clean(string text)
     {
         var first = FindUnwanted(text, 0);
         if (first < 0) return text;
@@ -104,6 +108,12 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
         for (var i = first; i >= 0; i = FindUnwanted(text, i + 1)) clean[i] = '\uFFFD';
         return new string(clean);
     }
+
+    /// <summary>
+    /// For a text of the database that staff read. The application wrote some of them itself, such as the step of a job, and some were stored by a version
+    /// that let the password of an address through.
+    /// </summary>
+    public static string Show(string text) => Clean(text.Contains('@') ? UserInfo.Replace(text, "${scheme}" + Removed + "@") : text);
 
     private static int FindUnwanted(string text, int start)
     {
@@ -122,14 +132,20 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
     {
         // Half a secret at the end would not be recognized. So more is searched than returned.
         if (text.Length > 2 * longest) text = text[..(2 * longest)];
-        foreach (var form in Known().Forms)
+        if (text.Length >= ShortestSecret)
         {
-            if (text.Contains(form, StringComparison.Ordinal)) text = text.Replace(form, Removed, StringComparison.Ordinal);
+            foreach (var form in Known().Forms)
+            {
+                if (text.Contains(form, StringComparison.Ordinal)) text = text.Replace(form, Removed, StringComparison.Ordinal);
+            }
         }
 
-        text = Blocks.Replace(text, Removed);
-        text = Tokens.Replace(text, Removed);
-        text = Named.Replace(text, "${name}${sign}" + Removed);
+        // Most structured fields lack the literal characters required by these patterns.
+        // Tokens need a dot (JWT), an underscore (webhook) or an initial B (Basic or Bearer).
+        if (text.Contains("-----", StringComparison.Ordinal)) text = Blocks.Replace(text, Removed);
+        if (text.Contains('@')) text = UserInfo.Replace(text, "${scheme}" + Removed + "@");
+        if (text.AsSpan().ContainsAny('.', '_') || text.AsSpan().ContainsAny('B', 'b')) text = Tokens.Replace(text, Removed);
+        if (text.AsSpan().ContainsAny(':', '=')) text = Named.Replace(text, "${name}${sign}" + Removed);
         if (text.Length > longest) text = text[..(longest - 1)] + "…";
         return Clean(text);
     }

@@ -14,13 +14,18 @@ internal sealed class DataverseConnection(
 
     public async Task<Privilege?> RightsAsync(CallState call, RowAccess.Mapped access, string table, Guid id, CancellationToken cancellationToken)
     {
-        const string message = "RetrievePrincipalAccess";
         var info = await catalog.FindAsync(call.Site.Environment, table, cancellationToken) ?? throw new InvalidOperationException($"Dataverse '{call.Site.Environment.Name}' has no table '{table}'.");
+        return await ReadRightsAsync(client, Sender(call, access), info, id, cancellationToken);
+    }
+
+    internal static async Task<Privilege?> ReadRightsAsync(DataverseClient client, DataverseSender sender, TableInfo info, Guid id, CancellationToken cancellationToken)
+    {
+        const string message = "RetrievePrincipalAccess";
         var target = Uri.EscapeDataString($"{{\"@odata.id\":\"{info.EntitySet}({id:D})\"}}");
-        var request = DataverseRequest.Get($"systemusers({access.User.Id:D})/Microsoft.Dynamics.CRM.{message}(Target=@t)?@t={target}", message);
+        var request = DataverseRequest.Get($"systemusers({sender.ActsAs!.Id:D})/Microsoft.Dynamics.CRM.{message}(Target=@t)?@t={target}", message);
         try
         {
-            using var answer = await client.SendAsync(Sender(call, access), request, cancellationToken);
+            using var answer = await client.SendAsync(sender, request, cancellationToken);
             var rights = answer.Json is { ValueKind: JsonValueKind.Object } json && json.TryGetProperty("AccessRights"u8, out var text) && text.GetString() is { } found
                 ? found.Split(", ") : throw new PortaqorException(ErrorCode.Failed, "Dataverse sent the rights to a row in another form than expected.");
             return Enum.GetValues<Privilege>().Where(privilege => privilege is not Privilege.None && rights.Contains($"{privilege}Access")).Aggregate(Privilege.None, (all, one) => all | one);
@@ -104,7 +109,7 @@ internal sealed class DataverseConnection(
         foreach (var same in creates.Index().GroupBy(create => (create.Item.Access as RowAccess.Mapped)?.User))
         {
             var rows = same.ToList();
-            var answers = await writer.CreateManyAsync(Sender(call, rows[0].Item.Access), table, [.. rows.Select(row => new RowToWrite(row.Item.Id, row.Item.Values))], cancellationToken);
+            var answers = await writer.CreateManyAsync(Sender(call, rows[0].Item.Access), table, [.. rows.Select(row => new RowToWrite(row.Item.Id, row.Item.Values, row.Item.IsChosen))], cancellationToken);
             for (var i = 0; i < rows.Count; i++) errors[rows[i].Index] = answers[i];
         }
 

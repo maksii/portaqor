@@ -49,10 +49,7 @@ internal sealed record DataverseMessage(Guid OrganizationId, string EventId, int
     {
         var message = Text(root, "MessageName");
         var (organization, step) = (Id(root, "OrganizationId"), Id(root.GetProperty("OwningExtension"), "Id"));
-        // Only an asynchronous step has a system job. A synchronous one has at least its request.
-        var operation = Id(root, "OperationId") is var job && job != Guid.Empty ? job
-            : root.TryGetProperty("RequestId", out var request) && request.ValueKind is JsonValueKind.String ? request.GetGuid() : Guid.Empty;
-        if (operation == Guid.Empty) throw Invalid("The event names neither its system job nor its request.");
+        var operation = Operation(root);
         var depth = root.GetProperty(nameof(Depth)).GetInt32();
         var user = Id(root, "InitiatingUserId");
         var time = Date(Text(root, "OperationCreatedOn"));
@@ -60,33 +57,59 @@ internal sealed record DataverseMessage(Guid OrganizationId, string EventId, int
         if ((definition?.Action is not null || definition?.Table is not null) && (step == Guid.Empty || user == Guid.Empty || depth < 1))
             throw Invalid("The event is missing its step, initiating user or depth.");
         if (definition?.Action is { } action)
-        {
-            if (message != action.Message || Id(root, "PrimaryEntityId") != Guid.Empty || root.GetProperty("PrimaryEntityName").GetString() is not ("none" or "" or null))
-                throw Invalid("Expected the registered unbound Dataverse action.");
-            return new DataverseMessage(organization, key, depth, user, null, Project(root.GetProperty("InputParameters"), action.Parameters));
-        }
+            return new DataverseMessage(organization, key, depth, user, null, ActionParameters(root, message, action));
 
         // Above 256 KB Dataverse leaves out the parameters. The row is still named.
         var target = Parameter(root, "Target");
-        var row = new RowReference(Text(root, "PrimaryEntityName"), Id(root, "PrimaryEntityId"));
-        if (definition?.Table is { } table)
-        {
-            // The target can supply a missing primary row, but cannot override a named table or row.
-            if (row.Table != table && !(row.Table == "none" && row.Id == Guid.Empty))
-                throw Invalid("The Dataverse change is for another table.");
-            if (target is { } entity)
-            {
-                if (Text(entity, "LogicalName") != table) throw Invalid("The Dataverse target is for another table.");
-                if (row.Id != Guid.Empty && Id(entity, "Id") is var id && id != Guid.Empty && id != row.Id)
-                    throw Invalid("The Dataverse target names a different row.");
-            }
-        }
+        var row = ChangedRow(root, target, definition?.Table, message);
+        return new DataverseMessage(organization, $"{key}|{row.Id:D}", depth, user, new DataverseChange(message, row, Columns(target), time));
+    }
 
+    private static Guid Operation(JsonElement root)
+    {
+        // Only an asynchronous step has a system job. A synchronous one has at least its request.
+        var job = Id(root, "OperationId");
+        if (job != Guid.Empty) return job;
+        var id = root.TryGetProperty("RequestId", out var request) && request.ValueKind is JsonValueKind.String ? request.GetGuid() : Guid.Empty;
+        return id != Guid.Empty ? id : throw Invalid("The event names neither its system job nor its request.");
+    }
+
+    private static ReadOnlyMemory<byte> ActionParameters(JsonElement root, string message, DataverseActionDefinition action)
+    {
+        if (message != action.Message || Id(root, "PrimaryEntityId") != Guid.Empty || root.GetProperty("PrimaryEntityName").GetString() is not ("none" or "" or null))
+            throw Invalid("Expected the registered unbound Dataverse action.");
+        return Project(root.GetProperty("InputParameters"), action.Parameters);
+    }
+
+    private static RowReference ChangedRow(JsonElement root, JsonElement? target, string? table, string message)
+    {
+        var row = new RowReference(Text(root, "PrimaryEntityName"), Id(root, "PrimaryEntityId"));
+        if (table is not null) CheckTarget(row, target, table);
         // A link has no primary row, only the one that it starts from.
         if (row.Id == Guid.Empty && target is { } from) row = new RowReference(Text(from, "LogicalName"), Id(from, "Id"));
         if (row.Id == Guid.Empty) throw Invalid($"The event names no row. Register webhooks for single messages, not for {message}Multiple.");
-        var columns = target is { } changed && changed.TryGetProperty("Attributes", out var attributes) ? attributes.EnumerateArray().ToList() : [];
-        return new DataverseMessage(organization, $"{key}|{row.Id:D}", depth, user, new DataverseChange(message, row, [.. columns.Select(column => Text(column, "key"))], time));
+        return row;
+    }
+
+    private static void CheckTarget(RowReference row, JsonElement? target, string table)
+    {
+        // The target can supply a missing primary row, but cannot override a named table or row.
+        if (row.Table != table && !(row.Table == "none" && row.Id == Guid.Empty))
+            throw Invalid("The Dataverse change is for another table.");
+        if (target is not { } entity) return;
+        if (Text(entity, "LogicalName") != table) throw Invalid("The Dataverse target is for another table.");
+        if (row.Id == Guid.Empty) return;
+        var id = Id(entity, "Id");
+        if (id != Guid.Empty && id != row.Id) throw Invalid("The Dataverse target names a different row.");
+    }
+
+    private static string[] Columns(JsonElement? target)
+    {
+        if (target is not { } changed || !changed.TryGetProperty("Attributes", out var attributes)) return [];
+        var columns = new string[attributes.GetArrayLength()];
+        var index = 0;
+        foreach (var column in attributes.EnumerateArray()) columns[index++] = Text(column, "key");
+        return columns;
     }
 
     // RemoteExecutionContext uses key/value pairs. Keep only parameters named by the application's contract.

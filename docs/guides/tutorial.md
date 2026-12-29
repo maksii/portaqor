@@ -26,7 +26,7 @@ client. Keep this terminal open for step 3 so that `WORK`, `REPO` and `VERSION` 
 export REPO="$(pwd -P)"
 mkdir ../workshop && cd -P ../workshop &&
 export WORK="$PWD" &&
-export VERSION=1.1.1-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
+export VERSION=1.1.2-dev.g$(git -C "$REPO" rev-parse --short HEAD) &&
 dotnet pack "$REPO/src/Portaqor/Portaqor.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 dotnet pack "$REPO/src/Portaqor.Admin/Portaqor.Admin.csproj" -c Release -o "$WORK/packages" -p:Version=$VERSION &&
 (cd "$REPO/src/client" && npm ci && npm run build)
@@ -52,6 +52,9 @@ The [sample contacts](paqvilo.md#people) have different rights.
 | `ada` | Case manager with access to cases for her account |
 | `petra` | Partner with a group grant in `smp_access` and no portal permission for cases |
 | Dataverse at `http://127.0.0.1:8110` | Stores the sample cases |
+
+For your own application later, [one command](paqvilo.md#start-everything-with-one-command) starts the database, the schema and the
+application with the settings of the simulator.
 
 ## 3. An operation
 
@@ -79,12 +82,14 @@ dotnet add package Portaqor --version $VERSION
 dotnet add package Azure.Identity
 ```
 
+In `ServiceDesk.csproj`, add `<PortaqorAzureCredentials>true</PortaqorAzureCredentials>` inside
+`PropertyGroup`. This compiles the optional adapter for Azure credentials into the host.
+
 Replace `ServiceDesk/Program.cs`. The backend uses different identities for page requests and jobs.
 The simulator supplies both tokens.
 
 <!-- example: file Program.cs -->
 ```csharp
-using Azure.Core;
 using Azure.Identity;
 using Portaqor;
 
@@ -95,13 +100,7 @@ var jobs = new ManagedIdentityCredential(ManagedIdentityId.FromUserAssignedClien
 
 builder.AddPortaqor(p =>
 {
-    p.DataverseToken(async (request, cancel) =>
-    {
-        var identity = request.Purpose is DataversePurpose.Jobs ? jobs : pages;
-        var scope = new Uri(request.Url, ".default").AbsoluteUri;
-        var token = await identity.GetTokenAsync(new TokenRequestContext([scope]), cancel);
-        return new DataverseToken(token.Token, token.ExpiresOn);
-    });
+    p.DataverseToken(pages, jobs);
     p.Add<CaseModule>();
 });
 

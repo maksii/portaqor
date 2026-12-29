@@ -4,11 +4,23 @@ using Portaqor.Storage;
 
 namespace Portaqor.Traverse;
 
-internal sealed class JobControl(Registrations registrations, IServiceProvider services, JobResubmission resubmission) : IJobControl
+internal sealed class JobControl(Registrations registrations, IServiceProvider services, JobResubmission resubmission, SingleJobs singles, IInstance instance) : IJobControl
 {
-    public void Cancel(UnitOfWork work, Guid jobId, string by)
+    /// <summary>What a page finds in <c>error.reason</c> after <see cref="JobContext.DisallowCancelAsync"/>.</summary>
+    public const string TooLate = "too_late";
+
+    public static void RequireAnnouncement(IInstance instance)
     {
+        if (!instance.Announced.IsCompletedSuccessfully)
+            throw new PortaqorException(ErrorCode.Unavailable, "PostgreSQL has not confirmed the work after the end of jobs yet.");
+    }
+
+    public void Cancel(UnitOfWork work, Guid jobId, string by, bool evenIfTooLate = false)
+    {
+        // Staff can reach this instance during startup. The offline erasure command has no running instance.
+        if (by != "erase" && !instance.Announced.IsCompletedSuccessfully && registrations.StoredJobs.Any(job => job.HasEndWork)) RequireAnnouncement(instance);
         work.Add(WorkPhase.JobRow, JobSql.UnfinishedGuard, [DbValue.Of(jobId)]);
+        if (evenIfTooLate) work.Add(WorkPhase.JobRow, JobSql.ReopenCancel, [DbValue.Of(jobId)]);
         AddCancel(work, jobId, by, null);
     }
 
@@ -19,9 +31,12 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
     /// </remarks>
     public static void AddCancel(UnitOfWork work, Guid jobId, string by, List<EndedJob>? ended)
     {
+        work.Add(WorkPhase.JobRow, JobSql.CancelGuard, [DbValue.Of(jobId)]);
         work.Add(
             WorkPhase.JobRow, JobSql.Cancel, [DbValue.Of(jobId), DbValue.Of(by), DbValue.Of(ended is not null)], ended is null ? null : EndedJob.ReadInto(ended));
         work.Ring(Hints.Cancel + jobId.ToString("D"));
+        // Another job can wait for the lock of this one.
+        work.Ring(Hints.Job);
         work.Ring(Hints.Event);
     }
 
@@ -63,8 +78,23 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         work.Ring(Hints.Event);
     }
 
+    public void Release(UnitOfWork work, Guid jobId, string by)
+    {
+        work.Add(WorkPhase.JobRow, JobSql.Release, [DbValue.Of(jobId), DbValue.Of(by)]);
+        work.Ring(Hints.Job);
+    }
+
     public Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken) =>
         resubmission.AddAsync(work, jobId, revision, by, cancellationToken);
+
+    public async Task PrepareScheduleAsync(string schedule, CancellationToken cancellationToken)
+    {
+        if (registrations.Schedules.TryGetValue(schedule, out var definition) && registrations.Jobs.TryGetValue(definition.JobType, out var job))
+        {
+            await singles.AdoptAsync(job, definition.Sites[0], cancellationToken);
+            if (job.Exclusive is { } exclusive) await singles.AdoptLocksAsync(definition.Sites[0], exclusive.Name, cancellationToken);
+        }
+    }
 
     public Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null)
     {
@@ -75,22 +105,52 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         work.Add(WorkPhase.Write, ScheduleSql.Lock, name);
         work.Add(WorkPhase.Write, ScheduleSql.ManualGuard, [.. name, DbValue.Bytes(ScheduleRunner.Hash(definition)), DbValue.Of(snapshot)]);
         work.Add(WorkPhase.Write, ScheduleSql.Manual, [.. name, DbValue.Of(id), .. JobOf(definition, new ScheduleRun(null, 0))]);
+        if (NeedsLockNow(definition)) ExclusiveLocks.AddTake(work, id, null);
+        Show(work, definition, id);
         work.Ring(Hints.Job);
         return id;
     }
 
-    /// <summary>Type, version, failures, reference, context, input and row of the job that a schedule starts.</summary>
+    /// <summary>After the statement that starts the job of a schedule, for <c>ShownOn</c>.</summary>
+    public void Show(UnitOfWork work, ScheduleDefinition schedule, Guid id)
+    {
+        if (registrations.Jobs.GetValueOrDefault(schedule.JobType) is { ShownOn.Count: > 0, RecordId: { } record } job && schedule.Input is { } json)
+            ShownJobs.Add(work, job, schedule.Sites[0], id, new RowReference(job.Data.Table!, record(job.Input.ReadLenient(json, services))));
+    }
+
+    /// <summary>Whether a run is left out while other work has the lock of its job.</summary>
+    public bool NeedsLockNow(ScheduleDefinition schedule) => registrations.Jobs.GetValueOrDefault(schedule.JobType)?.Exclusive?.WhenBusy is WhenBusy.Refuse;
+
+    /// <summary>
+    /// Type, version, failures, reference, context, input, row and key of the job that a schedule starts, whether it has a key at all, and the same for
+    /// its lock.
+    /// </summary>
     public IEnumerable<Npgsql.NpgsqlParameter> JobOf(ScheduleDefinition schedule, ScheduleRun run)
     {
         // A job checks at each attempt that its row is still the one of its input, so the row is stored here as well.
-        var record = schedule.Input is { } input && registrations.Jobs.TryGetValue(schedule.JobType, out var job) && job.RecordId is { } id
-            ? new RowReference(job.Data.Table!, id(job.Input.ReadLenient(input, services)))
-            : (RowReference?)null;
-        var context = StoredContext.Empty with { Schedule = run, Sites = [.. schedule.Sites.Select(site => site.Name)] };
+        RowReference? record = null;
+        byte[]? key = null;
+        WorkLock? held = null;
+        var job = registrations.Jobs.GetValueOrDefault(schedule.JobType);
+        if (schedule.Input is { } json && job is not null && (job.RecordId is not null || job.SingleKey is not null || job.Exclusive is not null))
+        {
+            var input = job.Input.ReadLenient(json, services);
+            if (job.RecordId is { } id) record = new RowReference(job.Data.Table!, id(input));
+            key = job.SingleKeyOf(input);
+            held = job.LockOf(input);
+        }
+
+        var context = StoredContext.Empty with
+        {
+            Schedule = run, Sites = [.. schedule.Sites.Select(site => site.Name)],
+            LiveProgressBytes = job is { LiveProgressBytes: < 1024 } ? job.LiveProgressBytes : null,
+        };
         return
         [
             DbValue.Of(schedule.JobType), DbValue.Of(schedule.JobVersion), DbValue.Of(schedule.MaxFailures), DbValue.Of(Reference.New()),
             DbValue.Json(context.Write()), DbValue.Json(schedule.Input), DbValue.Of(record?.Table), DbValue.Of(record?.Id),
+            DbValue.Bytes(key), DbValue.Of(job?.SingleKey is not null),
+            DbValue.Of(held?.Name), DbValue.Bytes(held?.Hash), DbValue.Of(job?.Exclusive is not null),
         ];
     }
 }

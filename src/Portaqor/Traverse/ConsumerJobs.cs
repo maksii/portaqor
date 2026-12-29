@@ -17,6 +17,9 @@ internal sealed class ConsumerJobs(Registrations registrations) : IWorkSource
         Definition = job,
         AtMostPerSite = job.AtMost,
         TimeLimit = job.TimeLimit,
+        Outage = job.Outage,
+        Delays = job.Retry?.Delays ?? WorkType.DefaultDelays,
+        Jitter = job.Retry?.Jitter ?? WorkType.DefaultJitter,
         // The engine has read the input and decided about the access before.
         RunAsync = async (attempt, cancellationToken) =>
             new WorkResult { Result = job.Result.Write(await job.Handler(ContextFactory.Create(attempt.Call), attempt.Call.Input!, cancellationToken)) },

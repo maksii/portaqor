@@ -136,12 +136,14 @@ public sealed class DataverseProblemTests
         Assert.Contains(("If-Match", "W/\"12\""), Request.Delete("accounts(1)", "account", "W/\"12\"").Headers());
     }
 
-    /// <summary>One place writes the header that names a user, and it takes a user that only the reading of the mapping makes.</summary>
+    /// <summary>One place writes the header that names a user, and it takes a user that only the reading of the mapping makes. The fake Dataverse
+    /// is no part of the product: it reads the header.</summary>
     [Fact]
     public void One_place_names_a_user_to_act_as()
     {
         var sources = Directory.EnumerateFiles(Repository.PathOf("src"), "*.cs", SearchOption.AllDirectories)
-            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)).ToList();
+            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                && !file.StartsWith(Repository.PathOf("src", "Portaqor.Testing", "Dataverse"), StringComparison.Ordinal)).ToList();
         IEnumerable<string> With(string word) => sources.Where(file => File.ReadAllText(file).Contains(word, StringComparison.OrdinalIgnoreCase)).Select(file => Path.GetFileName(file));
 
         Assert.Equal(["DataverseRequest.cs"], With("MSCRMCallerID"));

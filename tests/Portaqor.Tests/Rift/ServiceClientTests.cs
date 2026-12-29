@@ -27,6 +27,29 @@ public sealed class ServiceClientTests : IAsyncLifetime
         await _service.DisposeAsync();
     }
 
+    [Theory]
+    [InlineData("0", 1)]
+    [InlineData("1", 2)]
+    public async Task A_service_may_limit_retries_of_repeatable_requests(string retries, int expected)
+    {
+        _service.Script.Always(Reply.Status(503, headers: [("Retry-After", "0")]));
+        var host = Host(ServiceSignIn.None(), ("MaxRetries", retries));
+        await FailsAsync(ErrorCode.Unavailable, () => host.Client().GetAsync("orders", Token));
+        Assert.Equal(expected, _service.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(ServiceFailure.Temporary, ErrorCode.Unavailable)]
+    [InlineData(ServiceFailure.Counted, ErrorCode.Failed)]
+    public void Each_action_may_classify_a_refusal_without_exposing_the_service_body(ServiceFailure policy, ErrorCode expected)
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent("private") };
+        var error = Assert.Throws<PortaqorException>(() => response.EnsureAccepted("write", status => status == HttpStatusCode.Conflict ? policy : ServiceFailure.Default));
+        Assert.Equal(expected, error.Code);
+        Assert.DoesNotContain("private", error.Message, StringComparison.Ordinal);
+        Assert.Throws<ObjectDisposedException>(() => response.Content.ReadAsStream(Token));
+    }
+
     [Fact]
     public async Task An_api_key_goes_into_its_header()
     {
@@ -247,7 +270,7 @@ public sealed class ServiceClientTests : IAsyncLifetime
         var error = await FailsAsync(ErrorCode.Unavailable, () => host.Client().GetAsync("orders", Token));
 
         Assert.Contains("erp.example.com", error.Message, StringComparison.Ordinal);
-        Assert.Contains("AllowedNetworks", Assert.Single(host.Log.Lines), StringComparison.Ordinal);
+        Assert.Contains("AllowedNetworks", Assert.Single(host.Log.Lines, line => line.StartsWith("Warning: ", StringComparison.Ordinal)), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -500,6 +523,7 @@ public sealed class ServiceClientTests : IAsyncLifetime
         var error = await FailsAsync(ErrorCode.Failed, () => host.Client().GetAsync("orders", HttpCompletionOption.ResponseHeadersRead, Token));
 
         Assert.Contains("1 MB", error.Message, StringComparison.Ordinal);
+        Assert.Contains(host.Log.Lines, line => line.Contains("erp answered GET with 200", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -574,6 +598,212 @@ public sealed class ServiceClientTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_registered_question_is_a_read_although_it_is_sent_by_POST()
+    {
+        _service.Script.Next(Reply.Status(500), Reply.Drop());
+        var host = Asking("versions", "v2/search?api-version=1");
+        var call = host.Call(readOnly: true);
+
+        using var answer = await host.Client(call).PostAsJsonAsync("versions", Enumerable.Range(1, 2), Token);
+        using var search = await host.Client(call).PostAsJsonAsync("v2/search?api-version=1", 3, Token);
+
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (answer.StatusCode, search.StatusCode));
+        // Repeated like GET, with the same body.
+        Assert.Equal([("/versions", "[1,2]"), ("/versions", "[1,2]"), ("/versions", "[1,2]"), ("/v2/search?api-version=1", "3")], _service.Requests.Select(sent => (sent.Address, sent.Text)));
+        Assert.False(call.Effects.Possible);
+        // A stream is gone after the first time.
+        _service.Script.Next(Reply.Busy(503, 0));
+        await FailsAsync(ErrorCode.Unavailable, () => host.Client(call).PostAsync("versions", new StreamContent(new MemoryStream("4"u8.ToArray())), Token));
+        Assert.Equal(5, _service.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("POST", "orders")]
+    [InlineData("POST", "")]
+    [InlineData("POST", "Versions")]
+    [InlineData("POST", "versions/")]
+    [InlineData("POST", "versions/5")]
+    [InlineData("POST", "versions5")]
+    [InlineData("POST", "other/versions")]
+    [InlineData("POST", "versions?delete=1")]
+    [InlineData("POST", "versions?")]
+    [InlineData("POST", "versions%3Fdelete=1")]
+    [InlineData("POST", "versions%2F")]
+    [InlineData("POST", "versions%20")]
+    [InlineData("POST", "versions;a=1")]
+    [InlineData("POST", "versions#part")]
+    [InlineData("POST", "versions/../orders")]
+    [InlineData("POST", "versions/%2e%2e/orders")]
+    [InlineData("POST", "versions/%252e%252e/orders")]
+    [InlineData("POST", "versions%5C..%5Corders")]
+    [InlineData("POST", "//versions")]
+    [InlineData("PUT", "versions")]
+    [InlineData("PATCH", "versions")]
+    [InlineData("DELETE", "versions")]
+    public async Task Only_a_POST_to_exactly_the_registered_path_is_a_question(string method, string address)
+    {
+        var host = Asking("versions");
+        var call = host.Call(readOnly: true);
+        using var request = new HttpRequestMessage(new HttpMethod(method), address) { Content = JsonContent.Create(1) };
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => host.Client(call).SendAsync(request, Token));
+
+        Assert.True(error is InvalidOperationException or PortaqorException { Code: ErrorCode.Failed }, error.ToString());
+        Assert.Empty(_service.Requests);
+    }
+
+    /// <summary>.NET writes these in the plain form before anything is compared, so the service gets what was registered.</summary>
+    [Theory]
+    [InlineData("./versions")]
+    [InlineData("other/../versions")]
+    [InlineData("%76ersions")]
+    public async Task Another_form_of_an_address_is_refused_or_sent_as_the_registered_one(string address)
+    {
+        var host = Asking("versions");
+        try
+        {
+            using var _ = await host.Client(host.Call(readOnly: true)).PostAsJsonAsync(address, 1, Token);
+        }
+        catch (InvalidOperationException)
+        {
+            Assert.Empty(_service.Requests);
+        }
+
+        Assert.All(_service.Requests, sent => Assert.Equal("/versions", sent.Address));
+    }
+
+    [Fact]
+    public async Task A_question_is_no_effect_of_an_operation_that_writes()
+    {
+        var host = Asking("versions");
+        var asked = host.Call();
+        _service.Script.Next(Reply.Drop(), Reply.Drop(), Reply.Drop());
+        await FailsAsync(ErrorCode.Unavailable, () => host.Client(asked).PostAsJsonAsync("versions", 1, Token));
+        Assert.False(asked.Effects.Possible);
+
+        (await host.Client(asked).PostAsJsonAsync("orders", 1, Token)).Dispose();
+        Assert.True(asked.Effects.Possible);
+    }
+
+    [Theory]
+    [InlineData("versions", "/orders", false)]
+    [InlineData("orders", "/versions", false)]
+    // A signature in the query, for example.
+    [InlineData("versions", "/versions?signature=1", true)]
+    public async Task A_sign_in_handler_cannot_make_a_question_of_a_change_or_a_change_of_a_question(string address, string rewritten, bool works)
+    {
+        var host = Asking(
+            ["versions"], ServiceSignIn.Handler<EditingHandler>(),
+            services => services.AddTransient(_ => new EditingHandler(request => request.RequestUri = new Uri(request.RequestUri!, rewritten))));
+        var call = host.Call(readOnly: true);
+
+        if (works) (await host.Client(call).PostAsJsonAsync(address, 1, Token)).Dispose();
+        else await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(call).PostAsJsonAsync(address, 1, Token));
+
+        Assert.Equal(works ? [rewritten] : [], _service.Requests.Select(sent => sent.Address));
+        Assert.False(call.Effects.Possible);
+    }
+
+    [Theory]
+    [InlineData("GET", "versions", "/start-copy")]
+    [InlineData("HEAD", "versions", "/start-copy/")]
+    [InlineData("GET", "versions", "/start%252Dcopy")]
+    [InlineData("POST", "versions?action=read", "/versions?action=write")]
+    public async Task A_sign_in_handler_cannot_turn_a_read_into_a_registered_change(string method, string original, string rewritten)
+    {
+        using var host = new OutboundHost(_service.Url, ServiceSignIn.Handler<EditingHandler>(),
+            add: services => services.AddTransient(_ => new EditingHandler(request => request.RequestUri = new Uri(request.RequestUri!, rewritten))),
+            register: p => p.Service("erp").Asks("versions?action=read").Changes("start-copy"));
+        var call = host.Call(readOnly: true);
+        using var request = new HttpRequestMessage(new HttpMethod(method), original);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(call).SendAsync(request, Token));
+        Assert.Empty(_service.Requests);
+        Assert.False(call.Effects.Possible);
+    }
+
+    [Theory]
+    [InlineData("start-copy?id=1", false, true)]
+    // The server may take these for the same path.
+    [InlineData("Start%2Dcopy/?id=1", false, true)]
+    [InlineData("start%252Dcopy?id=1", false, true)]
+    [InlineData("orders", true, true)]
+    [InlineData("start-copying", false, false)]
+    [InlineData("orders", false, false)]
+    public async Task A_GET_that_changes_something_is_sent_once(string address, bool isMarked, bool changes)
+    {
+        foreach (var method in new[] { HttpMethod.Get, HttpMethod.Head })
+        {
+            foreach (var failure in new[] { Reply.Status(500), Reply.Busy(503, 0), Reply.Drop(), Reply.After(TimeSpan.FromMinutes(1)) })
+            {
+                var host = Changing("1");
+                var call = host.Call();
+                // The connection is used again. When it is lost then, .NET itself sends a request without a body a second time.
+                (await host.Client(call).GetAsync("first", Token)).Dispose();
+                var before = _service.Requests.Count;
+                _service.Script.Next(failure);
+                using var request = Request(method);
+
+                var error = await Record.ExceptionAsync(async () => (await host.Client(call).SendAsync(request, Token)).Dispose());
+
+                Assert.True(error is null or PortaqorException { Code: ErrorCode.Unavailable }, error?.ToString());
+                Assert.Equal(changes ? 1 : 2, _service.Requests.Count - before);
+                Assert.Equal(changes, call.Effects.Possible);
+                _service.Script.Clear();
+            }
+        }
+
+        // Nothing is sent in a read-only operation.
+        var count = _service.Requests.Count;
+        using var refused = Request(HttpMethod.Get);
+        var reading = Changing("30").Client(Changing("30").Call(readOnly: true));
+        if (changes) await Assert.ThrowsAsync<InvalidOperationException>(() => reading.SendAsync(refused, Token));
+        else (await reading.SendAsync(refused, Token)).Dispose();
+        Assert.Equal(changes ? 0 : 1, _service.Requests.Count - count);
+
+        HttpRequestMessage Request(HttpMethod method)
+        {
+            var request = new HttpRequestMessage(method, address);
+            return isMarked ? request.HasEffect() : request;
+        }
+
+        OutboundHost Changing(string seconds)
+        {
+            var host = new OutboundHost(_service.Url, register: p => p.Service("erp").Changes("start-copy"), settings: ("Timeout", $"00:00:{seconds}"));
+            _used.Add(host);
+            return host;
+        }
+    }
+
+    [Fact]
+    public async Task A_marked_GET_with_a_key_is_repeated_as_a_POST_is()
+    {
+        _service.Script.Next(Reply.Status(502));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "start-copy").HasEffect();
+        request.Headers.Add("Idempotency-Key", "step-1");
+
+        using var response = await Host().Client().SendAsync(request, Token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("DELETE")]
+    public async Task A_write_without_a_body_is_not_sent_again_on_a_new_connection(string method)
+    {
+        var client = Host().Client();
+        (await client.GetAsync("first", Token)).Dispose();
+        _service.Script.Next(Reply.Drop());
+        using var request = new HttpRequestMessage(new HttpMethod(method), "orders/1");
+
+        await FailsAsync(ErrorCode.Unavailable, () => client.SendAsync(request, Token));
+
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Fact]
     public async Task Nothing_leaves_through_a_closed_gate()
     {
         var host = Host();
@@ -622,6 +852,15 @@ public sealed class ServiceClientTests : IAsyncLifetime
         return error;
     }
 
+    private OutboundHost Asking(params string[] paths) => Asking(paths, null, null);
+
+    private OutboundHost Asking(string[] paths, ServiceSignIn? signIn, Action<IServiceCollection>? add)
+    {
+        var host = new OutboundHost(_service.Url, signIn, add: add, register: p => p.Service("erp").Asks(paths));
+        _used.Add(host);
+        return host;
+    }
+
     private OutboundHost Host(ServiceSignIn? signIn = null, params (string, string?)[] settings) => Host(_service.Url, signIn, null, null, null, settings);
 
     private OutboundHost Host(ServiceSignIn signIn, Action<IServiceCollection> add) => Host(_service.Url, signIn, null, null, add);
@@ -633,7 +872,7 @@ public sealed class ServiceClientTests : IAsyncLifetime
         Uri url, ServiceSignIn? signIn, TimeProvider? time, Func<string, CancellationToken, Task<IPAddress[]>>? resolve, Action<IServiceCollection>? add,
         params (string, string?)[] settings)
     {
-        var host = new OutboundHost(url, signIn, time, resolve, add, settings);
+        var host = new OutboundHost(url, signIn, time, resolve, add, null, settings);
         _used.Add(host);
         return host;
     }
@@ -658,6 +897,90 @@ public sealed class ServiceClientTests : IAsyncLifetime
             edit(request);
             return base.SendAsync(request, cancellationToken);
         }
+    }
+
+    [Theory]
+    [InlineData(200, null)]
+    [InlineData(204, null)]
+    [InlineData(302, "ends")]
+    [InlineData(304, "ends")]
+    [InlineData(400, "ends")]
+    [InlineData(401, "ends")]
+    [InlineData(403, "ends")]
+    [InlineData(404, "ends")]
+    [InlineData(408, "waits")]
+    [InlineData(409, "ends")]
+    [InlineData(413, "ends")]
+    [InlineData(422, "ends")]
+    [InlineData(425, "ends")]
+    [InlineData(429, "waits")]
+    [InlineData(500, "failure")]
+    [InlineData(501, "ends")]
+    [InlineData(502, "waits")]
+    [InlineData(503, "waits")]
+    [InlineData(504, "waits")]
+    [InlineData(507, "failure")]
+    public async Task The_status_of_an_answer_decides_what_it_means_for_the_work(int status, string? meaning)
+    {
+        _service.Script.Always(Reply.Status(status, status is 204 or 304 ? "" : "Order 4711 of Ada, see https://erp.example.com?key=s3cret", headers: [("Location", "/elsewhere?key=s3cret"), ("Retry-After", "7")]));
+        // One slot: whoever leaves an answer open would block the next call.
+        var host = Host(ServiceSignIn.None(), ("MaxParallel", "1"));
+
+        for (var i = 0; i < 2; i++)
+        {
+            // A write is sent once, so nothing waits for a repetition here.
+            async Task AskAsync()
+            {
+                var answer = await host.Client().PostAsync("orders?name=Ada", new StringContent("1"), Token);
+                (answer.EnsureAccepted("Ship order")).Dispose();
+            }
+
+            var error = await Record.ExceptionAsync(AskAsync);
+
+            Assert.Equal(meaning, error switch
+            {
+                null => null,
+                PermanentJobException => "ends",
+                PortaqorException { Code: ErrorCode.Unavailable, RetryAfter: { TotalSeconds: 7 } } => "waits",
+                PortaqorException { Code: ErrorCode.Failed } => "failure",
+                _ => error.ToString(),
+            });
+            if (error is null) continue;
+            // Portaqor's own client reports the outage before the handler sees the answer.
+            if (status is not (429 or 502 or 503 or 504)) Assert.Equal($"Ship order: the service answered {status}.", error.Message);
+            foreach (var secret in (string[])["Ada", "4711", "s3cret", "example.com", "127.0.0.1", "elsewhere"]) Assert.DoesNotContain(secret, error.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_service_can_omit_call_logs_and_still_count_its_calls()
+    {
+        var host = Host(ServiceSignIn.None(), ("LogCalls", "false"));
+        using var success = await host.Client().GetAsync("orders", Token);
+        Assert.Equal(HttpStatusCode.OK, success.StatusCode);
+        Assert.Equal(1, Assert.Single(host.Factory.Health()).Calls);
+        Assert.DoesNotContain(host.Log.Lines, line => line.Contains("erp answered GET", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task One_line_in_the_log_for_each_call_never_shows_its_address()
+    {
+        foreach (var reply in (Reply[])[Reply.Busy(500, 0), Reply.Normal(), Reply.Status(404), Reply.Drop()]) _service.Script.Next(reply);
+        var host = Host(ServiceSignIn.None());
+
+        (await host.Client().GetAsync("contacts/ada%40example.com?key=s3cret", Token)).Dispose();
+        (await host.Client().PostAsync("orders?key=s3cret", new StringContent("1"), Token)).Dispose();
+        await FailsAsync(ErrorCode.Unavailable, () => host.Client().PostAsync("orders?key=s3cret", new StringContent("1"), Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(host.Call(readOnly: true)).PostAsync("orders", null, Token));
+
+        var lines = host.Log.Lines.Where(line => line.StartsWith("Information: The service erp ", StringComparison.Ordinal)).ToList();
+        Assert.Collection(
+            lines,
+            line => Assert.Matches("^Information: The service erp answered GET with 200 after [0-9]+ ms.$", line),
+            line => Assert.Matches("^Information: The service erp answered POST with 404 after [0-9]+ ms.$", line),
+            line => Assert.Matches("^Information: The service erp gave no answer to POST within [0-9]+ ms.$", line));
+        Assert.DoesNotContain("s3cret", string.Join('\n', host.Log.Lines), StringComparison.Ordinal);
+        Assert.DoesNotContain("ada", string.Join('\n', lines), StringComparison.Ordinal);
     }
 
     private sealed class OwnHandler(OwnSecret secret) : DelegatingHandler

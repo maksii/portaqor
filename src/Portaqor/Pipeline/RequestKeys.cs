@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using Portaqor.Calls;
+using Portaqor.Definitions;
 using Portaqor.Storage;
 
 namespace Portaqor.Pipeline;
@@ -31,9 +32,10 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
 
     private const string Load =
         """
-        SELECT owner = $2 AS mine, content_hash = $3 AS same_content,
+        SELECT owner = $2 AS mine, content_hash,
                CASE WHEN state = 'started' AND deadline_at < clock_timestamp() THEN 'unknown' ELSE state END AS state,
-               status, result::text, job_id, record_deleted, file_hash
+               status, CASE WHEN least(result_until, created_at + $3::interval) <= statement_timestamp() THEN NULL
+                            ELSE result::text END, job_id, record_deleted, file_hash
           FROM portaqor.request_key WHERE key_hash = $1
         """;
 
@@ -54,21 +56,38 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
     /// <summary>How a visitor's key is stored and compared.</summary>
     public static byte[] HashOfVisitor(string key) => SHA256.HashData(Encoding.ASCII.GetBytes(key));
 
-    public RequestKey Read(PageCaller caller, byte[] content) => new(Hash(caller, caller.Call.Name), content, Guid.NewGuid());
+    public RequestKey Read(PageCaller caller, byte[] content)
+    {
+        var hash = Hash(caller, caller.Call.Name, out var key);
+        Span<byte> bytes = stackalloc byte[key.Length];
+        Encoding.ASCII.GetBytes(key, bytes);
+        try
+        {
+            return new RequestKey(hash, content, Guid.NewGuid(), HMACSHA256.HashData(bytes, hash))
+            {
+                ResultLifetime = (caller.Call.Definition as OperationDefinition)?.ResultLifetime,
+            };
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
 
-    private static byte[] Hash(PageCaller caller, string operation)
+    private static byte[] Hash(PageCaller caller, string operation, out string key)
     {
         var call = caller.Call;
         var header = caller.Http.Request.Headers[PageHeaders.RequestKey];
         if (header.Count != 1 || !IsKey(header[0], call.IsPublic))
             throw PortaqorException.InvalidField(PageHeaders.RequestKey, call.IsPublic ? "Send 32 random bytes as 43 Base64url characters." : "Send 16 to 128 letters, digits, '-' or '_'.");
+        key = header[0]!;
         var who = call.Originator.ContactId is { } contact ? $"contact:{contact:D}" : "public";
-        return KeyHash.Of(call.Site.Environment.Name, call.Site.Name, who, operation, header[0]!);
+        return KeyHash.Of(call.Site.Environment.Name, call.Site.Name, who, operation, key);
     }
 
     public async Task<Guid?> FindStartedJobAsync(PageCaller caller, string label, TimeSpan retention, CancellationToken cancellationToken)
     {
-        var hash = Hash(caller, label);
+        var hash = Hash(caller, label, out _);
         if (caller.Call.IsPublic && caller.Http.Request.Headers[PageHeaders.JobKey] != caller.Http.Request.Headers[PageHeaders.RequestKey])
             throw PortaqorException.InvalidField(PageHeaders.JobKey, "Supply the original start key in both headers.");
         using var measured = caller.Call.Timings.Measure(CallPart.Database);
@@ -77,7 +96,7 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
             await using var connection = await database.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand("""
                 SELECT job_id FROM portaqor.request_key
-                 WHERE key_hash = $1 AND state = 'done' AND status = 202 AND NOT record_deleted
+                 WHERE key_hash = $1 AND state = 'done' AND status IN (200, 202) AND NOT record_deleted
                    AND created_at >= now() - $2
                 """, connection)
             {
@@ -105,7 +124,9 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
                     Value(NpgsqlDbType.Interval, limit + Margin),
                     Value(NpgsqlDbType.Text, call.Reference),
                 ]);
-            work.Add(WorkPhase.RequestKey, Load, [Value(NpgsqlDbType.Bytea, key.Hash), Value(NpgsqlDbType.Uuid, key.Owner), Value(NpgsqlDbType.Bytea, key.Content)], async (reader, token) => row = await ReadAsync(reader, token));
+            work.Add(WorkPhase.RequestKey, Load,
+                [Value(NpgsqlDbType.Bytea, key.Hash), Value(NpgsqlDbType.Uuid, key.Owner), Value(NpgsqlDbType.Interval, key.ResultLifetime)],
+                async (reader, token) => row = await ReadAsync(reader, key, token));
             with?.Invoke(work);
             // Sending it again is harmless, and the answer is needed.
             work.VerifyWith(static (_, _) => Task.FromResult(false));
@@ -142,10 +163,10 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
             await using var connection = await database.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand(Load, connection)
             {
-                Parameters = { Value(NpgsqlDbType.Bytea, key.Hash), Value(NpgsqlDbType.Uuid, key.Owner), Value(NpgsqlDbType.Bytea, key.Content) },
+                Parameters = { Value(NpgsqlDbType.Bytea, key.Hash), Value(NpgsqlDbType.Uuid, key.Owner), Value(NpgsqlDbType.Interval, key.ResultLifetime) },
             };
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            return await ReadAsync(reader, cancellationToken) is { HasSameContent: true, State: "done" } found ? found.Answer : null;
+            return await ReadAsync(reader, key, cancellationToken) is { HasSameContent: true, State: "done" } found ? found.Answer : null;
         }
         catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
         {
@@ -166,7 +187,9 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
             WorkPhase.RequestKey,
             """
             UPDATE portaqor.request_key
-               SET state = 'done', status = $3, result = $4, job_id = $5, record_deleted = $6, file_hash = $7
+               SET state = 'done', status = $3, job_id = $5, record_deleted = $6, file_hash = $7,
+                   result = CASE WHEN created_at + $8::interval <= statement_timestamp() THEN NULL ELSE $4::jsonb END,
+                   result_until = CASE WHEN $4::jsonb IS NOT NULL AND created_at + $8 > statement_timestamp() THEN created_at + $8 END
              WHERE key_hash = $1 AND owner = $2
             """,
             [
@@ -176,7 +199,8 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
                 Value(NpgsqlDbType.Jsonb, answer.Result is { Length: <= MaxResult } result ? result : null),
                 Value(NpgsqlDbType.Uuid, answer.JobId),
                 Value(NpgsqlDbType.Boolean, answer.RecordDeleted),
-                Value(NpgsqlDbType.Bytea, answer.FileHash),
+                Value(NpgsqlDbType.Bytea, answer.FileHash is { } file ? key.Protect(file) : null),
+                Value(NpgsqlDbType.Interval, key.ResultLifetime),
             ]);
         VerifyDone(work, key);
     }
@@ -244,17 +268,19 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
         Value(NpgsqlDbType.Text, call.Site.Name),
         Value(NpgsqlDbType.Uuid, call.Originator.ContactId),
         Value(NpgsqlDbType.Text, call.Name),
-        Value(NpgsqlDbType.Bytea, key.Content),
+        Value(NpgsqlDbType.Bytea, key.Protect(key.Content)),
         Value(NpgsqlDbType.Uuid, key.Owner),
     ];
 
     private static NpgsqlParameter Value(NpgsqlDbType type, object? value) => new() { NpgsqlDbType = type, Value = value ?? DBNull.Value };
 
-    private static async Task<Row?> ReadAsync(DbDataReader reader, CancellationToken cancellationToken)
+    private static async Task<Row?> ReadAsync(DbDataReader reader, RequestKey key, CancellationToken cancellationToken)
     {
         if (!await reader.ReadAsync(cancellationToken)) return null;
+        var mine = reader.GetBoolean(0);
+        var same = mine || key.Matches(reader.GetFieldValue<byte[]>(1), key.Content);
         var state = reader.GetString(2);
-        return new Row(reader.GetBoolean(0), reader.GetBoolean(1), state, state != "done" ? null : new StoredAnswer(
+        return new Row(mine, same, state, state != "done" ? null : new StoredAnswer(
             reader.GetInt16(3),
             reader.IsDBNull(4) ? null : Encoding.UTF8.GetBytes(reader.GetString(4)),
             reader.IsDBNull(5) ? null : reader.GetGuid(5),

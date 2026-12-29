@@ -15,9 +15,11 @@ internal static class TetherSetup
         services.AddSingleton<DataverseReader>();
         services.AddSingleton<ValueWriter>();
         services.AddSingleton<DataverseWriter>();
+        services.AddSingleton<ChosenRows>();
         services.AddSingleton<NoteFiles>();
         services.AddSingleton<ChangeReader>();
         services.AddSingleton<PageTokens>();
+        services.AddSingleton<SiteSettingReader>();
         services.AddSingleton<IApplicationConnection, ApplicationConnection>();
         services.AddSingleton<IDataverseConnection, DataverseConnection>();
         services.AddSingleton<DataverseTools>();

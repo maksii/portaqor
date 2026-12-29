@@ -11,6 +11,7 @@ internal sealed class ServiceExchange : IDisposable
     private readonly SemaphoreSlim _slots;
     private readonly CancellationTokenSource _limit;
     private readonly CancellationTokenSource _stop;
+    private readonly CancellationToken _caller;
     private Stream? _body;
     private int _isOver;
 
@@ -18,6 +19,7 @@ internal sealed class ServiceExchange : IDisposable
     public ServiceExchange(SemaphoreSlim slots, TimeSpan limit, TimeProvider time, CancellationToken cancellationToken)
     {
         _slots = slots;
+        _caller = cancellationToken;
         _limit = new CancellationTokenSource(limit, time);
         Limit = _limit.Token;
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Limit);
@@ -29,6 +31,10 @@ internal sealed class ServiceExchange : IDisposable
 
     /// <summary>For the request until its headers arrive: the time limit, or the end of the caller.</summary>
     public CancellationToken Token { get; }
+
+    /// <summary>Most reads have no cancellation of their own, or use the same token as the request.</summary>
+    public CancellationToken? ReadToken(CancellationToken token) =>
+        !token.CanBeCanceled || token == Limit ? Limit : token == _caller || token == Token ? Token : null;
 
     /// <summary>From now on the time limit closes the answer.</summary>
     public void Follow(Stream body)
@@ -71,8 +77,9 @@ internal sealed class LimitedStream(Stream inner, long limit, ServiceExchange ex
         int count;
         try
         {
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, exchange.Limit);
-            using (timings.Measure(CallPart.Service)) count = await inner.ReadAsync(buffer, stop.Token);
+            var token = exchange.ReadToken(cancellationToken);
+            using var stop = token is null ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, exchange.Limit) : null;
+            using (timings.Measure(CallPart.Service)) count = await inner.ReadAsync(buffer, token ?? stop!.Token);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is OperationCanceledException or IOException or ObjectDisposedException)
         {

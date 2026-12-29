@@ -31,7 +31,7 @@ internal sealed class InputValidator
     {
         var errors = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         Check(_root, input, "", [], services, errors);
-        if (errors.Count > 0) throw PortaqorException.InvalidFields(errors.ToDictionary(error => error.Key, error => error.Value.ToArray()));
+        if (errors.Count > 0) throw PortaqorException.Refuse(errors.ToDictionary(error => error.Key, error => error.Value.ToArray()));
     }
 
     private static Node Build(JsonTypeInfo type, Dictionary<Type, Node> known, NullabilityInfoContext nullability)

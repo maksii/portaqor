@@ -1,5 +1,5 @@
-import { asRecord, isJson, PortaqorError, retryAfter } from './errors.ts';
-import { now, orAborted, since, times, type Moment } from './time.ts';
+import { asRecord, asText, isJson, isPassing, parseRecord, PortaqorError, retryAfter } from './errors.ts';
+import { checkAbort, createController, now, orAborted, since, times, type Moment } from './time.ts';
 import type { ClientOptions } from './types.ts';
 
 interface Token {
@@ -16,7 +16,7 @@ export interface TokenHooks {
   /** Resolves when the portal may be asked again. */
   turn(signal: AbortSignal): Promise<void>;
   /** The visitor signed in, possibly after signing out. */
-  known(user: string): void;
+  known(user: string): Promise<void>;
   /** The visitor is signed out, or is somebody else now. */
   lost(error: PortaqorError, notify: boolean): void;
 }
@@ -26,7 +26,7 @@ export class TokenSource {
   readonly #clientId: string;
   readonly #hooks: TokenHooks;
   readonly #provider: ClientOptions['tokenProvider'];
-  readonly #closed = new AbortController();
+  readonly #closed = createController();
   #token: Token | undefined;
   #request: Promise<string> | undefined;
   #attempt: AbortController | undefined;
@@ -69,12 +69,17 @@ export class TokenSource {
     this.#recheck();
   }
 
+  get signedIn(): boolean {
+    return this.#signedIn;
+  }
+
   /** Whether live updates must pause while this tab confirms a change reported by another one. */
   compare(user: string | null): boolean {
-    if (user === this.#user || user === this.#hint || (!this.#signedIn && !this.#request)) return false;
+    // Two anonymous hints can refer to different accounts. The latest one invalidates a check already in flight.
+    if (user === this.#user || (user !== null && user === this.#hint) || (!this.#signedIn && !this.#request)) return false;
     this.#hint = user;
     // Simultaneously opened tabs usually see the same user. Compare the first answer before asking twice.
-    if (user !== null && this.#user === undefined) return false;
+    if (this.#user === undefined) return false;
     this.#recheck();
     return true;
   }
@@ -88,43 +93,57 @@ export class TokenSource {
   }
 
   #renew(): Promise<string> {
-    return (this.#request ??= this.#load().finally(() => {
-      this.#request = undefined;
-      this.#hint = undefined;
-    }));
+    if (this.#request) return this.#request;
+    const pending = this.#load().finally(() => {
+      if (this.#request === pending) {
+        this.#request = undefined;
+        this.#hint = undefined;
+      }
+    });
+    this.#request = pending;
+    return pending;
   }
 
   /** Everyone waiting shares the replacement if the page wakes or another tab changes accounts. */
   async #load(): Promise<string> {
+    const closed = this.#closed.signal;
     for (;;) {
       if (!this.#hooks.mayRenew()) throw new PortaqorError('idle', 'Session idle.');
-      await this.#hooks.turn(this.#closed.signal);
-      this.#closed.signal.throwIfAborted();
-      const attempt = this.#attempt = new AbortController();
-      const signal = AbortSignal.any([this.#closed.signal, attempt.signal, AbortSignal.timeout(times.tokenRequest)]);
+      await this.#hooks.turn(closed);
+      checkAbort(closed);
+      const attempt = this.#attempt = createController();
+      const signal = AbortSignal.any([closed, attempt.signal, AbortSignal.timeout(times.tokenRequest)]);
       const started = now();
       try {
         const token = await (this.#provider ? this.#provided(this.#provider, signal) : this.#fetch(signal, started));
-        if (attempt.signal.aborted) continue;
-        this.#closed.signal.throwIfAborted();
-        // A sleeping browser can suspend the abort timer for longer than the token's entire lifetime.
-        if (since(started) >= times.tokenRequest || since(token.requested) >= token.lifetime) {
-          this.#forceRefresh = true;
-          throw new PortaqorError('network', 'Token request timed out.');
-        }
-        if (this.#user === undefined && this.#hint && this.#hint !== token.user) {
-          // Pin the account the call started under, but confirm it before sending any work.
-          this.#user = token.user;
-          continue;
-        }
-        return this.#accept(token);
+        checkAbort(attempt.signal);
+        checkAbort(closed);
+        if (!this.#current(token, started)) continue;
+        await this.#accept(token);
+        checkAbort(attempt.signal);
+        checkAbort(closed);
+        return token.value;
       } catch (error) {
-        this.#closed.signal.throwIfAborted();
+        checkAbort(closed);
         if (!attempt.signal.aborted) throw error;
       } finally {
-        this.#attempt = undefined;
+        if (this.#attempt === attempt) this.#attempt = undefined;
       }
     }
+  }
+
+  #current(token: Token, started: Moment): boolean {
+    // A sleeping browser can suspend the abort timer for longer than the token's entire lifetime.
+    if (since(started) >= times.tokenRequest || since(token.requested) >= token.lifetime) {
+      this.#forceRefresh = true;
+      throw new PortaqorError('network', 'Token request expired.');
+    }
+    if (this.#user === undefined && this.#hint !== undefined && this.#hint !== token.user) {
+      // Pin the account the call started under, but confirm it before sending any work.
+      this.#user = token.user;
+      return false;
+    }
+    return true;
   }
 
   async #fetch(signal: AbortSignal, requested: Moment): Promise<Token> {
@@ -144,15 +163,15 @@ export class TokenSource {
         signal,
       });
       body = await response.text();
-      signal.throwIfAborted();
+      checkAbort(signal);
     } catch {
       throw new PortaqorError('network', 'Portal unavailable.');
     }
 
-    this.#closed.signal.throwIfAborted();
+    checkAbort(this.#closed.signal);
     // The order matters: a signed-out visitor also gets status 200.
     if (response.headers.has('X-Responded-JSON') || response.type === 'opaqueredirect') {
-      throw this.#lose(new PortaqorError('sign_in', 'Sign in to the portal.', { status: 401 }));
+      throw this.#lose('sign_in', 'Sign in to the portal.');
     }
     const { status } = response;
     const busy = status === 408 || status === 429;
@@ -169,18 +188,8 @@ export class TokenSource {
     const value = body.trim();
     const { header, claims } = decode(value);
     const lifetime = Number(response.headers.get('expires_in')) * 1000;
-    if (
-      response.headers.get('state') !== state ||
-      header['nonce'] !== nonce ||
-      claims['aud'] !== this.#clientId ||
-      typeof claims['sub'] !== 'string' || !claims['sub'].trim() ||
-      !Number.isFinite(lifetime) ||
-      !(lifetime > 0)
-    ) {
-      throw wrongAnswer(response.status);
-    }
-
-    return { user: claims['sub'], value, requested, lifetime };
+    if (response.headers.get('state') !== state || header['nonce'] !== nonce) throw wrongAnswer(status);
+    return this.#checked(value, claims, requested, lifetime, status);
   }
 
   /** The host owns the sign-in flow. The backend still verifies the token and authorizes every request. */
@@ -189,64 +198,65 @@ export class TokenSource {
     try {
       const forceRefresh = this.#forceRefresh || this.#user !== undefined;
       value = await orAborted(provider({ clientId: this.#clientId, signal, forceRefresh }), signal);
-      signal.throwIfAborted();
+      checkAbort(signal);
     } catch (error) {
-      this.#closed.signal.throwIfAborted();
+      checkAbort(this.#closed.signal);
       // Never pass through provider exception details, which may contain a token.
-      if (error instanceof PortaqorError && (error.code === 'limited' || error.code === 'unavailable' || error.code === 'network')) {
+      if (isPassing(error)) {
         throw new PortaqorError(error.code, error.code, { retryAfter: error.retryAfter, status: error.status });
       }
       throw new PortaqorError('network', 'Token provider unavailable.');
     }
-    this.#closed.signal.throwIfAborted();
-    if (value === null) throw this.#lose(new PortaqorError('sign_in', 'Host session ended.', { status: 401 }));
+    checkAbort(this.#closed.signal);
+    if (value === null) throw this.#lose('sign_in', 'Session ended.');
     if (typeof value !== 'string') throw wrongAnswer(0);
     const { claims } = decode(value);
-    const { sub, aud, exp } = claims;
+    const { exp } = claims;
     const requested = now();
-    const lifetime = typeof exp === 'number' ? exp * 1000 - requested.wall : 0;
-    if (!Number.isFinite(lifetime) || lifetime <= 0 || aud !== this.#clientId || typeof sub !== 'string' || !sub.trim()) {
-      throw wrongAnswer(0);
-    }
-    return { user: sub, value, requested, lifetime };
+    return this.#checked(value, claims, requested, typeof exp === 'number' ? exp * 1000 - requested.wall : 0);
   }
 
-  #accept(token: Token): string {
+  #checked(value: string, { aud, sub }: Record<string, unknown>, requested: Moment, lifetime: number, status = 0): Token {
+    const user = asText(sub);
+    if (aud !== this.#clientId || !user?.trim() || !(lifetime > 0 && lifetime < Infinity)) throw wrongAnswer(status);
+    return { user, value, requested, lifetime };
+  }
+
+  async #accept(token: Token): Promise<void> {
     const { user } = token;
     if (this.#user !== undefined && this.#user !== user) {
-      throw this.#lose(new PortaqorError('other_user', 'Portal user changed.', { status: 401 }));
+      throw this.#lose('other_user', 'Portal user changed.');
     }
     this.#token = token;
     if (!this.#signedIn) {
       this.#user = user;
       this.#signedIn = true;
-      this.#hooks.known(user);
+      await this.#hooks.known(user);
     }
-    return token.value;
   }
 
-  #lose(error: PortaqorError): PortaqorError {
+  #lose(code: 'sign_in' | 'other_user', message: string): PortaqorError {
+    const error = new PortaqorError(code, message, { status: 401 });
     this.#token = undefined;
     this.#signedIn = false;
-    this.#hooks.lost(error, this.#hint === undefined);
+    // A listener can sign in or subscribe again before the failed request unwinds.
+    const notify = this.#hint === undefined;
+    this.#request = undefined;
+    this.#hint = undefined;
+    this.#hooks.lost(error, notify);
     return error;
   }
 }
 
 function portalRefusal(body: string, status: number): PortaqorError | undefined {
-  let refusal: Record<string, unknown> = {};
-  try {
-    refusal = asRecord(JSON.parse(body));
-  } catch {
-    // Fall back to the status.
-  }
-  const { ErrorId, CorrelationId } = refusal;
+  const { ErrorId, CorrelationId } = parseRecord(body);
+  const reason = asText(ErrorId);
   // A temporary 5xx from a proxy can also be JSON. Only an explicit portal error ends the subscription.
-  if (status >= 500 && typeof ErrorId !== 'string') return undefined;
+  if (status >= 500 && reason === undefined) return undefined;
   return new PortaqorError(
     'configuration',
-    `The portal gives no token: ${typeof ErrorId === 'string' ? ErrorId : status}`,
-    { status, reference: typeof CorrelationId === 'string' ? CorrelationId : undefined },
+    `The portal gives no token: ${reason ?? status}`,
+    { status, reference: asText(CorrelationId) },
   );
 }
 
@@ -274,6 +284,6 @@ function decodePart(part = ''): Record<string, unknown> {
 
 /** Random bytes as Base64url text without padding. */
 export function randomText(bytes: number): string {
-  const text = String.fromCharCode(...crypto.getRandomValues(new Uint8Array(bytes)));
+  const text = String.fromCodePoint(...crypto.getRandomValues(new Uint8Array(bytes)));
   return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }

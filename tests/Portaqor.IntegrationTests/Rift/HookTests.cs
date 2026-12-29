@@ -183,6 +183,40 @@ public sealed class HookTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_caller_can_choose_its_deadline_and_suppress_receipt_logs()
+    {
+        await using var world = await StartAsync(new() { ["Portaqor:Callers:erp:ReceiveTimeout"] = "00:00:05", ["Portaqor:Callers:erp:LogReceipts"] = "false" });
+        Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("erp", "order.changed", Body, ("X-Key", Key))).Status);
+        Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("shop", "order.changed", Body, ("X-Key", OtherKey))).Status);
+        Assert.Contains(world.Product.Logs.Entries, line => line.Contains("shop sent order.changed", StringComparison.Ordinal));
+        Assert.DoesNotContain(world.Product.Logs.Entries, line => line.Contains("erp sent order.changed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_event_can_restrict_input_and_failure_information()
+    {
+        await using var world = await RiftWorld.StartAsync(postgres, p =>
+        {
+            var erp = p.Caller("erp", CallerSignIn.ApiKey("X-Key"));
+            erp.Event<OrderChanged>("private").EventId(order => order.EventId).MaxBodyKb(1)
+                .FailureDisclosure(FailureDisclosure.CodeOnly).Handle((_, _, _) => throw new PermanentJobException("private text") { Reason = "closed" });
+            erp.Event<OrderChanged>("normal").EventId(order => order.EventId).Handle((_, _, _) => Task.CompletedTask);
+        }, new Dictionary<string, string?> { ["Portaqor:Callers:erp:KeyHashes"] = Hash(Key) }, runsJobs: true);
+        var invalid = await world.SendAsync("erp", "private", "{}", ("X-Key", Key));
+        Assert.Equal((HttpStatusCode.BadRequest, "invalid"), (invalid.Status, invalid.Code));
+        Assert.False(invalid.Body.TryGetProperty("errors", out _));
+        var ordinary = await world.SendAsync("erp", "normal", "{}", ("X-Key", Key));
+        Assert.NotEmpty(ordinary.Body.GetProperty("errors").EnumerateObject());
+        var large = $$"""{"number":"{{new string('x', 1024)}}","eventId":"e-2"}""";
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await world.SendAsync("erp", "private", large, ("X-Key", Key))).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await world.SendAsync("erp", "private", large, ("X-Key", "wrong"))).Status);
+        Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("erp", "normal", large, ("X-Key", Key))).Status);
+        Assert.Equal(HttpStatusCode.Accepted, (await world.SendAsync("erp", "private", Body, ("X-Key", Key))).Status);
+        await world.WaitForJobsAsync("failed", 1);
+        Assert.False(await world.ScalarAsync<bool>("SELECT EXISTS (SELECT FROM portaqor.job_timeline WHERE detail::text LIKE '%private text%' OR detail::text LIKE '%closed%')"));
+    }
+
+    [Fact]
     public async Task A_body_over_the_limit_is_refused_however_it_arrives()
     {
         await using var world = await StartAsync(new() { ["Portaqor:Callers:erp:BodyKb"] = "10" });

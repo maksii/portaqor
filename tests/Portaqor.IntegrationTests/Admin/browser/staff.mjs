@@ -116,6 +116,7 @@ const checks = {
     const dialog = page.getByRole('dialog');
     await dialog.waitFor();
     assert.equal(await page.evaluate(reflow), undefined);
+    await tab(page, dialog.getByRole('button', { name: 'Go back' }));
     await tab(page, dialog.getByRole('button', { name: 'Confirm' }));
     await page.screenshot({ path: '/shots/question-forced-320.png' });
     await page.keyboard.press('Escape');
@@ -165,7 +166,7 @@ const checks = {
     await contact.fill('');
     assert.equal(await page.locator('#f-contact + .id-preview').textContent(), '');
     await contact.fill(world.contact);
-    await page.getByLabel('Operation').fill('operation case.update');
+    await page.getByLabel('Operation', { exact: true }).fill('operation case.update');
     await page.getByLabel('Reference').fill('AVD1-T001');
     await contact.press('Enter');
     await page.waitForURL(/operation=/);
@@ -188,6 +189,12 @@ const checks = {
   async dashboard() {
     const { context, page, problems, visit } = await open({ viewport: { width: 360, height: 740 } });
     await page.clock.install();
+    // Refresh only the filters the server actually applied. Ignore unrelated query values.
+    await visit('/admin?site=customers&extra=ignore&environment=main');
+    const filtered = page.waitForRequest(request => request.headers()['x-portaqor-staff'] === '1');
+    await page.getByRole('button', { name: 'Refresh now' }).press('Enter');
+    assert.equal((await filtered).url(), new URL('/admin?environment=main&site=customers', world.staff).href);
+    await page.locator('#update-state').filter({ hasText: 'Live' }).waitFor();
     await visit('/admin?site=customers');
     const state = page.locator('#update-state');
     const queued = page.locator('#queued');
@@ -357,6 +364,35 @@ const checks = {
     assert.deepEqual(problems, []);
   },
 
+  /** Where the clocks go back at 03:00 on 25 October 2026. */
+  async time() {
+    const { page, problems, visit } = await open({ timezoneId: 'Europe/Warsaw' });
+    await visit('/admin/audit?from=2026-10-24T20:00Z&to=2026-10-25T03:00Z');
+    const times = await rows(page, 'Audit entries').locator('time').evaluateAll(all => all.map(e => [e.dateTime, e.textContent.replaceAll('\u00a0', ' ')]));
+    assert.deepEqual(times, [
+      ['2026-10-25T02:30:00.000Z', '25 Oct 2026 03:30:00'],
+      ['2026-10-25T01:30:00.000Z', '25 Oct 2026 02:30:00 GMT+1'],
+      ['2026-10-25T00:30:00.000Z', '25 Oct 2026 02:30:00 GMT+2'],
+      ['2026-10-24T23:30:00.000Z', '25 Oct 2026 01:30:00'],
+    ]);
+    // Local in the fields, UTC in the address, and nothing moves when only one of them is changed.
+    const [from, to] = [page.getByLabel('From', { exact: true }), page.getByLabel('To', { exact: true })];
+    assert.equal(await from.inputValue(), '2026-10-24T22:00');
+    assert.equal(await to.inputValue(), '2026-10-25T04:00');
+    await to.fill('2026-10-25T01:45');
+    await page.getByRole('button', { name: 'Show results' }).click();
+    await page.waitForURL(/to=2026-10-24T23%3A45/);
+    assert.equal(new URL(page.url()).searchParams.get('from'), '2026-10-24T20:00Z');
+    assert.equal(new URL(page.url()).searchParams.get('to'), '2026-10-24T23:45:00.000Z');
+    assert.equal(await rows(page, 'Audit entries').locator('time').count(), 1);
+    const plain = await open({ javaScriptEnabled: false, storageState: await page.context().storageState() });
+    await plain.visit('/admin/audit?from=2026-10-25T01:00&to=2026-10-25T02:00');
+    assert.equal(await plain.page.getByLabel('From (UTC)').inputValue(), '2026-10-25T01:00');
+    assert.deepEqual(await rows(plain.page, 'Audit entries').locator('time').allInnerTexts(), ['2026-10-25 01:30:00 UTC']);
+    await plain.context.close();
+    assert.deepEqual(problems, []);
+  },
+
   /** Only with the keyboard: a question first, then the change, then a message, and nothing happens after "Go back". */
   async change() {
     const { page, problems, visit } = await open();
@@ -390,7 +426,8 @@ const checks = {
     await question.waitFor();
     assert.match(await question.innerText(), /QVEV-ED01/);
     assert.ok(await question.getByRole('button', { name: 'Confirm cancellation' }).isVisible());
-    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Go back');
+    assert.ok(await question.getByLabel('Reason or ticket number (optional)').evaluate(e => e === document.activeElement), 'Enter in this field changes nothing.');
+    await page.keyboard.press('Enter');
     await page.keyboard.press('Escape');
     await question.waitFor({ state: 'hidden' });
     assert.ok(await cancel.evaluate(e => e === document.activeElement), 'The focus is back on the button.');
@@ -444,8 +481,8 @@ const checks = {
     assert.match(page.url(), /\/admin\/jobs\/[0-9a-f-]{36}$/);
     await visit('/admin/webhooks');
     await page.setViewportSize({ width: 360, height: 640 });
-    await does('Resume erp for customers', 'Deliveries to erp have resumed. Queued messages can now be sent.');
-    await does('Send again: order.changed to erp', 'The message is queued for another delivery with its original ID.');
+    await does('Resume erp for customers in main', 'Deliveries to erp have resumed. Queued messages can now be sent.');
+    await does(/^Send again: order\.changed to erp for main\/customers, reference WEBH-0001, message ID 0190/, 'The message is queued for another delivery with its original ID.');
 
     assert.ok(await page.getByRole('status').evaluate(e => {
       const bounds = e.getBoundingClientRect();
@@ -520,6 +557,27 @@ const checks = {
   },
 
   /** A person is signed in and opens a page of somebody else, once from a foreign site and once from a sister domain that gets the cookie sent. */
+  async export() {
+    const { page, problems, visit } = await open();
+    await visit('/admin/problems?code=denied');
+    const address = page.url();
+    for (const [format, holds] of [['CSV', /^\uFEFFid,at,[^]*DEN1-ED01/], ['JSON', /"reference": "DEN1-ED01"/]]) {
+      await page.getByRole('button', { name: `Export ${format}` }).click();
+      const question = page.getByRole('dialog');
+      assert.match(await question.innerText(), /can hold personal data/);
+      await question.getByLabel(/^Reason/).fill('INC-7');
+      const waiting = page.waitForEvent('download');
+      await question.getByRole('button', { name: `Export ${format}` }).click();
+      const file = await waiting;
+      assert.match(file.suggestedFilename(), new RegExp(`^portaqor-problems-.*\\.${format.toLowerCase()}$`));
+      assert.match(await readFile(await file.path(), 'utf8'), holds);
+      await page.getByRole('status').filter({ hasText: 'Exported 1 row.' }).waitFor();
+      assert.equal(page.url(), address, 'The filters stay.');
+      assert.ok(await page.getByRole('button', { name: `Export ${format}` }).isEnabled());
+    }
+    assert.deepEqual(problems, []);
+  },
+
   async forged() {
     const { context, page, visit } = await open();
     await visit('/admin');

@@ -1,6 +1,6 @@
 using CsCheck;
 using Portaqor.TestKit;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 
@@ -22,6 +22,13 @@ internal sealed record GeneratedPermission(int Table, Scope Scope, int Rights, i
 internal sealed record PortalModel(RoleModel[] Roles, PersonModel[] People, RowModel[] Accounts, RowModel[] Cases, RowModel[] Tasks, RowModel[] Notes, int[] CaseTags, int[] CasePeople, GeneratedPermission[] Permissions)
 {
     public static readonly string[] Tables = ["contact", "account", "smp_case", "smp_task", "annotation", "smp_tag"];
+
+    /// <summary>Keep the model and seed for failures. The comparisons never read the HTTP history of earlier models.</summary>
+    public static void Prepare(FakeDataverse dataverse)
+    {
+        dataverse.Limits.RequestsPerFiveMinutes = int.MaxValue;
+        dataverse.Requests.Capture = new() { Limit = 0 };
+    }
 
     /// <summary>Every relationship of these tables, by the names of its ends.</summary>
     private static readonly (string One, string Other, string Name)[] Relationships =

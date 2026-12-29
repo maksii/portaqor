@@ -45,5 +45,5 @@ USER 1654
 EXPOSE 8080
 # The image has no curl. Bash asks the host itself. Set HEALTH_PORT when the host listens where ASPNETCORE_HTTP_PORTS does not say.
 HEALTHCHECK --interval=10s --timeout=10s --retries=6 --start-period=90s --start-interval=1s \
-  CMD ["bash", "-c", "port=${HEALTH_PORT:-${ASPNETCORE_HTTP_PORTS%%;*}}; exec 3<>/dev/tcp/127.0.0.1/${port:-8080} && printf 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && read -r _ status _ <&3 && [ \"$status\" = 200 ]"]
+  CMD ["bash", "-c", "port=${HEALTH_PORT:-${ASPNETCORE_HTTP_PORTS%%;*}}; exec 3<>/dev/tcp/127.0.0.1/${port:-8080} && printf 'GET /health/started HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && read -r _ status _ <&3 && [ \"$status\" = 200 ]"]
 ENTRYPOINT ["/app/host"]

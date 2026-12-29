@@ -27,14 +27,15 @@ internal sealed partial class RetentionRunner(
         while (true)
         {
             // Instances that started together do not stay together.
-            await Task.Delay(next * (0.8 + Random.Shared.NextDouble() * 0.4), time, cancellationToken);
+            var delay = task is HostRetention host ? host.Delay(next) : next * (0.8 + Random.Shared.NextDouble() * 0.4);
+            await Task.Delay(delay, time, cancellationToken);
             next = task.Every;
             if (!database.IsAvailable) continue;
             try
             {
                 while (await task.RunBatchAsync(cancellationToken)) await Task.Delay(Pause, time, cancellationToken);
             }
-            catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
+            catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable && task is not HostRetention)
             {
                 // Logged by the database. The next round comes.
             }

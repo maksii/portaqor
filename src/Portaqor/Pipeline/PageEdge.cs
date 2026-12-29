@@ -61,7 +61,7 @@ internal sealed partial class PageEdge(
             }
 
             journal.Refused(visit.Site, visit.Reference, refusal.Reason, refusal.Detail, http.Connection.RemoteIpAddress);
-            await ErrorMapper.WriteAsync(http.Response, refusal.Error, visit.Reference, http.RequestAborted);
+            await ErrorMapper.WriteAsync(http.Response, WithHint(visit, refusal.Error), visit.Reference, http.RequestAborted);
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested)
         {
@@ -95,9 +95,11 @@ internal sealed partial class PageEdge(
             if (isPreflight) PageHeaders.AllowCalls(headers);
         }
 
-        // A token in the address would be in the logs of every proxy on the way.
-        if (request.QueryString.HasValue) return new(RefusalReason.QueryString, PageError.Invalid("$", "Send nothing in the query string."));
+        // It has no data. The call after it is judged, and the page can then read why it was refused.
         if (isPreflight) return null;
+        // A token in the address would be in the logs of every proxy on the way.
+        if (request.QueryString.HasValue && !(visit.Route.Query is { } names && request.Query.All(value => names.Contains(value.Key) && value.Value.Count == 1)))
+            return new(RefusalReason.QueryString, PageError.Invalid("$", visit.Route.Query is null ? "Send nothing in the query string." : $"The query string takes each of {string.Join(", ", visit.Route.Query.Order(StringComparer.Ordinal))} once."));
         if (site is null) return new(RefusalReason.UnknownSite, new(ErrorCode.Denied));
         return allowed ? null : new(RefusalReason.Origin, new(ErrorCode.Denied));
     }
@@ -234,23 +236,7 @@ internal sealed partial class PageEdge(
         Exception cause;
         try
         {
-            var originator = OriginatorText.Of(call);
-            var holder = call.IsPublic ? PublicCalls.Network(http.Connection.RemoteIpAddress) : $"{call.Site.Environment.Name}/{call.Site.Name}/{originator}";
-            Own(visit, holder, originator, call.IsPublic);
-            // Before anything is done for a caller whose answers wait already.
-            if (answers.IsFull(holder)) throw new PortaqorException(ErrorCode.Unavailable, "Earlier answers to this caller still wait to be taken.");
-
-            var isUnknown = visit.Definition is null && visit.Route.Definition is not null;
-            if (call.Originator.ContactId is { } contact
-                && _contacts.Take((call.Site, contact, isUnknown ? UnknownName : call.Name), visit.Definition?.PerMinute ?? settings.Limits.PerMinute) is { } pause)
-                throw new PortaqorException(ErrorCode.Limited, "Too many calls of one contact.") { RetryAfter = pause };
-            if (isUnknown) throw new PortaqorException(ErrorCode.Denied, "Nothing with this name is registered for the site.");
-            if (HttpMethods.IsPost(http.Request.Method))
-            {
-                var most = visit.Definition?.BodyLimit ?? (call.IsPublic ? Math.Min(visit.Route.VisitorBodyLimit, visit.Route.BodyLimit) : visit.Route.BodyLimit);
-                visit.Body = PageBody.Of(http.Request, most, visit.Definition?.File, _bodies, settings.Limits.Duration, time);
-            }
-
+            PrepareCall(visit);
             await next(visit.Caller, http.RequestAborted);
             journal.Completed(call, http.Response.StatusCode, null, null);
             return;
@@ -268,15 +254,45 @@ internal sealed partial class PageEdge(
             return;
         }
 
-        var error = ErrorMapper.Map(cause, mayRepeat: !call.Effects.Possible);
+        var error = ErrorMapper.Map(cause, mayRepeat: !call.Effects.Possible, visit.Definition?.FailureDisclosure ?? FailureDisclosure.Full);
         var (status, code, _) = ErrorCodes.Describe(error.Code);
         // Everything that fails takes the same time, so that only the answer tells what happened, and it tells nothing.
         if (visit.Definition?.Public is not null && !http.Response.HasStarted) await publicCalls.HideTimeAsync(call.Timings, CancellationToken.None);
         journal.Completed(call, status, code, cause);
         // The page must not take half an answer for a whole one.
         if (http.Response.HasStarted) http.Abort();
-        else await ErrorMapper.WriteAsync(http.Response, error, call.Reference, http.RequestAborted);
+        else await ErrorMapper.WriteAsync(http.Response, WithHint(visit, error), call.Reference, http.RequestAborted);
     }
+
+    private void PrepareCall(Visit visit)
+    {
+        var (http, call) = (visit.Http, visit.Caller!.Call);
+        var originator = OriginatorText.Of(call);
+        var holder = call.IsPublic ? PublicCalls.Network(http.Connection.RemoteIpAddress) : $"{call.Site.Environment.Name}/{call.Site.Name}/{originator}";
+        Own(visit, holder, originator, call.IsPublic);
+        // Before anything is done for a caller whose answers wait already.
+        if (answers.IsFull(holder)) throw new PortaqorException(ErrorCode.Unavailable, "Earlier answers to this caller still wait to be taken.");
+
+        var isUnknown = visit.Definition is null && visit.Route.Definition is not null;
+        if (call.Originator.ContactId is { } contact
+            && _contacts.Take((call.Site, contact, isUnknown ? UnknownName : call.Name), visit.Definition?.PerMinute ?? settings.Limits.PerMinute) is { } pause)
+            throw new PortaqorException(ErrorCode.Limited, "Too many calls of one contact.") { RetryAfter = pause };
+        if (isUnknown) throw new PortaqorException(ErrorCode.Denied, "Nothing with this name is registered for the site.");
+        if (HttpMethods.IsPost(http.Request.Method))
+        {
+            var most = visit.Definition?.BodyLimit ?? (call.IsPublic ? Math.Min(visit.Route.VisitorBodyLimit, visit.Route.BodyLimit) : visit.Route.BodyLimit);
+            visit.Body = PageBody.Of(http.Request, most, visit.Definition?.File, _bodies, settings.Limits.Duration, time);
+        }
+    }
+
+    /// <summary>
+    /// Only the two refusals that an unknown name leads to, without and with a token. The text goes only to the page, because the name in it is that of
+    /// the caller.
+    /// </summary>
+    private static PageError WithHint(Visit visit, PageError error) =>
+        visit.Route.Hint is { } hint && visit.Definition is null && ((visit.Caller is null && error.Code is ErrorCode.SignIn) || (visit.Caller is not null && error.Code is ErrorCode.Denied))
+            ? error with { Title = hint(visit.Site!) }
+            : error;
 
     /// <summary>Says whose share of the room for waiting answers the answer of this request counts for.</summary>
     private static void Own(Visit visit, string holder, string originator, bool isPublic) => visit.Http.Features.Set(

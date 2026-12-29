@@ -8,7 +8,7 @@ using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
 using Portaqor.Traverse;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 
@@ -40,6 +40,15 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         ["anyBaselinePath"] = Rule.Any(Rule.Baseline(), Rule.Path(Path)),
         ["allBaselineCustom"] = Rule.All(Rule.Baseline(), Rule.Custom<Evaluator>()),
         ["anyBaselineCustom"] = Rule.Any(Rule.Baseline(), Rule.Custom<Evaluator>()),
+        ["allBaselineWhere"] = Rule.All(Rule.Baseline(), Rule.Where("statecode = 0")),
+        ["allBaselineMayCreate"] = Rule.All(Rule.Baseline(), Rule.MayCreate("smp_task")),
+    };
+
+    /// <summary>These read the input, so they fit only operations and jobs.</summary>
+    private static readonly Dictionary<string, Rule> InputKinds = new()
+    {
+        ["whereRow"] = Rule.All(Rule.SignedIn(), Rule.WhereRow<RowInput>("smp_case", input => input.Id, "statecode = 0")),
+        ["mayCreateBelow"] = Rule.MayCreate<RowInput>("smp_task", input => new { smp_caseid = input.Id }),
     };
 
     private static readonly Dictionary<string, Rule> SystemKinds = new()
@@ -83,6 +92,14 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
                         .Handle((_, _, _) => Task.FromResult(new Answer("")));
                 }
 
+                p.Scope("step").OnRecord("smp_step").Allow(Rule.Baseline()).OnSites(Sites);
+                p.Job<RowInput, Answer>("step").OnRecord("smp_step", input => input.Id, Privilege.Write).Allow(Rule.Baseline()).Watch(Rule.Baseline())
+                    .OnSites(Sites).Handle((_, _, _) => Task.FromResult(new Answer("")));
+
+                foreach (var (name, rule) in InputKinds)
+                    p.Job<RowInput, Answer>(name.ToLowerInvariant()).WithoutRecord("The input names the parent.").Allow(rule)
+                        .OnSites(Sites).Input<Note>("go").Handle((_, _, _) => Task.FromResult(new Answer("")));
+
                 foreach (var (name, rule) in SystemKinds)
                     p.Job<RowInput, Answer>(name).OnRecord("smp_case", input => input.Id, Privilege.Write).Allow(rule).Writes("smp_title").OnSites(Sites)
                         .Handle((_, _, _) => Task.FromResult(new Answer("")));
@@ -104,6 +121,7 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
             var role = site.Role("Agent");
             site.Permission("own", "smp_case", Scope.Contact, Rights.All, [role], "smp_contact_smp_case");
             site.Permission("me", "contact", Scope.Self, Rights.All, [role]);
+            site.Permission("tasks", "smp_task", Scope.Global, Rights.Read | Rights.Create | Rights.Append | Rights.AppendTo, [role]);
             site.Assign(_ada, role);
             site.Assign(_ben, role);
             if (name == "standard") continue;
@@ -139,6 +157,57 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         return id;
     }
 
+    [Theory]
+    [InlineData("standard")]
+    [InlineData("application")]
+    [InlineData("portaluser")]
+    public async Task Rows_scopes_and_jobs_inherit_the_root_roles_through_two_child_permissions(string site)
+    {
+        var portal = _world.Sites[site];
+        var member = portal.Role("Member");
+        var senior = portal.Role("Senior member");
+        var assistant = portal.Role("Assistant");
+        portal.Assign(_ada, senior).Assign(_ben, member).Assign(_cleo, assistant);
+        var cases = portal.Permission("members", "smp_case", Scope.Contact, Rights.Read, [member, senior], "smp_contact_smp_case");
+        var tasks = portal.Permission("member tasks", "smp_task", Scope.Parent, Rights.Read, [member], "smp_case_smp_task", cases);
+        portal.Permission("steps", "smp_step", Scope.Parent, Rights.Read | Rights.Write, [member, assistant], "smp_task_smp_step", tasks);
+
+        var mine = Step(_ada);
+        var theirs = Step(_ben);
+        var childOnly = Step(_cleo);
+        var ownSteps = Enumerable.Range(0, 63).Select(_ => Step(_ada)).Append(mine).ToHashSet();
+        Assert.True(await _world.MayAsync(Privilege.Read, _ada, mine, table: "smp_step", site: site));
+        Assert.False(await _world.MayAsync(Privilege.Read, _cleo, childOnly, table: "smp_step", site: site));
+        Assert.Equal(1, await _d.Requests.CountDuringAsync(async () =>
+            Assert.True(ownSteps.SetEquals((await _world.ListAsync(_ada, table: "smp_step", site: site))!))));
+        Assert.Equal([theirs], await _world.ListAsync(_ben, table: "smp_step", site: site));
+        var change = Ask.Rules(Rule.Baseline(), Privilege.Write, "smp_step", writes: ["smp_name"]);
+        Assert.Null(await _world.UpdateAsync(change, _ada, mine, new { smp_name = "changed" }, site));
+        Assert.Equal(ErrorCode.Denied, (await _world.UpdateAsync(change, _ada, theirs, new { smp_name = "foreign" }, site))?.Code);
+
+        var registrations = _world.Get<Registrations>();
+        var scope = registrations.Scopes["step"];
+        var call = _world.Call(null, _ada, site: site);
+        var answers = await _world.Access.DecideScopesAsync(call,
+            [(scope, new ScopeKey(mine.ToString("D"))), (scope, new ScopeKey(theirs.ToString("D")))], TimeSpan.Zero, null, AccessWorld.Token);
+        Assert.Equal([ScopeAnswer.Allowed, ScopeAnswer.Refused], answers);
+
+        var start = JobStart.For(call, registrations.Jobs["step"], new RowInput(mine));
+        var work = _world.Get<WorkUnits>().Begin();
+        _world.Get<IJobStarter>().Add(work, start);
+        await work.CommitAsync(AccessWorld.Token);
+        var jobs = _world.Get<IJobAccess>();
+        await jobs.FindAsync(call, start.Id, JobAction.Watch, null, TimeSpan.Zero, AccessWorld.Token);
+        var denied = await Assert.ThrowsAsync<PortaqorException>(() => jobs.FindAsync(_world.Call(null, _ben, site: site), start.Id, JobAction.Watch, null, TimeSpan.Zero, AccessWorld.Token));
+        Assert.Equal(ErrorCode.Denied, denied.Code);
+
+        Guid Step(Guid owner)
+        {
+            var task = _d.Add("smp_task", new { smp_caseid = Case(owner) });
+            return _d.Add("smp_step", new { smp_taskid = task });
+        }
+    }
+
     /// <summary>A new kind of rule, permission model or way to act has no row in the table yet.</summary>
     [Fact]
     public void Every_kind_of_rule_and_of_site_is_in_the_table()
@@ -146,7 +215,7 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         // Jobs without their own watch, cancel and input rules use Owner.
         Assert.Equal(
             typeof(Rule).Assembly.GetTypes().Where(type => type.IsSubclassOf(typeof(Rule))).Select(type => type.Name).Order(),
-            Kinds.Values.Concat(SystemKinds.Values).Append(Rule.Owner()).Select(rule => rule.GetType().Name).Distinct().Order());
+            Kinds.Values.Concat(SystemKinds.Values).Concat(InputKinds.Values).Append(Rule.Owner()).SelectMany(rule => rule.SelfAndParts()).Select(rule => rule.GetType().Name).Distinct().Order());
         Assert.Equal(["Standard", "Enhanced"], Enum.GetNames<PermissionModel>());
         Assert.Equal(["Application", "PortalUser"], Enum.GetNames<ActAs>());
     }
@@ -181,6 +250,59 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("standard")]
+    [InlineData("application")]
+    [InlineData("portaluser")]
+    public async Task A_rule_about_a_row_of_the_input_holds_on_every_kind_of_site(string site)
+    {
+        var (open, closed, theirs) = (Case(_ada), Case(_ada), Case(_ben));
+        _d.Update("smp_case", closed, new { statecode = 1 });
+        Assert.True(await MayAsync("whereRow", _ada, open));
+        Assert.False(await MayAsync("whereRow", _ada, closed));
+        Assert.False(await MayAsync("whereRow", null, open));
+        Assert.True(await MayAsync("mayCreateBelow", _ada, open));
+        Assert.False(await MayAsync("mayCreateBelow", _ada, theirs));
+        Assert.False(await MayAsync("mayCreateBelow", _cleo, open));
+        Assert.False(await MayAsync("mayCreateBelow", null, open));
+
+        async Task<bool> MayAsync(string kind, Guid? contact, Guid row) =>
+            (await _world.DecideAsync(Ask.Rules(InputKinds[kind], Privilege.None, target: TargetKind.None), contact, site: site, input: new RowInput(row))).IsAllowed;
+    }
+
+    public static TheoryData<string, string> InputCells => CellsFor(InputKinds.Keys);
+
+    [Theory]
+    [MemberData(nameof(InputCells))]
+    public async Task Ownership_checks_the_job_input_again_for_each_job(string site, string kind)
+    {
+        var open = Case(_ada);
+        var other = Case(_ben);
+        _d.Update("smp_case", other, new { statecode = 1 });
+        var allowed = await StartAsync(open);
+        var refused = await StartAsync(other);
+        var access = _world.Get<IJobAccess>();
+        var call = _world.Call(null, _ada, site: site);
+        var answers = await access.DecideManyAsync(call, [allowed, refused], TimeSpan.Zero, AccessWorld.Token);
+        Assert.Equal([ScopeAnswer.Allowed, ScopeAnswer.Refused], answers.Select(answer => answer.Answer));
+        foreach (var action in Enum.GetValues<JobAction>())
+        {
+            var name = action is JobAction.Input ? "go" : null;
+            await access.FindAsync(call, allowed, action, name, TimeSpan.Zero, AccessWorld.Token);
+            var error = await Assert.ThrowsAsync<PortaqorException>(() => access.FindAsync(call, refused, action, name, TimeSpan.Zero, AccessWorld.Token));
+            Assert.Equal(ErrorCode.Denied, error.Code);
+        }
+
+        async Task<Guid> StartAsync(Guid id)
+        {
+            var start = JobStart.For(_world.Call(null, _ada, site: site), _world.Get<Registrations>().Jobs[kind.ToLowerInvariant()], new RowInput(id));
+            var work = _world.Get<WorkUnits>().Begin();
+            _world.Get<IJobStarter>().Add(work, start);
+            await work.CommitAsync(AccessWorld.Token);
+            return start.Id;
+        }
+    }
+
+    [Theory]
     [MemberData(nameof(Cells))]
     public async Task The_entitled_contact_may_and_a_stranger_may_not(string site, string kind)
     {
@@ -211,7 +333,7 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
 
         var scope = _world.Get<Registrations>().Scopes[kind.ToLowerInvariant()];
         async Task<ScopeAnswer> Topic(Guid? contact) => (await _world.Access.DecideScopesAsync(
-            _world.Call(null, contact, null, site, CallKind.Stream), [(scope, new ScopeKey(mine.ToString("D")))], TimeSpan.Zero, AccessWorld.Token))[0];
+            _world.Call(null, contact, null, site, CallKind.Stream), [(scope, new ScopeKey(mine.ToString("D")))], TimeSpan.Zero, null, AccessWorld.Token))[0];
         Expect("topic", true, await Topic(_ada) is ScopeAnswer.Allowed);
         Expect("topic of a stranger", false, await Topic(stranger) is ScopeAnswer.Allowed);
 
@@ -227,7 +349,9 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         }
 
         var made = await _world.CreateAsync(create, _ada, new { smp_title = "new", smp_contactid = _ada }, site);
-        Expect($"create ({made.Refusal?.Message})", true, made.Refusal is null);
+        // Where requires an existing row. The same predicate must fail closed for a proposed row.
+        Expect($"create ({made.Refusal?.Message})", !rule.Contains<WhereRule>(), made.Refusal is null);
+        if (rule.Contains<WhereRule>()) Assert.Equal(ErrorCode.Denied, made.Refusal?.Code);
         Expect("create by or for a stranger", false, (await _world.CreateAsync(create, stranger, new { smp_title = "new", smp_contactid = _ada }, site)).Refusal is null);
 
         if (stranger is { } other)

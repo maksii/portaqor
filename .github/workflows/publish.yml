@@ -41,8 +41,8 @@ jobs:
           version="${TAG#v}"
           test "$(gh release view "$TAG" -R "$repo" --json isDraft,isPrerelease,tagName --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')" = "$TAG"
           commit=$(gh api "repos/$repo/commits/refs/tags/$TAG" --jq .sha)
-          files=("portaqor-client-$version.tgz" "Portaqor.$version.nupkg" "Portaqor.Admin.$version.nupkg"
-                 "Portaqor.$version.snupkg" "Portaqor.Admin.$version.snupkg")
+          files=("portaqor-client-$version.tgz" "Portaqor.$version.nupkg" "Portaqor.Admin.$version.nupkg" "Portaqor.Testing.$version.nupkg" "Portaqor.Tool.$version.nupkg"
+                 "Portaqor.$version.snupkg" "Portaqor.Admin.$version.snupkg" "Portaqor.Testing.$version.snupkg" "Portaqor.Tool.$version.snupkg")
           for file in "${files[@]}"; do
             gh release download "$TAG" -R "$repo" --pattern "$file"
             gh attestation verify "$file" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
@@ -64,13 +64,13 @@ jobs:
         id: nuget
         with:
           user: ${{ vars.NUGET_USER }}
-      - name: Push core, Admin and their symbols
+      - name: Push the NuGet packages and their symbols
         if: inputs.registry != 'npm'
         env:
           NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail
-          for id in Portaqor Portaqor.Admin; do
+          for id in Portaqor Portaqor.Admin Portaqor.Testing Portaqor.Tool; do
             dotnet nuget push "$id.${TAG#v}.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
           done
       - name: Publish the public browser client

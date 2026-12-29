@@ -140,7 +140,7 @@ services:
     command:
       - sh
       - -c
-      - mkdir -p /keys/ca && node /sample/tools.mjs keys /keys && node /sample/tools.mjs certificate > /keys/ca/mirage.pem && node /sample/tools.mjs webhooks http://127.0.0.1:${SAMPLE_PORTS:-81}00 main && node /sample/tools.mjs webhooks http://127.0.0.1:${SAMPLE_PORTS:-81}00 second
+      - mkdir -p /keys/ca && node /sample/tools.mjs keys /keys && node /sample/tools.mjs certificate > /keys/ca.new && mv /keys/ca.new /keys/ca/mirage.pem && node /sample/tools.mjs webhooks http://127.0.0.1:${SAMPLE_PORTS:-81}00 main && node /sample/tools.mjs webhooks http://127.0.0.1:${SAMPLE_PORTS:-81}00 second
     volumes:
       - ../samples/environment:/sample:ro
       - work:/workspace/demo:ro

@@ -1,4 +1,4 @@
-import { PortaqorError } from './errors.ts';
+import { invalid, PortaqorError, report } from './errors.ts';
 import { jobId, type Job } from './job.ts';
 import { sessionKey } from './tabs.ts';
 import { isJobKey } from './transport.ts';
@@ -36,7 +36,7 @@ export class SavedJobs {
    * Finish the turn with a job or release it without an answer.
    */
   starting(name: string, explicit?: Start): (job?: Job, start?: Start) => (() => void) | undefined {
-    if (typeof name !== 'string') throw new PortaqorError('invalid', 'Invalid job name.');
+    if (typeof name !== 'string') throw invalid('Invalid job name.');
     const slot = JSON.stringify([this.#name, name]);
     const shared = this.#shared();
     // Signed-in requests can overlap before either gets a token and writes the pending start.
@@ -56,7 +56,7 @@ export class SavedJobs {
     this.#starting.set(name, release);
     return (job, start) => {
       if (start) {
-        if (!shared || this.#blocked || shared.get(slot) !== turn) return;
+        if (this.#starting.get(name) !== release || (shared && shared.get(slot) !== turn)) return;
       } else if (!release() || !job) return;
       const other = this.#load();
       if (other !== undefined && other !== previous) return;
@@ -98,6 +98,17 @@ export class SavedJobs {
   get(name: string): Handle | undefined {
     this.#load();
     return this.#jobs.get(name);
+  }
+
+  /** Only the names, also before anybody knows who is signed in. Nobody gets a job by its name alone. */
+  names(): string[] {
+    this.#load();
+    try {
+      if (!this.#visitor && this.owner === undefined) return JSON.parse(this.#storage!().getItem(this.#name)!).jobs.map(([name]: [string]) => name);
+    } catch {
+      // Nothing is stored, or nothing that can be read.
+    }
+    return [...this.#jobs.keys()];
   }
 
   forget(name: string, job?: Job): void {
@@ -214,8 +225,8 @@ export class SavedJobs {
   }
 
   #warn(code: 'invalid' | 'unavailable'): void {
-    try { this.#onError?.(new PortaqorError(code, 'Saved jobs unavailable in this tab.')); }
-    catch (error) { reportError(error); }
+    try { this.#onError?.(new PortaqorError(code, 'Saved jobs unavailable.')); }
+    catch (error) { report(error); }
   }
 }
 

@@ -203,6 +203,7 @@ public sealed class AnswerBoundTests(PostgresFixture postgres)
     public async Task One_caller_holds_no_more_than_its_share_and_what_has_no_room_is_told_to_come_again()
     {
         await using var product = await StartOwnAsync(isHttp2: false, slowReader: "00:00:30");
+        await Echo.EchoWorld.IsReadingAsync(product);
         var room = product.Services.GetRequiredService<AnswerRoom>();
         var head = $"GET /own/bytes HTTP/1.1\r\nHost: {product.Url.Authority}\r\n\r\n";
         var sockets = new List<Socket>();

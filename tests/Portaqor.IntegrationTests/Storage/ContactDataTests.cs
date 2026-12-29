@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Portaqor.Storage;
@@ -27,6 +28,8 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         // An answer in the job of somebody else.
         await test.ExecuteAsync(
             "INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, contact_id) VALUES ($1, 'approval', '\"marker-anna-main\"', 'contact', $2)", Uuid(borisJob), Uuid(anna));
+        // Their job has created the contact.
+        await test.ExecuteAsync("UPDATE portaqor.created_row SET job_id = $1 WHERE environment = 'main' AND row_table = 'contact' AND row_id = $2", Uuid(borisJob), Uuid(anna));
         var before = await CountAsync(test, "marker-boris", "marker-anna-other");
         Assert.True(await CountOfAsync(test, "main", anna, "marker-anna-main") > 20);
         var data = Create(test);
@@ -36,6 +39,8 @@ public sealed class ContactDataTests(PostgresFixture postgres)
 
         Assert.Equal(0, await CountOfAsync(test, "main", anna, "marker-anna-main"));
         Assert.Equal(before, await CountAsync(test, "marker-boris", "marker-anna-other"));
+        Assert.Equal(6L, await test.ScalarAsync("SELECT count(*) FROM portaqor.created_row"));
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.created_row WHERE environment = 'main' AND row_id = $1", Uuid(anna)));
         // What stays is that something happened.
         Assert.Equal(2L, await test.ScalarAsync("SELECT count(*) FROM portaqor.audit_entry WHERE erased_at IS NOT NULL AND contact_id IS NULL AND record_id IS NULL AND detail IS NULL"));
         Assert.Equal("erased {}", await test.ScalarAsync("SELECT originator_kind || ' ' || value FROM portaqor.job_input WHERE job_id = $1 AND name = 'approval'", Uuid(borisJob)));
@@ -98,6 +103,31 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         Assert.Contains("Waiting for jobs that still run.", _lines);
     }
 
+    /// <summary>Both the work after the end and a job that can no longer be cancelled get time, so nobody asks them to stop.</summary>
+    [Theory]
+    [InlineData("cancel_closed_at = now()")]
+    [InlineData("ends = gen_random_uuid()")]
+    public async Task Work_that_must_not_stop_halfway_gets_time_and_is_erased_after_it(string change)
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
+        var contact = Guid.NewGuid();
+        await SampleRows.InsertAsync(test, "main", contact, "marker-x");
+        await test.ExecuteAsync("UPDATE portaqor.job SET state = 'queued', finished_at = NULL");
+        await test.ExecuteAsync($"UPDATE portaqor.job SET {change} WHERE job_type = 'type' AND contact_id IS NOT NULL");
+        var control = new JobControlOfTest();
+
+        var erasing = Create(test, control).EraseAsync(Entry(), contact, _ => { }, Token);
+        await Eventually.TrueAsync(async () => (long)(await test.ScalarAsync("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL"))! == 1);
+        await Task.Delay(1500, Token);
+        Assert.False(erasing.IsCompleted);
+        Assert.Equal(3, control.Cancelled.Count);
+
+        await test.ExecuteAsync("UPDATE portaqor.job SET state = 'succeeded', finished_at = now() WHERE finished_at IS NULL");
+        await erasing;
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.job"));
+        Assert.Equal(0, await CountOfAsync(test, "main", contact, "marker-x"));
+    }
+
     [Fact]
     public async Task What_a_running_service_adds_meanwhile_is_erased_as_well()
     {
@@ -133,6 +163,9 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         await SampleRows.InsertAsync(test, "main", anna, "marker-\"anna\"-main");
         await SampleRows.InsertAsync(test, "other", anna, "marker-anna-other");
         await SampleRows.InsertAsync(test, "main", boris, "marker-boris-main");
+        // A wait that ended without an answer has no data of anybody.
+        await test.ExecuteAsync(
+            "INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT job_id, 'approval', 'null', 'deadline', 'approval#9' FROM portaqor.job_input");
         await using var output = new StringWriter();
 
         await Create(test).ExportAsync("main", anna, output, Token);
@@ -142,9 +175,9 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         Assert.Equal(
             new Dictionary<string, int>
             {
-                ["jobs"] = 4, ["jobSteps"] = 1, ["jobInputs"] = 1, ["jobTimeline"] = 1, ["requests"] = 1, ["events"] = 2, ["sharedState"] = 3, ["incomingEvents"] = 1,
-                ["webhookDeliveries"] = 1, ["temporaryFiles"] = 1, ["audit"] = 2, ["requestProblems"] = 2, ["logEntries"] = 2, ["logSwitches"] = 1, ["presence"] = 1,
-                ["notifications"] = 1, ["notificationReceipts"] = 1,
+                ["jobs"] = 4, ["jobSteps"] = 1, ["jobInputs"] = 1, ["jobTimeline"] = 1, ["createdRows"] = 2, ["requests"] = 1, ["events"] = 2, ["sharedState"] = 3, ["incomingEvents"] = 1,
+                ["webhookDeliveries"] = 1, ["temporaryFiles"] = 1, ["audit"] = 2, ["requestProblems"] = 2, ["logEntries"] = 2, ["logSwitches"] = 1, ["presence"] = 1, ["presenceDetails"] = 1,
+                ["notifications"] = 1, ["notificationReceipts"] = 1, ["exclusiveLocks"] = 1,
             },
             counts);
         Assert.DoesNotContain("boris", output.ToString(), StringComparison.Ordinal);
@@ -284,6 +317,7 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         jobs ?? new JobControlOfTest(),
         audit ?? new AuditOfTest(),
         [new Sweep(test)],
+        Files.TestFiles.Model(new ServiceCollection().BuildServiceProvider(), register: null).Registrations,
         TimeProvider.System);
 
     /// <summary>Rows of one environment, or without one, that contain the ID or the marker anywhere.</summary>
@@ -316,7 +350,7 @@ public sealed class ContactDataTests(PostgresFixture postgres)
     {
         public List<Guid> Cancelled { get; } = [];
 
-        public void Cancel(UnitOfWork work, Guid jobId, string by)
+        public void Cancel(UnitOfWork work, Guid jobId, string by, bool evenIfTooLate = false)
         {
             Assert.Equal("erase", by);
             Cancelled.Add(jobId);
@@ -325,7 +359,11 @@ public sealed class ContactDataTests(PostgresFixture postgres)
 
         public void Retry(UnitOfWork work, Guid jobId, string by) => throw new NotSupportedException();
 
+        public void Release(UnitOfWork work, Guid jobId, string by) => throw new NotSupportedException();
+
         public Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task PrepareScheduleAsync(string schedule, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null) => throw new NotSupportedException();
     }

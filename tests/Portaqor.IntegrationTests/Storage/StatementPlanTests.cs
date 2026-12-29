@@ -21,7 +21,7 @@ public sealed partial class StatementPlanTests(PostgresFixture postgres)
     private static readonly string[] Growing =
         [
             "job", "job_step", "job_input", "job_timeline", "audit_entry", "event", "webhook_delivery", "incoming_event", "request_key", "request_problem",
-            "log_entry", "schedule_run", "notification", "notification_receipt",
+            "log_entry", "schedule_run", "notification", "notification_receipt", "created_row",
         ];
 
     /// <summary>The start of a statement that may read a whole table, and why.</summary>
@@ -60,6 +60,11 @@ public sealed partial class StatementPlanTests(PostgresFixture postgres)
         var statements = Statements(typeof(UnitOfWork).Assembly).Concat(Statements(typeof(AdminQueries).Assembly))
             .Concat(TableRetention.Tables.Select(table => new TableRetention(null!, null!, table).Statement))
             .Distinct().ToList();
+        // The code puts these together, so the assembly has only their beginnings.
+        var lists = new[] { new ListFilter(), new ListFilter { Site = "customers" }, new ListFilter { Work = ["job import"], NotWork = ["job import"] } }
+            .SelectMany(AdminQueries.Lists).Select(Plain).Distinct().ToList();
+        Assert.Equal(4, statements.RemoveAll(statement => lists.Any(list => list.StartsWith(statement, StringComparison.Ordinal))));
+        statements.AddRange(lists);
         // Fewer would mean that the search for statements no longer works.
         Assert.True(statements.Count > 120, $"Only {statements.Count} statements were found.");
 
@@ -108,7 +113,14 @@ public sealed partial class StatementPlanTests(PostgresFixture postgres)
         // The lists of the staff page are planned for their values, as the product says: without any filter, one page.
         var isList = statement.Contains("::uuid IS NULL OR", StringComparison.Ordinal);
         await RunAsync(connection, $"SET plan_cache_mode = {(isList ? "force_custom_plan" : "force_generic_plan")}", token);
-        var values = parameters == 0 ? "" : $"({string.Join(", ", Enumerable.Range(1, parameters).Select(number => !isList ? "NULL" : number switch { 2 => "51", 8 when parameters == 8 && statement.Contains("boolean", StringComparison.Ordinal) => "false", _ => "NULL" }))})";
+        var values = parameters == 0 ? "" : $"({string.Join(", ", Enumerable.Range(1, parameters).Select(number => !isList ? "NULL" : number switch
+        {
+            2 => "51",
+            // Only a filter that names a site alone has this part.
+            4 when statement.Contains("WITH RECURSIVE e", StringComparison.Ordinal) => "'customers'",
+            8 when parameters == 8 && statement.Contains("boolean", StringComparison.Ordinal) => "false",
+            _ => "NULL",
+        }))})";
         await using var explain = new NpgsqlCommand($"EXPLAIN (FORMAT JSON) EXECUTE checked{values}", connection);
         return (string)(await explain.ExecuteScalarAsync(token))!;
     }
@@ -126,12 +138,14 @@ public sealed partial class StatementPlanTests(PostgresFixture postgres)
         var texts = new List<string>();
         for (var handle = MetadataTokens.UserStringHandle(1); !handle.IsNil; handle = metadata.GetNextHandle(handle))
         {
-            var text = Comment().Replace(metadata.GetUserString(handle).ReplaceLineEndings("\n"), "").Trim();
+            var text = Plain(metadata.GetUserString(handle));
             if (Start().IsMatch(text)) texts.Add(text);
         }
 
         return texts;
     }
+
+    private static string Plain(string statement) => Comment().Replace(statement.ReplaceLineEndings("\n"), "").Trim();
 
     private static string Flat(string text) => Space().Replace(text, " ");
 

@@ -10,7 +10,7 @@ namespace Portaqor.Threshold;
 
 /// <summary>Every permission decision. It hands the work to the classes for each kind of question, and measures and records it.</summary>
 internal sealed partial class AccessControl(
-    CallerReader callers, RuleReader rules, RowDecisions rows, CreateChecks creates, ChangeChecks changes, WriteRules write, Explainer explainer, AccessFacts facts, IRedactor redactor, ILogger<AccessControl> logger) : IAccessControl
+    CallerReader callers, RuleReader rules, RowDecisions rows, CreateChecks creates, ChangeChecks changes, WriteRules write, Explainer explainer, AccessFacts facts, ContactCards cards, IRedactor redactor, ILogger<AccessControl> logger) : IAccessControl
 {
     public async Task<Decision> DecideAsync(AccessRequest request, CancellationToken cancellationToken)
     {
@@ -28,6 +28,12 @@ internal sealed partial class AccessControl(
         using var measurement = call.Timings.Measure(CallPart.Authorization);
         return await changes.UpdateAsync(call, rules, row, values, cancellationToken);
     }
+
+    public async Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) =>
+        await MayCreateAsync(await write.CallerAsync(call, cancellationToken), table, values, cancellationToken);
+
+    public async Task<bool> MayCreateAsync(Caller caller, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) =>
+        await creates.RefusalAsync(caller, table, values, cancellationToken) is null;
 
     public async Task CheckStampAsync(CallState call, DataRules rules, string table, CancellationToken cancellationToken)
     {
@@ -54,10 +60,10 @@ internal sealed partial class AccessControl(
         return await changes.LinkAsync(call, rules, row, relationship, otherId, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken)
     {
         using var measurement = call.Timings.Measure(CallPart.Authorization);
-        var answers = new ScopeAnswer[scopes.Count];
+        var answers = new ScopeResults(new ScopeAnswer[scopes.Count], reasons);
         var asked = Enumerable.Range(0, scopes.Count).Where(i => scopes[i].Scope.IsOn(call.Site) && scopes[i].Scope.Accepts(scopes[i].Key)).ToList();
         Caller caller;
         try
@@ -66,36 +72,56 @@ internal sealed partial class AccessControl(
         }
         catch (PortaqorException exception) when (!CallerReader.IsRefusal(exception))
         {
-            foreach (var i in asked) answers[i] = ScopeAnswer.Unknown;
-            return answers;
+            foreach (var i in asked) answers.Set(i, ScopeAnswer.Unknown, exception.Message);
+            return answers.Values;
         }
 
         foreach (var group in asked.GroupBy(i => scopes[i].Scope))
         {
             try
             {
-                if (group.Key.Data.Table is null)
-                {
-                    foreach (var i in group) answers[i] = await DecideKeyAsync(caller, group.Key.Data, scopes[i].Key.Value, cancellationToken);
-                    continue;
-                }
-
-                var ids = group.ToDictionary(i => i, i => Guid.ParseExact(scopes[i].Key.Value, "D"));
-                var visible = await rows.VisibleAsync(caller, group.Key.Data, [.. ids.Values.Distinct()], cancellationToken);
-                foreach (var (i, id) in ids) answers[i] = visible.Contains(id) ? ScopeAnswer.Allowed : ScopeAnswer.Refused;
+                await DecideGroupAsync(caller, scopes, group, answers, cancellationToken);
             }
             catch (PortaqorException exception) when (!CallerReader.IsRefusal(exception))
             {
-                foreach (var i in group) answers[i] = ScopeAnswer.Unknown;
+                foreach (var i in group) answers.Set(i, ScopeAnswer.Unknown, exception.Message);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 LogScopeFailed(logger, group.Key.Name, redactor.Describe(exception));
-                foreach (var i in group) answers[i] = ScopeAnswer.Refused;
+                foreach (var i in group) answers.Set(i, ScopeAnswer.Refused, "The rule of the scope failed.");
             }
         }
 
-        return answers;
+        return answers.Values;
+    }
+
+    private async ValueTask DecideGroupAsync(Caller caller, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, IGrouping<ScopeDefinition, int> group, ScopeResults answers, CancellationToken cancellationToken)
+    {
+        if (group.Key.Data.Table is null)
+        {
+            foreach (var i in group)
+            {
+                var (answer, reason) = await DecideKeyAsync(caller, group.Key.Data, scopes[i].Key.Value, cancellationToken);
+                answers.Set(i, answer, reason);
+            }
+
+            return;
+        }
+
+        var ids = group.ToDictionary(i => i, i => Guid.ParseExact(scopes[i].Key.Value, "D"));
+        var why = answers.Reasons is null ? null : new Dictionary<Guid, string>();
+        var visible = await rows.VisibleAsync(caller, group.Key.Data, [.. ids.Values.Distinct()], why, cancellationToken);
+        foreach (var (i, id) in ids) answers.Set(i, visible.Contains(id) ? ScopeAnswer.Allowed : ScopeAnswer.Refused, why?.GetValueOrDefault(id));
+    }
+
+    private readonly record struct ScopeResults(ScopeAnswer[] Values, string?[]? Reasons)
+    {
+        public void Set(int index, ScopeAnswer answer, string? reason)
+        {
+            Values[index] = answer;
+            if (Reasons is not null && answer is not ScopeAnswer.Allowed) Reasons[index] = reason;
+        }
     }
 
     public void AccessChanged(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names)
@@ -103,11 +129,13 @@ internal sealed partial class AccessControl(
         try
         {
             facts.Changed(environment, table, id, names);
+            cards.Changed(environment, table, id, names);
         }
         catch (Exception exception)
         {
             // The write has happened and must not look failed. Forgetting everything is always right.
             facts.ClearAll();
+            cards.ForgetAll();
             LogClearFailed(logger, redactor.Describe(exception));
         }
     }
@@ -156,7 +184,7 @@ internal sealed partial class AccessControl(
         }
         catch (PortaqorException exception) when (exception.InnerException is DataverseException { Code: var code } && DataverseProblem.IsActingRefused(code))
         {
-            decision = Decision.Denied(new AuthorizationInfo(request.Rules.Rule.ToString()!, caller.RoleNames), DataverseProblem.ActingRefused);
+            decision = Decision.Denied(new AuthorizationInfo(request.Rules.Rule.Description, caller.RoleNames), DataverseProblem.ActingRefused);
         }
 
         return (await explainer.ExplainAsync(request, caller, decision, cancellationToken), decision);
@@ -164,7 +192,7 @@ internal sealed partial class AccessControl(
 
     private async Task<Decision> DecideAsync(AccessRequest request, Caller caller, CancellationToken cancellationToken)
     {
-        var authorization = new AuthorizationInfo(request.Rules.Rule.ToString()!, caller.RoleNames);
+        var authorization = new AuthorizationInfo(request.Rules.Rule.Description, caller.RoleNames);
         if (caller.Refusal is { } refusal) return Decision.Denied(authorization, refusal);
         try
         {
@@ -200,11 +228,12 @@ internal sealed partial class AccessControl(
         }
     }
 
-    private async Task<ScopeAnswer> DecideKeyAsync(Caller caller, DataRules data, string key, CancellationToken cancellationToken)
+    private async Task<(ScopeAnswer Answer, string? Reason)> DecideKeyAsync(Caller caller, DataRules data, string key, CancellationToken cancellationToken)
     {
         var question = new RuleQuestion { Caller = caller, Rule = data.Rule, Kind = TargetKind.None, ScopeKey = key };
         var answer = await rules.AskAsync(question, cancellationToken);
-        return !answer.IsNothing ? ScopeAnswer.Allowed : question.Evaluations.Outage is null ? ScopeAnswer.Refused : ScopeAnswer.Unknown;
+        if (!answer.IsNothing) return (ScopeAnswer.Allowed, null);
+        return question.Evaluations.Outage is { } outage ? (ScopeAnswer.Unknown, outage.Message) : (ScopeAnswer.Refused, answer.Reason);
     }
 
     /// <summary>Rule, version of the site's permissions, outcome and age of the facts, for every decision.</summary>
@@ -229,17 +258,29 @@ internal sealed partial class AccessControl(
     private static partial void LogClearFailed(ILogger logger, string reason);
 }
 
-/// <summary>Makes <see cref="PortaqorContext.Access"/>.</summary>
-internal sealed class AccessCacheFactory(AccessFacts facts) : IAccessCacheFactory
+/// <summary>Makes <see cref="PortaqorContext.Access"/> and <see cref="PortaqorContext.Contacts"/>.</summary>
+internal sealed class AccessCacheFactory(AccessFacts facts, ContactCards cards) : IAccessCacheFactory
 {
-    public IAccessCache Create(CallState call) => new AccessCache(facts, call.Site.Environment);
+    public IAccessCache Create(CallState call) => new AccessCache(facts, cards, call.Site.Environment);
 
-    private sealed class AccessCache(AccessFacts facts, EnvironmentRuntime environment) : IAccessCache
+    public IContacts CreateContacts(CallState call) => new Contacts(cards, call);
+
+    private sealed class Contacts(ContactCards cards, CallState call) : IContacts
+    {
+        public Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken) => cards.DescribeAsync(call, ids, null, cancellationToken);
+
+        public Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, TimeSpan maxAge, CancellationToken cancellationToken) =>
+            cards.DescribeAsync(call, ids, maxAge, cancellationToken);
+    }
+
+    private sealed class AccessCache(AccessFacts facts, ContactCards cards, EnvironmentRuntime environment) : IAccessCache
     {
         public ValueTask ClearContactAsync(Guid contactId, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (contactId == Guid.Empty) throw new ArgumentException("An empty ID is no contact.", nameof(contactId));
+            // The signal would do it a moment later, and the handler can ask for the contact next.
+            cards.Forget(environment, contactId);
             facts.ClearContact(environment, contactId);
             return ValueTask.CompletedTask;
         }

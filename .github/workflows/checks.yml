@@ -1,6 +1,6 @@
 # Runs the same command as a developer, bash eng/check.sh, in parts: one machine does not hold what all steps build and download (eng/README.md).
 # Every step of check.sh is in one group; client-build, build and leaks are in each. WorkflowTests fails when a step is in no group. The job
-# "checks" succeeds only when every other job did: it is the one status to require. The release calls this workflow, so it needs the same.
+# "checks" succeeds only when every other job here did. The release calls this workflow, so it needs the same.
 name: checks
 on:
   push:
@@ -36,10 +36,21 @@ jobs:
             steps: client-build build licences vulnerabilities private bicep azure-smoke azure-metrics dataverse-plugin power-platform compose site site-browser paqvilo unit kit client-unit browser packages sign image leaks
           - group: pages
             steps: client-build build pages pages-slow leaks
+          # Keep the Compose cluster and the delayed metadata checks off the stream stress runner.
+          - group: deployment
+            steps: client-build build baseline deploy leaks
+          - group: access
+            steps: client-build build threshold leaks
           - group: live
-            steps: client-build build baseline deploy flows echo threshold tether leaks
+            steps: client-build build flows echo tether leaks
+          # The staff suite seeds large history tables. Keep its databases off the worker stress-test runner.
+          - group: staff
+            steps: client-build build staff leaks
           - group: service
-            steps: client-build build staff rest jobs files hooks leaks
+            steps: client-build build rest files hooks leaks
+          # Worker stress and crash tests start several hosts and retain their databases until exit.
+          - group: workers
+            steps: client-build build jobs leaks
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,12 +85,38 @@ jobs:
           global-json-file: global.json
       - shell: bash
         run: bash eng/check.sh dataverse-plugin
+      - name: Run the development tool against an installed PostgreSQL
+        shell: pwsh
+        env:
+          PORTAQOR_TESTS_NO_SKIP: '1'
+        run: |
+          dotnet build tests/Portaqor.TestKit.Tests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $runner = "tests/Portaqor.TestKit.Tests/bin/Release/net11.0/Portaqor.TestKit.Tests.exe"
+          & $runner -method Portaqor.TestKit.Tests.TemporaryPostgresTests.Installed_programs_run_a_cluster_that_leaves_nothing
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $runner -class Portaqor.TestKit.Tests.DevRunTests
   safari:
     permissions:
       contents: read
     uses: ./.github/workflows/safari.yml
+  contribution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node --test eng/contribution.test.mjs eng/sonar-dotnet.test.mjs eng/sonar-js/changes.test.mjs eng/sonar-js/tools.test.mjs
+      - run: bash eng/lint-workflows.sh --install
   checks:
-    needs: [check, windows-plugin, safari]
+    needs: [check, windows-plugin, safari, contribution]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

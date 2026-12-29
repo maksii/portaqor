@@ -6,8 +6,8 @@ using Portaqor.IntegrationTests.Threshold;
 using Portaqor.Tether;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
-using Scope = Portaqor.TestKit.Scope;
+using Reference = Portaqor.Testing.Reference;
+using Scope = Portaqor.Testing.Scope;
 
 namespace Portaqor.IntegrationTests.Tether;
 
@@ -127,6 +127,9 @@ public sealed class ContextTests : IAsyncLifetime
         Assert.Equal("mine", Dataverse.Find("smp_case", _mine)!["smp_title"]);
     }
 
+    /// <summary>With the element of a list, which is all that some overloads differ in.</summary>
+    private static string NameOf(Type type) => type.IsGenericType ? $"{type.Name.Split('`')[0]}<{string.Join(", ", type.GetGenericArguments().Select(NameOf))}>" : type.Name;
+
     /// <summary>A new member fails here until it has a case.</summary>
     [Theory]
     [InlineData("customers")]
@@ -191,7 +194,24 @@ public sealed class ContextTests : IAsyncLifetime
                 await DeniedAsync(() => rows.CreateAsync(new { smp_title = "new", smp_accountid = _north, smp_parentcaseid = _foreign }, Token));
                 await rows.CreateAsync(new { smp_title = "new", smp_accountid = _north, smp_parentcaseid = _mine }, Token);
             },
-            ["INewRecords.CreateManyAsync(IReadOnlyList`1, CancellationToken)"] = async () =>
+            ["INewRecords.CreateAsync(Guid, Object, CancellationToken)"] = async () =>
+            {
+                var rows = await NewAsync(site);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => rows.CreateAsync(Guid.NewGuid(), new { smp_caseid = _foreign, smp_accountid = _north }, Token));
+                await DeniedAsync(() => rows.CreateAsync(_foreign, new { smp_title = "new", smp_accountid = _south }, Token));
+                await DeniedAsync(() => rows.CreateAsync(Guid.NewGuid(), new { smp_title = "new", smp_accountid = _north, smp_parentcaseid = _foreign }, Token));
+                await RefusedAsync(ErrorCode.Conflict, () => rows.CreateAsync(_foreign, new { smp_title = "new", smp_accountid = _north }, Token));
+                var id = Guid.NewGuid();
+                Assert.Equal(id, await rows.CreateAsync(id, new { smp_title = "new", smp_accountid = _north }, Token));
+            },
+            ["INewRecords.CreateManyAsync(IReadOnlyList<RowCreate>, CancellationToken)"] = async () =>
+            {
+                var rows = await NewAsync(site);
+                var result = await rows.CreateManyAsync(
+                    [new RowCreate(_foreign, new { smp_title = "new", smp_accountid = _north }), new RowCreate(Guid.NewGuid(), new { smp_title = "new", smp_accountid = _south }), new RowCreate(Guid.NewGuid(), new { smp_title = "new", smp_accountid = _north })], Token);
+                Assert.Equal([new(0, "conflict"), new(1, "denied")], result.Failures);
+            },
+            ["INewRecords.CreateManyAsync(IReadOnlyList<Object>, CancellationToken)"] = async () =>
             {
                 var rows = await NewAsync(site);
                 await Assert.ThrowsAsync<InvalidOperationException>(() => rows.CreateManyAsync([new { smp_caseid = _foreign }], Token));
@@ -204,7 +224,7 @@ public sealed class ContextTests : IAsyncLifetime
         };
         var members = new[] { typeof(IRecord), typeof(IRecordList), typeof(INewRecords) }
             .SelectMany(type => type.GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static).Where(member => member is not MethodInfo { IsSpecialName: true })
-                .Select(member => $"{type.Name}.{member.Name}{(member is MethodInfo method ? $"({string.Join(", ", method.GetParameters().Select(parameter => parameter.ParameterType.Name))})" : "")}"));
+                .Select(member => $"{type.Name}.{member.Name}{(member is MethodInfo method ? $"({string.Join(", ", method.GetParameters().Select(parameter => NameOf(parameter.ParameterType)))})" : "")}"));
         Assert.Equal(members.Order(StringComparer.Ordinal), cases.Keys.Order(StringComparer.Ordinal));
         var before = Dataverse.Find("smp_case", _foreign)!.ETag;
 

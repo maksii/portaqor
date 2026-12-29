@@ -14,6 +14,8 @@ namespace Portaqor.IntegrationTests.PageCalls;
 /// <summary>Stands in for Threshold. A test decides about contacts and rows; the custom rules of public registrations are really asked.</summary>
 internal sealed class FakeAccess : IAccessControl
 {
+    public Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     private int _questions;
 
     /// <summary>How many decisions were asked for.</summary>
@@ -60,7 +62,7 @@ internal sealed class FakeAccess : IAccessControl
         throw new NotSupportedException();
 
     public Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(
-        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken) => throw new NotSupportedException();
+        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public void AccessChanged(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names) { }
 
@@ -75,6 +77,8 @@ internal sealed class FakeAccess : IAccessControl
 internal sealed class FakeJournal : IRequestJournal
 {
     public ConcurrentQueue<(CallState Call, int? Status, string? Code, Exception? Error)> Calls { get; } = new();
+
+    public void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason) => throw new NotSupportedException();
 
     public ConcurrentQueue<(SiteRuntime? Site, string Reference, RefusalReason Reason, string? Detail, IPAddress? Address)> Refusals { get; } = new();
 

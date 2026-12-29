@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Portaqor.Configuration;
+using Portaqor.Echo;
 using Portaqor.Scry;
+using Portaqor.Storage;
 
 namespace Portaqor.Hosting;
 
@@ -11,6 +13,8 @@ namespace Portaqor.Hosting;
 internal sealed partial class StartupService(
     PortaqorModel model,
     StartupState state,
+    LiveStreams streams,
+    IInstance instance,
     Notices notices,
     IEnumerable<IStartupCheck> checks,
     IEnumerable<IEnvironmentCheck> environmentChecks,
@@ -24,8 +28,10 @@ internal sealed partial class StartupService(
     /// <summary>
     /// How long the check of an environment keeps a new instance out of service. It ends within the start period of the health check of the image.
     /// </summary>
-    private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(90);
+    private readonly TimeSpan _gracePeriod = model.Settings.Startup.GracePeriod;
 
+    // A cancellation can be the first call. PostgreSQL needs the announced job type to queue work after its end.
+    private readonly bool _needsAnnouncement = model.Registrations.StoredJobs.Any(job => job.HasEndWork);
     private readonly CancellationTokenSource _stop = new();
     private Task _repeating = Task.CompletedTask;
     private long _startedAt;
@@ -33,9 +39,23 @@ internal sealed partial class StartupService(
     /// <summary>
     /// Whether a balancer should send calls here, which <c>/health/ready</c> answers. The start has finished, and every environment is checked:
     /// an instance that only could answer 503 must not take the place of one that serves. An environment that stays unchecked holds this back for
-    /// <see cref="LongestWait"/> only, because an outage of one must not keep the instance out of service.
+    /// <see cref="_gracePeriod"/> unless the host requires all environments. Without any checked
+    /// environment there is nothing to serve, however long that lasts. An API instance also needs its first event position.
+    /// The reader waits for the checks, so only routing waits for the reader.
     /// </summary>
-    public bool TakesCalls => state.IsReady && (state.IsAllChecked || time.GetElapsedTime(_startedAt) >= LongestWait);
+    public bool TakesCalls => state.IsReady
+        && (!model.Settings.Workers.Api || (streams.State is not null && (!_needsAnnouncement || instance.Announced.IsCompletedSuccessfully)))
+        && (state.IsAllChecked || (!model.Settings.Startup.RequireAllEnvironments && IsLate && model.Sites.Environments.Any(state.IsChecked)));
+
+    /// <summary>
+    /// Whether the start is over, which <c>/health/started</c> answers for the health check of a container and whatever waits for it, such as a proxy.
+    /// Unlike <see cref="TakesCalls"/> it does not depend on an environment that stays away: without the container behind it, a proxy could not even
+    /// tell the pages to try again.
+    /// </summary>
+    public bool HasStarted => state.IsReady && (state.IsAllChecked || IsLate);
+
+    /// <summary>Whether open checks are more than a start that takes its time.</summary>
+    public bool IsLate => time.GetElapsedTime(_startedAt) >= _gracePeriod;
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
@@ -65,7 +85,7 @@ internal sealed partial class StartupService(
     /// <summary>One round of all checks.</summary>
     internal Task<StartupRound> RunAsync(CancellationToken cancellationToken) => RunAsync(
         [
-            .. checks.Select(check => new StartupProbe(check.Order, check.GetType().Name, null, check.CheckAsync)),
+            .. checks.Select(check => new StartupProbe(check.Order, check.Name, null, check.CheckAsync, check.TimeLimit)),
             .. from check in environmentChecks
                from environment in model.Sites.Environments
                select new StartupProbe(check.Order, check.GetType().Name, environment, (report, token) => check.CheckAsync(report, environment, token)),
@@ -88,7 +108,7 @@ internal sealed partial class StartupService(
             {
                 var prefix = probe.Environment is { } environment ? $"{environment.Name}: " : "";
                 errors.AddRange(report.Errors.Select(text => prefix + text));
-                warnings.AddRange(report.Warnings.Select(text => prefix + text));
+                warnings.AddRange(report.Warnings.Concat(report.Known).Select(text => prefix + text));
                 waiting.AddRange(report.WaitingFor.Select(text => prefix + text));
                 if (report.Errors.Count + report.WaitingFor.Count > 0) open.Add(probe);
                 if (report.WaitingFor.Count > 0 && probe.Environment is not null) silent.Add(probe.Environment);
@@ -104,7 +124,8 @@ internal sealed partial class StartupService(
     private async Task<StartupReport> RunAsync(StartupProbe probe, CancellationToken cancellationToken)
     {
         var report = new StartupReport();
-        using var end = new CancellationTokenSource(CheckTime, time);
+        var duration = probe.TimeLimit ?? CheckTime;
+        using var end = new CancellationTokenSource(duration, time);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, end.Token);
         try
         {
@@ -113,7 +134,7 @@ internal sealed partial class StartupService(
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            report.Waiting($"{probe.Name} did not finish within {CheckTime.TotalSeconds} seconds.");
+            report.Waiting($"{probe.Name} did not finish within {duration.TotalSeconds} {(duration == TimeSpan.FromSeconds(1) ? "second" : "seconds")}.");
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
         {
@@ -137,7 +158,10 @@ internal sealed partial class StartupService(
             while (open.Count > 0)
             {
                 await Task.Delay(Pause, time, cancellationToken);
-                open = (await RunAsync(open, cancellationToken)).Open;
+                var round = await RunAsync(open, cancellationToken);
+                open = round.Open;
+                // The notices are logged only once. Without this line a start that never succeeds would look as if nobody tried any more.
+                if (open.Count > 0) LogOpen(logger, (long)time.GetElapsedTime(_startedAt).TotalSeconds, string.Join(' ', round.Errors.Concat(round.Waiting)));
             }
         }
         catch (OperationCanceledException)
@@ -149,12 +173,15 @@ internal sealed partial class StartupService(
     [LoggerMessage(Level = LogLevel.Information, Message = "{Note}")]
     private static partial void LogNote(ILogger logger, string note);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Startup checks are still open after {Seconds} seconds and are repeated: {Reasons}")]
+    private static partial void LogOpen(ILogger logger, long seconds, string reasons);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "All startup checks succeeded.")]
     private static partial void LogReady(ILogger logger);
 }
 
 /// <summary>One check, for one environment or for the whole service.</summary>
-internal sealed record StartupProbe(int Order, string Name, EnvironmentRuntime? Environment, Func<StartupReport, CancellationToken, Task> CheckAsync);
+internal sealed record StartupProbe(int Order, string Name, EnvironmentRuntime? Environment, Func<StartupReport, CancellationToken, Task> CheckAsync, TimeSpan? TimeLimit = null);
 
 /// <summary>What one round of checks found.</summary>
 /// <param name="Errors">With the name of the environment, like the other texts.</param>

@@ -54,6 +54,33 @@ public sealed class ContextTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_time_of_the_start_stays_the_same_in_every_attempt()
+    {
+        var seen = new ConcurrentQueue<(int Attempt, DateTimeOffset CreatedAt)>();
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, None>("times").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("go")
+            .Handle(async (c, _, cancellationToken) =>
+            {
+                seen.Enqueue((c.Attempt, c.CreatedAt));
+                await c.WaitForAsync<Note>("go", TimeSpan.FromMinutes(1), cancellationToken);
+                return seen.Count < 3 ? throw new InvalidOperationException("Once more.") : None.Value;
+            }));
+        var instance = await lab.StartAsync();
+        var job = await instance.StartJobAsync("times", new Note("a"), Ada);
+        await lab.WaitForAsync(job, "waiting");
+        await lab.ExecuteAsync("UPDATE portaqor.job SET created_at = '2026-01-02 03:04:05.678Z' WHERE id = $1", job);
+        await instance.Call(Ada).Jobs.SendInputAsync(job, "go", new Note(""), JobLab.Token);
+        await Eventually.PassesAsync(async () =>
+        {
+            await HurryAsync(lab);
+            Assert.Equal("succeeded", await lab.StateAsync(job));
+        });
+
+        Assert.Equal(3, seen.Select(entry => entry.Attempt).Distinct().Count());
+        Assert.InRange(DateTimeOffset.UtcNow - seen.First().CreatedAt, TimeSpan.FromMinutes(-1), TimeSpan.FromMinutes(2));
+        Assert.All(seen.Skip(1), entry => Assert.Equal(DateTimeOffset.Parse("2026-01-02T03:04:05.678Z", System.Globalization.CultureInfo.InvariantCulture), entry.CreatedAt));
+    }
+
+    [Fact]
     public async Task Mistakes_with_steps_are_reported()
     {
         var errors = new ConcurrentQueue<string>();
@@ -158,7 +185,7 @@ public sealed class ContextTests(PostgresFixture postgres)
         {
             await using var transaction = await connection.BeginTransactionAsync(JobLab.Token);
             await ExecuteAsync(connection, "SELECT 1 FROM portaqor.job WHERE id = $1 FOR NO KEY UPDATE", DbValue.Of(job));
-            await ExecuteAsync(connection, JobSql.Wait, DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1));
+            await ExecuteAsync(connection, JobSql.Wait, DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1), DbValue.Of(false), DbValue.Of(false));
             var sending = CommitAsync(null, work => JobControl.AddInput(work, job, "go", "{}"u8.ToArray(), from));
             await Task.Delay(300, JobLab.Token);
             Assert.False(sending.IsCompleted);
@@ -179,7 +206,7 @@ public sealed class ContextTests(PostgresFixture postgres)
             var waiting = CommitAsync(new JobLease(job, 1, worker), work =>
             {
                 work.Add(WorkPhase.Write, JobSql.WaitTake, [DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1")]);
-                work.Add(WorkPhase.Write, JobSql.Wait, [DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1)]);
+                work.Add(WorkPhase.Write, JobSql.Wait, [DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1), DbValue.Of(false), DbValue.Of(false)]);
             });
             await Task.Delay(300, JobLab.Token);
             Assert.False(waiting.IsCompleted);
@@ -332,6 +359,23 @@ public sealed class ContextTests(PostgresFixture postgres)
         await Eventually.TrueAsync(() => lab.ScalarAsync<bool>("SELECT finished_at IS NOT NULL FROM portaqor.job WHERE id = $1", job));
         Assert.Equal("succeeded", await lab.StateAsync(job));
         Assert.Equal(text, await lab.ScalarAsync<string>("SELECT step FROM portaqor.job WHERE id = $1", job));
+    }
+
+    [Fact]
+    public async Task A_job_can_name_the_type_of_its_progress_data()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, None>("report").WithoutRecord("test").Allow(Rule.SignedIn()).Progress<Answer>().Attempts(1)
+            .Handle(async (context, _, token) =>
+            {
+                await context.ReportAsync(new JobProgress(10), token);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => context.ReportAsync(new JobProgress(20, Data: new Note("wrong")), token));
+                await context.ReportAsync(new JobProgress(30, Data: new Answer("done", 42)), token);
+                return None.Value;
+            }));
+        var instance = await lab.StartAsync();
+        var job = await instance.StartJobAsync("report", new Note(""), Ada);
+        await lab.WaitForAsync(job, "succeeded");
+        Assert.Equal("42", await lab.ScalarAsync<string>("SELECT progress->>'number' FROM portaqor.job WHERE id = $1", job));
     }
 
     [Fact]

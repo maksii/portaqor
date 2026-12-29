@@ -5,13 +5,13 @@ using Portaqor.Traverse;
 namespace Portaqor.Admin.Pages;
 
 /// <summary>Detailed logging for one contact, operation or job.</summary>
-internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Registrations registrations, IEnumerable<IWorkSource> work) : StaffPage
+internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Registrations registrations, IEnumerable<IWorkSource> work, PortaqorSettings settings) : StaffPage
 {
     public override string Path => "/logging";
 
     public override async Task<PageContent?> ShowAsync(PageRequest request, CancellationToken cancellationToken)
     {
-        var switches = await queries.LogSwitchesAsync(cancellationToken);
+        var switches = await queries.LogSwitchesAsync(settings.Diagnostics.MaxDetailHours, cancellationToken);
         return new PageContent("Detailed logging", Html.Of(
             $"""
             <p>Detailed logging records steps, timings and queries without their values. Only fields your developers allow can include data. Logging stops at the end of the selected period.</p>
@@ -19,10 +19,10 @@ internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Regi
                 new("Scope", row => Html.Of($"""{Parts.Words(row.Text("kind")!)} <span class="code id">{row.Id("contact_id")?.ToString("D") ?? row.Text("value")}</span>""")),
                 new("Ends", row => Parts.Time(row.Time("expires_at"))),
                 new("Started", row => Parts.Time(row.Time("created_at"))),
-                new("Started by", row => Parts.Text(row.Text("created_by"))),
+                new("Started by", row => Parts.By(row.Text("created_by"))),
                 new("Environment", row => Html.Of($"{row.Text("environment") ?? "All"}")),
-                .. request.CanChange ? [new Column("Action", End)] : Array.Empty<Column>()])}
-            {Html.If(request.CanChange, () => Form(request))}
+                .. request.CanStop("log.end") ? [new Column("Action", End)] : Array.Empty<Column>()])}
+            {Html.If(settings.Diagnostics.MaxDetailHours > 0 && request.CanChange("log.detail"), () => Form(request))}
             """));
     }
 
@@ -31,6 +31,9 @@ internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Regi
 
     private Html Form(PageRequest request)
     {
+        int[] hours = [1, 4, 8, 24];
+        var choices = hours.Where(value => value < settings.Diagnostics.MaxDetailHours).Append(settings.Diagnostics.MaxDetailHours)
+            .Select(value => (value.ToString(System.Globalization.CultureInfo.InvariantCulture), value == 1 ? "1 hour" : $"{value} hours"));
         var jobs = work.SelectMany(source => source.Types).Select(type => type.Name).Distinct().Order(StringComparer.Ordinal);
         return Html.Of(
             $"""
@@ -41,7 +44,8 @@ internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Regi
             {Fields.Suggestions("operation", registrations.Operations.Keys.Order(StringComparer.Ordinal))}
             {Fields.Suggestions("job", jobs)}
             {Html.If(sites.Environments.Count > 1, () => Fields.Choice("environment", "Environment", null, [("", "All"), .. sites.Environments.Select(environment => (environment.Name, environment.Name))]))}
-            {Fields.Choice("hours", "Duration", "1", [("1", "1 hour"), ("4", "4 hours"), ("8", "8 hours"), ("24", "24 hours")])}
+            {Fields.Choice("hours", "Duration", "1", choices)}
+            {StaffView.Reason(settings.Admin!, "f-reason")}
             <div class="buttons"><button type="submit" disabled class="primary">Switch on</button></div></form></section>
             """);
     }

@@ -96,8 +96,10 @@ internal sealed partial class WriteRules(CallerReader callers, AccessColumns col
     /// </summary>
     public async ValueTask ThrowIfDecidesAsync(CallState call, DataRules rules, TableInfo table, IEnumerable<string> names, Caller caller, CancellationToken cancellationToken)
     {
+        var asked = names.Where(name => !rules.ChangesAccess.Contains(name)).ToList();
+        if (asked.Count == 0) return;
         var decide = await ColumnsAsync(caller, cancellationToken);
-        foreach (var name in names.Where(name => !rules.ChangesAccess.Contains(name)))
+        foreach (var name in asked)
         {
             if (AccessColumns.Decides(decide, table, name) is not { } what) continue;
             LogAccessColumn(logger, rules.Label, table.Name, name, what);

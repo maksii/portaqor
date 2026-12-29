@@ -1,6 +1,6 @@
 // Runs the examples of README.md as they are, so that they stay correct.
 import { readFile } from 'node:fs/promises';
-import { ada, problem } from '../fake-server.ts';
+import { ada, problem } from '../../testing/index.ts';
 import { expect, test, version, type Portal } from './portal.ts';
 
 const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
@@ -313,5 +313,19 @@ test('the file example removes private names when a refresh is denied', async ({
   fake.lastStream.send('changed', { scope: 'case', key: ada }, '2');
   await expect(page.locator('#files')).toBeEmpty();
   await expect(page.getByText('File list unavailable.')).toBeVisible();
+  expect(portal.problems).toEqual([]);
+});
+
+test('jobs: a cancellation point hides Stop even while the job is running', async ({ page, portal }) => {
+  const { fake } = portal;
+  await portal.open(example('Jobs'));
+  await page.locator('#rows').setInputFiles({ name: 'rows.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b') });
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Waiting…');
+  const stop = page.getByRole('button', { name: 'Stop the import' });
+  await expect(stop).toBeVisible();
+  fake.updateJob([...fake.jobs.keys()][0]!, { state: 'running', can: { cancel: false }, step: 'Committing' });
+  await expect(page.getByRole('status')).toHaveText('Committing');
+  await expect(stop).toBeHidden();
   expect(portal.problems).toEqual([]);
 });

@@ -16,14 +16,41 @@ const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 const zone = document.getElementById('zone');
 if (zone) zone.textContent = clock.resolvedOptions().timeZone;
+const minute = 60_000;
+const offset = new Intl.DateTimeFormat(undefined, { timeZoneName: 'shortOffset' });
+// When the clocks go back, one hour comes twice. Its times need the offset to be told apart.
+const isRepeated = value => [-180, 180].some(shift => {
+  const change = new Date(value.getTime() + shift * minute).getTimezoneOffset() - value.getTimezoneOffset();
+  if (!change) return false;
+  const twin = new Date(value.getTime() + change * minute);
+  return twin.getTimezoneOffset() !== value.getTimezoneOffset() && day.format(twin) === day.format(value) && clock.format(twin) === clock.format(value);
+});
 function localTimes(container) {
   for (const time of container.querySelectorAll('time[datetime]')) {
     const value = new Date(time.dateTime);
     // A narrow column breaks between the two, and not inside the date.
-    time.textContent = time.closest('.short-time') ? clock.format(value) : `${day.format(value).replaceAll(' ', '\u00a0')} ${clock.format(value)}`;
+    const text = clock.format(value) + (isRepeated(value) ? ` ${offset.formatToParts(value).find(part => part.type === 'timeZoneName').value}` : '');
+    time.textContent = time.closest('.short-time') ? text : `${day.format(value).replaceAll(' ', '\u00a0')} ${text}`;
   }
 }
 localTimes(document);
+
+// The fields of a period show local time. The address keeps UTC, so it means the same for everybody.
+const wallTime = value => new Date(value.getTime() - value.getTimezoneOffset() * minute).toISOString().slice(0, value.getTime() % minute ? 23 : 16);
+for (const input of document.querySelectorAll('.moment input')) {
+  const sent = document.createElement('input');
+  sent.type = 'hidden';
+  sent.name = input.name;
+  sent.value = input.value && `${input.value}Z`;
+  input.removeAttribute('name');
+  if (sent.value) input.value = wallTime(new Date(sent.value));
+  input.after(sent);
+  // Only an edited time is read again. In the repeated hour it could mean the other of the two.
+  input.addEventListener('change', () => {
+    sent.value = input.value && new Date(input.value).toISOString();
+  });
+  input.closest('.moment').querySelector('.utc').remove();
+}
 
 // Preserve native paste, editing and Enter submission. Show the complete ID only when the input clips it.
 for (const preview of document.querySelectorAll('.id-preview')) {
@@ -133,6 +160,17 @@ const send = async (address, content, form) => {
       return;
     }
     const answer = await response.json();
+    if (response.ok && answer.file) {
+      // The page stays as it is, with its filters.
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([answer.file.content], { type: answer.file.type }));
+      link.download = answer.file.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      show(answer.message, false);
+      setBusy(false);
+      return;
+    }
     if (response.ok) {
       try {
         sessionStorage.setItem(receipt, answer.message);
@@ -152,6 +190,7 @@ const send = async (address, content, form) => {
 
 // A dialog tells later that it was closed, when the next question may already be open. Its own button sends the change.
 const dialog = document.getElementById('confirm');
+const reason = document.getElementById('confirm-reason');
 let asked = null;
 document.addEventListener('click', event => {
   const button = event.target instanceof Element ? event.target.closest('button[data-post]') : null;
@@ -163,24 +202,28 @@ document.addEventListener('click', event => {
     const yes = dialog.querySelector('[value="yes"]');
     yes.textContent = button.dataset.confirm;
     yes.classList.toggle('danger', button.classList.contains('danger'));
+    reason.value = '';
     dialog.showModal();
   } else {
-    send(button.dataset.post, {});
+    void send(button.dataset.post, {});
   }
 });
 dialog?.addEventListener('click', event => {
   if (!(event.target instanceof HTMLButtonElement)) return;
+  // The browser says what is missing and keeps the question open.
+  if (event.target.value === 'yes' && !reason.reportValidity()) return;
   dialog.close();
   if (event.target.value === 'yes') {
     const { post, state, attempt, revision, schedule, environment } = asked.dataset;
-    send(post, revision === undefined ? { schedule, environment } : { state, attempt: Number(attempt), revision: Number(revision) });
+    const content = revision === undefined ? { schedule, environment } : { state, attempt: Number(attempt), revision: Number(revision) };
+    void send(post, { ...content, reason: reason.value });
   }
 });
 document.addEventListener('submit', event => {
   const address = event.target.dataset.post;
   if (address === undefined) return;
   event.preventDefault();
-  send(address, Object.fromEntries(new FormData(event.target)), event.target);
+  void send(address, Object.fromEntries(new FormData(event.target)), event.target);
 });
 for (const control of controls) control.disabled = false;
 window.addEventListener('pageshow', event => {
@@ -191,6 +234,13 @@ window.addEventListener('pageshow', event => {
 // returns a document, so there is no HTML string to interpret or script to run.
 const dashboard = document.getElementById('dashboard');
 if (dashboard) {
+  // Only the two filters validated by the server belong on the next request.
+  const filters = new URLSearchParams();
+  for (const name of ['environment', 'site']) {
+    const value = dashboard.dataset[name];
+    if (value) filters.set(name, value);
+  }
+  const overview = filters.size ? '/admin?' + filters : '/admin';
   const update = document.getElementById('update-state');
   const pause = document.getElementById('pause-updates');
   const refresh = document.getElementById('refresh');
@@ -226,7 +276,7 @@ if (dashboard) {
     // Refresh now may replace an already open breakdown, but leave one opened during the wait alone.
     const replaceOpen = manual && !!dashboard.querySelector('details[open]');
     const request = pending = new XMLHttpRequest();
-    request.open('GET', '/admin' + location.search);
+    request.open('GET', overview);
     request.setRequestHeader('X-Portaqor-Staff', '1');
     request.responseType = 'document';
     request.timeout = 20_000;
@@ -251,13 +301,13 @@ if (dashboard) {
         dashboard.replaceChildren();
         account.remove();
         const signIn = document.getElementById('sign-in-again');
-        signIn.href = '/admin' + location.search;
+        signIn.href = overview;
         signIn.hidden = false;
         if (moveFocus) signIn.focus();
         return;
       }
       const next = request.response?.getElementById('dashboard');
-      if (request.status !== 200 || !next || request.responseURL !== location.origin + '/admin' + location.search) {
+      if (request.status !== 200 || !next || request.responseURL !== location.origin + overview) {
         state('Stale', 'bad');
         return;
       }

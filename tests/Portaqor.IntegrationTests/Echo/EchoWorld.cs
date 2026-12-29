@@ -82,6 +82,9 @@ internal sealed class EchoWorld : IAsyncDisposable
             sites.AddRange([await world.SiteAsync("partners", main), await world.SiteAsync("shop", other)]);
         }
 
+        // Some tests open the streams of one contact again and again. The product itself allows 60 in a minute.
+        var options = new Dictionary<string, string?>(settings ?? []);
+        options.TryAdd("Portaqor:Limits:PerMinute", "10000");
         world._instances.Add(await Product.StartAsync(postgres, p =>
         {
             Register(p, oneSite);
@@ -91,8 +94,7 @@ internal sealed class EchoWorld : IAsyncDisposable
             Sites = sites,
             Database = database,
             Without = without ?? [],
-            // Some tests open the streams of one contact again and again. The product itself allows 60 in a minute.
-            Settings = new Dictionary<string, string?>(settings ?? []) { ["Portaqor:Limits:PerMinute"] = "10000" },
+            Settings = options,
             Services = all =>
             {
                 all.AddSingleton<IAccessControl>(world.Rules);
@@ -125,11 +127,11 @@ internal sealed class EchoWorld : IAsyncDisposable
     /// <summary>The same question with <c>Accept: application/json</c>.</summary>
     public async Task<(int Status, JsonElement Body)> AskAsync(
         Guid? contact, object[]? scopes = null, Guid[]? jobs = null, string? after = null, Product? on = null, string site = "customers", string? jobKey = null,
-        bool polling = false, bool notices = false)
+        bool polling = false, bool notices = false, bool isHidden = false)
     {
         using var client = Client(contact, site, on);
         using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/{site}/events") { Content = JsonContent.Create(Follow(jobs ?? [], scopes ?? [], after, notices)) };
-        request.Headers.Accept.ParseAdd(polling ? "application/json; presence=1" : "application/json");
+        request.Headers.Accept.ParseAdd(isHidden ? "application/json; presence=2" : polling ? "application/json; presence=1" : "application/json");
         if (jobKey is not null) request.Headers.Add("Portaqor-Job-Key", jobKey);
         using var response = await client.SendAsync(request);
         return ((int)response.StatusCode, await response.Content.ReadFromJsonAsync<JsonElement>());

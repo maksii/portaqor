@@ -1,14 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <PortaqorAzureCredentials>true</PortaqorAzureCredentials>
   </PropertyGroup>
+  <Import Project="../../src/Portaqor/buildTransitive/Portaqor.targets" />
   <ItemGroup>
+    <PackageReference Include="Azure.Identity" />
     <PackageReference Include="CsCheck" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="xunit.v3" />
     <ProjectReference Include="../../src/Portaqor/Portaqor.csproj" />
     <ProjectReference Include="../../src/Portaqor.Admin/Portaqor.Admin.csproj" />
+    <ProjectReference Include="../../src/Portaqor.Testing/Portaqor.Testing.csproj" />
     <ProjectReference Include="../Portaqor.TestKit/Portaqor.TestKit.csproj" />
     <ProjectReference Include="../Portaqor.Performance/Portaqor.Performance.csproj" />
     <!-- The examples of the documentation, which DocExampleTests starts. -->
@@ -16,5 +20,6 @@
     <!-- The release checks of eng/, so that the tests prove that each can fail. -->
     <ProjectReference Include="../../eng/Release/Release.csproj" />
     <Using Include="Xunit" />
+    <Using Include="Portaqor.Testing" />
   </ItemGroup>
 </Project>

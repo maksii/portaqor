@@ -9,7 +9,14 @@ internal static partial class SettingsLoader
 {
     private const string ConnectionPath = "ConnectionStrings:Portaqor";
 
+    /// <summary>A mistake that is reported already. Without a name of its own, because the message lists the names.</summary>
+    private const ConfiguredSignIn UnknownSignIn = (ConfiguredSignIn)(-1);
+
+    private const int MostParallel = 1000;
+    private const int LargestResponseMb = 1024;
+
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan LongestService = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan Day = TimeSpan.FromDays(1);
 
     /// <summary>
@@ -22,12 +29,16 @@ internal static partial class SettingsLoader
         var secrets = findings.Secrets;
         var reader = new SettingsReader(configuration, "Portaqor", findings);
         var environments = Environments(reader);
+        var disabled = Disabled(reader, problems);
+        var decisions = reader.Section("Decisions");
         var settings = new PortaqorSettings
         {
             Environments = environments,
             Sites = Sites(reader, environments),
             Database = Database(configuration, reader.Section("Database"), problems, secrets),
             Limits = Limits(reader.Section("Limits")),
+            Startup = Startup(reader.Section("Startup")),
+            Diagnostics = Diagnostics(reader.Section("Diagnostics")),
             Retention = Retention(reader.Section("Retention")),
             Proxy = Proxy(reader.Section("Proxy")),
             Workers = Workers(reader.Section("Workers")),
@@ -38,12 +49,27 @@ internal static partial class SettingsLoader
             WebhookEndpoints = reader.Named("WebhookEndpoints").ToDictionary(entry => entry.Name, entry => Endpoint(entry.Name, entry.Reader), StringComparer.Ordinal),
             AccessPaths = reader.Named("AccessPaths").ToDictionary(entry => entry.Name, entry => AccessPath(entry.Name, entry.Reader), StringComparer.Ordinal),
             Admin = reader.Has("Admin") ? Admin(reader.Section("Admin")) : null,
-            MaxDecisionAge = Decisions(reader.Section("Decisions")),
+            MaxDecisionAge = decisions.Duration("MaxAge", TimeSpan.FromSeconds(60), TimeSpan.Zero, TimeSpan.FromHours(1)),
+            MaxRecordAge = decisions.Duration("MaxRecordAge", TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.FromHours(1)),
             Paused = reader.Flag("Paused"),
+            Disabled = disabled,
+            HideDevelopmentHints = reader.Flag("HideDevelopmentHints"),
             Secrets = secrets,
         };
+        decisions.Finish();
         reader.Finish();
         return settings with { Warnings = [.. findings.Warnings.Order(StringComparer.Ordinal)] };
+    }
+
+    internal static IReadOnlyList<string> Disabled(SettingsReader reader, List<string> problems)
+    {
+        foreach (var entry in reader.Items("Disabled"))
+        {
+            if (entry.Value is null) problems.Add($"{entry.Path} must be a nonempty registration name.");
+            else entry.Finish();
+        }
+
+        return reader.Texts("Disabled");
     }
 
     private static List<EnvironmentSettings> Environments(SettingsReader reader)
@@ -118,7 +144,10 @@ internal static partial class SettingsLoader
         var actAs = section.Choice("ActAs", ActAs.Application);
         if (actAs is ActAs.PortalUser && model is PermissionModel.Standard && section.Has("PermissionModel"))
             section.Problem("ActAs", "can be PortalUser only with PermissionModel Enhanced: with Standard a contact has no user in Dataverse.");
-        var settings = new SiteSettings(own, section.Path, environment, section.Id("WebsiteId"), model, actAs, issuers, origins, clientId, keys);
+        var settings = new SiteSettings(own, section.Path, environment, section.Id("WebsiteId"), model, actAs, issuers, origins, clientId, keys)
+        {
+            RequireChildPermissionRoles = section.Flag("RequireChildPermissionRoles"),
+        };
         section.Finish();
         return settings;
     }
@@ -154,7 +183,7 @@ internal static partial class SettingsLoader
         var connection = new Secret(configuration, ConnectionPath);
         secrets.Add(connection);
         if (!connection.IsSet) problems.Add($"{ConnectionPath} is required: the connection string of the PostgreSQL database.");
-        var settings = new DatabaseSettings(connection, section.Secret("DirectConnectionString"), section.Flag("AutoUpgrade"));
+        var settings = new DatabaseSettings(connection, section.Secret("DirectConnectionString"), section.Flag("AutoUpgrade"), section.Flag("RequirePrivateLogs"));
         section.Finish();
         return settings;
     }
@@ -176,13 +205,33 @@ internal static partial class SettingsLoader
         return settings;
     }
 
+    private static StartupSettings Startup(SettingsReader section)
+    {
+        var longest = TimeSpan.FromSeconds(90);
+        var settings = new StartupSettings(section.Flag("RequireAllEnvironments"), section.Duration("GracePeriod", longest, Second, longest));
+        section.Finish();
+        return settings;
+    }
+
+    private static DiagnosticSettings Diagnostics(SettingsReader section)
+    {
+        var settings = new DiagnosticSettings(section.Flag("OmitNetwork"), section.Flag("OmitReasons"), section.Number("MaxDetailHours", 24, 0, 24));
+        section.Finish();
+        return settings;
+    }
+
     private static RetentionSettings Retention(SettingsReader section)
     {
+        var jobs = Age("Jobs", TimeSpan.FromDays(30));
+        var problems = Age("Problems", TimeSpan.FromDays(30));
         var settings = new RetentionSettings
         {
             Audit = Age("Audit", TimeSpan.FromDays(180)),
-            Jobs = Age("Jobs", TimeSpan.FromDays(30)),
-            Problems = Age("Problems", TimeSpan.FromDays(30)),
+            Jobs = jobs,
+            Problems = problems,
+            Logs = Age("Logs", problems),
+            RefusalCounts = Age("RefusalCounts", problems),
+            ScheduleRuns = Age("ScheduleRuns", jobs),
             Deliveries = Age("Deliveries", TimeSpan.FromDays(30)),
             EventKeys = Age("EventKeys", TimeSpan.FromDays(30)),
             RequestKeys = Age("RequestKeys", Day),
@@ -252,6 +301,8 @@ internal static partial class SettingsLoader
     {
         var settings = new LiveSettings
         {
+            MaxDecisionAge = section.Has("MaxDecisionAge") ? section.Duration("MaxDecisionAge", TimeSpan.FromSeconds(30), TimeSpan.Zero, TimeSpan.FromHours(1)) : null,
+            RecheckEvery = section.Duration("RecheckEvery", TimeSpan.FromSeconds(28), Second, TimeSpan.FromSeconds(28)),
             StreamDuration = section.Duration("StreamDuration", TimeSpan.FromSeconds(200), Second, TimeSpan.FromHours(1)),
             StreamsPerContact = section.Number("StreamsPerContact", 10),
             StreamsPerInstance = section.Number("StreamsPerInstance", 5000),
@@ -290,9 +341,21 @@ internal static partial class SettingsLoader
             Path = section.Path,
             Url = WithSlash(url ?? new Uri("https://missing.invalid/")),
             AllowedNetworks = networks,
-            Timeout = section.Duration("Timeout", TimeSpan.FromSeconds(30), Second, TimeSpan.FromMinutes(10)),
-            MaxParallel = section.Number("MaxParallel", 16, most: 1000),
-            MaxResponseMb = section.Number("MaxResponseMb", 10, most: 1024),
+            Timeout = section.Duration(nameof(ServiceLimits.Timeout), TimeSpan.FromSeconds(30), Second, LongestService),
+            MaxParallel = section.Number(nameof(ServiceLimits.MaxParallel), 16, most: MostParallel),
+            MaxResponseMb = section.Number(nameof(ServiceLimits.MaxResponseMb), 10, most: LargestResponseMb),
+            MaxRetries = section.Number(nameof(ServiceLimits.MaxRetries), 2, least: 0, most: 5),
+            TokenTimeout = section.Duration(nameof(ServiceLimits.TokenTimeout), TimeSpan.FromSeconds(10), Second, LongestService),
+            TokenReuse = section.Has(nameof(ServiceLimits.TokenReuse))
+                ? section.Duration(nameof(ServiceLimits.TokenReuse), TimeSpan.Zero, TimeSpan.Zero, TimeSpan.FromDays(1))
+                : null,
+            LogCalls = !section.Has(nameof(ServiceLimits.LogCalls)) || section.Flag(nameof(ServiceLimits.LogCalls)),
+            RefreshOnUnauthorized = !section.Has(nameof(ServiceLimits.RefreshOnUnauthorized)) || section.Flag(nameof(ServiceLimits.RefreshOnUnauthorized)),
+            StatedLimits = new[] { nameof(ServiceLimits.Timeout), nameof(ServiceLimits.MaxParallel), nameof(ServiceLimits.MaxResponseMb),
+                nameof(ServiceLimits.MaxRetries), nameof(ServiceLimits.RefreshOnUnauthorized), nameof(ServiceLimits.LogCalls),
+                nameof(ServiceLimits.TokenTimeout), nameof(ServiceLimits.TokenReuse) }.Where(section.Has).ToHashSet(StringComparer.Ordinal),
+            SignIn = section.Text("SignIn") is null ? null : section.Choice("SignIn", UnknownSignIn),
+            KeyHeader = section.Text("KeyHeader"),
             Key = section.Secret("Key"),
             ClientId = section.Text("ClientId"),
             ClientSecret = section.Secret("ClientSecret"),
@@ -302,6 +365,30 @@ internal static partial class SettingsLoader
         };
         section.Finish();
         return settings;
+    }
+
+    /// <summary>What the host registers for a service, as far as the settings do not say it. Wrong values are problems, also when a setting wins.</summary>
+    public static ServiceSettings WithLimits(ServiceSettings settings, ServiceLimits limits, string label, List<string> problems)
+    {
+        if (limits.Timeout < Second || limits.Timeout > LongestService) problems.Add($"{label}: the limit Timeout must be from {Second:c} to {LongestService:c}.");
+        if (limits.TokenTimeout < Second || limits.TokenTimeout > LongestService) problems.Add($"{label}: the limit TokenTimeout must be from {Second:c} to {LongestService:c}.");
+        if (limits.TokenReuse < TimeSpan.Zero || limits.TokenReuse > TimeSpan.FromDays(1)) problems.Add($"{label}: the limit TokenReuse must be from zero to one day.");
+        if (limits.MaxRetries is < 0 or > 5) problems.Add($"{label}: the limit MaxRetries must be from 0 to 5.");
+        if (limits.MaxParallel is < 1 or > MostParallel) problems.Add($"{label}: the limit MaxParallel must be from 1 to {MostParallel}.");
+        if (limits.MaxResponseMb is < 1 or > LargestResponseMb) problems.Add($"{label}: the limit MaxResponseMb must be from 1 to {LargestResponseMb}.");
+        return settings with
+        {
+            Timeout = Pick(nameof(limits.Timeout), limits.Timeout, settings.Timeout),
+            MaxRetries = Pick(nameof(limits.MaxRetries), limits.MaxRetries, settings.MaxRetries),
+            TokenTimeout = Pick(nameof(limits.TokenTimeout), limits.TokenTimeout, settings.TokenTimeout),
+            TokenReuse = settings.TokenReuse ?? limits.TokenReuse,
+            LogCalls = Pick(nameof(limits.LogCalls), limits.LogCalls, settings.LogCalls),
+            RefreshOnUnauthorized = Pick(nameof(limits.RefreshOnUnauthorized), limits.RefreshOnUnauthorized, settings.RefreshOnUnauthorized),
+            MaxParallel = Pick(nameof(limits.MaxParallel), limits.MaxParallel, settings.MaxParallel),
+            MaxResponseMb = Pick(nameof(limits.MaxResponseMb), limits.MaxResponseMb, settings.MaxResponseMb),
+        };
+
+        T Pick<T>(string name, T? registered, T configured) where T : struct => settings.StatedLimits.Contains(name) ? configured : registered ?? configured;
     }
 
     private static CertificateSettings? Certificate(SettingsReader parent)
@@ -317,6 +404,9 @@ internal static partial class SettingsLoader
     {
         var settings = new CallerSettings
         {
+            ReceiveTimeout = section.Duration("ReceiveTimeout", TimeSpan.FromSeconds(30), Second, TimeSpan.FromMinutes(5)),
+            SignatureWindow = section.Duration("SignatureWindow", TimeSpan.FromMinutes(5), Second, TimeSpan.FromMinutes(5)),
+            LogReceipts = !section.Has("LogReceipts") || section.Flag("LogReceipts"),
             Path = section.Path,
             KeyHashes = section.Secret("KeyHashes"),
             Secrets = section.Secret("Secrets"),
@@ -345,7 +435,14 @@ internal static partial class SettingsLoader
             section.Texts("Sites"),
             section.Secret("Secrets", required: true),
             networks,
-            section.Duration("Timeout", TimeSpan.FromSeconds(30), Second, TimeSpan.FromMinutes(5)));
+            section.Duration("Timeout", TimeSpan.FromSeconds(30), Second, TimeSpan.FromMinutes(5)))
+        {
+            Attempts = section.Number("Attempts", 10, most: 10),
+            RetryDelay = section.Has("RetryDelay") ? section.Duration("RetryDelay", Second, Second, TimeSpan.FromDays(1)) : null,
+            MaxAge = section.Duration("MaxAge", TimeSpan.FromDays(3), Second, TimeSpan.FromDays(3)),
+            PauseAfterFailures = section.Number("PauseAfterFailures", 20, least: 2, most: 1000),
+            PauseAfter = section.Duration("PauseAfter", TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.FromDays(3)),
+        };
         if (settings.Secrets.Values.Any(secret => !IsWebhookSecret(secret))) section.Problem("Secrets", "must be 'whsec_' followed by Base64 of 24 to 64 bytes.");
         section.Finish();
         return settings;
@@ -365,19 +462,7 @@ internal static partial class SettingsLoader
         var steps = new List<PathStep>();
         foreach (var step in section.Items("Steps"))
         {
-            var where = new List<PathCondition>();
-            foreach (var text in step.Texts("Where"))
-            {
-                try
-                {
-                    where.Add(PathConditionParser.Parse(text));
-                }
-                catch (FormatException exception)
-                {
-                    step.Problem("Where", $"'{text}' {exception.Message}");
-                }
-            }
-
+            var where = PathConditions(step);
             var via = step.Text("Via", required: true) ?? "";
             if (via.Length > 0 && !Names.IsRelationship(via)) step.Problem("Via", "must be a lookup column or the name of a many-to-many relationship.");
             // Not needed, but it makes a path easier to read. It must then be true.
@@ -389,6 +474,14 @@ internal static partial class SettingsLoader
 
         if (steps.Count == 0) section.Problem("Steps", "is required: the joins from the contact to the target.");
         else if (steps[^1].To != target) section.Problem("Steps", $"must end at the target '{target}', not at '{steps[^1].To}'.");
+        var allows = Privileges(section);
+
+        section.Finish();
+        return new AccessPathSettings(name, section.Path, target, steps, allows);
+    }
+
+    private static Privilege Privileges(SettingsReader section)
+    {
         var allows = Privilege.None;
         foreach (var text in section.Texts("Allows", required: true))
         {
@@ -406,8 +499,25 @@ internal static partial class SettingsLoader
             allows |= privilege;
         }
 
-        section.Finish();
-        return new AccessPathSettings(name, section.Path, target, steps, allows);
+        return allows;
+    }
+
+    private static List<PathCondition> PathConditions(SettingsReader step)
+    {
+        var where = new List<PathCondition>();
+        foreach (var text in step.Texts("Where"))
+        {
+            try
+            {
+                where.Add(PathConditionParser.Parse(text));
+            }
+            catch (FormatException exception)
+            {
+                step.Problem("Where", $"'{text}' {exception.Message}");
+            }
+        }
+
+        return where;
     }
 
     private static string Table(SettingsReader section, string key)
@@ -436,6 +546,24 @@ internal static partial class SettingsLoader
             TelemetryUrl = section.Text("TelemetryUrl"),
             AdminRoleId = section.Id("AdminRoleId", AdminSettings.AdminRole),
             ViewerRoleId = section.Id("ViewerRoleId", AdminSettings.ViewerRole),
+            IdleTimeout = section.Duration("IdleTimeout", TimeSpan.FromHours(8), TimeSpan.FromMinutes(5), TimeSpan.FromHours(8)),
+            SessionLifetime = section.Duration("SessionLifetime", TimeSpan.FromHours(8), TimeSpan.FromMinutes(5), TimeSpan.FromHours(8)),
+            RoleCache = section.Duration("RoleCache", TimeSpan.FromMinutes(5), TimeSpan.Zero, TimeSpan.FromMinutes(5)),
+            OfflineRoleAge = section.Duration("OfflineRoleAge", TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.FromHours(1)),
+            ExportRows = section.Number("ExportRows", 10_000, 1, 10_000),
+            DataPageSize = section.Number("DataPageSize", 500, 1, 500),
+            DataAdminsOnly = section.Flag("DataAdminsOnly"),
+            ViewerPages = section.Choices("ViewerPages", [
+                "overview", "jobs", "job", "schedules", "incoming", "webhooks", "reference", "problems", "audit", "logging", "temporary", "sessions",
+            ], defaultAll: true),
+            DataLists = section.Choices("DataLists", ["jobs", "job", "audit", "problems", "overview", "incoming", "webhooks"], defaultAll: true),
+            DisabledActions = section.Choices("DisabledActions", [
+                "*", "job.cancel", "job.retry", "job.resubmit", "job.release", "schedule.run", "webhook.send_again",
+                "webhook.resume", "webhook.pause", "log.detail", "session.end", "audit.export", "problem.export", "log.end",
+            ]),
+            RequireReason = section.Flag("RequireReason"),
+            RecordLinks = RecordLinks(section),
+            DataAudience = section.Text("DataAudience"),
         };
         if (settings.AdminRoleId == settings.ViewerRoleId) section.Problem("AdminRoleId", "must not be the same role as ViewerRoleId.");
         if (tenant.Length > 0 && (!Guid.TryParseExact(tenant, "D", out var id) || id == Guid.Empty)) section.Problem("TenantId", "must be the GUID of one tenant.");
@@ -448,11 +576,23 @@ internal static partial class SettingsLoader
         return settings;
     }
 
-    private static TimeSpan Decisions(SettingsReader section)
+    private static Dictionary<string, string> RecordLinks(SettingsReader admin)
     {
-        var age = section.Duration("MaxAge", TimeSpan.FromSeconds(60), TimeSpan.Zero, TimeSpan.FromHours(1));
+        var links = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!admin.Has("RecordLinks")) return links;
+        var section = admin.Section("RecordLinks");
+        foreach (var (table, address) in section.Values())
+        {
+            if (!Names.IsColumn(table)) section.Problem(table, $"must be the logical name of a table: {Names.ColumnForm}.");
+            // The ID may stand in the path or in the query, and never decide which host opens.
+            else if (!address.Contains("{id}", StringComparison.Ordinal) || !Uri.TryCreate(address.Replace("{id}", Guid.Empty.ToString("D"), StringComparison.Ordinal).Replace("{environment}", "name", StringComparison.Ordinal), UriKind.Absolute, out var link)
+                || link.Scheme is not ("https" or "http") || link.UserInfo.Length > 0 || link.Authority.Contains(Guid.Empty.ToString("D"), StringComparison.Ordinal))
+                section.Problem(table, "must be an http or https address with {id} after the host and without user information.");
+            else links[table] = address;
+        }
+
         section.Finish();
-        return age;
+        return links;
     }
 
     private static Uri WithSlash(Uri address) => address.AbsolutePath.EndsWith('/') ? address : new Uri(address.AbsoluteUri + "/");

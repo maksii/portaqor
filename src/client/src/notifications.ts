@@ -1,6 +1,7 @@
-import { PortaqorError } from './errors.ts';
+import { PortaqorError, report } from './errors.ts';
+import { hasPage } from './page.ts';
 import type { Pace } from './pace.ts';
-import { now, orAborted, since, times } from './time.ts';
+import { checkAbort, createController, now, onAbort, orAborted, since, times } from './time.ts';
 import { encodeInput, readRecord, type Transport } from './transport.ts';
 import type { FollowHandlers, Message, Scope } from './types.ts';
 
@@ -21,14 +22,14 @@ type View = { types: readonly string[]; scopes: () => readonly Scope[]; handlers
 export class Notifications {
   readonly #transport: Transport;
   readonly #pace: Pace;
-  readonly #closed = new AbortController();
+  readonly #closed = createController();
   readonly #views = new Set<View>();
   readonly #leases = new Map<string, Settlement>();
   readonly #running = new Map<string, { lease: string; tasks: Tasks }>();
   readonly #seen = new WeakMap<Handler, Set<string>>();
   #request: AbortController | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #offline = navigator.onLine === false;
+  #offline = hasPage() && navigator.onLine === false;
   #paused = false;
   #next = 0;
   #remaining: string[] = [];
@@ -36,6 +37,7 @@ export class Notifications {
   constructor(transport: Transport, pace: Pace) {
     this.#transport = transport;
     this.#pace = pace;
+    if (!hasPage()) return;
     const options = { signal: this.#closed.signal };
     const check = () => {
       this.#next = 0;
@@ -51,11 +53,11 @@ export class Notifications {
   subscribe(types: readonly string[], scopes: View['scopes'], handlers: FollowHandlers, signal: AbortSignal): void {
     const view = { types, scopes, handlers, signal };
     this.#views.add(view);
-    signal.addEventListener('abort', () => {
+    onAbort(signal, () => {
       this.#views.delete(view);
       if (!this.#views.size) this.#remaining = [];
       this.#schedule();
-    }, { once: true });
+    });
     this.notify();
   }
 
@@ -81,7 +83,7 @@ export class Notifications {
   }
 
   #eligible(): boolean {
-    return !!this.#views.size && document.visibilityState === 'visible' && document.hasFocus?.() !== false;
+    return !!this.#views.size && (!hasPage() || (document.visibilityState === 'visible' && document.hasFocus?.() !== false));
   }
 
   // A slow handler must not delay renewals. Keep settlements queued until a response confirms them.
@@ -110,12 +112,12 @@ export class Notifications {
   }
 
   async #run(): Promise<void> {
-    const { signal } = this.#request = new AbortController();
+    const { signal } = this.#request = createController();
     try {
       let filters: string[] = [];
       do {
         await this.#pace.turn('notifications', signal);
-        signal.throwIfAborted();
+        checkAbort(signal);
         const active = this.#eligible();
         const started = now();
         // A page or scope can disappear while another batch is in flight.
@@ -150,12 +152,12 @@ export class Notifications {
                   changes.renew?.some(lease => this.#leases.get(lease)?.action !== 'renew')) {
                 if (batch.length) this.#next = 0;
                 this.#request?.abort();
-                signal.throwIfAborted();
+                checkAbort(signal);
               }
             }
           });
         const answer = await readRecord(response);
-        signal.throwIfAborted();
+        checkAbort(signal);
         const items = answer['notifications'] as Delivery[];
         const duration = Number(answer['leaseSeconds']) * 1000;
         if (!Array.isArray(items) || !(duration >= 1000)) throw new PortaqorError('failed');
@@ -223,7 +225,7 @@ export class Notifications {
           const handler = view.handlers[original] ?? view.handlers.onMessage;
           if (handler && !view.signal.aborted) current.set(handler, view.signal);
         } catch (error) {
-          reportError(error);
+          report(error);
           complete = false;
         }
       }
@@ -254,7 +256,7 @@ export class Notifications {
           }
         }
       } catch (error) {
-        reportError(error);
+        report(error);
         return false;
       }
       if (seen.size >= 256) seen.delete(seen.values().next().value!);

@@ -1,5 +1,6 @@
 import type { Client, JobState } from '../../src/index.ts';
-import { ada, bram, problem } from '../fake-server.ts';
+import { ada, bram, problem } from '../../testing/index.ts';
+import { shortReconnectDelays } from '../browser-fixtures.ts';
 import { clientPage, expect, readLog, test, version } from './portal.ts';
 
 declare const portaqor: Client;
@@ -90,11 +91,55 @@ test('files travel in both directions and are saved, never shown', async ({ page
   expect(portal.problems).toEqual([]);
 });
 
+test('a large file tells how much has left, and the sign of an upload goes off after success, failure and abort', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.operations['upload'] = call => call.json.fail ? problem(413, 'too_large', {}, { 'Retry-After': '7' })
+    : call.json.wait ? { hang: true } : call.json.empty ? { status: 204 } : { json: { parts: call.parts, size: call.body.length } };
+  await portal.open(clientPage());
+  const size = 24 * 1024 * 1024;
+  fake.uploadDelay = 2;
+  const results = await page.evaluate(async size => {
+    const file = new File(['x'.repeat(size)], 'big.txt');
+    const upload = async (input: object, signal?: AbortSignal) => {
+      const values: number[] = [];
+      let total = 0;
+      const call = portaqor.run<{ size: number; parts: string[] }>('upload', input, {
+        file, signal, onUploadProgress: (sent, all) => { values.push(sent); total = all; },
+      });
+      const during = portaqor.uploading;
+      const outcome = await call.then(value => value, error => ({ code: error.code, name: error.name, retryAfter: error.retryAfter }));
+      return { values, total, during, after: portaqor.uploading, outcome };
+    };
+    const controller = new AbortController();
+    const done = await upload({});
+    const empty = await upload({ empty: true });
+    const failed = await upload({ fail: true });
+    const waiting = upload({ wait: true }, controller.signal);
+    setTimeout(() => controller.abort(), 1000);
+    return { done, empty, failed, aborted: await waiting };
+  }, size);
+  const { done, empty, failed, aborted } = results;
+  for (const { during, after } of [done, empty, failed, aborted]) expect([during, after]).toEqual([true, false]);
+  expect(done.total).toBe(size);
+  expect(new Set(done.values).size).toBeGreaterThan(3);
+  expect(done.values).toEqual([...done.values].sort((a, b) => a - b));
+  expect(done.values.at(-1)).toBe(size);
+  expect(done.outcome).toMatchObject({ parts: ['input', 'file'] });
+  expect((done.outcome as { size: number }).size).toBeGreaterThan(size);
+  expect(empty.outcome).toBeUndefined();
+  expect(failed.outcome).toMatchObject({ code: 'too_large', retryAfter: 7 });
+  expect(aborted.outcome).toMatchObject({ name: 'AbortError' });
+  // Like every other call it carries the token and no cookie.
+  const [call] = fake.callsTo('operations/upload');
+  expect(call?.headers['authorization']).toMatch(/^Bearer /);
+  expect(call?.headers['cookie']).toBeUndefined();
+  expect(portal.problems).toEqual([]);
+});
+
 test('a stream delivers at once and continues after every kind of end', async ({ page, portal }) => {
   const { fake } = portal;
   await portal.open(clientPage());
-  // The delays are random and would make this test slow.
-  await page.evaluate(() => void (Math.random = () => 0.01));
+  await page.evaluate(shortReconnectDelays);
   await page.evaluate(topics => void follow(topics), scope);
   await expect.poll(() => readLog(page)).toEqual(['live', 'ready']);
   let count = 0;
@@ -177,6 +222,67 @@ test('a hidden tab closes its stream after 30 seconds and continues when it is s
   expect(portal.fake.tokenRequests).toHaveLength(2);
 });
 
+test('a hidden tab that others count on keeps its stream', async ({ page, portal }) => {
+  portal.fake.onStream = stream => stream.send('ready', { refused: [], present: true }, '1');
+  await page.clock.install();
+  await portal.open(clientPage());
+  await page.evaluate(topics => void follow(topics), scope);
+  await expect.poll(() => readLog(page)).toContain('ready');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.fastForward(35_000);
+  portal.fake.lastStream.send('changed', { scope: 'case', key: ada }, '2');
+  await expect.poll(() => readLog(page)).toContain(`changed ${ada}`);
+  expect(portal.fake.lastStream.closed).toBe(false);
+  expect(await readLog(page)).not.toContain('paused');
+});
+
+test('typing only in a frame of the same site keeps the page active, and a frame of another site changes nothing', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.pages['/dialog'] = { headers: { 'Content-Type': 'text/html' }, text: '<!doctype html><input autofocus>' };
+  fake.operations['x'] = () => ({ json: 1 });
+  await page.clock.install();
+  await portal.open(`<iframe name="other" src="data:text/html,<input>"></iframe>${clientPage()}`);
+  await page.evaluate(topics => void follow(topics), scope);
+  await expect.poll(() => readLog(page)).toContain('ready');
+  // Dialogs open later than the client, and they navigate.
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.name = 'dialog';
+    frame.src = '/dialog';
+    document.querySelector('main')!.append(frame);
+  });
+  const field = page.frameLocator('iframe[name=dialog]').locator('input');
+  await field.focus();
+  for (let i = 0; i < 3; i++) {
+    await page.clock.fastForward(20 * 60_000);
+    await field.press('a');
+  }
+  // A connection that goes on at its position tells the page nothing, so the server counts. An idle page opens no other one.
+  const connections = fake.callsTo('events').length;
+  fake.lastStream.end('time');
+  await expect.poll(async () => {
+    await page.clock.runFor(1_000);
+    return fake.callsTo('events').length;
+  }).toBeGreaterThan(connections);
+  expect(await page.evaluate(() => portaqor.run('x'))).toBe(1);
+  expect(await readLog(page)).not.toContain('idle');
+
+  // This page cannot see input in a frame of another site, so it still becomes idle, and nothing throws.
+  await page.frameLocator('iframe[name=other]').locator('input').focus();
+  await page.clock.fastForward(20 * 60_000);
+  await page.keyboard.press('b');
+  await page.clock.fastForward(15 * 60_000);
+  fake.lastStream.end('time');
+  await expect.poll(async () => {
+    await page.clock.runFor(1_000);
+    return readLog(page);
+  }).toContain('idle');
+  expect(portal.problems).toEqual([]);
+});
+
 test('nobody at the page for 30 minutes: no more tokens until there is input', async ({ page, portal }) => {
   await page.clock.install();
   await portal.open(clientPage());
@@ -257,4 +363,55 @@ test('a visitor follows a job with its key', async ({ page, portal }) => {
   expect(end.result).toEqual({ pages: 3 });
   expect(fake.lastStream.call.headers['portaqor-job-key']).toBe(key);
   expect(fake.tokenRequests).toEqual([]);
+});
+
+test('input without a key press in a nested dialog also counts as activity', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.pages['/dialog'] = { headers: { 'Content-Type': 'text/html' }, text: '<!doctype html><iframe src="/editor"></iframe>' };
+  fake.pages['/editor'] = { headers: { 'Content-Type': 'text/html' }, text: '<!doctype html><input>' };
+  fake.operations['read'] = () => ({ json: true });
+  await page.clock.install();
+  await portal.open(`<iframe src="/dialog"></iframe>${clientPage()}`);
+  const field = page.frameLocator('iframe').frameLocator('iframe').locator('input');
+  await field.focus();
+  await page.clock.fastForward(20 * 60_000);
+  // Dictation and some on-screen keyboards send only an input event.
+  await field.dispatchEvent('input', { bubbles: true });
+  await page.clock.fastForward(15 * 60_000);
+  expect(await page.evaluate(() => portaqor.run('read'))).toBe(true);
+  expect(portal.problems).toEqual([]);
+});
+
+test('a page may ignore same-origin frame input and set its own idle threshold', async ({ page, portal }) => {
+  portal.fake.pages['/editor'] = { headers: { 'Content-Type': 'text/html' }, text: '<!doctype html><input>' };
+  portal.fake.operations['read'] = () => ({ json: true });
+  await page.clock.install();
+  await portal.open(`<iframe src="/editor"></iframe>${clientPage("clientId: 'portaqor', frameInput: false, idleAfter: 6")}`);
+  const field = page.frameLocator('iframe').locator('input');
+  await field.focus();
+  await page.clock.fastForward(4_000);
+  await field.dispatchEvent('input', { bubbles: true });
+  await page.clock.fastForward(4_000);
+  expect(await page.evaluate(() => portaqor.run('read').catch(error => error.code))).toBe('idle');
+  await page.locator('main').dispatchEvent('input', { bubbles: true });
+  expect(await page.evaluate(() => portaqor.run('read'))).toBe(true);
+  expect(portal.problems).toEqual([]);
+});
+
+test('a hung operation warns after five seconds and ends after one minute without resending', async ({ page, portal }) => {
+  portal.fake.operations['order.hang'] = () => ({ hang: true });
+  await page.clock.install();
+  await portal.open(clientPage(''));
+  await page.evaluate(() => {
+    const { log } = window as unknown as { log: string[] };
+    void portaqor.run('order.hang', {}, { onSlow: () => log.push('slow') })
+      .catch(error => log.push(error.code));
+  });
+  await expect.poll(() => portal.fake.calls.length).toBe(1);
+  await page.clock.fastForward(5_000);
+  expect(await readLog(page)).toEqual(['slow']);
+  await page.clock.fastForward(55_000);
+  await expect.poll(() => readLog(page)).toEqual(['slow', 'network']);
+  expect(portal.fake.calls).toHaveLength(1);
+  expect(portal.problems).toEqual([]);
 });

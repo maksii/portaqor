@@ -19,9 +19,11 @@ Each operation checks [portal permissions or your own access rules](docs/guides/
 | --- | --- | --- |
 | [Portaqor](https://www.nuget.org/packages/Portaqor) | .NET 11 web project | `dotnet add package Portaqor` |
 | [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) | Same project, for the optional staff dashboard | `dotnet add package Portaqor.Admin` |
+| [Portaqor.Testing](https://www.nuget.org/packages/Portaqor.Testing) | [Test project](docs/guides/testing.md) of your application | `dotnet add package Portaqor.Testing` |
+| [Portaqor.Tool](https://www.nuget.org/packages/Portaqor.Tool) | [Local start](docs/guides/paqvilo.md#start-everything-with-one-command) with a simulator | `dotnet tool install Portaqor.Tool` |
 | [portaqor](https://www.npmjs.com/package/portaqor) | Browser app with a bundler | `npm install portaqor` |
 
-Keep both NuGet packages at the same version. See [installation](docs/guides/installation.md#6-your-host)
+Keep all NuGet packages at the same version. See [installation](docs/guides/installation.md#6-your-host)
 for pinned versions and signed downloads. For plain Power Pages forms, use [self-hosted scripts or the CDN](docs/guides/browser-integration.md#cdn-or-self-hosting).
 
 ## Try live updates locally
@@ -36,6 +38,9 @@ docker compose -f deploy/compose.yml up -d --wait
 1. Open [Cases](http://127.0.0.1:8101/cases) as `ada`. Choose **New case**, share it with **Fernhollow North**, enter a title and save.
 2. In a private window, sign in as `bram` and open the same case.
 3. Change the description as `ada` and save. Bram sees the change without refreshing the page.
+
+The sample uses HTTP streaming. To use WebSockets, [add SignalR](docs/guides/signalr.md) to the host and
+select it in the browser client. You can run the hub locally or connect it to Azure SignalR Service.
 
 ## Connect your apps
 
@@ -53,7 +58,7 @@ docker compose -f deploy/compose.yml up -d --wait
 [JavaScript client](src/client/README.md) · [.NET reference](docs/contracts.md) · [Architecture](docs/architecture.md) ·
 [Security](docs/guides/security.md) · [Troubleshooting](docs/guides/troubleshooting.md)
 
-Version <!--version-->1.1.1<!--/--> · [Stable release](https://github.com/maksii/portaqor/releases/latest) ·
+Version <!--version-->1.1.2<!--/--> · [Stable release](https://github.com/maksii/portaqor/releases/latest) ·
 [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [MIT license](LICENSE)
 
 Portaqor is an independent project, not affiliated with or endorsed by Microsoft.

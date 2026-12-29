@@ -65,6 +65,7 @@ internal sealed partial class PostgresDatabase(PortaqorSettings settings, ILogge
         try
         {
             await connection.OpenAsync(cancellationToken);
+            if (settings.Database.RequirePrivateLogs) await ServerFacts.CheckLogsAsync(connection, cancellationToken);
             return connection;
         }
         catch (Exception exception)
@@ -148,7 +149,7 @@ internal sealed partial class PostgresDatabase(PortaqorSettings settings, ILogge
         var unprepared = new NpgsqlConnectionStringBuilder(prepared.ConnectionString) { MaxAutoPrepare = 0, MaxPoolSize = Math.Min(20, prepared.MaxPoolSize), MinPoolSize = 0 };
         try
         {
-            var pools = new Pools(text, NpgsqlDataSource.Create(prepared), NpgsqlDataSource.Create(unprepared));
+            var pools = new Pools(text, Pool(prepared), Pool(unprepared));
             _all.AddRange([pools.Source, pools.Unprepared]);
             return pools;
         }
@@ -156,6 +157,16 @@ internal sealed partial class PostgresDatabase(PortaqorSettings settings, ILogge
         {
             throw new InvalidOperationException($"{path} is not a complete connection string for PostgreSQL. It needs at least a host.");
         }
+    }
+
+    // Check once per physical connection, including after failover or replacement of a secret.
+    // The synchronous path serves ASP.NET Core Data Protection.
+    private NpgsqlDataSource Pool(NpgsqlConnectionStringBuilder connection)
+    {
+        if (!settings.Database.RequirePrivateLogs) return NpgsqlDataSource.Create(connection);
+        return new NpgsqlDataSourceBuilder(connection.ConnectionString)
+            .UsePhysicalConnectionInitializer(ServerFacts.CheckLogs, opened => ServerFacts.CheckLogsAsync(opened, CancellationToken.None))
+            .Build();
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "PostgreSQL cannot be reached: {Reason}")]

@@ -12,6 +12,7 @@ using Portaqor.Pipeline;
 using Portaqor.Scry;
 using Portaqor.Storage;
 using Portaqor.Tether;
+using Portaqor.Threshold;
 
 namespace Portaqor.Rift;
 
@@ -32,6 +33,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
     private readonly HookBodies _bodies;
     private readonly EventStore _store;
     private readonly IApplicationConnection _dataverse;
+    private readonly IAccessControl _access;
     private readonly IRequestJournal _journal;
     private readonly IRedactor _redactor;
     private readonly TimeProvider _time;
@@ -40,10 +42,11 @@ internal sealed partial class HookEndpoints : IEndpointModule
 
     public HookEndpoints(
         Registrations registrations, StartupState startup, CallerVerifier verifier, HookBodies bodies, EventStore store, IApplicationConnection dataverse,
-        IRequestJournal journal, IRedactor redactor, TimeProvider time, ILogger<HookEndpoints> logger)
+        IAccessControl access, IRequestJournal journal, IRedactor redactor, TimeProvider time, ILogger<HookEndpoints> logger)
     {
         (_registrations, _startup, _verifier, _bodies, _store) = (registrations, startup, verifier, bodies, store);
         (_dataverse, _journal, _redactor, _time, _logger) = (dataverse, journal, redactor, time, logger);
+        _access = access;
         _paces = registrations.Callers.ToFrozenDictionary(entry => entry.Key, entry => new CallerPace(entry.Value.Settings.PerMinute, time), StringComparer.Ordinal);
     }
 
@@ -53,19 +56,19 @@ internal sealed partial class HookEndpoints : IEndpointModule
     {
         var reference = Reference.New();
         PageHeaders.Protect(http.Response.Headers);
-        using var limit = new CancellationTokenSource(Patience, _time);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, limit.Token);
         // Who is called for is known from the address. So every line and every refusal names the caller and its site, also when nothing is proven.
         var caller = http.Request.RouteValues["caller"] is string name ? _registrations.Callers.GetValueOrDefault(name) : null;
+        using var limit = new CancellationTokenSource(caller?.Settings.ReceiveTimeout ?? Patience, _time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, limit.Token);
         var site = caller?.Sites[0];
         using var scope = Scope(
             _logger, reference, site?.Environment.Name ?? "-", site?.Name ?? "-", caller?.Name ?? "unknown",
-            http.Request.RouteValues["event"] is string @event && caller?.Events.ContainsKey(@event) is true ? @event : "unknown",
+            KnownEvent(http.Request, caller),
             caller is null ? "unknown" : OriginatorText.Of(new Originator(OriginatorKind.System, Name: caller.Name)));
         var reading = new Reading();
         try
         {
-            var first = await ReceiveAsync(http.Request, caller, reference, reading, stop.Token);
+            var first = await AuthenticateAsync(http.Request, caller, reference, reading, stop.Token);
             http.Response.StatusCode = StatusCodes.Status202Accepted;
             await http.Response.WriteAsJsonAsync(new Accepted(first), PortaqorJson.Plain, http.RequestAborted);
         }
@@ -76,7 +79,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
         catch (HookRefusedException exception)
         {
             _journal.Refused(site, reference, exception.Reason, exception.Message, http.Connection.RemoteIpAddress, caller?.Name);
-            await AnswerAsync(http, reference, exception.Answer);
+            await AnswerAsync(http, reference, exception.Answer, reading.Disclosure);
         }
         catch (Exception exception) when (reading.IsOfAnybody)
         {
@@ -84,7 +87,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
             // then take for the sender, and it is no news for the log either.
             var failure = Meaning(exception);
             LogFailed(_logger, LogLevel.Information, reference, failure.Message);
-            await AnswerAsync(http, reference, failure);
+            await AnswerAsync(http, reference, failure, reading.Disclosure);
         }
         catch (Exception exception)
         {
@@ -98,9 +101,12 @@ internal sealed partial class HookEndpoints : IEndpointModule
 
             var text = _redactor.Describe(failure);
             LogFailed(_logger, failure.Code == ErrorCode.Failed ? LogLevel.Error : LogLevel.Warning, reference, text);
-            await AnswerAsync(http, reference, failure);
+            await AnswerAsync(http, reference, failure, reading.Disclosure);
         }
     }
+
+    private static string KnownEvent(HttpRequest request, CallerDefinition? caller) =>
+        request.RouteValues["event"] is string name && caller?.Events.ContainsKey(name) is true ? name : "unknown";
 
     private static PortaqorException Meaning(Exception exception) => exception switch
     {
@@ -111,7 +117,30 @@ internal sealed partial class HookEndpoints : IEndpointModule
         _ => new PortaqorException(ErrorCode.Failed, "The event could not be stored.", exception),
     };
 
-    private async Task<string> ReceiveAsync(HttpRequest request, CallerDefinition? caller, string reference, Reading reading, CancellationToken cancellationToken)
+    private async Task<string> AuthenticateAsync(HttpRequest request, CallerDefinition? caller, string reference, Reading reading, CancellationToken cancellationToken)
+    {
+        var most = BodyLimit(request, caller);
+        var checkBody = await _verifier.CheckHeadersAsync(caller, request.Headers, cancellationToken);
+        // A key or a token is checked by now. A signature is about the body, so until that is read the sender is anybody.
+        (string, string)? stranger = caller?.SignIn.Kind is CallerSignInKind.ApiKey or CallerSignInKind.OAuth
+            ? null
+            : (caller!.Name, PublicCalls.Network(request.HttpContext.Connection.RemoteIpAddress));
+        reading.IsOfAnybody = stranger is not null;
+        return await _bodies.UseAsync(request, most, stranger, body =>
+        {
+            reading.IsOfAnybody = false;
+            var proof = checkBody(body);
+            if (request.RouteValues["event"] is not string @event || caller?.Events.GetValueOrDefault(@event) is not { } definition)
+                throw new CallerRefusedException("The credential is right, and the event is not registered for this caller.");
+            // Only a proven caller can learn that one event has stricter validation.
+            reading.Disclosure = definition.FailureDisclosure;
+            _paces[caller.Name].Count();
+            if (definition.BodyLimit is { } limit && body.Length > limit) throw HookBodies.TooLarge(limit);
+            return AcceptAsync(caller, definition, request, body, proof, reference, cancellationToken);
+        }, cancellationToken);
+    }
+
+    private int BodyLimit(HttpRequest request, CallerDefinition? caller)
     {
         // A key in an address ends up in the logs of every proxy, so no address with a query works.
         if (request.QueryString.HasValue) throw new HookRefusedException(RefusalReason.QueryString, new PortaqorException(ErrorCode.Invalid, "The address has a query string."));
@@ -120,38 +149,34 @@ internal sealed partial class HookEndpoints : IEndpointModule
         if (request.Headers.ContentEncoding.Count > 0) throw new HookRefusedException(RefusalReason.ContentType, new PortaqorException(ErrorCode.WrongType, "The body has a Content-Encoding."));
         var most = (caller?.Settings.BodyKb ?? UnknownBodyKb) * 1024;
         if (request.ContentLength > most) throw HookBodies.TooLarge(most);
+        return most;
+    }
 
-        var checkBody = await _verifier.CheckHeadersAsync(caller, request.Headers, cancellationToken);
-        // A key or a token is checked by now. A signature is about the body, so until that is read the sender is anybody.
-        (string, string)? stranger = caller?.SignIn.Kind is CallerSignInKind.ApiKey or CallerSignInKind.OAuth
-            ? null
-            : (caller!.Name, PublicCalls.Network(request.HttpContext.Connection.RemoteIpAddress));
-        reading.IsOfAnybody = stranger is not null;
-        return await _bodies.UseAsync(request, most, stranger, async body =>
+    private async Task<string> AcceptAsync(CallerDefinition caller, EventDefinition definition, HttpRequest request, ReadOnlyMemory<byte> body,
+        CallerProof proof, string reference, CancellationToken cancellationToken)
+    {
+        var received = definition.IsDataverse ? await ReadDataverseAsync(caller, definition, body, request.HttpContext.RequestServices, cancellationToken) : ReadEvent(definition, request, body, proof);
+        if (received is null)
         {
-            reading.IsOfAnybody = false;
-            var proof = checkBody(body);
-            if (request.RouteValues["event"] is not string @event || caller?.Events.GetValueOrDefault(@event) is not { } definition)
-                throw new CallerRefusedException("The credential is right, and the event is not registered for this caller.");
-            _paces[caller.Name].Count();
-            var received = definition.IsDataverse ? await ReadDataverseAsync(caller, definition, body, request.HttpContext.RequestServices, cancellationToken) : ReadEvent(definition, request, body, proof);
-            if (received is null)
-            {
-                LogOwnChange(_logger, caller.Name, definition.Name, reference);
-                return reference;
-            }
+            if (caller.Settings.LogReceipts) LogOwnChange(_logger, caller.Name, definition.Name, reference);
+            return reference;
+        }
 
-            var (first, isNew, takenBy) = await _store.StoreAsync(caller, received, reference, cancellationToken);
-            LogReceived(_logger, caller.Name, definition.Name, first, isNew);
-            if (takenBy is not null) LogOtherEvent(_logger, caller.Name, definition.Name, takenBy, first);
-            return first;
-        }, cancellationToken);
+        var (first, isNew, takenBy) = await _store.StoreAsync(caller, received, reference, cancellationToken);
+        if (caller.Settings.LogReceipts) LogReceived(_logger, caller.Name, definition.Name, first, isNew);
+        if (takenBy is not null) LogOtherEvent(_logger, caller.Name, definition.Name, takenBy, first);
+        return first;
     }
 
     private static IncomingEvent ReadEvent(EventDefinition definition, HttpRequest request, ReadOnlyMemory<byte> body, CallerProof proof)
     {
         var input = definition.Input.ReadLenient(body, request.HttpContext.RequestServices);
-        var id = definition.IdHeader is { } header ? CallerVerifier.Single(request.Headers, header) : definition.IdField is { } field ? field(input) : proof.MessageId;
+        var id = definition switch
+        {
+            { IdHeader: { } header } => CallerVerifier.Single(request.Headers, header),
+            { IdField: { } field } => field(input),
+            _ => proof.MessageId,
+        };
         if (id is null || id.Length is 0 or > LongestId || id.Any(char.IsControl)) throw new PortaqorException(ErrorCode.Invalid, "The event has no ID with 1 to 200 characters.");
         byte[]? content = null;
         string? message = null;
@@ -194,15 +219,19 @@ internal sealed partial class HookEndpoints : IEndpointModule
         // A copy of the environment sends to this address as well, with the same key.
         if (message.OrganizationId != own.OrganizationId)
             throw new HookRefusedException(RefusalReason.Caller, new PortaqorException(ErrorCode.Denied, "The event comes from another Dataverse organization."));
+        // Evict after authentication and organization checks, even for an own change or a duplicate delivery.
+        if (message.Change is { } change) _access.AccessChanged(caller.Sites[0].Environment, change.Row.Table, change.Row.Id,
+            change.Message == "Update" && change.Columns.Count > 0 ? change.Columns : null);
         if (definition.IgnoresOwnChanges && message.IsOwn(own)) return null;
         var input = message.Change ?? definition.Input.ReadLenient(message.Parameters, services);
         return new IncomingEvent(definition, message.EventId, definition.Input.Write(input), message.Change?.Row is { Table: "contact", Id: var contact } ? contact : null);
     }
 
-    private static async Task AnswerAsync(HttpContext http, string reference, PortaqorException exception)
+    private static async Task AnswerAsync(HttpContext http, string reference, PortaqorException exception, FailureDisclosure disclosure)
     {
         if (http.Response.HasStarted || http.RequestAborted.IsCancellationRequested) return;
-        var error = new PageError(exception.Code, exception.Fields, exception.Code == ErrorCode.Unavailable ? exception.RetryAfter ?? Pause : null);
+        var error = new PageError(exception.Code, disclosure == FailureDisclosure.Full ? exception.Fields : null,
+            exception.Code == ErrorCode.Unavailable ? exception.RetryAfter ?? Pause : null, PageFailure.Of(exception, disclosure));
         await ErrorMapper.WriteAsync(http.Response, error, reference, http.RequestAborted);
     }
 
@@ -226,6 +255,8 @@ internal sealed partial class HookEndpoints : IEndpointModule
     {
         /// <summary>The body is being read, and only it could prove who sends it.</summary>
         public bool IsOfAnybody { get; set; }
+
+        public FailureDisclosure Disclosure { get; set; }
     }
 
     /// <remarks><c>Reference</c>: The same for a repeated event, so that a sender and staff speak of the same job.</remarks>

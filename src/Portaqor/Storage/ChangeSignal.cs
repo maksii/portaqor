@@ -50,7 +50,7 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
         {
             _subscriptions = [.. _subscriptions, subscription];
             // The connect that is already over counts as the first one for this subscriber.
-            if (_isConnected) Deliver(new Delivery(subscription, null));
+            if (_isConnected && connected is not null) Deliver(new Delivery([subscription], null));
         }
 
         return subscription;
@@ -70,7 +70,9 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
         lock (_lock)
         {
             _isConnected = isConnected;
-            if (isConnected) Deliver(new Delivery(null, null));
+            // Later subscribers get their own initial callback. Including them again when this
+            // delivery runs would clear a cache they may have just populated.
+            if (isConnected) Deliver(new Delivery(_subscriptions, null));
         }
     }
 
@@ -102,7 +104,7 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
         {
             while (_incoming.TryDequeue(out var delivery))
             {
-                foreach (var subscription in delivery.Only is { } only ? [only] : _subscriptions) Call(subscription, delivery.Hint);
+                foreach (var subscription in delivery.Recipients ?? _subscriptions) Call(subscription, delivery.Hint);
             }
 
             Interlocked.Exchange(ref _isDelivering, 0);
@@ -126,6 +128,7 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
     /// <summary>Runs until nothing waits. The first hint leaves at once, and what comes meanwhile leaves together.</summary>
     private async Task SendAsync()
     {
+        NpgsqlConnection? returned = null;
         var isDone = false;
         try
         {
@@ -136,6 +139,9 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
                 {
                     if (_outgoing.Count == 0)
                     {
+                        // Detach under the lock before another sender starts. Keep the PID until the next burst
+                        // so a delayed notification of our own is still recognized after the connection returns.
+                        (returned, _bell) = (_bell, null);
                         (_isSending, isDone) = (false, true);
                         return;
                     }
@@ -144,9 +150,8 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
                     _outgoing.Clear();
                 }
 
-                // A connection that waited for a long time can be broken. A new one is not tried twice.
-                var isNew = _bell is null;
-                if (!await TrySendAsync(hints) && !isNew) await TrySendAsync(hints);
+                // Even a connection just rented from the pool may have broken while idle. Retry a broken send once.
+                if (await NeedsRetryAsync(hints)) await NeedsRetryAsync(hints);
                 await Task.Delay(Pause);
             }
         }
@@ -155,12 +160,18 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
             // Whatever ends it, the next hint starts another one. Not after the last hint, when another one can have started.
             if (!isDone)
             {
-                lock (_lock) _isSending = false;
+                lock (_lock)
+                {
+                    (returned, _bell) = (_bell, null);
+                    _isSending = false;
+                }
             }
+
+            if (returned is not null) await returned.DisposeAsync();
         }
     }
 
-    private async Task<bool> TrySendAsync(string[] hints)
+    private async Task<bool> NeedsRetryAsync(string[] hints)
     {
         try
         {
@@ -184,7 +195,7 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
                 },
             };
             await batch.ExecuteNonQueryAsync();
-            return true;
+            return false;
         }
         // Every failure, also one that nobody foresaw: a broken connection can fail as "not open", and sending must go on with another.
         catch (Exception exception)
@@ -192,9 +203,10 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
             if (exception is NpgsqlException or PortaqorException || DatabaseErrors.IsLostConnection(exception)) LogNotSent(logger, hints.Length);
             else LogBroken(logger, hints.Length, exception.GetType().Name);
             _bellProcess = 0;
-            if (_bell is { } broken) await broken.DisposeAsync();
+            if (_bell is not { } broken) return false;
             _bell = null;
-            return false;
+            await broken.DisposeAsync();
+            return true;
         }
     }
 
@@ -207,20 +219,24 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
     [LoggerMessage(Level = LogLevel.Error, Message = "The receiver of the hint '{Prefix}' failed.")]
     private static partial void LogSubscriberFailed(ILogger logger, string prefix, Exception exception);
 
-    /// <param name="Only">Null: for everybody.</param>
+    /// <param name="Recipients">The subscribers at connection time. Ordinary hints use the current list.</param>
     /// <param name="Hint">Null: the listener has connected.</param>
-    private readonly record struct Delivery(Subscription? Only, string? Hint);
+    private readonly record struct Delivery(Subscription[]? Recipients, string? Hint);
 
     private sealed class Subscription(ChangeSignal signal, string prefix, Action<string> receive, Action? connected) : IDisposable
     {
+        private Action? _connected = connected;
+
         public string Prefix => prefix;
 
         public Action<string> Receive => receive;
 
-        public Action? Connected => connected;
+        public Action? Connected => Volatile.Read(ref _connected);
 
         public void Dispose()
         {
+            // A queued connection may still hold the previous list.
+            Volatile.Write(ref _connected, null);
             lock (signal._lock) signal._subscriptions = [.. signal._subscriptions.Where(other => other != this)];
         }
     }

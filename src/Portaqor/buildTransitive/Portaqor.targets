@@ -1,0 +1,6 @@
+<Project>
+  <!-- Compile only in a host that has chosen the Azure SDK and supplies its own Azure.Core reference. -->
+  <ItemGroup Condition="'$(PortaqorAzureCredentials)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj'">
+    <Compile Include="$(MSBuildThisFileDirectory)AzureCredentials.cs" Link="Portaqor/AzureCredentials.cs" />
+  </ItemGroup>
+</Project>

@@ -1,7 +1,10 @@
-import { asRecord, isJson, PortaqorError, problemError, readError } from './errors.ts';
-import { now, orAborted, since, sleep, times, type Moment } from './time.ts';
+import { asRecord, codeOf, invalid, isJson, PortaqorError, problemError, readError, report } from './errors.ts';
+import { checkAbort, createController, now, orAborted, seconds, since, sleep, times, type Moment } from './time.ts';
+import { jitter } from './pace.ts';
+import type { CallOptions, ClientOptions, StreamTransport } from './types.ts';
 import type { TokenSource } from './token.ts';
 import { randomText } from './token.ts';
+import { sendFile, type UploadProgress } from './upload.ts';
 import { version } from './version.ts';
 
 export interface Request {
@@ -16,19 +19,38 @@ export interface Request {
   accept?: string | undefined;
   /** Automatic reads keep server pauses across cancellation and resubscription. */
   defer?: (seconds: number) => void;
+  /** Each attempt of a queued write must be within its delivery period. */
+  checkExpiry?: () => void;
   /** Once, after sign-in and before the first send. */
   sending?: (key: string) => void;
-  /** A retry or sibling may already have done this work despite a refusal. */
+  /** An earlier attempt or an equal call may already have done this work despite a refusal. */
   uncertain?: boolean;
+  /** True from the send to the answer, false after a refusal, missing before the first send. */
+  pending?: boolean;
+  onUploadProgress?: UploadProgress | undefined;
 }
 
 /** Reads an answer. It also gets the key that the call was sent with. */
 export type Read<T> = (response: Response, key: string | undefined) => Promise<T>;
 
-export interface CallLimits {
-  signal?: AbortSignal | undefined;
-  /** Seconds without an answer after which the call counts as lost. */
-  timeout?: number | undefined;
+export interface CallLimits extends CallOptions {
+  onUploadProgress?: UploadProgress | undefined;
+}
+
+interface Clock {
+  stop: AbortSignal;
+  started: Moment;
+  limit: number;
+  attempt: number | undefined;
+  retry: boolean;
+  allowLongDownload: boolean;
+  downloading: boolean;
+}
+
+function timing({ timeout, attemptTimeout, slowAfter, onSlow, retry }: CallOptions) {
+  if (retry !== undefined && typeof retry !== 'boolean') throw invalid('Invalid retry option.');
+  if (onSlow !== undefined && onSlow !== false && typeof onSlow !== 'function') throw invalid('Invalid slow callback.');
+  return { total: seconds(timeout), attempt: seconds(attemptTimeout), slow: seconds(slowAfter), onSlow, retry };
 }
 
 /** A call whose key is used again when the same content is sent once more before its end is known. */
@@ -44,12 +66,18 @@ interface OpenCall {
 /** Sends calls to Portaqor: headers, token, one key for each piece of work, and safe repeats. */
 export class Transport {
   readonly #base: string;
+  readonly #timing;
+  readonly #stream: StreamTransport | undefined;
   readonly #information: string | undefined;
   readonly #tokens: TokenSource | undefined;
-  #stop = new AbortController();
-  #open: OpenCall[] = [];
+  #stop = createController();
+  readonly #open = new Set<OpenCall>();
+  /** Calls with a file that have not ended. */
+  uploads = 0;
 
-  constructor(base: string, information: string | undefined, tokens: TokenSource | undefined) {
+  constructor(base: string, information: string | undefined, tokens: TokenSource | undefined, options: CallOptions & Pick<ClientOptions, 'liveTransport'> = {}) {
+    if (typeof options.liveTransport === 'function') this.#stream = options.liveTransport;
+    this.#timing = timing(options);
     this.#base = base;
     this.#information = information;
     this.#tokens = tokens;
@@ -57,42 +85,44 @@ export class Transport {
 
   /** Ends every running call with this error and forgets all keys. Later calls work again. */
   stop(error: PortaqorError): void {
-    this.#open = [];
+    this.#open.clear();
     this.#stop.abort(error);
-    this.#stop = new AbortController();
+    this.#stop = createController();
   }
 
   /** Validate before Headers can trim or coerce a key and change which work the caller can recover. */
   validateKey(key: string | undefined, jobKey?: string): void {
     if (key === undefined) return;
-    if (!isJobKey(key, !this.#tokens || jobKey !== undefined)) throw new PortaqorError('invalid', 'Invalid idempotency key.');
+    if (!isJobKey(key, !this.#tokens || jobKey !== undefined)) throw invalid('Invalid key.');
   }
 
   /** Runs a call to its end, with safe repeats. */
   async call<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
-    limits.signal?.throwIfAborted();
+    const { signal } = limits;
+    checkAbort(signal);
+    const options = timing(limits);
     this.validateKey(request.key, request.jobKey);
-    const open = request.json !== undefined && request.key === undefined ? this.#takeKey(request) : undefined;
+    const started = now();
+    const open = request.json !== undefined ? this.#takeKey(request, started) : undefined;
+    if (request.file) {
+      request.onUploadProgress = limits.onUploadProgress;
+      this.uploads++;
+    }
     let keep = false;
     try {
       request.key ??= open?.key;
-      return await this.#repeat(request, limits, read);
+      return await this.#bounded(request, signal, read, options, started);
     } catch (error) {
-      if (open) {
-        const code = !limits.signal?.aborted && error instanceof PortaqorError ? error.code : undefined;
-        if (!request.sending && (request.uncertain || !code || uncertainCodes.has(code))) {
-          open.uncertain = true;
-        }
-        request.uncertain = open.uncertain || open.running > 1;
-        // A rate limit keeps the key for a retry but cannot itself have started a job.
-        keep = code !== 'outcome_unknown' && (request.uncertain || code === 'limited');
-      }
-      throw error;
+      const code = signal?.aborted ? undefined : codeOf(error);
+      const lost = isLost(request, error);
+      if (open) keep = keepKey(open, request, lost, code);
+      throw withOutcome(request, lost, code, error);
     } finally {
+      if (request.file) this.uploads--;
       if (open) {
         open.running--;
         if (keep) open.touched = now();
-        else this.#open = this.#open.filter(other => other !== open);
+        else this.#open.delete(open);
       }
     }
   }
@@ -101,28 +131,15 @@ export class Transport {
   async send(request: Request, signal: AbortSignal, checkTime?: () => void): Promise<Response> {
     const tokens = request.jobKey === undefined ? this.#tokens : undefined;
     for (let repeated = false; ; repeated = true) {
-      signal.throwIfAborted();
+      checkAbort(signal);
       const token = tokens && (await orAborted(tokens.get(times.tokenForCall), signal));
       checkTime?.();
+      request.checkExpiry?.();
       let response: Response;
       try {
-        const content = this.#content(request, token);
-        if (request.sending && request.key) {
-          request.sending(request.key);
-          delete request.sending;
-          signal.throwIfAborted();
-        }
-        response = await fetch(this.#base + request.path, {
-          ...content,
-          mode: 'cors',
-          // No `cache` here: Chromium would then also ask for permission (CORS) before every single call.
-          // The server forbids storing its answers.
-          credentials: 'omit',
-          redirect: 'error',
-          signal,
-        });
+        response = await this.#dispatch(request, token, signal);
       } catch {
-        signal.throwIfAborted();
+        checkAbort(signal);
         throw unreachable();
       }
       if (signal.aborted) {
@@ -132,6 +149,7 @@ export class Transport {
       if (response.ok) {
         return response;
       }
+      request.pending = false;
       if (response.status !== 401 || !token) {
         throw await readError(response);
       }
@@ -141,24 +159,78 @@ export class Transport {
     }
   }
 
-  async #repeat<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
-    const stop = limits.signal ? AbortSignal.any([limits.signal, this.#stop.signal]) : this.#stop.signal;
-    const started = now();
+  #dispatch(request: Request, token: string | undefined, signal: AbortSignal): Promise<Response> {
+    const content = this.#content(request, token);
+    if (request.sending && request.key) {
+      request.sending(request.key);
+      delete request.sending;
+      checkAbort(signal);
+    }
+    request.pending = true;
+    if (this.#stream && request.path === '/events') {
+      return this.#stream(this.#base, content.headers, request.json!, signal);
+    }
+    const url = this.#base + request.path;
+    const init: RequestInit = {
+      ...content,
+      mode: 'cors',
+      // No `cache` here: Chromium would then also ask for permission (CORS) before every single call.
+      // The server forbids storing its answers.
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+    };
+    return request.file && request.onUploadProgress
+      ? sendFile(url, init, request.file, request.onUploadProgress) : fetch(url, init);
+  }
+
+  /** The deadline and the slow warning belong to the call, including token renewal and backoff. */
+  async #bounded<T>(request: Request, signal: AbortSignal | undefined, read: Read<T>,
+    options: ReturnType<typeof timing>, started: Moment): Promise<T> {
+    const defaults = this.#timing;
+    const { total = defaults.total, attempt = defaults.attempt, retry = defaults.retry ?? true,
+      slow = defaults.slow ?? times.slow, onSlow = defaults.onSlow } = options;
+    const deadline = createController();
+    const signals = [this.#stop.signal, deadline.signal];
+    if (signal) signals.push(signal);
+    const clock: Clock = {
+      stop: AbortSignal.any(signals),
+      started,
+      limit: total ?? (request.file ? Infinity : times.call),
+      attempt, retry,
+      allowLongDownload: total === undefined,
+      downloading: false,
+    };
+    const timer = Number.isFinite(clock.limit) ? setTimeout(() => {
+      if (!clock.downloading) deadline.abort(unreachable());
+    }, clock.limit) : undefined;
+    const warning = onSlow ? setTimeout(() => { void Promise.resolve().then(onSlow).catch(report); }, slow) : undefined;
+    try {
+      return await this.#repeat(request, read, clock);
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(warning);
+    }
+  }
+
+  async #repeat<T>(request: Request, read: Read<T>, clock: Clock): Promise<T> {
+    const { stop, started } = clock;
     let previous: PortaqorError | undefined;
     // Timers can pause for days, including while a token is being renewed. Never send
     // old work automatically beyond the window in which we reuse its key.
     const checkTime = () => {
       const elapsed = since(started);
+      if (elapsed >= clock.limit) throw unreachable();
       if (elapsed >= times.keepKey || (previous?.code === 'in_progress' && elapsed >= times.inProgress)) {
         throw previous ?? unreachable();
       }
     };
     for (let failures = 0; ; ) {
       try {
-        stop.throwIfAborted();
-        return await this.#once(request, limits.timeout, stop, read, checkTime);
+        checkAbort(stop);
+        return await this.#once(request, clock, read, checkTime);
       } catch (error) {
-        stop.throwIfAborted();
+        checkAbort(stop);
         if (!(error instanceof PortaqorError)) {
           throw error;
         }
@@ -166,63 +238,50 @@ export class Transport {
         if (error.retryAfter) request.defer?.(error.retryAfter);
         previous = error;
         checkTime();
-        const wait = retryDelay(error, failures);
-        if (wait === undefined) {
-          throw error;
-        }
-        // A failed sign-in before the first send cannot have started a remembered job.
-        if (!request.sending) request.uncertain = true;
-        if (error.code !== 'in_progress') {
-          failures++;
-        }
+        const wait = retryDelay(request, clock, error, failures);
+        if (error.code !== 'in_progress') failures++;
         await sleep(wait, stop);
         checkTime();
       }
     }
   }
 
-  async #once<T>(
-    request: Request,
-    timeout: number | undefined,
-    stop: AbortSignal,
-    read: Read<T>,
-    checkTime: () => void,
-  ): Promise<T> {
-    const silence = new AbortController();
-    // The length of an upload says nothing about the server, so a call with a file has no limit by default.
-    const limit = timeout === undefined ? (request.file ? undefined : times.call) : timeout * 1000;
-    const timer = limit === undefined ? undefined : setTimeout(() => silence.abort(), limit);
-    try {
-      const signal = AbortSignal.any([stop, silence.signal]);
+  /** Waits between two calls. Ends at once, like a call, when the session does. */
+  rest(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+    const stop = this.#stop.signal;
+    return sleep(milliseconds, signal ? AbortSignal.any([signal, stop]) : stop);
+  }
+
+  async #once<T>(request: Request, clock: Clock, read: Read<T>, checkTime: () => void): Promise<T> {
+    const silence = clock.attempt === undefined ? undefined : createController();
+    const signal = silence ? AbortSignal.any([clock.stop, silence.signal]) : clock.stop;
+    const timer = silence ? setTimeout(() => silence.abort(), clock.attempt) : undefined;
+    const exchange = async () => {
       const response = await this.send(request, signal, checkTime);
-      if (!isJson(response) || isFile(response)) {
-        // A download may take as long as it needs once it has started.
-        clearTimeout(timer);
-      }
+      checkAbort(signal);
+      clock.downloading = clock.allowLongDownload && isFile(response);
       const result = await read(response, request.key);
-      signal.throwIfAborted();
+      checkAbort(signal);
+      if (!clock.downloading && since(clock.started) >= clock.limit) throw unreachable();
       return result;
+    };
+    try {
+      // A stalled response reader may ignore the fetch signal.
+      return await orAborted(exchange(), signal);
     } catch (error) {
-      // Whatever is not an answer is a lost connection: the silence, or a body that broke off.
       throw error instanceof PortaqorError ? error : unreachable();
     } finally {
+      clock.downloading = false;
       clearTimeout(timer);
     }
   }
 
-  #content(request: Request, token: string | undefined): RequestInit {
+  #content(request: Request, token: string | undefined): RequestInit & { headers: Headers } {
     const headers = new Headers({ 'Portaqor-Client': version, Accept: request.accept ?? 'application/json' });
-    const optional = {
-      Authorization: token && `Bearer ${token}`,
-      'Portaqor-Job-Key': request.jobKey,
-      'Idempotency-Key': request.key,
-      'Portaqor-Info': this.#information,
-    };
-    for (const [name, value] of Object.entries(optional)) {
-      if (value !== undefined) {
-        headers.set(name, value);
-      }
-    }
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    if (request.jobKey !== undefined) headers.set('Portaqor-Job-Key', request.jobKey);
+    if (request.key !== undefined) headers.set('Idempotency-Key', request.key);
+    if (this.#information !== undefined) headers.set('Portaqor-Info', this.#information);
     if (request.json === undefined) {
       return { method: 'GET', headers };
     }
@@ -238,28 +297,52 @@ export class Transport {
   }
 
   /** A double click, or a second try after a lost connection, sends the same content: it gets the same key. */
-  #takeKey(request: Request): OpenCall {
-    const id = `${request.path}\n${request.jobKey ?? ''}\n${request.json}`;
-    this.#open = this.#open.filter(call => call.running > 0 || since(call.touched) < times.keepKey);
-    let call = this.#open.find(other => other.id === id && other.file === request.file);
-    if (!call) {
-      call = { id, file: request.file, key: newKey(), running: 0, uncertain: false, touched: now() };
-      this.#open.push(call);
+  #takeKey(request: Request, touched: Moment): OpenCall {
+    // Explicit keys identify work themselves, including after a file is selected again.
+    const id = `${request.path}\n${request.jobKey ?? ''}\n${request.key === undefined ? request.json : '#' + request.key}`;
+    const file = request.key === undefined ? request.file : undefined;
+    // Compare every retained key to the same instant, even after a long offline period.
+    let call: OpenCall | undefined;
+    for (const other of this.#open) {
+      if (!other.running && since(other.touched, touched) >= times.keepKey) this.#open.delete(other);
+      else if (other.id === id && other.file === file) call = other;
     }
-    // A saved start stays unresolved until the page receives its ID or looks it up.
-    if (!call.running && !request.sending) call.uncertain = false;
+    if (!call) {
+      call = { id, file, key: request.key ?? newKey(), running: 0, uncertain: false, touched };
+      this.#open.add(call);
+    }
     call.running++;
     return call;
   }
 
   /** A job lookup can confirm an earlier call whose answer never reached the page. */
   recovered(type: string, key: string): void {
-    this.#open = this.#open.filter(other => other.key !== key || !other.id.startsWith(`/jobs/${type}\n`));
+    for (const call of this.#open) {
+      if (call.key === key && call.id.startsWith(`/jobs/${type}\n`)) this.#open.delete(call);
+    }
   }
 }
 
-/** After these, and after an abort, the work may be done or still to do. Only the same key tells the server so. */
-const uncertainCodes = new Set<string>(['network', 'in_progress', 'unavailable']);
+/** An uncertain call or a rate limit may require the same key even after a refusal. */
+function keepKey(open: OpenCall, request: Request, lost: boolean, code: string | undefined): boolean {
+  if (lost) open.uncertain = true;
+  request.uncertain ||= open.uncertain || open.running > 1;
+  if (code === 'outcome_unknown' || code === 'already_done') return false;
+  return request.uncertain || code === 'limited' || code === 'unavailable';
+}
+
+/** The same error ends all calls of a session. Only each call knows whether something of it had been sent. */
+function withOutcome(request: Request, lost: boolean, code: string | undefined, error: unknown): unknown {
+  if (!code) return error;
+  const outcome = request.json !== undefined && (lost || request.uncertain) ? 'unknown' : 'not_done';
+  const { message, ...details } = error as PortaqorError;
+  return details.outcome === outcome ? error : new PortaqorError(code, message, { ...details, outcome });
+}
+
+/** The last attempt has left and nobody knows what became of it. Before the first send this is never so. */
+function isLost({ pending }: Request, error: unknown): boolean {
+  return pending || (pending === false && (error as Partial<PortaqorError>).outcome === 'unknown');
+}
 
 /** A missing JSON string would turn a POST into a GET. */
 export function encodeInput(input: unknown): string {
@@ -269,7 +352,7 @@ export function encodeInput(input: unknown): string {
   } catch {
     // Cycles and bigint values cannot be sent as JSON either.
   }
-  throw new PortaqorError('invalid', 'Invalid JSON input.');
+  throw invalid('Invalid JSON input.');
 }
 
 export function isJobKey(value: unknown, visitor = true): value is string {
@@ -285,17 +368,22 @@ function unreachable(): PortaqorError {
   return new PortaqorError('network', 'Portaqor unavailable.');
 }
 
-/** Milliseconds until the same request may be sent again, or undefined when it must not be repeated. */
-function retryDelay(error: PortaqorError, failures: number): number | undefined {
+/** Determine the next delay or preserve the server's refusal when no retry fits. */
+function retryDelay(request: Request, clock: Clock, error: PortaqorError, failures: number): number {
+  // The queue owns retries so that a server delay and the expiry also survive navigation.
   const told = (error.retryAfter ?? 0) * 1000;
-  if (told > times.retryAfter) {
-    return undefined;
+  if (request.checkExpiry || !clock.retry || told > times.retryAfter) throw error;
+  let delay = times.retry;
+  if (error.code !== 'in_progress') {
+    const temporary = error.code === 'network' || (error.code === 'unavailable' && error.retryAfter !== undefined);
+    if (!temporary || failures >= 3) throw error;
+    delay *= 2 ** failures;
+    delay += jitter(delay);
   }
-  if (error.code === 'in_progress') {
-    return Math.max(told, times.retry);
-  }
-  const temporary = error.code === 'network' || (error.code === 'unavailable' && error.retryAfter !== undefined);
-  return temporary && failures < 3 ? Math.max(told, times.retry * 2 ** failures * (1 + Math.random())) : undefined;
+  const wait = Math.max(told, delay);
+  if (told && wait >= clock.limit - since(clock.started)) throw error;
+  if (isLost(request, error)) request.uncertain = true;
+  return wait;
 }
 
 /** Reads a JSON result. Undefined means that the work was done by an earlier attempt whose result is not kept. */
@@ -308,7 +396,7 @@ export async function readResult(response: Response): Promise<unknown> {
     throw new PortaqorError('failed', 'Expected JSON.', { status: response.status });
   }
   // A body that breaks off throws here and counts as a lost connection.
-  const result: unknown = JSON.parse(await response.text());
+  const result: unknown = await response.json();
   return isAlreadyDone(result) ? undefined : result;
 }
 
@@ -326,10 +414,8 @@ export function isFile(response: Response): boolean {
   return response.headers.has('Content-Disposition');
 }
 
-const problemMembers = new Set(['type', 'title', 'status', 'code', 'reference']);
-
 /** An operation may have a result member named `code`, so the whole shape must be that of a problem. */
 function isAlreadyDone(result: unknown): boolean {
   const record = asRecord(result);
-  return record['code'] === 'already_done' && Object.keys(record).every(name => problemMembers.has(name));
+  return record['code'] === 'already_done' && Object.keys(record).every(name => /^(type|title|status|code|reference)$/.test(name));
 }

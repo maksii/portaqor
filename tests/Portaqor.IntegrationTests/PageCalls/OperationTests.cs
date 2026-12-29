@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using Portaqor.Definitions;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.Pipeline;
 using Portaqor.Storage;
@@ -31,6 +32,51 @@ public sealed class OperationTests(PostgresFixture postgres)
     private static Task<long> EffectsAsync(PageWorld world) => world.QueryAsync<long>("SELECT count(*) FROM public.effect");
 
     private static Task<string> KeyStateAsync(PageWorld world) => world.QueryAsync<string>("SELECT coalesce(string_agg(state, ','), 'none') FROM portaqor.request_key");
+
+    [Fact]
+    public async Task The_request_key_protects_both_digests()
+    {
+        await using var world = await StartAsync(instances: 2);
+        var input = new Question("yes");
+        var key = NewKey();
+        var file = ("a.txt", "short"u8.ToArray());
+        Assert.Equal("200", (await world.RunAsync(Ada, "upload", input, key, file: file)).Outcome);
+        Assert.Equal("200", (await world.RunAsync(Ada, "upload", input, key, on: world.Second, file: file)).Outcome);
+        Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "upload", new Question("no"), key, file: file)).Outcome);
+        Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "upload", input, key, file: ("a.txt", "other"u8.ToArray()))).Outcome);
+        Assert.Equal("200", (await world.RunAsync(Ada, "upload", input, NewKey(), file: file)).Outcome);
+        Assert.Equal(2, _cases.Runs);
+        Assert.Equal(2L, await world.QueryAsync<long>("SELECT count(DISTINCT content_hash) FROM portaqor.request_key"));
+        Assert.Equal(2L, await world.QueryAsync<long>("SELECT count(DISTINCT file_hash) FROM portaqor.request_key"));
+    }
+
+    [Fact]
+    public async Task An_older_instance_can_still_finish_its_claim()
+    {
+        await using var world = await StartAsync(instances: 2);
+        var input = new Save(Case, "yes");
+        var key = NewKey();
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _cases.Work = async (_, value, _) => { await go.Task; return value.Text; };
+        var first = world.RunAsync(Ada, "case.save", input, key);
+        try
+        {
+            await Eventually.TrueAsync(() => _cases.Runs == 1);
+            // Put the pre-upgrade digest on the still running claim.
+            var old = KeyHash.Of("operation case.save"u8.ToArray(), new InputContract(typeof(Save)).Hash(input));
+            await world.QueryAsync<Guid>($"UPDATE portaqor.request_key SET content_hash = decode('{Convert.ToHexString(old)}', 'hex') RETURNING owner");
+            Assert.Equal("409 in_progress", (await world.RunAsync(Ada, "case.save", input, key, on: world.Second)).Outcome);
+            Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "case.save", input with { Text = "no" }, key, on: world.Second)).Outcome);
+        }
+        finally
+        {
+            go.SetResult();
+        }
+
+        Assert.Equal("200", (await first).Outcome);
+        Assert.Equal("200", (await world.RunAsync(Ada, "case.save", input, key, on: world.Second)).Outcome);
+        Assert.Equal(1, _cases.Runs);
+    }
 
     [Fact]
     public async Task A_double_click_on_two_instances_does_the_work_once()
@@ -191,6 +237,123 @@ public sealed class OperationTests(PostgresFixture postgres)
 
         async Task<int> RunOfAsync(Guid contact, string operation, string json, string site = "customers") =>
             (await world.RunAsync(contact, operation, json, key, site: site)).Json.GetProperty("run").GetInt32();
+    }
+
+    [Fact]
+    public async Task A_discarded_result_is_nowhere_in_the_database_and_a_repeated_call_only_hears_of_the_success()
+    {
+        await using var world = await StartAsync(instances: 2);
+        _cases.Work = (_, _, _) => Task.FromResult("Invented Person");
+        var (discarded, kept) = (NewKey(), NewKey());
+
+        var first = await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), discarded);
+        Assert.Equal(("200", "Invented Person"), (first.Outcome, first.Json.GetProperty("text").GetString()));
+        Assert.Equal("done|200|", await world.QueryAsync<string>("SELECT concat_ws('|', state, status, coalesce(result::text, '')) FROM portaqor.request_key"));
+        Assert.Equal(0L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.audit_entry a WHERE a::text LIKE '%Invented%'"));
+
+        foreach (var instance in new[] { world.First, world.Second })
+        {
+            var again = await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), discarded, on: instance);
+            Assert.Equal("200 already_done", again.Outcome);
+            Assert.DoesNotContain("Invented", again.Text, StringComparison.Ordinal);
+        }
+
+        Assert.Equal((1, 1, 1L), (_cases.Runs, _cases.Writes, await EffectsAsync(world)));
+        Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "case.peek", new Save(Case, "two"), discarded)).Outcome);
+        world.Access.Refused[Ada] = true;
+        Assert.Equal("403 denied", (await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), discarded)).Outcome);
+        world.Access.Refused.Clear();
+
+        // Without the option nothing has changed.
+        await world.RunAsync(Ada, "case.save", new Save(Case, "one"), kept);
+        Assert.Contains("Invented Person", (await world.RunAsync(Ada, "case.save", new Save(Case, "one"), kept)).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_result_that_an_older_version_stored_is_not_repeated_once_the_operation_discards_it()
+    {
+        await using var world = await StartAsync();
+        var key = NewKey();
+        await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), key);
+        await world.QueryAsync<string>("""UPDATE portaqor.request_key SET result = '{"text":"Invented Person","run":1}' RETURNING state""");
+
+        var again = await world.RunAsync(Ada, "case.peek", new Save(Case, "one"), key);
+        Assert.Equal(("200 already_done", 1), (again.Outcome, _cases.Runs));
+        Assert.DoesNotContain("Invented", again.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Every_field_that_a_handler_refuses_reaches_the_page()
+    {
+        await using var world = await StartAsync();
+        _cases.Work = (_, _, _) => throw PortaqorException.InvalidFields(new Dictionary<string, string[]> { ["from"] = ["Choose a date."], ["to"] = ["Too late.", "Not a workday."] });
+
+        var answer = await world.RunAsync(Ada, "case.save", new Save(Case, "one"), NewKey());
+
+        Assert.Equal("400 invalid", answer.Outcome);
+        Assert.Equal("""{"from":["Choose a date."],"to":["Too late.","Not a workday."]}""", answer.Json.GetProperty("errors").GetRawText());
+    }
+
+    [Theory]
+    [InlineData(FailureDisclosure.CodeOnly)]
+    [InlineData(FailureDisclosure.ReasonOnly)]
+    public async Task A_call_can_limit_disclosure_of_handler_failures(FailureDisclosure policy)
+    {
+        await using var world = await PageWorld.StartAsync(postgres, p => p.Operation<Save, None>("private").WithoutRecord("test")
+            .Allow(Rule.SignedIn()).FailureDisclosure(policy).Handle((_, input, _) => throw input.Text switch
+            {
+                "invalid" => PortaqorException.InvalidField("name", "private text"),
+                _ => new PortaqorException(ErrorCode.Conflict, "private text") { Reason = "closed", Details = new { Secret = "private text" } },
+            }));
+        foreach (var kind in new[] { "invalid", "conflict" })
+        {
+            var answer = await world.RunAsync(Ada, "private", new Save(Case, kind), NewKey());
+            Assert.Equal(kind, answer.Code);
+            Assert.Equal(kind == "conflict" && policy == FailureDisclosure.ReasonOnly, answer.Json.TryGetProperty("reason", out _));
+            Assert.DoesNotContain("private text", answer.Text, StringComparison.Ordinal);
+            Assert.False(answer.Json.TryGetProperty("errors", out _));
+        }
+    }
+
+    [Fact]
+    public async Task The_reason_and_details_of_a_handler_reach_the_page_beside_the_code()
+    {
+        await using var world = await StartAsync();
+        _cases.Work = (_, input, _) => throw new PortaqorException(ErrorCode.Conflict, "server42 said no")
+        {
+            Reason = "lines_closed",
+            Details = new { LineIds = new[] { 1, 2 }, Text = new string('x', input.Text == "large" ? 5000 : 1) },
+        };
+
+        var answer = await world.RunAsync(Ada, "case.save", new Save(Case, "one"), NewKey());
+
+        Assert.Equal(("409 conflict", "lines_closed"), (answer.Outcome, answer.Json.GetProperty("reason").GetString()));
+        Assert.Equal("""{"lineIds":[1,2],"text":"x"}""", answer.Json.GetProperty("details").GetRawText());
+        Assert.DoesNotContain("server42", answer.Text, StringComparison.Ordinal);
+
+        var large = await world.RunAsync(Ada, "case.save", new Save(Case, "large"), NewKey());
+        Assert.Equal("lines_closed", large.Json.GetProperty("reason").GetString());
+        Assert.True(large.Json.GetProperty("detailsOmitted").GetBoolean());
+        Assert.False(large.Json.TryGetProperty("details", out _));
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.Failed, "500 failed")]
+    [InlineData(ErrorCode.Unavailable, "503 unavailable")]
+    public async Task A_server_failure_keeps_the_handlers_data_out_of_problem_details(ErrorCode code, string outcome)
+    {
+        await using var world = await StartAsync();
+        _cases.Work = (_, _, _) => throw new PortaqorException(code, "server42")
+        {
+            Reason = "internal",
+            Details = new { Host = "server42" },
+        };
+
+        var answer = await world.RunAsync(Ada, "case.save", new Save(Case, "one"), NewKey());
+
+        Assert.Equal(outcome, answer.Outcome);
+        Assert.DoesNotContain("internal", answer.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("server42", answer.Text, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -29,7 +29,8 @@ internal static class ScheduleSql
 
     /// <summary>
     /// $1 environment, $2 site, $3 name, $4 hash, $5 due time that was read, $6 newest due time, $7 next, $8 deadline (null for RunOnce), $9 job, $10 earlier due times, $11 type,
-    /// $12 version, $13 max failures, $14 reference, $15 context, $16 input, $17 record table, $18 record. Each due time runs once: the update succeeds only
+    /// $12 version, $13 max failures, $14 reference, $15 context, $16 input, $17 record table, $18 record, $19 key of OneAtATime, $20 whether the type has it,
+    /// $21 name and $22 hash of the lock from Exclusive, $23 whether the type has one, $24 whether the run is left out while other work has it. Each due time runs once: the update succeeds only
     /// while the old due time still stands, and the primary key of <c>schedule_run</c> holds even when the clock hour repeats.
     /// </summary>
     public const string Run = """
@@ -43,6 +44,12 @@ internal static class ScheduleSql
                SET next_due_at = $7,
                    last_job_id = CASE WHEN timing.on_time AND NOT EXISTS (
                                            SELECT 1 FROM portaqor.job j WHERE j.id = s.last_job_id AND j.finished_at IS NULL)
+                                      AND NOT EXISTS (
+                                           SELECT 1 FROM portaqor.job j WHERE j.environment = $1 AND j.site = $2 AND j.job_type = $11 AND j.single_key = $19
+                                              AND j.finished_at IS NULL)
+                                      AND NOT ($24 AND EXISTS (
+                                           SELECT 1 FROM portaqor.exclusive_lock l WHERE l.environment = $1 AND l.key_hash = $22
+                                              AND (l.until IS NULL OR l.until >= clock_timestamp())))
                                       AND NOT EXISTS (
                                            SELECT 1 FROM portaqor.schedule_run r WHERE r.environment = $1 AND r.site = $2 AND r.name = $3 AND r.due_at = $6)
                                       THEN $9 ELSE s.last_job_id END
@@ -58,8 +65,8 @@ internal static class ScheduleSql
          RETURNING outcome, skipped
         ), queued AS (
             INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, max_failures,
-                reference, context, input, record_table, record_id)
-            SELECT $9, $1, $2, $11, $12, 'schedule', $3, $13, $14, $15, $16, $17, $18 FROM run WHERE outcome = 'started'
+                reference, context, input, record_table, record_id, single_key, single_checked, lock_name, lock_hash, lock_checked)
+            SELECT $9, $1, $2, $11, $12, 'schedule', $3, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23 FROM run WHERE outcome = 'started'
         )
         SELECT outcome, skipped FROM run
         """;
@@ -104,7 +111,9 @@ internal static class ScheduleSql
                AND ($5::text IS NULL OR {Snapshot} = $5)), 'PQ004')
         """;
 
-    /// <summary>$1 environment, $2 site, $3 name, $4 job, $5 type, $6 version, $7 max failures, $8 reference, $9 context, $10 input, $11 record table, $12 record.</summary>
+    /// <summary>$1 environment, $2 site, $3 name, $4 job, $5 type, $6 version, $7 max failures, $8 reference, $9 context, $10 input, $11 record table,
+    /// $12 record, $13 key of OneAtATime, $14 whether the type has it, $15 name and $16 hash of the lock from Exclusive,
+    /// $17 whether the type has one. Another unfinished job with that key is a conflict, which the unique index finds.</summary>
     public const string Manual = """
         WITH s AS (
             UPDATE portaqor.schedule s SET last_job_id = $4
@@ -116,8 +125,8 @@ internal static class ScheduleSql
             SELECT $1, $2, $3, clock_timestamp(), 'manual', $4 FROM s
         )
         INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, max_failures,
-            reference, context, input, record_table, record_id)
-        SELECT $4, $1, $2, $5, $6, 'schedule', $3, $7, $8, $9, $10, $11, $12 FROM s
+            reference, context, input, record_table, record_id, single_key, single_checked, lock_name, lock_hash, lock_checked)
+        SELECT $4, $1, $2, $5, $6, 'schedule', $3, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17 FROM s
         RETURNING id
         """;
 }

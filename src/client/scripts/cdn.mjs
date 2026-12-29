@@ -1,4 +1,4 @@
-// The CDN serves a Git commit. Keep these four public files reproducible from the same
+// The CDN serves a Git commit. Keep these six public files reproducible from the same
 // sources as the package, without distributing source maps or requiring npm publication.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -14,8 +14,10 @@ const files = {
   'browser.classic.js': '.browser.classic.js',
   'client.js': '.js',
   'browser.js': '.browser.js',
+  'core.classic.js': '.core.classic.js',
+  'core.js': '.core.js',
 };
-const git = (...args) => execFileSync('git', args, { cwd: root });
+const git = (...args) => execFileSync(process.platform === 'win32' ? 'C:/Program Files/Git/cmd/git.exe' : '/usr/bin/git', args, { cwd: root });
 const integrity = bytes => 'sha384-' + createHash('sha384').update(bytes).digest('base64');
 
 function synchronize(write) {
@@ -24,11 +26,9 @@ function synchronize(write) {
   const hashes = {};
   for (const [file, suffix] of Object.entries(files)) {
     const name = `portaqor-client-${version}${suffix}`;
-    const bundle = readFileSync(join(client, 'dist', name), 'utf8');
-    // Keep the license. The CDN does not host maps, so omit only the final map reference.
-    const reference = `//# sourceMappingURL=${name}.map\n`;
-    if (!bundle.endsWith(reference)) throw new Error(`Unexpected source map in ${name}`);
-    output[file] = bundle.slice(0, -reference.length);
+    // The files for a portal. The CDN does not host maps either.
+    output[file] = readFileSync(join(client, 'dist/web', name), 'utf8');
+    if (output[file].includes('sourceMappingURL')) throw new Error(`Unexpected source map in ${name}`);
     hashes[file] = integrity(output[file]);
   }
   output['integrity.json'] = JSON.stringify({ version, files: hashes }, null, 2) + '\n';
@@ -60,7 +60,9 @@ function snippets() {
   console.log('<!-- Classic scripts. The second is optional. -->');
   console.log(tags.slice(0, 2).join('\n'));
   console.log('<!-- Or preload the modules you import using these same URLs. -->');
-  console.log(tags.slice(2).join('\n'));
+  console.log(tags.slice(2, 4).join('\n'));
+  console.log('<!-- Alternatively use just the core client. Choose classic or module. -->');
+  console.log(tags.slice(4).join('\n'));
 }
 
 switch (process.argv[2]) {

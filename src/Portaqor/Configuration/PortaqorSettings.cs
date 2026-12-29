@@ -16,6 +16,8 @@ internal sealed record PortaqorSettings
 
     public required LimitSettings Limits { get; init; }
 
+    public required StartupSettings Startup { get; init; }
+    public required DiagnosticSettings Diagnostics { get; init; }
     public required RetentionSettings Retention { get; init; }
 
     public required ProxySettings Proxy { get; init; }
@@ -40,8 +42,16 @@ internal sealed record PortaqorSettings
     /// <summary>How old a cached decision may be, unless an operation says something else.</summary>
     public required TimeSpan MaxDecisionAge { get; init; }
 
+    /// <summary>Host ceiling for positive record checks, even on a registration with a longer age.</summary>
+    public required TimeSpan MaxRecordAge { get; init; }
+
     /// <summary>After a restore: no job, schedule or outgoing webhook runs until staff release it.</summary>
     public required bool Paused { get; init; }
+
+    /// <summary>Names of operations, jobs and files registrations that this deployment does not offer.</summary>
+    public IReadOnlyList<string> Disabled { get; init; } = [];
+
+    public bool HideDevelopmentHints { get; init; }
 
     /// <summary>Every configured secret, for the redactor.</summary>
     public required IReadOnlyList<Secret> Secrets { get; init; }
@@ -49,6 +59,10 @@ internal sealed record PortaqorSettings
     /// <summary>What people should change, but nothing that stops the start: settings that are still written under an old name.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 }
+
+internal sealed record StartupSettings(bool RequireAllEnvironments, TimeSpan GracePeriod);
+
+internal sealed record DiagnosticSettings(bool OmitNetwork, bool OmitReasons, int MaxDetailHours);
 
 /// <summary>One Dataverse organization.</summary>
 /// <param name="Name">Stored with every job, log and audit entry. <c>main</c> in the short form.</param>
@@ -89,7 +103,11 @@ internal sealed record SiteSettings(
     IReadOnlyList<string> Issuers,
     IReadOnlyList<string> Origins,
     string ClientId,
-    IReadOnlyList<PublicKeySettings> PublicKeys);
+    IReadOnlyList<PublicKeySettings> PublicKeys)
+{
+    /// <summary>Also require a matching role on each child that explicitly lists roles.</summary>
+    public bool RequireChildPermissionRoles { get; init; }
+}
 
 /// <summary>A pinned key of a portal. Sigil reads the file and reports a wrong one with <paramref name="Path"/>.</summary>
 /// <param name="Path">Key path, for messages.</param>
@@ -100,7 +118,8 @@ internal sealed record PublicKeySettings(string Path, string File, DateOnly? Exp
 /// <param name="Connection">Always <c>ConnectionStrings:Portaqor</c>.</param>
 /// <param name="DirectConnection">For LISTEN and the upgrade when <paramref name="Connection"/> leads to a pooler. Can be unset.</param>
 /// <param name="AutoUpgrade">Only read in Development.</param>
-internal sealed record DatabaseSettings(Secret Connection, Secret DirectConnection, bool AutoUpgrade);
+/// <param name="RequirePrivateLogs">Verify that new connections cannot log bind parameters.</param>
+internal sealed record DatabaseSettings(Secret Connection, Secret DirectConnection, bool AutoUpgrade, bool RequirePrivateLogs);
 
 internal sealed record LimitSettings
 {
@@ -131,6 +150,9 @@ internal sealed record LimitSettings
 
 internal sealed record RetentionSettings
 {
+    public required TimeSpan Logs { get; init; }
+    public required TimeSpan RefusalCounts { get; init; }
+    public required TimeSpan ScheduleRuns { get; init; }
     public required TimeSpan Audit { get; init; }
 
     public required TimeSpan Jobs { get; init; }
@@ -193,6 +215,11 @@ internal sealed record WorkerSettings
 
 internal sealed record LiveSettings
 {
+    /// <summary>Zero to one hour. When set, replaces the default 30-second ceiling and also caps explicit scope ages.</summary>
+    public TimeSpan? MaxDecisionAge { get; init; }
+
+    public required TimeSpan RecheckEvery { get; init; }
+
     /// <summary>A stream ends after this time or with the token.</summary>
     public required TimeSpan StreamDuration { get; init; }
 
@@ -252,6 +279,25 @@ internal sealed record ServiceSettings
 
     public required int MaxResponseMb { get; init; }
 
+    public int MaxRetries { get; init; } = 2;
+
+    public bool RefreshOnUnauthorized { get; init; } = true;
+
+    public bool LogCalls { get; init; } = true;
+
+    public TimeSpan TokenTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    public TimeSpan? TokenReuse { get; init; }
+
+    /// <summary>The names of the limits above that are written in the settings. The code of the host cannot change these.</summary>
+    public required IReadOnlySet<string> StatedLimits { get; init; }
+
+    /// <summary>For <see cref="ServiceSignIn.FromSettings(string)"/>, and only there. Null when it is not written.</summary>
+    public required ConfiguredSignIn? SignIn { get; init; }
+
+    /// <summary>The header for <see cref="Key"/>, when the settings choose the sign-in.</summary>
+    public required string? KeyHeader { get; init; }
+
     /// <summary>For <see cref="ServiceSignIn.ApiKey"/>.</summary>
     public required Secret Key { get; init; }
 
@@ -270,6 +316,12 @@ internal sealed record ServiceSettings
 /// <summary>A calling system. Which settings are needed follows from its registered sign-in.</summary>
 internal sealed record CallerSettings
 {
+    public TimeSpan ReceiveTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    public TimeSpan SignatureWindow { get; init; } = TimeSpan.FromMinutes(5);
+
+    public bool LogReceipts { get; init; } = true;
+
     public required string Path { get; init; }
 
     /// <summary><c>sha256:</c> and 64 hexadecimal digits each. Any number can be active.</summary>
@@ -303,12 +355,34 @@ internal sealed record CallerSettings
 internal sealed record WebhookEndpointSettings(
     string Name, string Path, Uri Url, IReadOnlyList<string> Types, IReadOnlyList<string> Sites, Secret Secrets, IReadOnlyList<IPNetwork> AllowedNetworks, TimeSpan Timeout)
 {
+    public int Attempts { get; init; } = 10;
+
+    public TimeSpan? RetryDelay { get; init; }
+
+    public TimeSpan MaxAge { get; init; } = TimeSpan.FromDays(3);
+
+    public int PauseAfterFailures { get; init; } = 20;
+
+    public TimeSpan PauseAfter { get; init; } = TimeSpan.FromHours(1);
+
     public bool Accepts(string site, string type) => (Sites.Count == 0 || Sites.Contains(site)) && Types.Contains(type);
 }
 
 /// <summary>Sign-in of staff with Entra ID.</summary>
 internal sealed record AdminSettings
 {
+    public required IReadOnlySet<string> DisabledActions { get; init; }
+    public required IReadOnlySet<string> ViewerPages { get; init; }
+    public required IReadOnlySet<string> DataLists { get; init; }
+    public required bool DataAdminsOnly { get; init; }
+    public required int ExportRows { get; init; }
+    public required int DataPageSize { get; init; }
+    public required TimeSpan SessionLifetime { get; init; }
+    public required TimeSpan RoleCache { get; init; }
+    public required TimeSpan OfflineRoleAge { get; init; }
+
+    public bool IsEnabled(string action) => !DisabledActions.Contains("*") && !DisabledActions.Contains(action);
+
     /// <summary>The roles "Portaqor Admin" and "Portaqor Viewer" in Portaqor's Dataverse solution. A solution keeps the ID of a role everywhere.</summary>
     public static readonly Guid AdminRole = new("118ea55b-5771-454f-9682-987143a58de5"), ViewerRole = new("7531e048-3f20-4580-be41-81748def28d6");
 
@@ -335,4 +409,16 @@ internal sealed record AdminSettings
 
     /// <summary>Link to the telemetry system. <c>{trace}</c> and <c>{reference}</c> are replaced.</summary>
     public required string? TelemetryUrl { get; init; }
+
+    /// <summary>A session ends so long after the last action of its person. It never lasts longer than eight hours.</summary>
+    public required TimeSpan IdleTimeout { get; init; }
+
+    /// <summary>Every change needs a reason, such as a ticket number.</summary>
+    public required bool RequireReason { get; init; }
+
+    /// <summary>Address in another system for rows of a table, by logical name. <c>{id}</c> and <c>{environment}</c> are replaced.</summary>
+    public required IReadOnlyDictionary<string, string> RecordLinks { get; init; }
+
+    /// <summary>Audience of the tokens that open the read-only data below <c>/admin/data</c>. Null: there is no such address.</summary>
+    public required string? DataAudience { get; init; }
 }

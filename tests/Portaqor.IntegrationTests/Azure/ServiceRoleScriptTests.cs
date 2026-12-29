@@ -22,9 +22,10 @@ public sealed class ServiceRoleScriptTests(PostgresFixture postgres)
         var database = new NpgsqlConnectionStringBuilder(await postgres.CreateDatabaseAsync()).Database!;
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var (owner, service) = ($"pq_owner_{suffix}", $"Pq_Service_{suffix}");
-        const string OwnerPassword = "invented-owner-password";
+        var ownerPassword = Guid.NewGuid().ToString("N");
+        await server.CreateLoginAsync(owner, ownerPassword);
         await server.RunAsync("psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1",
-            "-c", $"CREATE ROLE {owner} LOGIN CREATEROLE PASSWORD '{OwnerPassword}'",
+            "-c", $"ALTER ROLE {owner} CREATEROLE",
             "-c", $"ALTER DATABASE {database} OWNER TO {owner}",
             // Everything that the job sends is written into the log of the server.
             "-c", $"ALTER ROLE {owner} SET log_statement = 'all'");
@@ -34,7 +35,7 @@ public sealed class ServiceRoleScriptTests(PostgresFixture postgres)
         await RunScriptAsync(First);
         await RunScriptAsync(First);
 
-        using var upgrade = new TestDatabase(ConnectionString(owner, OwnerPassword));
+        using var upgrade = new TestDatabase(ConnectionString(owner, ownerPassword));
         var report = new List<string>();
         await new Migrator(upgrade.Database, TimeProvider.System).RunAsync(Migration.All, service, report.Add, Token);
         Assert.Contains($"{service} has the rights of the service.", report);
@@ -58,13 +59,16 @@ public sealed class ServiceRoleScriptTests(PostgresFixture postgres)
         // The job sent the statements of the password, and neither password is in the log of the server.
         var log = await server.LogsAsync();
         Assert.Contains($"ALTER USER \"{service}\" PASSWORD 'SCRAM-SHA-256", log, StringComparison.Ordinal);
+        Assert.False(log.Contains(ownerPassword, StringComparison.Ordinal), "The PostgreSQL log contains the owner password.");
         Assert.DoesNotContain($"invented {suffix}", log, StringComparison.Ordinal);
         Assert.DoesNotContain("invented-second-password", log, StringComparison.Ordinal);
 
         // As the job runs it: everything comes from the environment.
-        Task<string> RunScriptAsync(string password) => server.RunAsync(
-            "env", "PGHOST=127.0.0.1", $"PGDATABASE={database}", $"PGUSER={owner}", $"PGPASSWORD={OwnerPassword}",
-            $"SERVICE_ROLE={service}", $"SERVICE_PASSWORD={password}", "sh", "-c", Script);
+        Task<string> RunScriptAsync(string password) => server.RunWithEnvironmentAsync(new Dictionary<string, string>
+        {
+            ["PGHOST"] = "127.0.0.1", ["PGDATABASE"] = database, ["PGUSER"] = owner, ["PGPASSWORD"] = ownerPassword,
+            ["SERVICE_ROLE"] = service, ["SERVICE_PASSWORD"] = password,
+        }, "sh", "-c", Script);
 
         // As infrastructure.bicep writes it: the password quoted, and its quotes doubled.
         async Task<NpgsqlConnection> OpenAsync(string password)

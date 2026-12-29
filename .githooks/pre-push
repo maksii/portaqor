@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+# One validation per push, even when pushing a version tag alongside a branch.
+check=false
+head=$(git rev-parse HEAD)
+while read -r source revision target previous; do
+  case "$source" in '(delete)') continue ;; esac
+  if [ "$(git rev-parse "$revision^{commit}")" != "$head" ]; then
+    echo "Check out the commit for $target before pushing it." >&2
+    exit 1
+  fi
+  case "$previous" in
+    0000000000000000000000000000000000000000) base=$(git merge-base HEAD "refs/remotes/$1/main" 2>/dev/null || git hash-object -t tree /dev/null) ;;
+    *) base=$previous ;;
+  esac
+  git diff --check "$base" HEAD
+  check=true
+done
+if [ "$check" = true ]; then
+  git diff --quiet HEAD || { echo 'Commit or stash tracked changes before running push checks.' >&2; exit 1; }
+  # The release tests create temporary repositories. Let Git discover each from its own working directory.
+  variables=$(git rev-parse --local-env-vars)
+  for variable in $variables; do unset "$variable"; done
+  node --test eng/contribution.test.mjs
+  bash eng/verify-push.sh --hook "$1"
+  if [ "$head" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD; then
+    echo 'The checkout changed during validation. Check the outgoing commit again.' >&2
+    exit 1
+  fi
+fi

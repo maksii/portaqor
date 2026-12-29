@@ -10,7 +10,7 @@ the editor, what to render and what happens to an unsaved draft.
 
 Use Portaqor 1.1.0 or later for `client.mount` and the matching sample host. For a bundled app,
 install [portaqor from npm](https://www.npmjs.com/package/portaqor). Run `npm install portaqor`
-for the latest release or `npm install portaqor@1.1.1` for this guide. Both entry points come
+for the latest release or `npm install portaqor@1.1.2` for this guide. The entry points come
 from one package. If you already have the [backend](installation.md#6-your-host), skip the local build.
 
 To test a local build, build the client and host from the same checkout. Run these commands
@@ -35,15 +35,19 @@ on their own Power Pages origin. Importing the module in an app on another host 
 
 ## CDN or self-hosting
 
-Use the four files in [`cdn/`](../../cdn/README.md) from the **same revision**. Choose one format.
+Choose one client and one format from the [CDN files](../../cdn/README.md) at the **same revision**.
 
-| Page | Core | Optional [browser notifications](../../src/client/README.md#browser-notifications) |
-| --- | --- | --- |
-| Classic scripts | `client.classic.js` exposes `Portaqor` | `browser.classic.js` exposes `PortaqorBrowser` |
-| Native modules | Import from `client.js` | Import from `browser.js` |
-| Typed app with a bundler | Import from `portaqor` | Import from `portaqor/browser` |
+| Page | Full client | Core client | Optional [browser notifications](../../src/client/README.md#browser-notifications) |
+| --- | --- | --- | --- |
+| Classic scripts | `client.classic.js` exposes `Portaqor` | `core.classic.js` exposes `PortaqorCore` | `browser.classic.js` exposes `PortaqorBrowser` |
+| Native modules | Import from `client.js` | Import from `core.js` | Import from `browser.js` |
+| Typed app with a bundler | Import from `portaqor` | Import from `portaqor/core` | Import from `portaqor/browser` |
 
-**Self-hosting.** Copy the selected files to your own origin. Give each revision a new directory or
+The [core client](../../src/client/README.md#choose-a-client) keeps operations, files, jobs, ordinary
+messages and presence with `follow` within 15 KiB after gzip. The form examples below use the full client
+for `mount`. Choose it also for conversations, active-tab notification claims and tab storage or recovery.
+
+**Self-hosting.** Copy the selected files to your own origin. The npm package has the same six files with versioned names and their hashes in `dist/web`. Give each revision a new directory or
 file name so cached pages keep working during upgrades. The client makes no requests to a CDN.
 For an offline deployment, host all the page scripts locally.
 
@@ -64,8 +68,8 @@ requires integrity checks on every script, prefer the classic tags or bundle the
 Allow the chosen script source in the page's content security policy. The API still needs its own
 `connect-src` entry. Choose self-hosting when the page cannot reach external scripts.
 
-The [hashes](../../cdn/integrity.json) refer to the CDN files, which omit the package's source map
-comments. Keep the scripts, URLs and hashes together when changing versions. No npm registry
+The [hashes](../../cdn/integrity.json) belong to the CDN files and to the same files in `dist/web` of the package. The files in `dist` itself end
+with a source map comment and have other hashes. Keep the scripts, URLs and hashes together when changing versions. No npm registry
 publication is required for these URLs.
 
 ## Plain Power Pages
@@ -92,14 +96,17 @@ for record subscriptions. Custom scope keys remain case-sensitive.
 
 For a [Power Pages single-page application](https://learn.microsoft.com/power-pages/configure/create-code-sites)
 or another framework on the portal, install the package from npm in your app. To test the local build,
-replace `npm install portaqor@1.1.1` with `npm install "$package"`. To use the typed adapter, set
+replace `npm install portaqor@1.1.2` with `npm install "$package"`. To use the typed adapter, set
 `repo` to your Portaqor checkout and copy the example into your app's existing `src` directory.
 
 ```bash
 cd /path/to/your-app &&
-npm install portaqor@1.1.1 &&
+npm install portaqor@1.1.2 &&
 cp "$repo/samples/browser/case-editor.ts" src/
 ```
+
+To let the type check find a renamed property or a wrong name, [give the client the types of your
+host](../../src/client/README.md#check-names-and-data-with-typescript).
 
 Create one client in the app. Each component owns its view. The following example uses your rendering
 functions to display a snapshot, report an edit and clear the component after a failure.
@@ -133,6 +140,34 @@ function openCase(caseId: string) {
 - On unmount or a change of case, call `view.close()` and discard the old state. Check
   `view.signal.aborted` before updating a component after an await. Close the shared client only when
   tearing down the app. [Clear private data on sign-out](../../src/client/README.md#sign-out).
+
+### Check a page against its host
+
+Let the host write the names and types of its registrations, and keep the file in the source of the page:
+
+```bash
+<your host> contract --out src/contract.d.ts
+```
+
+```ts
+import { createClient } from 'portaqor';
+import type { Contract } from './contract';
+
+const client = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+```
+
+A renamed property or a wrong name then [fails the type check](../../src/client/README.md#check-names-and-data-with-typescript) of the
+page. In a build, run the command again and compare the file, for example with `git diff --exit-code src/contract.d.ts`. The [reference](../contracts.md#types-for-typescript) says what is in it.
+
+A build can generate the file without connection strings, keys or external service URLs. Include any settings that choose
+which modules the application registers and which registrations it disables. Add `--site customers` to limit the file to one site.
+
+Use `keyof Contract['states']` when you need the possible names in `onState`. The client receives no stored value.
+If an older page uses `Contract['states']['editing']` as a value type, give the page the type of the operation result
+it actually receives, or explicitly publish the type with `StateOptions.ExportValueType`.
+
+While you develop, start the host with `ASPNETCORE_ENVIRONMENT=Development`. An unknown name then gets an answer that says so. In every other
+environment it looks like missing access, so nobody can find out which names exist.
 
 ### Power Apps code apps
 
@@ -201,6 +236,54 @@ with a delay. The browser never resubmits the start on reload. See
 [job recovery](../../src/client/README.md#resume-a-job) and
 [delivery guarantees](../../src/client/README.md#choose-which-tab-handles-a-notification).
 
+## Save before navigation
+
+Configure a `clientId` and tab storage, for example `jobStorage: () => sessionStorage`. The
+[write queue](../../src/client/README.md#queue-a-write) uses that storage unless you set
+`queueStorage` separately. During setup, create a draft with `const draft = client.tabStore('draft')`
+and `await draft.get()` before enabling submit. This lets the client confirm the signed-in
+user and prepare storage while the page is still open. A completed signed-in call also prepares
+configured storage.
+
+Before confirmation, `draft.update(...)` returns `false` and `client.queue(...)` waits for
+sign-in and storage setup. A synchronous `submit` or `pagehide` handler can lose that write
+if the browser leaves first. Check the return value of `update`. For a required queued write,
+prevent submission and `await client.queue(...)` before navigating, even if another write is
+still being saved. Handle storage failures on the page. A resolved promise means the tab
+has saved the write. Use `onQueueResult` for the server’s answer.
+
+## Dialogs in frames
+
+Dialogs of Power Pages are often frames. Input in a frame of the same origin counts as input of the page, also when the frame opens or
+navigates later, so typing in a long form keeps the calls and live updates of the page working. The client cannot see input in a frame of another
+origin. Use `frameInput: false` to count only activity in the main window and `idleAfter` to set the idle
+period in seconds. By default, after 30 minutes without recognized input, the page gets [`idle`](../../src/client/README.md#sign-out) and continues with the next input.
+
+## Choose privacy and delivery settings
+
+For example, a shared workstation can keep job handles in memory, disable queued writes, and leave counted
+scopes as soon as the user switches tabs. Pass these options to `createClient`.
+
+```js
+const options = {
+  tabSyncUserId: false,
+  queueStorage: false,
+  hiddenAfter: 0,
+  presenceDetails: false,
+  idleAfter: 300,
+  jobKeepsActive: false,
+};
+```
+
+Other tabs receive an anonymous hint and verify their own sessions. A counted scope still records the visit
+while open. To keep other views' presence details, move `presenceDetails: false` to the sensitive view's topics.
+Pass `restore: false` in that view's mount options to close it even in the browser's back-forward cache, and clear
+sensitive content on abort. See the [client options](../../src/client/README.md#call-an-operation) and
+[live transport settings](../../src/client/README.md#live-updates).
+
+For [SignalR](signalr.md), use the adapter from `portaqor/browser` with Microsoft's JavaScript client.
+The normal HTTP stream and polling modes work without that dependency.
+
 ## Multiple tabs and devices
 
 Use one client per app in each tab. Use distinct `sessionScope` names when independent apps on one
@@ -209,6 +292,8 @@ page of the editor. Each browser validates its own session. A change of account 
 browser later than another tab. See [tabs, browsers and long absences](../../src/client/README.md#tabs-browsers-and-long-absences).
 
 ## How to verify it
+
+To test your page without a host, use [`portaqor/testing`](../../src/client/README.md#test-a-page). The rest of this section checks the sample with a host.
 
 Open the same case as two authorized contacts. Each editor follows `case` for changes and `case-form`
 for [form presence](presence.md). Reload after both are connected. The count is a snapshot of distinct

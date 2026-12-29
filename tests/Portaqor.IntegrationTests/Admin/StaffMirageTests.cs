@@ -125,7 +125,7 @@ public sealed class StaffMirageTests(PostgresFixture postgres, MirageFixture mir
     }
 
     [Fact]
-    public async Task A_role_that_was_taken_away_ends_access_within_five_minutes()
+    public async Task A_role_that_was_taken_away_ends_access_at_the_next_change()
     {
         var environment = await mirage.EnvironmentAsync();
         await using var site = await MirageStaffSite.StartAsync(postgres, environment);
@@ -135,9 +135,8 @@ public sealed class StaffMirageTests(PostgresFixture postgres, MirageFixture mir
         var browser = await site.SignInAsync("neither");
 
         await people.TakeAsync("neither", AdminSettings.AdminRole);
-        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(5));
 
-        Assert.Equal(HttpStatusCode.Unauthorized, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel")).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel")).Status);
         Assert.Equal(HttpStatusCode.Redirect, (await browser.GetAsync("/admin/jobs")).StatusCode);
         Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
         await site.RefusedAsync("neither");
@@ -334,6 +333,9 @@ internal sealed class MirageStaffSite : IAsyncDisposable
                 ["Portaqor:WebhookEndpoints:erp:Url"] = "https://erp.example.test/hooks",
                 ["Portaqor:WebhookEndpoints:erp:Types:0"] = "order.changed",
                 ["Portaqor:WebhookEndpoints:erp:Secrets"] = "whsec_" + Convert.ToBase64String(new byte[32]),
+                ["Portaqor:WebhookEndpoints:crm:Url"] = "https://crm.example.test/hooks",
+                ["Portaqor:WebhookEndpoints:crm:Types:0"] = "order.changed",
+                ["Portaqor:WebhookEndpoints:crm:Secrets"] = "whsec_" + Convert.ToBase64String(new byte[32]),
             },
             Services = services => services.Configure<OpenIdConnectOptions>(StaffSignIn.Scheme, options => options.BackchannelHttpHandler = new SocketsHttpHandler
             {

@@ -20,7 +20,8 @@ Fix the reported errors and run it again.
 | System Administrator | An application user has too many rights | Give it only the [roles it needs](installation.md#4-dataverse) |
 | `has a private key` | A key file holds the private key | Remove it and [replace the certificate](certificate-replacement.md#the-portals-signing-certificate) |
 | `decides about access` | A column you write also controls access | Name it in `ChangesAccess`, if intended |
-| Not ready, or 503 after the start | PostgreSQL or Dataverse does not answer | Check the connection. The host retries automatically |
+| Not ready, or 503 after the start | PostgreSQL or Dataverse does not answer | Check the connection. The host retries automatically and logs `Startup checks are still open` with the reasons |
+| Ready, but one site answers `unavailable` | The checks of its Dataverse environment are open | Look for `checks.<environment>` at `/health/dependencies` |
 
 ## A page gets sign_in
 
@@ -42,12 +43,34 @@ cannot warn you when the portal starts using a different certificate.
 If the browser reports `configuration`, the portal did not issue a token. Check Microsoft's error ID in the
 message and review the [portal settings](installation.md#2-the-portal).
 
+### Check the settings of the portal
+
+Some mistakes in the settings of a portal appear only in the browser, as `configuration`, `sign_in` or `network`. The service never sees
+such a call, so its log says nothing. Give the command `check` the address that you use as `url` in `createClient`:
+
+```bash
+dotnet ServiceDesk.dll check --public-url https://api.example.com
+```
+
+The command reads up to four sites in parallel and lists the findings in site order. In both data models it marks these faults with `error:`
+
+| Site setting | Fault |
+| --- | --- |
+| `Connector/ImplicitGrantFlowEnabled` | It is `False`, so the portal gives no token to a page |
+| `ImplicitGrantFlow/RegisteredClientId` | The client ID of the service is missing, or written with other capital letters |
+| `HTTP/Content-Security-Policy` | `connect-src`, or `default-src` without one, does not allow the address |
+
+A setting that cannot be judged gets a `warning:` that it was not checked. This happens when it takes its value from an environment
+variable, is inactive or exists several times, or when the [application user for pages](installation.md) may not read
+site settings. For a policy with paths, the check uses the site's event stream address under the supplied URL.
+An encoded slash (`%2F`) inside a path segment stays inside that segment. The command does not look at a policy that a proxy or a page adds, and does not call the address.
+
 ## A page gets network
 
 | Cause | What to do |
 | --- | --- |
 | Wrong address | Check `url` in `createClient`. It must be HTTPS |
-| Content security policy | Add the backend to `connect-src` |
+| Content security policy | Add the backend to `connect-src`. [`check --public-url`](#check-the-settings-of-the-portal) finds it |
 | Wrong origin | Set `Origin` of the site to the portal's address |
 
 ## A call fails
@@ -60,7 +83,7 @@ message and review the [portal settings](installation.md#2-the-portal).
 | `limited` | Too many calls | Wait for `Retry-After` |
 | `failed` | An error in your handler | Read the exception in the log |
 | `in_progress` | The first request is still running | Wait, then retry with the same [idempotency key](../contracts.md#repeated-requests) and content |
-| `already_done` | The change succeeded but the result cannot be replayed | Refresh the record. Do not repeat the change |
+| `already_done` | The change succeeded but its result is not kept, for example because of [`DiscardResult`](personal-data.md#results-of-operations) | Refresh the record. Do not repeat the change |
 | `outcome_unknown` | The change may have happened | Check the current state and the original reference before deciding whether a new request is safe |
 | `key_reused` | Different content used the same key | Use a fresh key for each distinct change |
 | `unavailable` | A dependency is unavailable or the instance is full | See `/health/dependencies` |
@@ -76,7 +99,7 @@ slots on Overview. A deferral delays the next attempt without consuming a failur
 
 | Symptom | Cause | What to do |
 | --- | --- | --- |
-| Future next attempt | A delay or retry is pending | Check the timeline and wait until the indicated time |
+| Future next attempt | A `DelayAsync` or retry is pending | Check the timeline and wait until the indicated time |
 | Expired worker lease | The worker has not renewed it | Check Instances and refresh the job to see whether a worker took over |
 | `waiting` | The job needs input | Check the input name and deadline. Send the answer from the application |
 | Long `queued` | Workers are busy or a [limit](../contracts.md#workers-live-updates-and-files) was reached | Check `Workers:Roles` and worker capacity |
@@ -88,7 +111,7 @@ If a [scheduled job](jobs.md#schedule-a-job) never appeared, check **Schedules**
 zone and last job. Look in the host logs for `missed` (outside the allowed window) or `overlap` (the
 previous job was still active). Check whether the service is paused after a restore.
 
-A failed job that used a temporary file needs a fresh upload. Before using **Send again** under **Webhooks**,
+A failed job that still had its temporary file needs a fresh upload. Before using **Send again** under **Webhooks**,
 check whether the receiver processed the original message. The message keeps its ID so the receiver can
 recognize a duplicate.
 
@@ -96,6 +119,7 @@ recognize a duplicate.
 
 | Symptom | Cause | What to do |
 | --- | --- | --- |
+| Mode `connecting` | The service cannot be reached, or answers with an error | Read the second argument of [`onMode`](../../src/client/README.md#live-updates). The client keeps trying |
 | Mode `polling` | A proxy may buffer the stream | Turn buffering off |
 | Updates arrive late | A connection pooler | Set `Database:DirectConnectionString` |
 | Repeated `reset` with `delayed` | A long database transaction can hold up events | Check `portaqor.database.oldest_transaction` and [set time limits](installation.md#5-postgresql) |

@@ -6,7 +6,8 @@ namespace Portaqor.Tether;
 /// <param name="Site">Name of the site. Null for questions of Portaqor itself.</param>
 /// <param name="IsPublic">Caused by a visitor whom nobody knows.</param>
 /// <param name="IsJob">Work that nobody waits for.</param>
-internal readonly record struct DataverseLane(string? Site, bool IsPublic, bool IsJob);
+/// <param name="IsStaff">Who may open the staff page. Few and small, and needed most while everything else waits.</param>
+internal readonly record struct DataverseLane(string? Site, bool IsPublic, bool IsJob, bool IsStaff = false);
 
 /// <summary>
 /// The parallel requests of one application user, at most as many as Dataverse recommends. Waiting requests are taken from the lanes in turn, so one
@@ -22,6 +23,9 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
     private const int HighestLimit = 52;
 
     private const int LongestQueue = 1000;
+
+    /// <summary>Places beside the recommended number that only questions about staff get. A start reads the metadata of many tables at once.</summary>
+    private const int StaffPlaces = 2;
 
     /// <summary>After a narrowing one request more at a time for each such time without another one.</summary>
     private static readonly TimeSpan Widening = TimeSpan.FromSeconds(5);
@@ -243,8 +247,10 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
     /// <summary>Requests at once: the recommended number, or less after a refusal for concurrency.</summary>
     private int Current => (int)Math.Min(_limit, _narrowed + ((time.GetElapsedTime(_start) - _narrowedAt).Ticks / Widening.Ticks));
 
+    private int Most(DataverseLane lane) => lane.IsStaff ? Math.Max(Current, Math.Min(Current + StaffPlaces, HighestLimit)) : Current;
+
     private bool HasRoom(DataverseLane lane) =>
-        _running < Current
+        _running < Most(lane)
         && (!lane.IsPublic || _runningPublic < Math.Max(1, Current * publicPercent / 100))
         && (!lane.IsJob || !IsShared || _runningJobs < Math.Max(1, Current / 2));
 
@@ -264,7 +270,7 @@ internal sealed class DataverseBudget(TimeProvider time, int publicPercent) : ID
 
             if (_waiting == 0) return;
 
-            for (var turn = _turns.First; turn is not null && _running < Current;)
+            for (var turn = _turns.First; turn is not null && _running < Current + StaffPlaces;)
             {
                 var lane = turn.Value;
                 if (!HasRoom(lane))

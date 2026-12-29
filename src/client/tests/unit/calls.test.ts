@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { newKey, PortaqorError, version } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
 import { Transport } from '../../src/transport.ts';
-import { ada, problem, type Answer } from '../fake-server.ts';
-import { connect, fake, setup, until, wait } from './page.ts';
+import { ada, problem, type Answer } from '../../testing/index.ts';
+import { connect, fake, reported, setup, until, wait } from './page.ts';
 
 setup();
 
@@ -144,9 +144,8 @@ test('the unknown end of an interrupted call is never repeated', async () => {
 });
 
 test('a server that does not answer or stops in the middle counts as a lost connection', async () => {
-  times.call = 60;
   fake.operations['x'] = answers({ hang: true }, { headers: { 'Content-Length': '100' }, text: '{"a":' }, { json: 1 });
-  assert.equal(await connect().run('x'), 1);
+  assert.equal(await connect().run('x', {}, { attemptTimeout: 0.06 }), 1);
   fake.operations['x'] = () => ({ hang: true });
   await assert.rejects(connect().run('x', {}, { timeout: 0.02 }), fails('network', { status: 0 }));
 });
@@ -266,6 +265,16 @@ test('jobs can be started, read, answered, cancelled and listed', async () => {
   assert.deepEqual(answer?.json, { name: 'approval', value: { yes: true } });
   assert.match(answer?.headers['idempotency-key'] ?? '', /^[\w-]{43}$/);
   assert.match(fake.callsTo(`jobs/${job.id}/cancel`)[0]?.headers['idempotency-key'] ?? '', /^[\w-]{43}$/);
+});
+
+test('a page can tell and follow a job that was running already', async () => {
+  const client = connect();
+  const job = await client.startJob('case.import');
+  assert.equal(job.existing, false);
+  fake.onStart = () => ({ json: { id: job.id, existing: true } });
+  const second = await client.startJob('case.import');
+  assert.deepEqual([second.id, second.existing], [job.id, true]);
+  assert.equal((await second.state()).state, 'queued');
 });
 
 test('a visitor needs no token, and the key of the call opens the job', async () => {
@@ -438,7 +447,7 @@ test('a short timeout retries independently while an equal call succeeds and a j
   const job = await client.startJob('report');
   const calls = () => fake.callsTo('operations/x');
   fake.operations['x'] = answers({ hang: true }, { json: 1 });
-  const slow = client.run('x', {}, { timeout: 0.25 });
+  const slow = client.run('x', {}, { timeout: 3, attemptTimeout: 0.25 });
   await until(() => calls().length === 1);
   const [other, state] = await Promise.all([client.run('x', {}, { timeout: 5 }), job.state()]);
   assert.equal(other, 1);
@@ -456,4 +465,204 @@ test('an outcome_unknown answer to an automatic retry settles the key for the ne
   const keys = fake.calls.map(call => call.headers['idempotency-key']);
   assert.equal(keys[0], keys[1]);
   assert.notEqual(keys[1], keys[2]);
+});
+
+test('an upload shows that it runs until it has succeeded, failed or been aborted', async () => {
+  const client = connect();
+  const file = new Blob(['hello']);
+  const values: [number, number][] = [];
+  let during: boolean | undefined;
+  fake.operations['upload'] = () => { during = client.uploading; return { json: 1 }; };
+  assert.equal(client.uploading, false);
+  await client.run('upload', {}, { file, onUploadProgress: (sent, total) => values.push([sent, total]) });
+  assert.deepEqual([during, client.uploading], [true, false]);
+  // Without the API of a browser only the end is known.
+  assert.deepEqual(values, [[5, 5]]);
+
+  fake.operations['upload'] = () => problem(413, 'too_large');
+  await assert.rejects(client.run('upload', {}, { file }), fails('too_large'));
+  assert.equal(client.uploading, false);
+
+  fake.operations['upload'] = () => ({ hang: true });
+  const controller = new AbortController();
+  const aborted = assert.rejects(client.run('upload', {}, { file, signal: controller.signal }));
+  assert.equal(client.uploading, true);
+  controller.abort();
+  await aborted;
+  assert.equal(client.uploading, false);
+
+  // A call without a file is no upload, and a job with one is.
+  fake.operations['x'] = () => { during = client.uploading; return { json: 1 }; };
+  await client.run('x');
+  assert.equal(during, false);
+  fake.onStart = () => { during = client.uploading; return { status: 202, json: { id: ada } }; };
+  await client.startJob('case.import', {}, { file });
+  assert.equal(during, true);
+});
+
+test('a 300 ms deadline bounds a hung operation and leaves its key available for recovery', async () => {
+  fake.operations['order.hang'] = () => ({ hang: true });
+  const client = connect();
+  const started = performance.now();
+  await assert.rejects(client.run('order.hang', {}, { timeout: 0.3 }), fails('network', { outcome: 'unknown' }));
+  assert.ok(performance.now() - started < 500);
+  assert.equal(fake.calls.length, 1);
+  fake.operations['order.hang'] = () => ({ json: 1 });
+  assert.equal(await client.run('order.hang', {}), 1);
+  assert.equal(new Set(fake.calls.map(call => call.headers['idempotency-key'])).size, 1);
+});
+
+test('one early warning and one total deadline cover the default call', async () => {
+  assert.equal(times.call, 60_000);
+  assert.equal(times.slow, 5000);
+  times.call = 140;
+  times.slow = 20;
+  fake.operations['x'] = () => ({ hang: true });
+  const events: string[] = [];
+  const client = connect({ onSlow: () => { events.push('slow'); } });
+  await assert.rejects(client.run('x'), fails('network'));
+  events.push('ended');
+  await wait(35);
+  assert.deepEqual(events, ['slow', 'ended']);
+  assert.equal(fake.calls.length, 1);
+});
+
+test('the total limit applies during sign-in, even before a job can be sent', async () => {
+  const client = connect({ tokenProvider: () => new Promise(() => {}), timeout: 0.1 });
+  await assert.rejects(client.startJob('report', {}, { remember: 'slot' }), fails('network', { outcome: 'not_done' }));
+  assert.equal(fake.calls.length, 0);
+});
+
+test('a server pause cannot extend the deadline or cause a second send', async () => {
+  fake.operations['x'] = answers(problem(503, 'unavailable', {}, { 'Retry-After': '1' }), { json: 1 });
+  await assert.rejects(connect().run('x', {}, { timeout: 0.1 }), fails('unavailable', { outcome: 'not_done', retryAfter: 1 }));
+  assert.equal(fake.calls.length, 1);
+});
+
+test('a slow warning survives attempt retries, and callback errors do not end the call', async () => {
+  fake.operations['x'] = answers({ hang: true }, { hang: true }, { json: 7 });
+  const client = connect({ timeout: 3, attemptTimeout: 0.1, slowAfter: 0.02, onSlow: () => assert.fail() });
+  const error = new Error('render failed');
+  assert.equal(await client.run('x', {}, { onSlow: async () => { throw error; } }), 7);
+  assert.deepEqual(reported, [error]);
+  assert.equal(fake.calls.length, 3);
+});
+
+test('settling, cancelling or declining the warning cannot leave a delayed callback', async () => {
+  fake.operations['x'] = answers({ json: 1 }, { hang: true }, { hang: true });
+  let calls = 0;
+  const client = connect({ onSlow: () => { calls++; }, slowAfter: 0.15 });
+  assert.equal(await client.run('x'), 1);
+  const controller = new AbortController();
+  const cancelled = assert.rejects(client.run('x', {}, { signal: controller.signal }), { name: 'AbortError' });
+  await until(() => fake.calls.length === 2);
+  controller.abort();
+  await cancelled;
+  await assert.rejects(client.run('x', {}, { onSlow: false, timeout: 0.2 }), fails('network'));
+  assert.equal(calls, 0);
+});
+
+test('a timeout after a job start is recoverable and an upload releases its indicator', async () => {
+  fake.onStart = () => ({ hang: true });
+  const client = connect();
+  const job = client.startJob('report', {}, { timeout: 0.15, remember: 'slot', file: new Blob(['a']) });
+  assert.equal(client.uploading, true);
+  await assert.rejects(job, fails('network', { outcome: 'unknown' }));
+  assert.equal(fake.calls.length, 1);
+  assert.equal(client.uploading, false);
+  fake.onLookup = () => ({ json: { id: ada } });
+  assert.equal((await client.resumeJob('slot'))?.id, ada);
+});
+
+test('explicit deadlines include stalled file bodies even when the reader ignores cancellation', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream(), {
+    headers: { 'Content-Disposition': 'attachment; filename="a.txt"' },
+  }));
+  const client = connect({ clientId: undefined });
+  await assert.rejects(client.download('x', {}, { timeout: 0.1, signal: AbortSignal.timeout(1500) }), fails('network'));
+});
+
+test('invalid timer options fail before accepting a request', async () => {
+  const client = connect();
+  for (const options of [{ timeout: 0 }, { timeout: Infinity }, { slowAfter: NaN }, { attemptTimeout: -1 },
+    { onSlow: true as never }, { attemptTimeout: 3_000_000 }]) {
+    assert.throws(() => connect(options), fails('invalid'));
+    await assert.rejects(client.run('x', {}, options), fails('invalid'));
+  }
+  assert.equal(fake.calls.length + fake.tokenRequests.length, 0);
+});
+
+test('a late successful body cannot bypass the deadline while the page clock is suspended', async t => {
+  const clock = Date.now;
+  fake.operations['x'] = () => {
+    t.mock.method(Date, 'now', () => clock() + 10_000);
+    return { json: 1 };
+  };
+  await assert.rejects(connect({ clientId: undefined }).run('x', {}, { timeout: 1 }), fails('network', { outcome: 'unknown' }));
+  assert.equal(fake.calls.length, 1);
+});
+
+test('a broken download cannot remove the default deadline for the next attempt', async t => {
+  times.call = 160;
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++requests > 1) return new Promise<Response>(() => {});
+    const body = new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } });
+    return new Response(body, { headers: { 'Content-Disposition': 'attachment; filename="a.txt"' } });
+  });
+  const client = connect({ clientId: undefined });
+  await assert.rejects(client.download('x', {}, { signal: AbortSignal.timeout(600) }), fails('network'));
+  assert.equal(requests, 2);
+});
+
+test('a successful download can finish beyond the default deadline', async t => {
+  times.call = 80;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const body = new ReadableStream({ start(controller) { setTimeout(() => controller.close(), 140); } });
+    return new Response(body, { headers: { 'Content-Disposition': 'attachment; filename="a.txt"' } });
+  });
+  const file = await connect({ clientId: undefined }).download('x');
+  assert.equal(file.name, 'a.txt');
+});
+
+test('a long interior run of slashes is preserved when trimming the API prefix', async t => {
+  const prefix = fake.apiUrl + '/'.repeat(40_000) + 'app';
+  let sent = '';
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    sent = url;
+    return Response.json(1);
+  });
+  const start = performance.now();
+  const client = connect({ url: prefix + '///?ignored=1#fragment', clientId: undefined });
+  assert.ok(performance.now() - start < 300);
+  assert.equal(await client.run('read'), 1);
+  assert.equal(sent, prefix + '/v1/customers/operations/read');
+});
+
+test('checking retained keys samples both clocks once per sweep and expires keys after sleep', async t => {
+  const keys: string[] = [];
+  t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => {
+    keys.push(new Headers(init.headers).get('idempotency-key')!);
+    throw new Error('dropped');
+  });
+  const client = connect({ clientId: undefined, retry: false });
+  for (let i = 0; i < 100; i++) await assert.rejects(client.run('save', i), fails('network'));
+  const clock = Date.now;
+  const wall = t.mock.method(Date, 'now', () => clock());
+  const steady = t.mock.method(performance, 'now');
+  await assert.rejects(client.run('save', 0), fails('network'));
+  assert.equal(keys.at(-1), keys[0]);
+  assert.ok(wall.mock.callCount() < 10 && steady.mock.callCount() < 10, 'clock reads are independent of how many keys are retained');
+  wall.mock.mockImplementation(() => clock() + times.keepKey + 1);
+  await assert.rejects(client.run('save', 0), fails('network'));
+  assert.notEqual(keys.at(-1), keys[0]);
+});
+
+test('one cancellation signal covers the whole request even when a view owns the call', async t => {
+  const untilClosed = new AbortController();
+  const client = connect({ clientId: undefined });
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json(1)));
+  const combined = t.mock.method(AbortSignal, 'any');
+  assert.equal(await client.run('read', {}, { signal: untilClosed.signal }), 1);
+  assert.equal(combined.mock.callCount(), 1);
 });

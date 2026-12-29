@@ -48,6 +48,36 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         Assert.Equal(2, _service.TokensIssued);
     }
 
+    [Theory]
+    [InlineData("00:00:00", 2)]
+    [InlineData("00:01:00", 1)]
+    public async Task The_host_can_limit_or_disable_token_reuse(string reuse, int count)
+    {
+        _service.Client = ("portaqor", "secret-1");
+        var host = Host(ServiceSignIn.ClientCredentials(), ("ClientId", "portaqor"), ("ClientSecret", "secret-1"),
+            ("TokenUrl", _service.TokenUrl.AbsoluteUri), ("TokenReuse", reuse), ("TokenTimeout", "00:00:05"));
+        await SucceedsAsync(host);
+        await SucceedsAsync(host);
+        Assert.Equal(count, _service.TokensIssued);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await SucceedsAsync(host);
+        Assert.Equal(count + 1, _service.TokensIssued);
+    }
+
+    [Fact]
+    public async Task Token_requests_have_their_own_deadline()
+    {
+        _receiver.Script.Next(Reply.Until(Task.Delay(Timeout.InfiniteTimeSpan, Token)));
+        var host = Host(ServiceSignIn.ClientCredentials(), ("ClientId", "portaqor"), ("ClientSecret", "secret-1"),
+            ("TokenUrl", _receiver.Url + "token"), ("TokenTimeout", "00:00:02"));
+        var question = host.Client().GetAsync("orders", Token);
+        await Eventually.TrueAsync(() => _receiver.Requests.Count == 1);
+        _time.Advance(TimeSpan.FromSeconds(2));
+        var error = await Assert.ThrowsAsync<PortaqorException>(() => question.WaitAsync(TimeSpan.FromSeconds(5), Token));
+        Assert.Equal(ErrorCode.Unavailable, error.Code);
+        Assert.Empty(_service.Requests);
+    }
+
     [Fact]
     public async Task A_replaced_secret_is_used_for_the_next_token()
     {
@@ -91,6 +121,22 @@ public sealed class ServiceSignInTests : IAsyncLifetime
 
         Assert.DoesNotContain("secret-1", error.ToString(), StringComparison.Ordinal);
         Assert.Empty(_service.Requests);
+        Assert.True(Assert.Single(host.Factory.Health()) is { Calls: 1, Failures: 1, LastFailure: not null, LastSuccess: null });
+    }
+
+    [Fact]
+    public async Task A_registration_can_decline_to_resend_after_a_refused_token()
+    {
+        _service.Client = ("portaqor", "secret-1");
+        var host = Host(ServiceSignIn.ClientCredentials(), ("ClientId", "portaqor"), ("ClientSecret", "secret-1"),
+            ("TokenUrl", _service.TokenUrl.AbsoluteUri), ("RefreshOnUnauthorized", "false"));
+        await SucceedsAsync(host);
+        _service.RevokeTokens();
+        using var refused = await host.Client().GetAsync("orders", Token);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Equal(1, _service.TokensIssued);
+        Assert.Equal(2, _service.Requests.Count);
     }
 
     [Fact]
@@ -111,6 +157,8 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         using var refused = await host.Client().PostAsync("orders", new StringContent("1"), Token);
         Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
         Assert.Equal(2, _service.Requests.Count(request => request.Method == "POST"));
+        // Staff see that the credential does not work any more.
+        Assert.Equal(1, Assert.Single(host.Factory.Health()).Failures);
     }
 
     [Fact]
@@ -125,6 +173,7 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         Assert.Contains("invalid_client", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("secret-1", error.ToString(), StringComparison.Ordinal);
         Assert.Empty(_service.Requests);
+        Assert.True(Assert.Single(host.Factory.Health()) is { Calls: 1, Failures: 1, LastFailure: not null, LastSuccess: null });
     }
 
     [Theory]
@@ -257,6 +306,45 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         Assert.Equal("/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Ferp.example.com", _receiver.Requests[0].Address);
         Assert.Equal("true", _receiver.Requests[0].Headers["Metadata"]);
         Assert.Equal("Bearer t-1", _receiver.Requests[1].Headers["Authorization"]);
+    }
+
+    [Theory]
+    [InlineData("ApiKey")]
+    [InlineData("ClientCredentials")]
+    [InlineData("ManagedIdentity")]
+    [InlineData("None")]
+    public async Task A_setting_chooses_the_sign_in(string signIn)
+    {
+        (string, string?)[] settings = signIn switch
+        {
+            "ApiKey" => [("Key", "key-1")],
+            "ClientCredentials" => [("ClientId", "portaqor"), ("ClientSecret", "secret-1"), ("TokenUrl", _receiver.Url + "token")],
+            "ManagedIdentity" => [("Scope", "https://erp.example.com/.default")],
+            _ => [],
+        };
+        _receiver.Script.Always(TokenAnswer("""{"access_token":"t-1","expires_in":3600}"""), request => !request.Address.StartsWith("/orders", StringComparison.Ordinal));
+        var host = Host(ServiceSignIn.FromSettings("X-Key"), [("Url", _receiver.Url.AbsoluteUri), ("SignIn", signIn), .. settings]);
+        host.Change("IDENTITY_ENDPOINT", _receiver.Url + "msi/token");
+        host.Change("IDENTITY_HEADER", "header-1");
+
+        (await host.Client().GetAsync("orders", Token)).Dispose();
+
+        var sent = _receiver.Requests[^1].Headers;
+        Assert.Equal(
+            signIn switch { "ApiKey" => ("key-1", null), "None" => (null, null), _ => ((string?)null, "Bearer t-1") },
+            (sent.GetValueOrDefault("X-Key"), sent.GetValueOrDefault("Authorization")));
+        Assert.Equal(signIn is "ApiKey" or "None" ? 1 : 2, _receiver.Requests.Count);
+    }
+
+    [Fact]
+    public async Task The_setting_for_the_header_of_a_key_wins()
+    {
+        var host = Host(ServiceSignIn.FromSettings("X-Key"), ("Url", _receiver.Url.AbsoluteUri), ("SignIn", "ApiKey"), ("KeyHeader", "X-Other"), ("Key", "key-1"));
+
+        (await host.Client().GetAsync("orders", Token)).Dispose();
+
+        var sent = Assert.Single(_receiver.Requests).Headers;
+        Assert.Equal(("key-1", null), (sent.GetValueOrDefault("X-Other"), sent.GetValueOrDefault("X-Key")));
     }
 
     private static Reply TokenAnswer(string json) => Reply.Status(200, json, "application/json");

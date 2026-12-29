@@ -33,11 +33,14 @@ internal sealed class OutboundFactory : IOutboundFactory, IDisposable
         ServiceTokens? Tokens(ServiceDefinition service, HttpMessageInvoker sender) => service.SignIn.Kind switch
         {
             ServiceSignInKind.ClientCredentials => new ServiceTokens(
-                service.Name, sender, () => TokenRequests.ClientCredentials(service.Settings, _ => certificates.CreateAssertion(service.Name, service.Settings)), time),
-            ServiceSignInKind.ManagedIdentity => new ServiceTokens(service.Name, _identity, () => TokenRequests.ManagedIdentity(service.Settings, name => configuration[name]), time),
+                service.Name, service.Settings, sender, () => TokenRequests.ClientCredentials(service.Settings, _ => certificates.CreateAssertion(service.Name, service.Settings)), time),
+            ServiceSignInKind.ManagedIdentity => new ServiceTokens(service.Name, service.Settings, _identity, () => TokenRequests.ManagedIdentity(service.Settings, name => configuration[name]), time),
             _ => null,
         };
     }
+
+    /// <summary>The services that were called in the last minutes.</summary>
+    public IReadOnlyList<ServiceReport> Health() => [.. _services.Values.Select(service => service.Health.Read(service.Name)).OfType<ServiceReport>().OrderBy(report => report.Name, StringComparer.Ordinal)];
 
     public IWebhooks CreateWebhooks(CallState call) => new Webhooks(call, _registrations, _jobs, _time);
 
@@ -58,7 +61,7 @@ internal sealed class OutboundFactory : IOutboundFactory, IDisposable
             chain = new ServiceSignInHandler(channel, call, connection);
         }
 
-        return new HttpClient(new ServiceHandler(channel, call, _redactor, _logger, chain, connection), disposeHandler: false)
+        return new HttpClient(new ServiceHandler(channel, call, _redactor, _time, _logger, chain, connection), disposeHandler: false)
         {
             BaseAddress = channel.Settings.Url,
             // Each attempt has its own limit, and the call has one for everything.

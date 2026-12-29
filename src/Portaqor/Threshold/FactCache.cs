@@ -5,7 +5,8 @@ namespace Portaqor.Threshold;
 /// <summary>A fact from Dataverse.</summary>
 /// <param name="Value">The fact.</param>
 /// <param name="NotAfter">It is wrong from this moment on, because a grant starts or ends then. UTC, because Dataverse stores dates.</param>
-internal readonly record struct Fact<T>(T Value, DateTimeOffset? NotAfter = null);
+/// <param name="Keep">False for a negative record check. Return it to the waiting callers and discard any older answer.</param>
+internal readonly record struct Fact<T>(T Value, DateTimeOffset? NotAfter = null, bool Keep = true);
 
 /// <summary>A fact and its age.</summary>
 /// <param name="Value">The fact.</param>
@@ -18,13 +19,15 @@ internal readonly record struct Known<T>(T Value, long AsOf);
 /// </summary>
 /// <remarks>
 /// <c>capacity</c>: Sum of <c>weigh</c> over all facts. Beyond it those that nobody has asked for the longest time go.<br/>
-/// <c>load</c>: Reads several facts with one request. A key that is missing in the answer fails.
+/// <c>load</c>: Reads several facts with one request. A key that is missing in the answer fails.<br/>
+/// <c>index</c>: Optional secondary indexes. Called under the same lock on insertion (true) and removal (false).
 /// </remarks>
 internal sealed class FactCache<TKey, T>(
     TimeProvider time,
     long capacity,
     Func<T, int> weigh,
-    Func<IReadOnlyList<TKey>, DataversePurpose, CancellationToken, Task<IReadOnlyDictionary<TKey, Fact<T>>>> load) where TKey : notnull
+    Func<IReadOnlyList<TKey>, DataversePurpose, CancellationToken, Task<IReadOnlyDictionary<TKey, Fact<T>>>> load,
+    Action<TKey, bool>? index = null) where TKey : notnull
 {
     /// <summary>A fact is kept fresh as long as somebody asked for it within this time.</summary>
     public static readonly TimeSpan ActiveFor = TimeSpan.FromMinutes(1);
@@ -45,18 +48,16 @@ internal sealed class FactCache<TKey, T>(
     /// <exception cref="PortaqorException">What the request failed with. Nothing is remembered then.</exception>
     public async ValueTask<Known<T>> GetAsync(TKey key, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken)
     {
-        for (var round = 1; ; round++)
+        for (var round = 0; round < MostLoads; round++)
         {
             Loading loading;
             bool joined;
             lock (_lock)
             {
-                if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
+                var entry = EntryOf(key);
                 Remember(entry, maxAge);
-                if (entry.Fact is { } known && maxAge > TimeSpan.Zero && entry.Stored > Cleared(entry)
-                    && time.GetElapsedTime(entry.AsOf) <= maxAge && !IsOver(known)) return new Known<T>(known.Value, entry.AsOf);
-                joined = maxAge > TimeSpan.Zero && entry.Loading is { } running && running.Started > Cleared(entry)
-                    && time.GetElapsedTime(running.AsOf) is var runs && runs <= maxAge && runs <= DataverseClient.JoinedFor;
+                if (IsFresh(entry, maxAge)) return new Known<T>(entry.Fact!.Value.Value, entry.AsOf);
+                joined = CanJoin(entry, maxAge);
                 loading = joined ? entry.Loading! : Start([key], purpose);
                 loading.Waiters++;
             }
@@ -64,7 +65,116 @@ internal sealed class FactCache<TKey, T>(
             var facts = await WaitAsync(loading, cancellationToken);
             // Whoever joined did not see the start, so a slow request can be too old for him when it ends.
             if (facts.TryGetValue(key, out var value) && (!joined || time.GetElapsedTime(loading.AsOf) <= maxAge)) return new Known<T>(value, loading.AsOf);
-            if (round == MostLoads) throw new PortaqorException(ErrorCode.Unavailable, "Facts for a permission check changed again and again while they were read.");
+        }
+
+        throw ChangedAgain();
+    }
+
+    /// <summary>Several facts, each at most <paramref name="maxAge"/> old. Those that are missing are read together.</summary>
+    /// <param name="keys">Each one once.</param>
+    /// <param name="most">Keys of one request.</param>
+    /// <param name="maxAge">Zero always asks for the whole batch and never joins an earlier request.</param>
+    /// <param name="purpose">Whose share of the requests is used.</param>
+    /// <param name="cancellationToken">Ends the waiting.</param>
+    /// <exception cref="PortaqorException">What a request failed with.</exception>
+    /// <returns>A new dictionary owned by the caller.</returns>
+    public async Task<Dictionary<TKey, T>> GetManyAsync(
+        IReadOnlyCollection<TKey> keys, int most, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken)
+    {
+        var found = new Dictionary<TKey, T>(keys.Count);
+        Dictionary<TKey, Observed>? observed = null;
+        long checkedAt = 0;
+        var loads = 0;
+        try
+        {
+            while (true)
+            {
+                Dictionary<Loading, bool>? loadings;
+                lock (_lock)
+                {
+                    if (observed is not null) RemoveCleared(observed, found, checkedAt);
+                    if (found.Count == keys.Count) return found;
+                    if (loads == MostLoads) throw ChangedAgain();
+
+                    loadings = ReadOrStart(keys, most, maxAge, purpose, found, loads > 0);
+                    if (loadings is null) return found;
+                    // A warm batch needs only the result dictionary. Remember the reads only when we leave the lock to wait.
+                    observed ??= [with(capacity: keys.Count)];
+                    Observe(keys, observed, found, loads == 0);
+                    checkedAt = _sequence;
+                    foreach (var loading in loadings.Keys) loading.Waiters++;
+                    loads++;
+                }
+
+                var answers = await Task.WhenAll(loadings.Select(async entry => (entry.Key, IsJoined: entry.Value, Facts: await WaitAsync(entry.Key, cancellationToken))));
+                foreach (var (loading, isJoined, facts) in answers)
+                    AddAnswers(observed, found, loading, isJoined, maxAge, facts);
+            }
+        }
+        finally
+        {
+            if (observed is not null) Release(observed);
+        }
+    }
+
+    private readonly record struct Observed(Entry Entry, Loading? Pending);
+
+    // Called under the lock. A clear can affect an earlier answer or a hit while waiting for the other requests.
+    private void RemoveCleared(Dictionary<TKey, Observed> observed, Dictionary<TKey, T> found, long checkedAt)
+    {
+        foreach (var (key, read) in observed)
+            if (Cleared(read.Entry) > checkedAt) found.Remove(key);
+    }
+
+    // Called under the lock. True means we joined an existing request, false means we started it.
+    private Dictionary<Loading, bool>? ReadOrStart(IReadOnlyCollection<TKey> keys, int most, TimeSpan maxAge, DataversePurpose purpose, Dictionary<TKey, T> found, bool retry)
+    {
+        Dictionary<Loading, bool>? loadings = null;
+        List<TKey>? missing = null;
+        foreach (var key in keys)
+        {
+            if (retry && found.ContainsKey(key)) continue;
+            var entry = EntryOf(key);
+            Remember(entry, maxAge);
+            if (IsFresh(entry, maxAge)) found.Add(key, entry.Fact!.Value.Value);
+            else if (CanJoin(entry, maxAge)) (loadings ??= []).TryAdd(entry.Loading!, true);
+            else (missing ??= []).Add(key);
+        }
+
+        if (missing is not null)
+            foreach (var some in missing.Chunk(most)) (loadings ??= []).Add(Start(some, purpose), false);
+        return loadings;
+    }
+
+    // Called under the lock. Pin all entries until the batch finishes, even those that were fresh.
+    private void Observe(IReadOnlyCollection<TKey> keys, Dictionary<TKey, Observed> observed, Dictionary<TKey, T> found, bool first)
+    {
+        foreach (var key in keys)
+        {
+            if (!first && found.ContainsKey(key) && observed.ContainsKey(key)) continue;
+            var entry = _entries[key];
+            if (first) entry.Batches++;
+            observed[key] = new Observed(entry, entry.Loading);
+        }
+    }
+
+    // A joined request can include keys nobody asked for here. Use only its own requested answers.
+    private void AddAnswers(Dictionary<TKey, Observed> observed, Dictionary<TKey, T> found, Loading loading, bool isJoined, TimeSpan maxAge, IReadOnlyDictionary<TKey, T> facts)
+    {
+        if (isJoined && time.GetElapsedTime(loading.AsOf) > maxAge) return;
+        foreach (var (key, value) in facts)
+            if (observed.TryGetValue(key, out var read) && read.Pending == loading) found.TryAdd(key, value);
+    }
+
+    private void Release(Dictionary<TKey, Observed> observed)
+    {
+        lock (_lock)
+        {
+            foreach (var (key, read) in observed)
+            {
+                var entry = read.Entry;
+                if (--entry.Batches == 0 && entry.Fact is null && entry.Loading is null) RemoveEntry(key);
+            }
         }
     }
 
@@ -109,6 +219,51 @@ internal sealed class FactCache<TKey, T>(
         }
     }
 
+    /// <summary>A group in an index. Also covers entries still waiting for their first load.</summary>
+    public void ClearIndexed<TGroup>(Dictionary<TGroup, HashSet<TKey>> groups, TGroup group) where TGroup : notnull
+    {
+        lock (_lock)
+        {
+            if (!groups.TryGetValue(group, out var keys)) return;
+            foreach (var key in keys) _entries[key].Cleared = ++_sequence;
+        }
+    }
+
+    /// <summary>
+    /// A table change invalidates every grant that joins it. Remove those keys so a burst of writes
+    /// does not keep scanning the same obsolete grants. Pending readers still see the invalidation.
+    /// </summary>
+    public void ForgetIndexed<TGroup>(Dictionary<TGroup, HashSet<TKey>> groups, TGroup group) where TGroup : notnull
+    {
+        lock (_lock)
+        {
+            if (groups.TryGetValue(group, out var keys)) ForgetKeys(keys);
+        }
+    }
+
+    /// <summary>Check one group per contact or dependency. A burst of changes must not scan every grant each time.</summary>
+    public void ForgetGroups<TGroup>(Dictionary<TGroup, HashSet<TKey>> groups, Func<TGroup, bool> matches) where TGroup : notnull
+    {
+        lock (_lock)
+        {
+            // The enumerator can still walk slots left behind by a large removal.
+            if (groups.Count == 0) return;
+            List<HashSet<TKey>>? affected = null;
+            foreach (var (group, keys) in groups)
+            {
+                if (matches(group)) (affected ??= []).Add(keys);
+            }
+            if (affected is null) return;
+            foreach (var keys in affected) ForgetKeys(keys);
+        }
+    }
+
+    private void ForgetKeys(HashSet<TKey> keys)
+    {
+        // Removing an entry updates this index and the other indexes for the same key.
+        foreach (var key in keys.ToArray()) ForgetEntry(key, _entries[key]);
+    }
+
     public void ClearWhere(Func<TKey, bool> isMeant)
     {
         lock (_lock)
@@ -124,6 +279,55 @@ internal sealed class FactCache<TKey, T>(
     {
         lock (_lock) _clearedAll = ++_sequence;
     }
+
+    /// <summary>As <see cref="Clear"/>, and the value also leaves the memory. For personal data. Nothing keeps such a fact fresh.</summary>
+    public void Forget(TKey key)
+    {
+        lock (_lock)
+        {
+            if (_entries.TryGetValue(key, out var entry)) ForgetEntry(key, entry);
+        }
+    }
+
+    public void ForgetAll()
+    {
+        lock (_lock)
+        {
+            foreach (var (key, entry) in _entries.ToList()) ForgetEntry(key, entry);
+        }
+    }
+
+    private Entry EntryOf(TKey key)
+    {
+        if (_entries.TryGetValue(key, out var entry)) return entry;
+        entry = new Entry { Cleared = ++_sequence };
+        _entries.Add(key, entry);
+        index?.Invoke(key, true);
+        return entry;
+    }
+
+    private void RemoveEntry(TKey key)
+    {
+        _entries.Remove(key);
+        index?.Invoke(key, false);
+    }
+
+    private void ForgetEntry(TKey key, Entry entry)
+    {
+        entry.Cleared = ++_sequence;
+        _weight -= entry.Fact is { } fact ? weigh(fact.Value) : 0;
+        entry.Fact = null;
+        // A request that runs has to find out that its answer is not used.
+        if (entry.Loading is null && entry.Batches == 0) RemoveEntry(key);
+    }
+
+    private static PortaqorException ChangedAgain() => new(ErrorCode.Unavailable, "Facts from Dataverse changed again and again while they were read.");
+
+    private bool IsFresh(Entry entry, TimeSpan maxAge) => entry.Fact is { } known && maxAge > TimeSpan.Zero && entry.Stored > Cleared(entry)
+        && time.GetElapsedTime(entry.AsOf) <= maxAge && !IsOver(known);
+
+    private bool CanJoin(Entry entry, TimeSpan maxAge) => maxAge > TimeSpan.Zero && entry.Loading is { } running && running.Started > Cleared(entry)
+        && time.GetElapsedTime(running.AsOf) is var runs && runs <= maxAge && runs <= DataverseClient.JoinedFor;
 
     private long Cleared(Entry entry) => Math.Max(_clearedAll, entry.Cleared);
 
@@ -165,7 +369,7 @@ internal sealed class FactCache<TKey, T>(
                     if (loading.Started > entry.Stored) Store(entry, fact, loading);
                 }
 
-                Forget(loading, keys);
+                Detach(loading, keys);
                 Trim();
             }
 
@@ -173,9 +377,9 @@ internal sealed class FactCache<TKey, T>(
         }
         catch (Exception exception)
         {
-            lock (_lock) Forget(loading, keys);
+            lock (_lock) Detach(loading, keys);
             loading.Done.SetException(exception is OperationCanceledException && !loading.End.IsCancellationRequested
-                ? new PortaqorException(ErrorCode.Unavailable, "Dataverse did not answer a permission check in time.", exception)
+                ? new PortaqorException(ErrorCode.Unavailable, "Dataverse did not answer in time.", exception)
                 : exception);
             // Everybody may have left before the failure.
             _ = loading.Done.Task.Exception;
@@ -200,7 +404,7 @@ internal sealed class FactCache<TKey, T>(
                 if (--loading.Waiters == 0 && !loading.Done.Task.IsCompleted)
                 {
                     isLast = true;
-                    Forget(loading, loading.Keys);
+                    Detach(loading, loading.Keys);
                 }
             }
 
@@ -221,20 +425,20 @@ internal sealed class FactCache<TKey, T>(
         }
     }
 
-    private void Forget(Loading loading, IEnumerable<TKey> keys)
+    private void Detach(Loading loading, IEnumerable<TKey> keys)
     {
         foreach (var key in keys)
         {
             if (!_entries.TryGetValue(key, out var entry) || entry.Loading != loading) continue;
             entry.Loading = null;
-            if (entry.Fact is null) _entries.Remove(key);
+            if (entry.Fact is null && entry.Batches == 0) RemoveEntry(key);
         }
     }
 
     private void Store(Entry entry, Fact<T> fact, Loading loading)
     {
-        _weight += weigh(fact.Value) - (entry.Fact is { } old ? weigh(old.Value) : 0);
-        entry.Fact = fact;
+        _weight += (fact.Keep ? weigh(fact.Value) : 0) - (entry.Fact is { } old ? weigh(old.Value) : 0);
+        entry.Fact = fact.Keep ? fact : null;
         entry.AsOf = loading.AsOf;
         entry.Stored = loading.Started;
     }
@@ -242,16 +446,20 @@ internal sealed class FactCache<TKey, T>(
     private void Trim()
     {
         if (_weight <= capacity) return;
-        foreach (var (key, entry) in _entries.Where(item => item.Value.Loading is null).OrderBy(item => item.Value.AskedAt).ToList())
+        foreach (var (key, entry) in _entries.Where(item => item.Value is { Loading: null, Fact: not null }).OrderBy(item => item.Value.AskedAt).ToList())
         {
-            if (_weight <= capacity / 10 * 9) return;
+            if (_weight <= capacity - capacity / 10) return;
             _weight -= entry.Fact is { } fact ? weigh(fact.Value) : 0;
-            _entries.Remove(key);
+            entry.Fact = null;
+            if (entry.Batches == 0) RemoveEntry(key);
         }
     }
 
     private sealed class Entry
     {
+        // While a batch waits for other keys, keep the invalidation counter indexed even after evicting the value.
+        public int Batches { get; set; }
+
         public Fact<T>? Fact { get; set; }
 
         public long AsOf { get; set; }

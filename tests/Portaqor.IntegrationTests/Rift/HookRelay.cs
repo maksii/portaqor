@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -45,10 +44,36 @@ internal sealed class HookRelay : IAsyncDisposable
 
     private async Task PassOnAsync(HttpContext http)
     {
-        using var reader = new StreamReader(http.Request.Body);
+        const string path = "/v1/hooks/dataverse/changed";
+        if (http.Request.Path != path)
+        {
+            http.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!HttpMethods.IsPost(http.Request.Method))
+        {
+            http.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
+            return;
+        }
+
+        if (!http.Request.HasJsonContentType())
+        {
+            http.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
+            return;
+        }
+
+        // Forward the original bytes. Decode a separate copy for assertions only.
+        using var buffer = new MemoryStream();
+        await http.Request.Body.CopyToAsync(buffer, http.RequestAborted);
+        buffer.Position = 0;
+        using var reader = new StreamReader(buffer);
         var body = await reader.ReadToEndAsync(http.RequestAborted);
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Target!, http.Request.Path)) { Content = new StringContent(body) };
-        request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(http.Request.ContentType ?? "application/json");
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Target!, path))
+        {
+            Content = new ByteArrayContent(buffer.GetBuffer(), 0, (int)buffer.Length),
+        };
+        request.Content.Headers.ContentType = new("application/json");
         foreach (var (name, value) in http.Request.Headers.Where(header => header.Key.StartsWith("x-", StringComparison.OrdinalIgnoreCase))) request.Headers.TryAddWithoutValidation(name, value.ToArray());
         using var answer = await _http.SendAsync(request, http.RequestAborted);
         var isLost = Interlocked.CompareExchange(ref _lost, 0, 1) == 1;

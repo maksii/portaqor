@@ -21,6 +21,26 @@ public sealed class SettingsTests
     }
 
     [Fact]
+    public void Child_permission_role_checks_can_be_tightened_per_site()
+    {
+        const string key = "Portaqor:Site:RequireChildPermissionRoles";
+        var shortForm = TestModel.Create(changes: (key, "true"));
+        Assert.Empty(shortForm.Problems);
+        Assert.True(Assert.Single(shortForm.Settings.Sites).RequireChildPermissionRoles);
+        Assert.StartsWith(key, TestModel.OneProblem(changes: (key, "sometimes")), StringComparison.Ordinal);
+
+        var model = TestModel.Create(settings: TestModel.Named(), changes:
+        [
+            ("Portaqor:Sites:partners:RequireChildPermissionRoles", "true"),
+            ("Portaqor:Sites:shop:RequireChildPermissionRoles", "false"),
+        ]);
+        Assert.Empty(model.Problems);
+        Assert.False(model.Sites.Find("customers")!.Settings.RequireChildPermissionRoles);
+        Assert.True(model.Sites.Find("partners")!.Settings.RequireChildPermissionRoles);
+        Assert.False(model.Sites.Find("shop")!.Settings.RequireChildPermissionRoles);
+    }
+
+    [Fact]
     public void Defaults_are_the_documented_ones()
     {
         var settings = TestModel.Create().Settings;
@@ -39,7 +59,22 @@ public sealed class SettingsTests
         Assert.Equal((25, 10, 5000), (settings.Files.MaxMb, settings.Live.StreamsPerContact, settings.Live.StreamsPerInstance));
         Assert.Equal(TimeSpan.FromSeconds(200), settings.Live.StreamDuration);
         Assert.Equal(TimeSpan.FromSeconds(60), settings.MaxDecisionAge);
+        Assert.Equal(TimeSpan.FromHours(1), settings.MaxRecordAge);
+        Assert.Null(settings.Live.MaxDecisionAge);
+        Assert.Equal(TimeSpan.FromSeconds(28), settings.Live.RecheckEvery);
         Assert.False(settings.Paused);
+    }
+
+    [Theory]
+    [InlineData("Decisions:MaxRecordAge", "00:00:00", "01:00:01")]
+    [InlineData("Live:MaxDecisionAge", "00:30:00", "01:00:01")]
+    [InlineData("Live:RecheckEvery", "00:00:01", "00:00:00")]
+    [InlineData("Live:RecheckEvery", "00:00:28", "00:00:29")]
+    public void Record_and_live_limits_are_bounded(string name, string good, string bad)
+    {
+        var key = $"Portaqor:{name}";
+        Assert.Empty(TestModel.Create(changes: [(key, good)]).Problems);
+        Assert.Contains(TestModel.Create(changes: [(key, bad)]).Problems, problem => problem.Contains(key, StringComparison.Ordinal));
     }
 
     [Fact]

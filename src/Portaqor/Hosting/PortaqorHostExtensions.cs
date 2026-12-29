@@ -1,7 +1,9 @@
 using System.Runtime.InteropServices;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Echo;
 using Portaqor.Hosting;
 
 namespace Portaqor;
@@ -29,6 +31,16 @@ public static class PortaqorHostExtensions
         return builder;
     }
 
+    /// <summary>
+    /// Adds the optional SignalR transport to <see cref="MapPortaqor"/>. For Azure, pass the service origin
+    /// and chain <c>AddAzureSignalR</c> from the Azure SDK. The ordinary event stream and polling remain available.
+    /// </summary>
+    public static ISignalRServerBuilder AddPortaqorSignalR(this IServiceCollection services, Uri? azureEndpoint = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        return SignalREndpoint.Add(services, azureEndpoint);
+    }
+
     /// <summary>Maps the HTTP API, the incoming calls, the health checks and, when added, the staff page.</summary>
     public static IEndpointRouteBuilder MapPortaqor(this IEndpointRouteBuilder endpoints)
     {
@@ -43,8 +55,8 @@ public static class PortaqorHostExtensions
 
     /// <summary>
     /// Runs the command in <paramref name="args"/> and returns the process exit code. Without a command it checks the
-    /// configuration and serves until shutdown. Commands: <c>upgrade</c>, <c>check</c>, <c>contact export|erase</c>,
-    /// <c>work list|release|discard</c>, <c>log detail</c>.
+    /// configuration and serves until shutdown. Commands: <c>upgrade</c>, <c>check</c>, <c>contract</c>,
+    /// <c>contact export|erase</c>, <c>work list|release|discard</c>, <c>log detail</c>.
     /// </summary>
     public static async Task<int> RunPortaqorAsync(this WebApplication app, string[] args)
     {
@@ -60,7 +72,9 @@ public static class PortaqorHostExtensions
                 return CommandLine.UsageError;
             }
 
-            app.Services.GetRequiredService<PortaqorModel>().Require();
+            // The browser contract uses no runtime service. Resolving all commands would require their credentials.
+            var contract = command?.Name == "contract";
+            if (!contract) app.Services.GetRequiredService<PortaqorModel>().Require();
             if (command is not var (name, arguments))
             {
                 await app.RunAsync();
@@ -70,7 +84,13 @@ public static class PortaqorHostExtensions
             using var stop = new CancellationTokenSource();
             using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
             using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
-            await using (app) return await CommandLine.RunAsync(app.Services.GetServices<IPortaqorCommand>(), name, arguments, Console.Out, Console.Error, stop.Token);
+            await using (app)
+            {
+                IEnumerable<IPortaqorCommand> commands = contract
+                    ? [app.Services.GetRequiredService<ContractCommand>()]
+                    : app.Services.GetServices<IPortaqorCommand>();
+                return await CommandLine.RunAsync(commands, name, arguments, Console.Out, Console.Error, stop.Token);
+            }
 
             void Stop(PosixSignalContext context)
             {

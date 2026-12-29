@@ -2,7 +2,7 @@
 import { after, afterEach, beforeEach } from 'node:test';
 import { createClient, type Client, type ClientOptions } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
-import { Fake } from '../fake-server.ts';
+import { fakePortaqor, type FakePortaqor } from '../../testing/index.ts';
 
 const events = new EventTarget();
 export const page = Object.assign(new EventTarget(), { visibilityState: 'visible', hasFocus: () => true });
@@ -25,32 +25,43 @@ export function show(state: 'visible' | 'hidden'): void {
   page.dispatchEvent(new Event('visibilitychange'));
 }
 
-export let fake: Fake;
+// Keep a stable handle for imports. Bind methods to the fresh server that owns their private fields.
+let server: FakePortaqor;
+export const fake = new Proxy({} as FakePortaqor, {
+  get(_, property) {
+    const member = Reflect.get(server, property);
+    return typeof member === 'function' ? member.bind(server) : member;
+  },
+  set: (_, property, value) => Reflect.set(server, property, value),
+});
 const clients: Client[] = [];
 const originalTimes = { ...times };
-const originalRandom = Math.random;
 
 /** Starts a new server before every test and closes everything after it. */
 export function setup(): void {
   beforeEach(async () => {
-    fake = await new Fake().start();
-    Object.assign(location, { origin: fake.portalUrl });
+    server = await fakePortaqor();
+    Object.assign(location, { origin: server.portalUrl });
     page.visibilityState = 'visible';
     reported.length = 0;
     Object.assign(times, originalTimes, { retry: 10, reconnect: 20, reconnectMost: 60, gather: 5, refill: 5 });
   });
   afterEach(async () => {
-    Math.random = originalRandom;
     clients.splice(0).forEach(client => client.close());
-    await fake.stop();
+    await server.stop();
   });
   after(() => Object.assign(times, originalTimes));
 }
 
 export function connect(options: Partial<ClientOptions> = {}): Client {
-  const client = createClient({ url: fake.apiUrl, site: 'customers', clientId: 'portaqor', ...options });
+  const client = createClient({ url: server.apiUrl, site: 'customers', clientId: 'portaqor', ...options });
   clients.push(client);
   return client;
+}
+
+/** Asks who is signed in and sends nothing else. */
+export async function signIn(client: Client): Promise<void> {
+  await client.tabStore('nothing', () => ({ getItem: () => null, setItem() {}, removeItem() {} })).get();
 }
 
 /** Waits until the condition holds, at most three seconds. */

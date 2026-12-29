@@ -118,7 +118,7 @@ public sealed class BaselineTests : IAsyncLifetime
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(true, true, true)]
-    public async Task A_child_with_roles_of_its_own_needs_one_role_of_each_level(bool hasParent, bool hasChild, bool isAllowed)
+    public async Task Only_strict_sites_need_a_role_of_each_level(bool hasParent, bool hasChild, bool strictAllows)
     {
         Guid above = _site.Role("Above"), below = _site.Role("Below");
         var parent = _site.Permission("parent", "account", Scope.Account, Rights.Read, [above], "account_parent_account");
@@ -127,17 +127,25 @@ public sealed class BaselineTests : IAsyncLifetime
         if (hasParent) _site.Assign(_ada, above);
         if (hasChild) _site.Assign(_ada, below);
 
-        Assert.Equal(isAllowed, await _world.MayAsync(Privilege.Read, _ada, _foreign));
-        Assert.Equal(isAllowed ? [_foreign] : [], (await _world.ListAsync(_ada))!);
+        Assert.Equal(hasParent, await _world.MayAsync(Privilege.Read, _ada, _foreign));
+        Assert.Equal(hasParent ? [_foreign] : [], (await _world.ListAsync(_ada))!);
+
+        await using var strict = await AccessWorld.StartAsync(like: _world, settings: new() { ["Portaqor:Sites:customers:RequireChildPermissionRoles"] = "true" });
+        Assert.Equal(strictAllows, await strict.MayAsync(Privilege.Read, _ada, _foreign));
+        Assert.Equal(strictAllows ? [_foreign] : [], (await strict.ListAsync(_ada))!);
     }
 
     /// <summary>Three levels. Each one is broken in turn, and the rows of everybody else must never appear instead.</summary>
-    [Fact]
-    public async Task A_chain_counts_only_when_every_level_is_active_and_of_a_role_of_the_contact()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_root_role_reaches_the_leaf_only_while_every_level_is_active(bool staleChildRoles)
     {
         var root = _site.Permission("root", "account", Scope.Contact, Rights.Read, [_role], "account_primary_contact");
-        var middle = _site.Permission("middle", "smp_case", Scope.Parent, Rights.Read, [], "smp_account_smp_case", root);
-        var leaf = _site.Permission("leaf", "smp_task", Scope.Parent, Rights.Read | Rights.Write, [], "smp_case_smp_task", middle);
+        Guid[] middleRoles = staleChildRoles ? [_site.Role("Old middle role")] : [];
+        Guid[] leafRoles = staleChildRoles ? [_site.Role("Old leaf role")] : [];
+        var middle = _site.Permission("middle", "smp_case", Scope.Parent, Rights.Read, middleRoles, "smp_account_smp_case", root);
+        var leaf = _site.Permission("leaf", "smp_task", Scope.Parent, Rights.Read | Rights.Write, leafRoles, "smp_case_smp_task", middle);
         _d.Update("account", _north, new { primarycontactid = _ada });
         var task = _d.Add("smp_task", new { smp_name = "mine", smp_caseid = _mine });
         _d.Add("smp_task", new { smp_name = "foreign", smp_caseid = _foreign });
@@ -197,7 +205,7 @@ public sealed class BaselineTests : IAsyncLifetime
             Assert.Equal(reads ? [mine] : [], await _world.ListAsync(_ada, table: table) ?? []);
         }
 
-        Assert.DoesNotContain(_world.Get<Notices>().Current, notice => notice.Text.Contains("grants nothing", StringComparison.Ordinal));
+        Assert.DoesNotContain(_world.Get<Notices>().Current.Concat(_world.Get<Notices>().Unused), notice => notice.Text.Contains("grants nothing", StringComparison.Ordinal));
     }
 
     /// <summary>The other scopes of a parent without a right of its own: they still decide which rows are reached.</summary>
@@ -260,7 +268,8 @@ public sealed class BaselineTests : IAsyncLifetime
         _site.Permission("cases", "smp_case", Scope.Parent, Rights.Read, [], "smp_account_smp_case", parent);
 
         Assert.True(await _world.MayAsync(Privilege.Read, _ada, _foreign));
-        Assert.Contains(_world.Get<Notices>().Current, notice => notice.Source == "permissions/customers"
+        // This world has no registration, so none uses the table.
+        Assert.Contains(_world.Get<Notices>().Unused, notice => notice.Source == "permissions/customers"
             && notice.Text.Contains("'accounts'", StringComparison.Ordinal) && notice.Text.Contains("child permissions", StringComparison.Ordinal));
     }
 
@@ -385,7 +394,7 @@ public sealed class BaselineTests : IAsyncLifetime
         _site.Permission("own", "smp_step", Scope.Contact, Rights.Read, [_site.AuthenticatedUsers], "smp_contact_smp_task");
 
         Assert.Empty((await _world.CheckAsync()).Errors);
-        var notices = _world.Get<Notices>().Current.Where(notice => notice.Text.Contains("opens every row", StringComparison.Ordinal)).Select(notice => notice.Text).ToList();
+        var notices = _world.Get<Notices>().Unused.Where(notice => notice.Text.Contains("opens every row", StringComparison.Ordinal)).Select(notice => notice.Text).ToList();
         Assert.Equal(2, notices.Count);
         Assert.Contains(notices, text => text.Contains("'for visitors'", StringComparison.Ordinal) && text.Contains("not signed in", StringComparison.Ordinal));
         Assert.Contains(notices, text => text.Contains("'for everybody'", StringComparison.Ordinal) && text.Contains("everybody who is signed in", StringComparison.Ordinal));

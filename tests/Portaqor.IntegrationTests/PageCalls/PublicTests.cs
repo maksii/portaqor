@@ -43,11 +43,21 @@ public sealed class PublicTests(PostgresFixture postgres)
     /// <summary>Asks a provider by POST, and each code of it counts once.</summary>
     public sealed class Captcha(Counts counts) : IBotCheck
     {
-        public async Task<bool> PassesAsync(string answer, AccessQuestion question, CancellationToken cancellationToken)
+        public Task<bool> PassesAsync(string answer, AccessQuestion question, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref counts.BotChecks);
+            // Code that never awaits, and code that is wrong.
+            if (answer == "blocks") Thread.Sleep(2000);
+            return answer == "nothing" ? null! : AskAsync(answer, question, cancellationToken);
+        }
+
+        private static async Task<bool> AskAsync(string answer, AccessQuestion question, CancellationToken cancellationToken)
+        {
             if (answer == "breaks") throw new InvalidOperationException("The provider is down.");
             if (answer == "hangs") await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            if (answer == "late") throw new TimeoutException();
+            if (answer == "away") throw new PortaqorException(ErrorCode.Unavailable, "The provider is down.") { RetryAfter = TimeSpan.FromSeconds(3) };
+            if (answer == "busy") throw new PortaqorException(ErrorCode.Limited, "The provider is busy.");
             using var client = question.Service("captcha");
             using var response = await client.PostAsJsonAsync("verify", new { answer }, cancellationToken);
             return (await response.Content.ReadFromJsonAsync<JsonObject>(cancellationToken))!["success"]!.GetValue<bool>();
@@ -155,13 +165,25 @@ public sealed class PublicTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task A_bot_check_that_hangs_is_not_passed()
+    public async Task A_bot_check_without_an_answer_lets_nobody_in_and_is_no_refusal()
     {
         var (world, provider) = await StartAsync(settings: new() { ["Portaqor:Limits:Evaluator"] = "00:00:00.300" });
         await using var _ = world;
         await using var __ = provider;
+        var key = NewKey();
 
-        Assert.Equal("403 denied", (await world.RunAsync(null, "request", new Lookup("CAS-1", "1011AB", "hangs"))).Outcome);
+        foreach (var answer in new[] { "hangs", "blocks", "late", "away", "busy" })
+        {
+            var refused = await world.RunAsync(null, "request", new Lookup("CAS-1", "1011AB", answer), key);
+            Assert.Equal((answer, "503 unavailable"), (answer, refused.Outcome));
+            // With it the client would send the same code again, and one that works once can be used up.
+            Assert.Null(refused.RetryAfter);
+        }
+
+        Assert.Equal("403 denied", (await world.RunAsync(null, "request", new Lookup("CAS-1", "1011AB", "nothing"), key)).Outcome);
+        Assert.Equal((0, 0), (_counts.Rules, _counts.Runs));
+        // Nothing has happened, so a new code passes with the same key.
+        Assert.Equal("200", (await world.RunAsync(null, "request", new Lookup("CAS-1", "1011AB", "good-later"), key)).Outcome);
     }
 
     [Fact]

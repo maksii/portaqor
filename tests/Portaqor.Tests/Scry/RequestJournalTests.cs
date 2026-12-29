@@ -35,11 +35,36 @@ public sealed class RequestJournalTests : IDisposable
         (_site, _operation) = (model.Sites.Sites[0], model.Registrations.Operations["case.close"]);
         var redactor = new Redactor(model.Settings);
         _loggers = LoggerFactory.Create(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(_logs).AddProvider(new LogCapture(_queue, _time)));
-        _journal = new RequestJournal(_queue, redactor, _time, _loggers.CreateLogger<RequestJournal>());
-        _factory = new CallFactory(null!, null!, null!, null!, null!, new LogSwitches(_time), null!, _time, _loggers, redactor);
+        _journal = new RequestJournal(_queue, redactor, _time, _loggers.CreateLogger<RequestJournal>(), model.Settings);
+        _factory = new CallFactory(null!, null!, null!, null!, null!, new LogSwitches(_time, model.Settings), null!, _time, _loggers, redactor);
     }
 
     public void Dispose() => _loggers.Dispose();
+
+    [Fact]
+    public void Recording_success_does_not_grow_a_buffer_for_every_few_log_fields()
+    {
+        var settings = TestModel.Create().Require().Settings;
+        var redactor = new Redactor(settings);
+        using var factory = LoggerFactory.Create(logging => logging.AddProvider(new LogCapture(_queue, _time)));
+        var logger = new RedactedLogger<RequestJournal>(factory, redactor);
+        var journal = new RequestJournal(_queue, redactor, _time, logger, settings);
+        var call = Create();
+        using var scope = logger.BeginScope(call.LogScope);
+        for (var i = 0; i < 100; i++) journal.Completed(call, 200, null, null);
+
+        const int count = 2_000;
+        var start = Stopwatch.GetTimestamp();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < count; i++) journal.Completed(call, 200, null, null);
+        var bytes = (GC.GetAllocatedBytesForCurrentThread() - before) / count;
+        var elapsed = Stopwatch.GetElapsedTime(start);
+        var result = $"{bytes:N0} bytes per completion, {elapsed.TotalMilliseconds:N1} ms for {count} calls";
+        TestContext.Current.TestOutputHelper?.WriteLine(result);
+
+        Assert.Contains("ended: succeeded 200", call.LogScope.Release().Last().Message, StringComparison.Ordinal);
+        Assert.True(bytes < 2_000, result);
+    }
 
     [Fact]
     public void A_failed_request_is_stored_with_everything_that_was_logged_during_it()
@@ -68,6 +93,18 @@ public sealed class RequestJournalTests : IDisposable
         Assert.Equal("afterwards", entries[^1].Message);
         Assert.All(entries, entry => Assert.Equal(call.Reference, entry.Origin.Reference));
         Assert.Contains("Password=[removed]", entries[2].Exception!.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Every_record_that_a_page_loses_is_told_once_a_minute()
+    {
+        var call = Create();
+        var (first, second) = (new RowReference("smp_order", Guid.NewGuid()), new RowReference("smp_order", Guid.NewGuid()));
+        for (var round = 0; round < 2; round++)
+            foreach (var record in new[] { first, second }) _journal.StreamLost(call, ErrorCode.Denied, record, "The scope 'order' ended on an open page: No row with this ID fits the rules.");
+
+        Assert.Equal([first, second], new[] { Problem(), Problem() }.Select(problem => problem.Record!.Value));
+        Assert.False(_queue.Problems.TryRead(out _));
     }
 
     [Fact]
@@ -203,6 +240,33 @@ public sealed class RequestJournalTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("portaqor.call.duration")]
+    [InlineData("portaqor.call.time")]
+    public void A_listener_can_collect_either_call_measurement_on_its_own(string instrument)
+    {
+        using var measured = new Measurements(instrument);
+        var call = Create("operation independent");
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+
+        _journal.Completed(call, 200, null, null);
+
+        Assert.Equal(0.01, Assert.Single(measured.Of(instrument, "work", call.Name)).Value, 6);
+    }
+
+    [Fact]
+    public void A_span_keeps_each_timing_without_a_metrics_listener()
+    {
+        using var span = new Activity("trace only").Start();
+        var call = Create();
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+
+        _journal.Completed(call, 200, null, null);
+
+        Assert.Equal(10d, span.GetTagItem("portaqor.time.code"));
+        Assert.Equal(0d, span.GetTagItem("portaqor.time.database"));
+    }
+
     [Fact]
     public void Telemetry_has_no_contact_and_no_name_from_outside()
     {
@@ -276,6 +340,27 @@ public sealed class RequestJournalTests : IDisposable
 
         var end = Assert.Single(_logs.Entries);
         Assert.Equal((LogLevel.Warning, false), (end.Level, end.Exception is not null));
+    }
+
+    [Fact]
+    public void Privacy_controls_keep_counts_and_codes_without_details_or_networks()
+    {
+        var settings = TestModel.Create(changes: [("Portaqor:Diagnostics:OmitNetwork", "true"), ("Portaqor:Diagnostics:OmitReasons", "true")]).Require().Settings;
+        var journal = new RequestJournal(_queue, new Redactor(settings), _time, _loggers.CreateLogger<RequestJournal>(), settings);
+        journal.Completed(Create(), 500, "failed", new PortaqorException(ErrorCode.Failed, "private"));
+        var failure = Problem();
+        Assert.Equal("failed", failure.Code);
+        Assert.Null(failure.Reason);
+        journal.StreamLost(Create(), ErrorCode.Denied, null, "private");
+        Assert.Null(Problem().Reason);
+        journal.Refused(_site, "ABCD-EFGH", RefusalReason.Token, "private", IPAddress.Parse("192.0.2.77"));
+        Assert.Equal("Token", Assert.Single(_queue.TakeRefusals()).Key.Reason);
+        Assert.Equal("-", _logs.Entries[^1].State["Network"]);
+        Assert.All(_logs.Entries, entry =>
+        {
+            Assert.Null(entry.Exception);
+            Assert.DoesNotContain("private", entry.Message, StringComparison.Ordinal);
+        });
     }
 
     [Fact]
@@ -428,15 +513,37 @@ public sealed class RequestJournalTests : IDisposable
 
     private sealed class Run : IJobRun
     {
+        public JobStop Stop => JobStop.None;
+
+        public DateTimeOffset CreatedAt => DateTimeOffset.UnixEpoch;
+
         public JobLease Lease { get; } = new(Guid.CreateVersion7(), 1, Guid.NewGuid());
 
         public Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<TValue> StartOnceAsync<TValue>(
+            string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
+            Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<TValue> PollAsync<TValue>(
+            string name, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> probe, Backoff every, TimeSpan deadline, TValue none, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task DisallowCancelAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task ReleaseFileAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Guid StepId(string name) => throw new NotSupportedException();
 
         public void BeginPart(string key) => throw new NotSupportedException();
 
         public Task ReportAsync(JobProgress progress, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+        public Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+
+        public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+
+        public Task DelayAsync(TimeSpan delay, string? key, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures) => throw new NotSupportedException();
     }

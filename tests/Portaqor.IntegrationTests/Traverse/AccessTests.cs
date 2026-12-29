@@ -38,6 +38,36 @@ public sealed class AccessTests(PostgresFixture postgres)
     private static async Task<string> AskAllAsync(JobInstance instance, CallState call, Guid job, string input) =>
         $"{await AskAsync(instance, call, job, JobAction.Watch)} {await AskAsync(instance, call, job, JobAction.Cancel)} {await AskAsync(instance, call, job, JobAction.Input, input)}";
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_schedule_must_pass_the_start_rule_once_before_the_handler_runs(bool allowed)
+    {
+        var starts = 0;
+        var runs = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            p.Job<Note, Answer>("report").WithoutRecord("test").Allow(Rule.Systems()).AllowStart(Rule.Custom<Evaluator>())
+                .Handle(async (context, _, stop) =>
+                {
+                    runs++;
+                    await context.DelayAsync(TimeSpan.FromMilliseconds(100), stop);
+                    return new Answer("done");
+                });
+            p.Schedule("annual", "0 0 1 1 *", "UTC").OnSites("customers").Starts("report", new Note("annual"));
+        });
+        lab.Access.Custom = _ => ++starts == 1 && allowed;
+        var instance = await lab.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        var work = instance.Units.Begin();
+        var id = ((IJobControl)instance.Services.GetService(typeof(IJobControl))!).RunSchedule(work, "annual");
+        await work.CommitAsync(JobLab.Token);
+        await Eventually.PassesAsync(async () => Assert.True(await lab.ScalarAsync<bool>("SELECT finished_at IS NOT NULL FROM portaqor.job WHERE id = $1", id)));
+        Assert.Equal(allowed ? "succeeded" : "denied", await lab.StateAsync(id));
+        Assert.Equal(allowed ? 2 : 0, runs);
+        Assert.Equal(1, starts);
+    }
+
     [Fact]
     public async Task Watching_cancelling_and_answering_have_rules_of_their_own()
     {
@@ -91,6 +121,49 @@ public sealed class AccessTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_watch_and_cancel_rules_read_each_input_once_but_get_their_own_copies()
+    {
+        const int count = 10;
+        const int size = 48 * 1024;
+        var owner = Rule.All(Rule.Owner(), Rule.Custom<Evaluator>());
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("own").WithoutRecord("test").Allow(Rule.Custom<Evaluator>())
+            .Watch(owner).Cancel(owner).Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        var starter = lab.Add();
+        var expected = new List<string>();
+        for (var i = 0; i < count; i++)
+        {
+            var text = new string((char)('a' + i), size);
+            await starter.StartJobAsync("own", new Note(text), Ada);
+            expected.Add(text);
+        }
+
+        var bytes = 0;
+        await using var counter = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer => Interlocked.Add(ref bytes, answer.Length),
+        };
+        var page = lab.Add(new JobInstanceOptions { Port = counter.Port });
+        var inputs = new ConcurrentQueue<Note>();
+        lab.Access.Custom = request =>
+        {
+            inputs.Enqueue(Assert.IsType<Note>(request.Input));
+            return true;
+        };
+        var access = Get<JobAccess>(page);
+        var views = await access.ListAsync(page.Call(Ada), default, TimeSpan.Zero, JobLab.Token);
+
+        Assert.Equal(count, views.Count);
+        Assert.All(views, view => Assert.True(view.CanCancel));
+        Assert.Equal(count * 4, inputs.Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.All(expected, text => Assert.Equal(4, inputs.Count(note => note.Text == text)));
+        TestContext.Current.TestOutputHelper!.WriteLine($"PostgreSQL sent {bytes} bytes for {count} jobs and {inputs.Count} evaluations.");
+        Assert.InRange(bytes, count * size, count * size * 3 / 2);
+
+        lab.Access.Custom = _ => false;
+        Assert.Empty(await access.ListAsync(page.Call(Ada), default, TimeSpan.Zero, JobLab.Token));
+    }
+
+    [Fact]
     public async Task A_job_belongs_to_its_site_and_is_shared_only_with_named_ones()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p =>
@@ -111,9 +184,9 @@ public sealed class AccessTests(PostgresFixture postgres)
         Assert.Equal("yes", await AskAsync(instance, instance.Call(Ben), shared, JobAction.Watch));
         Assert.Equal("Denied", await AskAsync(instance, instance.Call(Ben, "partners"), shared, JobAction.Watch));
 
-        Assert.Equal([shared, own], (await Get<JobAccess>(instance).ListAsync(instance.Call(Ada), TimeSpan.FromSeconds(30), JobLab.Token)).Select(job => job.Id));
-        Assert.Empty(await Get<JobAccess>(instance).ListAsync(instance.Call(Ben), TimeSpan.FromSeconds(30), JobLab.Token));
-        Assert.Empty(await Get<JobAccess>(instance).ListAsync(instance.Call(Ada, "staff"), TimeSpan.FromSeconds(30), JobLab.Token));
+        Assert.Equal([shared, own], (await Get<JobAccess>(instance).ListAsync(instance.Call(Ada), default, TimeSpan.FromSeconds(30), JobLab.Token)).Select(job => job.Id));
+        Assert.Empty(await Get<JobAccess>(instance).ListAsync(instance.Call(Ben), default, TimeSpan.FromSeconds(30), JobLab.Token));
+        Assert.Empty(await Get<JobAccess>(instance).ListAsync(instance.Call(Ada, "staff"), default, TimeSpan.FromSeconds(30), JobLab.Token));
     }
 
     [Fact]
@@ -463,7 +536,7 @@ public sealed class AccessTests(PostgresFixture postgres)
         Assert.Equal("Denied Denied Denied", await AskAllAsync(current, call, job, "go"));
         var access = Get<JobAccess>(current);
         if (visitor) await Assert.ThrowsAsync<PortaqorException>(() => access.RequireKeyAsync(call, job, JobLab.Token));
-        else Assert.Empty(await access.ListAsync(call, TimeSpan.Zero, JobLab.Token));
+        else Assert.Empty(await access.ListAsync(call, default, TimeSpan.Zero, JobLab.Token));
         Assert.Equal(ScopeAnswer.Refused, Assert.Single(await access.DecideManyAsync(call, [job], TimeSpan.Zero, JobLab.Token)).Answer);
         await current.StartAsync();
         await lab.WaitForAsync(job, "denied");
@@ -512,7 +585,7 @@ public sealed class AccessTests(PostgresFixture postgres)
         var call = current.Call(Ada);
         Assert.Equal("Denied Denied Denied", await AskAllAsync(current, call, id, "go"));
         var access = Get<JobAccess>(current);
-        Assert.Empty(await access.ListAsync(call, TimeSpan.Zero, JobLab.Token));
+        Assert.Empty(await access.ListAsync(call, default, TimeSpan.Zero, JobLab.Token));
         Assert.Equal(ScopeAnswer.Refused, Assert.Single(await access.DecideManyAsync(call, [id], TimeSpan.Zero, JobLab.Token)).Answer);
         await current.StartAsync();
         await lab.WaitForAsync(id, "denied");

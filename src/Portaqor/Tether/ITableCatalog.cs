@@ -12,6 +12,12 @@ internal interface ITableCatalog
     /// <see cref="ErrorCode.Unavailable"/> and is not remembered.
     /// </summary>
     ValueTask<TableInfo?> FindAsync(EnvironmentRuntime environment, string table, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads the tables that are not in memory yet, many with one request and several requests at once, so that the following <see cref="FindAsync"/>
+    /// have them. It reports no failure: whoever needs a table that could not be read asks for it again and hears why.
+    /// </summary>
+    Task WarmAsync(EnvironmentRuntime environment, IEnumerable<string> tables, CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
 /// <summary>One table. Immutable.</summary>
@@ -36,6 +42,9 @@ internal sealed record TableInfo
 
     /// <summary>A virtual table. Refused for writing.</summary>
     public required bool IsVirtual { get; init; }
+
+    /// <summary>An elastic table. It has no transactions, so a bulk message that is refused can have stored some of its rows.</summary>
+    public bool IsElastic { get; init; }
 
     /// <summary>An activity table. Such tables share the privileges of <c>activitypointer</c>.</summary>
     public bool IsActivity { get; init; }

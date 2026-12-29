@@ -24,18 +24,7 @@ internal sealed class Explainer(RuleReader rules, AccessFacts facts, BaselineCom
             Who(caller),
         };
         if (caller.Refusal is not null) return lines;
-        if (caller.Model is { } model)
-        {
-            lines.Add($"Web roles that count: {(caller.RoleNames.Count == 0 ? "none" : string.Join(", ", caller.RoleNames))}. Account of the contact: {(caller.Contact.ParentAccount is null ? "none" : "found")}.");
-            if (caller.IsEnhanced && data.Rule.Contains<BaselineRule>())
-            {
-                var (_, _, reason) = MappedUserDirectory.Find(model, caller.ContactId!.Value, caller.Contact);
-                lines.Add(reason is not null ? $"No mapped user: {reason}"
-                    : caller.ActsAsUser
-                        ? "The mapped user was found. The site acts as this user (ActAs: PortalUser): single rows, lists and writes are asked as this user, so Dataverse applies its privileges, record filters and column security, and the table permissions below must allow as well. A list that mixes the baseline with other rules, and events, are asked as the application with the record filters."
-                        : "The mapped user was found. The application asks (ActAs: Application): the table permissions below and the record filters that the portal stored for this user must both allow.");
-            }
-        }
+        if (caller.Model is { } model) ExplainRoles(lines, caller, model, data);
 
         var question = new RuleQuestion
         {
@@ -58,6 +47,19 @@ internal sealed class Explainer(RuleReader rules, AccessFacts facts, BaselineCom
         }
 
         return lines;
+    }
+
+    private static void ExplainRoles(List<string> lines, Caller caller, SiteModel model, DataRules data)
+    {
+        lines.Add($"Web roles that count: {(caller.RoleNames.Count == 0 ? "none" : string.Join(", ", caller.RoleNames))}. Account of the contact: {(caller.Contact.ParentAccount is null ? "none" : "found")}.");
+        if (caller.IsEnhanced && data.Rule.Contains<BaselineRule>())
+        {
+            var (_, _, reason) = MappedUserDirectory.Find(model, caller.ContactId!.Value, caller.Contact);
+            if (reason is not null) lines.Add($"No mapped user: {reason}");
+            else lines.Add(caller.ActsAsUser
+                ? "The mapped user was found. The site acts as this user (ActAs: PortalUser): single rows, lists and writes are asked as this user, so Dataverse applies its privileges, record filters and column security, and the table permissions below must allow as well. A list that mixes the baseline with other rules or requires more than Read, and events, are asked as the application with the record filters."
+                : "The mapped user was found. The application asks (ActAs: Application): the table permissions below and the record filters that the portal stored for this user must both allow.");
+        }
     }
 
     private static string Who(Caller caller) => caller.Call.Originator.Kind switch

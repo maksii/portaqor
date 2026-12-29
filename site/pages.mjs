@@ -38,6 +38,8 @@ export const sections = [
         'Queue work from a portal page, report progress and skip completed steps on retry.'),
       page('guides/live-updates', 'docs/guides/live-updates.md', 'Live updates', 'Live updates on Power Pages',
         'Notify open pages when a row changes and let each contact read the updated data with their own permissions.'),
+      page('guides/signalr', 'docs/guides/signalr.md', 'SignalR', 'SignalR for Power Pages live updates',
+        'Choose the default HTTP stream or connect over WebSockets with SignalR. Run the hub locally or connect your host to Azure SignalR Service.'),
       page('guides/presence', 'docs/guides/presence.md', 'Active pages and forms', 'Active pages and forms on Power Pages',
         'Count the contacts following a form, find active pages and limit access to viewer identities.'),
       page('guides/browser-integration', 'docs/guides/browser-integration.md', 'Browser integration', 'Browser integration for Power Pages and code apps',
@@ -97,14 +99,16 @@ export const sections = [
     text: 'Performance',
     pages: [
       page('performance', 'docs/performance.md', 'Performance', 'Backend performance measurements',
-        'See throughput, latency and concurrent live connections measured on Azure with a simulated Dataverse.'),
+        'Compare live Power Pages reads and SignalR delivery times with Azure capacity measurements using simulated Dataverse.'),
     ],
   },
   {
-    text: 'Local testing with Paqvilo',
+    text: 'Testing',
     pages: [
       page('testing/paqvilo', 'docs/guides/paqvilo.md', 'Testing with Paqvilo', 'Local testing with Paqvilo',
         'Set up a simulated portal and Dataverse and use them in your tests.'),
+      page('guides/testing', 'docs/guides/testing.md', 'Test your application', 'Test a Power Pages backend in .NET',
+        'Run operations, jobs and live updates against a fake portal and Dataverse in your own .NET tests.'),
     ],
   },
   {

@@ -9,7 +9,7 @@ internal sealed record ClaimedJob
     public const string Columns = """
         id, environment, site, job_type, job_version, originator_kind, contact_id, originator_name, attempt, failures, max_failures,
         deferrals, cancel_requested_at IS NOT NULL AS cancel_requested, reference, trace_id, record_table, record_id, file_id, context, input,
-        public_key_hash, resubmitted_from IS NOT NULL AS is_resubmission
+        public_key_hash, resubmitted_from IS NOT NULL AS is_resubmission, single_checked, created_at, lock_checked
         """;
 
     public required Guid Id { get; init; }
@@ -51,6 +51,15 @@ internal sealed record ClaimedJob
 
     public required bool IsResubmission { get; init; }
 
+    /// <summary>False: nobody has looked yet whether another job has its key of <c>OneAtATime</c>.</summary>
+    public required bool IsSingleChecked { get; init; }
+
+    /// <summary>The same for the lock of <c>Exclusive</c>.</summary>
+    public required bool IsLockChecked { get; init; }
+
+    /// <summary>When the job was stored, the same in every attempt.</summary>
+    public required DateTimeOffset CreatedAt { get; init; }
+
     public static ClaimedJob Read(NpgsqlDataReader reader) => new()
     {
         Id = reader.GetGuid(0),
@@ -72,5 +81,8 @@ internal sealed record ClaimedJob
         Input = reader.Get<byte[]>(19) ?? [],
         VisitorKeyHash = reader.Get<byte[]>(20),
         IsResubmission = reader.GetBoolean(21),
+        IsSingleChecked = reader.GetBoolean(22),
+        CreatedAt = reader.GetFieldValue<DateTimeOffset>(23),
+        IsLockChecked = reader.GetBoolean(24),
     };
 }

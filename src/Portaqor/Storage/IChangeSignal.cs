@@ -43,8 +43,13 @@ internal static class Hints
     public const string Cancel = "cancel:";
 
     /// <summary>
-    /// Followed by <c>contact/{environment}/{id}</c>, <c>site/{environment}/{site}</c> or <c>path/{environment}/{path}</c>: facts
-    /// for permission checks changed.
+    /// Followed by <c>contact/{environment}/{id}</c>, <c>site/{environment}/{site}</c>, <c>path/{environment}/{path}</c> or
+    /// <c>row/{environment}/{table}/{id}</c>. An empty row ID clears the whole table.
     /// </summary>
     public const string Access = "access:";
+
+    /// <summary>
+    /// Followed by <c>{environment}/{id}</c>: a column of a contact changed that is only for people. Without the ID, any contact can have changed.
+    /// </summary>
+    public const string Card = "card:";
 }

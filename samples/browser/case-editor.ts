@@ -9,6 +9,8 @@ interface Editor {
   edited(viewers: number): void;
   /** Hide private data until the next render. Keep any draft only in component memory. */
   paused?(): void;
+  /** Updates are interrupted, or work again. */
+  interrupted?(isInterrupted: boolean): void;
   refreshFailed(error: unknown): void;
   /** A refusal or session end must also discard any hidden draft. */
   unavailable(): void;
@@ -44,7 +46,7 @@ export function mountCase(client: Client, recordId: string, editor: Editor) {
       };
     },
     onMode(mode) {
-      if (mode !== 'paused') return;
+      if (mode !== 'paused') return editor.interrupted?.(mode === 'connecting');
       ready = false;
       if (editor.paused) editor.paused();
       else editor.unavailable();

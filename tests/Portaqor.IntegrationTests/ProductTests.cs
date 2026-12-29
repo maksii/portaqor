@@ -47,6 +47,15 @@ public sealed class ProductTests(PostgresFixture postgres)
 
         Assert.Equal((0, "Everything is in order."), Last(await good.RunAsync("check")));
 
+        // Everything answers, but every rule on table permissions refuses.
+        await using var other = await Product.BuildAsync(postgres, _ => { }, new()
+        {
+            Settings = new Dictionary<string, string?> { ["Portaqor:Sites:customers:PermissionModel"] = "Enhanced" },
+        });
+        var warned = await other.RunAsync("check");
+        Assert.Equal(0, warned.Code);
+        Assert.Contains("warning: main: The site 'customers': The baseline is refused: PermissionModel is Enhanced", warned.Output, StringComparison.Ordinal);
+
         var (code, output) = await wrong.RunAsync("check");
         Assert.Equal(1, code);
         Assert.Contains("error: The database has no schema for Portaqor.", output, StringComparison.Ordinal);

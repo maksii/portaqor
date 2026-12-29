@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using Portaqor.Configuration;
@@ -30,6 +32,9 @@ internal enum CallKind
     /// <summary>An attempt to send an outgoing webhook. No consumer code runs, so there is no context.</summary>
     Webhook,
 
+    /// <summary>An attempt of the work after the end of a job.</summary>
+    Ended,
+
     /// <summary>A live stream, event poll or notification request.</summary>
     Stream,
 }
@@ -44,20 +49,29 @@ internal enum CallKind
 /// </remarks>
 internal sealed class CallState
 {
+    private AuditLimits NoteLimits => Definition?.Notes ?? _factory.HandlerNotes;
+
+    public bool OmitResult { get; set; }
+
+    private const string CutMark = " [cut]";
+
     private readonly CallFactory _factory;
     private readonly AsyncLocal<UnitOfWork?> _current = new();
     private readonly List<string> _auditNotes = [];
-    private readonly Lazy<IJobs> _jobs;
-    private readonly Lazy<ILive> _live;
-    private readonly Lazy<ISharedState> _state;
-    private readonly Lazy<IAccessCache> _access;
-    private readonly Lazy<IWebhooks> _webhooks;
-    private readonly Lazy<IRecord> _record;
-    private readonly Lazy<IRecordList> _list;
-    private readonly Lazy<INewRecords> _newRecords;
-    private readonly Lazy<IReadOnlyList<SiteInfo>> _siteInfos;
+    private int _auditNotesLeftOut;
+    private Lazy<ConcurrentQueue<object>>? _answers;
+    private Lazy<IJobs>? _jobs;
+    private Lazy<ILive>? _live;
+    private Lazy<ISharedState>? _state;
+    private Lazy<IAccessCache>? _access;
+    private Lazy<IContacts>? _contacts;
+    private Lazy<IWebhooks>? _webhooks;
+    private Lazy<IRecord>? _record;
+    private Lazy<IRecordList>? _list;
+    private Lazy<INewRecords>? _newRecords;
+    private Lazy<IReadOnlyList<SiteInfo>>? _siteInfos;
     private volatile Decision? _decision;
-    private readonly Lazy<LogScope> _logScope;
+    private Lazy<LogScope>? _logScope;
 
     internal CallState(CallFactory factory, CallStart start)
         : this(factory, start, start.Timings ?? new CallTimings(factory.Time), new CallEffects(start.ReadOnly)) { }
@@ -68,16 +82,18 @@ internal sealed class CallState
         Start = start;
         Timings = timings;
         Effects = effects;
-        _jobs = new(() => factory.Jobs.Create(this));
-        _live = new(() => factory.Live.CreateLive(this));
-        _state = new(() => factory.Live.CreateState(this));
-        _access = new(() => factory.Access.Create(this));
-        _webhooks = new(() => factory.Outbound.CreateWebhooks(this));
-        _record = new(() => factory.Dataverse.CreateRecord(this, Row ?? throw Missing("record")));
-        _list = new(() => factory.Dataverse.CreateList(this));
-        _newRecords = new(() => factory.Dataverse.CreateNewRecords(this));
-        _siteInfos = new(() => [.. Sites.Select(site => site.Info)]);
-        _logScope = new(() => new LogScope(this));
+    }
+
+    // Authorization creates a separate context on each check. Most checks use none of the handler
+    // services. Publish the lazy holder before invoking its factory so parallel callers see the
+    // same instance or exception, even on their first access.
+    private T Service<T>(ref Lazy<T>? slot, Func<CallState, T> create) =>
+        (Volatile.Read(ref slot) ?? Install(ref slot, create)).Value;
+
+    private Lazy<T> Install<T>(ref Lazy<T>? slot, Func<CallState, T> create)
+    {
+        var candidate = new Lazy<T>(() => create(this));
+        return Interlocked.CompareExchange(ref slot, candidate, null) ?? candidate;
     }
 
     /// <summary>The sender left the service waiting for the body, or broke it off.</summary>
@@ -117,6 +133,15 @@ internal sealed class CallState
 
     /// <summary>The bound input. Null until it is read.</summary>
     public object? Input { get; set; }
+
+    /// <summary>Of an operation that holds its lock from <c>Exclusive</c>. A job that it starts with the same lock goes on with it.</summary>
+    public Guid? LockId { get; set; }
+
+    /// <summary>What a job got from its waits. With <see cref="Input"/>, all that people entered for this call.</summary>
+    public ConcurrentQueue<object> Answers => Service(ref _answers, static _ => new ConcurrentQueue<object>());
+
+    /// <summary><see cref="Input"/> and <see cref="Answers"/>. Empty when nothing could be bound.</summary>
+    public object[] Entered => Input is { } input ? [input, .. Answers] : [.. Answers];
 
     /// <summary>
     /// The newest decision about the call, from <see cref="Allow"/> or <see cref="Renew"/>. It can change while a handler runs, so read it
@@ -173,63 +198,96 @@ internal sealed class CallState
     /// <summary>The file that came with the call. Set by Files before the handler runs.</summary>
     public IncomingFile File
     {
-        get => field ?? throw Missing("file, because AcceptsFile is not registered");
-        set;
+        get => field ?? throw (Definition is JobDefinition { File: not null }
+            ? new InvalidOperationException($"{Name} has released its file. Keep what a later attempt needs in the result of a step.")
+            : Missing("file, because AcceptsFile is not registered"));
+        private set;
     }
 
-    public IReadOnlyList<SiteInfo> SiteInfos => _siteInfos.Value;
+    /// <summary>Null after a job has released its file.</summary>
+    public void SetFile(IncomingFile? file) => File = file!;
+
+    public IReadOnlyList<SiteInfo> SiteInfos => Service(ref _siteInfos, static call => [.. call.Sites.Select(site => site.Info)]);
 
     public ILogger Logger => _factory.HandlerLogger;
 
-    public IJobs Jobs => _jobs.Value;
+    public IJobs Jobs => Service(ref _jobs, static call => call._factory.Jobs.Create(call));
 
-    public ILive Live => _live.Value;
+    public ILive Live => Service(ref _live, static call => call._factory.Live.CreateLive(call));
 
-    public ISharedState State => _state.Value;
+    public ISharedState State => Service(ref _state, static call => call._factory.Live.CreateState(call));
 
-    public IAccessCache Access => _access.Value;
+    public IAccessCache Access => Service(ref _access, static call => call._factory.Access.Create(call));
 
-    public IWebhooks Webhooks => _webhooks.Value;
+    public IContacts Contacts => Service(ref _contacts, static call => call._factory.Access.CreateContacts(call));
 
-    public IRecord Record => _record.Value;
+    public IWebhooks Webhooks => Service(ref _webhooks, static call => call._factory.Outbound.CreateWebhooks(call));
 
-    public IRecordList List => _list.Value;
+    public IRecord Record => Service(ref _record, static call =>
+    {
+        var row = call.Row ?? throw call.Missing("record");
+        return call.SharesRecordCheck ? new SharedCheckRecord(row) : call._factory.Dataverse.CreateRecord(call, row);
+    });
 
-    public INewRecords NewRecords => _newRecords.Value;
+    public IRecordList List => Service(ref _list, static call => call._factory.Dataverse.CreateList(call));
 
-    /// <summary>What the handler added to the audit entry.</summary>
+    public INewRecords NewRecords => Service(ref _newRecords, static call => call._factory.Dataverse.CreateNewRecords(call));
+
+    /// <summary>What the handler added to the audit entry. A last line says how many notes were too many.</summary>
     public IReadOnlyList<string> AuditNotes
     {
         get
         {
-            lock (_auditNotes) return [.. _auditNotes];
+            lock (_auditNotes)
+            {
+                return _auditNotesLeftOut == 0 ? [.. _auditNotes]
+                    : [.. _auditNotes, string.Create(CultureInfo.InvariantCulture, $"[left out: {_auditNotesLeftOut} more, because an entry has at most {NoteLimits.Count} notes]")];
+            }
         }
     }
 
     public HttpClient CreateClient(string service) => _factory.Outbound.CreateClient(this, service);
 
+    private bool SharesRecordCheck => Definition is OperationDefinition { SharesRecordCheck: true };
+
     public IDataverse AsApplication(string reason)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
-        return _factory.Dataverse.CreateApplication(this, reason);
+        return SharesRecordCheck
+            ? new SharedCheckApplication(() => _factory.Dataverse.CreateApplication(this, reason))
+            : _factory.Dataverse.CreateApplication(this, reason);
     }
 
     /// <summary>Checks share the handler's effects and request budget, but can run before any access was granted.</summary>
     public void BeginDataverseEffect(string what)
     {
         if (IsCheck) throw new InvalidOperationException($"An access check can only read Dataverse. Move the {what} to the authorized handler.");
+        if (SharesRecordCheck) throw SharedCheckRecord.Refused();
         Effects.Begin(what);
     }
 
     public void AddAuditNote(string text)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        var limits = NoteLimits;
+        if (limits.Count == 0) return;
         lock (_auditNotes)
         {
-            if (_auditNotes.Count >= 20) return;
+            if (_auditNotes.Count >= limits.Count)
+            {
+                _auditNotesLeftOut++;
+                return;
+            }
+
             // After a cut the audit writer could no longer recognize a configured secret spanning the boundary.
             var clean = _factory.Redactor?.Redact(text) ?? text;
-            _auditNotes.Add(clean.Length > 500 ? clean[..(char.IsHighSurrogate(clean[499]) ? 499 : 500)] : clean);
+            if (clean.Length > limits.Characters)
+            {
+                var end = limits.Characters - CutMark.Length;
+                clean = clean[..(char.IsHighSurrogate(clean[end - 1]) ? end - 1 : end)] + CutMark;
+            }
+
+            _auditNotes.Add(clean);
         }
     }
 
@@ -278,11 +336,16 @@ internal sealed class CallState
             return;
         }
 
-        var own = _factory.Units.Begin(Lease);
-        // Outside a step everything is stored again when the handler runs again, so after a lost answer it can as well be sent again.
-        own.VerifyWith(static (_, _) => Task.FromResult(false));
-        add(own);
-        await CommitAsync(own, cancellationToken);
+        await CommitNowAsync(add, cancellationToken);
+    }
+
+    /// <summary>
+    /// Stores something at once, also inside an operation or step: what has to be known when that is interrupted. Adding it again must change nothing.
+    /// </summary>
+    public async Task SaveNowAsync(Action<UnitOfWork> add, CancellationToken cancellationToken)
+    {
+        await Gate.PassAsync(cancellationToken);
+        await CommitNowAsync(add, cancellationToken);
     }
 
     /// <summary>
@@ -305,6 +368,9 @@ internal sealed class CallState
         return await run();
     }
 
+    /// <summary>Where <see cref="SaveAsync"/> puts what is stored together. Null when everything is stored at once.</summary>
+    public UnitOfWork? CurrentWork => _current.Value;
+
     /// <summary>
     /// The call as rules and bot checks use it: every <see cref="AccessQuestion"/> and every request of Threshold gets this one. It shares
     /// input, scope, timings and effects. It has a gate of its own, because the answer that opens a held gate cannot wait at that gate, and
@@ -320,12 +386,21 @@ internal sealed class CallState
         : _factory.Create(Start with { Site = site, Sites = null, Timings = Timings, ReadOnly = true, Run = null });
 
     /// <summary>For the journal: also keeps what is logged during a request.</summary>
-    public LogScope LogScope => _logScope.Value;
+    public LogScope LogScope => Service(ref _logScope, static call => new LogScope(call));
 
     /// <summary>
     /// Adds environment, site, originator and reference to every log entry until it is disposed. The contact is an ID, never a name.
     /// </summary>
     public IDisposable? BeginLogScope() => _factory.HandlerLogger.BeginScope(LogScope);
+
+    private Task CommitNowAsync(Action<UnitOfWork> add, CancellationToken cancellationToken)
+    {
+        var own = _factory.Units.Begin(Lease);
+        // Outside a step everything is stored again when the handler runs again, so after a lost answer it can as well be sent again.
+        own.VerifyWith(static (_, _) => Task.FromResult(false));
+        add(own);
+        return CommitAsync(own, cancellationToken);
+    }
 
     private async Task CommitAsync(Func<Task> commit)
     {

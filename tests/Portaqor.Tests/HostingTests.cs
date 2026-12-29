@@ -20,6 +20,33 @@ public sealed class HostingTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData(true, HttpStatusCode.ServiceUnavailable)]
+    [InlineData(false, HttpStatusCode.OK)]
+    public async Task A_host_can_wait_for_every_environment_after_its_own_grace_period(bool requireAll, HttpStatusCode expected)
+    {
+        var settings = TestModel.Named();
+        settings["Portaqor:Startup:GracePeriod"] = "00:00:15";
+        settings["Portaqor:Startup:RequireAllEnvironments"] = requireAll.ToString();
+        var time = new FakeTimeProvider();
+        await using var app = Create([], services =>
+        {
+            services.AddSingleton<TimeProvider>(time);
+            services.AddSingleton<IEnvironmentCheck>(new EnvironmentCheck(30, (report, environment, _) =>
+            {
+                if (environment.Name == "other") report.Waiting("Dataverse does not answer.");
+                return Task.CompletedTask;
+            }));
+        }, settings);
+        await app.StartAsync(Token);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        time.Advance(TimeSpan.FromSeconds(15));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/started"));
+        Assert.Equal(expected, await GetAsync(app, "/health/ready"));
+        time.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(expected, await GetAsync(app, "/health/ready"));
+    }
+
     [Fact]
     public async Task The_host_is_alive_and_ready_after_its_checks()
     {
@@ -27,6 +54,26 @@ public sealed class HostingTests
         await app.StartAsync(Token);
 
         Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/live"));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Before_taking_calls_an_instance_with_end_work_must_announce_its_job_types(bool notify)
+    {
+        await using var app = Create([], _ => { }, register: p =>
+        {
+            var job = p.Job<None, None>("report").WithoutRecord("Report for one contact.").Allow(Rule.SignedIn());
+            if (notify) job.NotifyStarter();
+            else job.OnEnded((_, _, _) => Task.CompletedTask);
+            job.Handle((_, _, _) => Task.FromResult(None.Value));
+        });
+        await app.StartAsync(Token);
+
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/started"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        app.Services.GetRequiredService<Instance>().SetAnnounced();
         Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
     }
 
@@ -87,8 +134,63 @@ public sealed class HostingTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
         time.Advance(TimeSpan.FromSeconds(59));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/started"));
+        // It is named from the beginning, but a start that is still going on is no outage.
+        Assert.Equal((HttpStatusCode.OK, """{"checks.other":"waiting"}"""), await DependenciesAsync(app));
         time.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/started"));
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, """{"checks.other":"waiting"}"""), await DependenciesAsync(app));
+    }
+
+    [Fact]
+    public async Task An_instance_without_a_checked_environment_is_never_ready_and_says_so()
+    {
+        var (time, logs, works) = (new FakeTimeProvider(), new Lines(), false);
+        await using var app = Create([], services =>
+        {
+            services.AddSingleton<TimeProvider>(time);
+            services.AddLogging(logging => logging.AddProvider(logs));
+            services.AddSingleton<IDependencyHealth>(new Dependency("dataverse", () => true));
+            services.AddSingleton<IEnvironmentCheck>(new EnvironmentCheck(30, (report, _, _) =>
+            {
+                if (!Volatile.Read(ref works)) report.Waiting("The check did not end in time.");
+                return Task.CompletedTask;
+            }));
+        });
+        await app.StartAsync(Token);
+        Assert.Equal((HttpStatusCode.OK, """{"checks":"waiting","dataverse":"available"}"""), await DependenciesAsync(app));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/started"));
+        for (var i = 0; i < 40; i++)
+        {
+            time.Advance(TimeSpan.FromSeconds(5));
+            await Task.Delay(5, Token);
+        }
+
+        // Every call would get 503, so an instance that took calls would only take the place of one that serves.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, """{"checks":"waiting","dataverse":"available"}"""), await DependenciesAsync(app));
+        // A container and the proxy that waits for it do not depend on Dataverse, so pages hear that they should try again.
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/started"));
+        // The notice is logged once, and each further round leaves its own line.
+        var rounds = logs.All.Where(line => line.StartsWith("Startup checks are still open", StringComparison.Ordinal)).ToList();
+        Assert.True(rounds.Count >= 3, $"{rounds.Count} rounds");
+        Assert.All(rounds, round => Assert.Contains("The check did not end in time.", round, StringComparison.Ordinal));
+
+        Volatile.Write(ref works, true);
+        await WaitAsync(() =>
+        {
+            time.Advance(TimeSpan.FromSeconds(5));
+            return app.Services.GetRequiredService<StartupState>().IsAllChecked;
+        });
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+        Assert.Equal((HttpStatusCode.OK, """{"dataverse":"available"}"""), await DependenciesAsync(app));
+    }
+
+    private static async Task<(HttpStatusCode, string)> DependenciesAsync(WebApplication app)
+    {
+        using var response = await app.GetTestClient().GetAsync(new Uri("/health/dependencies", UriKind.Relative), Token);
+        return (response.StatusCode, await response.Content.ReadAsStringAsync(Token));
     }
 
     [Fact]
@@ -151,6 +253,7 @@ public sealed class HostingTests
 
         Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/live"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/started"));
     }
 
     [Fact]
@@ -325,13 +428,150 @@ public sealed class HostingTests
         Assert.Contains("error: Dataverse does not answer.", output.ToString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task The_contract_needs_only_browser_registrations_even_when_runtime_services_are_missing()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Portaqor:Disabled:0"] = "unused" });
+        builder.AddPortaqor(p =>
+        {
+            p.Service("erp", ServiceSignIn.FromSettings());
+            p.Caller("importer", CallerSignIn.ApiKey("X-Key")).Event<None>("changed").EventIdHeader("X-Id").Handle((_, _, _) => Task.CompletedTask);
+            p.Operation<None, None>("list").WithoutRecord("test").OnSites("orders").Allow(Rule.SignedIn()).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Operation<None, None>("unused").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Files("notes", "account").Can(FileActions.List).Allow(Rule.Baseline()).Notes(Rule.Baseline());
+        });
+        await using var app = builder.Build();
+        app.MapPortaqor();
+        var model = app.Services.GetRequiredService<PortaqorModel>();
+        Assert.Throws<PortaqorStartupException>(model.Require);
+        var file = Path.GetTempFileName();
+        try
+        {
+            Assert.Equal(0, await app.RunPortaqorAsync(["contract", "--site", "orders", "--out", file]));
+            var text = await File.ReadAllTextAsync(file, Token);
+            Assert.Contains("'list':", text, StringComparison.Ordinal);
+            Assert.Contains("'notes.list':", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("'unused'", text, StringComparison.Ordinal);
+            Assert.Throws<PortaqorStartupException>(model.Require);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public async Task The_offline_contract_does_not_ignore_a_bad_switch_or_browser_registration()
+    {
+        foreach (var badSwitch in new[] { true, false })
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.Configuration.Sources.Clear();
+            if (badSwitch) builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Portaqor:Disabled:0"] = "lisst" });
+            builder.AddPortaqor(p =>
+            {
+                var operation = p.Operation<None, None>("list").WithoutRecord("test");
+                if (badSwitch) operation.Allow(Rule.SignedIn());
+                operation.Handle((_, _, _) => Task.FromResult(None.Value));
+            });
+            await using var app = builder.Build();
+            app.MapPortaqor();
+            var file = Path.GetTempFileName();
+            try
+            {
+                await File.WriteAllTextAsync(file, "previous contract", Token);
+                Assert.Equal(1, await app.RunPortaqorAsync(["contract", "--out", file]));
+                Assert.Equal("previous contract", await File.ReadAllTextAsync(file, Token));
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_host_can_set_the_timeout_of_its_own_check()
+    {
+        await using var app = Create([], _ => { }, register: p => p.StartCheck<SlowCheck>(TimeSpan.FromSeconds(1)));
+        using var output = new StringWriter();
+        Assert.Equal(1, await CommandLine.RunAsync(app.Services.GetServices<IPortaqorCommand>(), "check", [], output, output, Token));
+        Assert.Contains("SlowCheck did not finish within 1 second.", output.ToString(), StringComparison.Ordinal);
+    }
+
+    private sealed class SlowCheck : IStartCheck
+    {
+        public Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken) => Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+    }
+
+    [Fact]
+    public async Task A_check_of_the_host_stops_the_start_and_shows_in_the_command()
+    {
+        await using var app = CreateWithOwnCheck(report =>
+        {
+            report.Error("Orders:Folder is required.");
+            report.Warning("Orders:Copies is 0.");
+        });
+        using var output = new StringWriter();
+
+        Assert.Equal(1, await CommandLine.RunAsync(app.Services.GetServices<IPortaqorCommand>(), "check", [], output, output, Token));
+        Assert.Contains("error: OwnCheck: Orders:Folder is required.", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("warning: OwnCheck: Orders:Copies is 0.", output.ToString(), StringComparison.Ordinal);
+        var error = await Assert.ThrowsAsync<PortaqorStartupException>(() => app.StartAsync(Token));
+        // Registered twice, it still runs once.
+        Assert.Equal("OwnCheck: Orders:Folder is required.", Assert.Single(error.Problems));
+    }
+
+    [Fact]
+    public async Task While_a_check_of_the_host_waits_the_service_is_not_ready()
+    {
+        var works = false;
+        await using var app = CreateWithOwnCheck(report =>
+        {
+            if (!Volatile.Read(ref works)) report.Waiting("The archive does not answer.");
+        });
+        await app.StartAsync(Token);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        Assert.Equal(("startup/OwnCheck", "OwnCheck: The archive does not answer."), Assert.Single(app.Services.GetRequiredService<Notices>().Current));
+        Volatile.Write(ref works, true);
+        await WaitAsync(() => app.Services.GetRequiredService<StartupState>().IsReady);
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+    }
+
+    private static WebApplication CreateWithOwnCheck(Action<StartCheckReport> run) => Create([], services =>
+    {
+        services.AddScoped<ScopedPart>();
+        services.AddSingleton(run);
+    }, register: p => p.StartCheck<OwnCheck>().StartCheck<OwnCheck>());
+
+    /// <summary>Only a scope can make it.</summary>
+    private sealed class ScopedPart;
+
+    private sealed class OwnCheck(Action<StartCheckReport> run, ScopedPart part) : IStartCheck
+    {
+        public Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken)
+        {
+            Assert.NotNull(part);
+            run(report);
+            return Task.CompletedTask;
+        }
+    }
+
     private static WebApplication Create(params IStartupCheck[] checks) => Create(checks, _ => { });
 
-    private static WebApplication Create(IStartupCheck[] checks, Action<IServiceCollection> add, Dictionary<string, string?>? settings = null)
+    private static WebApplication Create(IStartupCheck[] checks, Action<IServiceCollection> add, Dictionary<string, string?>? settings = null, Action<PortaqorBuilder>? register = null)
     {
         var builder = Builder(settings);
-        builder.AddPortaqor(p => p.DataverseToken((_, _) => throw new InvalidOperationException()));
+        builder.AddPortaqor(p =>
+        {
+            p.DataverseToken((_, _) => throw new InvalidOperationException());
+            register?.Invoke(p);
+        });
         foreach (var service in builder.Services.Where(service => IsOfModule(service)).ToList()) builder.Services.Remove(service);
+        builder.Services.AddHostedService<Reader>();
         foreach (var check in checks) builder.Services.AddSingleton(check);
         add(builder.Services);
         var app = builder.Build();
@@ -343,9 +583,17 @@ public sealed class HostingTests
     /// These tests are about the host, so the checks, routes and background work of the modules stay out.
     /// </summary>
     private static bool IsOfModule(ServiceDescriptor service) =>
-        service.ServiceType == typeof(IStartupCheck) || service.ServiceType == typeof(IEnvironmentCheck) || service.ServiceType == typeof(IEndpointModule) || service.ServiceType == typeof(IDependencyHealth)
+        (service.ServiceType == typeof(IStartupCheck) && service.ImplementationFactory is null) || service.ServiceType == typeof(IEnvironmentCheck) || service.ServiceType == typeof(IEndpointModule) || service.ServiceType == typeof(IDependencyHealth)
         || (service.ServiceType == typeof(IHostedService) && service.ImplementationType?.Namespace is { } name
             && name.StartsWith("Portaqor.", StringComparison.Ordinal));
+
+    /// <summary>Give the API a first position without asking PostgreSQL.</summary>
+    private sealed class Reader(Portaqor.Echo.LiveStreams streams) : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => streams.RestartAsync("test", default, cancellationToken);
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
 
     private static WebApplicationBuilder Builder(Dictionary<string, string?>? settings = null)
     {
@@ -386,6 +634,22 @@ public sealed class HostingTests
         public int Order => order;
 
         public Task CheckAsync(StartupReport report, EnvironmentRuntime environment, CancellationToken cancellationToken) => run(report, environment, cancellationToken);
+    }
+
+    /// <summary>Every logged message.</summary>
+    private sealed class Lines : ILoggerProvider, ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> All { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => All.Enqueue(formatter(state, exception));
+
+        public void Dispose() { }
     }
 
     private sealed class Dependency(string name, Func<bool> ask) : IDependencyHealth

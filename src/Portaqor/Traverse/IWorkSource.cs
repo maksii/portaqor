@@ -27,6 +27,14 @@ internal sealed record WorkType
     /// <summary>Sets <see cref="CallState.Definition"/>. Only for a consumer's job.</summary>
     public Definitions.JobDefinition? Definition { get; init; }
 
+    public Definitions.OutageSchedule Outage { get; init; } = Definitions.OutageSchedule.Default;
+
+    /// <summary>Override the trigger's default only on the first claim of work after an end.</summary>
+    public int? EndAttempts { get; init; }
+
+    /// <summary>For event work, which has no job registration.</summary>
+    public FailureDisclosure FailureDisclosure { get; init; }
+
     /// <summary>Running at once for each site. Null: no limit of its own.</summary>
     public int? AtMostPerSite { get; init; }
 
@@ -38,13 +46,17 @@ internal sealed record WorkType
     /// <summary>
     /// Waiting times between attempts, before the random part of <see cref="Jitter"/>. The last one repeats. Default: 10 s, 30 s, 2 min, 10 min.
     /// </summary>
-    public IReadOnlyList<TimeSpan> Delays { get; init; } =
+    public IReadOnlyList<TimeSpan> Delays { get; init; } = DefaultDelays;
+
+    internal static IReadOnlyList<TimeSpan> DefaultDelays { get; } =
         [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(10)];
 
     /// <summary>
     /// Random part of each waiting time: 0.2 is 20% more or less. An outgoing webhook has none, because its last attempt must come before 72 hours.
     /// </summary>
-    public double Jitter { get; init; } = 0.2;
+    public double Jitter { get; init; } = DefaultJitter;
+
+    internal const double DefaultJitter = 0.2;
 
     /// <summary>
     /// Runs one attempt. The call has originator, sites, reference, information, event ID and run, inside its own DI scope and log
@@ -101,11 +113,35 @@ internal interface IJobRun
 
     int Attempt => Lease.Attempt;
 
+    /// <summary>When the job was stored.</summary>
+    DateTimeOffset CreatedAt { get; }
+
+    /// <summary>Why the handler is asked to stop.</summary>
+    JobStop Stop { get; }
+
     /// <summary>
     /// Returns the stored result when the step is complete. Otherwise it runs the code with a new unit of work
     /// (<see cref="CallState.InUnitOfWorkAsync"/>) and stores the result with it.
     /// </summary>
     Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken);
+
+    /// <summary>As <see cref="WorkContext"/> describes it. <c>confirm</c> says whether it found the work, and what.</summary>
+    Task<TValue> StartOnceAsync<TValue>(
+        string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
+        Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken);
+
+    /// <summary>As <see cref="JobContext"/> describes it. <c>none</c> is stored as the result when the deadline has passed.</summary>
+    Task<TValue> PollAsync<TValue>(
+        string name, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> probe, Backoff every, TimeSpan deadline, TValue none, CancellationToken cancellationToken);
+
+    /// <summary>As <see cref="JobContext.DisallowCancelAsync"/> describes it.</summary>
+    Task DisallowCancelAsync(CancellationToken cancellationToken);
+
+    /// <summary>As <see cref="JobContext.ReleaseFileAsync"/> describes it.</summary>
+    Task ReleaseFileAsync(CancellationToken cancellationToken);
+
+    /// <summary>The ID that <see cref="WorkContext.StepId"/> describes. It belongs to the current part, as the name of a step does.</summary>
+    Guid StepId(string name);
 
     /// <summary>
     /// Everything after this is another part of the work with step names of its own: steps are stored as <c>{key}/{name}</c>, also in
@@ -121,10 +157,23 @@ internal interface IJobRun
     /// Returns an input that is there. Otherwise it stores the wait, closes the gate of the call with a
     /// <see cref="JobSuspendedException"/> and throws it.
     /// </summary>
-    Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class;
+    /// <remarks><c>key</c>: Names the wait. Null: waits are told apart by their order.</remarks>
+    Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class;
+
+    /// <summary>As <see cref="WaitForAsync"/>. Null when the deadline of this wait has passed.</summary>
+    Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class;
+
+    /// <summary>Returns when this delay is over. Otherwise it queues the job for later and throws as <see cref="WaitForAsync"/> does.</summary>
+    Task DelayAsync(TimeSpan delay, string? key, CancellationToken cancellationToken);
 
     void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures);
 }
 
-/// <summary>Ends the attempt because the job waits. Whatever the handler does afterwards is ignored.</summary>
-internal sealed class JobSuspendedException() : Exception("The job waits for input. Let this exception pass.");
+/// <summary>
+/// Portaqor ends this attempt because the job is waiting. Let this exception pass through the handler.
+/// The job will resume in another attempt. The result of a handler that catches it is ignored.
+/// </summary>
+public sealed class JobSuspendedException : Exception
+{
+    internal JobSuspendedException() : base("The job waits. Let this exception pass.") { }
+}

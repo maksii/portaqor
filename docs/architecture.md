@@ -59,7 +59,7 @@ Set each portal's permission model to `Standard` or `Enhanced`. If the value dif
 Dataverse, Portaqor refuses baseline operations for that portal. Enhanced sites also require Power Pages
 record filters. See [who enforces each check](guides/permissions.md#the-permission-model).
 
-Portaqor caches roles and permissions for 60 seconds by default. The portal itself can take up to 15 minutes
+Portaqor [caches roles, permissions and positive record checks](guides/permissions.md#how-long-permissions-last) for 60 seconds by default. The portal itself can take up to 15 minutes
 to apply a change. Declare the columns each operation can use. Portaqor does not apply the portal's column
 permissions.
 
@@ -91,6 +91,10 @@ The [browser client](guides/live-updates.md) shares a stream among subscriptions
 changes, the page reads it again with the contact's permissions. A page can also tell other contacts
 following the same row that someone opened it, excluding every tab of the sender.
 
+The default connection uses HTTP streaming with a polling fallback. With [SignalR](guides/signalr.md),
+the browser opens a WebSocket to the host. The host can serve the hub locally or relay the connection to
+Azure SignalR Service. Both paths run the same subscription and event checks.
+
 A default maintenance broadcast reaches every authorized stream on the selected sites, including visitors following
 a job. Use only public information in these messages.
 
@@ -105,11 +109,11 @@ handle each notification for that contact on that site. If the tab disappears be
 another tab can claim it after the lease expires.
 
 [Presence](guides/presence.md) counts distinct signed-in contacts following an opted-in scope across
-instances. Give the editor its own scope so that seeing a case in a list does not count as opening it.
+instances, and can show since when each is there and what they do. Give the editor its own scope so that seeing a case in a list does not count as opening it.
 Presence is an estimate based on authorized subscriptions. It never grants access or locks a record.
 
 The stream carries a position for reconnecting. If the client cannot recover missed events, it receives
-`reset` and should reread the current state. Portaqor rechecks access about every 30 seconds.
+`reset` and should reread the current state. Portaqor rechecks access about every 30 seconds by default.
 Use HTTP/2 in production.
 
 ## Files
@@ -128,7 +132,7 @@ with `--no-unlogged-table-data`. Limit the unpacked size if your code opens a ZI
 | --- | --- |
 | Dataverse | Business records, contacts, roles, permissions and notes |
 | PostgreSQL, schema `portaqor` | Jobs, events, notifications and their delivery records, short-lived presence records, request keys, audit, denied and failed calls, temporary files and Data Protection keys |
-| Instance memory | Cached roles and permissions |
+| Instance memory | Cached roles, permissions and positive record checks |
 
 [Retention periods](contracts.md#database-limits-and-retention) are configurable. The audit uses contact
 IDs instead of names. See [personal data](guides/personal-data.md) for export and erasure.

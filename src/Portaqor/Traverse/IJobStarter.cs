@@ -71,14 +71,51 @@ internal sealed record JobStart
 
     public TimeSpan Delay { get; init; }
 
+    /// <summary>
+    /// From <see cref="Definitions.JobDefinition.SingleKeyOf"/>. While another job with it is unfinished the commit throws a conflict that
+    /// <see cref="DatabaseErrors.IsSecondJob"/> recognizes.
+    /// </summary>
+    public byte[]? SingleKey { get; init; }
+
+    /// <summary>The job has <c>OneAtATime</c>, so <see cref="SingleKey"/> is decided, also when it is null.</summary>
+    public bool IsSingleChecked { get; init; }
+
+    /// <summary>For <c>ShownOn</c>. Null for the work of Portaqor itself.</summary>
+    public Definitions.JobDefinition? Job { get; init; }
+
+    /// <summary>From <see cref="Definitions.CallDefinition.LockOf"/>.</summary>
+    public Definitions.WorkLock? Lock { get; init; }
+
+    /// <summary>The job has <c>Exclusive</c>, so <see cref="Lock"/> is decided, also when it is null.</summary>
+    public bool IsLockChecked { get; init; }
+
+    /// <summary>
+    /// The job is stored only with its lock. While other work has it the commit throws a conflict that <see cref="DatabaseErrors.IsLockBusy"/> recognizes.
+    /// Else the job takes the lock when it is claimed.
+    /// </summary>
+    public bool NeedsLockNow { get; init; }
+
+    /// <summary>The call that hands its lock over to this job.</summary>
+    public Guid? LockedBy { get; init; }
+
     /// <summary>Takes the lock and counts the unfinished jobs of the originator in the same transaction.</summary>
     public bool CheckLimit { get; init; }
+
+    /// <summary>For starts pending in one unit of work. Compare typed JSON as PostgreSQL does, ignoring object member order.</summary>
+    internal static bool SameInput(byte[] first, byte[] next)
+    {
+        if (first.AsSpan().SequenceEqual(next)) return true;
+        using var left = System.Text.Json.JsonDocument.Parse(first);
+        using var right = System.Text.Json.JsonDocument.Parse(next);
+        return System.Text.Json.JsonElement.DeepEquals(left.RootElement, right.RootElement);
+    }
 
     /// <summary>A job that the originator of a call starts.</summary>
     public static JobStart For(CallState call, Definitions.JobDefinition job, object input, Guid? fileId = null) => new()
     {
         Id = Guid.CreateVersion7(),
         Type = job.Name,
+        Job = job,
         Version = job.Version,
         MaxFailures = job.MaxFailures,
         Sites = call.Sites.Count == 1 ? call.Sites : [.. call.Sites.Where(job.Sites.Contains)],
@@ -88,6 +125,12 @@ internal sealed record JobStart
         Reference = call.Reference,
         TraceId = System.Diagnostics.Activity.Current?.TraceId.ToHexString(),
         Input = job.Input.Write(input),
+        SingleKey = job.SingleKeyOf(input),
+        IsSingleChecked = job.SingleKey is not null,
+        Lock = job.LockOf(input),
+        IsLockChecked = job.Exclusive is not null,
+        NeedsLockNow = job.Exclusive?.WhenBusy is WhenBusy.Refuse,
+        LockedBy = call.LockId,
         // A row that the rule has found belongs to this job only when the call is the one that starts it.
         Record = job.RecordId is { } id ? new RowReference(job.Data.Table!, id(input))
             : job.Data.Target is Definitions.TargetKind.FoundRecord && call.Definition == job && call.Row is { } row ? new RowReference(row.Table, row.Id)

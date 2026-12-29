@@ -10,6 +10,8 @@
   <Folder Name="/src/">
     <Project Path="src/Portaqor/Portaqor.csproj" />
     <Project Path="src/Portaqor.Admin/Portaqor.Admin.csproj" />
+    <Project Path="src/Portaqor.Testing/Portaqor.Testing.csproj" />
+    <Project Path="src/Portaqor.Tool/Portaqor.Tool.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Portaqor.IntegrationTests/Portaqor.IntegrationTests.csproj" />
@@ -27,6 +29,7 @@
     <Project Path="tests/Portaqor.IntegrationTests/Rift/HookHost/HookHost.csproj" />
     <Project Path="tests/Portaqor.IntegrationTests/Traverse/JobHost/JobHost.csproj" />
     <Project Path="tests/Portaqor.IntegrationTests/Traverse/JobHostNext/JobHostNext.csproj" />
+    <Project Path="tests/Portaqor.TestKit.Tests/DevHost/DevHost.csproj" />
     <Project Path="tests/Portaqor.TestKit.Tests/SampleHost/SampleHost.csproj" />
   </Folder>
 </Solution>

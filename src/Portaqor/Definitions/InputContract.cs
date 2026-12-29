@@ -81,7 +81,7 @@ internal sealed class InputContract
         }
         catch (JsonException exception)
         {
-            throw PortaqorException.InvalidFields(Explain(utf8, exception));
+            throw PortaqorException.Refuse(Explain(utf8, exception));
         }
         catch (InvalidOperationException) when (HalfCharacters.Contain(utf8.Span))
         {

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
+using Portaqor.Files;
 using Portaqor.Tether;
 
 namespace Portaqor.Threshold;
@@ -30,12 +31,12 @@ internal sealed record RuleOnRows(string Table, Rule Rule, DataRules Data, IRead
     /// <summary>All rules of all registrations, with the sites on which each is used.</summary>
     public static IEnumerable<(DataRules Data, IEnumerable<SiteRuntime> Sites)> Everywhere(Registrations registrations)
     {
-        var calls = registrations.Calls.SelectMany(call => (call is JobDefinition job ? [job.Data, job.Watch, job.Cancel, .. job.Inputs.Values.Select(input => input.Rules)] : new[] { call.Data })
+        var calls = registrations.Calls.SelectMany(call => (call is JobDefinition job ? [job.Start, job.Watch, job.Cancel, .. job.Inputs.Values.Select(input => input.Rules)] : new[] { call.Data })
             .Select(data => (Data: data, Sites: call.Sites.AsEnumerable())));
         var scopes = registrations.Scopes.Values.Select(scope => (scope.Data, Sites: scope.Sites.Union(scope.SharedWith)));
         // The rules for notes run on the sites of the operations that were made for them.
         var notes = registrations.Files.Values.SelectMany(files => files.Notes.Select(entry =>
-            (Data: entry.Value, Sites: registrations.Operations.Values.Where(operation => operation.Name == $"{files.Name}.{entry.Key.ToString().ToLowerInvariant()}").SelectMany(operation => operation.Sites))));
+            (Data: entry.Value, Sites: registrations.Operations.Values.Where(operation => operation.Name == FileOperationDefinitions.NameOf(files, entry.Key)).SelectMany(operation => operation.Sites))));
         return calls.Concat(scopes.Select(entry => (entry.Data, Sites: entry.Sites))).Concat(notes);
     }
 }
@@ -44,7 +45,7 @@ internal sealed record RuleOnRows(string Table, Rule Rule, DataRules Data, IRead
 /// Columns and relationships that decide about access, over all sites of an environment. Whoever may write one could move a
 /// row to where he has no rights, or give rights to somebody. Such a write needs <c>ChangesAccess</c>.
 /// </summary>
-internal sealed class AccessColumns(AccessFacts facts, BaselineCompiler baseline, Registrations registrations)
+internal sealed class AccessColumns(AccessFacts facts, BaselineCompiler baseline, ITableCatalog catalog, Registrations registrations)
 {
     /// <summary>
     /// Tables of the system that disappear with a row and that nobody misses. Notes and activities are not here: they are content.
@@ -72,6 +73,9 @@ internal sealed class AccessColumns(AccessFacts facts, BaselineCompiler baseline
             [("contact", "emailaddress1")] = "the sign-in of a contact",
             [("contact", "mobilephone")] = "the sign-in of a contact",
         };
+        // A portal can have permissions on more than a hundred tables, and each one alone is a request.
+        await catalog.WarmAsync(
+            environment, models.SelectMany(model => model.Permissions.Values.Where(permission => permission.Counts).SelectMany(permission => BaselineCompiler.TablesOfSources(model, permission))), cancellationToken);
         foreach (var model in models)
         {
             foreach (var permission in model.Permissions.Values.Where(permission => permission.Counts))

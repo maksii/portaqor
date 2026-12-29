@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PortaqorError, type ClientOptions } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
-import { ada, bram } from '../fake-server.ts';
-import { connect, fake, setup, show, until, wait } from './page.ts';
+import { ada, bram } from '../../testing/index.ts';
+import { connect, fake, setup, show, signIn, until, wait } from './page.ts';
 
 setup();
 
@@ -14,14 +14,14 @@ function token(subject: string, clientId = 'portaqor'): string {
 test('apps sharing an origin only recheck sessions in the same context', async () => {
   let checks = 0;
   const client = connect({ tokenProvider: async () => { checks++; return token(ada); } });
-  await client.resumeJob('report');
+  await signIn(client);
   for (const options of [
     { url: fake.apiUrl + '/other' }, { site: 'partners' }, { clientId: 'other' }, { sessionScope: 'other' },
   ] satisfies Partial<ClientOptions>[]) {
-    await connect({ ...options, tokenProvider: async ({ clientId }) => token(bram, clientId) }).resumeJob('report');
+    await signIn(connect({ ...options, tokenProvider: async ({ clientId }) => token(bram, clientId) }));
   }
   fake.user = bram;
-  await connect().resumeJob('report');
+  await signIn(connect());
   await wait(50);
   assert.equal(checks, 1);
   assert.equal(fake.tokenRequests.length, 1);
@@ -35,7 +35,7 @@ test('legacy hints prompt a portal check but a new session never broadcasts acro
   const client = connect();
   let changed = false;
   client.addEventListener('otheruser', () => { changed = true; });
-  await client.resumeJob('report');
+  await signIn(client);
   legacy.postMessage(null);
   legacy.postMessage({ user: 12 });
   legacy.postMessage({ user: ada });
@@ -54,14 +54,14 @@ test('blocked browser channels cannot prevent sign-in or closing the session', a
     constructor(name: string) { super(name); this.close(); throw new Error('blocked'); }
   };
   const client = connect();
-  await client.resumeJob('report');
+  await signIn(client);
   client.endSession();
-  await assert.rejects(client.resumeJob('report'), { code: 'sign_in' });
+  await assert.rejects(signIn(client), { code: 'sign_in' });
 });
 
 test('one tab signing out prompts one check per sibling without confirmation loops', async () => {
   const tabs = Array.from({ length: 5 }, () => connect());
-  await Promise.all(tabs.map(tab => tab.resumeJob('report')));
+  await Promise.all(tabs.map(tab => signIn(tab)));
   const lost: number[] = [];
   tabs.forEach((tab, i) => tab.addEventListener('signedout', () => lost.push(i)));
   fake.user = null;
@@ -85,14 +85,14 @@ test('an account switch supersedes a pending host refresh for every waiter', asy
     }
     return token(bram);
   } });
-  await client.resumeJob('report');
+  await signIn(client);
   times.tokenOnReturn = 0;
   show('hidden');
   show('visible');
   await until(() => old);
   const waiting = [client.run('one'), client.run('two')].map(call => assert.rejects(call, { code: 'other_user' }));
   const second = connect({ tokenProvider: async () => token(bram) });
-  await second.resumeJob('report');
+  await signIn(second);
   await until(() => old?.aborted);
   release();
   await Promise.all(waiting);
@@ -108,7 +108,7 @@ test('a failed account check never leaves an older token available to a new call
     if (attempts === 2) throw new PortaqorError('unavailable');
     return token(bram);
   } });
-  await client.resumeJob('report');
+  await signIn(client);
   times.tokenOnReturn = 0;
   show('hidden');
   show('visible');
@@ -130,7 +130,7 @@ test('a provider request pending across sleep is replaced with a forced refresh,
     }
     return token(ada);
   } });
-  const result = client.resumeJob('report');
+  const result = signIn(client);
   await until(() => first);
   show('hidden');
   Date.now = () => clock() + 2 * 86_400_000;
@@ -142,7 +142,10 @@ test('a provider request pending across sleep is replaced with a forced refresh,
 
 test('a session ending during saved job recovery cancels it with the session error', async () => {
   let started = false;
-  const client = connect({ tokenProvider: async () => {
+  const saved = new Map<string, string>();
+  const storage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value); }, removeItem: (key: string) => { saved.delete(key); } };
+  await connect({ jobStorage: () => storage, tokenProvider: async () => token(ada) }).startJob('report', {}, { remember: 'report' });
+  const client = connect({ jobStorage: () => storage, tokenProvider: async () => {
     started = true;
     return new Promise<string>(() => {});
   } });
@@ -170,7 +173,7 @@ test('a different account reported during initial sign-in cannot take over a pen
   const pending = assert.rejects(first.run('update'), { code: 'other_user' });
   await until(() => attempts.length);
   const next = connect({ tokenProvider: async () => token(bram) });
-  await next.resumeJob('report');
+  await signIn(next);
   await wait(40);
   finish();
   await pending;
@@ -181,8 +184,8 @@ test('a different account reported during initial sign-in cannot take over a pen
 test('a hint never signs out a different browser session if its own provider still confirms the account', async () => {
   let checks = 0;
   const first = connect({ tokenProvider: async () => { checks++; return token(ada); } });
-  await first.resumeJob('report');
-  await connect({ tokenProvider: async () => token(bram) }).resumeJob('report');
+  await signIn(first);
+  await signIn(connect({ tokenProvider: async () => token(bram) }));
   await until(() => checks === 2);
   fake.operations['one'] = () => ({ json: 1 });
   assert.equal(await first.run('one'), 1);
@@ -213,7 +216,7 @@ test('a session hint pauses private reads through a temporary provider outage an
   });
   await until(() => stale);
   const original = fake.lastStream;
-  await connect({ tokenProvider: async () => token(bram) }).resumeJob('report');
+  await signIn(connect({ tokenProvider: async () => token(bram) }));
   await until(() => checks === 2);
   assert.ok(stale?.aborted);
   await until(() => original.closed);

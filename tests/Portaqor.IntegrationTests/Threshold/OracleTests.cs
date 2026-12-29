@@ -18,6 +18,48 @@ public sealed class OracleTests
 
     private static readonly Privilege[] Each = [Privilege.Read, Privilege.Create, Privilege.Write, Privilege.Delete, Privilege.Append, Privilege.AppendTo];
 
+    [Theory]
+    [InlineData(DataModel.Standard)]
+    [InlineData(DataModel.Enhanced)]
+    public async Task Roles_parents_and_the_choice_to_narrow_children_stay_within_their_site(DataModel data)
+    {
+        await using var world = await AccessWorld.StartAsync(
+            portals: [new PortalPlan("default", data), new PortalPlan("strict", data)],
+            settings: new() { ["Portaqor:Sites:strict:RequireChildPermissionRoles"] = "true" });
+        var ordinary = world.Sites["default"];
+        var strict = world.Sites["strict"];
+        var contact = world.Dataverse.Add("contact", new { firstname = "Ada" });
+        var own = world.Dataverse.Add("smp_case", new { smp_contactid = contact });
+        var task = world.Dataverse.Add("smp_task", new { smp_caseid = own });
+        var member = ordinary.Role("Member");
+        var senior = ordinary.Role("Senior");
+        var strictMember = strict.Role("Member");
+        var strictSenior = strict.Role("Senior");
+        ordinary.Assign(contact, senior);
+        strict.Assign(contact, strictSenior);
+        var root = ordinary.Permission("cases", "smp_case", Scope.Contact, Rights.Read, [member, senior], "smp_contact_smp_case");
+        var strictRoot = strict.Permission("cases", "smp_case", Scope.Contact, Rights.Read, [strictMember, strictSenior], "smp_contact_smp_case");
+        ordinary.Permission("tasks", "smp_task", Scope.Parent, Rights.Read, [member], "smp_case_smp_task", root);
+        strict.Permission("tasks", "smp_task", Scope.Parent, Rights.Read, [strictMember], "smp_case_smp_task", strictRoot);
+
+        // A permission from the other site and a local permission naming a foreign role both fail, even though the contact has that role there.
+        ordinary.Permission("foreign parent", "smp_task", Scope.Parent, Rights.Write, [senior], "smp_case_smp_task", strictRoot);
+        var foreignRole = ordinary.Permission("foreign role", "smp_case", Scope.Contact, Rights.Read, [strictSenior], "smp_contact_smp_case");
+        ordinary.Permission("foreign role tasks", "smp_task", Scope.Parent, Rights.Delete, [senior], "smp_case_smp_task", foreignRole);
+
+        Assert.True(ordinary.Allows(contact, Rights.Read, "smp_task", task));
+        Assert.False(ordinary.Allows(contact, Rights.Write, "smp_task", task));
+        Assert.False(ordinary.Allows(contact, Rights.Delete, "smp_task", task));
+        Assert.True(await world.MayAsync(Privilege.Read, contact, own, site: "strict"));
+        Assert.False(await world.MayAsync(Privilege.Read, contact, task, table: "smp_task", site: "strict"));
+        foreach (var privilege in Each)
+        {
+            var expected = ordinary.Allows(contact, (Rights)(int)privilege, "smp_task", task);
+            Assert.Equal(expected, await world.MayAsync(privilege, contact, task, table: "smp_task", site: "default"));
+        }
+        Assert.False(await world.MayAsync(Privilege.Read, contact, task, table: "smp_task", site: "strict"));
+    }
+
     /// <summary>On sites with the standard permission model the answers are equal, for each privilege, as a list and for one row.</summary>
     [Fact]
     public async Task A_standard_site_allows_exactly_what_the_table_permissions_say()
@@ -135,7 +177,7 @@ public sealed class OracleTests
         foreach (var permission in d.Rows("powerpagecomponent").Where(row => row["powerpagecomponenttype"] is 18 && random.Next(4) == 0).Select(row => row.Id).ToList()) site.SetActive(permission, false);
         var accounts = d.Rows("account");
         foreach (var contact in rows.Contacts.Where(_ => random.Next(2) == 0))
-            d.Update("contact", contact, new { parentcustomerid = accounts.Count == 0 ? (Portaqor.TestKit.Reference?)null : new Portaqor.TestKit.Reference("account", accounts[random.Next(accounts.Count)].Id) });
+            d.Update("contact", contact, new { parentcustomerid = accounts.Count == 0 ? (Portaqor.Testing.Reference?)null : new Portaqor.Testing.Reference("account", accounts[random.Next(accounts.Count)].Id) });
     }
 
     /// <summary>
@@ -184,7 +226,7 @@ public sealed class OracleTests
                         var both = name == "enhanced";
                         var record = site.Allows(contact, Rights.Append, table, about) && (!both || site.Allows(contact, Rights.AppendTo, table, about));
                         // The oracle looks at rows that exist, so the note is there for the question.
-                        var probe = d.Add("annotation", new { subject = "note", objectid = new Portaqor.TestKit.Reference(table, about) });
+                        var probe = d.Add("annotation", new { subject = "note", objectid = new Portaqor.Testing.Reference(table, about) });
                         var allowed = record && site.Allows(contact, Rights.Create, "annotation", probe) && site.Allows(contact, Rights.AppendTo, "annotation", probe)
                             && (!both || site.Allows(contact, Rights.Append, "annotation", probe));
                         d.Delete("annotation", probe);
@@ -289,7 +331,7 @@ public sealed class OracleTests
         var before = site.Allows(contact, Rights.Write, table, row.Id) && site.Allows(contact, Rights.AppendTo, table, row.Id);
         var old = row[column];
         var accepted = await world.UpdateAsync(rules, contact, row.Id, new Dictionary<string, object?> { [column] = value }, name) is null;
-        if (!accepted) d.Update(table, row.Id, new Dictionary<string, object?> { [column] = value is { } to ? new Portaqor.TestKit.Reference(to.Table, to.Id) : null });
+        if (!accepted) d.Update(table, row.Id, new Dictionary<string, object?> { [column] = value is { } to ? new Portaqor.Testing.Reference(to.Table, to.Id) : null });
         var after = site.Allows(contact, Rights.Write, table, row.Id) && site.Allows(contact, Rights.AppendTo, table, row.Id);
         d.Update(table, row.Id, new Dictionary<string, object?> { [column] = old });
         Assert.True(!accepted || (before && after), $"{contact} changed '{column}' of {table} {row.Id} to {value}: allowed before {before}, after {after}");
@@ -389,8 +431,7 @@ public sealed class OracleTests
             var worlds = new Worlds();
             for (var i = 0; i < Threads; i++)
             {
-                // Thousands of portals in a few seconds are no load that a real one would see.
-                var world = await AccessWorld.StartAsync(portals: portals, prepare: d => d.Limits.RequestsPerFiveMinutes = int.MaxValue);
+                var world = await AccessWorld.StartAsync(portals: portals, prepare: PortalModel.Prepare);
                 worlds._all.Add(world);
                 worlds.Return(world);
             }

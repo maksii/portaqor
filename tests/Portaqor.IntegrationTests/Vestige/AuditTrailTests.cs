@@ -71,7 +71,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres) : IAsyncLifetime
     [Fact]
     public async Task Only_the_call_that_owns_the_key_leaves_an_intention()
     {
-        var key = new RequestKey(new byte[32], new byte[32], Guid.CreateVersion7());
+        var key = new RequestKey(new byte[32], new byte[32], Guid.CreateVersion7(), new byte[32]);
         await _database.ExecuteAsync(
             """
             INSERT INTO portaqor.request_key (key_hash, environment, site, operation, content_hash, owner, reference, deadline_at)
@@ -114,7 +114,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres) : IAsyncLifetime
             await _database.ScalarAsync<string>("SELECT string_agg(note, '|') FROM portaqor.audit_entry, jsonb_array_elements_text(detail->'notes') AS note"));
         // A new column needs a decision about personal data.
         Assert.Equal(
-            "contact_id,detail,due_at,environment,erased_at,id,intended_at,job_id,operation,originator_kind,originator_name,outcome,outcome_at,record_id,record_table,reference,roles,rule,site",
+            "contact_id,detail,due_at,environment,erased_at,id,intended_at,is_start,job_id,operation,originator_kind,originator_name,outcome,outcome_at,record_id,record_table,reference,roles,rule,site",
             await _database.ScalarAsync<string>(
                 "SELECT string_agg(column_name, ',' ORDER BY column_name COLLATE \"C\") FROM information_schema.columns WHERE table_schema = 'portaqor' AND table_name = 'audit_entry'"));
     }

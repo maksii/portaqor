@@ -1,9 +1,9 @@
 // Whatever a page does in a callback, the client never asks in a tight loop (see `Pace`).
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import type { Client, Subscription, Topics } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
-import { ada, bram, problem } from '../fake-server.ts';
+import { ada, bram, problem } from '../../testing/index.ts';
 import { connect, fake, setup, until, wait } from './page.ts';
 
 setup();
@@ -34,6 +34,12 @@ function assertCalm(before = { token: 0, events: 0, reads: 0 }, lines = { token:
   }
 }
 
+function longPause(t: TestContext): void {
+  const random = crypto.getRandomValues.bind(crypto);
+  t.mock.method(crypto, 'getRandomValues', (words: ArrayBufferView<ArrayBuffer>) =>
+    words instanceof Uint32Array ? words.fill(4999) : random(words));
+}
+
 function followFromOnEnd(client: Client): () => void {
   let stopped = false;
   const follow = () => client.follow({ scopes }, { onEnd: () => void (stopped || follow()) });
@@ -49,9 +55,9 @@ for (const [name, fail] of [
     () => (fake.tokenAnswer = () => ({ headers: { 'Content-Type': 'application/json' }, json: { ErrorId: 'IDX' } })),
   ],
 ] as const) {
-  test(`following again from onEnd waits longer each time: ${name}`, async () => {
+  test(`following again from onEnd waits longer each time: ${name}`, async t => {
     Object.assign(times, { reconnect: 5000, reconnectMost: 30_000, gather: 50 });
-    Math.random = () => 1;
+    longPause(t);
     fail();
     const stop = followFromOnEnd(connect());
     await wait(window);
@@ -60,9 +66,9 @@ for (const [name, fail] of [
   });
 }
 
-test('following again from onEnd after sign-out does not ask the portal over and over', async () => {
+test('following again from onEnd after sign-out does not ask the portal over and over', async t => {
   Object.assign(times, { reconnect: 5000, reconnectMost: 30_000, gather: 50 });
-  Math.random = () => 1;
+  longPause(t);
   const client = connect();
   let ready = false;
   let signedOut = 0;

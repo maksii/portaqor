@@ -59,11 +59,12 @@ internal interface IAccessControl
     /// </summary>
     /// <remarks>
     /// <c>call</c>: The receiver, on its own site.<br/>
-    /// <c>maxAge</c>: As <see cref="AccessRequest.MaxAge"/>.
+    /// <c>maxAge</c>: As <see cref="AccessRequest.MaxAge"/>.<br/>
+    /// <c>reasons</c>: Null, or as long as <c>scopes</c>: gets why a scope is not allowed. Only for staff, and it can cost further questions.
     /// </remarks>
     /// <returns>One answer for each scope, in the same order.</returns>
     Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(
-        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken);
+        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken);
 
     /// <summary>
     /// Tether calls it after every write to Dataverse, also through <see cref="IDataverse"/> and also when the answer was lost. Threshold
@@ -80,6 +81,14 @@ internal interface IAccessControl
     /// <c>/explain</c> and tests.
     /// </summary>
     Task<IReadOnlyList<string>> ExplainAsync(AccessRequest request, CancellationToken cancellationToken);
+
+    /// <summary>Whether the caller may create this row by the table permissions, for <see cref="AccessQuestion.MayCreateAsync"/>.</summary>
+    /// <exception cref="PortaqorException">Dataverse cannot be asked.</exception>
+    Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken);
+
+    /// <summary>Use the evaluator's caller and freshness requirement, including a stricter scope or job check.</summary>
+    Task<bool> MayCreateAsync(Caller caller, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) =>
+        MayCreateAsync(caller.Call, table, values, cancellationToken);
 
     /// <summary>
     /// Refuses to update a row of a table whose stamp column for changes decides about access. <see cref="CheckUpdateAsync"/> asks it
@@ -138,8 +147,13 @@ internal sealed record AccessRequest
         IsJob = definition is JobDefinition,
         RecordId = definition.RecordId?.Invoke(input),
         Input = definition is OperationDefinition { IsFileAction: true } ? null : input,
-        MaxAge = definition.MaxDecisionAge,
+        // A handler can start another job. Its own freshness requirement still applies to that decision.
+        MaxAge = call.Definition is { } outer && outer.MaxDecisionAge < definition.MaxDecisionAge ? outer.MaxDecisionAge : definition.MaxDecisionAge,
     };
+
+    /// <summary>The question before a job is stored. <see cref="For"/> is the one of its attempts.</summary>
+    public static AccessRequest ForStart(CallState call, CallDefinition definition, object input) =>
+        For(call, definition, input) with { Rules = definition is JobDefinition job ? job.Start : definition.Data };
 }
 
 /// <summary>The answer to an <see cref="AccessRequest"/>.</summary>
@@ -184,8 +198,10 @@ internal enum ScopeAnswer
     Unknown,
 }
 
-/// <summary>Makes <see cref="PortaqorContext.Access"/> for a call. Singleton.</summary>
+/// <summary>Makes <see cref="PortaqorContext.Access"/> and <see cref="PortaqorContext.Contacts"/> for a call. Singleton.</summary>
 internal interface IAccessCacheFactory
 {
     IAccessCache Create(CallState call);
+
+    IContacts CreateContacts(CallState call);
 }

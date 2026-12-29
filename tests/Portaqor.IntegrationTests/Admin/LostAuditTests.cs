@@ -29,8 +29,8 @@ public sealed class LostAuditTests(PostgresFixture postgres)
             Assert.Equal(1L, await site.Source.ScalarAsync<long>(Count, $"staff {name}", "succeeded"));
         }
 
-        // The same again is too late. Only the log can be switched on twice.
-        foreach (var (address, body, name) in StaffChanges.All.Where(change => change.Name != "log.detail"))
+        // The same again is too late.
+        foreach (var (address, body, name) in StaffChanges.Once)
         {
             cut.CutAnswerTo(CutConnection.StoresAudit);
             var (status, message) = await browser.PostAsync(address, body);

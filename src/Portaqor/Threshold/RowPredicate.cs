@@ -242,6 +242,22 @@ internal abstract record RowPredicate
         }
     }
 
+    /// <summary>
+    /// Is about the row as it is stored, also in a question about the row after a write. Only <see cref="AfterImage"/> meets it, and takes it off.
+    /// </summary>
+    internal sealed record AsStored : RowPredicate
+    {
+        public AsStored(RowPredicate where) => Where = where;
+
+        public RowPredicate Where { get; }
+
+        private protected override void WriteKey(StringBuilder text)
+        {
+            text.Append('s');
+            Where.WriteKey(text);
+        }
+    }
+
     // Each text with its length, so two different predicates cannot give the same key.
     private static void Part(StringBuilder text, string value) => text.Append(value.Length).Append(':').Append(value);
 

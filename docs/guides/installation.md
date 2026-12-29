@@ -222,12 +222,14 @@ the same exact version of `Portaqor.Admin` and `Portaqor`.
 ### Install from NuGet.org and npm
 
 Use the default NuGet.org source for [Portaqor](https://www.nuget.org/packages/Portaqor)
-and [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). With Node.js 24 or later,
+and [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). For your tests there is
+[Portaqor.Testing](testing.md), and for a local start
+[Portaqor.Tool](paqvilo.md#start-everything-with-one-command), in the same version. With Node.js 24 or later,
 download the matching [npm client](https://www.npmjs.com/package/portaqor) for the web file in step 10.
 The last command gives it the same filename as the GitHub download.
 
 ```bash
-version=1.1.1
+version=1.1.2
 mkdir -p release &&
 npm pack "portaqor@$version" --ignore-scripts --pack-destination release &&
 mv "release/portaqor-$version.tgz" "release/portaqor-client-$version.tgz"
@@ -242,7 +244,7 @@ Use the GitHub CLI or download every [release file](https://github.com/maksii/po
 and skip the `gh` command. Verify the signature and checksums before using the files.
 
 ```bash
-version=1.1.1
+version=1.1.2
 gh release download v$version --repo maksii/portaqor --dir release    # or download every file of the release in a browser
 cd release
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
@@ -264,13 +266,13 @@ For a different tag, follow the installation guide in that checkout so the brows
 ```bash
 cd -P . &&
 git clone https://github.com/maksii/portaqor &&
-git -C portaqor checkout v1.1.1 &&      # the release that you build
-version=1.1.1-dev.g$(git -C portaqor rev-parse --short HEAD) &&
+git -C portaqor checkout v1.1.2 &&      # the release that you build
+version=1.1.2-dev.g$(git -C portaqor rev-parse --short HEAD) &&
 dotnet pack portaqor/src/Portaqor/Portaqor.csproj -c Release -o release -p:Version=$version &&
 dotnet pack portaqor/src/Portaqor.Admin/Portaqor.Admin.csproj -c Release -o release -p:Version=$version &&
 (cd portaqor/src/client && npm ci && npm run build &&
   archive=$(npm pack --silent) &&
-  mv "$archive" "../../../release/portaqor-client-1.1.1.tgz")
+  mv "$archive" "../../../release/portaqor-client-1.1.2.tgz")
 ```
 
 ### Create the ASP.NET Core project
@@ -303,6 +305,9 @@ dotnet add package Portaqor.Admin --version $version
 dotnet add package Azure.Identity
 ```
 
+In `ServiceDesk.csproj`, add `<PortaqorAzureCredentials>true</PortaqorAzureCredentials>` inside
+`PropertyGroup`. This compiles the optional adapter for Azure credentials into the host.
+
 Replace `ServiceDesk/Program.cs`. The token provider chooses the Entra credential for page requests or jobs.
 
 <!-- example: file Program.cs -->
@@ -322,12 +327,7 @@ TokenCredential Credential(DataversePurpose purpose) => credentials.GetOrAdd(pur
 
 builder.AddPortaqor(p =>
 {
-    p.DataverseToken(async (request, cancel) =>
-    {
-        var scope = new Uri(request.Url, ".default").AbsoluteUri;
-        var token = await Credential(request.Purpose).GetTokenAsync(new TokenRequestContext([scope]), cancel);
-        return new DataverseToken(token.Token, token.ExpiresOn);
-    });
+    p.DataverseToken(Credential);
     p.Add<FirstModule>();
     p.AddAdmin();
 });
@@ -436,8 +436,9 @@ unset on the server. Avoid `dotnet run` there because the development launch pro
    unset OWNER_CONNECTION
    ```
 
-3. With the service connection from step 7, run `dotnet ServiceDesk.dll check`. Look for `Everything is in order.`
-   and review the listed open and public registrations before starting the server.
+3. With the service connection from step 7, run `dotnet ServiceDesk.dll check`. Look for `Everything is in order.`,
+   review [child permission warnings](permissions.md#web-roles-on-child-permissions) and the listed open and
+   public registrations, and address any other warnings before starting the server.
 
 4. Start the service. This example assumes the proxy runs on the same machine and `KnownProxies` contains
    `127.0.0.1` or `::1`. For a remote proxy, bind to an address only the proxy can reach.
@@ -459,20 +460,27 @@ If the check fails, see [startup troubleshooting](troubleshooting.md#the-service
 1. **Extract the browser client.** In the service folder containing `release`, run this command.
 
    ```bash
-   tar -xzf release/portaqor-client-1.1.1.tgz package/dist/portaqor-client-1.1.1.js
+   tar -xzf release/portaqor-client-1.1.2.tgz package/dist/web
    ```
 
+   The files in `package/dist/web` are made for a portal: upload them unchanged. `integrity.json` beside them has the hash of each one.
+
 2. **Upload the [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files).** In the management app,
-   open **Content** > **Web Files** > **New**. Set **Name** and **Partial URL** to `portaqor-client-1.1.1.js`.
+   open **Content** > **Web Files** > **New**. Set **Name** and **Partial URL** to `portaqor-client-1.1.2.js`.
    Choose the website, its home page as **Parent Page** and *Published* as **Publishing State**. Save, then
-   select the extracted file under **File Content** > **Choose File**. For the standard data model, attach it to a note
+   select `package/dist/web/portaqor-client-1.1.2.js` under **File Content** > **Choose File**. For the standard data model, attach it to a note
    on the web file record.
 
    Dataverse blocks `.js` attachments by default. If necessary, [temporarily allow JavaScript uploads](https://learn.microsoft.com/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
    in **Settings** > **Product** > **Privacy + Security** > **Blocked Attachments**. Restore the block after uploading.
-   Check that `https://portal.example.com/portaqor-client-1.1.1.js` serves the script. If necessary, restart the site.
+   Check that `https://portal.example.com/portaqor-client-1.1.2.js` serves the script. If necessary, restart the site.
+
+   If you keep the site [in source control](https://learn.microsoft.com/power-platform/alm/power-pages/source-control-developer-tools), the package can
+   [write the web file there](../../src/client/README.md#keep-the-web-file-in-source-control) instead.
 3. **Check the [content security policy](https://learn.microsoft.com/en-us/power-pages/security/manage-content-security-policy).**
    Allow your API in `connect-src`, preserving other required sources. For example, `connect-src 'self' https://api.example.com;`.
+   Then run [`check --public-url https://api.example.com`](troubleshooting.md#check-the-settings-of-the-portal). It compares
+   the policy, the grant and the client ID with your settings.
 4. **Create a page.** In design studio, select **Pages** > **+ Page** > **Other ways to add a page**.
    Enter a name, select **Start from blank**, then **Add**.
 5. **Add the code.** In the management app, open **Content** > **Web Pages**. Choose the **Content Page** record.
@@ -482,7 +490,7 @@ If the check fails, see [startup troubleshooting](troubleshooting.md#the-service
 ```html
 <p id="out" role="status">Asking…</p>
 <script type="module">
-  import { createClient } from '/portaqor-client-1.1.1.js';
+  import { createClient } from '/portaqor-client-1.1.2.js';
 
   const portaqor = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
   const out = document.getElementById('out');
@@ -572,7 +580,7 @@ ENV DOTNET_EnableDiagnostics=0
 USER 1654
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=10s --retries=6 --start-period=90s --start-interval=1s \
-  CMD ["bash", "-c", "port=${HEALTH_PORT:-${ASPNETCORE_HTTP_PORTS%%;*}}; exec 3<>/dev/tcp/127.0.0.1/${port:-8080} && printf 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && read -r _ status _ <&3 && [ \"$status\" = 200 ]"]
+  CMD ["bash", "-c", "port=${HEALTH_PORT:-${ASPNETCORE_HTTP_PORTS%%;*}}; exec 3<>/dev/tcp/127.0.0.1/${port:-8080} && printf 'GET /health/started HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && read -r _ status _ <&3 && [ \"$status\" = 200 ]"]
 ENTRYPOINT ["dotnet", "ServiceDesk.dll"]
 ```
 

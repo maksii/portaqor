@@ -1,6 +1,8 @@
 <Project>
   <Import Project="../Directory.Build.props" />
   <PropertyGroup>
+    <!-- Includes the executable fixtures used by the integration suites. -->
+    <SonarQubeTestProject>true</SonarQubeTestProject>
     <!-- CA1707: test names use underscores. -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
   </PropertyGroup>

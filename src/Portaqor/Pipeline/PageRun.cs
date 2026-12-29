@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Portaqor.Calls;
@@ -23,7 +24,9 @@ internal sealed record PageServices(
     IIncomingFiles Files,
     IAuditTrail Audit,
     IJobStarter Jobs,
+    IJobAccess JobAccess,
     WorkUnits Units,
+    ExclusiveLocks Locks,
     IRedactor Redactor,
     TimeProvider Time,
     ILogger<PageServices> Logger);
@@ -31,6 +34,9 @@ internal sealed record PageServices(
 /// <summary>What an operation and the start of a job have in common: input, public steps, decision, request key. One object for each call.</summary>
 internal abstract partial class PageRun(PageServices services, PageCaller caller, CallDefinition definition)
 {
+    // Without it Task.Run reports a missing task as cancelled, which looks like an answer that comes too late.
+    private static readonly Task<bool> NoAnswer = Task.FromResult(false);
+
     protected static readonly InvalidOperationException Over = new("The call is over. Await everything that a handler starts before it returns.");
 
     protected PageServices Services { get; } = services;
@@ -84,11 +90,13 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
         return null;
     }
 
-    protected async Task<Decision> DecideAsync(object input, CancellationToken cancellationToken)
+    /// <remarks><c>isFresh</c>: Nothing that was known before counts.</remarks>
+    protected async Task<Decision> DecideAsync(object input, CancellationToken cancellationToken, bool isFresh = false)
     {
         try
         {
-            return await Services.Access.DecideAsync(AccessRequest.For(Call, definition, input), cancellationToken);
+            var request = AccessRequest.ForStart(Call, definition, input);
+            return await Services.Access.DecideAsync(isFresh ? request with { MaxAge = TimeSpan.Zero } : request, cancellationToken);
         }
         catch (Exception exception) when (definition.Public is not null && !cancellationToken.IsCancellationRequested && exception is not PortaqorException { Code: ErrorCode.Unavailable })
         {
@@ -116,7 +124,7 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
     /// <summary>Answers a repeated call with what the first one got.</summary>
     protected Task WriteAsync(StoredAnswer answer) => answer switch
     {
-        { JobId: { } job } => WriteJsonAsync(answer.Status, JsonSerializer.SerializeToUtf8Bytes(new StartedJob(job), PortaqorJson.Plain)),
+        { JobId: { } job } => WriteJsonAsync(answer.Status, JsonSerializer.SerializeToUtf8Bytes(new StartedJob(job, answer.Status == StatusCodes.Status200OK ? true : null), PortaqorJson.Plain)),
         { Result: { } result } => WriteJsonAsync(answer.Status, result),
         _ => ErrorMapper.WriteAlreadyDoneAsync(Caller.Http.Response, Call.Reference, CancellationToken.None),
     };
@@ -157,10 +165,18 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
             {
                 var question = new AccessQuestion(
                     Call.ForCheck(), new QuestionTarget(definition.Data.Table, definition.Data.Named, definition.RecordId?.Invoke(input), Input: input));
-                if (await check.Create(Call.Services).PassesAsync(answer, question, limit.Token).WaitAsync(limit.Token)) return;
+                // On a thread of its own: code that blocks before its first await would otherwise hold the time limit too.
+                var token = limit.Token;
+                var running = Task.Run(() => check.Create(Call.Services).PassesAsync(answer, question, token) ?? NoAnswer, token);
+                _ = running.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                if (await running.WaitAsync(token)) return;
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
+                // No answer is not a refusal: nobody passes, but the visitor learns that it was not about them. As for a rule, also a time limit
+                // of the check itself that ran out.
+                if (time.IsCancellationRequested || exception is TimeoutException or OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable or ErrorCode.Limited })
+                    throw new PortaqorException(ErrorCode.Unavailable, $"The bot check {check.Type.Name} gave no answer.", exception) { NeedsNewInput = true };
                 cause = exception;
             }
         }
@@ -174,6 +190,6 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
     [LoggerMessage(Level = LogLevel.Warning, Message = "The fields for the log of {Work} could not be read.")]
     private static partial void LogNoFields(ILogger logger, string work, Exception exception);
 
-    /// <summary>The answer 202 to the start of a job.</summary>
-    protected sealed record StartedJob(Guid Id);
+    /// <summary>The answer to the start of a job. <c>Existing</c>: with <c>OneAtATime</c>, status 200 and the job that was there already. Else it is left out.</summary>
+    protected sealed record StartedJob(Guid Id, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Existing);
 }

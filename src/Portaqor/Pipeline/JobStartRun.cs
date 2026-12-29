@@ -10,6 +10,8 @@ namespace Portaqor.Pipeline;
 /// <summary>One request that starts a job. Its whole effect is in the database, so key, job and audit are one unit of work.</summary>
 internal sealed class JobStartRun(PageServices services, PageCaller caller, JobDefinition job) : PageRun(services, caller, job)
 {
+    private StoredFile? _file;
+
     /// <param name="aborted">The page is gone. Then nothing is started that is not on its way already.</param>
     public async Task RunAsync(CancellationToken aborted)
     {
@@ -19,7 +21,6 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
         if (job.File is not null && job.Public is null) time = TimeSpan.FromMinutes(10);
         using var limit = Limit(time);
         using var either = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, aborted);
-        StoredFile? file = null;
         var isStarted = false;
         var isUnknown = false;
         try
@@ -29,12 +30,7 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
             Key = Services.Keys.Read(Caller, Content($"{job.Label} {job.Version}", hash));
             if (await PassPublicStepsAsync(input, time, either.Token) is { } known)
             {
-                if (known.FileHash is { } first)
-                {
-                    await Caller.UploadAsync(async () => file = await StoreAsync(either.Token));
-                    if (!first.AsSpan().SequenceEqual(file!.Hash)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
-                }
-
+                if (known.FileHash is { } first) await VerifyUploadAsync(first, either.Token);
                 await WriteAsync(known);
                 return;
             }
@@ -44,12 +40,12 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
             if (job.File is not null)
             {
                 // Assigned inside: a file that is stored is deleted when the call fails afterwards.
-                await Caller.UploadAsync(async () => file = await StoreAsync(either.Token));
+                await UploadAsync(either.Token);
                 // A visitor has claimed the key before his file was read, so there the hash is stored beside the content.
-                if (!HasClaimed) Key = Key with { Content = Content($"{job.Label} {job.Version}", hash, file!.Hash, System.Text.Encoding.UTF8.GetBytes(file.Name)) };
+                if (!HasClaimed) Key = Key with { Content = Content($"{job.Label} {job.Version}", hash, _file!.Hash, System.Text.Encoding.UTF8.GetBytes(_file.Name)) };
             }
 
-            var answer = await StartAsync(JobStart.For(Call, job, input, file?.Id) with { CheckLimit = true }, file, time, either.Token);
+            var answer = await StartAsync(JobStart.For(Call, job, input, _file?.Id) with { CheckLimit = true }, time, either.Token);
             isStarted = answer.IsNew;
             await WriteAsync(answer.Stored);
         }
@@ -65,15 +61,26 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
         }
         finally
         {
-            if (!isStarted)
-            {
-                // Harmless when the job is stored after all: the key is finished then.
-                if (HasClaimed) await Services.Keys.FailedAsync(Call, Key!);
-                // The job may exist and need its file. Without a job the file is deleted after an hour.
-                if (file is not null && !isUnknown) await Services.Files.DeleteAsync(file.Id, CancellationToken.None);
-            }
+            if (!isStarted) await ReleaseAsync(isUnknown);
         }
     }
+
+    private async Task ReleaseAsync(bool isUnknown)
+    {
+        // Harmless when the job is stored after all: the key is finished then.
+        if (HasClaimed) await Services.Keys.FailedAsync(Call, Key!);
+        // An unconfirmed job may need its file. Without a job the file is deleted after an hour.
+        if (_file is not null && !isUnknown) await Services.Files.DeleteAsync(_file.Id, CancellationToken.None);
+    }
+
+    private async Task VerifyUploadAsync(byte[] expected, CancellationToken cancellationToken)
+    {
+        await UploadAsync(cancellationToken);
+        if (!Key!.Matches(expected, _file!.Hash)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
+    }
+
+    private Task UploadAsync(CancellationToken cancellationToken) =>
+        Caller.UploadAsync(async () => _file = await StoreAsync(cancellationToken));
 
     private async Task<StoredFile> StoreAsync(CancellationToken cancellationToken)
     {
@@ -82,29 +89,64 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
     }
 
     /// <returns>The answer of this call, or the stored one of the first call with this key.</returns>
-    private async Task<(StoredAnswer Stored, bool IsNew)> StartAsync(JobStart start, StoredFile? file, TimeSpan limit, CancellationToken cancellationToken)
+    private async Task<(StoredAnswer Stored, bool IsNew)> StartAsync(JobStart start, TimeSpan limit, CancellationToken cancellationToken)
     {
-        var entry = AuditEntry.For(Call) with { JobId = start.Id };
+        if (start.Lock is { } wanted) await Services.Locks.PrepareAsync(Call, job, wanted, isInHandler: false, cancellationToken);
         while (true)
         {
-            var answer = new StoredAnswer(StatusCodes.Status202Accepted, null, start.Id, FileHash: HasClaimed ? file?.Hash : null);
-            var work = Services.Units.Begin();
-            if (HasClaimed) Services.Keys.Finish(work, Key!, answer);
-            else Services.Keys.ClaimAndFinish(work, Call, Key!, answer);
-            Services.Jobs.Add(work, start);
-            if (file is not null) Services.Files.Attach(work, file.Id, start.Id);
-            Services.Audit.AddComplete(work, entry, AuditOutcome.Succeeded, Call.AuditNotes);
-            try
-            {
-                await Call.CommitAsync(work, cancellationToken);
-                return (answer, true);
-            }
-            catch (KeyTakenException) when (!HasClaimed)
-            {
-                if (await Services.Keys.ClaimAsync(Call, Key!, limit, null, cancellationToken) is { } stored) return (stored, false);
-                // The first call has given the key back in between, and now it belongs to this one.
-                HasClaimed = true;
-            }
+            if (await TryStartAsync(start, limit, cancellationToken) is { } result) return result;
         }
     }
+
+    private async Task<(StoredAnswer Stored, bool IsNew)?> TryStartAsync(JobStart start, TimeSpan limit, CancellationToken cancellationToken)
+    {
+        // Before the commit, so that a contact with the largest number of unfinished jobs still gets the one that exists.
+        var existing = await FindExistingAsync(start, cancellationToken);
+        if (existing is { MayReuse: false }) return (await ReplayOrRefuseAsync(limit, cancellationToken), false);
+        var answer = new StoredAnswer(
+            existing is null ? StatusCodes.Status202Accepted : StatusCodes.Status200OK, null, existing?.Id ?? start.Id, FileHash: HasClaimed ? _file?.Hash : null);
+        var work = Services.Units.Begin();
+        if (HasClaimed) Services.Keys.Finish(work, Key!, answer);
+        else Services.Keys.ClaimAndFinish(work, Call, Key!, answer);
+        if (existing is null) AddStart(work, start);
+        try
+        {
+            await Call.CommitAsync(work, cancellationToken);
+            return (answer, existing is null);
+        }
+        catch (KeyTakenException) when (!HasClaimed)
+        {
+            if (await Services.Keys.ClaimAsync(Call, Key!, limit, null, cancellationToken) is { } stored) return (stored, false);
+            // The first call has given the key back in between, and now it belongs to this one.
+            HasClaimed = true;
+        }
+        catch (PortaqorException exception) when (start.SingleKey is not null && exception.Code is ErrorCode.Conflict or ErrorCode.Limited)
+        {
+            // Another start was faster: the unique index refused this one, or the other job was the last one that the limit allows. With that job the
+            // loop decides again. Without it a limit is a limit.
+            if (!DatabaseErrors.IsSecondJob(exception) && await FindExistingAsync(start, cancellationToken) is null) throw;
+        }
+
+        return null;
+    }
+
+    private async Task<StoredAnswer> ReplayOrRefuseAsync(TimeSpan limit, CancellationToken cancellationToken)
+    {
+        // A repeated request gets its first answer, whatever runs now.
+        if (!HasClaimed && await Services.Keys.ClaimAsync(Call, Key!, limit, null, cancellationToken) is { } first) return first;
+        HasClaimed = true;
+        throw new PortaqorException(ErrorCode.Conflict, $"{job.Label} runs already for this key of OneAtATime.");
+    }
+
+    private void AddStart(UnitOfWork work, JobStart start)
+    {
+        Services.Jobs.Add(work, start);
+        if (_file is not null) Services.Files.Attach(work, _file.Id, start.Id);
+        var entry = AuditEntry.For(Call) with { JobId = start.Id, IsStart = true };
+        Services.Audit.AddComplete(work, entry, AuditOutcome.Succeeded, Call.AuditNotes);
+    }
+
+    private async Task<(Guid Id, bool MayReuse)?> FindExistingAsync(JobStart start, CancellationToken cancellationToken) => start.SingleKey is not null
+        ? await Services.JobAccess.FindSingleAsync(Call, start, _file, job.MaxDecisionAge, cancellationToken)
+        : null;
 }

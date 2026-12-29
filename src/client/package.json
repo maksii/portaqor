@@ -1,6 +1,6 @@
 {
   "name": "portaqor",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "JavaScript and TypeScript client for Portaqor on Microsoft Power Pages. Call backend operations, track jobs, transfer files and receive live updates.",
   "author": "Portaqor contributors",
   "homepage": "https://maksii.github.io/portaqor/guides/browser-integration.html",
@@ -14,15 +14,24 @@
   },
   "type": "module",
   "sideEffects": false,
-  "jsdelivr": "./dist/portaqor-client-1.1.1.classic.js",
+  "bin": { "portaqor-web-file": "dist/web-file.js" },
+  "jsdelivr": "./dist/portaqor-client-1.1.2.classic.js",
   "exports": {
     ".": {
       "types": "./dist/types/index.d.ts",
-      "default": "./dist/portaqor-client-1.1.1.js"
+      "default": "./dist/portaqor-client-1.1.2.js"
+    },
+    "./core": {
+      "types": "./dist/types/core.d.ts",
+      "default": "./dist/portaqor-client-1.1.2.core.js"
     },
     "./browser": {
       "types": "./dist/types/browser.d.ts",
-      "default": "./dist/portaqor-client-1.1.1.browser.js"
+      "default": "./dist/portaqor-client-1.1.2.browser.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
     }
   },
   "files": [
@@ -40,9 +49,11 @@
     "pack:check": "node scripts/pack-check.mjs"
   },
   "devDependencies": {
+    "@microsoft/signalr": "11.0.0",
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
+    "parse5": "8.1.1",
     "typescript": "7.1.2"
   }
 }

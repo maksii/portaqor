@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using Portaqor.Calls;
@@ -38,7 +39,7 @@ internal sealed class Webhooks(CallState call, Registrations registrations, IJob
             foreach (var (endpoint, site) in deliveries)
             {
                 var id = Guid.CreateVersion7();
-                var start = WebhookJob.Create(id, endpoint.Name, site, call.Reference);
+                var start = WebhookJob.Create(id, endpoint, site, call.Reference);
                 work.Add(WorkPhase.Write, Add,
                 [
                     DbValue.Of(id), DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(endpoint.Name), DbValue.Of(webhook.Type),
@@ -52,20 +53,26 @@ internal sealed class Webhooks(CallState call, Registrations registrations, IJob
     /// <summary>The form that Standard Webhooks recommends. The type tells a receiver of several kinds what it has got.</summary>
     private string Write(WebhookDefinition webhook, object payload)
     {
-        using var buffer = new MemoryStream();
+        var data = webhook.Content.Write(payload);
+        if (data.Length > LargestBody) throw TooLarge(webhook.Type);
+        // Allow room for the name and timestamp. The writer validates the payload and writes directly into the final UTF-8 envelope.
+        var buffer = new ArrayBufferWriter<byte>(data.Length + 256);
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
             writer.WriteString("type", webhook.Type);
             writer.WriteString("timestamp", time.GetUtcNow());
             writer.WritePropertyName("data");
-            writer.WriteRawValue(webhook.Content.Write(payload));
+            writer.WriteRawValue(data);
             writer.WriteEndObject();
         }
 
-        if (buffer.Length > LargestBody) throw new InvalidOperationException($"The webhook '{webhook.Type}' is larger than 1 MB. Send an ID, and let the receiver ask for the rest.");
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        if (buffer.WrittenCount > LargestBody) throw TooLarge(webhook.Type);
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
+
+    private static InvalidOperationException TooLarge(string type) =>
+        new($"The webhook '{type}' is larger than 1 MB. Send an ID, and let the receiver ask for the rest.");
 }
 
 /// <summary>The job that sends one delivery.</summary>
@@ -75,12 +82,12 @@ internal sealed record WebhookJob(Guid Delivery)
     /// <summary>
     /// The originator is Portaqor itself, also when a contact caused it: deliveries that wait for days would fill the contact's limit of unfinished jobs.
     /// </summary>
-    public static JobStart Create(Guid delivery, string endpoint, SiteRuntime site, string reference) => new()
+    public static JobStart Create(Guid delivery, WebhookEndpointSettings endpoint, SiteRuntime site, string reference) => new()
     {
         Id = Guid.CreateVersion7(),
-        Type = WorkNames.Webhook(endpoint),
+        Type = WorkNames.Webhook(endpoint.Name),
         Version = 1,
-        MaxFailures = WebhookWork.Attempts,
+        MaxFailures = endpoint.Attempts,
         Sites = [site],
         Originator = new Originator(OriginatorKind.System, Name: WorkNames.WebhookOriginator),
         Reference = reference,

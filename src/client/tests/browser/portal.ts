@@ -1,16 +1,16 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { Fake } from '../fake-server.ts';
+import { fakePortaqor, type FakePortaqor } from '../../testing/index.ts';
 
 const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-const files = ['', '.classic', '.browser', '.browser.classic'].map(suffix => `portaqor-client-${version}${suffix}.js`);
+const files = ['', '.classic', '.core', '.core.classic', '.browser', '.browser.classic'].map(suffix => `portaqor-client-${version}${suffix}.js`);
 
 /** Microsoft's default for sites created since November 2025, with the nonce of this page. */
 const policy =
   "script-src 'self' content.powerapps.com content.powerapps.us content.appsplatform.us content.powerapps.cn 'nonce-abc'; style-src 'unsafe-inline' https:;";
 
 export interface Portal {
-  fake: Fake;
+  fake: FakePortaqor;
   /** Violations of the content security policy and errors of page scripts. */
   problems: string[];
   /** Every address that a page asked for. */
@@ -37,7 +37,7 @@ export const clientPage = (options = `clientId: 'portaqor'`) => `
 
 export const test = base.extend<{ portal: Portal }>({
   portal: async ({ context, page }, use) => {
-    const fake = await new Fake().start();
+    const fake = await fakePortaqor();
     const problems: string[] = [];
     const addresses: string[] = [];
     context.on('request', request => addresses.push(request.url()));

@@ -12,6 +12,8 @@ param settings = {
   Portaqor__Site__Name: 'portal'
   Portaqor__Site__WebsiteId: '00000000-0000-4000-8000-0000000000a1'
   Portaqor__Site__PermissionModel: 'Enhanced'
+  // Children inherit the root permission's web roles. On 1.1.2 and later, uncomment to also require a role on each child that lists roles.
+  // Portaqor__Site__RequireChildPermissionRoles: 'true'
   Portaqor__Site__Issuer: 'contoso.powerappsportals.com'
   Portaqor__Site__Origin: 'https://contoso.powerappsportals.com'
   Portaqor__Site__ClientId: 'portaqor'

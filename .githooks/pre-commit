@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+git_path=$(command -v git)
+"$git_path" diff --cached --check
+exec node "$(dirname "$0")/../eng/contribution.mjs" staged "$git_path"

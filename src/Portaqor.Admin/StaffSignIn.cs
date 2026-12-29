@@ -16,6 +16,7 @@ using Microsoft.IdentityModel.Tokens;
 using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Scry;
+using Portaqor.Vestige;
 
 namespace Portaqor.Admin;
 
@@ -24,7 +25,7 @@ namespace Portaqor.Admin;
 /// scheme of the application. The only scheme would become the default one of the host, and its middleware would run before every call of a page.
 /// </summary>
 internal sealed partial class StaffSignIn(
-    IOptionsMonitor<OpenIdConnectOptions> options, StaffRoles roles, StaffSessions sessions, StaffView view, IRedactor redactor, SiteRegistry sites, ILogger<StaffSignIn> logger)
+    IOptionsMonitor<OpenIdConnectOptions> options, StaffRoles roles, StaffSessions sessions, StaffAudit audit, StaffView view, IRedactor redactor, SiteRegistry sites, PortaqorSettings policy, ILogger<StaffSignIn> logger)
 {
     /// <summary>Name of the options.</summary>
     public const string Scheme = "Portaqor.Staff";
@@ -158,10 +159,13 @@ internal sealed partial class StaffSignIn(
             {
                 var refused = $"staff:{objectId:D}";
                 LogNoRole(logger, objectId, sites.Primary.Name, refused);
+                await audit.AddAsync(StaffAudit.SignIn, objectId, null, AuditOutcome.Denied, ["No enabled Dataverse user with one of the two roles."], http.RequestAborted);
                 await view.WriteAsync(http, StaffMessages.NoRole);
                 return;
             }
 
+            // First, so that nobody works in a session that the audit does not know.
+            await audit.AddAsync(StaffAudit.SignIn, objectId, role, AuditOutcome.Succeeded, [], http.RequestAborted);
             await sessions.BeginAsync(http, objectId, NameOf(context.Principal!), role, http.RequestAborted);
             var originator = $"staff:{objectId:D}";
             LogSignedIn(logger, objectId, role, sites.Primary.Name, originator);
@@ -177,8 +181,8 @@ internal sealed partial class StaffSignIn(
     {
         context.HandleResponse();
         var reference = Reference.New();
-        var reason = context.Failure is { } failure ? redactor.Describe(failure) : "No reason was given.";
-        var network = RequestJournal.Network(context.HttpContext.Connection.RemoteIpAddress);
+        var reason = policy.Diagnostics.OmitReasons ? "-" : context.Failure is { } failure ? redactor.Describe(failure) : "No reason was given.";
+        var network = RequestJournal.Network(context.HttpContext.Connection.RemoteIpAddress, policy.Diagnostics.OmitNetwork);
         LogFailed(logger, reference, reason, sites.Primary.Name, "staff:unknown", network);
         return view.WriteAsync(context.HttpContext, StaffMessages.SignInFailed(reference));
     }

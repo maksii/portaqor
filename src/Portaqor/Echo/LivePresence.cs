@@ -10,7 +10,7 @@ using Portaqor.Threshold;
 namespace Portaqor.Echo;
 
 /// <summary>Reads short leases on the primary site of a call. Even a shared scope has a separate audience on each site.</summary>
-internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessControl access, IDatabase database, IDataProtectionProvider protection) : ILivePresence
+internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessControl access, IDatabase database, IDataProtectionProvider protection, CallerReader callers) : ILivePresence
 {
     private const string Filter = """
         FROM portaqor.live_presence
@@ -48,6 +48,82 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
         return new Page<Guid>(viewers, next);
     }
 
+    public async Task<Page<PresentContact<TDetails>>> ViewersAsync<TDetails>(string scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken) where TDetails : class
+    {
+        var definition = Find(scope);
+        var contract = DetailsOf<TDetails>(definition);
+        CallScopes.CheckKey(definition, key);
+        await scopes.AllowAsync(definition, key, cancellationToken);
+        var cursor = Cursor(scope, key.Value, page);
+        var after = Position(cursor, page) is { } position ? Guid.Parse(position) : (Guid?)null;
+        // The oldest lease has the time of the arrival. An instance of an older version gives its own leases a new one.
+        var viewers = await ReadAsync(scope, $"""
+            SELECT v.contact_id, v.since, (
+                SELECT d.details FROM portaqor.live_presence_detail d
+                 WHERE (d.environment, d.site, d.scope, d.scope_key, d.contact_id) = ($1, $2, $3, $4, v.contact_id) AND d.expires_at > now()
+                 ORDER BY d.set_at DESC, d.page_id DESC LIMIT 1), v.viewer_id
+              FROM (SELECT DISTINCT ON (contact_id) contact_id, since, viewer_id {Filter} AND scope_key = $4 AND (contact_id > $5 OR $5 IS NULL) ORDER BY contact_id, since, viewer_id LIMIT $6) v
+             ORDER BY v.contact_id
+            """, reader => new PresentContact<TDetails>(reader.GetGuid(0), reader.GetFieldValue<DateTimeOffset>(1), reader.IsDBNull(2) ? null : Read(reader.GetFieldValue<byte[]>(2))) { Ref = reader.GetGuid(3) },
+            cancellationToken, Parameters.Text(key.Value), Parameters.Id(after), Parameters.Number(page.Size + 1));
+        string? next = null;
+        if (viewers.Count > page.Size)
+        {
+            viewers.RemoveAt(page.Size);
+            next = cursor.Protect(viewers[^1].ContactId.ToString("D"));
+        }
+
+        // Filter and page first. A disabled scope, an empty page and the continuation row need no role lookup.
+        if (definition.ViewerRoles.Count > 0 && viewers.Count > 0)
+        {
+            var age = scopes.AgeOf(definition);
+            if (definition.ViewerRoleAge < age) age = definition.ViewerRoleAge;
+            using var measurement = call.Timings.Measure(CallPart.Authorization);
+            var roles = await callers.ViewerRolesAsync(call, [.. viewers.Select(viewer => viewer.ContactId)], definition.ViewerRoles, age, cancellationToken);
+            for (var i = 0; i < viewers.Count; i++) viewers[i] = viewers[i] with { Roles = roles[i] };
+            await call.Gate.PassAsync(cancellationToken);
+        }
+
+        return new Page<PresentContact<TDetails>>(viewers, next);
+
+        // While an update of the host is rolled out, a page can have set what the other version declares.
+        TDetails? Read(byte[] json)
+        {
+            try { return (TDetails)contract.ReadLenient(json, call.Services); }
+            catch (PortaqorException) { return null; }
+        }
+    }
+
+    public async Task<LiveAudience> AudienceAsync(string scope, ScopeKey key, IReadOnlyCollection<Guid> references, CancellationToken cancellationToken)
+    {
+        var definition = Find(scope);
+        if (definition.Presence != PresenceMode.Viewers) throw new InvalidOperationException($"The scope '{scope}' does not expose viewer IDs.");
+        CallScopes.CheckKey(definition, key);
+        await scopes.AllowAsync(definition, key, cancellationToken);
+        var ids = CheckReferences(references);
+        var contacts = await ReadAsync(scope, $"SELECT DISTINCT contact_id {Filter} AND scope_key = $4 AND viewer_id = ANY ($5)",
+            reader => reader.GetGuid(0), cancellationToken, Parameters.Text(key.Value), new NpgsqlParameter<Guid[]> { TypedValue = ids });
+        return AudienceOf(ids, contacts);
+    }
+
+    public static Guid[] CheckReferences(IReadOnlyCollection<Guid> references)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+        if (references.Count is < 1 or > 256) throw new PortaqorException(ErrorCode.Invalid, "Supply 1 to 256 viewer references.");
+        return [.. references.Distinct()];
+    }
+
+    public static LiveAudience AudienceOf(Guid[] references, IReadOnlyCollection<Guid> contacts) => references.Length == contacts.Count
+        ? new LiveAudience(contacts: contacts) : throw new PortaqorException(ErrorCode.Conflict, "A viewer is missing.");
+
+    /// <summary>The declaration of the details, when it has this type.</summary>
+    public static InputContract DetailsOf<TDetails>(ScopeDefinition scope)
+    {
+        if (scope.Details is not { } contract) throw new InvalidOperationException($"The scope '{scope.Name}' has no Details.");
+        return contract.Type == typeof(TDetails) ? contract
+            : throw new InvalidOperationException($"The details of the scope '{scope.Name}' are registered with {contract.Type.Name}, not {typeof(TDetails).Name}.");
+    }
+
     public async Task<Page<ActiveScope>> ActiveAsync(string scope, PageRequest page, CancellationToken cancellationToken)
     {
         var definition = Find(scope);
@@ -67,7 +143,7 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
 
         if (found.Count > 0 && call.Originator.Kind == OriginatorKind.Contact)
         {
-            var answers = await access.DecideScopesAsync(call, [.. found.Select(row => (definition, new ScopeKey(row.Key)))], TimeSpan.Zero, cancellationToken);
+            var answers = await access.DecideScopesAsync(call, [.. found.Select(row => (definition, new ScopeKey(row.Key)))], TimeSpan.Zero, null, cancellationToken);
             if (answers.Contains(ScopeAnswer.Unknown)) throw new PortaqorException(ErrorCode.Unavailable, "Presence permissions could not be checked.");
             found = [.. found.Where((_, index) => answers[index] == ScopeAnswer.Allowed)];
         }

@@ -25,7 +25,6 @@ internal sealed class CallerVerifier(CallerTokens tokens, TimeProvider time)
 {
     private const int ShortestKey = 32;
     private const string HashPrefix = "sha256:";
-    private static readonly TimeSpan Window = TimeSpan.FromMinutes(5);
     private static readonly string[] NoKey = [HashPrefix + new string('0', 64)];
 
     /// <summary>Does everything that needs no body: a wrong key costs nothing more. Throws <see cref="CallerRefusedException"/>.</summary>
@@ -51,7 +50,7 @@ internal sealed class CallerVerifier(CallerTokens tokens, TimeProvider time)
                 await tokens.CheckAsync(caller.Name, Single(headers, "Authorization"), cancellationToken);
                 return _ => new CallerProof();
             case CallerSignInKind.StandardWebhooks:
-                return StandardWebhooks(headers, caller.Settings.Secrets);
+                return StandardWebhooks(headers, caller.Settings.Secrets, caller.Settings.SignatureWindow);
             default:
                 return Hmac(headers, caller);
         }
@@ -61,14 +60,14 @@ internal sealed class CallerVerifier(CallerTokens tokens, TimeProvider time)
     public static string? Single(IHeaderDictionary headers, string name) =>
         headers.TryGetValue(name, out var values) && values is [{ Length: > 0 } value] ? value : null;
 
-    private Func<ReadOnlyMemory<byte>, CallerProof> StandardWebhooks(IHeaderDictionary headers, Secret secrets)
+    private Func<ReadOnlyMemory<byte>, CallerProof> StandardWebhooks(IHeaderDictionary headers, Secret secrets, TimeSpan window)
     {
         if (Single(headers, WebhookSignature.IdHeader) is not { } id || Single(headers, WebhookSignature.TimestampHeader) is not { } timestamp
             || Single(headers, WebhookSignature.SignatureHeader) is not { } signature)
             throw new CallerRefusedException("A header of Standard Webhooks is missing or appears twice.");
         if (!long.TryParse(timestamp, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) || seconds > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
             throw new CallerRefusedException("The timestamp is no number of seconds.");
-        CheckAge(DateTimeOffset.FromUnixTimeSeconds(seconds));
+        CheckAge(DateTimeOffset.FromUnixTimeSeconds(seconds), window);
         var signatures = WebhookSignature.Read(signature);
         if (signatures.Count == 0) throw new CallerRefusedException("No usable Standard Webhooks signature was supplied.");
         var prefix = WebhookSignature.Prefix(id, timestamp);
@@ -103,7 +102,7 @@ internal sealed class CallerVerifier(CallerTokens tokens, TimeProvider time)
         {
             // A time that is not part of the signed text can be anything.
             if (prefix.Length == 0) throw new CallerRefusedException("SignedAt needs a SignedPrefix that contains the time.");
-            CheckAge(at);
+            CheckAge(at, caller.Settings.SignatureWindow);
         }
 
         var signature = parts.Signature.ToArray();
@@ -111,9 +110,9 @@ internal sealed class CallerVerifier(CallerTokens tokens, TimeProvider time)
             : throw new CallerRefusedException("The signature is wrong.");
     }
 
-    private void CheckAge(DateTimeOffset signedAt)
+    private void CheckAge(DateTimeOffset signedAt, TimeSpan window)
     {
-        if ((time.GetUtcNow() - signedAt).Duration() > Window) throw new CallerRefusedException("The time of the message is more than five minutes away.");
+        if ((time.GetUtcNow() - signedAt).Duration() > window) throw new CallerRefusedException($"The time of the message is more than {window:c} away.");
     }
 
     /// <summary>Compares everything with everything, so the time says nothing about which part was right.</summary>

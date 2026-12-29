@@ -26,7 +26,7 @@ function packageVersion(text, version) {
 
 /** The names of the files of the browser client carry its version. */
 function clientFiles(text, version) {
-  return text.replace(/portaqor-client-\d+\.\d+\.\d+(?:-[\w.-]+?)?(?=(?:\.browser)?(?:\.classic)?\.(?:js|tgz)\b)/g, `portaqor-client-${version}`);
+  return text.replace(/portaqor-client-\d+\.\d+\.\d+(?:-[\w.-]+?)?(?=(?:\.(?:browser|core))?(?:\.classic)?\.(?:js|tgz)\b)/g, `portaqor-client-${version}`);
 }
 
 /** The checkout and its release notes, plus the first versioned heading for downloads between releases. */
@@ -54,8 +54,10 @@ export function releaseNotes({ version, changes }, repository) {
 ### Downloads
 
 Download the signed assets below. For registry installs, see [Portaqor](https://www.nuget.org/packages/Portaqor),
-[Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) and the [npm client](https://www.npmjs.com/package/portaqor).
-The [installation guide](${source}/docs/guides/installation.md#6-your-host) covers all three packages.
+[Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin),
+[Portaqor.Testing](https://www.nuget.org/packages/Portaqor.Testing),
+[Portaqor.Tool](https://www.nuget.org/packages/Portaqor.Tool) and the [npm client](https://www.npmjs.com/package/portaqor).
+The [installation guide](${source}/docs/guides/installation.md#6-your-host) covers the installation.
 
 [Verify the signatures and provenance](${source}/eng/README.md#verify-what-you-download) of the files and image.
 Verify \`SHA256SUMS\` with its Sigstore bundle before running \`sha256sum -c SHA256SUMS\` in the download folder.

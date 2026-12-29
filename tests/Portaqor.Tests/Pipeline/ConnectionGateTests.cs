@@ -63,6 +63,9 @@ public sealed class ConnectionGateTests
         Assert.Equal(Healthy, await server.SendAsync("GET /health/ready HTTP/1.0\r\nHost: a\r\n\r\n"));
         server.TakesCalls = false;
         Assert.Equal(NotReady, await server.SendAsync("GET /health/ready HTTP/1.1\r\nHost: a\r\n\r\n"));
+        Assert.Equal(Healthy, await server.SendAsync("GET /health/started HTTP/1.0\r\nHost: a\r\n\r\n"));
+        server.HasStarted = false;
+        Assert.Equal(NotReady, await server.SendAsync("GET /health/started HTTP/1.0\r\nHost: a\r\n\r\n"));
         Assert.Equal(Healthy, await server.SendAsync("GET /health/live HTTP/1.1\r\nHost: a\r\n\r\n"));
     }
 
@@ -131,6 +134,8 @@ public sealed class ConnectionGateTests
 
         public bool TakesCalls { get; set; } = true;
 
+        public bool HasStarted { get; set; } = true;
+
         /// <summary>Calls of /hold that have reached the application, over all time.</summary>
         public int Entered => Volatile.Read(ref _entered);
 
@@ -141,7 +146,7 @@ public sealed class ConnectionGateTests
         public static async Task<Server> StartAsync()
         {
             var server = new Server();
-            var gate = new ConnectionGate(() => Bound, () => server.TakesCalls, NullLogger<ConnectionGate>.Instance, TimeProvider.System);
+            var gate = new ConnectionGate(() => Bound, () => server.TakesCalls, () => server.HasStarted, NullLogger<ConnectionGate>.Instance, TimeProvider.System);
             var builder = WebApplication.CreateEmptyBuilder(new());
             builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, endpoint => endpoint.Use(server.Counted).Use(gate.Use)));
             builder.Services.AddRoutingCore();

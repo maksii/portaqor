@@ -6,7 +6,7 @@ using Portaqor.Configuration;
 
 namespace Portaqor.Tether;
 
-/// <summary>Reads the metadata of a table with one request and keeps it for an hour, so that a new column or relationship is found without a restart.</summary>
+/// <summary>Reads the metadata of tables and keeps it for an hour, so that a new column or relationship is found without a restart.</summary>
 internal sealed class TableCatalog(DataverseClient client, TimeProvider time) : ITableCatalog
 {
     private const string Crm = "Microsoft.Dynamics.CRM.";
@@ -18,6 +18,14 @@ internal sealed class TableCatalog(DataverseClient client, TimeProvider time) : 
     /// <summary>A missing table can appear with the next import of a solution.</summary>
     private static readonly TimeSpan MaxAgeOfNothing = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// For one request of <see cref="WarmAsync"/>. Dataverse works on the parts of a batch one after the other, and the metadata of one table can have a
+    /// megabyte. So a batch saves the way there and back for a few tables, and the rest of the speed comes from several batches at once.
+    /// </summary>
+    internal const int TablesPerBatch = 8;
+
+    private const int PartsPerTable = 3;
+
     private readonly ConcurrentDictionary<(EnvironmentRuntime, string), Entry> _tables = new();
 
     public ValueTask<TableInfo?> FindAsync(EnvironmentRuntime environment, string table, CancellationToken cancellationToken)
@@ -25,25 +33,59 @@ internal sealed class TableCatalog(DataverseClient client, TimeProvider time) : 
         // The name becomes a part of an address.
         if (!Names.IsColumn(table)) return default;
         var entry = _tables.GetOrAdd((environment, table), static _ => new Entry());
+        return FreshAnswer(entry, table) is { } known ? new(known.Table) : ReadAsync(entry, environment, table, cancellationToken);
+    }
+
+    public async Task WarmAsync(EnvironmentRuntime environment, IEnumerable<string> tables, CancellationToken cancellationToken)
+    {
+        var loads = new List<Load>();
+        var needed = new List<Task>();
+        foreach (var table in tables.Distinct(StringComparer.Ordinal).Where(Names.IsColumn))
+        {
+            var entry = _tables.GetOrAdd((environment, table), static _ => new Entry());
+            if (FreshAnswer(entry, table) is not null) continue;
+            lock (entry)
+            {
+                if (!IsJoinable(entry))
+                {
+                    var load = new Load(entry, table);
+                    entry.LoadingSince = time.GetTimestamp();
+                    entry.Loading = load.Done.Task;
+                    loads.Add(load);
+                }
+
+                // What was known stays in use, so nobody waits for its renewal.
+                if (entry.Answer is not { Table: not null }) needed.Add(entry.Loading!);
+            }
+        }
+
+        foreach (var batch in loads.Chunk(TablesPerBatch)) _ = LoadAsync(environment, batch);
+        // Whoever gives up must not end the question for the others.
+        await Task.WhenAll(needed).WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private Answer? FreshAnswer(Entry entry, string table) =>
         // Every read of a portal asks for the website tables of both data models, every half minute, and they arrive only with the solution of
         // Power Pages. Asked again each time, the absent one would be a tenth of what 10,000 idle pages may cost.
-        return entry.Answer is { } known && time.GetElapsedTime(known.At) < (known.Table is null && table is not ("powerpagesite" or "adx_website") ? MaxAgeOfNothing : MaxAge)
-            ? new(known.Table) : ReadAsync(entry, environment, table, cancellationToken);
-    }
+        entry.Answer is { } known && time.GetElapsedTime(known.At) < (known.Table is null && table is not ("powerpagesite" or "adx_website") ? MaxAgeOfNothing : MaxAge) ? known : null;
+
+    private bool IsJoinable(Entry entry) => entry.Loading is not null && time.GetElapsedTime(entry.LoadingSince) <= DataverseClient.JoinedFor;
 
     private async ValueTask<TableInfo?> ReadAsync(Entry entry, EnvironmentRuntime environment, string table, CancellationToken cancellationToken)
     {
         Task<TableInfo?> loading;
         lock (entry)
         {
-            if (entry.Loading is null || time.GetElapsedTime(entry.LoadingSince) > DataverseClient.JoinedFor)
+            if (!IsJoinable(entry))
             {
                 entry.LoadingSince = time.GetTimestamp();
                 entry.Loading = LoadAsync(entry, environment, table);
             }
 
-            loading = entry.Loading;
+            loading = entry.Loading!;
         }
+
         if (entry.Answer is { Table: { } old })
         {
             // What was known stays in use until the new answer is there, also during an outage.
@@ -70,30 +112,114 @@ internal sealed class TableCatalog(DataverseClient client, TimeProvider time) : 
         }
     }
 
-    private async Task<TableInfo?> AskAsync(EnvironmentRuntime environment, string table)
+    /// <summary>Never throws. Every load ends, in whatever way, or somebody would wait for ever.</summary>
+    private async Task LoadAsync(EnvironmentRuntime environment, Load[] loads)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        var alone = new List<Load>();
+        try
+        {
+            var request = DataverseRequest.Batch([.. loads.SelectMany(load => Questions(load.Table))], continueOnError: true);
+            using var answer = await client.SendAsync(DataverseSender.For(environment, DataversePurpose.Pages), request, CancellationToken.None);
+            for (var i = 0; i < loads.Length; i++)
+            {
+                var parts = answer.Parts.Skip(i * PartsPerTable).Take(PartsPerTable).ToList();
+                try
+                {
+                    if (parts.Select(part => part.Problem).FirstOrDefault(problem => problem is not null) is not { } failed) End(loads[i], Read(parts, loads[i].Table));
+                    else if (failed is { Status: HttpStatusCode.NotFound, ErrorNumber: not null }) End(loads[i], null);
+                    // One table must not decide about the others, and alone it is asked again as often as every other question.
+                    else alone.Add(loads[i]);
+                }
+                catch (Exception exception)
+                {
+                    Fail(loads[i], exception);
+                }
+            }
+        }
+        catch (PortaqorException exception) when (exception.Code is not ErrorCode.Unavailable)
+        {
+            // Something in front of Dataverse can refuse the size of a batch.
+            alone.AddRange(loads);
+        }
+        catch (Exception exception)
+        {
+            foreach (var load in loads) Fail(load, exception);
+        }
+
+        await Task.WhenAll(alone.Select(async load =>
+        {
+            try
+            {
+                End(load, await AskAsync(environment, load.Table));
+            }
+            catch (Exception exception)
+            {
+                Fail(load, exception);
+            }
+        }));
+    }
+
+    private void End(Load load, TableInfo? found)
+    {
+        load.Entry.Answer = new Answer(found, time.GetTimestamp());
+        Leave(load);
+        load.Done.TrySetResult(found);
+    }
+
+    private static void Fail(Load load, Exception exception)
+    {
+        Leave(load);
+        load.Done.TrySetException(exception);
+        // Perhaps nobody waits for it.
+        _ = load.Done.Task.Exception;
+    }
+
+    private static void Leave(Load load)
+    {
+        lock (load.Entry)
+        {
+            if (load.Entry.Loading == load.Done.Task) load.Entry.Loading = null;
+        }
+    }
+
+    /// <summary>The parts for one table. Their number is <see cref="PartsPerTable"/>.</summary>
+    private static DataverseRequest[] Questions(string table)
     {
         var address = $"EntityDefinitions(LogicalName='{table}')";
         // Targets and the kind of a date belong to derived types, which can only be asked for separately.
-        var request = DataverseRequest.Batch(
-            [
-                DataverseRequest.Get(
-                    $"{address}?$select=LogicalName,EntitySetName,PrimaryIdAttribute,PrimaryNameAttribute,ObjectTypeCode,TableType,ChangeTrackingEnabled,IsOptimisticConcurrencyEnabled,IsActivity,Privileges"
-                    + "&$expand=Attributes($select=LogicalName,AttributeType,AttributeTypeName,AttributeOf,IsValidForRead,IsValidForCreate,IsValidForUpdate,IsSecured),"
-                    + $"Keys($select=KeyAttributes),ManyToOneRelationships({Relationship}),OneToManyRelationships({Relationship}),"
-                    + "ManyToManyRelationships($select=SchemaName,IntersectEntityName,Entity1LogicalName,Entity1IntersectAttribute,Entity1NavigationPropertyName,"
-                    + "Entity2LogicalName,Entity2IntersectAttribute,Entity2NavigationPropertyName)",
-                    table),
-                DataverseRequest.Get($"{address}/Attributes/{Crm}LookupAttributeMetadata?$select=LogicalName,Targets", table),
-                DataverseRequest.Get($"{address}/Attributes/{Crm}DateTimeAttributeMetadata?$select=LogicalName,DateTimeBehavior", table),
-            ]);
+        return
+        [
+            DataverseRequest.Get(
+                $"{address}?$select=LogicalName,EntitySetName,PrimaryIdAttribute,PrimaryNameAttribute,ObjectTypeCode,TableType,ChangeTrackingEnabled,IsOptimisticConcurrencyEnabled,IsActivity,Privileges"
+                + "&$expand=Attributes($select=LogicalName,AttributeType,AttributeTypeName,AttributeOf,IsValidForRead,IsValidForCreate,IsValidForUpdate,IsSecured),"
+                + $"Keys($select=KeyAttributes),ManyToOneRelationships({Relationship}),OneToManyRelationships({Relationship}),"
+                + "ManyToManyRelationships($select=SchemaName,IntersectEntityName,Entity1LogicalName,Entity1IntersectAttribute,Entity1NavigationPropertyName,"
+                + "Entity2LogicalName,Entity2IntersectAttribute,Entity2NavigationPropertyName)",
+                table),
+            DataverseRequest.Get($"{address}/Attributes/{Crm}LookupAttributeMetadata?$select=LogicalName,Targets", table),
+            DataverseRequest.Get($"{address}/Attributes/{Crm}DateTimeAttributeMetadata?$select=LogicalName,DateTimeBehavior", table),
+        ];
+    }
+
+    private async Task<TableInfo?> AskAsync(EnvironmentRuntime environment, string table)
+    {
         try
         {
-            using var answer = await client.SendAsync(DataverseSender.For(environment, DataversePurpose.Pages), request, CancellationToken.None);
-            return Read(answer.Parts[0].Json!.Value, answer.Parts[1].Json!.Value, answer.Parts[2].Json!.Value);
+            using var answer = await client.SendAsync(DataverseSender.For(environment, DataversePurpose.Pages), DataverseRequest.Batch(Questions(table)), CancellationToken.None);
+            return Read(answer.Parts, table);
         }
         catch (PortaqorException exception) when (exception.InnerException is DataverseException { Status: HttpStatusCode.NotFound, Code: not null })
         {
             return null;
+        }
+    }
+
+    private static TableInfo Read(IReadOnlyList<DataverseAnswer> parts, string table)
+    {
+        try
+        {
+            return Read(parts[0].Json!.Value, parts[1].Json!.Value, parts[2].Json!.Value);
         }
         catch (Exception exception) when (exception is KeyNotFoundException or InvalidOperationException or FormatException)
         {
@@ -121,6 +247,7 @@ internal sealed class TableCatalog(DataverseClient client, TimeProvider time) : 
             HasVersions = table.GetProperty("IsOptimisticConcurrencyEnabled").ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null },
             TracksChanges = table.GetProperty("ChangeTrackingEnabled").GetBoolean(),
             IsVirtual = Text(table, "TableType") == "Virtual",
+            IsElastic = Text(table, "TableType") == "Elastic",
             IsActivity = table.TryGetProperty("IsActivity", out var activity) && activity.ValueKind is JsonValueKind.True,
             Privileges = Privileges(table),
             Columns = Items(table, "Attributes").Select(Column).ToFrozenDictionary(column => column.Name, StringComparer.Ordinal),
@@ -222,4 +349,10 @@ internal sealed class TableCatalog(DataverseClient client, TimeProvider time) : 
     }
 
     private sealed record Answer(TableInfo? Table, long At);
+
+    /// <summary>One table of a batch.</summary>
+    private sealed record Load(Entry Entry, string Table)
+    {
+        public TaskCompletionSource<TableInfo?> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 }

@@ -8,8 +8,8 @@ using Portaqor.Tether;
 namespace Portaqor.Threshold;
 
 /// <summary>
-/// The facts behind all decisions, kept for a short time: the model of each site, each contact on each site, and the grants of each path. It also
-/// knows what makes them wrong. Singleton, safe for concurrent use.
+/// The site models, contacts, role and path grants, and positive record checks used to decide access.
+/// Knows which changes invalidate them. Singleton, safe for concurrent use.
 /// </summary>
 internal sealed class AccessFacts : IDisposable
 {
@@ -26,10 +26,20 @@ internal sealed class AccessFacts : IDisposable
     private readonly FactCache<(EnvironmentRuntime Environment, Guid Role), RoleGrants> _roles;
     private readonly ConcurrentDictionary<(EnvironmentRuntime Environment, string Name), PathFacts> _pathFacts = new();
 
+    public RecordFacts Records { get; }
+
+    public ScopeChanges? Changes { get; }
+
+    private readonly bool _checksRecords;
+
     public AccessFacts(
         IApplicationConnection dataverse, ITableCatalog catalog, IChangeSignal signal, Registrations registrations, SiteRegistry registry, Notices notices, TimeProvider time)
     {
         _dataverse = dataverse;
+        Records = new RecordFacts(dataverse, time);
+        if (registrations.Scopes.Values.Any(scope => scope.RecheckEvery is not null)) Changes = new ScopeChanges();
+        // A worker can report a change even if the scope itself is registered only on an API instance.
+        _checksRecords = registrations.Scopes.Count > 0 || registrations.Callers.Count > 0 || registrations.Calls.Any();
         _signal = signal;
         _catalog = catalog;
         _registrations = registrations;
@@ -37,7 +47,7 @@ internal sealed class AccessFacts : IDisposable
         _time = time;
         _throttle = new Throttle(time);
         _paths = new PathReader(dataverse, time);
-        var siteReader = new SiteModelReader(dataverse, catalog, notices);
+        var siteReader = new SiteModelReader(dataverse, catalog, registrations, notices);
         var contactReader = new ContactReader(dataverse);
         var grantReader = new RoleGrantReader(dataverse);
         _roles = new(time, 1_000_000, grants => grants.Weight, async (keys, purpose, cancellationToken) =>
@@ -66,6 +76,10 @@ internal sealed class AccessFacts : IDisposable
 
     public ValueTask<Known<ContactFacts>> ContactAsync(ContactKey contact, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken) =>
         _contacts.GetAsync(contact, maxAge, purpose, cancellationToken);
+
+    /// <summary>One batch for the contacts on a page of viewers, sharing the normal permissions cache.</summary>
+    public Task<Dictionary<ContactKey, ContactFacts>> ContactsAsync(ContactKey[] contacts, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken) =>
+        _contacts.GetManyAsync(contacts, ContactReader.Most, maxAge, purpose, cancellationToken);
 
     /// <summary>The privileges and record filters of a generated security role.</summary>
     public ValueTask<Known<RoleGrants>> RoleAsync(EnvironmentRuntime environment, Guid role, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken) =>
@@ -122,32 +136,30 @@ internal sealed class AccessFacts : IDisposable
         _signal.Ring($"{Hints.Access}contact/{environment.Name}/{contactId:D}");
     }
 
-    public void ClearSite(SiteRuntime site) => _throttle.Run($"own/{site.Environment.Name}/{site.Name}", () =>
+    public void ClearSite(SiteRuntime site)
     {
         ForgetSite(site);
         _signal.Ring($"{Hints.Access}site/{site.Environment.Name}/{site.Name}");
-    });
+    }
 
     /// <summary>Clears what depends on a change in Dataverse. It must not throw and must not wait.</summary>
     public void Changed(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names)
     {
+        if (_checksRecords || IsRoleGrant(table))
+        {
+            ForgetRow(environment, table, id);
+            _signal.Ring($"{Hints.Access}row/{environment.Name}/{table}/{id:D}");
+        }
+
         var paths = _pathFacts.Where(entry => entry.Key.Environment == environment).ToList();
         if (table == "contact")
         {
             if (names is null || names.Any(name => name is "parentcustomerid" or "statecode" || IsRoleLink(name) || paths.Any(path => path.Value.StartsWith(name))))
-            {
-                if (id is { } contact) ClearContact(environment, contact);
-                else ClearSites(environment);
-            }
+                ClearContacts(environment, id);
         }
         else if (IsPermissionTable(table) || names?.Any(IsRoleLink) == true || (table == "systemuser" && names?.Contains("isdisabled") != false))
         {
             ClearSites(environment);
-        }
-        else if (table is "recordfilter" or "role" or "roleprivileges")
-        {
-            // A hint about the grants of a security role reaches this instance only. The others keep them as long as a decision allows.
-            _roles.ClearWhere(key => key.Environment == environment);
         }
 
         foreach (var ((_, name), facts) in paths)
@@ -158,22 +170,32 @@ internal sealed class AccessFacts : IDisposable
 
     public void ClearAll()
     {
+        Records.ClearAll();
         _sites.ClearAll();
         _contacts.ClearAll();
         _roles.ClearAll();
         foreach (var facts in _pathFacts.Values) facts.Grants.ClearAll();
+        Changes?.All();
     }
 
     public void Dispose() => _throttle.Dispose();
+
+    private static bool IsRoleGrant(string table) => table is "recordfilter" or "role" or "roleprivileges";
 
     private static bool IsPermissionTable(string table) =>
         table is "powerpagecomponent" or "powerpagesite" or "powerpagesusermapping" or "systemuserroles" or "adx_website" or "adx_webrole" or "adx_entitypermission";
 
     private static bool IsRoleLink(string name) => name is "powerpagecomponent_mspp_webrole_contact" or "adx_webrole_contact" or "adx_entitypermission_webrole" or "systemuserroles_association";
 
+    private void ClearContacts(EnvironmentRuntime environment, Guid? id)
+    {
+        if (id is { } contact) ClearContact(environment, contact);
+        else ClearSites(environment);
+    }
+
     private void ClearSites(EnvironmentRuntime environment)
     {
-        foreach (var site in environment.Sites) ClearSite(site);
+        foreach (var site in environment.Sites) _throttle.Run($"own/{site.Environment.Name}/{site.Name}", () => ClearSite(site));
     }
 
     private void ClearPath(EnvironmentRuntime environment, string name) => _throttle.Run($"own/path/{environment.Name}/{name}", () =>
@@ -182,17 +204,25 @@ internal sealed class AccessFacts : IDisposable
         _signal.Ring($"{Hints.Access}path/{environment.Name}/{name}");
     });
 
-    /// <summary>A hint of another instance: <c>contact/{environment}/{id}</c>, <c>site/{environment}/{site}</c> or <c>path/{environment}/{path}</c>.</summary>
+    /// <summary>A contact, site, path or record invalidation from another instance.</summary>
     private void Receive(string hint)
     {
-        if (hint.Split('/') is not [var kind, var name, var subject] || _registry.FindEnvironment(name) is not { } environment) return;
+        var parts = hint.Split('/');
+        if (parts is ["row", var owner, var table, var id] && _registry.FindEnvironment(owner) is { } changed)
+        {
+            if (id.Length == 0) ForgetRow(changed, table, null);
+            else if (Guid.TryParseExact(id, "D", out var row)) ForgetRow(changed, table, row);
+            return;
+        }
+
+        if (parts is not [var kind, var name, var subject] || _registry.FindEnvironment(name) is not { } environment) return;
         switch (kind)
         {
             case "contact" when Guid.TryParseExact(subject, "D", out var contact):
                 ForgetContact(environment, contact);
                 break;
             case "site" when _registry.Find(subject) is { } site && site.Environment == environment:
-                _throttle.Run($"other/{hint}", () => ForgetSite(site));
+                ForgetSite(site);
                 break;
             case "path":
                 _throttle.Run($"other/{hint}", () => ForgetPath(environment, subject));
@@ -200,30 +230,52 @@ internal sealed class AccessFacts : IDisposable
         }
     }
 
+    private void ForgetRow(EnvironmentRuntime environment, string table, Guid? id)
+    {
+        if (IsRoleGrant(table))
+        {
+            // Generated privileges can affect several tables. Invalidate once per environment on the
+            // reporting host and every host that received its row hint.
+            _roles.ClearWhere(key => key.Environment == environment);
+            Records.Clear(environment);
+            Changes?.Environment(environment);
+            return;
+        }
+
+        Records.Clear(environment, table, id);
+        Changes?.Row(environment, table, id);
+    }
+
     private void ForgetContact(EnvironmentRuntime environment, Guid contactId)
     {
         foreach (var site in environment.Sites)
         {
             var key = new ContactKey(site, contactId);
+            Records.Clear(key);
             _contacts.Clear(key);
             foreach (var ((owner, _), facts) in _pathFacts)
             {
                 if (owner == environment) facts.Grants.Clear(key);
             }
+            Changes?.Contact(site, contactId);
         }
     }
 
     private void ForgetSite(SiteRuntime site)
     {
+        Records.Clear(site);
         _sites.Clear(site);
         _contacts.ClearWhere(key => key.Site == site);
         _roles.ClearWhere(key => key.Environment == site.Environment);
         foreach (var facts in _pathFacts.Values) facts.Grants.ClearWhere(key => key.Site == site);
+        Changes?.Site(site);
     }
 
     private void ForgetPath(EnvironmentRuntime environment, string name)
     {
-        if (_pathFacts.TryGetValue((environment, name), out var facts)) facts.Grants.ClearAll();
+        if (!_pathFacts.TryGetValue((environment, name), out var facts)) return;
+        facts.Grants.ClearAll();
+        ForgetRow(environment, facts.Path.Target.Name, null);
     }
 
     /// <summary>A path and the grants of the contacts that use it, with everything these grants depend on.</summary>

@@ -12,6 +12,7 @@ internal static class SampleRows
         INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, state, finished_at, reference, context, input, result, progress)
         VALUES ($1, $2, 'site', 'type', 1, 'contact', $3, 'succeeded', now(), $4, to_jsonb($4::text), to_jsonb($4::text), to_jsonb($4::text), to_jsonb($4::text));
         INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms) VALUES ($1, 'step', 1, to_jsonb($4::text), 1);
+        INSERT INTO portaqor.created_row (environment, row_table, row_id, job_id) VALUES ($2, 'smp_case', $1, $1), ($2, 'contact', $3, $1);
         INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, contact_id) VALUES ($1, 'input', to_jsonb($4::text), 'contact', $3);
         INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail) VALUES ($1, 'started', 1, to_jsonb($4::text));
         INSERT INTO portaqor.schedule_run (environment, site, name, due_at, outcome) VALUES ($2, 'site', $1::text, now(), 'started');
@@ -27,6 +28,10 @@ internal static class SampleRows
                ($2, 'site', 'draft', 'contact/' || $3::uuid, $1::uuid::text, 'system:s', to_jsonb($4::text), now() + interval '1 hour');
         INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, expires_at)
         VALUES ($2, 'site', 'form', $1::uuid::text, $3, $1, now() + interval '30 seconds');
+        INSERT INTO portaqor.live_presence_detail (environment, site, scope, scope_key, contact_id, page_id, details, set_at, expires_at)
+        VALUES ($2, 'site', 'form', $1::uuid::text, $3, $1, to_jsonb($4::text), now(), now() + interval '30 seconds');
+        INSERT INTO portaqor.exclusive_lock (environment, key_hash, name, site, call_id, until, originator_kind, contact_id, reference)
+        VALUES ($2, sha256($1::text::bytea), 'order', 'site', $1, now() + interval '30 seconds', 'contact', $3, $1::uuid::text);
         INSERT INTO portaqor.notification (id, environment, site, originator_kind, contact_id, message_type, scope, scope_key, contacts, payload)
         VALUES ($1, $2, 'site', 'contact', $3, 'notice', 'form', $1::uuid::text, ARRAY[$3::uuid], to_jsonb($4::text));
         INSERT INTO portaqor.notification_receipt (notification_id, environment, site, contact_id, lease, lease_until)

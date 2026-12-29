@@ -43,10 +43,11 @@ site_browser() {
     echo "Set PORTAQOR_TESTS_AXE for the release accessibility checks."
     return 1
   fi
+  # The Bash of macOS counts an empty array as an unset variable.
   docker run --rm --init --network none --shm-size=1g -w /project \
     -v "$PWD/site:/project/site:ro" -v "$PWD/tests/browser:/project/tests/browser:ro" \
     -v "$PWD/src/client:/project/src/client:ro" -v "$PWD/artifacts/site:/project/artifacts/site:ro" \
-    "${args[@]}" "mcr.microsoft.com/playwright:v$version-noble" node site/browser.mjs
+    ${args[@]+"${args[@]}"} "mcr.microsoft.com/playwright:v$version-noble" node site/browser.mjs
 }
 prepare() { (cd src/client && npm ci --ignore-scripts --prefer-offline && npm run build &&
   node scripts/cdn.mjs --check && npm run pack:check); }
@@ -90,6 +91,7 @@ compose() { local copy file line name args other count=0
   [ $count -gt 0 ]; }
 # Install and run the locked CLI with the npm bundled with each Node version, independent of any local installation.
 paqvilo() { local folder=$PWD/eng image result=0
+  node --test samples/environment/tools.test.mjs deploy/rehearsal/certificate.test.mjs || return 1
   if [ -n "$exe" ]; then folder=$(cygpath -m "$folder"); fi
   for image in node:26.13.1-slim node:26-slim; do
     echo "$image: bash eng/install-paqvilo.sh"
@@ -189,7 +191,10 @@ if [ -z "$only" ]; then echo "-- tests, wave 2, and release"; fi
 turn; ( step packages release packages; step sign release sign; step image release image ) &
 apart
 (
-  # Each part has a PostgreSQL of its own that keeps every database (in memory on Linux), 20 MB for each test: the build server has room for 400 in one.
+  # On Windows these groups can exhaust the TCP port range even with ample RAM.
+  # Keep the same tests and timeouts, with at most three groups opening connections at once.
+  if [ -n "$exe" ] && [ "$most" -gt 3 ]; then most=3; fi
+  # Each part keeps its PostgreSQL databases on one disposable Docker volume until that part ends.
   turn; tests staff "$I" -namespace $N.Admin -namespace $N.SampleConsumer -namespace $N.Outages -namespace $N.Solution -namespace $N.Guides &
   turn; tests jobs "$I" -namespace $N.Traverse -namespace $N.Storage & turn; tests files "$I" -namespace $N.Files -namespace $N.Logs &
   turn; tests hooks "$I" -class $N.Rift.HookProcessTests & turn; step browser client test:browser &

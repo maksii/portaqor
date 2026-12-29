@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Extensions.Hosting;
 using Portaqor.Calls;
 using Portaqor.Definitions;
 using Portaqor.Files;
@@ -14,19 +13,19 @@ namespace Portaqor.Threshold;
 /// <c>POST /v1/{site}/explain/{operation}</c>: why the caller may or may not run an operation with this input. It exists only in the environment
 /// "Development", because the answer names permissions and steps that a page must not know.
 /// </summary>
-internal sealed class ExplainEndpoint(IPageEdge edge, IAccessControl access, Registrations registrations, IHostEnvironment environment) : IEndpointModule
+internal sealed class ExplainEndpoint(IPageEdge edge, IAccessControl access, Registrations registrations, UnknownNames unknown) : IEndpointModule
 {
     public void Map(IEndpointRouteBuilder endpoints)
     {
-        if (!environment.IsDevelopment()) return;
+        if (!unknown.Enabled) return;
         endpoints.MapPost("/v1/{site}/explain/{operation}", (HttpContext http, string operation) =>
         {
             var definition = registrations.Operations.GetValueOrDefault(operation);
             var name = definition is null ? "explain" : $"explain {definition.Name}";
-            return edge.RunAsync(http, new PageRoute(CallKind.Operation, name, site => definition?.Sites.Contains(site) == true ? definition : null), async (caller, cancellationToken) =>
+            return edge.RunAsync(http, new PageRoute(CallKind.Operation, name, site => definition?.Sites.Contains(site) == true ? definition : null, Hint: unknown.OfOperation(operation)), async (caller, cancellationToken) =>
             {
                 var input = await caller.ReadAsync(definition!.Input, cancellationToken);
-                var request = AccessRequest.For(caller.Call, definition, input);
+                var request = AccessRequest.ForStart(caller.Call, definition, input);
                 var notes = Notes(definition, request, input);
                 var lines = await access.ExplainOperationAsync(request, notes, NotAsked(definition), Updates(definition), cancellationToken);
                 await http.Response.WriteAsJsonAsync(new { explanation = lines }, cancellationToken);

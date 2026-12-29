@@ -60,6 +60,7 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
         d.Table("smp_Order", t => t.Choice("smp_Status", (1, "Open"), (2, "Shipped"), (3, "Closed")).DateTime("smp_ShippedOn").DateOnly("smp_PaidOn").ChangeTracking(), name: "smp_Number");
         d.Table("smp_Import", t => t.Text("smp_ExternalId", 100), name: "smp_Name", organizationOwned: true);
         d.Table("smp_Draft", _ => { }, name: "smp_Name");
+        d.Table("smp_Tracking", _ => { }, name: "smp_Name");
         d.Table("smp_Access", t => t.Lookup("smp_GranteeContactId", "contact", "smp_contact_smp_access").Lookup("smp_ScopeAccountId", "account", "smp_account_smp_access")
             .Choice("smp_Role", (1, "Viewer"), (2, "Manager"), (3, "Admin")).DateTime("smp_ValidFrom").DateTime("smp_ValidUntil"), name: "smp_Name");
 
@@ -104,6 +105,8 @@ public sealed class DocExampleRunTests(PostgresFixture postgres) : IAsyncLifetim
             ["Portaqor:Site:ClientId"] = _portal.ClientId,
             ["Portaqor:Site:PublicKeys:0"] = key,
             ["Portaqor:Proxy:None"] = "true",
+            // For the example of a start check.
+            ["Archive:Folder"] = _folder,
             ["Portaqor:Services:erp:Url"] = _service.Url.AbsoluteUri,
             ["Portaqor:Services:erp:AllowedNetworks"] = "127.0.0.0/8",
         };

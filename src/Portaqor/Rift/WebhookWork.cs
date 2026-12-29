@@ -15,9 +15,7 @@ namespace Portaqor.Rift;
 /// <summary>Sends outgoing webhooks: one attempt of a job sends once. Singleton.</summary>
 internal sealed partial class WebhookWork : IWorkSource, IDisposable
 {
-    /// <summary>With the waits below the last one comes 71 hours and 35 minutes after the first.</summary>
-    public const int Attempts = 10;
-
+    /// <summary>With ten attempts the last comes 71 hours and 35 minutes after the first.</summary>
     private static readonly TimeSpan[] Delays =
     [
         TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30), TimeSpan.FromHours(2), TimeSpan.FromHours(5), TimeSpan.FromHours(10),
@@ -25,7 +23,7 @@ internal sealed partial class WebhookWork : IWorkSource, IDisposable
     ];
 
     private const string Load = """
-        SELECT d.body, e.paused_at IS NOT NULL, j.created_at < now() - interval '3 days', d.event_type
+        SELECT d.body, e.paused_at IS NOT NULL, j.created_at < now() - $4::interval, d.event_type
           FROM portaqor.webhook_delivery d
           JOIN portaqor.job j ON j.id = d.job_id
           LEFT JOIN portaqor.webhook_endpoint e ON e.environment = d.environment AND e.site = d.site AND e.name = d.endpoint
@@ -47,7 +45,7 @@ internal sealed partial class WebhookWork : IWorkSource, IDisposable
         ON CONFLICT (environment, site, name) DO UPDATE
            SET failures = CASE WHEN $4 THEN 0 ELSE e.failures + 1 END,
                failing_since = CASE WHEN NOT $4 THEN coalesce(e.failing_since, excluded.failing_since) END,
-               paused_at = CASE WHEN NOT $4 AND e.failures + 1 >= 20 AND e.failing_since <= clock_timestamp() - interval '1 hour'
+               paused_at = CASE WHEN NOT $4 AND e.failures + 1 >= $5 AND e.failing_since <= clock_timestamp() - $6::interval
                                 THEN coalesce(e.paused_at, clock_timestamp()) ELSE e.paused_at END
         RETURNING paused_at IS NOT NULL
         """;
@@ -70,7 +68,7 @@ internal sealed partial class WebhookWork : IWorkSource, IDisposable
                 Name = WorkNames.Webhook(endpoint.Name),
                 Kind = CallKind.Webhook,
                 TimeLimit = endpoint.Timeout + TimeSpan.FromSeconds(30),
-                Delays = Delays,
+                Delays = endpoint.RetryDelay is { } delay ? [delay] : Delays,
                 Jitter = 0,
                 RunAsync = (attempt, cancellationToken) => RunAsync(endpoint, attempt, cancellationToken),
             }),
@@ -90,17 +88,19 @@ internal sealed partial class WebhookWork : IWorkSource, IDisposable
         var id = WebhookJob.Read(attempt.Input).Delivery;
         List<Delivery> found;
         using (call.Timings.Measure(CallPart.Database))
-            found = await _database.QueryAsync(Load, [DbValue.Of(id), DbValue.Of(call.Run.JobId), DbValue.Of(endpoint.Name)],
+            found = await _database.QueryAsync(Load, [DbValue.Of(id), DbValue.Of(call.Run.JobId), DbValue.Of(endpoint.Name), DbValue.Of(endpoint.MaxAge)],
                 row => new Delivery(row.GetString(0), row.GetBoolean(1), row.GetBoolean(2), row.GetString(3)), cancellationToken);
         if (found is not [var delivery]) throw new PermanentJobException("The delivery was erased or replaced, so it is not sent.");
         if (!endpoint.Accepts(call.Site.Name, delivery.Type))
             throw new PermanentJobException("The receiver no longer accepts this site or message type.");
-        if (delivery.IsTooOld) throw new PermanentJobException("The delivery is older than three days. It can be sent again by hand.");
+        if (delivery.IsTooOld) throw new PermanentJobException(endpoint.MaxAge == TimeSpan.FromDays(3)
+            ? "The delivery is older than three days. It can be sent again by hand."
+            : $"The delivery is older than {endpoint.MaxAge:c}. It can be sent again by hand.");
         if (delivery.IsPaused) throw new PortaqorException(ErrorCode.Unavailable, $"The webhook endpoint '{endpoint.Name}' is paused.") { RetryAfter = TimeSpan.FromMinutes(5) };
 
         await call.Gate.PassAsync(cancellationToken);
         var (status, error) = await SendAsync(endpoint, id, delivery.Body, call, cancellationToken);
-        return new WorkResult { Failure = error, Finish = work => AddOutcome(work, call.Site, endpoint.Name, id, status, error) };
+        return new WorkResult { Failure = error, Finish = work => AddOutcome(work, call.Site, endpoint, id, status, error) };
     }
 
     private async Task<(int? Status, string? Error)> SendAsync(WebhookEndpointSettings endpoint, Guid id, string text, CallState call, CancellationToken cancellationToken)
@@ -139,15 +139,16 @@ internal sealed partial class WebhookWork : IWorkSource, IDisposable
         }
     }
 
-    private void AddOutcome(UnitOfWork work, SiteRuntime site, string endpoint, Guid delivery, int? status, string? error)
+    private void AddOutcome(UnitOfWork work, SiteRuntime site, WebhookEndpointSettings endpoint, Guid delivery, int? status, string? error)
     {
         work.Add(WorkPhase.Write, Tried, [DbValue.Of(delivery), DbValue.Of(status), DbValue.Of(error)]);
         var isPaused = false;
-        work.Add(WorkPhase.Write, Count, [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(endpoint), DbValue.Of(error is null)],
+        work.Add(WorkPhase.Write, Count,
+            [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(endpoint.Name), DbValue.Of(error is null), DbValue.Of(endpoint.PauseAfterFailures), DbValue.Of(endpoint.PauseAfter)],
             async (reader, token) => isPaused = await reader.ReadAsync(token) && reader.GetBoolean(0));
         work.OnCommitted(() =>
         {
-            if (isPaused && error is not null) LogPaused(_logger, endpoint, site.Environment.Name, site.Name);
+            if (isPaused && error is not null) LogPaused(_logger, endpoint.Name, site.Environment.Name, site.Name);
         });
     }
 

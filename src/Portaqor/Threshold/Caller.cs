@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using Portaqor.Calls;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 
 namespace Portaqor.Threshold;
 
@@ -14,6 +15,13 @@ internal sealed record Caller
 
     /// <summary>How old facts may be.</summary>
     public required TimeSpan MaxAge { get; init; }
+
+    /// <summary>Nested scope and job checks obey both registrations, including the calling handler.</summary>
+    public TimeSpan RecordAge(DataRules rules)
+    {
+        var age = rules.RecordAge(MaxAge);
+        return Call.Definition?.Data.RecordAge(age) ?? age;
+    }
 
     /// <summary>Only for a signed-in contact.</summary>
     public Guid? ContactId { get; init; }
@@ -47,20 +55,53 @@ internal sealed record Caller
     public bool IsEnhanced => Site.Model is PermissionModel.Enhanced;
 
     /// <summary>What the table permissions decide is sent to Dataverse as the user that the portal made for the contact (<c>ActAs: PortalUser</c>).</summary>
-    public bool ActsAsUser => IsEnhanced && Site.ActAs is ActAs.PortalUser;
+    public bool ActsAsUser => !AsApplication && IsEnhanced && Site.ActAs is ActAs.PortalUser;
+
+    /// <summary>
+    /// The question is only what the contact may do, and nothing is sent afterwards. So the stored filters must answer, because Dataverse will not be asked as
+    /// the user of the contact.
+    /// </summary>
+    public bool AsApplication { get; init; }
 }
 
 /// <summary>Reads the facts about the caller.</summary>
 internal sealed class CallerReader(AccessFacts facts, TimeProvider time)
 {
+    private static DataversePurpose PurposeOf(CallState call) =>
+        call.Kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook or CallKind.Ended ? DataversePurpose.Jobs : DataversePurpose.Pages;
+
+    /// <summary>Verify only the names chosen for this site and scope. No role is inferred from a browser or presence lease.</summary>
+    public async Task<IReadOnlyList<string>[]> ViewerRolesAsync(CallState call, Guid[] viewers, IReadOnlyList<string> names, TimeSpan maxAge, CancellationToken token)
+    {
+        var purpose = PurposeOf(call);
+        var site = (await facts.SiteAsync(call.Site, maxAge, purpose, token)).Value;
+        ContactKey[] keys = [.. viewers.Select(id => new ContactKey(call.Site, id))];
+        var contacts = await facts.ContactsAsync(keys, maxAge, purpose, token);
+        var result = new IReadOnlyList<string>[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            var contact = contacts[keys[i]];
+            if (!contact.IsActive || site.Refusal is not null)
+            {
+                result[i] = [];
+                continue;
+            }
+
+            var roles = site.Resolve(contact).Ids;
+            result[i] = [.. names.Where(name => site.HasRole(roles, name))];
+        }
+
+        return result;
+    }
+
     public async ValueTask<Caller> ReadAsync(CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
     {
-        var purpose = call.Kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook ? DataversePurpose.Jobs : DataversePurpose.Pages;
-        var caller = new Caller { Call = call, Purpose = purpose, MaxAge = maxAge };
-        if (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: var id }) return caller;
+        var purpose = PurposeOf(call);
+        Caller WithoutFacts(Guid? id = null) => new() { Call = call, Purpose = purpose, MaxAge = maxAge, ContactId = id };
+
+        if (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: var id }) return WithoutFacts();
         // An empty ID is a mistake of Portaqor and nobody's contact.
-        if (id is not { } contactId || contactId == Guid.Empty) return caller with { Refusal = "The contact has no ID." };
-        caller = caller with { ContactId = contactId };
+        if (id is not { } contactId || contactId == Guid.Empty) return WithoutFacts() with { Refusal = "The contact has no ID." };
 
         SiteModel model;
         TimeSpan siteAge;
@@ -72,27 +113,31 @@ internal sealed class CallerReader(AccessFacts facts, TimeProvider time)
         catch (Exception exception) when (IsRefusal(exception))
         {
             // Without the site nobody knows how it stores its contacts' roles, so nothing about the contact can be read either.
-            return caller with { SiteFault = exception.Message, Refusal = $"The site cannot be read: {exception.Message}" };
+            return WithoutFacts(contactId) with { SiteFault = exception.Message, Refusal = $"The site cannot be read: {exception.Message}" };
         }
 
         try
         {
             var contact = await facts.ContactAsync(new ContactKey(call.Site, contactId), maxAge, purpose, cancellationToken);
-            var roles = contact.Value.IsActive ? model.RolesOf(contact.Value.AssignedRoles) : [];
+            var roles = model.Resolve(contact.Value);
             var age = time.GetElapsedTime(contact.AsOf);
-            return caller with
+            return new Caller
             {
+                Call = call,
+                Purpose = purpose,
+                MaxAge = maxAge,
+                ContactId = contactId,
                 Model = model,
                 Contact = contact.Value,
-                Roles = roles,
-                RoleNames = model.NamesOf(roles),
+                Roles = roles.Ids,
+                RoleNames = roles.Names,
                 Refusal = contact.Value.IsActive ? null : "The contact is not active or does not exist.",
                 Age = age > siteAge ? age : siteAge,
             };
         }
         catch (Exception exception) when (IsRefusal(exception))
         {
-            return caller with { Model = model, Refusal = $"The contact cannot be read: {exception.Message}" };
+            return WithoutFacts(contactId) with { Model = model, Refusal = $"The contact cannot be read: {exception.Message}" };
         }
     }
 

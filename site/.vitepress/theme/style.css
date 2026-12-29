@@ -216,8 +216,12 @@ html.dark .vp-doc img.light-only { display: none; }
 
 /* Let the browser measure whole words. Long paths and identifiers can still wrap. */
 .vp-doc td code { overflow-wrap: anywhere; }
-/* Size the column for the longest path segment, letting the slashes wrap first. */
-.vp-doc td code:has(wbr) { overflow-wrap: break-word; }
+/* Move a short path to the next line intact. Long paths wrap at slashes first. */
+.vp-doc td code:has(wbr) {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
 
 /* Reserve room for short names and values beside much longer explanations. */
 .vp-doc thead tr:has(> :nth-child(2):last-child) > * { min-width: min(38vw, 12rem); }
@@ -226,8 +230,6 @@ html.dark .vp-doc img.light-only { display: none; }
 
 @media (min-width: 641px) {
   .vp-doc th { min-width: 5.5rem; }
-  /* Move a short path to the next line as a whole if there is text before it. */
-  .vp-doc td code:has(wbr) { display: inline-block; max-width: 100%; }
   /* Size wide columns to their short examples without letting a URL or JSON fragment take over. */
   .vp-doc td[data-label] code {
     display: inline-block;

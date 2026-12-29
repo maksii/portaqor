@@ -119,7 +119,14 @@ internal static class FetchParser
 
         private FetchTable Link(XElement element, bool insideFilter)
         {
-            Attributes(element, "name", "from", "to", "alias", "link-type");
+            Attributes(element, "name", "from", "to", "alias", "link-type", "intersect", "visible");
+            // Tools mark the table between two others with "intersect", and with "visible" whether an editor shows the link. Neither says anything
+            // about the rows, so they go no further, and the link is checked and counted like any other.
+            foreach (var mark in new[] { "intersect", "visible" })
+            {
+                if (Text(element, mark) is not (null or "true" or "false")) throw new FormatException($"The attribute '{mark}' of <link-entity> must be true or false.");
+            }
+
             var join = Text(element, "link-type") switch
             {
                 null or "inner" => FetchJoin.Inner,
@@ -129,18 +136,21 @@ internal static class FetchParser
                 var other => throw new FormatException($"The link-type '{other}' is not supported."),
             };
             if (insideFilter != (join is FetchJoin.Any or FetchJoin.NotAny)) throw new FormatException("A link-entity of type any or not any belongs inside a filter, every other one outside.");
-            var alias = Text(element, "alias");
-            if (alias is not null)
-            {
-                if (!IsAlias(alias)) throw new FormatException($"The alias '{alias}' must have 1 to 31 {Names.ColumnForm}, and must not start with 'pq_'.");
-                if (!_aliases.Add(alias)) throw new FormatException($"The alias '{alias}' is used twice.");
-            }
-
+            var alias = LinkAlias(element);
             var table = FetchTable.Named(Column(element, "name")) with { Join = join, From = Column(element, "from"), To = Column(element, "to"), Alias = alias };
             table = Table(element, table);
             if (insideFilter && table.Columns.Length + table.Orders.Length > 0) throw new FormatException("A join inside a filter returns no columns and has no order.");
             if (!insideFilter && table.Columns.Length > 0 && alias is null) throw new FormatException("A join that returns columns needs an alias.");
             return table;
+        }
+
+        private string? LinkAlias(XElement element)
+        {
+            var alias = Text(element, "alias");
+            if (alias is null) return null;
+            if (!IsAlias(alias)) throw new FormatException($"The alias '{alias}' must have 1 to 31 {Names.ColumnForm}, and must not start with 'pq_'.");
+            if (!_aliases.Add(alias)) throw new FormatException($"The alias '{alias}' is used twice.");
+            return alias;
         }
 
         private FetchFilter Filter(XElement element)

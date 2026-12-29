@@ -132,6 +132,33 @@ public sealed class CallStateTests
     }
 
     [Fact]
+    public async Task Repeated_checks_create_only_the_services_they_use_and_publish_each_once()
+    {
+        var call = Create();
+        var checks = new CallState[1000];
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < checks.Length; i++) checks[i] = call.ForCheck();
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        TestContext.Current.TestOutputHelper?.WriteLine($"1,000 check contexts took {bytes} bytes");
+
+        var check = checks[0];
+        var all = await Task.WhenAll(Enumerable.Range(0, 32).Select(_ => Task.Run(() => (check.SiteInfos, check.LogScope), Token)));
+        Assert.All(all, values =>
+        {
+            Assert.Same(check.SiteInfos, values.SiteInfos);
+            Assert.Same(check.LogScope, values.LogScope);
+        });
+        Assert.NotSame(call.SiteInfos, check.SiteInfos);
+        Assert.NotSame(checks[1].LogScope, check.LogScope);
+        var missing = Assert.Throws<InvalidOperationException>(() => check.Record);
+        Assert.Same(missing, Assert.Throws<InvalidOperationException>(() => check.Record));
+        await Task.WhenAll(Enumerable.Range(0, 32).Select(i => Task.Run(() => check.Answers.Enqueue(i), Token)));
+        Assert.Equal(Enumerable.Range(0, 32), check.Entered.Cast<int>().Order());
+        Assert.Empty(call.Entered);
+        Assert.InRange(bytes, 0, 1_200_000);
+    }
+
+    [Fact]
     public void A_write_inside_a_check_counts_for_the_call()
     {
         var call = Create();
@@ -166,6 +193,8 @@ public sealed class CallStateTests
 
         foreach (var property in type.GetProperties())
         {
+            // The one answer that a handler needs after the stop: why.
+            if (property.Name == nameof(WorkContext.StopReason)) continue;
             var exception = Assert.Throws<TargetInvocationException>(() => property.GetValue(context));
             Assert.IsType<JobSuspendedException>(exception.InnerException);
         }

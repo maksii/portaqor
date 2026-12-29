@@ -71,7 +71,9 @@ client credentials, managed identity or a custom .NET handler, choose the matchi
 
 In the operation, choose a fixed relative path or build one from validated values. Never forward an
 arbitrary browser URL, headers or Dataverse query. Map the service response to a result type you own.
-Use `ReadOnly()` for reads. For a change, plan for [retries](../contracts.md#repeated-requests)
+Use `ReadOnly()` for reads. If the service takes its question by POST, [mark that path](../contracts.md#questions-by-post).
+If an old service starts work on GET, [mark that too](../contracts.md#changes-by-get), or a retry starts it again.
+For a change, plan for [retries](../contracts.md#repeated-requests)
 and make sure the receiving system recognizes duplicate writes.
 
 ## Choose an incoming event
@@ -230,6 +232,23 @@ then choose **Send an event**, caller `flow`, event `case.note`,
 and set **Event ID** under advanced options. Send `{"caseId":"<case GUID>","text":"Ready for collection"}`.
 The worker writes a comment and tells authorized pages to refresh.
 
+### Verify delivery from both systems
+
+A 202 response confirms that Portaqor accepted the event. Check the worker's effect separately.
+
+- **Dataverse**. Create a test row, change a filtered column twice, then delete the row. Check
+  the asynchronous system jobs and compare the message, row ID and changed columns in your
+  handler with the actions you took. The two updates are distinct events even if the values
+  match. A delete need not include changed columns.
+- **Power Automate**. In the flow run history, compare the connector's response reference with
+  the comment the worker saved. Repeat the same event ID and body during the retention period.
+  Expect the original reference and one comment. Use a fresh event ID for a new comment.
+
+In the [1.1.2 live checks](https://github.com/maksii/portaqor/pull/6), the four Dataverse messages
+produced four distinct references. Two runs of a cloud flow through the custom connector returned
+the same reference. The test handler saved the note once and the row version stayed unchanged on
+the second delivery.
+
 ### Order changes
 
 The [order alert sample](../../samples/Sample.Host/Integration/OrderAlerts.cs) lets three systems start
@@ -317,6 +336,8 @@ used to [request prices](#read-an-order-price).
 ## Outgoing webhooks
 
 Register [message types](../contracts.md#outgoing-webhooks) and set the [receivers](../contracts.md#webhook-endpoints).
-Messages are signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) and tried up to 10
-times over about three days, with the same ID. A receiver that keeps failing is paused until staff resume it on the
+Messages are signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) and by default tried up to 10
+times over about three days, with the same ID. For a receiver that must never get an automatic retry, set `Attempts` to 1.
+For short-lived notifications, set `MaxAge` and choose a `RetryDelay` that fits inside that time.
+A receiver that keeps failing is paused until staff resume it on the
 [staff page](operations.md#the-staff-page).

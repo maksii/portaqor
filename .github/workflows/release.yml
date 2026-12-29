@@ -142,7 +142,7 @@ jobs:
           for file in *; do cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"; done
           # A version with a suffix, such as v1.2.3-rc.1, is a pre-release.
           case $GITHUB_REF_NAME in *-*) kind=(--prerelease --latest=false);; *) kind=(--latest);; esac
-          printf '\nSample host image `%s`\n' "$IMAGE" >> ../release-notes.md
+          printf "\nSample host image \`%s\`\n" "$IMAGE" >> ../release-notes.md
           gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" --title "$GITHUB_REF_NAME" \
             --notes-file ../release-notes.md
 

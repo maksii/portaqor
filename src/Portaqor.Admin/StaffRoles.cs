@@ -30,8 +30,8 @@ internal sealed partial class StaffRoles(
     /// without one of the two roles. Throws <see cref="ErrorCode.Unavailable"/> when Dataverse does not say it, and then nobody asks for some seconds.
     /// </summary>
     /// <remarks>
-    /// The user is found with a filter, because an address with the key would create a missing one. Roles are compared by the ID of the root
-    /// role: Dataverse copies a role into every business unit, and anybody who makes roles can choose a name.
+    /// Roles are compared by the ID of the root role: Dataverse copies a role into every business unit, and anybody who makes roles can choose a
+    /// name.
     /// </remarks>
     public async Task<StaffRole?> FindAsync(Guid objectId, CancellationToken cancellationToken)
     {
@@ -41,11 +41,10 @@ internal sealed partial class StaffRoles(
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, end.Token);
         try
         {
-            var user = FetchQuery.From("systemuser").Select("systemuserid").Where("azureactivedirectoryobjectid", Comparison.Equal, objectId).Where("isdisabled", Comparison.Equal, false);
-            var users = dataverse.QueryAsync(sites.Primary, user, DataversePurpose.Pages, limit.Token);
+            var user = dataverse.HasEnabledUserAsync(sites.Primary, objectId, limit.Token);
             var roles = dataverse.FindRootRolesAsync(sites.Primary, objectId, limit.Token);
-            await Task.WhenAll(users, roles).WaitAsync(limit.Token);
-            if ((await users).Count == 0) return null;
+            await Task.WhenAll(user, roles).WaitAsync(limit.Token);
+            if (!await user) return null;
             var found = await roles;
             return found.Contains(settings.Admin!.AdminRoleId) ? StaffRole.Admin : found.Contains(settings.Admin.ViewerRoleId) ? StaffRole.Viewer : null;
         }

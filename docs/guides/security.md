@@ -16,6 +16,11 @@ For a signed-in page calling a registered operation, Portaqor checks the followi
 Jobs, live subscriptions and files have separate rules. For anonymous visitors, [public operations](permissions.md#public-operations)
 require explicit registration and limits.
 
+For [SignalR](signalr.md), allow only the configured portal origins at the WebSocket endpoint.
+The first subscription carries the portal credential in its message. Keep WebSocket payloads out of
+logs and traces, including in the proxy. The host checks the subscription and rechecks access while
+the connection stays open.
+
 ## Your own endpoints
 
 For an existing ASP.NET Core route, select the site in server code and use

@@ -231,7 +231,9 @@ td button { min-height: 2.25rem; white-space: nowrap; padding-inline: .75rem; }
 .check input { width: 1.125rem; height: 1.125rem; margin: 0; accent-color: var(--accent); }
 .filters[role="search"] { width: min(100%, 32rem); }
 .filters[data-post] { align-items: end; }
-.field:has(:is(#f-contact, #f-job):not([value=""])) { flex-grow: 3; }
+.field:has(:is(#f-contact, #f-job, #f-record, #f-staff):not([value=""])) { flex-grow: 3; }
+.field.moment { flex-basis: 12rem; }
+.field .hint { margin: .25rem 0 0; }
 .field:has(#f-value) { flex: 2 1 18rem; }
 .id-preview:not(:empty) { display: block; margin-top: .375rem; line-height: 1.4; color: var(--soft); overflow-wrap: anywhere; }
 
@@ -259,14 +261,20 @@ tbody tr:is(:hover, :focus-within) { background: var(--subtle); }
 td .id { display: inline-block; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 td .id:focus-visible { white-space: normal; }
 .number-code { white-space: nowrap; }
+.fact { white-space: pre-wrap; }
 .fact + .fact { margin-top: .25rem; }
+.items, .others ul { margin: 0; padding: 0; list-style: none; }
+.items li, .others li { padding: .5rem .75rem; border-top: 1px solid var(--line); }
+.items li:first-child, .others li:first-child { border-top: 0; }
+.others { margin-top: 1rem; }
+.others li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
 .fact-name { color: var(--soft); }
 /* Size the timing column for short labels and let longer names wrap at the 18ch limit. */
-.source .fact-name { overflow-wrap: break-word; }
+.source .fact-name, .share { overflow-wrap: break-word; }
 .source .fact { text-wrap: balance; }
 .source.code { white-space: nowrap; }
 @container list (width >= 60rem) {
-  td.health { width: 34%; min-width: 17rem; }
+  td.health { width: 34%; min-width: 15rem; }
 }
 .service { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); column-gap: 1.75rem; }
 .service + .service { border-top: 1px solid var(--line); margin-top: .5rem; padding-top: .5rem; }

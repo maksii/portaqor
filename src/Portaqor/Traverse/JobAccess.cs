@@ -11,7 +11,7 @@ using Portaqor.Threshold;
 namespace Portaqor.Traverse;
 
 internal sealed partial class JobAccess(
-    IDatabase database, IAccessControl access, Registrations registrations, SiteRegistry sites, PortaqorSettings settings, ILogger<JobAccess> logger) : IJobAccess
+    IDatabase database, IAccessControl access, Registrations registrations, SiteRegistry sites, PortaqorSettings settings, SingleJobs singles, IInstance instance, ILogger<JobAccess> logger) : IJobAccess
 {
     private readonly IDatabase _database = database;
     private readonly IAccessControl _access = access;
@@ -42,7 +42,63 @@ internal sealed partial class JobAccess(
         }
 
         if (!await question.AllowsAsync(job, site, definition, rules)) throw Denied(jobId, rules.Label);
-        return View(job, site, rules);
+        // A caller can reach the API before readiness. Cancelling a queued or waiting job can end it immediately.
+        if (action == JobAction.Cancel && !job.IsFinished && definition.HasEndWork) JobControl.RequireAnnouncement(instance);
+        return View(job, site, rules) with { CanCancel = action is JobAction.Watch ? await question.MayCancelAsync(job, site, definition) : null };
+    }
+
+    public async Task<(Guid Id, bool MayReuse)?> FindSingleAsync(CallState call, JobStart start, Files.StoredFile? file, TimeSpan maxAge, CancellationToken cancellationToken)
+    {
+        if (start.SingleKey is not { } key) return null;
+        var definition = start.Job!;
+        var isAdopted = false;
+        while (true)
+        {
+            List<StoredJob?> found;
+            using (call.Timings.Measure(CallPart.Database))
+            {
+                found = await _database.QueryAsync(
+                    StoredJob.Single, [DbValue.Of(settings.Retention.VisitorJobKeys), DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name),
+                        DbValue.Of(definition.Name), DbValue.Bytes(key)],
+                    reader => reader.IsDBNull(0) ? null : StoredJob.Read(reader, registrations), cancellationToken);
+            }
+
+            if (found is []) return null;
+            if (found[0] is not { } stored)
+            {
+                // Only jobs that nobody has looked at. One of them can have this key.
+                if (isAdopted) return null;
+                isAdopted = true;
+                using (call.Timings.Measure(CallPart.Database)) await singles.AdoptAsync(definition, call.Site, cancellationToken);
+                continue;
+            }
+
+            return (stored.Id, await MayReuseAsync(call, stored, start, file, maxAge, cancellationToken));
+        }
+    }
+
+    private async Task<bool> MayReuseAsync(CallState call, StoredJob stored, JobStart start, Files.StoredFile? file, TimeSpan maxAge, CancellationToken cancellationToken)
+    {
+        // No ID or match information leaves before the same checks as a read.
+        if (Find(call, stored) is not var (job, site, known) || known.WhenRunning == WhenRunning.Refuse) return false;
+        try
+        {
+            var question = new Question(this, call, maxAge, cancellationToken);
+            if (!await question.AllowsAsync(job, site, known, known.Watch)) return false;
+        }
+        catch (PortaqorException exception) when (exception.Code is ErrorCode.Denied)
+        {
+            return false;
+        }
+
+        if (known.WhenRunning == WhenRunning.Reuse) return true;
+        if (job.Version != start.Version) return false;
+        using (call.Timings.Measure(CallPart.Database))
+        {
+            return await _database.QueryAsync(StoredJob.SameInput,
+                [DbValue.Of(job.Id), DbValue.Json(start.Input), DbValue.Of(file?.Name), DbValue.Bytes(file?.Hash), DbValue.Of(file?.Size)],
+                reader => reader.GetBoolean(0), cancellationToken) is [true];
+        }
     }
 
     /// <summary>
@@ -78,13 +134,13 @@ internal sealed partial class JobAccess(
     }
 
     /// <summary>The own jobs of a contact on the site of the call that the contact may still see, newest first.</summary>
-    public async Task<IReadOnlyList<JobView>> ListAsync(CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<JobView>> ListAsync(CallState call, JobFilter filter, TimeSpan maxAge, CancellationToken cancellationToken)
     {
         if (call.Originator.ContactId is not { } contact) throw new PortaqorException(ErrorCode.Denied, "Only a contact has a list of jobs.");
         var question = new Question(this, call, maxAge, cancellationToken);
-        var views = await Task.WhenAll((await ReadAsync(call, StoredJob.OfContact, contact, cancellationToken)).Select(async stored =>
+        var views = await Task.WhenAll((await ReadAsync(call, contact, filter, cancellationToken)).Select(async stored =>
             Find(call, stored) is var (job, site, definition) && await question.AllowsAsync(job, site, definition, definition.Watch)
-                ? View(job, site, definition.Watch)
+                ? View(job, site, definition.Watch) with { CanCancel = await question.MayCancelAsync(job, site, definition) }
                 : null));
         return [.. views.OfType<JobView>()];
     }
@@ -93,20 +149,24 @@ internal sealed partial class JobAccess(
         site == call.Site && !job.KeyEnded && job.VisitorKeyHash is { } hash && call.Start.VisitorKeyHash is { } key && CryptographicOperations.FixedTimeEquals(hash, key);
 
     private static JobView View(StoredJob job, SiteRuntime site, DataRules rules) =>
-        new(job.Id, job.Type, job.State, site, job.Originator, job.IsFinished, job.Wire) { Record = job.Record, Rule = rules.Rule.ToString() };
+        new(job.Id, job.Type, job.State, site, job.Originator, job.IsFinished, job.Wire) { Record = job.Record, Rule = rules.Rule.ToString(), IsTooLateToCancel = job.CancelState is "closed" };
 
     private static PortaqorException Denied(Guid jobId, string reason) => new(ErrorCode.Denied, $"Job {jobId} may not be used: {reason}.");
 
     private Task<List<StoredJob>> ReadAsync(CallState call, string sql, IReadOnlyList<Guid> ids, CancellationToken cancellationToken) =>
         ReadAsync(call, sql, [DbValue.Of(settings.Retention.VisitorJobKeys), DbValue.Of(ids), DbValue.Of(call.Site.Environment.Name)], cancellationToken);
 
-    private Task<List<StoredJob>> ReadAsync(CallState call, string sql, Guid contact, CancellationToken cancellationToken) =>
-        ReadAsync(call, sql,
-            [DbValue.Of(settings.Retention.VisitorJobKeys), DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name), DbValue.Of(contact)], cancellationToken);
+    private Task<List<StoredJob>> ReadAsync(CallState call, Guid contact, JobFilter filter, CancellationToken cancellationToken) =>
+        ReadAsync(call, StoredJob.OfContact,
+            [
+                DbValue.Of(settings.Retention.VisitorJobKeys), DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name), DbValue.Of(contact),
+                DbValue.Of(filter.Type), DbValue.Of(filter.Record?.Table), DbValue.Of(filter.Record?.Id), DbValue.Of(filter.IsUnfinished),
+            ],
+            cancellationToken);
 
     private async Task<List<StoredJob>> ReadAsync(CallState call, string sql, Npgsql.NpgsqlParameter[] parameters, CancellationToken cancellationToken)
     {
-        using (call.Timings.Measure(CallPart.Database)) return await _database.QueryAsync(sql, parameters, StoredJob.Read, cancellationToken);
+        using (call.Timings.Measure(CallPart.Database)) return await _database.QueryAsync(sql, parameters, reader => StoredJob.Read(reader, registrations), cancellationToken);
     }
 
     /// <summary>Null when the job or its type does not exist for the site of the call. Work of Portaqor itself has no rules, so nobody finds it here.</summary>
@@ -131,7 +191,8 @@ internal sealed partial class JobAccess(
 
     /// <summary>Whether the rules look at more of the input than the ID of the row, which is stored with the job.</summary>
     private static bool NeedInput(DataRules rules) =>
-        rules.Rule.Contains<CustomRule>() || rules.Under is not null || rules.Lookups.Concat(rules.Links).Any(link => link.Id is not null);
+        rules.Rule.SelfAndParts().Any(part => part is CustomRule or IInputRule { Input: not null })
+        || rules.Under is not null || rules.Lookups.Concat(rules.Links).Any(link => link.Id is not null);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "It could not be decided who may see job {JobId}, so nobody may.")]
     private static partial void LogUndecided(ILogger logger, Exception exception, Guid jobId);
@@ -139,7 +200,8 @@ internal sealed partial class JobAccess(
     /// <summary>One question about one or several jobs. The same part of it is asked once.</summary>
     private sealed class Question(JobAccess owner, CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
     {
-        private readonly ConcurrentDictionary<(string Label, SiteRuntime Site, Guid? Record, bool IsOwner), Lazy<Task<bool>>> _answers = new();
+        private ConcurrentDictionary<(string Label, SiteRuntime Site, Guid? Record, bool IsOwner, TimeSpan MaxAge), Lazy<Task<bool>>>? _answers;
+        private ConcurrentDictionary<Guid, Lazy<Task<byte[]?>>>? _inputs;
 
         public async Task<ScopeAnswer> AnswerAsync(StoredJob job, SiteRuntime site, JobDefinition definition)
         {
@@ -158,6 +220,20 @@ internal sealed partial class JobAccess(
             }
         }
 
+        /// <summary>For a page that shows the button. The state of the job is worth more than this answer, so an outage only leaves it out.</summary>
+        public async Task<bool?> MayCancelAsync(StoredJob job, SiteRuntime site, JobDefinition definition)
+        {
+            if (job.CancelState is not null) return false;
+            try
+            {
+                return await AllowsAsync(job, site, definition, definition.Cancel);
+            }
+            catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
+            {
+                return null;
+            }
+        }
+
         public async Task<bool> AllowsAsync(StoredJob job, SiteRuntime site, JobDefinition definition, DataRules rules)
         {
             // Without the key a visitor is nobody, whatever the rule says.
@@ -169,8 +245,8 @@ internal sealed partial class JobAccess(
             // Watching a job that reads a list or creates rows is no question about these rows.
             var asked = rules.Target is TargetKind.List or TargetKind.Create ? rules with { Target = TargetKind.None, Table = null, Named = Privilege.None } : rules;
             // An evaluator of the consumer sees the input of the job, as it sees the input of an operation.
-            if (!asked.Rule.Contains<CustomRule>()) return await DecideAsync(asked, job, site, isOwner, null);
-            return await ReadInputAsync(job, definition) is { } input && await DecideAsync(asked, job, site, isOwner, input);
+            if (!asked.Rule.Contains<CustomRule>()) return await DecideAsync(asked, job, site, definition, isOwner, null);
+            return await ReadInputAsync(job, definition) is { } input && await DecideAsync(asked, job, site, definition, isOwner, input);
         }
 
         private async Task<bool> IsOwnerAsync(StoredJob job, SiteRuntime site, JobDefinition definition)
@@ -178,11 +254,11 @@ internal sealed partial class JobAccess(
             if (call.IsPublic) return true;
             if (call.Originator.ContactId is not { } contact || job.Originator.ContactId != contact) return false;
             var rules = owner._ownerRules[definition.Name];
-            if (!NeedInput(rules)) return await DecideAsync(rules, job, site, false, null);
-            return await ReadInputAsync(job, definition) is { } input && await DecideAsync(rules, job, site, false, input);
+            if (!NeedInput(rules)) return await DecideAsync(rules, job, site, definition, false, null);
+            return await ReadInputAsync(job, definition) is { } input && await DecideAsync(rules, job, site, definition, false, input);
         }
 
-        private Task<bool> DecideAsync(DataRules rules, StoredJob job, SiteRuntime site, bool isOwner, object? input)
+        private Task<bool> DecideAsync(DataRules rules, StoredJob job, SiteRuntime site, JobDefinition definition, bool isOwner, object? input)
         {
             // Nothing says which row it was.
             if (rules.Target is TargetKind.Record && job.Record is null) return Task.FromResult(false);
@@ -193,9 +269,12 @@ internal sealed partial class JobAccess(
                 RecordId = rules.Target is TargetKind.Record ? job.Record!.Value.Id : null,
                 Input = input,
                 IsOwner = isOwner,
-                MaxAge = maxAge,
+                // Who asks does not know the job yet. It can want a fresher answer than its caller, as it does while it runs.
+                MaxAge = definition.MaxDecisionAge < maxAge ? definition.MaxDecisionAge : maxAge,
             };
-            return input is not null ? AskAsync() : _answers.GetOrAdd((rules.Label, site, request.RecordId, isOwner), _ => new(AskAsync)).Value;
+            if (input is not null) return AskAsync();
+            var answers = LazyInitializer.EnsureInitialized(ref _answers);
+            return answers.GetOrAdd((rules.Label, site, request.RecordId, isOwner, request.MaxAge), _ => new(AskAsync)).Value;
 
             async Task<bool> AskAsync() => (await owner._access.DecideAsync(request, cancellationToken)).AllowsJob();
         }
@@ -205,10 +284,11 @@ internal sealed partial class JobAccess(
         {
             // Another instance, which is newer, can read it.
             if (job.Version > definition.Version) throw new PortaqorException(ErrorCode.Unavailable, $"Job {job.Id} has the newer version {job.Version}.");
-            List<byte[]?> stored;
-            using (call.Timings.Measure(CallPart.Database))
-                stored = await owner._database.QueryAsync("SELECT input FROM portaqor.job WHERE id = $1", [DbValue.Of(job.Id)], reader => reader.Get<byte[]>(0), cancellationToken);
-            if (stored is not [{ } json]) return null;
+            // Owner, watch and cancel can each need the same stored input. Share only this question's
+            // database read. Every evaluator still receives a fresh object and makes its own decision.
+            var inputs = LazyInitializer.EnsureInitialized(ref _inputs);
+            var stored = inputs.GetOrAdd(job.Id, id => new(() => LoadInputAsync(id)));
+            if (await stored.Value is not { } json) return null;
             try
             {
                 return definition.ReadStored(job.Version, json, call.Services);
@@ -218,6 +298,13 @@ internal sealed partial class JobAccess(
                 LogUndecided(owner._logger, exception, job.Id);
                 return null;
             }
+        }
+
+        private async Task<byte[]?> LoadInputAsync(Guid id)
+        {
+            using var measured = call.Timings.Measure(CallPart.Database);
+            var rows = await owner._database.QueryAsync("SELECT input FROM portaqor.job WHERE id = $1", [DbValue.Of(id)], reader => reader.Get<byte[]>(0), cancellationToken);
+            return rows is [var input] ? input : null;
         }
 
         /// <summary>What the rule says when only its owner part is true.</summary>

@@ -41,10 +41,14 @@ internal sealed record DataverseSender(EnvironmentRuntime Environment, Dataverse
     public static DataverseSender For(EnvironmentRuntime environment, DataversePurpose purpose) =>
         new(environment, purpose, InternalLane(purpose), null);
 
+    /// <summary>For the questions about the user and the roles of a staff member.</summary>
+    public static DataverseSender ForStaff(EnvironmentRuntime environment) =>
+        new(environment, DataversePurpose.Pages, new DataverseLane(null, false, false, IsStaff: true), null);
+
     public static DataverseLane InternalLane(DataversePurpose purpose) => new(null, false, purpose is DataversePurpose.Jobs);
 
     public static DataversePurpose PurposeOf(CallKind kind) =>
-        kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook ? DataversePurpose.Jobs : DataversePurpose.Pages;
+        kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook or CallKind.Ended ? DataversePurpose.Jobs : DataversePurpose.Pages;
 }
 
 /// <summary>
@@ -132,15 +136,15 @@ internal sealed partial class DataverseClient : IDisposable
         if (sender.ActsAs is { } user) request = request.ActingAs(user);
         if (request.Effect is not null) sender.Call?.BeginDataverseEffect(request.Effect);
         using var measured = sender.Call is { } call ? call.Timings.Measure(CallPart.Dataverse) : default;
-        var isDetailed = sender.Call?.IsDetailed ?? _logger.IsEnabled(LogLevel.Debug);
-        if (isDetailed && _logger.IsEnabled(LogLevel.Information) && request.Shape?.Invoke() is { Length: > 0 } shape) LogQuery(_logger, sender.Environment.Name, sender.Purpose, request.Table, shape);
+        var isDetailed = LogRequest(sender, request);
         var link = _links[sender.Environment];
         var budget = link.Budget(sender.Purpose);
         var mayBeDone = false;
         var renewed = false;
         try
         {
-            for (var attempt = 1; ; attempt++)
+            var attempt = 1;
+            while (true)
             {
                 DataverseProblem problem;
                 var (token, place) = await EnterAsync(sender, budget, cancellationToken);
@@ -151,7 +155,7 @@ internal sealed partial class DataverseClient : IDisposable
                     var (answer, failed) = await ExchangeAsync(link, budget, sender, request, token, attempt, cancellationToken);
                     if (failed is null)
                     {
-                        if (isDetailed) LogTexts(sender, request, answer!);
+                        LogTexts(sender, request, answer!, isDetailed);
                         return answer!;
                     }
 
@@ -167,26 +171,40 @@ internal sealed partial class DataverseClient : IDisposable
                     // The token was replaced or taken back before its end.
                     _tokens.Forget(sender.Environment, sender.Purpose, token);
                     renewed = true;
-                    attempt--;
                     continue;
                 }
 
-                var wait = problem.RetryAfter ?? Delay(attempt, problem.Status);
-                var again = problem.IsPassing && attempt < sender.Attempts && wait <= sender.Patience && (request.IsRepeatable || problem.NothingDone);
-                if (!again) throw problem.ToException(request, mayBeDone);
-                if (problem.RetryAfter is null) await Task.Delay(wait, _time, cancellationToken);
+                await RetryAsync(sender, request, problem, mayBeDone, attempt, cancellationToken);
+                attempt++;
             }
         }
-        catch when (request.Effect is not null && !mayBeDone)
+        catch (Exception exception) when (request.Effect is not null && !mayBeDone)
         {
             sender.Call?.Effects.Refused();
+            sender.Call?.Effects.Failed(exception);
             throw;
         }
     }
 
-    /// <summary>The parts of a batch that were refused inside an answer that is itself a success.</summary>
-    private void LogTexts(DataverseSender sender, DataverseRequest batch, DataverseAnswer answer)
+    private async ValueTask RetryAsync(DataverseSender sender, DataverseRequest request, DataverseProblem problem, bool mayBeDone, int attempt, CancellationToken cancellationToken)
     {
+        var wait = problem.RetryAfter ?? Delay(attempt, problem.Status);
+        var again = problem.IsPassing && attempt < sender.Attempts && wait <= sender.Patience && (request.IsRepeatable || problem.NothingDone);
+        if (!again) throw problem.ToException(request, mayBeDone);
+        if (problem.RetryAfter is null) await Task.Delay(wait, _time, cancellationToken);
+    }
+
+    private bool LogRequest(DataverseSender sender, DataverseRequest request)
+    {
+        var isDetailed = sender.Call?.IsDetailed ?? _logger.IsEnabled(LogLevel.Debug);
+        if (isDetailed && _logger.IsEnabled(LogLevel.Information) && request.Shape?.Invoke() is { Length: > 0 } shape) LogQuery(_logger, sender.Environment.Name, sender.Purpose, request.Table, shape);
+        return isDetailed;
+    }
+
+    /// <summary>The parts of a batch that were refused inside an answer that is itself a success.</summary>
+    private void LogTexts(DataverseSender sender, DataverseRequest batch, DataverseAnswer answer, bool isDetailed)
+    {
+        if (!isDetailed) return;
         for (var i = 0; i < answer.Parts.Count; i++)
             if (answer.Parts[i].Problem is { } problem) LogTextOf(sender, batch.Parts[i].Table, problem);
     }

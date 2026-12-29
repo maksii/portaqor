@@ -31,6 +31,17 @@ internal sealed class TestFiles : IAsyncDisposable
         var services = new ServiceCollection();
         if (scanner is not null) services.AddSingleton(scanner);
         _services = services.BuildServiceProvider();
+        var valid = Model(_services, register, settings);
+        (Settings, Sites, Registrations) = (valid.Settings, valid.Sites, valid.Registrations);
+        var slots = new PostgresFileStore(database);
+        Temporary = new TemporaryFiles(database, database.Units, slots, store ?? slots, Settings, Log);
+        Incoming = new IncomingFiles(Temporary, Settings, time ?? TimeProvider.System);
+        Calls = new CallFactory(null!, null!, null!, dataverse!, null!, null!, database.Units, TimeProvider.System, NullLoggerFactory.Instance);
+    }
+
+    /// <summary>Two sites with what a test registers.</summary>
+    public static PortaqorModel Model(IServiceProvider services, Action<PortaqorBuilder>? register, params (string Key, string Value)[] settings)
+    {
         var configuration = new Dictionary<string, string?>
         {
             ["ConnectionStrings:Portaqor"] = "Host=localhost",
@@ -52,12 +63,7 @@ internal sealed class TestFiles : IAsyncDisposable
         var builder = new PortaqorBuilder(new ServiceCollection());
         builder.DataverseToken((_, _) => Task.FromResult(new DataverseToken("token", DateTimeOffset.MaxValue)));
         register?.Invoke(builder);
-        var valid = new PortaqorModel(new ConfigurationBuilder().AddInMemoryCollection(configuration).Build(), builder, _services).Require();
-        (Settings, Sites, Registrations) = (valid.Settings, valid.Sites, valid.Registrations);
-        var slots = new PostgresFileStore(database);
-        Temporary = new TemporaryFiles(database, database.Units, slots, store ?? slots, Settings, Log);
-        Incoming = new IncomingFiles(Temporary, Settings, time ?? TimeProvider.System);
-        Calls = new CallFactory(null!, null!, null!, dataverse!, null!, null!, database.Units, TimeProvider.System, NullLoggerFactory.Instance);
+        return new PortaqorModel(new ConfigurationBuilder().AddInMemoryCollection(configuration).Build(), builder, services).Require();
     }
 
     public TestDatabase Database { get; }
@@ -127,15 +133,37 @@ internal sealed class TestFiles : IAsyncDisposable
 
     private sealed class TestRun(JobLease lease) : IJobRun
     {
+        public JobStop Stop => JobStop.None;
+
+        public DateTimeOffset CreatedAt => DateTimeOffset.UnixEpoch;
+
         public JobLease Lease => lease;
 
         public Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<TValue> StartOnceAsync<TValue>(
+            string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
+            Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<TValue> PollAsync<TValue>(
+            string name, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> probe, Backoff every, TimeSpan deadline, TValue none, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task DisallowCancelAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task ReleaseFileAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Guid StepId(string name) => throw new NotSupportedException();
 
         public void BeginPart(string key) => throw new NotSupportedException();
 
         public Task ReportAsync(JobProgress progress, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+        public Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+
+        public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+
+        public Task DelayAsync(TimeSpan delay, string? key, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures) => throw new NotSupportedException();
     }

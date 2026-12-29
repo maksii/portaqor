@@ -14,6 +14,7 @@
   const status = form.querySelector('[role=status]');
   const viewers = panel.querySelector('[data-viewers]');
   const edited = panel.querySelector('[data-edited]');
+  const interrupted = 'No connection. Trying again…';
   let current, ended = false;
 
   function clear(message) {
@@ -38,7 +39,12 @@
         return [row, presence];
       },
       onMode(mode) {
-        if (mode !== 'paused') return;
+        if (mode !== 'paused') {
+          if (paused || saving) return;
+          if (mode === 'connecting') status.textContent = interrupted;
+          else if (status.textContent === interrupted) status.textContent = '';
+          return;
+        }
         paused = true;
         reload.disabled = true;
         clear('Checking session…');

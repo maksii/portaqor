@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using Docker.DotNet;
+using Docker.DotNet.Models;
 using Npgsql;
 using Xunit;
 
@@ -12,6 +14,81 @@ public sealed class PostgresTests(PostgresFixture postgres, ITestOutputHelper ou
         await using var source = NpgsqlDataSource.Create(connection);
         await using var command = source.CreateCommand(sql);
         return await command.ExecuteScalarAsync();
+    }
+
+    [Fact]
+    public async Task The_shared_server_keeps_the_suite_on_a_disposable_volume()
+    {
+        var server = await postgres.ServerAsync();
+        var storage = await server.RunAsync("sh", "-c", "stat -f -c %T \"$PGDATA\"");
+        Assert.NotEqual("tmpfs", storage.Trim());
+        Assert.Equal("off", await RunAsync(server.ConnectionString(), "show fsync"));
+    }
+
+    [Fact]
+    public async Task Removing_hundreds_of_databases_allows_a_longer_but_finite_Docker_request()
+    {
+        await postgres.ServerAsync();
+        using var client = PostgresServer.SharedCleanupClient().Build();
+        var timeout = client.Options.Timeout;
+        Assert.InRange(timeout, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task Shared_cleanup_removes_the_container_and_its_disposable_volume()
+    {
+        await postgres.ServerAsync();
+        using var client = PostgresServer.SharedCleanupClient().Build();
+        string id, volume;
+        await using (var server = await PostgresServer.StartSharedAsync("disposal"))
+        {
+            var container = await client.Containers.InspectContainerAsync(server.Name);
+            id = container.ID;
+            volume = Assert.Single(container.Mounts!, mount => mount.Destination!.StartsWith("/var/lib/postgresql", StringComparison.Ordinal)).Name!;
+            await client.Volumes.InspectAsync(volume);
+        }
+
+        await Assert.ThrowsAsync<DockerContainerNotFoundException>(() => client.Containers.InspectContainerAsync(id));
+        var error = await Assert.ThrowsAnyAsync<DockerApiException>(() => client.Volumes.InspectAsync(volume));
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, error.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_Docker_error_during_shared_cleanup_fails_the_run()
+    {
+        await postgres.ServerAsync();
+        var server = await PostgresServer.StartSharedAsync("removed");
+        try
+        {
+            using var client = PostgresServer.SharedCleanupClient().Build();
+            await client.Containers.RemoveContainerAsync(server.Name, new ContainerRemoveParameters { Force = true, RemoveVolumes = true });
+        }
+        finally
+        {
+            await Assert.ThrowsAsync<DockerContainerNotFoundException>(() => server.DisposeAsync().AsTask());
+        }
+    }
+
+    [Fact]
+    public async Task Passwords_cannot_reach_the_logged_command_line()
+    {
+        var server = await postgres.ServerAsync();
+        foreach (var argument in (string[])["CREATE ROLE test LOGIN PASSWORD 'marker'", "PGPASSWORD=marker", "SERVICE_PASSWORD=marker"])
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => server.RunAsync("echo", argument));
+            Assert.DoesNotContain("marker", error.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_failed_program_cannot_echo_its_environment_into_the_error()
+    {
+        var server = await postgres.ServerAsync();
+        var environment = new Dictionary<string, string> { ["MARK"] = "marker" };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            server.RunWithEnvironmentAsync(environment, "sh", "-c", "echo $MARK >&2; exit 7"));
+        Assert.Contains("7", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("marker", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

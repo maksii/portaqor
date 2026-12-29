@@ -6,7 +6,7 @@ using System.Text;
 namespace Portaqor.Tests;
 
 /// <summary>
-/// The public members of both packages are written down in <c>PublicApi.txt</c>, so a change is always seen in a review. To accept a change, copy
+/// The public members of the packages are written down in <c>PublicApi.txt</c>, so a change is always seen in a review. To accept a change, copy
 /// the file that the failed test names.
 /// </summary>
 public sealed class PublicApiTests
@@ -16,7 +16,7 @@ public sealed class PublicApiTests
     [Fact]
     public void The_public_api_is_the_recorded_one()
     {
-        var actual = Describe(typeof(Rule).Assembly) + Describe(typeof(Portaqor.Admin.AdminExtensions).Assembly);
+        var actual = Describe(typeof(Rule).Assembly) + Describe(typeof(Portaqor.Admin.AdminExtensions).Assembly) + Describe(typeof(PortaqorTestHost).Assembly);
         var recorded = Path.Combine(Path.GetDirectoryName(SourceFile())!, "PublicApi.txt");
         var expected = File.Exists(recorded) ? File.ReadAllText(recorded).ReplaceLineEndings("\n") : "";
         if (expected == actual) return;
@@ -75,7 +75,7 @@ public sealed class PublicApiTests
     private static string Modifier(MethodBase method) => method.IsStatic ? "static " : method.IsAbstract ? "abstract " : method.IsVirtual && !method.IsFinal ? "virtual " : "";
 
     private static string Parameters(MethodBase method) => string.Join(", ", method.GetParameters().Select(parameter =>
-        $"{Type(Nullability.Create(parameter))} {parameter.Name}{(parameter.HasDefaultValue ? $" = {parameter.DefaultValue ?? "null"}" : "")}"));
+        $"{Type(Nullability.Create(parameter))} {parameter.Name}{(parameter.HasDefaultValue ? FormattableString.Invariant($" = {parameter.DefaultValue ?? "null"}") : "")}"));
 
     private static string Type(NullabilityInfo info)
     {

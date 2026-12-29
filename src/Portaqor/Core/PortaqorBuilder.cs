@@ -1,6 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Portaqor.Definitions;
+using Portaqor.Hosting;
 
 namespace Portaqor;
 
@@ -27,15 +29,21 @@ public sealed class PortaqorBuilder
 
     internal List<ScheduleDraft> Schedules { get; } = [];
 
+    internal List<(string Name, TimeSpan Every, Func<IServiceProvider, CancellationToken, Task<bool>> Run)> RetentionTasks { get; } = [];
+
     internal List<CallerDraft> Callers { get; } = [];
 
     internal List<CatchUpDraft> CatchUps { get; } = [];
 
-    internal List<(string Name, Type Type, string[] Scopes, bool IsBroadcast, LiveDelivery Delivery)> Messages { get; } = [];
+    internal List<MessageDraft> Messages { get; } = [];
 
-    internal List<(string Name, Type Type, string Scope, TimeSpan ExpiresAfter)> States { get; } = [];
+    internal List<StateDraft> States { get; } = [];
 
-    internal List<(string Name, ServiceSignIn SignIn)> OutsideServices { get; } = [];
+    internal List<(string Name, ServiceSignIn SignIn, ServiceLimits? Limits)> OutsideServices { get; } = [];
+
+    internal List<(string Service, string?[] Paths)> Questions { get; } = [];
+
+    internal List<(string Service, string?[] Paths)> ChangingPaths { get; } = [];
 
     internal List<(string Type, Type Payload)> Webhooks { get; } = [];
 
@@ -43,7 +51,37 @@ public sealed class PortaqorBuilder
 
     internal List<StampDefinition> Stamps { get; } = [];
 
+    internal List<(string[] Columns, ContactCardOptions Options)> ContactColumns { get; } = [];
+
     internal List<Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>>> TokenSources { get; } = [];
+
+    internal TimeSpan? ResultLifetime { get; private set; }
+
+    /// <summary>
+    /// Limits how long a stored response may be replayed, independently of the time the request key prevents duplicate work.
+    /// A registration can use a shorter period or discard the answer entirely.
+    /// </summary>
+    public PortaqorBuilder LimitResultRetention(TimeSpan maximum)
+    {
+        if (ResultLifetime is not null) throw new InvalidOperationException("LimitResultRetention was called twice for this host.");
+        ResultLifetime = maximum;
+        return this;
+    }
+
+    internal AuditLimits? Notes { get; private set; }
+
+    /// <summary>
+    /// Limits the optional lines supplied by handlers. Set maxNotes to zero to omit them. Audit records and redaction remain mandatory.
+    /// Each limit can only tighten the default of 20 lines of 500 characters each.
+    /// </summary>
+    public PortaqorBuilder LimitAuditNotes(int maxNotes, int maxCharacters = 500)
+    {
+        if (Notes is not null) throw new InvalidOperationException("LimitAuditNotes was called twice for this host.");
+        Notes = new AuditLimits(maxNotes, maxCharacters);
+        return this;
+    }
+
+    internal bool DiscardsResults { get; set; }
 
     /// <summary>Set by the administration package. Its settings are then required.</summary>
     internal bool HasAdmin { get; set; }
@@ -62,11 +100,24 @@ public sealed class PortaqorBuilder
     /// Required, once. Supplies tokens for Dataverse, for example from a managed identity or a certificate. Portaqor caches
     /// each token until shortly before it expires.
     /// </summary>
+    /// <remarks>A host with Azure.Identity can set <c>PortaqorAzureCredentials</c> to <c>true</c> in its project to pass credentials directly.</remarks>
     public PortaqorBuilder DataverseToken(
         Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
     {
         ArgumentNullException.ThrowIfNull(getToken);
         TokenSources.Add(getToken);
+        return this;
+    }
+
+    /// <summary>
+    /// Stores for no operation of this host what it answered, only that it succeeded. A single one can still say <c>KeepResult</c>. An operation that
+    /// answers <see cref="None"/> is not affected, because there is nothing in its answer. See
+    /// <see cref="OperationBuilder{TContext,TInput,TResult}.DiscardResult"/>. Jobs lose their data some time after they end, as with
+    /// <see cref="JobBuilder{TContext,TInput,TResult}.DiscardData"/>, unless one says <c>KeepData</c>.
+    /// </summary>
+    public PortaqorBuilder DiscardResults()
+    {
+        DiscardsResults = true;
         return this;
     }
 
@@ -103,6 +154,31 @@ public sealed class PortaqorBuilder
     public PortaqorBuilder StampOriginator(string table, string? onCreate = null, string? onUpdate = null)
     {
         Stamps.Add(new StampDefinition(table, onCreate, onUpdate));
+        return this;
+    }
+
+    /// <summary>
+    /// Lets handlers turn IDs of active contacts into names with <see cref="PortaqorContext.Contacts"/>. Portaqor reads these columns as the application,
+    /// <b>without any permission check</b>, and keeps them in memory for at most five minutes.
+    /// </summary>
+    /// <param name="columns">Columns of the table <c>contact</c>, such as <c>fullname</c>. Name only what people see.</param>
+    public PortaqorBuilder ContactCards(params string[] columns) => ContactCards(TimeSpan.FromMinutes(5), columns);
+
+    /// <inheritdoc cref="ContactCards(string[])"/>
+    /// <param name="maxAge">
+    /// How long a change in Dataverse can go unnoticed, from one second to one hour. A change that Portaqor makes or hears of, for example with a
+    /// Dataverse webhook, applies at once.
+    /// </param>
+    /// <param name="columns">Columns of the table <c>contact</c>, such as <c>fullname</c>. Name only what people see.</param>
+    public PortaqorBuilder ContactCards(TimeSpan maxAge, params string[] columns) =>
+        ContactCards(new ContactCardOptions { MaxAge = maxAge }, columns);
+
+    /// <summary>Choose whether to include inactive contacts and set cache and request limits for the registered columns. Reads as the application without a permission check.</summary>
+    public PortaqorBuilder ContactCards(ContactCardOptions options, params string[] columns)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(columns);
+        ContactColumns.Add((columns, options));
         return this;
     }
 
@@ -182,13 +258,13 @@ public sealed class PortaqorBuilder
     public PortaqorBuilder Message<TMessage>(string name, LiveDelivery delivery, params string[] scopes) where TMessage : class
     {
         ArgumentNullException.ThrowIfNull(scopes);
-        Messages.Add((name, typeof(TMessage), scopes, false, delivery));
+        Messages.Add(new MessageDraft(name, typeof(TMessage), scopes, false, delivery));
         return this;
     }
 
     /// <summary>
     /// Registers a public message for every authorized stream on a site, including visitors following their own job.
-    /// Only a trusted handler should call <see cref="ILive.BroadcastAsync{TMessage}"/>.
+    /// Only a trusted handler should call <see cref="ILive.BroadcastAsync{TMessage}(TMessage, CancellationToken)"/>.
     /// </summary>
     public PortaqorBuilder Broadcast<TMessage>(string name) where TMessage : class =>
         Broadcast<TMessage>(name, LiveDelivery.AllTabs);
@@ -196,7 +272,48 @@ public sealed class PortaqorBuilder
     /// <summary>Registers a site-wide message. Only <see cref="LiveDelivery.AllTabs"/> includes visitor job streams.</summary>
     public PortaqorBuilder Broadcast<TMessage>(string name, LiveDelivery delivery) where TMessage : class
     {
-        Messages.Add((name, typeof(TMessage), [], true, delivery));
+        Messages.Add(new MessageDraft(name, typeof(TMessage), [], true, delivery) { IncludeVisitors = delivery == LiveDelivery.AllTabs });
+        return this;
+    }
+
+    /// <summary>Registers a broadcast to every signed-in contact, optionally also to visitors following their own job.</summary>
+    public PortaqorBuilder Broadcast<TMessage>(string name, bool includeVisitors) where TMessage : class
+    {
+        Messages.Add(new MessageDraft(name, typeof(TMessage), [], true, LiveDelivery.AllTabs) { IncludeVisitors = includeVisitors });
+        return this;
+    }
+
+    /// <summary>
+    /// Delivers the last message or broadcast only to active streams. Polls and reconnections cannot retrieve it.
+    /// The short-lived event still travels between instances. Use KeptFor to shorten its storage lifetime.
+    /// </summary>
+    public PortaqorBuilder WithoutReplay()
+    {
+        if (Messages.Count == 0 || !Messages[^1].Replay) throw new InvalidOperationException("Use WithoutReplay once after Message or Broadcast.");
+        Messages[^1] = Messages[^1] with { Replay = false };
+        return this;
+    }
+
+    /// <summary>
+    /// Requires a direct contact, the sender's own tabs or an audience of explicit contact IDs for the last message registration.
+    /// No role, whole-scope or broadcast delivery. Access to the scope is still checked at delivery.
+    /// </summary>
+    public PortaqorBuilder NamedRecipientsOnly()
+    {
+        if (Messages.Count == 0 || Messages[^1].IsBroadcast || Messages[^1].NamedRecipientsOnly)
+            throw new InvalidOperationException("Use NamedRecipientsOnly once after Message.");
+        Messages[^1] = Messages[^1] with { NamedRecipientsOnly = true };
+        return this;
+    }
+
+    /// <summary>
+    /// Shortens the lifetime of the last registered message or broadcast. Call directly after its registration.
+    /// The upper bound is Retention:StreamEvents, or Retention:Notifications for one active tab.
+    /// </summary>
+    public PortaqorBuilder KeptFor(TimeSpan lifetime)
+    {
+        if (Messages.Count == 0 || Messages[^1].Lifetime is not null) throw new InvalidOperationException("Use KeptFor once after Message or Broadcast.");
+        Messages[^1] = Messages[^1] with { Lifetime = lifetime };
         return this;
     }
 
@@ -206,7 +323,37 @@ public sealed class PortaqorBuilder
     /// </summary>
     public PortaqorBuilder State<TValue>(string name, string scope, TimeSpan expiresAfter) where TValue : class
     {
-        States.Add((name, typeof(TValue), scope, expiresAfter));
+        State<TValue>(name, scope, expiresAfter, durable: true);
+        return this;
+    }
+
+    /// <summary>Registers shared state with a maximum lifetime of one day.</summary>
+    public StateBuilder State<TValue>(string name, string scope, bool durable = true) where TValue : class =>
+        State<TValue>(name, scope, TimeSpan.FromDays(1), durable);
+
+    /// <summary>Registers shared state. With durable false the values live in an unlogged table and are lost after database failure.</summary>
+    public StateBuilder State<TValue>(string name, string scope, TimeSpan expiresAfter, bool durable) where TValue : class =>
+        State<TValue>(name, scope, new StateOptions { ExpiresAfter = expiresAfter, Durable = durable });
+
+    /// <summary>Choose the audience policy, lifetime, storage and limits for this state.</summary>
+    public StateBuilder State<TValue>(string name, string scope, StateOptions options) where TValue : class
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(options);
+        var draft = new StateDraft(name, typeof(TValue), scope) { Options = options };
+        States.Add(draft);
+        return new StateBuilder(draft);
+    }
+
+    /// <summary>Site-local state for trusted handlers. No scope or stream events. The handler decides which keys and values a caller may use.</summary>
+    public PortaqorBuilder ServerState<TValue>(string name, TimeSpan expiresAfter, bool durable = true) where TValue : class =>
+        ServerState<TValue>(name, new StateOptions { ExpiresAfter = expiresAfter, Durable = durable });
+
+    /// <summary>Choose limits for handler-only state. It has no scope or events and cannot be tied to presence.</summary>
+    public PortaqorBuilder ServerState<TValue>(string name, StateOptions options) where TValue : class
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        States.Add(new StateDraft(name, typeof(TValue), null) { Options = options });
         return this;
     }
 
@@ -227,11 +374,63 @@ public sealed class PortaqorBuilder
     /// Registers an outside service for <see cref="PortaqorContext.Service"/>. Address, secrets, limits and permission to use
     /// private network addresses are read from <c>Portaqor:Services:{name}</c>.
     /// </summary>
-    public PortaqorBuilder Service(string name, ServiceSignIn signIn)
+    public PortaqorBuilder Service(string name, ServiceSignIn signIn) => AddService(name, signIn, null);
+
+    /// <inheritdoc cref="Service(string,ServiceSignIn)"/>
+    /// <param name="name">Its name in the settings and in <see cref="PortaqorContext.Service"/>.</param>
+    /// <param name="signIn">How Portaqor signs in.</param>
+    /// <param name="limits">What fits this service better than the usual limits. A setting still wins over it.</param>
+    public PortaqorBuilder Service(string name, ServiceSignIn signIn, ServiceLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        return AddService(name, signIn, limits);
+    }
+
+    /// <summary>Says more about a service that this host registers with <see cref="Service(string,ServiceSignIn)"/>, before or after.</summary>
+    public ServiceBuilder Service(string name) => new(this, name);
+
+    private PortaqorBuilder AddService(string name, ServiceSignIn signIn, ServiceLimits? limits)
     {
         ArgumentNullException.ThrowIfNull(signIn);
         signIn.Register?.Invoke(Services);
-        OutsideServices.Add((name, signIn));
+        OutsideServices.Add((name, signIn, limits));
+        return this;
+    }
+
+    /// <summary>
+    /// Cleans up application data alongside the built-in retention tasks. Instances sharing a database elect one at a time for each name.
+    /// Keep a batch short and safe to repeat after a crash. A failure is logged and ends this round.
+    /// </summary>
+    /// <param name="name">A unique registration name. Keep it stable across versions.</param>
+    /// <param name="every">Time between rounds, from 100 milliseconds to 3,650 days. The first check is within a minute of startup.</param>
+    /// <param name="runBatchAsync">
+    /// Runs one batch in a fresh service scope. Honor cancellation on shutdown or loss of the lock. Return true for a full batch to ask for another
+    /// after a short pause, false to wait for the next round.
+    /// </param>
+    public PortaqorBuilder Retention(string name, TimeSpan every, Func<IServiceProvider, CancellationToken, Task<bool>> runBatchAsync)
+    {
+        ArgumentNullException.ThrowIfNull(runBatchAsync);
+        RetentionTasks.Add((name, every, runBatchAsync));
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a check of the host to the start, for example of its own options. It runs with the checks of Portaqor, also in the command <c>check</c>. An
+    /// error stops the start, and while the check waits for something, <c>/health/ready</c> answers 503.
+    /// </summary>
+    /// <typeparam name="TCheck">Created by dependency injection for each run, in a scope of its own.</typeparam>
+    public PortaqorBuilder StartCheck<TCheck>() where TCheck : class, IStartCheck => StartCheck<TCheck>(TimeSpan.FromSeconds(30));
+
+    /// <summary>Time for each run of this host check, from one second to ten minutes. The first registration of a check sets its timeout.</summary>
+    public PortaqorBuilder StartCheck<TCheck>(TimeSpan timeout) where TCheck : class, IStartCheck
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.FromSeconds(1));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(timeout, TimeSpan.FromMinutes(10));
+        // Two modules may need the same check.
+        if (Services.Any(service => service.ServiceType == typeof(HostCheck<TCheck>))) return this;
+        Services.TryAddTransient<TCheck>();
+        Services.AddSingleton(services => new HostCheck<TCheck>(services.GetRequiredService<IServiceScopeFactory>(), timeout));
+        Services.AddSingleton<IStartupCheck>(static services => services.GetRequiredService<HostCheck<TCheck>>());
         return this;
     }
 
@@ -267,9 +466,13 @@ public sealed class PortaqorBuilder
 
 /// <summary>What a Dataverse token is needed for.</summary>
 /// <param name="Environment">Name of the Dataverse environment.</param>
-/// <param name="Url">Address of the environment. The scope is <c>{Url}/.default</c>.</param>
+/// <param name="Url">Address of the environment.</param>
 /// <param name="Purpose">Which of the two application users is needed.</param>
-public sealed record DataverseTokenRequest(string Environment, Uri Url, DataversePurpose Purpose);
+public sealed record DataverseTokenRequest(string Environment, Uri Url, DataversePurpose Purpose)
+{
+    /// <summary>What to ask the sign-in service for: <c>{Url}/.default</c>.</summary>
+    public string Scope => new Uri(Url, ".default").AbsoluteUri;
+}
 
 /// <summary>The two application users of an environment.</summary>
 public enum DataversePurpose

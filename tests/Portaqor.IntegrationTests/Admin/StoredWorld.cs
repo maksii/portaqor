@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Portaqor.Configuration;
 using Portaqor.Definitions;
 using Portaqor.Traverse;
 
@@ -17,6 +18,8 @@ internal static class StoredWorld
 
     public static readonly Guid Contact = new("0c000000-0000-4000-8000-000000000001");
     public static readonly Guid Failed = Id(1), Running = Id(2), Waiting = Id(3), Queued = Id(4), Succeeded = Id(5), Sending = Id(6), Received = Id(7), LastRun = Id(8);
+    /// <summary>A staff member with one session.</summary>
+    public static readonly Guid Colleague = new("5aff0000-0000-4000-8000-000000000009");
     public static readonly Guid Delivery = new("01900000-0000-7000-9000-000000000001");
     public static readonly Guid Case = new("ca5e0000-0000-4000-8000-000000000001");
 
@@ -30,6 +33,12 @@ internal static class StoredWorld
         {
             var schedule = services.GetRequiredService<Registrations>().Schedules["nightly"];
             await source.ExecuteAsync("UPDATE portaqor.schedule SET definition_hash = $1 WHERE name = 'nightly'", ScheduleRunner.Hash(schedule));
+            await source.ExecuteAsync(
+                """
+                INSERT INTO portaqor.staff_session (key_hash, tenant_id, object_id, display_name, role, expires_at)
+                VALUES (sha256('colleague'), $1, $2, $3, 'admin', now() + interval '7 hours')
+                """,
+                Guid.Parse(services.GetRequiredService<PortaqorSettings>().Admin!.TenantId), Colleague, $"Cleo Colleague {Markup}");
         }
     }
 

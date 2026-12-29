@@ -1,28 +1,28 @@
-import { PortaqorError } from './errors.ts';
-import { readFile } from './files.ts';
-import { isJobState, Job } from './job.ts';
-import { Live } from './live.ts';
+import type { ContractShape, Download, OpenJob, QueueWrite, ResumeJob, Run, StartJob } from './contract.ts';
+import { codeOf, invalid, isPassing, PortaqorError } from './errors.ts';
+import { BaseClient, checkName, type Connection, type Extensions } from './connection.ts';
+import type { Job } from './job.ts';
 import { mount } from './mount.ts';
 import { Notifications } from './notifications.ts';
-import { Pace } from './pace.ts';
-import { PageWatch } from './page.ts';
+import { Queue, queueName } from './queue.ts';
 import { SavedJobs } from './saved.ts';
-import { Tabs } from './tabs.ts';
-import { times } from './time.ts';
-import { TokenSource } from './token.ts';
-import { encodeInput, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
+import { TabData } from './store.ts';
+import { sessionKey } from './tabs.ts';
+import { checkAbort, orAborted, times } from './time.ts';
+import { encodeInput, newKey, readRecord, readResult, type Request } from './transport.ts';
 import type {
-  CallOptions,
   ClientOptions,
   FollowHandlers,
-  JobOptions,
+  Following,
+  JobsOptions,
   JobState,
   MountOptions,
-  Scope,
-  Subscription,
+  QueueOptions,
+  ResumeOptions,
+  TabStorage,
+  TabStore,
   Topics,
   View,
-  WorkOptions,
 } from './types.ts';
 
 /** Events of a {@link Client}, for `addEventListener`. They carry no data. */
@@ -31,89 +31,27 @@ export interface ClientEvents {
   signedout: Event;
   /** Somebody else has signed in. The page shows data of the previous user: reload it. */
   otheruser: Event;
-  /** No input for 30 minutes. Live updates pause so that the portal session can end. */
+  /** No input for the configured interval (30 minutes by default). Live updates pause so that the portal session can end. */
   idle: Event;
   /** Input after `idle`. Live updates continue. */
   active: Event;
 }
 
-/** Typed `addEventListener`. */
-export interface Client {
+/**
+ * Calls the operations and jobs of one site and receives live updates. Create it once for each page.
+ *
+ * `createClient<Contract>(...)` with the contract file of the host gives the names, inputs, results and messages their types.
+ */
+export interface Client<TContract = {}> extends EventTarget {
+  /** For the type checker only. It never has a value. */
+  readonly contract?: TContract;
+
   addEventListener<K extends keyof ClientEvents>(
     type: K,
     listener: (event: ClientEvents[K]) => void,
     options?: boolean | AddEventListenerOptions,
   ): void;
-}
-
-/** Calls the operations and jobs of one site and receives live updates. Create it once for each page. */
-export class Client extends EventTarget {
-  readonly #visitor: boolean;
-  readonly #saved: SavedJobs;
-  readonly #tokens: TokenSource | undefined;
-  readonly #transport: Transport;
-  readonly #page: PageWatch;
-  readonly #pace = new Pace();
-  readonly #tabs: Tabs | undefined;
-  /** One connection for the signed-in user (`''`) and one per active visitor job and key. */
-  readonly #lives = new Map<string, Live>();
-  #notifications: Notifications | undefined;
-  #idle = false;
-  #endingSession = false;
-  /** Set once the client can never be used again. */
-  #ended: PortaqorError | undefined;
-
-  /** @internal */
-  constructor(options: ClientOptions) {
-    super();
-    const { clientId, tokenProvider, sessionScope } = options;
-    if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
-      throw new PortaqorError('invalid', 'Invalid portal client ID.');
-    }
-    if (sessionScope !== undefined && (typeof sessionScope !== 'string' || !sessionScope.trim())) {
-      throw new PortaqorError('invalid', 'Use a nonempty session scope.');
-    }
-    if (tokenProvider !== undefined && (!clientId || typeof tokenProvider !== 'function')) {
-      throw new PortaqorError('invalid', 'A token provider needs a client ID.');
-    }
-    const base = baseAddress(options);
-    const information = informationHeader(options.information);
-    this.#visitor = clientId === undefined;
-    this.#saved = new SavedJobs(base, options);
-    if (clientId !== undefined) {
-      this.#tokens = new TokenSource(clientId, {
-        mayRenew: () => this.#mayRenew(),
-        turn: signal => this.#pace.turn('token', signal),
-        // The answer to the last token request can arrive after `close`.
-        known: user => {
-          if (!this.#ended) {
-            this.#saved.owner = user;
-            this.#tabs?.announce(user);
-          }
-        },
-        lost: (error, notify) => this.#lose(error, false, notify),
-      }, tokenProvider);
-      this.#tabs = new Tabs(base, options, user => {
-        if (this.#tokens?.compare(user)) this.#lives.get('')?.wake(true);
-      });
-    }
-    this.#transport = new Transport(base, information, this.#tokens);
-    this.#page = new PageWatch({
-      active: () => {
-        if (this.#idle) {
-          this.#idle = false;
-          this.dispatchEvent(new Event('active'));
-        }
-        this.#lives.forEach(live => live.wake());
-      },
-      hidden: () => this.#lives.forEach(live => live.interrupt()),
-      returned: stale => {
-        // The user may have signed out in another tab meanwhile.
-        this.#tokens?.check(stale ? 0 : times.tokenOnReturn);
-        this.#lives.forEach(live => live.wake(stale));
-      },
-    });
-  }
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions): void;
 
   /**
    * Runs an operation and returns its result.
@@ -121,283 +59,265 @@ export class Client extends EventTarget {
    * The result is undefined in one rare case: an earlier attempt of the same call has done the work, but its result was
    * too large to keep or belonged to a deleted record. Read the current state again.
    */
-  async run<TResult = unknown>(name: string, input?: unknown, options: WorkOptions = {}): Promise<TResult | undefined> {
-    const result = await this.#work(`/operations/${checkName(name)}`, input, options, readResult);
-    return result as TResult | undefined;
-  }
+  readonly run: Run<TContract>;
+
+  /**
+   * Runs an operation that must not be lost when the page is left. The write is kept in `queueStorage` (by default `jobStorage`) for the signed-in user, sent now and,
+   * if this page does not get an answer, by the next page of the same user in this tab. The work is done once.
+   *
+   * The promise resolves when the write is kept, which is before it is done. `onQueueResult` tells the end. Do not queue a write whose
+   * failure the user has to correct on this page.
+   */
+  readonly queue: QueueWrite<TContract>;
+
+  /** True while a call with a file runs, also while it is repeated. Warn in `beforeunload` when the user would lose it. */
+  readonly uploading: boolean;
 
   /** Runs an operation that returns a file. Give the result to {@link saveFile}. */
-  async download(name: string, input?: unknown, options: CallOptions = {}): Promise<File> {
-    return this.#work(`/operations/${checkName(name)}`, input, options, readFile, '*/*');
+  readonly download: Download<TContract>;
+
+  /**
+   * Starts a job. When the server allows one at a time and the user may see the one that runs already, that one is
+   * returned, with {@link Job.existing}. A visitor who is not signed in gets a job with a key, which opens only this job.
+   */
+  readonly startJob: StartJob<TContract>;
+
+  /**
+   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated. A client with a client ID confirms
+   * the user even for empty slots unless `revealJobNamesBeforeSignIn` is true. Returns undefined for an empty slot and after
+   * `onPending` when the start is still unresolved. With `wait` it asks again until the start is confirmed.
+   */
+  readonly resumeJob: ResumeJob<TContract>;
+
+  /**
+   * Names of the jobs that this tab remembers, also of starts that are not confirmed. Sends nothing, so before the first call the
+   * names can be those of an earlier user of the tab only if `revealJobNamesBeforeSignIn` is true. `resumeJob` gives nobody a job of somebody else.
+   */
+  rememberedJobs(): string[];
+
+  /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */
+  forgetJob(name: string, job?: Job<any, any, any>): void;
+
+  /**
+   * Keep a value of the page in this tab, for the signed-in user only. Another user never gets it, and it is removed
+   * at sign-out. Uses `jobStorage` unless you pass a storage, for example `() => sessionStorage`.
+   */
+  tabStore<T = unknown>(name: string, storage?: (() => TabStorage) | undefined): TabStore<T>;
+
+  /** A job that was started before. A visitor's job needs the key that {@link Client.startJob} returned with it. */
+  readonly job: OpenJob<TContract>;
+
+  /**
+   * The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. `type`, `record` and `unfinished`
+   * leave out the others, so a page that opens again finds the job of its record.
+   */
+  jobs(options?: JobsOptions<TContract>): Promise<JobState[]>;
+
+  /** Calls the handlers whenever something that is followed changes. All calls of one page share one connection. */
+  follow(topics: Topics<TContract>, handlers: FollowHandlers<TContract>): Following;
+
+  /** Follow a page or component, keep its data current and cancel its work on unmount. */
+  mount<T = unknown, const TScopes extends Topics<TContract>['scopes'] = Topics<TContract>['scopes']>(
+    topics: Topics<TContract> & { scopes?: TScopes }, options: MountOptions<T, TContract>,
+  ): View<TContract, TScopes>;
+
+  /** End this client's session and forget saved jobs. The host still signs the user out. */
+  endSession(): void;
+
+  /** Ends every call and subscription and removes all listeners. The client cannot be used afterwards. */
+  close(): void;
+}
+
+/** @internal The full client adds persistence, mounted views and notification delivery. */
+export class PortaqorClient extends BaseClient {
+  readonly #connection: Connection;
+  readonly #saved: SavedJobs;
+  readonly #data: TabData | undefined;
+  readonly #storage: ClientOptions['jobStorage'];
+  readonly #queueStorage: ClientOptions['jobStorage'];
+  readonly #hideNames: boolean;
+  readonly #queue: Queue | undefined;
+  #notifications: Notifications | undefined;
+
+  constructor(options: ClientOptions) {
+    const { clientId, queueStorage = options.jobStorage, revealJobNamesBeforeSignIn = false } = options;
+    if (typeof revealJobNamesBeforeSignIn !== 'boolean' ||
+        (queueStorage !== undefined && queueStorage !== false && typeof queueStorage !== 'function')) throw invalid('Invalid client options.');
+    let connection!: Connection;
+    const extra: Extensions = {};
+    super(options, shared => { connection = shared; return extra; });
+    this.#connection = connection;
+    const { base } = connection;
+    this.#hideNames = !revealJobNamesBeforeSignIn;
+    this.#queueStorage = queueStorage || undefined;
+    extra.known = async user => {
+      this.#saved.owner = user;
+      // A page can queue and leave synchronously as soon as the first call returns.
+      if (this.#storage || this.#queueStorage) await this.#data!.prepare(user).catch(() => undefined);
+    };
+    extra.wake = () => this.#wakeQueue();
+    extra.subscribe = (...args) => {
+      this.#notifications ??= new Notifications(connection.transport, connection.pace);
+      this.#notifications.subscribe(...args);
+    };
+    extra.pause = () => this.#notifications?.pause();
+    extra.notify = () => this.#notifications?.notify();
+    extra.clear = signedOut => {
+      this.#saved.clear(signedOut);
+      this.#data?.clear(signedOut);
+      this.#notifications?.close();
+      this.#notifications = undefined;
+    };
+    extra.remember = this.#remember.bind(this);
+    this.#saved = new SavedJobs(base, options);
+    this.#storage = options.jobStorage;
+    if (clientId !== undefined) {
+      this.#data = new TabData(sessionKey('portaqor.tab', base, options), async () => {
+        if (connection.ended()) throw connection.ended();
+        await connection.tokens!.get(times.tokenForCall);
+        if (connection.ended()) throw connection.ended();
+        return this.#saved.owner!;
+      }, this.#storage);
+    }
+    if (this.#data && this.#queueStorage) {
+      this.#queue = new Queue({
+        send: ({ name, input }, key, checkExpiry) => connection.call(
+          { path: `/operations/${checkName(name)}`, json: encodeInput(input), key, checkExpiry }, {}, readResult),
+        rest: (milliseconds, signal) => connection.transport.rest(milliseconds, signal),
+        hidden: () => connection.page.hidden > 0,
+      }, this.#data.store(queueName, this.#queueStorage), options.onQueueResult);
+      // The page can still add its listeners before anything is sent.
+      queueMicrotask(() => this.#wakeQueue());
+    }
   }
 
-  /** Starts a job. A visitor who is not signed in gets a job with a key, which opens only this job. */
-  async startJob<TResult = unknown>(type: string, input?: unknown, options: JobOptions = {}): Promise<Job<TResult>> {
-    const { remember, key, file, ...limits } = options;
-    if (this.#ended) throw this.#ended;
-    limits.signal?.throwIfAborted();
-    this.#transport.validateKey(key);
-    const request: Request = { path: `/jobs/${checkName(type)}`, json: encodeInput(input ?? {}), key, file };
-    const save = remember === undefined ? undefined : this.#saved.starting(remember, key ? { type, key } : undefined);
+  #wakeQueue(): void {
+    if (!this.#connection.ended() && this.#queue && this.#data!.has(queueName, this.#queueStorage!)) this.#queue.wake();
+  }
+
+  async queue(name: string, input?: unknown, { expiresIn = 600 }: QueueOptions = {}): Promise<void> {
+    if (this.#connection.ended()) throw this.#connection.ended();
+    checkName(name);
+    // What the page changes later is not part of the write.
+    const copy = JSON.parse(encodeInput(input ?? {}));
+    if (!this.#queue) throw invalid('Queue without storage or client ID.');
+    return this.#queue.add(name, copy, expiresIn);
+  }
+
+  async #remember<TResult>(remember: string, type: string, request: Request, signal: AbortSignal | undefined,
+    send: () => Promise<Job<TResult>>): Promise<Job<TResult>> {
+    const { key } = request;
+    const save = this.#saved.starting(remember, key ? { type, key } : undefined);
     let refused: (() => void) | undefined;
-    if (save) request.sending = key => {
+    if (this.#storage) request.sending = key => {
       refused = save(undefined, { type, key });
     };
     let job: Job<TResult> | undefined;
     try {
-      job = await this.#call(request, limits, async (response, key) => {
-        const { id } = await readRecord(response);
-        return this.job<TResult>(String(id), this.#visitor ? key : undefined);
-      });
+      job = await send();
       return job;
     } catch (error) {
-      if (!request.uncertain && !limits.signal?.aborted && error instanceof PortaqorError &&
-          [400, 401, 403, 413, 415, 422, 429].includes(error.status)) {
+      // A caller can still look up a lost answer on this page without enabling tab storage.
+      if (!this.#storage && request.uncertain && request.key && !signal?.aborted) save(undefined, { type, key: request.key });
+      if (!request.uncertain && !signal?.aborted && error instanceof PortaqorError &&
+          (error.code === 'conflict' || [400, 401, 403, 413, 415, 422, 429].includes(error.status))) {
         refused?.();
       }
       throw error;
     } finally {
-      save?.(job);
+      save(job);
     }
   }
 
-  /**
-   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated.
-   * Calls onPending before returning undefined if that start is still unresolved.
-   */
-  async resumeJob<TResult = unknown>(name: string, onPending?: () => void): Promise<Job<TResult> | undefined> {
-    if (this.#ended) throw this.#ended;
-    if (this.#tokens) await this.#tokens.get(times.tokenForCall);
-    if (this.#ended) throw this.#ended;
-    let handle = this.#saved.get(name);
-    const start = handle?.start;
-    if (start) {
-      const { type, key } = start;
-      const jobKey = this.#visitor ? key : undefined;
+  async resumeJob<TResult = unknown>(name: string, options: ResumeOptions | (() => void) = {}): Promise<Job<TResult> | undefined> {
+    let { wait, signal, onPending }: ResumeOptions = typeof options === 'function' ? { onPending: options } : options;
+    for (let delay = times.resume; ; delay = Math.min(delay * 2, times.resumeMost)) {
+      let pause = delay;
       try {
-        const request = { path: `/job-starts/${checkName(type)}`, json: '{}', key, jobKey };
-        const id = await this.#call(request, {}, async response =>
-          response.status === 204 ? undefined : String((await readRecord(response))['id']));
-        if (id !== undefined) {
-          this.#saved.resolved(name, start, this.job(id, jobKey));
-          this.#transport.recovered(type, key);
-        }
+        const job = await this.#reopen<TResult>(name, signal);
+        if (job !== 'pending') return job;
+        onPending?.();
+        onPending = undefined;
+        if (!wait) return undefined;
       } catch (error) {
-        if (error instanceof PortaqorError && error.code === 'denied') this.#saved.resolved(name, start);
-        throw error;
+        if (!wait || signal?.aborted || !isPassing(error)) throw error;
+        pause = Math.max(delay, (error.retryAfter ?? 0) * 1000);
       }
-      handle = this.#saved.get(name);
+      await this.#connection.transport.rest(pause, signal);
     }
-    if (handle?.start) {
-      onPending?.();
-      return undefined;
-    }
+  }
+
+  /** Distinguish an empty slot from a start the server has yet to confirm. */
+  async #reopen<TResult>(name: string, signal?: AbortSignal): Promise<Job<TResult> | 'pending' | undefined> {
+    if (this.#connection.ended()) throw this.#connection.ended();
+    checkAbort(signal);
+    if (!this.#privateNames() && !this.#saved.names().includes(name)) return undefined;
+    const token = this.#connection.tokens?.get(times.tokenForCall);
+    await (signal && token ? orAborted(token, signal) : token);
+    if (this.#connection.ended()) throw this.#connection.ended();
+    const start = this.#saved.get(name)?.start;
+    if (start) await this.#lookUp(name, start, signal);
+    const handle = this.#saved.get(name);
+    if (handle?.start) return 'pending';
     return handle?.id ? this.job<TResult>(handle.id, handle.key).rememberedAs(name) : undefined;
   }
 
-  /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */
-  forgetJob(name: string, job?: Job): void {
-    if (!this.#ended) this.#saved.forget(name, job);
+  async #lookUp(name: string, start: { type: string; key: string }, signal: AbortSignal | undefined): Promise<void> {
+    const { type, key } = start;
+    const jobKey = !this.#connection.tokens ? key : undefined;
+    try {
+      const request = { path: `/job-starts/${checkName(type)}`, json: '{}', key, jobKey };
+      const id = await this.#connection.call(request, { signal }, async response =>
+        response.status === 204 ? undefined : String((await readRecord(response))['id']));
+      if (id === undefined) return;
+      this.#saved.resolved(name, start, this.job(id, jobKey));
+      this.#connection.transport.recovered(type, key);
+    } catch (error) {
+      if (codeOf(error) === 'denied') this.#saved.resolved(name, start);
+      throw error;
+    }
   }
 
-  /** A job that was started before. A visitor's job needs the key that {@link Client.startJob} returned with it. */
-  job<TResult = unknown>(id: string, key?: string): Job<TResult> {
-    return this.#job(id, key);
+  #privateNames(): boolean {
+    return this.#hideNames && !!this.#connection.tokens && !this.#connection.tokens.signedIn;
   }
 
-  #job<TResult>(id: string, key: string | undefined, defer?: Request['defer']): Job<TResult> {
-    return new Job(this, (request, limits, read) =>
-      this.#call(defer ? { ...request, defer } : request, limits, read), id, key);
+  rememberedJobs(): string[] {
+    return this.#connection.ended() || this.#privateNames() ? [] : this.#saved.names();
   }
 
-  /** The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. */
-  async jobs(options: CallOptions = {}): Promise<JobState[]> {
-    const { items } = await this.#call({ path: '/jobs' }, options, readRecord);
-    if (!Array.isArray(items) || !items.every(isJobState)) {
-      throw new PortaqorError('failed', 'Expected a job list.');
-    }
-    return items;
+  forgetJob(name: string, job?: Job<any, any, any>): void {
+    if (!this.#connection.ended()) this.#saved.forget(name, job);
   }
 
-  /** Calls the handlers whenever something that is followed changes. All calls of one page share one connection. */
-  follow(topics: Topics, handlers: FollowHandlers): Subscription {
-    if (this.#ended) {
-      throw this.#ended;
+  tabStore<T = unknown>(name: string, storage: (() => TabStorage) | undefined = this.#storage): TabStore<T> {
+    if (!this.#data || !storage || typeof name !== 'string') {
+      throw invalid('Tab store without name, storage or client ID.');
     }
-    const jobs = (topics.jobs ?? []).map(job => (typeof job === 'string' ? this.job(job) : job));
-    if (jobs.some(job => !(job instanceof Job) || !job.belongsTo(this))) {
-      throw new PortaqorError('invalid', 'Job belongs to another client.');
-    }
-    const scopes = (topics.scopes ?? []).map(({ name, key }): Scope => ({ name: checkName(name), key: String(key) }));
-    const visitorJob = jobs.find(job => job.key !== undefined);
-    const key = visitorJob?.key;
-    const types = topics.notifications ?? [];
-    if (!Array.isArray(types) || (types.length && typeof handlers.onMessage !== 'function')) {
-      throw new PortaqorError('invalid', 'Supply notification types and onMessage.');
-    }
-    const notifications = [...new Set(types.map(checkName))];
-    const messages = topics.messages === true || notifications.length > 0;
-    if (jobs.length + scopes.length === 0 && !messages) {
-      throw new PortaqorError('invalid', 'Nothing to follow.');
-    }
-    if ((key !== undefined || this.#visitor) && (key === undefined || jobs.length > 1 || scopes.length > 0 || messages)) {
-      throw new PortaqorError('invalid', 'Visitors need one job and its key.');
-    }
-    return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages, notifications);
+    return this.#data.store(name, storage);
   }
 
-  /** Follow a page or component, keep its data current and cancel its work on unmount. */
   mount<T = unknown>(topics: Topics, options: MountOptions<T>): View {
     return mount(this, topics, options);
   }
 
-  /** End this client's session and forget saved jobs. The host still signs the user out. */
-  endSession(): void {
-    this.#lose(new PortaqorError('sign_in', 'Session ended.', { status: 401 }), true);
-  }
-
-  /** Ends every call and subscription and removes all listeners. The client cannot be used afterwards. */
-  close(): void {
-    this.#ended ??= new PortaqorError('closed', 'Client closed.');
-    this.#stop(this.#ended);
-    this.#page.close();
-    this.#tabs?.close();
-  }
-
-  #live(visitor: Job | undefined): Live {
-    const key = visitor?.key;
-    const name = visitor ? `${visitor.id}\n${key}` : '';
-    let live = this.#lives.get(name);
-    if (!live) {
-      // Pace can outlive a subscription. Never put a visitor's key in it.
-      const line = `events ${visitor?.id ?? ''}`;
-      live = new Live({
-        prepare: async signal => {
-          await this.#pace.turn(line, signal);
-          return key === undefined ? this.#tokens?.get(times.tokenForStream) : undefined;
-        },
-        ended: () => this.#pace.ended(line),
-        accepted: () => this.#pace.accepted(line),
-        defer: seconds => this.#pace.defer(line, seconds),
-        unused: () => {
-          if (key !== undefined && this.#lives.get(name) === live) this.#lives.delete(name);
-        },
-        open: (json, accept, signal) =>
-          this.#transport.send({ path: '/events', json, accept, jobKey: key }, signal),
-        readJob: async (id, signal) => {
-          const jobLine = `job ${id}`;
-          await this.#pace.turn(jobLine, signal);
-          return this.#job(id, key, seconds => this.#pace.defer(jobLine, seconds)).state({ signal });
-        },
-        subscribe: (...args) => {
-          (this.#notifications ??= new Notifications(this.#transport, this.#pace)).subscribe(...args);
-        },
-        notify: () => { if (!visitor) this.#notifications?.notify(); },
-        pause: () => { if (!visitor) this.#notifications?.pause(); },
-        hidden: () => this.#page.hidden,
-      });
-      this.#lives.set(name, live);
+  /** @internal Pass a key explicitly so the transport need not remember the text of an unanswered call. */
+  async conversation(body: unknown, signal: AbortSignal, automatic: boolean, summary = false): Promise<Record<string, unknown>> {
+    const path = summary ? '/conversation/unread' : '/conversation';
+    if (automatic) {
+      await this.#connection.pace.turn(path, signal);
+      if (this.#connection.page.idle || this.#connection.page.hidden) throw new PortaqorError('idle', 'The view is paused.');
     }
-    return live;
-  }
-
-  #work<T>(
-    path: string,
-    input: unknown,
-    { file, key, ...limits }: WorkOptions,
-    read: Read<T>,
-    accept?: string,
-  ): Promise<T> {
-    return this.#call({ path, json: encodeInput(input ?? {}), file, key, accept }, limits, read);
-  }
-
-  async #call<T>(request: Request, limits: CallOptions, read: Read<T>): Promise<T> {
-    if (this.#ended) {
-      throw this.#ended;
-    }
-    return this.#transport.call(request, limits, read);
-  }
-
-  #mayRenew(): boolean {
-    if (!this.#page.idle || [...this.#lives.values()].some(live => live.busy)) {
-      return true;
-    }
-    if (!this.#idle) {
-      this.#idle = true;
-      this.dispatchEvent(new Event('idle'));
-    }
-    return false;
-  }
-
-  /** The user has gone. Everything that belongs to the user stops, before the page can show it to the next one. */
-  #lose(error: PortaqorError, permanent = false, notify = true): void {
-    if (this.#ended) {
-      return;
-    }
-    const other = error.code === 'other_user';
-    if (other || permanent) {
-      this.#ended = error;
-    }
-    // A sign-out handler may call endSession itself to make this client permanently unusable.
-    if (this.#endingSession) {
-      this.close();
-      return;
-    }
-    this.#endingSession = true;
-    // Queue the cross-tab check before an onEnd handler can close the channel.
-    if (notify) this.#tabs?.announce(null);
-    this.#stop(error);
-    this.dispatchEvent(new Event(other ? 'otheruser' : 'signedout'));
-    this.#endingSession = false;
-    if (this.#ended) {
-      this.#page.close();
-      this.#tabs?.close();
-    }
-  }
-
-  #stop(error: PortaqorError): void {
-    this.#saved.clear(error.code === 'sign_in' || error.code === 'other_user');
-    // Signing out already discarded the token. Only a permanent end cancels the shared renewal.
-    if (this.#ended) this.#tokens?.close(error);
-    this.#notifications?.close();
-    this.#notifications = undefined;
-    this.#transport.stop(error);
-    // Taken out first: what a page follows from its `onEnd` gets a connection of its own.
-    const lives = [...this.#lives.values()];
-    this.#lives.clear();
-    lives.forEach(live => live.end(error));
+    const defer = (seconds: number) => this.#connection.pace.defer(path, seconds);
+    return this.#connection.call({ path, key: newKey(), json: encodeInput(body), defer }, { signal }, readRecord);
   }
 }
 
-/** Creates the client of a page. Nothing is sent before the first call. */
-export function createClient(options: ClientOptions): Client {
-  return new Client(options);
-}
-
-function baseAddress({ url, site }: ClientOptions): string {
-  const { origin, pathname } = new URL(url);
-  return `${origin}${pathname.replace(/\/+$/, '')}/v1/${checkName(site)}`;
-}
-
-/** Names become part of the address, so nothing else than a registered form may get there. */
-function checkName(name: string): string {
-  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
-    throw new PortaqorError('invalid', 'Invalid name. Use 1 to 63 characters from a-z, 0-9, . and -.');
-  }
-  return name;
-}
-
-/** Headers carry ASCII only, so every other character is written as a JSON escape. */
-function informationHeader(information: ClientOptions['information']): string | undefined {
-  if (information === undefined) {
-    return undefined;
-  }
-  const header = JSON.stringify(information).replace(
-    /[^\x20-\x7e]/g,
-    char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  );
-  if (header.length > 2048) {
-    throw new PortaqorError('invalid', 'Information exceeds 2 KB.');
-  }
-  return header;
+/**
+ * Creates the client of a page. Nothing is sent before the first call, unless a queued write of an earlier page waits in `jobStorage`. Give the
+ * contract of the host as the type if you have its file: `createClient<Contract>({ ... })`.
+ */
+export function createClient<TContract extends ContractShape = {}>(options: ClientOptions): Client<TContract> {
+  const client: Client = new PortaqorClient(options);
+  return client as unknown as Client<TContract>;
 }

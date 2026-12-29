@@ -3,6 +3,8 @@
 [Paqvilo Mirage](https://github.com/maksii/paqvilo) is a separate AGPL-3.0 program that simulates Power Pages portals and
 Dataverse, so you can run and test your backend on your computer.
 
+To test handlers and jobs in your own test project, use the [test host](testing.md), which needs no simulator.
+
 The [sample environment](../../samples/environment/README.md) gives it four invented portals, two organizations, people,
 rights and data.
 
@@ -87,6 +89,68 @@ docker rm -f pq-postgres                       # when you are done
 
 With Docker, run the [complete system](try.md) instead. The client ID is `portaqor` on every portal.
 
+## Start everything with one command
+
+The tool `Portaqor.Tool` runs your own application with your simulator. You need the .NET SDK, and either PostgreSQL 16 or later
+or Docker. In the folder of your solution:
+
+```bash
+dotnet new tool-manifest
+dotnet tool install Portaqor.Tool
+dotnet portaqor dev --project src/ServiceDesk \
+  --portal http://127.0.0.1:8101 --dataverse http://127.0.0.1:8110 \
+  --set Portaqor:Site:ClientId=portaqor \
+  -- node simulator/start.mjs
+```
+
+It builds your project, fetches the portal's public key, starts a temporary PostgreSQL server, runs your application's
+`upgrade` command and starts the application. It prints `Ready: http://127.0.0.1:8100` only after a successful response
+from `/health/ready`. Stopping the simulator shuts down the application and removes the database, even if the application
+has yet to become ready. Ctrl+C also stops a simulator launched by the tool.
+
+Use loopback origins such as `http://127.0.0.1:8101` for the portal and Dataverse. Omit credentials, paths, query strings
+and fragments. The tool does not follow redirects when fetching the key or checking readiness.
+
+| Option | What it does |
+| --- | --- |
+| `--project` | Project file or folder. Default: the current folder |
+| `--portal`, `--dataverse` | Address in the simulator, on this computer. Default: `MIRAGE_PORTAL_ORIGIN` and `MIRAGE_DATAVERSE_ORIGIN` |
+| `--set` | A setting of your application, as `<key>=<value>`. Repeat it |
+| `--port` | Port of your application. Default: `PORT`, or 8100 |
+| `--postgres` | A PostgreSQL program folder, relative to the current directory or absolute, or a Docker image such as `postgres:18-alpine` |
+| `--configuration` | Build configuration. Default: `Debug` |
+| `--startup-timeout` | Seconds to wait for each portal key and separately for application readiness. Defaults to 120. Build and database setup take their own time |
+| `--simulator-grace` | Seconds the first portal can stay down before shutdown. Defaults to 3. Use 0 to let a separately managed simulator restart at any time |
+| `--verify-portal-tls` | Require HTTPS and a trusted certificate on every portal when fetching keys. By default the tool also accepts a self-signed certificate for the loopback host if it matches the name, is in date and has no other validation errors |
+| `--` | The command that starts the simulator. Without it, the simulator runs already |
+
+With `--simulator-grace 0` the tool skips the portal connection check. A simulator launched after `--`
+still ends the run when its process exits. Ctrl+C and application exit still remove the database.
+
+With `Portaqor:Sites` and `Portaqor:Environments`, repeat `--portal` and `--dataverse` with the names:
+`--portal customers=http://127.0.0.1:8101 --portal partners=http://127.0.0.1:8102`.
+
+The tool sets the connection string, the address of Dataverse, `Issuer`, `Origin` and `PublicKeys` of each site,
+`Portaqor:Proxy:None`, the address to listen on, and `AZURE_POD_IDENTITY_AUTHORITY_HOST`, where Azure.Identity gets tokens for a
+managed identity from the simulator. They win over the files of your application. The rest, such as `WebsiteId`,
+`PermissionModel` and the client IDs of the identities, stays in `appsettings.Development.json` or comes with `--set`.
+
+**As a companion.** Mirage can also start your application itself, and give it the port and the addresses:
+
+```yaml
+profiles:
+  local:
+    companionServices:
+      - name: backend
+        command: [dotnet, portaqor, dev, --project, src/ServiceDesk]
+        readinessPath: /health/ready
+        stdin: pipe
+        logFile: true
+```
+
+`stdin: pipe` tells the tool when Mirage was killed. Do not put a password or key into `--set`: other programs on your computer
+can see the arguments. Use an environment variable, which your application inherits.
+
 ## People
 
 Choose the person on the sign-in page. `describe` lists every contact.
@@ -135,6 +199,11 @@ node tools.mjs restart
 `node tools.mjs` without a command lists all. A test sends the same commands to the control address: `POST /<command>` with a
 JSON array of arguments and the header `X-Sample`; `token` and `cookie` exist only there. `reset` restores rows, roles,
 permissions, webhooks, limits and faults.
+
+Set `SAMPLE_ENVIRONMENT` to the generated `environment.json` when you use automatic ports or a subset of organizations.
+The tools check the description against the local model and rebuild simulator addresses from the port numbers.
+Keep that file unchanged. The commands use loopback addresses and do not follow redirects. For a backend on another
+host, set `SAMPLE_BACKEND_URL` explicitly when starting Mirage and when using the `call` command.
 
 After `restart`, or any new start of Mirage, restart your backend: its Dataverse token is from the old start, and calls
 answer 503 `unavailable`. After you remove the work folder or volume, write the keys again with

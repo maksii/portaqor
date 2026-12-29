@@ -38,6 +38,10 @@ internal sealed record DataRules
 
     public required Rule Rule { get; init; }
 
+    public TimeSpan MaxRecordAge { get; init; } = TimeSpan.FromHours(1);
+
+    public TimeSpan RecordAge(TimeSpan maxAge) => MaxRecordAge < maxAge ? MaxRecordAge : maxAge;
+
     public required TargetKind Target { get; init; }
 
     /// <summary>Null only for <see cref="TargetKind.None"/>.</summary>
@@ -48,6 +52,12 @@ internal sealed record DataRules
 
     /// <summary>The privileges that the registration names.</summary>
     public Privilege Named { get; init; }
+
+    /// <summary>
+    /// Further privileges that the caller must have, from <c>RequiresAlso</c>. They are only asked for: a handler gets no right from them, because
+    /// what it may do is <see cref="Named"/>.
+    /// </summary>
+    public Privilege Also { get; init; }
 
     /// <summary>Columns of <see cref="Table"/> to read, filter and sort by.</summary>
     public FrozenSet<string> Reads { get; init; } = [];
@@ -72,7 +82,7 @@ internal sealed record DataRules
     public UnderRule? Under { get; init; }
 
     /// <summary>
-    /// Privileges to compile and combine with "and": the named ones, Read when columns are read, and Append To when rows are linked
+    /// Privileges to compile and combine with "and": the named ones, those of <see cref="Also"/>, Read when columns are read, and Append To when rows are linked
     /// under a rule that knows this privilege. An access path is asked for
     /// <see cref="ForPath"/> of each.
     /// </summary>
@@ -80,7 +90,7 @@ internal sealed record DataRules
     {
         get
         {
-            var required = Named;
+            var required = Named | Also;
             if (Reads.Count > 0 || ReadsFrom.Count > 0) required |= Privilege.Read;
             if ((Lookups.Count > 0 || Links.Count > 0 || Under is not null) && (Rule.Contains<BaselineRule>() || Rule.Contains<PathRule>())) required |= Privilege.AppendTo;
             return required;
@@ -100,6 +110,7 @@ internal sealed record DataRules
     {
         Label = label,
         Rule = rule,
+        MaxRecordAge = MaxRecordAge,
         Target = Target is TargetKind.FoundRecord ? TargetKind.Record : Target,
         Table = Table,
         Named = named,

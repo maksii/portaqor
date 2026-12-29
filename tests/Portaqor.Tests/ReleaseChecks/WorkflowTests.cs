@@ -44,6 +44,13 @@ public sealed partial class WorkflowTests
         var identity = publish.IndexOf(".name == \"portaqor\" and .version == $version", StringComparison.Ordinal);
         Assert.InRange(identity, verify + 1, publish.IndexOf("NuGet/login@", StringComparison.Ordinal) - 1);
         Assert.Contains("--ignore-scripts --access public", publish, StringComparison.Ordinal);
+        foreach (var package in new[] { "Portaqor", "Portaqor.Admin", "Portaqor.Testing", "Portaqor.Tool" })
+        {
+            Assert.Contains($"\"{package}.$version.nupkg\"", publish[..verify], StringComparison.Ordinal);
+            Assert.Contains($"\"{package}.$version.snupkg\"", publish[..verify], StringComparison.Ordinal);
+            Assert.Contains(package, publish.Split("for id in ", StringSplitOptions.None)[1].Split(';')[0].Split(' '));
+        }
+        Assert.Contains("dotnet nuget push \"$id.${TAG#v}.nupkg\"", publish, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -185,6 +192,18 @@ public sealed partial class WorkflowTests
         Assert.Matches("^[0-9a-f]{64}$", release.GetProperty("clientSha256").GetString());
     }
 
+    /// <summary>With "set -u" the Bash 3.2 of macOS stops at an empty array, and without axe-core this one is empty. The build server has a newer Bash.</summary>
+    [Fact]
+    public void The_check_of_the_website_runs_without_axe_in_the_Bash_of_macOS()
+    {
+        var script = File.ReadAllText(Repository.PathOf("eng", "check.sh")).ReplaceLineEndings("\n");
+        var start = script.IndexOf("\nsite_browser() {", StringComparison.Ordinal);
+        var function = script[start..script.IndexOf("\n}\n", start, StringComparison.Ordinal)];
+
+        Assert.Contains("args=()", function, StringComparison.Ordinal);
+        Assert.DoesNotContain("${args[@]}", function.Replace("${args[@]+\"${args[@]}\"}", "", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
     /// <summary>The build server runs check.sh in groups: together they are the whole of it.</summary>
     [Fact]
     public void Every_step_of_the_check_is_in_a_group_of_the_build_server()
@@ -205,6 +224,14 @@ public sealed partial class WorkflowTests
         Assert.True(steps.Count > 20 && groups.Count > 1, "check.sh or the groups were not read.");
         Assert.All(groups, group => Assert.Equal(["client-build", "build", "leaks"], [group[0], group[1], group[^1]]));
         Assert.Equal(steps.Except(everywhere).Order(StringComparer.Ordinal), groups.SelectMany(group => group.Except(everywhere)).Order(StringComparer.Ordinal));
+
+        // Keep the delayed metadata checks and Compose cluster off the live-stream stress runner.
+        Assert.Single(groups, group => group.SequenceEqual(["client-build", "build", "threshold", "leaks"]));
+        Assert.Single(groups, group => group.SequenceEqual(["client-build", "build", "baseline", "deploy", "leaks"]));
+
+        // The worker stress tests and their databases need a runner to themselves.
+        var workers = Assert.Single(groups, group => group.Contains("jobs"));
+        Assert.Equal(["jobs"], workers.Except(everywhere));
     }
 
     /// <summary>One status stands for all of the checks, and a release needs the same ones.</summary>
