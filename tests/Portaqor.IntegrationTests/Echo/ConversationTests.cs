@@ -216,6 +216,24 @@ public sealed class ConversationTests(PostgresFixture postgres)
         Assert.Empty((await RequestAsync(author)).GetProperty("private").EnumerateArray());
     }
 
+    [Theory]
+    [InlineData("D")]
+    [InlineData("N")]
+    public async Task Erasing_a_contact_also_ends_a_conversation_whose_key_names_them(string format)
+    {
+        await using var world = await StartAsync();
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        var key = $"order-{ben.ToString(format).ToUpperInvariant()}";
+        await using var page = await world.OpenAsync(ada, [new { name = "order", key }]);
+        await page.UntilAsync("ready");
+        using var author = world.Client(ada);
+        var room = (await RequestAsync(author, "open", key: key)).GetProperty("id").GetGuid();
+        await RequestAsync(author, "send", id: room, request: Guid.NewGuid(), data: new { text = "temporary" }, key: key);
+        Assert.Equal(2L, await CountAsync(world));
+        await world.First.Services.GetRequiredService<ContactData>().EraseAsync(AuditEntry.ForCommand("main", null, "contact.erase"), ben, _ => { }, Token);
+        Assert.Equal(0L, await CountAsync(world));
+    }
+
     private static Task<object?> CountAsync(EchoWorld world) =>
         world.ScalarAsync("SELECT (SELECT count(*) FROM portaqor.conversation) + (SELECT count(*) FROM portaqor.conversation_send)");
 

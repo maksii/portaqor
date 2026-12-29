@@ -74,49 +74,67 @@ internal sealed class FactCache<TKey, T>(
     /// <param name="purpose">Whose share of the requests is used.</param>
     /// <param name="cancellationToken">Ends the waiting.</param>
     /// <exception cref="PortaqorException">What a request failed with.</exception>
-    public async Task<IReadOnlyDictionary<TKey, T>> GetManyAsync(
+    /// <returns>A new dictionary owned by the caller.</returns>
+    public async Task<Dictionary<TKey, T>> GetManyAsync(
         IReadOnlyCollection<TKey> keys, int most, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken)
     {
         var found = new Dictionary<TKey, T>(keys.Count);
-        var observed = new Dictionary<TKey, (Entry Entry, long Sequence)>(keys.Count);
+        Dictionary<TKey, (Entry Entry, Loading? Pending)>? observed = null;
+        long checkedAt = 0;
         for (var round = 1; ; round++)
         {
-            var loadings = new Dictionary<Loading, bool>();
+            Dictionary<Loading, bool>? loadings = null;
             lock (_lock)
             {
-                // A clear can also affect a cache hit or an earlier batch while the other answers are on the way.
-                foreach (var (key, read) in observed)
-                    if (Cleared(read.Entry) > read.Sequence) found.Remove(key);
-                var missing = new List<TKey>();
-                foreach (var key in keys.Where(key => !found.ContainsKey(key)))
+                if (observed is not null)
                 {
-                    if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
-                    observed[key] = (entry, _sequence);
-                    Remember(entry, maxAge);
-                    if (IsFresh(entry, maxAge)) found.Add(key, entry.Fact!.Value.Value);
-                    else if (CanJoin(entry, maxAge)) loadings.TryAdd(entry.Loading!, true);
-                    else missing.Add(key);
+                    // A clear can affect an earlier answer or a hit while waiting for the other requests.
+                    foreach (var (key, read) in observed)
+                    {
+                        if (Cleared(read.Entry) <= checkedAt) continue;
+                        observed.Remove(key);
+                        found.Remove(key);
+                    }
+
+                    if (found.Count == keys.Count) return found;
+                    if (round > MostLoads) throw ChangedAgain();
                 }
 
-                foreach (var some in missing.Chunk(most)) loadings.Add(Start(some, purpose), false);
+                List<TKey>? missing = null;
+                foreach (var key in keys)
+                {
+                    if (observed is not null && found.ContainsKey(key)) continue;
+                    if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
+                    Remember(entry, maxAge);
+                    if (IsFresh(entry, maxAge)) found.Add(key, entry.Fact!.Value.Value);
+                    else if (CanJoin(entry, maxAge)) (loadings ??= []).TryAdd(entry.Loading!, true);
+                    else (missing ??= []).Add(key);
+                }
+
+                // A warm batch needs only the result dictionary. Remember the reads only when we leave the lock to wait.
+                if (missing is not null)
+                    foreach (var some in missing.Chunk(most)) (loadings ??= []).Add(Start(some, purpose), false);
+                if (loadings is null) return found;
+                observed ??= new(keys.Count);
+                foreach (var key in keys)
+                {
+                    if (round > 1 && found.ContainsKey(key) && observed.ContainsKey(key)) continue;
+                    var entry = _entries[key];
+                    observed[key] = (entry, entry.Loading);
+                }
+
+                checkedAt = _sequence;
                 foreach (var loading in loadings.Keys) loading.Waiters++;
             }
 
-            if (loadings.Count == 0) return found;
             var answers = await Task.WhenAll(loadings.Select(async entry => (entry.Key, IsJoined: entry.Value, Facts: await WaitAsync(entry.Key, cancellationToken))));
             foreach (var (loading, isJoined, facts) in answers)
             {
                 if (isJoined && time.GetElapsedTime(loading.AsOf) > maxAge) continue;
-                foreach (var key in keys)
-                    if (facts.TryGetValue(key, out var value)) found.TryAdd(key, value);
+                // A joined request can include keys nobody asked for here. Use only its own requested answers.
+                foreach (var (key, value) in facts)
+                    if (observed.TryGetValue(key, out var read) && read.Pending == loading) found.TryAdd(key, value);
             }
-
-            lock (_lock)
-            {
-                if (found.Count == keys.Count && observed.Values.All(read => Cleared(read.Entry) <= read.Sequence)) return found;
-            }
-
-            if (round == MostLoads) throw ChangedAgain();
         }
     }
 

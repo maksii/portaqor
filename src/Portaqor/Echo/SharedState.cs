@@ -16,12 +16,22 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     /// <summary>A page reads the whole list at once.</summary>
     private const int MostKept = 100;
 
-    private const string Read = """
+    // Inline the visit check for list reads and maintenance. These can touch thousands of rows together.
+    internal const string MissingVisit = """
+        EXISTS (SELECT 1 FROM unnest(s.viewers) AS v(id)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM portaqor.live_presence p
+                     WHERE (p.environment, p.site, p.scope, p.scope_key, p.viewer_id) =
+                           (s.environment, s.site, split_part(ltrim(s.scope_key, '!'), '/', 1), split_part(s.scope_key, '/', 2), v.id)
+                       AND p.expires_at > statement_timestamp()))
+        """;
+
+    private const string Read = $"""
         SELECT site, entry_key, CASE WHEN audience IS NULL OR $5 OR ($6::uuid IS NOT NULL AND
                 ((audience->'contacts') ? $6::uuid::text OR (audience->'roles') ?| $7)) THEN value END, xmin::text
-          FROM portaqor.shared_state
+          FROM portaqor.shared_state s
          WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND expires_at > now()
-           AND (viewers IS NULL OR portaqor.state_present(environment, site, scope_key, viewers))
+           AND (viewers IS NULL OR NOT {MissingVisit})
         """;
 
     /// <summary>A heartbeat with the same value, owner and audience is silent. Recompute the expiry after a row lock wait.</summary>

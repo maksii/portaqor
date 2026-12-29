@@ -42,7 +42,10 @@ internal sealed class ContactCards : IDisposable
         using (call.Timings.Measure(CallPart.Dataverse))
         {
             var cards = await Of(call.Site.Environment).GetManyAsync(asked, ContactReader.Most, _definition!.MaxAge, DataverseSender.PurposeOf(call.Kind), cancellationToken);
-            return cards.Where(card => card.Value is not null).ToDictionary(card => card.Key, card => card.Value!);
+            // This batch belongs to us. Negative results stay in the cache but need no second copy of all the hits.
+            foreach (var (id, row) in cards)
+                if (row is null) cards.Remove(id);
+            return cards!;
         }
     }
 
