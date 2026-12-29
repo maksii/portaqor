@@ -123,11 +123,20 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
         }
     }
 
+    /// <summary>Removes the link between two rows. One that does not exist is no error, also when the other row is gone.</summary>
     public async Task UnlinkAsync(DataverseSender sender, RowReference row, string relationship, RowReference other, CancellationToken cancellationToken)
     {
         var (link, _) = await FindLinkAsync(sender.Environment, row, relationship, other, cancellationToken);
         var request = DataverseRequest.Delete($"{link}({other.Id:D})/$ref{Tag(sender)}", row.Table, DataverseRequest.AnyVersion) with { Effect = "removal of a link" };
-        using var answer = await client.SendAsync(sender, request, cancellationToken);
+        try
+        {
+            using var answer = await client.SendAsync(sender, request, cancellationToken);
+        }
+        catch (PortaqorException exception) when (exception.InnerException is DataverseException { Code: DataverseProblem.NotFound })
+        {
+            // The answer names a row and not the link, and a user who may not see a row can get it too. So the application looks.
+            if (await IsLinkedAsync(sender, row, relationship, other, cancellationToken) is not false) throw;
+        }
     }
 
     /// <summary>Creates rows with bulk messages.</summary>
@@ -250,6 +259,22 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
         var plan = await compiler.CompileAsync(sender.Environment, table.Name, [], QueryUse.Internal, null, cancellationToken);
         var asApplication = sender with { ActsAs = null };
         return [.. (await reader.ReadAllAsync(asApplication, plan, RowPredicate.In(table.PrimaryKey, [.. ids.Cast<object>()]), cancellationToken)).Select(row => row.Id)];
+    }
+
+    /// <returns>Null when the first row does not exist, so that nothing can be said about its links.</returns>
+    private async Task<bool?> IsLinkedAsync(DataverseSender sender, RowReference row, string relationship, RowReference other, CancellationToken cancellationToken)
+    {
+        var table = await FindTableAsync(sender.Environment, row.Table, cancellationToken);
+        if ((await ReadExistingAsync(sender, table, [row.Id], cancellationToken)).Count == 0) return null;
+        var target = await FindTableAsync(sender.Environment, other.Table, cancellationToken);
+        var link = table.ManyToMany[relationship];
+        var isFirst = (link.FirstTable, link.SecondTable) == (row.Table, other.Table);
+        var through = isFirst ? new Intersect(link.Table, link.FirstColumn, link.SecondColumn) : new Intersect(link.Table, link.SecondColumn, link.FirstColumn);
+        var plan = await compiler.CompileAsync(sender.Environment, table.Name, [], QueryUse.Internal, null, cancellationToken);
+        var linked = RowPredicate.AllOf(
+            RowPredicate.Equal(table.PrimaryKey, row.Id),
+            RowPredicate.Related(target.Name, target.PrimaryKey, table.PrimaryKey, RowPredicate.Equal(target.PrimaryKey, other.Id), through));
+        return (await reader.ReadAllAsync(sender with { ActsAs = null }, plan, linked, cancellationToken)).Count > 0;
     }
 
     private async Task<(string Link, string Target)> FindLinkAsync(EnvironmentRuntime environment, RowReference row, string relationship, RowReference other, CancellationToken cancellationToken)

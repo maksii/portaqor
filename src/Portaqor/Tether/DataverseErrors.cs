@@ -22,6 +22,9 @@ internal sealed partial record DataverseProblem(
     /// <summary>The marker of change tracking is too old. Everything must be read again.</summary>
     public const string ExpiredMarker = "0x80044352";
 
+    /// <summary>A row does not exist, or not for this user.</summary>
+    public const string NotFound = "0x80040217";
+
     /// <summary>The message is only for tables whose rows have an owner.</summary>
     public const string NotUserOwned = "0x80040800";
 
