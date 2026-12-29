@@ -7,6 +7,8 @@ export class TabData {
   readonly #user: () => Promise<string>;
   readonly #stores = new Set<() => TabStorage>();
   #owner: string | undefined;
+  /** The user is known and has not signed out, so a value can be stored without waiting. */
+  #confirmed = false;
 
   /** The function confirms the current session with each call and rejects when nobody is signed in. */
   constructor(key: string, user: () => Promise<string>) {
@@ -16,20 +18,61 @@ export class TabData {
 
   store<T>(name: string, storage: () => TabStorage): TabStore<T> {
     this.#stores.add(storage);
-    const set = async (value?: T) => {
-      const values = await this.#read(storage);
-      if (value === undefined) values.delete(name);
-      else values.set(name, value);
+    const update = (change: (value: T | undefined) => T | undefined) => {
+      if (!this.#confirmed) return false;
+      const values = attempt(() => {
+        const text = storage().getItem(this.#key);
+        if (!text) return new Map();
+        const { owner, values } = parse(text);
+        if (owner === this.#owner) return new Map(values);
+        storage().removeItem(this.#key);
+        return new Map();
+      });
+      const before = values.get(name);
+      const after = change(before);
+      if (after === before) return true;
+      if (after === undefined) values.delete(name);
+      else values.set(name, after);
       attempt(() => {
         if (values.size) storage().setItem(this.#key, JSON.stringify({ owner: this.#owner, values: [...values] }));
         else storage().removeItem(this.#key);
       });
+      return true;
     };
-    return { get: async () => (await this.#read(storage)).get(name) as T | undefined, set, remove: () => set() };
+    const set = async (value?: T) => {
+      await this.#confirm();
+      update(() => value);
+    };
+    return {
+      get: async () => {
+        let found: T | undefined;
+        await this.#confirm();
+        update(value => found = value);
+        return found;
+      },
+      set, remove: () => set(), update,
+    };
+  }
+
+  /** Whether a value of this name is stored, for whomever. Asks nobody who is signed in. */
+  has(name: string, storage: () => TabStorage): boolean {
+    try {
+      return !!parse(storage().getItem(this.#key) ?? '').values?.some(([stored]) => stored === name);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Lets later values be stored without waiting. */
+  prepare(): void {
+    // Without a session there is nothing to prepare, and the call that needs one reports it.
+    if (!this.#confirmed) void this.#confirm().catch(() => undefined);
   }
 
   /** After a sign-out. An old client may hear of it when the next user has stored something already. */
-  clear(): void {
+  clear(signedOut: boolean): void {
+    this.#confirmed = false;
+    if (!signedOut) return;
     for (const storage of this.#stores) {
       try {
         const text = storage().getItem(this.#key);
@@ -40,20 +83,13 @@ export class TabData {
     }
   }
 
-  async #read(storage: () => TabStorage): Promise<Map<string, unknown>> {
+  async #confirm(): Promise<void> {
     const user = await this.#user();
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(this.#key + user));
     // The session may have ended meanwhile. From here on nothing waits, so no sign-out can come between.
     await this.#user();
     this.#owner = btoa(String.fromCharCode(...new Uint8Array(hash)));
-    return attempt(() => {
-      const text = storage().getItem(this.#key);
-      if (!text) return new Map();
-      const { owner, values } = parse(text);
-      if (owner === this.#owner) return new Map(values);
-      storage().removeItem(this.#key);
-      return new Map();
-    });
+    this.#confirmed = true;
   }
 }
 

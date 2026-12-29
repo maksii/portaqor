@@ -6,6 +6,7 @@ using Portaqor.Definitions;
 using Portaqor.Files;
 using Portaqor.Storage;
 using Portaqor.Tether;
+using Portaqor.Traverse;
 using Portaqor.Vestige;
 
 namespace Portaqor.Pipeline;
@@ -19,6 +20,10 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
     private IReceivedFile? _file;
     private AuditEntry? _intention;
     private Stage _stage;
+    private WorkLock? _lock;
+
+    /// <summary>The handler goes on although nobody waits for it any more, so its lock must stay until the time in it.</summary>
+    private bool _isLeftAlone;
 
     /// <summary>How far the call is. It decides what a failure means.</summary>
     private enum Stage
@@ -87,6 +92,18 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
         {
             await RepeatAsync(stored, asking);
             return;
+        }
+
+        if (operation.LockOf(input) is { } wanted)
+        {
+            var hasWaited = await Services.Locks.TakeAsync(Call, operation, wanted, asking);
+            _lock = wanted;
+            // A process that was frozen notices the end of its lock before its next request, and not when a timer comes round.
+            var since = Services.Time.GetTimestamp();
+            Call.Gate.Check = () => Services.Time.GetElapsedTime(since) > operation.TimeLimit + Grace
+                ? new PortaqorException(ErrorCode.OutcomeUnknown, "The time limit was reached, and other work can have the lock.") : null;
+            // What was checked before the wait can be another row now, and the caller can have lost it.
+            if (hasWaited) Call.Allow(await DecideAsync(input, asking, isFresh: true));
         }
 
         // Only now: before the claim, the repetition of a successful save would be in conflict with its own result.
@@ -166,6 +183,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
             }
             catch (TimeoutException) when (!running.IsCompleted)
             {
+                _isLeftAlone = true;
                 // Nobody knows what it does next, with a client of its own for example.
                 if (!operation.ReadOnly) Call.Effects.Begin("work after the time limit");
                 throw;
@@ -186,6 +204,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
         }
         if (work is not null)
         {
+            if (_lock is not null && Call.LockId is { } held) ExclusiveLocks.AddFree(work, Call.Site, _lock, held);
             if (_intention is { } intention) Services.Audit.AddOutcome(work, intention.Id, AuditOutcome.Succeeded, Call.AuditNotes);
             else Services.Audit.AddComplete(work, AuditEntry.For(Call), AuditOutcome.Succeeded, Call.AuditNotes);
             await Call.CommitFinalAsync(work);
@@ -260,6 +279,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
     private async Task CleanUpAsync(Exception failure)
     {
         if (HasClaimed) await Services.Keys.FailedAsync(Call, Key!);
+        if (_lock is not null && !_isLeftAlone && Call.LockId is { } held) await Services.Locks.FreeAsync(Call.Site, _lock, held);
         if (_intention is null && !Call.Effects.Possible) return;
         try
         {

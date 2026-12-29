@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ada, bram, Fake, problem } from '../tests/fake-server.ts';
+import { ada, bram, fakePortaqor, problem } from '../testing/index.ts';
 
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const files = await Promise.all(
@@ -109,7 +109,7 @@ after(async () => {
 let fake;
 
 beforeEach(async () => {
-  fake = await new Fake().start();
+  fake = await fakePortaqor();
   for (const [path, text] of files) {
     fake.pages[path] = { headers: { 'Content-Type': 'text/javascript' }, text };
   }

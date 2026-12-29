@@ -88,6 +88,78 @@ public abstract class Rule
     /// </summary>
     public static Rule Owner() => new OwnerRule();
 
+    /// <summary>
+    /// The caller may create a row in another table, by the table permissions of the site. Use it when a handler creates that row as the application. The
+    /// check is the one that a create by the caller goes through, with the parents, both append rights, and every web role.
+    /// </summary>
+    /// <param name="table">Table of the new row.</param>
+    /// <param name="values">
+    /// The columns that the permissions can depend on, such as <c>new { smp_orderid = input.OrderId }</c>. An ID is enough for a lookup to one table;
+    /// otherwise use a <see cref="RowReference"/>. An empty ID refuses.
+    /// </param>
+    public static Rule MayCreate<TInput>(string table, Func<TInput, object> values) where TInput : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+        ArgumentNullException.ThrowIfNull(values);
+        return new MayCreateRule(table, null, typeof(TInput), input => values((TInput)input));
+    }
+
+    /// <summary>
+    /// The caller may create a row in another table below the record of this registration. It needs no input, so it also fits scopes and <c>Watch</c>.
+    /// </summary>
+    /// <param name="table">Table of the new row.</param>
+    /// <param name="lookup">Its lookup to the record. Null: a row without a parent.</param>
+    public static Rule MayCreate(string table, string? lookup = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+        if (lookup is not null && !Names.IsColumn(lookup)) throw new ArgumentException($"'{lookup}' is not a column name. Use {Names.ColumnForm}.", nameof(lookup));
+        return new MayCreateRule(table, lookup, null, null);
+    }
+
+    /// <summary>
+    /// The record, or each row of a list, fits these conditions, such as <c>"smp_status in [1, 2]"</c>. They are part of the query that reads the row, and
+    /// are written as in <c>Portaqor:AccessPaths</c>. All of them must hold.
+    /// </summary>
+    /// <remarks>
+    /// It says nothing about the caller, so combine it with a rule that does: <c>Rule.All(Rule.Baseline(), Rule.Where("smp_status = 1"))</c>. The row is
+    /// judged as it is before the operation, so an operation for open orders can close one.
+    /// </remarks>
+    public static Rule Where(params string[] conditions) => new WhereRule(Conditions(conditions));
+
+    /// <summary>
+    /// Another row that the input names fits these conditions, such as the parent of a new row. The application asks for it once in each check. Nothing is said
+    /// about the caller, as with <see cref="Where"/>.
+    /// </summary>
+    /// <param name="table">Table of the other row.</param>
+    /// <param name="id">Field of the input. An empty ID refuses.</param>
+    /// <param name="conditions">As for <see cref="Where"/>.</param>
+    public static Rule WhereRow<TInput>(string table, Func<TInput, Guid> id, params string[] conditions) where TInput : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+        ArgumentNullException.ThrowIfNull(id);
+        return new WhereRowRule(table, typeof(TInput), input => id((TInput)input), Conditions(conditions));
+    }
+
+    private static IReadOnlyList<Configuration.PathCondition> Conditions(string[] conditions)
+    {
+        ArgumentNullException.ThrowIfNull(conditions);
+        if (conditions.Length == 0) throw new ArgumentException("Name at least one condition.", nameof(conditions));
+        return [.. conditions.Select(Parse)];
+
+        static Configuration.PathCondition Parse(string text)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(text, nameof(conditions));
+            try
+            {
+                return Configuration.PathConditionParser.Parse(text);
+            }
+            catch (FormatException problem)
+            {
+                throw new ArgumentException($"The condition \"{text}\" {problem.Message}", nameof(conditions), problem);
+            }
+        }
+    }
+
     /// <summary>Every rule must allow. For a list, only rows that all of them allow.</summary>
     public static Rule All(params Rule[] rules) => new AllRule(Parts(rules));
 
@@ -101,7 +173,13 @@ public abstract class Rule
     /// Whether the rule can refuse somebody for the lack of a privilege. The others answer the same for each: whoever has the web role of <see cref="Roles"/>, for
     /// example, may do anything. In "all" one part is enough, and of "any" it must hold for one, because the others are open on purpose.
     /// </summary>
-    internal bool AsksForPrivileges => SelfAndParts().Any(part => part is BaselineRule or PathRule or CustomRule);
+    internal bool AsksForPrivileges => SelfAndParts().Any(part => part is BaselineRule or PathRule or CustomRule or MayCreateRule);
+
+    /// <summary>Whether everybody who passes was looked at. A condition on a row alone would open the row to anybody.</summary>
+    internal virtual bool IsAboutCaller => true;
+
+    /// <summary>Whether the answer can be another one for each row, so that it is no good for several rows at once.</summary>
+    internal bool AsksEachRow => SelfAndParts().Any(part => part is CustomRule or MayCreateRule { Lookup: not null });
 
     internal bool Contains<TRule>() where TRule : Rule => SelfAndParts().Any(part => part is TRule);
 
@@ -234,6 +312,19 @@ public class AccessQuestion
 
     /// <summary>Address of a public visitor. Null for everybody else.</summary>
     public virtual IPAddress? ClientAddress => Call.IsPublic ? Call.ClientAddress : null;
+
+    /// <summary>
+    /// Whether the caller may create this row in another table, by the table permissions of the site. The same question as
+    /// <see cref="Rule.MayCreate{TInput}"/>. An outage throws, and then the whole check is <see cref="ErrorCode.Unavailable"/>.
+    /// </summary>
+    /// <param name="table">Table of the new row.</param>
+    /// <param name="values">The columns that the permissions can depend on, or null for none.</param>
+    /// <param name="cancellationToken">Ends with the check.</param>
+    public virtual Task<bool> MayCreateAsync(string table, object? values, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+        return Call.Services.GetRequiredService<Threshold.IAccessControl>().MayCreateAsync(Call, table, values is null ? [] : RowValues.From(values), cancellationToken);
+    }
 
     /// <inheritdoc cref="PortaqorContext.Service"/>
     public virtual HttpClient Service(string name) => Call.CreateClient(name);

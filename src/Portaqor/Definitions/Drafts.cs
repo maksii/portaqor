@@ -92,6 +92,9 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public Func<object, string?>? ExpectsVersion { get; set; }
 
+    /// <summary>From <c>Exclusive</c>.</summary>
+    public ExclusiveRule? Exclusive { get; set; }
+
     public bool ReadOnly { get; set; }
 
     /// <summary>Null when neither <c>DiscardResult</c> nor <c>KeepResult</c> was called, nor their counterparts of a job. Then the host decides.</summary>
@@ -111,6 +114,9 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
     public Rule? Watch { get; private set; }
 
     public Rule? Cancel { get; private set; }
+
+    /// <summary>From <c>AllowStart</c>.</summary>
+    public Rule? Start { get; private set; }
 
     public List<(string Name, Type Type, Rule? Rule)> Inputs { get; } = [];
 
@@ -147,6 +153,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
     public void SetRule(Rule rule) => Rule = Owner.Use(rule);
 
     public void SetWatch(Rule rule) => Watch = Owner.Use(rule);
+
+    public void SetStart(Rule rule) => Start = Owner.Use(rule);
 
     public void SetCancel(Rule rule) => Cancel = Owner.Use(rule);
 

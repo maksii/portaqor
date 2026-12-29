@@ -446,6 +446,53 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Work_that_must_not_overlap_has_a_lock_with_a_name_and_a_key()
+    {
+        var model = TestModel.Valid(p =>
+        {
+            p.Job<Approval, None>("a").WithoutRecord("r").Allow(Rule.SignedIn()).Exclusive("order", input => input.Ok ? "k" : null).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Job<Approval, None>("b").WithoutRecord("r").Allow(Rule.SignedIn()).Exclusive("other", _ => "k").Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Operation<Approval, None>("c").WithoutRecord("r").Allow(Rule.SignedIn()).Exclusive("order", _ => "k").Handle((_, _, _) => Task.FromResult(None.Value));
+        });
+        var (a, b, c) = (model.Jobs["a"].LockOf(new Approval(true))!, model.Jobs["b"].LockOf(new Approval(true))!, model.Operations["c"].LockOf(new Approval(true))!);
+        Assert.Equal(a.Hash, c.Hash);
+        Assert.NotEqual(a.Hash, b.Hash);
+        Assert.Null(model.Jobs["a"].LockOf(new Approval(false)));
+
+        static JobBuilder<JobContext, Approval, None> Job(PortaqorBuilder p) => p.Job<Approval, None>("job").WithoutRecord("r").Allow(Rule.Systems());
+        static Task<None> Nothing(JobContext context, Approval input, CancellationToken cancellationToken) => Task.FromResult(None.Value);
+        var tooLong = Assert.Throws<PortaqorException>(() => TestModel.Valid(p => Job(p).Exclusive("order", _ => new string('k', 201)).Handle(Nothing)).Jobs["job"].LockOf(new Approval(true)));
+        Assert.Equal(ErrorCode.Invalid, tooLong.Code);
+        Assert.DoesNotContain("kk", tooLong.Message, StringComparison.Ordinal);
+        Assert.Contains("Exclusive", TestModel.OneProblem(p => Job(p).Exclusive("an order", _ => "k").Handle(Nothing)), StringComparison.Ordinal);
+        Assert.Contains("whenBusy", TestModel.OneProblem(p => Job(p).Exclusive("order", _ => "k", (WhenBusy)7).Handle(Nothing)), StringComparison.Ordinal);
+        Assert.Contains("Exclusive", TestModel.OneProblem(p => Job(p).Exclusive("order", _ => "k").Exclusive("other", _ => "k").Handle(Nothing)), StringComparison.Ordinal);
+        Assert.Contains("ReadOnly", TestModel.OneProblem(p => p.Operation<Approval, None>("o").WithoutRecord("r").Allow(Rule.SignedIn()).ReadOnly().Exclusive("order", _ => "k")
+            .Handle((_, _, _) => Task.FromResult(None.Value))), StringComparison.Ordinal);
+        Assert.Contains("does not fit", TestModel.OneProblem(p =>
+        {
+            Job(p).Exclusive("order", _ => new string('k', 201)).Handle(Nothing);
+            p.Schedule("n", "0 3 * * *", "UTC").Starts("job", new Approval(true));
+        }), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_message_about_the_end_of_a_job_has_one_delivery()
+    {
+        static Task<None> Nothing(JobContext context, None input, CancellationToken cancellationToken) => Task.FromResult(None.Value);
+        PortaqorBuilder Two(PortaqorBuilder p, LiveDelivery first, LiveDelivery second)
+        {
+            p.Job<None, None>("a").WithoutRecord("r").Allow(Rule.SignedIn()).NotifyStarter(first).Handle(Nothing);
+            p.Job<None, None>("b").WithoutRecord("r").Allow(Rule.SignedIn()).NotifyStarter(second).Handle(Nothing);
+            return p;
+        }
+
+        TestModel.Valid(p => Two(p, LiveDelivery.AllTabs, LiveDelivery.AllTabs));
+        Assert.Contains("NotifyStarter", TestModel.OneProblem(p => Two(p, LiveDelivery.AllTabs, LiveDelivery.OneActiveTab)), StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => Rule.Callers("ended"));
+    }
+
+    [Fact]
     public void A_schedule_is_checked_with_its_job()
     {
         static void Job(PortaqorBuilder p, Rule rule) => p.Job<Approval, None>("job").WithoutRecord("r").Allow(rule).AtMost(2).Handle((_, _, _) => Task.FromResult(None.Value));
@@ -573,12 +620,14 @@ public sealed class RegistrationTests
             Caller(p).DataverseAction<Approval>("review", "smp_Review").EventIdHeader("id").Handle((_, _, _) => Task.CompletedTask), null, settings), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void No_caller_has_the_name_of_outgoing_webhooks() =>
+    [Theory]
+    [InlineData("webhook")]
+    [InlineData("ended")]
+    public void No_caller_has_the_name_of_work_that_Portaqor_starts_itself(string name) =>
         Assert.Contains("Choose another one", TestModel.OneProblem(
-            p => p.Caller("webhook", CallerSignIn.ApiKey("x-key")).Event<Approval>("changed").EventIdHeader("x-id").Handle((_, _, _) => Task.CompletedTask),
+            p => p.Caller(name, CallerSignIn.ApiKey("x-key")).Event<Approval>("changed").EventIdHeader("x-id").Handle((_, _, _) => Task.CompletedTask),
             null,
-            ("Portaqor:Callers:webhook:KeyHashes:0", "sha256:" + new string('a', 64))), StringComparison.Ordinal);
+            ($"Portaqor:Callers:{name}:KeyHashes:0", "sha256:" + new string('a', 64))), StringComparison.Ordinal);
 
     [Fact]
     public void Callers_services_and_endpoints_must_match_the_configuration()
@@ -976,5 +1025,50 @@ public sealed class RegistrationTests
     internal sealed class Evaluator : IAccessEvaluator
     {
         public Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken) => Task.FromResult(AccessAnswer.Allow());
+    }
+
+    /// <summary>Conditions say nothing about the caller, and rules that read an input need the right one.</summary>
+    [Fact]
+    public void Conditions_and_new_rows_fit_their_registration()
+    {
+        var (condition, other) = (Rule.Where("smp_status = 1"), Rule.WhereRow<CaseInput>("smp_case", input => input.CaseId, "smp_status = 1"));
+        void Record(PortaqorBuilder p, Rule rule) => p.Operation<CaseInput, None>("a").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(rule).Handle(NothingFor);
+        void Without(PortaqorBuilder p, Rule rule) => p.Operation<None, None>("a").WithoutRecord("r").Allow(rule).Handle(Nothing);
+
+        foreach (var rule in new[] { Rule.All(Rule.Baseline(), condition, other), Rule.All(Rule.Baseline(), Rule.Any(condition, Rule.Roles("Staff"))), Rule.Any(Rule.All(Rule.Baseline(), condition), Rule.Roles("Staff")), Rule.MayCreate("smp_task", "smp_caseid"), Rule.MayCreate<CaseInput>("smp_task", input => new { smp_caseid = input.CaseId }) })
+            Assert.Empty(TestModel.Create(p => Record(p, rule)).Problems);
+        foreach (var rule in new[] { condition, other, Rule.All(condition, other), Rule.Any(Rule.Baseline(), condition) })
+            Assert.Contains("say nothing about the caller", TestModel.OneProblem(p => Record(p, rule)), StringComparison.Ordinal);
+
+        Assert.Contains("is about a row that exists", TestModel.OneProblem(p => Without(p, Rule.All(Rule.SignedIn(), condition))), StringComparison.Ordinal);
+        Assert.Contains("reads CaseInput, but the input is None", TestModel.OneProblem(p => Without(p, Rule.All(Rule.SignedIn(), other))), StringComparison.Ordinal);
+        Assert.Contains("needs OnRecord", TestModel.OneProblem(p => Without(p, Rule.MayCreate("smp_task", "smp_caseid"))), StringComparison.Ordinal);
+        Assert.Contains("this rule sees none", TestModel.OneProblem(p => p.Scope("s").OnRecord("smp_case").Allow(Rule.All(Rule.Baseline(), other))), StringComparison.Ordinal);
+        Assert.Contains("Give the link a rule of its own", TestModel.OneProblem(p => p.Operation<CaseInput, None>("a").OnRecord("smp_case", input => input.CaseId, Privilege.Write)
+            .Lookup("smp_accountid", "account").Allow(Rule.All(Rule.Baseline(), condition)).Handle(NothingFor)), StringComparison.Ordinal);
+        Assert.Contains("'account; drop'", TestModel.OneProblem(p => Without(p, Rule.All(Rule.SignedIn(), Rule.MayCreate("account; drop")))), StringComparison.Ordinal);
+
+        Assert.Throws<ArgumentException>(() => Rule.Where());
+        Assert.Throws<ArgumentException>(() => Rule.Where("smp_status"));
+        Assert.Throws<ArgumentException>(() => Rule.MayCreate("smp_task", "smp-case"));
+    }
+
+    [Fact]
+    public void A_rule_for_the_start_is_asked_with_the_rule_of_the_job_and_only_then()
+    {
+        static void Job(PortaqorBuilder p, Rule? start)
+        {
+            var job = p.Job<CaseInput, None>("close").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Allow(Rule.Baseline());
+            if (start is not null) job = job.AllowStart(start);
+            job.Handle((_, _, _) => Task.FromResult(None.Value));
+        }
+
+        var with = TestModel.Create(p => Job(p, Rule.Where("smp_status = 1"))).Require().Registrations.Jobs["close"];
+        Assert.Equal(("baseline", "all(baseline, where(smp_status = 1))"), (with.Data.Rule.ToString(), with.Start.Rule.ToString()));
+        var without = TestModel.Create(p => Job(p, null)).Require().Registrations.Jobs["close"];
+        Assert.Same(without.Data, without.Start);
+        Assert.Contains("AllowStart", TestModel.OneProblem(p => Job(p, Rule.WhereRow<Approval>("smp_case", _ => Guid.Empty, "smp_status = 1"))), StringComparison.Ordinal);
+        Assert.Contains("AllowStart", TestModel.OneProblem(p => p.Job<None, None>("close").WithoutRecord("r").Allow(Rule.Custom<Evaluator>()).AllowStart(Rule.Roles("Staff")).Public(Limits, _ => "x").StartableByPages()
+            .Handle((_, _, _) => Task.FromResult(None.Value))), StringComparison.Ordinal);
     }
 }

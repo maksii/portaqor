@@ -1,5 +1,6 @@
 export { createClient } from './client.ts';
 export type { Client, ClientEvents } from './client.ts';
+export type { ContractShape, JobEnded, JobName, JobOf, MessageName, MessageOf, ScopeName, StateName } from './contract.ts';
 export { PortaqorError } from './errors.ts';
 export type { ErrorAction, ErrorCode, ErrorDetails, ErrorOutcome } from './errors.ts';
 export { saveFile } from './files.ts';

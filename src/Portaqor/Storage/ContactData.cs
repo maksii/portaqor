@@ -53,6 +53,9 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
                    context, input, result, item_failures, error_code, reference
               FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) ORDER BY id
             """),
+        ("exclusiveLocks", """
+            SELECT site, name, job_id, since, until FROM portaqor.exclusive_lock WHERE environment = $1 AND contact_id = $2 ORDER BY since
+            """),
         ("jobSteps", """
             SELECT job_id, name, result, finished_at FROM portaqor.job_step
              WHERE job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) ORDER BY job_id, finished_at
@@ -174,6 +177,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
                                      OR strpos(scope_key, $2::uuid::text) > 0)
         """,
         "DELETE FROM portaqor.webhook_delivery WHERE environment = $1 AND contact_id = $2",
+        // Those of jobs went with the jobs. One of an operation stays until its end, because it keeps other work away.
+        "UPDATE portaqor.exclusive_lock SET contact_id = NULL, originator_kind = 'erased' WHERE environment = $1 AND contact_id = $2",
         // The Dataverse event ID contains the row ID. The key hash alone is enough to recognize a repeated delivery.
         "UPDATE portaqor.incoming_event SET contact_id = NULL, event_id = 'erased' WHERE environment = $1 AND contact_id = $2",
         """
@@ -267,15 +272,16 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     /// <returns>True while a job is not finished.</returns>
     private async Task<bool> CancelJobsAsync(string environment, Guid contactId, HashSet<Guid> cancelled, bool mayWait, CancellationToken cancellationToken)
     {
-        // What works on the end of a job undoes what it had prepared, and needs its data for that. It gets five minutes.
+        // What works on the end of a job undoes what it had prepared, and needs its data for that. A job that cannot be cancelled any more does something that
+        // must not stop halfway. Both get five minutes.
         var unfinished = await ReadIdsAsync(
             "SELECT id FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) AND finished_at IS NULL", environment, contactId, cancellationToken);
         var ends = mayWait ? await ReadIdsAsync(
-            "SELECT id FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) AND finished_at IS NULL AND ends IS NOT NULL", environment, contactId, cancellationToken) : [];
+            "SELECT id FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) AND finished_at IS NULL AND (ends IS NOT NULL OR cancel_closed_at IS NOT NULL)", environment, contactId, cancellationToken) : [];
         foreach (var id in unfinished.Except(ends).Where(cancelled.Add))
         {
             var work = units.Begin();
-            jobs.Cancel(work, id, "erase");
+            jobs.Cancel(work, id, "erase", evenIfTooLate: !mayWait);
             // Asking twice changes nothing.
             work.VerifyWith((_, _) => Task.FromResult(false));
             try
@@ -284,7 +290,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
             }
             catch (PortaqorException exception) when (exception.Code is ErrorCode.Conflict)
             {
-                // It has ended meanwhile.
+                // It has ended meanwhile, or can no longer be cancelled. Then it gets its time, and is asked again after it.
+                if (exception.Reason == Traverse.JobControl.TooLate) cancelled.Remove(id);
             }
         }
 

@@ -47,7 +47,13 @@ internal sealed record Caller
     public bool IsEnhanced => Site.Model is PermissionModel.Enhanced;
 
     /// <summary>What the table permissions decide is sent to Dataverse as the user that the portal made for the contact (<c>ActAs: PortalUser</c>).</summary>
-    public bool ActsAsUser => IsEnhanced && Site.ActAs is ActAs.PortalUser;
+    public bool ActsAsUser => !AsApplication && IsEnhanced && Site.ActAs is ActAs.PortalUser;
+
+    /// <summary>
+    /// The question is only what the contact may do, and nothing is sent afterwards. So the stored filters must answer, because Dataverse will not be asked as
+    /// the user of the contact.
+    /// </summary>
+    public bool AsApplication { get; init; }
 }
 
 /// <summary>Reads the facts about the caller.</summary>

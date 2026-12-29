@@ -29,6 +29,7 @@ class Portaqor.AccessQuestion
     virtual SiteInfo Site { get; }
     virtual String? ScopeKey { get; }
     virtual String? Table { get; }
+    virtual Task<Boolean> MayCreateAsync(String table, Object? values, CancellationToken cancellationToken)
 sealed class Portaqor.ActiveScope : IEquatable<ActiveScope>
     Int32 ContactCount { get; init; }
     String Key { get; init; }
@@ -55,6 +56,8 @@ abstract class Portaqor.CallBuilder<TSelf, TInput> : RuleBuilder<TSelf>
     TSelf BotCheck<TCheck>(Func<TInput?, String?> answer)
     TSelf ChangesAccess(String[] columns)
     TSelf DeletesChildRows()
+    TSelf Exclusive(String name, Func<TInput?, Guid> key, WhenBusy whenBusy = Refuse)
+    TSelf Exclusive(String name, Func<TInput?, String?> key, WhenBusy whenBusy = Refuse)
     TSelf ExpectsVersion(Func<TInput?, String?> version)
     TSelf Links(String relationship, String table, Func<TInput?, Guid?>? id = null, Rule? rule = null)
     TSelf Logs(Func<TInput?, Object?> fields)
@@ -294,6 +297,7 @@ sealed class Portaqor.ItemFailure : IEquatable<ItemFailure>
     String? Key { get; init; }
     new(Int32 Index, String Reason)
 sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuilder<TContext, TInput, TResult>, TInput>
+    JobBuilder<TContext, TInput, TResult?> AllowStart(Rule rule)
     JobBuilder<TContext, TInput, TResult?> AtMost(Int32 runningPerSite)
     JobBuilder<TContext, TInput, TResult?> Attempts(Int32 count)
     JobBuilder<TContext, TInput, TResult?> Cancel(Rule rule)
@@ -319,6 +323,7 @@ class Portaqor.JobContext : WorkContext
     virtual ScheduleRun? Schedule { get; }
     virtual Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
     virtual Task DelayAsync(TimeSpan delay, String key, CancellationToken cancellationToken)
+    virtual Task DisallowCancelAsync(CancellationToken cancellationToken)
     virtual Task ReleaseFileAsync(CancellationToken cancellationToken)
     virtual Task ReportAsync(JobProgress progress, CancellationToken cancellationToken)
     virtual Task<JobInput<TValue>> WaitForAsync<TValue>(String input, TimeSpan deadline, CancellationToken cancellationToken)
@@ -533,11 +538,15 @@ abstract class Portaqor.Rule
     static Rule Baseline()
     static Rule Callers(String[] names)
     static Rule Custom<TEvaluator>(String[] decidesBy)
+    static Rule MayCreate(String table, String? lookup = null)
+    static Rule MayCreate<TInput>(String table, Func<TInput, Object> values)
     static Rule Owner()
     static Rule Path(String name)
     static Rule Roles(String[] names)
     static Rule SignedIn()
     static Rule Systems()
+    static Rule Where(String[] conditions)
+    static Rule WhereRow<TInput>(String table, Func<TInput, Guid> id, String[] conditions)
 sealed class Portaqor.RuleAdvice : IEquatable<RuleAdvice>
     AdviceOutcome Outcome { get; init; }
     Privilege MissingPrivilege { get; init; }
@@ -615,6 +624,9 @@ sealed class Portaqor.StartCheckReport
 sealed class Portaqor.StepContext : IEquatable<StepContext>
     String IdempotencyKey { get; init; }
     new(String IdempotencyKey)
+enum Portaqor.WhenBusy
+    Queue = 1
+    Refuse = 0
 class Portaqor.WorkContext : PortaqorContext
     new()
     virtual DateTimeOffset CreatedAt { get; }

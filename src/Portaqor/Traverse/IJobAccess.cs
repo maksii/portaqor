@@ -54,6 +54,12 @@ internal sealed record JobView(Guid Id, string Type, string State, SiteRuntime S
     /// <summary>The row the job is about.</summary>
     public RowReference? Record { get; init; }
 
+    /// <summary>The job has said that it is too late. A cancellation is then a conflict.</summary>
+    public bool IsTooLateToCancel { get; init; }
+
+    /// <summary>Whether the caller may cancel it now. Null when nobody has asked, or when nobody knows.</summary>
+    public bool? CanCancel { get; init; }
+
     /// <summary>The rule that allowed it, for the audit.</summary>
     public string? Rule { get; init; }
 }
@@ -68,9 +74,10 @@ internal interface IJobControl
 {
     /// <summary>
     /// Ends a waiting job at once and asks a running one to stop. Also for pages, after <see cref="IJobAccess.FindAsync"/>. A job
-    /// that has ended is a conflict.
+    /// that has ended is a conflict, and so is one that called <see cref="JobContext.DisallowCancelAsync"/>.
     /// </summary>
-    void Cancel(UnitOfWork work, Guid jobId, string by);
+    /// <remarks><c>evenIfTooLate</c>: Only for the erasure of a contact.</remarks>
+    void Cancel(UnitOfWork work, Guid jobId, string by, bool evenIfTooLate = false);
 
     /// <summary>Starts a failed job again with the original originator and input. Every other state is a conflict.</summary>
     void Retry(UnitOfWork work, Guid jobId, string by);

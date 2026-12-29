@@ -87,7 +87,7 @@ internal sealed class ChangeChecks(WriteRules write, RuleReader rules, RowAccess
         var privileges = links.Count > 0 ? Privilege.Write | Privilege.AppendTo : Privilege.Write;
         var before = Question(check, privileges);
         var waysBefore = await AskAsync(before, cancellationToken);
-        var waysAfter = await AskAsync(before with { Changes = changed, Evaluations = before.Evaluations.Without(custom => custom.Advice is not null || custom.DecidesBy.Any(changed.ContainsKey)) }, cancellationToken);
+        var waysAfter = await AskAsync(before with { Changes = changed, Evaluations = before.Evaluations.Without(rule => rule is CustomRule custom && (custom.Advice is not null || custom.DecidesBy.Any(changed.ContainsKey))) }, cancellationToken);
         // The application may not write every column.
         var secured = WriteRules.SecuredForApplication(check.Caller, data, check.Table, changed.Keys);
 

@@ -409,6 +409,8 @@ internal sealed class SignalHub : IChangeSignal
 /// <summary>Evaluates rules with scripted facts, so that a test can take access away while a job runs.</summary>
 internal sealed class FakeAccess : IAccessControl
 {
+    public Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     private readonly ConcurrentDictionary<(Guid Contact, string Site), string[]> _roles = new();
 
     /// <summary>Contacts that are not active any more.</summary>

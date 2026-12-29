@@ -1,6 +1,6 @@
 // Runs the examples of README.md as they are, so that they stay correct.
 import { readFile } from 'node:fs/promises';
-import { ada, problem } from '../fake-server.ts';
+import { ada, problem } from '../../testing/index.ts';
 import { expect, test, version, type Portal } from './portal.ts';
 
 const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');

@@ -6,13 +6,14 @@ namespace Portaqor.Traverse;
 /// <summary>What a rule needs to know about a job and what a page may see. Both come in one round trip, so check the rule before anything leaves.</summary>
 internal sealed record StoredJob
 {
-    private const int AccessColumnCount = 14;
+    private const int AccessColumnCount = 15;
 
     /// <summary>$1 is how long a visitor's key opens a finished job.</summary>
     private const string AccessColumns = """
         id, site, job_type, job_version, originator_kind, contact_id, originator_name, public_key_hash, record_table, record_id,
         state, finished_at IS NOT NULL AS finished, coalesce(finished_at < now() - $1, false) AS key_ended,
-        (context->>'publicStart')::boolean AS public_start
+        (context->>'publicStart')::boolean AS public_start,
+        CASE WHEN finished_at IS NOT NULL THEN 'ended' WHEN cancel_closed_at IS NOT NULL THEN 'closed' WHEN cancel_requested_at IS NOT NULL THEN 'requested' END AS cancel
         """;
 
     /// <summary>
@@ -88,6 +89,9 @@ internal sealed record StoredJob
 
     public required bool IsFinished { get; init; }
 
+    /// <summary>Why it is no use to cancel the job: <c>ended</c>, <c>requested</c>, or <c>closed</c> by the job itself. Null: it can be cancelled.</summary>
+    public required string? CancelState { get; init; }
+
     /// <summary>What a page may see. Undefined for access checks.</summary>
     public required JsonElement Wire { get; init; }
 
@@ -108,6 +112,7 @@ internal sealed record StoredJob
             Record = reader.Get<string>(8) is { } table ? new RowReference(table, reader.GetGuid(9)) : null,
             State = state,
             IsFinished = isFinished,
+            CancelState = reader.Get<string>(14),
             Wire = reader.FieldCount > AccessColumnCount ? WriteWire(reader, state, isFinished) : default,
         };
     }

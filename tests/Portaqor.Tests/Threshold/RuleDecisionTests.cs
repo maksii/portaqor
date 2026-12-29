@@ -118,7 +118,7 @@ public sealed class RuleDecisionTests
         };
         var catalog = new PredicateTests.Catalog();
         var runner = new EvaluatorRunner(model.Settings, new Redactor(model.Settings), TimeProvider.System, NullLogger<EvaluatorRunner>.Instance);
-        var reader = new RuleReader(null!, new BaselineCompiler(catalog, new RecordFilterParser(catalog)), null!, runner, catalog, TimeProvider.System, new QueryPlanner(_connection, catalog), _connection);
+        var reader = new RuleReader(null!, new BaselineCompiler(catalog, new RecordFilterParser(catalog)), null!, runner, catalog, TimeProvider.System, new QueryPlanner(_connection, catalog), _connection, () => throw new NotSupportedException());
         return await reader.AskAsync(new RuleQuestion
         {
             Caller = caller, Kind = TargetKind.Record, RecordId = Id, Table = "case", Privileges = Privilege.Read | Privilege.Write, Rule = rule, Changes = changes,

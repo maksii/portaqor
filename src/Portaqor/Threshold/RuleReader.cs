@@ -7,7 +7,7 @@ namespace Portaqor.Threshold;
 /// <summary>Translates a rule into the rows that it allows to a caller.</summary>
 internal sealed partial class RuleReader(
     AccessFacts facts, BaselineCompiler baseline, RecordFilters filters, EvaluatorRunner evaluators, ITableCatalog catalog, TimeProvider time,
-    QueryPlanner planner, IApplicationConnection application)
+    QueryPlanner planner, IApplicationConnection application, Func<CreateChecks> creates)
 {
     /// <summary>
     /// Stands for Append on the parent of a new row, written as a predicate about the new row. Never leaves this class. An access path is asked for
@@ -90,6 +90,9 @@ internal sealed partial class RuleReader(
             BaselineRule => BaselineAsync(privilege, question, cancellationToken),
             PathRule path => PathAsync(path, privilege is ParentAppend ? Privilege.Create : question.ForPath(privilege), question, cancellationToken),
             CustomRule custom => CustomAsync(custom, privilege, question, cancellationToken),
+            MayCreateRule create => MayCreateAsync(create, question, cancellationToken),
+            WhereRule where => WhereAsync(where, question, cancellationToken),
+            WhereRowRule where => WhereRowAsync(where, question, cancellationToken),
             RolesRule roles => new(caller.Model is { } model && roles.Names.Any(name => model.HasRole(caller.Roles, name)) ? Yes : Refuse($"The caller has none of the web roles {string.Join(", ", roles.Names)}.")),
             SignedInRule => new(caller.ContactId is not null ? Yes : Refuse("Nobody is signed in.")),
             SystemsRule => new(caller.IsSystem ? Yes : Refuse("The caller is neither a system nor a schedule.")),
@@ -306,6 +309,64 @@ internal sealed partial class RuleReader(
         }
 
         return RowPredicate.AnyOf(itself, RowPredicate.In(level.Hierarchy!, [.. parents.Select(parent => (object)parent)]));
+    }
+
+    private async ValueTask<RuleAnswer> MayCreateAsync(MayCreateRule rule, RuleQuestion question, CancellationToken cancellationToken)
+    {
+        if (question.Evaluations.TryGet(rule, out var known)) return known;
+        IReadOnlyDictionary<string, object?> values = new Dictionary<string, object?>();
+        if (rule.Lookup is { } lookup)
+        {
+            if (question is not { Table: { } table, RecordId: { } id, Kind: not TargetKind.Create }) return Refuse($"{rule} needs a record to create the row below.");
+            values = new Dictionary<string, object?> { [lookup] = new RowReference(table, id) };
+        }
+        else if (rule.Values is { } read)
+        {
+            if (question.Input is not { } input || !rule.Input!.IsInstanceOfType(input)) return Refuse($"{rule} needs the input, and there is none here.");
+            values = RowValues.From(read(input));
+        }
+
+        var refusal = await creates().RefusalAsync(question.Caller, rule.Table, values, cancellationToken);
+        var answer = refusal is null ? Yes : NoRight($"The caller may not create this row in '{rule.Table}'. {refusal}");
+        question.Evaluations.Add(rule, answer);
+        return answer;
+    }
+
+    private async ValueTask<RuleAnswer> WhereAsync(WhereRule rule, RuleQuestion question, CancellationToken cancellationToken)
+    {
+        if (question.Table is not { } name || question.Kind is TargetKind.Create) return Refuse($"{rule} needs a row that exists.");
+        var (where, problem) = await ConditionsAsync(rule, name, rule.Conditions, question.Caller, cancellationToken);
+        if (problem is not null) return Refuse(problem);
+        // After a write the columns can have other values, and closing an open order must be possible.
+        return Rows(question.Changes is { } changes && rule.Conditions.Any(condition => changes.ContainsKey(condition.Column)) ? new RowPredicate.AsStored(where) : where, "");
+    }
+
+    private async ValueTask<RuleAnswer> WhereRowAsync(WhereRowRule rule, RuleQuestion question, CancellationToken cancellationToken)
+    {
+        if (question.Evaluations.TryGet(rule, out var known)) return known;
+        if (question.Input is not { } input || !rule.Input!.IsInstanceOfType(input)) return Refuse($"{rule} needs the input, and there is none here.");
+        if (rule.Id(input) is var id && id == Guid.Empty) return Refuse($"{rule}: the input names no row.");
+        var caller = question.Caller;
+        var (where, problem) = await ConditionsAsync(rule, rule.Table, rule.Conditions, caller, cancellationToken);
+        if (problem is not null) return Refuse(problem);
+        var key = (await catalog.FindAsync(caller.Environment, rule.Table, cancellationToken))!.PrimaryKey;
+        (where, var refusal) = await planner.FitAsync(caller.Environment, rule.Table, RowPredicate.AllOf(RowPredicate.Equal(key, id), where), 0, 0, caller.Purpose, cancellationToken);
+        var answer = refusal is not null ? Refuse(refusal)
+            : where is not RowPredicate.NoRow && await application.FindIdsAsync(caller.Environment, rule.Table, where, 1, caller.Purpose, cancellationToken) is { Count: 1 } ? Yes
+            : Refuse($"The row that the input names does not fit {rule}.");
+        question.Evaluations.Add(rule, answer);
+        return answer;
+    }
+
+    /// <summary>The conditions in the types of the columns. The start has checked them, but a column can be deleted at any time.</summary>
+    private async ValueTask<(RowPredicate Where, string? Problem)> ConditionsAsync(
+        Rule rule, string name, IReadOnlyList<Configuration.PathCondition> conditions, Caller caller, CancellationToken cancellationToken)
+    {
+        if (await catalog.FindAsync(caller.Environment, name, cancellationToken) is not { } table) return (RowPredicate.Nothing, $"The table '{name}' does not exist.");
+        var problems = new List<string>();
+        var now = time.GetUtcNow();
+        var parts = conditions.Select(condition => AccessPathCompiler.Condition(table, condition, rule.ToString()!, problems)).ToList();
+        return problems.Count > 0 ? (RowPredicate.Nothing, string.Join(' ', problems)) : (RowPredicate.AllOf(parts.Select(part => part!.At(now))), null);
     }
 
     private async ValueTask<RuleAnswer> CustomAsync(CustomRule rule, Privilege privilege, RuleQuestion question, CancellationToken cancellationToken)

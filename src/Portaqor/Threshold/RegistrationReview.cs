@@ -33,6 +33,14 @@ internal sealed class RegistrationReview(AccessFacts facts, AccessColumns column
             if (await catalog.FindAsync(environment, table, cancellationToken) is { } info && !info.Columns.ContainsKey(column)) mistakes.Add($"{label}: the evaluator decides by '{column}', which '{table}' does not have.");
         }
 
+        foreach (var (data, _) in RuleOnRows.Registered(registrations, environment))
+        {
+            foreach (var (own, rule) in RuleOnRows.RulesOf(data))
+            {
+                foreach (var part in rule.SelfAndParts()) await RowPartAsync(environment, data.Label, own, part, mistakes, cancellationToken);
+            }
+        }
+
         var paths = used.SelectMany(rule => rule.Rule.SelfAndParts().OfType<PathRule>()).Select(path => path.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var name in registrations.AccessPaths.Keys.Where(name => paths.Contains(name) || (environment.Primary && !IsUsedAnywhere(name))))
             mistakes.AddRange((await facts.PathAsync(environment, name, cancellationToken)).Problems);
@@ -124,6 +132,29 @@ internal sealed class RegistrationReview(AccessFacts facts, AccessColumns column
 
     private bool IsUsedAnywhere(string path) => RuleOnRows.Everywhere(registrations).SelectMany(entry => RuleOnRows.RulesOf(entry.Data))
         .SelectMany(used => used.Rule.SelfAndParts()).OfType<PathRule>().Any(rule => rule.Name == path);
+
+    /// <summary>Conditions on rows, and rows that somebody may create, against the metadata.</summary>
+    private async Task RowPartAsync(EnvironmentRuntime environment, string label, string? own, Rule part, List<string> mistakes, CancellationToken cancellationToken)
+    {
+        var (name, conditions) = part switch
+        {
+            WhereRule where => (own, where.Conditions),
+            WhereRowRule where => (where.Table, where.Conditions),
+            MayCreateRule create => (create.Table, []),
+            _ => (null, []),
+        };
+        if (name is null) return;
+        if (await catalog.FindAsync(environment, name, cancellationToken) is not { } table)
+        {
+            // Whether the table of a registration exists is the check before this one.
+            if (name != own) mistakes.Add($"{label}: {part}: the table '{name}' does not exist.");
+            return;
+        }
+
+        foreach (var condition in conditions) AccessPathCompiler.Condition(table, condition, $"{label}: {part}", mistakes);
+        if (part is not MayCreateRule { Lookup: { } lookup } || own is null) return;
+        if (!table.TryGetColumn(lookup, out var column) || column.Kind is not ColumnKind.Lookup || !column.Targets.Contains(own)) mistakes.Add($"{label}: {part}: '{lookup}' of '{name}' is no lookup to '{own}'.");
+    }
 
     private static bool PointsTo(TableInfo table, string column, string target) => !table.TryGetColumn(column, out var info) || (info.Kind is ColumnKind.Lookup && info.Targets.Contains(target));
 

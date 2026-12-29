@@ -13,6 +13,9 @@ internal delegate Task<object?> CallHandler(PortaqorContext context, object inpu
 /// <summary>What operations and jobs have in common. Everything is precompiled; a call uses no reflection.</summary>
 internal abstract class CallDefinition
 {
+    /// <summary>Of a key in <c>OneAtATime</c> and <c>Exclusive</c>.</summary>
+    protected const int LongestKey = 200;
+
     public required string Name { get; init; }
 
     /// <summary>Sites on which it exists. On every other site it is as unknown as a name nobody registered.</summary>
@@ -51,8 +54,25 @@ internal abstract class CallDefinition
 
     public required CallHandler Handler { get; init; }
 
+    /// <summary>From <c>Exclusive</c>.</summary>
+    public ExclusiveRule? Exclusive { get; init; }
+
     public abstract string Label { get; }
+
+    /// <summary>The lock that this input needs, or null. The key can name a person, so only its hash leaves this method.</summary>
+    public WorkLock? LockOf(object input)
+    {
+        if (Exclusive?.Key(input) is not { Length: > 0 } key) return null;
+        if (key.Length > LongestKey) throw new PortaqorException(ErrorCode.Invalid, $"{Label}: the key of Exclusive has more than {LongestKey} characters.");
+        return new WorkLock(Exclusive.Name, Pipeline.KeyHash.Of(Exclusive.Name, key));
+    }
 }
+
+/// <summary>What <c>Exclusive</c> says. The key is consumer code.</summary>
+internal sealed record ExclusiveRule(string Name, Func<object, string?> Key, WhenBusy WhenBusy);
+
+/// <summary>One lock. <c>Hash</c> stands for name and key.</summary>
+internal sealed record WorkLock(string Name, byte[] Hash);
 
 /// <summary>An operation, also each of the five file operations.</summary>
 internal sealed class OperationDefinition : CallDefinition
@@ -82,8 +102,6 @@ internal sealed class OperationDefinition : CallDefinition
 /// <summary>A job type of a consumer.</summary>
 internal sealed class JobDefinition : CallDefinition
 {
-    private const int LongestSingleKey = 200;
-
     public required int Version { get; init; }
 
     /// <summary>Oldest version that can still be read.</summary>
@@ -95,6 +113,9 @@ internal sealed class JobDefinition : CallDefinition
     public required bool StartableByPages { get; init; }
 
     public bool Resubmittable { get; init; }
+
+    /// <summary>What a start asks: <see cref="CallDefinition.Data"/>, and with <c>AllowStart</c> also that rule. An attempt asks only the first.</summary>
+    public required DataRules Start { get; init; }
 
     /// <summary>Who sees the job. A row is checked with Read.</summary>
     public required DataRules Watch { get; init; }
@@ -136,7 +157,7 @@ internal sealed class JobDefinition : CallDefinition
     public byte[]? SingleKeyOf(object input)
     {
         if (SingleKey?.Invoke(input) is not { Length: > 0 } key) return null;
-        if (key.Length > LongestSingleKey) throw new PortaqorException(ErrorCode.Invalid, $"{Label}: the key of OneAtATime has more than {LongestSingleKey} characters.");
+        if (key.Length > LongestKey) throw new PortaqorException(ErrorCode.Invalid, $"{Label}: the key of OneAtATime has more than {LongestKey} characters.");
         return Pipeline.KeyHash.Of(key);
     }
 

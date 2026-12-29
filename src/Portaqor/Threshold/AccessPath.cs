@@ -137,7 +137,8 @@ internal static class AccessPathCompiler
     public static string? HierarchyOf(TableInfo table) =>
         table.Lookups.FirstOrDefault(link => link.IsHierarchical && link.Table == table.Name && link.ReferencedTable == table.Name)?.Column;
 
-    private static LevelCondition? Condition(TableInfo table, PathCondition condition, string label, List<string> problems)
+    /// <summary>A condition in the type of its column, or null with a reason in <paramref name="problems"/>.</summary>
+    public static LevelCondition? Condition(TableInfo table, PathCondition condition, string label, List<string> problems)
     {
         if (!table.TryGetColumn(condition.Column, out var column))
         {

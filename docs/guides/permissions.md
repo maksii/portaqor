@@ -21,6 +21,8 @@ A missing rule prevents startup. An unsupported check denies access. To diagnose
 | Access path | `Rule.Path(name)` | Rows reached from the contact through your tables |
 | Your code | `Rule.Custom<T>()` | Rows or callers your evaluator allows |
 | Your code with a permission check | `Rule.Advised<T>(rule)` | Your evaluator can keep the original filter, deny access or grant specific rows |
+| State of a row | `Rule.Where("statuscode = 1")`, `Rule.WhereRow<T>(...)` | Rows that fit a [condition](../contracts.md#conditions-on-rows), beside a rule about the caller |
+| A later row | `Rule.MayCreate(...)` | Contacts who [may create this row](../contracts.md#ask-whether-a-row-may-be-created) on the portal |
 | Contact | `Rule.Roles(...)`, `Rule.SignedIn()` | Contacts with a web role, active signed-in contacts |
 | Incoming system | `Rule.Callers("orderflow")` | Only the named [incoming callers](integrations.md#order-changes), matched exactly |
 | Automation | `Rule.Systems()` | Registered systems and schedules |

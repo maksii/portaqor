@@ -51,7 +51,7 @@ internal sealed partial class JobAccess(
         }
 
         if (!await question.AllowsAsync(job, site, definition, rules)) throw Denied(jobId, rules.Label);
-        return View(job, site, rules);
+        return View(job, site, rules) with { CanCancel = action is JobAction.Watch ? await question.MayCancelAsync(job, site, definition) : null };
     }
 
     public async Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, JobDefinition definition, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken)
@@ -128,7 +128,7 @@ internal sealed partial class JobAccess(
         var question = new Question(this, call, maxAge, cancellationToken);
         var views = await Task.WhenAll((await ReadAsync(call, contact, filter, cancellationToken)).Select(async stored =>
             Find(call, stored) is var (job, site, definition) && await question.AllowsAsync(job, site, definition, definition.Watch)
-                ? View(job, site, definition.Watch)
+                ? View(job, site, definition.Watch) with { CanCancel = await question.MayCancelAsync(job, site, definition) }
                 : null));
         return [.. views.OfType<JobView>()];
     }
@@ -137,7 +137,7 @@ internal sealed partial class JobAccess(
         site == call.Site && !job.KeyEnded && job.VisitorKeyHash is { } hash && call.Start.VisitorKeyHash is { } key && CryptographicOperations.FixedTimeEquals(hash, key);
 
     private static JobView View(StoredJob job, SiteRuntime site, DataRules rules) =>
-        new(job.Id, job.Type, job.State, site, job.Originator, job.IsFinished, job.Wire) { Record = job.Record, Rule = rules.Rule.ToString() };
+        new(job.Id, job.Type, job.State, site, job.Originator, job.IsFinished, job.Wire) { Record = job.Record, Rule = rules.Rule.ToString(), IsTooLateToCancel = job.CancelState is "closed" };
 
     private static PortaqorException Denied(Guid jobId, string reason) => new(ErrorCode.Denied, $"Job {jobId} may not be used: {reason}.");
 
@@ -203,6 +203,20 @@ internal sealed partial class JobAccess(
             {
                 LogUndecided(owner._logger, exception, job.Id);
                 return ScopeAnswer.Refused;
+            }
+        }
+
+        /// <summary>For a page that shows the button. The state of the job is worth more than this answer, so an outage only leaves it out.</summary>
+        public async Task<bool?> MayCancelAsync(StoredJob job, SiteRuntime site, JobDefinition definition)
+        {
+            if (job.CancelState is not null) return false;
+            try
+            {
+                return await AllowsAsync(job, site, definition, definition.Cancel);
+            }
+            catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
+            {
+                return null;
             }
         }
 

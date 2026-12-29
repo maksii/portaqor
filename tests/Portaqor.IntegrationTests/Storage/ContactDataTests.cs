@@ -103,6 +103,31 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         Assert.Contains("Waiting for jobs that still run.", _lines);
     }
 
+    /// <summary>Both the work after the end and a job that can no longer be cancelled get time, so nobody asks them to stop.</summary>
+    [Theory]
+    [InlineData("cancel_closed_at = now()")]
+    [InlineData("ends = gen_random_uuid()")]
+    public async Task Work_that_must_not_stop_halfway_gets_time_and_is_erased_after_it(string change)
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
+        var contact = Guid.NewGuid();
+        await SampleRows.InsertAsync(test, "main", contact, "marker-x");
+        await test.ExecuteAsync("UPDATE portaqor.job SET state = 'queued', finished_at = NULL");
+        await test.ExecuteAsync($"UPDATE portaqor.job SET {change} WHERE job_type = 'type' AND contact_id IS NOT NULL");
+        var control = new JobControlOfTest();
+
+        var erasing = Create(test, control).EraseAsync(Entry(), contact, _ => { }, Token);
+        await Eventually.TrueAsync(async () => (long)(await test.ScalarAsync("SELECT count(*) FROM portaqor.job WHERE finished_at IS NULL"))! == 1);
+        await Task.Delay(1500, Token);
+        Assert.False(erasing.IsCompleted);
+        Assert.Equal(3, control.Cancelled.Count);
+
+        await test.ExecuteAsync("UPDATE portaqor.job SET state = 'succeeded', finished_at = now() WHERE finished_at IS NULL");
+        await erasing;
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.job"));
+        Assert.Equal(0, await CountOfAsync(test, "main", contact, "marker-x"));
+    }
+
     [Fact]
     public async Task What_a_running_service_adds_meanwhile_is_erased_as_well()
     {
@@ -152,7 +177,7 @@ public sealed class ContactDataTests(PostgresFixture postgres)
             {
                 ["jobs"] = 4, ["jobSteps"] = 1, ["jobInputs"] = 1, ["jobTimeline"] = 1, ["createdRows"] = 2, ["requests"] = 1, ["events"] = 2, ["sharedState"] = 3, ["incomingEvents"] = 1,
                 ["webhookDeliveries"] = 1, ["temporaryFiles"] = 1, ["audit"] = 2, ["requestProblems"] = 2, ["logEntries"] = 2, ["logSwitches"] = 1, ["presence"] = 1, ["presenceDetails"] = 1,
-                ["notifications"] = 1, ["notificationReceipts"] = 1,
+                ["notifications"] = 1, ["notificationReceipts"] = 1, ["exclusiveLocks"] = 1,
             },
             counts);
         Assert.DoesNotContain("boris", output.ToString(), StringComparison.Ordinal);
@@ -325,7 +350,7 @@ public sealed class ContactDataTests(PostgresFixture postgres)
     {
         public List<Guid> Cancelled { get; } = [];
 
-        public void Cancel(UnitOfWork work, Guid jobId, string by)
+        public void Cancel(UnitOfWork work, Guid jobId, string by, bool evenIfTooLate = false)
         {
             Assert.Equal("erase", by);
             Cancelled.Add(jobId);

@@ -12,6 +12,7 @@ internal static class TraverseSetup
         services.TryAddSingleton<EngineTimes>();
         services.AddSingleton<JobStarter>();
         services.AddSingleton<SingleJobs>();
+        services.AddSingleton<ExclusiveLocks>();
         services.AddSingleton<IJobStarter>(provider => provider.GetRequiredService<JobStarter>());
         services.AddSingleton<EndedJobLog>();
         services.AddSingleton<IJobsFactory, JobsFactory>();

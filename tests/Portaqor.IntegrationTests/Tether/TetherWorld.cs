@@ -187,6 +187,8 @@ internal sealed class TetherWorld : IAsyncDisposable
 /// </summary>
 internal sealed class FakeAccess : IAccessControl, Scry.ILogSwitches
 {
+    public Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     private readonly Lock _lock = new();
     private readonly List<(string Table, Guid? Id, string? Names)> _changes = [];
 

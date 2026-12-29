@@ -82,6 +82,10 @@ internal interface IAccessControl
     /// </summary>
     Task<IReadOnlyList<string>> ExplainAsync(AccessRequest request, CancellationToken cancellationToken);
 
+    /// <summary>Whether the caller may create this row by the table permissions, for <see cref="AccessQuestion.MayCreateAsync"/>.</summary>
+    /// <exception cref="PortaqorException">Dataverse cannot be asked.</exception>
+    Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken);
+
     /// <summary>
     /// Refuses to update a row of a table whose stamp column for changes decides about access. <see cref="CheckUpdateAsync"/> asks it
     /// itself; this is for a write that does not come through there.
@@ -141,6 +145,10 @@ internal sealed record AccessRequest
         Input = definition is OperationDefinition { IsFileAction: true } ? null : input,
         MaxAge = definition.MaxDecisionAge,
     };
+
+    /// <summary>The question before a job is stored. <see cref="For"/> is the one of its attempts.</summary>
+    public static AccessRequest ForStart(CallState call, CallDefinition definition, object input) =>
+        For(call, definition, input) with { Rules = definition is JobDefinition job ? job.Start : definition.Data };
 }
 
 /// <summary>The answer to an <see cref="AccessRequest"/>.</summary>

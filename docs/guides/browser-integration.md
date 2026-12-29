@@ -43,7 +43,7 @@ Use the four files in [`cdn/`](../../cdn/README.md) from the **same revision**. 
 | Native modules | Import from `client.js` | Import from `browser.js` |
 | Typed app with a bundler | Import from `portaqor` | Import from `portaqor/browser` |
 
-**Self-hosting.** Copy the selected files to your own origin. Give each revision a new directory or
+**Self-hosting.** Copy the selected files to your own origin. The npm package has the same four files with versioned names and their hashes in `dist/web`. Give each revision a new directory or
 file name so cached pages keep working during upgrades. The client makes no requests to a CDN.
 For an offline deployment, host all the page scripts locally.
 
@@ -64,8 +64,8 @@ requires integrity checks on every script, prefer the classic tags or bundle the
 Allow the chosen script source in the page's content security policy. The API still needs its own
 `connect-src` entry. Choose self-hosting when the page cannot reach external scripts.
 
-The [hashes](../../cdn/integrity.json) refer to the CDN files, which omit the package's source map
-comments. Keep the scripts, URLs and hashes together when changing versions. No npm registry
+The [hashes](../../cdn/integrity.json) belong to the CDN files and to the same files in `dist/web` of the package. The files in `dist` itself end
+with a source map comment and have other hashes. Keep the scripts, URLs and hashes together when changing versions. No npm registry
 publication is required for these URLs.
 
 ## Plain Power Pages
@@ -100,6 +100,9 @@ cd /path/to/your-app &&
 npm install portaqor@1.1.2 &&
 cp "$repo/samples/browser/case-editor.ts" src/
 ```
+
+To let the type check find a renamed property or a wrong name, [give the client the types of your
+host](../../src/client/README.md#check-names-and-data-with-typescript).
 
 Create one client in the app. Each component owns its view. The following example uses your rendering
 functions to display a snapshot, report an edit and clear the component after a failure.
@@ -215,6 +218,8 @@ page of the editor. Each browser validates its own session. A change of account 
 browser later than another tab. See [tabs, browsers and long absences](../../src/client/README.md#tabs-browsers-and-long-absences).
 
 ## How to verify it
+
+To test your page without a host, use [`portaqor/testing`](../../src/client/README.md#test-a-page). The rest of this section checks the sample with a host.
 
 Open the same case as two authorized contacts. Each editor follows `case` for changes and `case-form`
 for [form presence](presence.md). Reload after both are connected. The count is a snapshot of distinct

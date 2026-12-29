@@ -1,3 +1,4 @@
+import type { ContractShape, Download, OpenJob, QueueWrite, ResumeJob, Run, StartJob } from './contract.ts';
 import { codeOf, invalid, isPassing, PortaqorError } from './errors.ts';
 import { readFile } from './files.ts';
 import { isJobState, Job } from './job.ts';
@@ -6,6 +7,7 @@ import { mount } from './mount.ts';
 import { Notifications } from './notifications.ts';
 import { Pace } from './pace.ts';
 import { hasPage, PageWatch } from './page.ts';
+import { Queue, queueName } from './queue.ts';
 import { SavedJobs } from './saved.ts';
 import { TabData } from './store.ts';
 import { sessionKey, Tabs } from './tabs.ts';
@@ -21,6 +23,7 @@ import type {
   JobsOptions,
   JobState,
   MountOptions,
+  QueueOptions,
   ResumeOptions,
   Scope,
   TabStorage,
@@ -42,17 +45,97 @@ export interface ClientEvents {
   active: Event;
 }
 
-/** Typed `addEventListener`. */
-export interface Client {
+/**
+ * Calls the operations and jobs of one site and receives live updates. Create it once for each page.
+ *
+ * `createClient<Contract>(...)` with the contract file of the host gives the names, inputs, results and messages their types.
+ */
+export interface Client<TContract = {}> extends EventTarget {
+  /** For the type checker only. It never has a value. */
+  readonly contract?: TContract;
+
   addEventListener<K extends keyof ClientEvents>(
     type: K,
     listener: (event: ClientEvents[K]) => void,
     options?: boolean | AddEventListenerOptions,
   ): void;
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions): void;
+
+  /**
+   * Runs an operation and returns its result.
+   *
+   * The result is undefined in one rare case: an earlier attempt of the same call has done the work, but its result was
+   * too large to keep or belonged to a deleted record. Read the current state again.
+   */
+  readonly run: Run<TContract>;
+
+  /**
+   * Runs an operation that must not be lost when the page is left. The write is kept in `jobStorage` for the signed-in user, sent now and,
+   * if this page does not get an answer, by the next page of the same user in this tab. The work is done once.
+   *
+   * The promise resolves when the write is kept, which is before it is done. `onQueueResult` tells the end. Do not queue a write whose
+   * failure the user has to correct on this page.
+   */
+  readonly queue: QueueWrite<TContract>;
+
+  /** True while a call with a file runs, also while it is repeated. Warn in `beforeunload` when the user would lose it. */
+  readonly uploading: boolean;
+
+  /** Runs an operation that returns a file. Give the result to {@link saveFile}. */
+  readonly download: Download<TContract>;
+
+  /**
+   * Starts a job. When the server allows one at a time and the user may see the one that runs already, that one is
+   * returned, with {@link Job.existing}. A visitor who is not signed in gets a job with a key, which opens only this job.
+   */
+  readonly startJob: StartJob<TContract>;
+
+  /**
+   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated. Sends nothing when the
+   * name has no job. Returns undefined then, and after `onPending` when the start is still unresolved. With `wait` it asks again
+   * until the start is confirmed.
+   */
+  readonly resumeJob: ResumeJob<TContract>;
+
+  /**
+   * Names of the jobs that this tab remembers, also of starts that are not confirmed. Sends nothing, so before the first call the
+   * names can be those of an earlier user of the tab. `resumeJob` gives nobody a job of somebody else.
+   */
+  rememberedJobs(): string[];
+
+  /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */
+  forgetJob(name: string, job?: Job<any, any, any>): void;
+
+  /**
+   * Keep a value of the page in this tab, for the signed-in user only. Another user never gets it, and it is removed
+   * at sign-out. Uses `jobStorage` unless you pass a storage, for example `() => sessionStorage`.
+   */
+  tabStore<T = unknown>(name: string, storage?: (() => TabStorage) | undefined): TabStore<T>;
+
+  /** A job that was started before. A visitor's job needs the key that {@link Client.startJob} returned with it. */
+  readonly job: OpenJob<TContract>;
+
+  /**
+   * The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. `type`, `record` and `unfinished`
+   * leave out the others, so a page that opens again finds the job of its record.
+   */
+  jobs(options?: JobsOptions<TContract>): Promise<JobState[]>;
+
+  /** Calls the handlers whenever something that is followed changes. All calls of one page share one connection. */
+  follow(topics: Topics<TContract>, handlers: FollowHandlers<TContract>): Following;
+
+  /** Follow a page or component, keep its data current and cancel its work on unmount. */
+  mount<T = unknown>(topics: Topics<TContract>, options: MountOptions<T, TContract>): View;
+
+  /** End this client's session and forget saved jobs. The host still signs the user out. */
+  endSession(): void;
+
+  /** Ends every call and subscription and removes all listeners. The client cannot be used afterwards. */
+  close(): void;
 }
 
-/** Calls the operations and jobs of one site and receives live updates. Create it once for each page. */
-export class Client extends EventTarget {
+/** @internal The one implementation. Contracts exist only for the type checker. */
+export class PortaqorClient extends EventTarget {
   readonly #visitor: boolean;
   readonly #saved: SavedJobs;
   readonly #data: TabData | undefined;
@@ -64,6 +147,7 @@ export class Client extends EventTarget {
   readonly #tabs: Tabs | undefined;
   /** One connection for the signed-in user (`''`) and one per active visitor job and key. */
   readonly #lives = new Map<string, Live>();
+  readonly #queue: Queue | undefined;
   #notifications: Notifications | undefined;
   #idle = false;
   #endingSession = false;
@@ -102,6 +186,8 @@ export class Client extends EventTarget {
           if (!this.#ended) {
             this.#saved.owner = user;
             this.#tabs?.announce(user);
+            // The token arrives after this call. Then a queued write can be kept at once, before the page is left.
+            if (this.#storage) queueMicrotask(() => this.#data!.prepare());
           }
         },
         lost: (error, notify) => this.#lose(error, false, notify),
@@ -118,36 +204,49 @@ export class Client extends EventTarget {
           this.dispatchEvent(new Event('active'));
         }
         this.#lives.forEach(live => live.wake());
+        this.#queue?.wake();
       },
       hidden: () => this.#lives.forEach(live => live.interrupt()),
       returned: stale => {
         // The user may have signed out in another tab meanwhile.
         this.#tokens?.check(stale ? 0 : times.tokenOnReturn);
         this.#lives.forEach(live => live.wake(stale));
+        this.#queue?.wake();
       },
     });
+    if (this.#data && this.#storage) {
+      this.#queue = new Queue({
+        send: ({ name, input }, key) => this.run(name, input, { key }),
+        rest: (milliseconds, signal) => this.#transport.rest(milliseconds, signal),
+        hidden: () => this.#page.hidden > 0,
+      }, this.#data.store(queueName, this.#storage), options.onQueueResult);
+      // The page can still add its listeners before anything is sent.
+      if (this.#data.has(queueName, this.#storage)) queueMicrotask(() => { if (!this.#ended) this.#queue!.wake(); });
+    }
   }
 
-  /**
-   * Runs an operation and returns its result.
-   *
-   * The result is undefined in one rare case: an earlier attempt of the same call has done the work, but its result was
-   * too large to keep or belonged to a deleted record. Read the current state again.
-   */
   async run<TResult = unknown>(name: string, input?: unknown, options: WorkOptions = {}): Promise<TResult | undefined> {
     const result = await this.#work(`/operations/${checkName(name)}`, input, options, readResult);
     return result as TResult | undefined;
   }
 
-  /** Runs an operation that returns a file. Give the result to {@link saveFile}. */
+  async queue(name: string, input?: unknown, { expiresIn = 600 }: QueueOptions = {}): Promise<void> {
+    if (this.#ended) throw this.#ended;
+    checkName(name);
+    // What the page changes later is not part of the write.
+    const copy = JSON.parse(encodeInput(input ?? {}));
+    if (!this.#queue) throw invalid('Queue without jobStorage or client ID.');
+    return this.#queue.add(name, copy, expiresIn);
+  }
+
+  get uploading(): boolean {
+    return this.#transport.uploads > 0;
+  }
+
   async download(name: string, input?: unknown, options: CallOptions = {}): Promise<File> {
     return this.#work(`/operations/${checkName(name)}`, input, options, readFile, '*/*');
   }
 
-  /**
-   * Starts a job. When the server allows one at a time and the user may see the one that runs already, that one is
-   * returned, with {@link Job.existing}. A visitor who is not signed in gets a job with a key, which opens only this job.
-   */
   async startJob<TResult = unknown>(type: string, input?: unknown, options: JobOptions = {}): Promise<Job<TResult>> {
     const { remember, key, file, ...limits } = options;
     if (this.#ended) throw this.#ended;
@@ -177,11 +276,6 @@ export class Client extends EventTarget {
     }
   }
 
-  /**
-   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated. Sends nothing when the
-   * name has no job. Returns undefined then, and after `onPending` when the start is still unresolved. With `wait` it asks again
-   * until the start is confirmed.
-   */
   async resumeJob<TResult = unknown>(name: string, options: ResumeOptions | (() => void) = {}): Promise<Job<TResult> | undefined> {
     let { wait, signal, onPending }: ResumeOptions = typeof options === 'function' ? { onPending: options } : options;
     for (let delay = times.resume; ; delay = Math.min(delay * 2, times.resumeMost)) {
@@ -224,23 +318,14 @@ export class Client extends EventTarget {
     }
   }
 
-  /**
-   * Names of the jobs that this tab remembers, also of starts that are not confirmed. Sends nothing, so before the first call the
-   * names can be those of an earlier user of the tab. `resumeJob` gives nobody a job of somebody else.
-   */
   rememberedJobs(): string[] {
     return this.#ended ? [] : this.#saved.names();
   }
 
-  /** Forget a named job without cancelling it. Pass the handle to protect a newer job in the same slot. */
-  forgetJob(name: string, job?: Job): void {
+  forgetJob(name: string, job?: Job<any, any, any>): void {
     if (!this.#ended) this.#saved.forget(name, job);
   }
 
-  /**
-   * Keep a value of the page in this tab, for the signed-in user only. Another user never gets it, and it is removed
-   * at sign-out. Uses `jobStorage` unless you pass a storage, for example `() => sessionStorage`.
-   */
   tabStore<T = unknown>(name: string, storage: (() => TabStorage) | undefined = this.#storage): TabStore<T> {
     if (!this.#data || !storage || typeof name !== 'string') {
       throw invalid('Tab store without name, storage or client ID.');
@@ -248,7 +333,6 @@ export class Client extends EventTarget {
     return this.#data.store(name, storage);
   }
 
-  /** A job that was started before. A visitor's job needs the key that {@link Client.startJob} returned with it. */
   job<TResult = unknown>(id: string, key?: string): Job<TResult> {
     return this.#job(id, key);
   }
@@ -258,7 +342,6 @@ export class Client extends EventTarget {
       this.#call(defer ? { ...request, defer } : request, limits, read), id, key, existing);
   }
 
-  /** The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. */
   async jobs({ type, record, unfinished, ...options }: JobsOptions = {}): Promise<JobState[]> {
     const query = new URLSearchParams();
     if (type !== undefined) query.set('type', checkName(type));
@@ -271,7 +354,6 @@ export class Client extends EventTarget {
     return items;
   }
 
-  /** Calls the handlers whenever something that is followed changes. All calls of one page share one connection. */
   follow(topics: Topics, handlers: FollowHandlers): Following {
     if (this.#ended) {
       throw this.#ended;
@@ -298,17 +380,14 @@ export class Client extends EventTarget {
     return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages, notifications);
   }
 
-  /** Follow a page or component, keep its data current and cancel its work on unmount. */
   mount<T = unknown>(topics: Topics, options: MountOptions<T>): View {
     return mount(this, topics, options);
   }
 
-  /** End this client's session and forget saved jobs. The host still signs the user out. */
   endSession(): void {
     this.#lose(new PortaqorError('sign_in', 'Session ended.', { status: 401 }), true);
   }
 
-  /** Ends every call and subscription and removes all listeners. The client cannot be used afterwards. */
   close(): void {
     this.#ended ??= new PortaqorError('closed', 'Client closed.');
     this.#stop(this.#ended);
@@ -412,7 +491,7 @@ export class Client extends EventTarget {
   #stop(error: PortaqorError): void {
     const signedOut = error.code === 'sign_in' || error.code === 'other_user';
     this.#saved.clear(signedOut);
-    if (signedOut) this.#data?.clear();
+    this.#data?.clear(signedOut);
     // Signing out already discarded the token. Only a permanent end cancels the shared renewal.
     if (this.#ended) this.#tokens?.close(error);
     this.#notifications?.close();
@@ -425,9 +504,13 @@ export class Client extends EventTarget {
   }
 }
 
-/** Creates the client of a page. Nothing is sent before the first call. */
-export function createClient(options: ClientOptions): Client {
-  return new Client(options);
+/**
+ * Creates the client of a page. Nothing is sent before the first call, unless a queued write of an earlier page waits in `jobStorage`. Give the
+ * contract of the host as the type if you have its file: `createClient<Contract>({ ... })`.
+ */
+export function createClient<TContract extends ContractShape = {}>(options: ClientOptions): Client<TContract> {
+  const client: Client = new PortaqorClient(options);
+  return client as unknown as Client<TContract>;
 }
 
 function baseAddress({ url, site }: ClientOptions): string {

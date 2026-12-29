@@ -83,6 +83,21 @@ internal sealed record JobStart
     /// <summary>For <c>ShownOn</c>. Null for the work of Portaqor itself.</summary>
     public Definitions.JobDefinition? Job { get; init; }
 
+    /// <summary>From <see cref="Definitions.CallDefinition.LockOf"/>.</summary>
+    public Definitions.WorkLock? Lock { get; init; }
+
+    /// <summary>The job has <c>Exclusive</c>, so <see cref="Lock"/> is decided, also when it is null.</summary>
+    public bool IsLockChecked { get; init; }
+
+    /// <summary>
+    /// The job is stored only with its lock. While other work has it the commit throws a conflict that <see cref="DatabaseErrors.IsLockBusy"/> recognizes.
+    /// Else the job takes the lock when it is claimed.
+    /// </summary>
+    public bool NeedsLockNow { get; init; }
+
+    /// <summary>The call that hands its lock over to this job.</summary>
+    public Guid? LockedBy { get; init; }
+
     /// <summary>Takes the lock and counts the unfinished jobs of the originator in the same transaction.</summary>
     public bool CheckLimit { get; init; }
 
@@ -103,6 +118,10 @@ internal sealed record JobStart
         Input = job.Input.Write(input),
         SingleKey = job.SingleKeyOf(input),
         IsSingleChecked = job.SingleKey is not null,
+        Lock = job.LockOf(input),
+        IsLockChecked = job.Exclusive is not null,
+        NeedsLockNow = job.Exclusive?.WhenBusy is WhenBusy.Refuse,
+        LockedBy = call.LockId,
         // A row that the rule has found belongs to this job only when the call is the one that starts it.
         Record = job.RecordId is { } id ? new RowReference(job.Data.Table!, id(input))
             : job.Data.Target is Definitions.TargetKind.FoundRecord && call.Definition == job && call.Row is { } row ? new RowReference(row.Table, row.Id)

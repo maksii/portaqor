@@ -459,18 +459,23 @@ If the check fails, see [startup troubleshooting](troubleshooting.md#the-service
 1. **Extract the browser client.** In the service folder containing `release`, run this command.
 
    ```bash
-   tar -xzf release/portaqor-client-1.1.2.tgz package/dist/portaqor-client-1.1.2.js
+   tar -xzf release/portaqor-client-1.1.2.tgz package/dist/web
    ```
+
+   The files in `package/dist/web` are made for a portal: upload them unchanged. `integrity.json` beside them has the hash of each one.
 
 2. **Upload the [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files).** In the management app,
    open **Content** > **Web Files** > **New**. Set **Name** and **Partial URL** to `portaqor-client-1.1.2.js`.
    Choose the website, its home page as **Parent Page** and *Published* as **Publishing State**. Save, then
-   select the extracted file under **File Content** > **Choose File**. For the standard data model, attach it to a note
+   select `package/dist/web/portaqor-client-1.1.2.js` under **File Content** > **Choose File**. For the standard data model, attach it to a note
    on the web file record.
 
    Dataverse blocks `.js` attachments by default. If necessary, [temporarily allow JavaScript uploads](https://learn.microsoft.com/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
    in **Settings** > **Product** > **Privacy + Security** > **Blocked Attachments**. Restore the block after uploading.
    Check that `https://portal.example.com/portaqor-client-1.1.2.js` serves the script. If necessary, restart the site.
+
+   If you keep the site [in source control](https://learn.microsoft.com/power-platform/alm/power-pages/source-control-developer-tools), the package can
+   [write the web file there](../../src/client/README.md#keep-the-web-file-in-source-control) instead.
 3. **Check the [content security policy](https://learn.microsoft.com/en-us/power-pages/security/manage-content-security-policy).**
    Allow your API in `connect-src`, preserving other required sources. For example, `connect-src 'self' https://api.example.com;`.
 4. **Create a page.** In design studio, select **Pages** > **+ Page** > **Other ways to add a page**.

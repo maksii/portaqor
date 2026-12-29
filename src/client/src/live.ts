@@ -45,7 +45,7 @@ class Lost {
   }
 }
 
-type Progress = Pick<JobState, 'state' | 'version' | 'type'>;
+type Progress = Pick<JobState, 'state' | 'version' | 'type' | 'can'>;
 
 interface Follower {
   handlers: FollowHandlers;
@@ -787,17 +787,20 @@ export class Live {
     for (const [index, follower] of recipients.entries()) {
       const seen = follower.jobs.get(id);
       if (!follower.ready || !follower.jobs.has(id) || follower.closed.signal.aborted || version <= (seen?.version ?? -1)) continue;
-      if (fromEvent && (isFinal(state.state) || state.state === 'waiting')) {
-        // One read supplies the missing result or input name to every interested component.
+      if (fromEvent && (isFinal(state.state) || state.state === 'waiting' || (seen && isFinal(seen.state)))) {
+        // One read supplies the missing result, input name or rights after a retry to every interested component.
         void this.#readJob(id);
         return;
       }
       const type = state.type ?? seen?.type;
+      // An event is the same for everybody, so it says only when nobody can cancel any more.
+      const can = state.can ?? seen?.can;
       // Do not retain consumer-owned result objects or depend on a callback leaving them unmodified.
-      follower.jobs.set(id, { state: state.state, version, ...(type === undefined ? {} : { type }) });
+      follower.jobs.set(id, { state: state.state, version, ...(type === undefined ? {} : { type }), ...(can && { can }) });
       if (!('onJob' in follower.handlers)) continue;
       const value = index + 1 === recipients.length ? state : structuredClone(state);
       if (type !== undefined) value.type = type;
+      if (can) value.can = { ...can };
       tell(follower, 'onJob', value);
     }
   }

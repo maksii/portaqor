@@ -149,6 +149,8 @@ internal sealed class TestFiles : IAsyncDisposable
             string name, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> probe, Backoff every, TimeSpan deadline, TValue none, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
+        public Task DisallowCancelAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task ReleaseFileAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Guid StepId(string name) => throw new NotSupportedException();

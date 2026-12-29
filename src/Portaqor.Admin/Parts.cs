@@ -175,9 +175,13 @@ internal static class Parts
     {
         // The text of the error names the refused fields already.
         JsonValueKind.Object => Html.Join(json.EnumerateObject().Where(property => property.Name != "fields" || !json.TryGetProperty("error", out _)), property => Html.Of(
-            $"""<div class="fact">{Html.If(property.Name != "notes", () => Html.Of($"<span class=\"fact-name\">{Words(property.Name)}:</span> "))}{(property.Name == "by" && property.Value.ValueKind is JsonValueKind.String ? By(property.Value.GetString()) : Value(property.Value))}</div>""")),
+            $"""<div class="fact">{Html.If(property.Name != "notes", () => Html.Of($"<span class=\"fact-name\">{Words(property.Name)}:</span> "))}{(property.Name == "by" && property.Value.ValueKind is JsonValueKind.String ? By(property.Value.GetString()) : property.Name == "failure" ? Reason(property.Value) : Value(property.Value))}</div>""")),
         _ => Value(json),
     };
+
+    /// <summary>What a handler named for the page. The details are data of the application, so only their size is shown.</summary>
+    public static Html Reason(JsonElement failure) => failure.ValueKind is not JsonValueKind.Object ? None : Html.Of(
+        $"""{(failure.TryGetProperty("reason", out var reason) ? Code(reason.GetString()) : None)}{Html.If(failure.TryGetProperty("details", out _), () => Html.Of($" Details: {Hidden(failure.GetProperty("details").GetRawText().Length) ?? None}"))}""");
 
     /// <summary>Times of the parts of a call, such as Dataverse and services.</summary>
     public static Html Timing(JsonElement? timing) => timing is not { ValueKind: JsonValueKind.Object } json ? None : Html.Join(
