@@ -12,8 +12,8 @@ using Portaqor.Threshold;
 namespace Portaqor.IntegrationTests.Threshold;
 
 /// <summary>
-/// Compares the baseline with the simulated portals of the sample environment, which read the same rows and decide in their own way. Portaqor never allows
-/// more. It allows less where it is stricter by design: every step of a chain that names roles needs one of them (Bram for comments).
+/// Compares the baseline with the simulated portals of the sample environment, which read the same rows and decide in their own way.
+/// Each contact must see the same rows, including comments reached through an inherited role.
 /// </summary>
 [Collection(MirageGroup.Name)]
 public partial class PortalTests(MirageFixture mirage) : IDisposable
@@ -76,8 +76,7 @@ public partial class PortalTests(MirageFixture mirage) : IDisposable
 
                         var ours = await world.ListAsync(contact.Value, table: table, site: portal) ?? [];
                         Interlocked.Add(ref seen, ours.Count);
-                        var isStricter = (portal, contact.Key, table) is ("customers", "bram", "smp_comment");
-                        if (isStricter ? !ours.IsSubsetOf(theirs) : !ours.SetEquals(theirs)) wrong.Enqueue($"{contact.Key} on {portal}, {table}: portal {Names(theirs)}; Portaqor {Names(ours)}");
+                        if (!ours.SetEquals(theirs)) wrong.Enqueue($"{contact.Key} on {portal}, {table}: portal {Names(theirs)}; Portaqor {Names(ours)}");
                     }
                 }
             });
@@ -114,13 +113,16 @@ public partial class PortalTests(MirageFixture mirage) : IDisposable
 
         var compiler = new BaselineCompiler(catalog, new RecordFilterParser(catalog));
         var role = Guid.CreateVersion7();
+        var childRole = Guid.CreateVersion7();
         var (some, deep, wrong) = (0, 0, new List<string>());
         foreach (var seed in Enumerable.Range(1, 300).Append(Random.Shared.Next(1000, int.MaxValue)))
         {
             var random = new Random(seed);
             var leaf = names[random.Next(names.Length)];
             var chains = Enumerable.Range(0, random.Next(1, 4)).Select(_ => Chain(random, leaf).ToList()).ToList();
-            var site = new SiteModel(world.Runtime("customers"), SiteStorage.Standard, null, [new WebRole(role, "Agent", true, false, false)], [.. chains.SelectMany(chain => chain)], false);
+            var site = new SiteModel(world.Runtime("customers"), SiteStorage.Standard, null,
+                [new WebRole(role, "Agent", true, false, false), new WebRole(childRole, "Member", true, false, false)],
+                [.. chains.SelectMany(chain => chain)], false);
             var contact = random.GetItems([.. rows["contact"]], 1)[0];
             var (where, _) = await compiler.CompileAsync(site, contact.Id, Id(contact, "parentcustomerid"), [role], leaf, Privilege.Read, null, AccessWorld.Token);
             // A permission that is the parent of another one also counts for itself.
@@ -157,7 +159,11 @@ public partial class PortalTests(MirageFixture mirage) : IDisposable
                     _ => ways.Where(way => way.Up == (scope is PermissionScope.Contact ? "contact" : "account")).OrderBy(_ => random.Next()).FirstOrDefault(),
                 };
                 var parent = scope is PermissionScope.Parent ? Guid.CreateVersion7() : (Guid?)null;
-                yield return new TablePermission { Id = id, Name = $"level {level}", IsActive = true, Table = table, Privileges = Privilege.Read, Scope = scope, Relationship = way.Name, Parent = parent, Roles = [role] };
+                yield return new TablePermission
+                {
+                    Id = id, Name = $"level {level}", IsActive = true, Table = table, Privileges = Privilege.Read,
+                    Scope = scope, Relationship = way.Name, Parent = parent, Roles = [parent is null ? role : childRole],
+                };
                 if (parent is null) yield break;
                 (id, table) = (parent.Value, way.Up);
             }
