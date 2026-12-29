@@ -1,4 +1,4 @@
-import { asRecord, isJson, PortaqorError, problemError, readError } from './errors.ts';
+import { asRecord, codeOf, invalid, isJson, PortaqorError, problemError, readError } from './errors.ts';
 import { now, orAborted, since, sleep, times, type Moment } from './time.ts';
 import type { TokenSource } from './token.ts';
 import { randomText } from './token.ts';
@@ -18,8 +18,10 @@ export interface Request {
   defer?: (seconds: number) => void;
   /** Once, after sign-in and before the first send. */
   sending?: (key: string) => void;
-  /** A retry or sibling may already have done this work despite a refusal. */
+  /** An earlier attempt or an equal call may already have done this work despite a refusal. */
   uncertain?: boolean;
+  /** True from the send to the answer, false after a refusal, missing before the first send. */
+  pending?: boolean;
 }
 
 /** Reads an answer. It also gets the key that the call was sent with. */
@@ -65,7 +67,7 @@ export class Transport {
   /** Validate before Headers can trim or coerce a key and change which work the caller can recover. */
   validateKey(key: string | undefined, jobKey?: string): void {
     if (key === undefined) return;
-    if (!isJobKey(key, !this.#tokens || jobKey !== undefined)) throw new PortaqorError('invalid', 'Invalid idempotency key.');
+    if (!isJobKey(key, !this.#tokens || jobKey !== undefined)) throw invalid('Invalid key.');
   }
 
   /** Runs a call to its end, with safe repeats. */
@@ -78,14 +80,20 @@ export class Transport {
       request.key ??= open?.key;
       return await this.#repeat(request, limits, read);
     } catch (error) {
+      const code = limits.signal?.aborted ? undefined : codeOf(error);
+      const lost = isLost(request, error);
       if (open) {
-        const code = !limits.signal?.aborted && error instanceof PortaqorError ? error.code : undefined;
-        if (!request.sending && (request.uncertain || !code || uncertainCodes.has(code))) {
-          open.uncertain = true;
-        }
-        request.uncertain = open.uncertain || open.running > 1;
-        // A rate limit keeps the key for a retry but cannot itself have started a job.
-        keep = code !== 'outcome_unknown' && (request.uncertain || code === 'limited');
+        if (lost && code !== 'failed') open.uncertain = true;
+        request.uncertain ||= open.uncertain || open.running > 1;
+        // After these two the end is known. A rate limit keeps the key for a retry but cannot itself have started a job.
+        keep = code !== 'outcome_unknown' && code !== 'already_done' &&
+          (request.uncertain || code === 'limited' || code === 'unavailable');
+      }
+      // The same error ends all calls of a session. Only each call knows whether something of it had been sent.
+      if (code) {
+        const outcome = request.json !== undefined && (lost || request.uncertain) ? 'unknown' : 'not_done';
+        const { message, ...details } = error as PortaqorError;
+        if (details.outcome !== outcome) throw new PortaqorError(code, message, { ...details, outcome });
       }
       throw error;
     } finally {
@@ -112,6 +120,7 @@ export class Transport {
           delete request.sending;
           signal.throwIfAborted();
         }
+        request.pending = true;
         response = await fetch(this.#base + request.path, {
           ...content,
           mode: 'cors',
@@ -132,6 +141,7 @@ export class Transport {
       if (response.ok) {
         return response;
       }
+      request.pending = false;
       if (response.status !== 401 || !token) {
         throw await readError(response);
       }
@@ -142,7 +152,7 @@ export class Transport {
   }
 
   async #repeat<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
-    const stop = limits.signal ? AbortSignal.any([limits.signal, this.#stop.signal]) : this.#stop.signal;
+    const stop = this.#until(limits.signal);
     const started = now();
     let previous: PortaqorError | undefined;
     // Timers can pause for days, including while a token is being renewed. Never send
@@ -170,8 +180,7 @@ export class Transport {
         if (wait === undefined) {
           throw error;
         }
-        // A failed sign-in before the first send cannot have started a remembered job.
-        if (!request.sending) request.uncertain = true;
+        if (isLost(request, error)) request.uncertain = true;
         if (error.code !== 'in_progress') {
           failures++;
         }
@@ -179,6 +188,15 @@ export class Transport {
         checkTime();
       }
     }
+  }
+
+  /** Waits between two calls. Ends at once, like a call, when the session does. */
+  rest(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+    return sleep(milliseconds, this.#until(signal));
+  }
+
+  #until(signal: AbortSignal | undefined): AbortSignal {
+    return signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
   }
 
   async #once<T>(
@@ -246,8 +264,6 @@ export class Transport {
       call = { id, file: request.file, key: newKey(), running: 0, uncertain: false, touched: now() };
       this.#open.push(call);
     }
-    // A saved start stays unresolved until the page receives its ID or looks it up.
-    if (!call.running && !request.sending) call.uncertain = false;
     call.running++;
     return call;
   }
@@ -258,8 +274,10 @@ export class Transport {
   }
 }
 
-/** After these, and after an abort, the work may be done or still to do. Only the same key tells the server so. */
-const uncertainCodes = new Set<string>(['network', 'in_progress', 'unavailable']);
+/** The last attempt has left and nobody knows what became of it. Before the first send this is never so. */
+function isLost({ pending }: Request, error: unknown): boolean {
+  return pending || (pending === false && (error as Partial<PortaqorError>).outcome === 'unknown');
+}
 
 /** A missing JSON string would turn a POST into a GET. */
 export function encodeInput(input: unknown): string {
@@ -269,7 +287,7 @@ export function encodeInput(input: unknown): string {
   } catch {
     // Cycles and bigint values cannot be sent as JSON either.
   }
-  throw new PortaqorError('invalid', 'Invalid JSON input.');
+  throw invalid('Invalid JSON input.');
 }
 
 export function isJobKey(value: unknown, visitor = true): value is string {
@@ -326,10 +344,8 @@ export function isFile(response: Response): boolean {
   return response.headers.has('Content-Disposition');
 }
 
-const problemMembers = new Set(['type', 'title', 'status', 'code', 'reference']);
-
 /** An operation may have a result member named `code`, so the whole shape must be that of a problem. */
 function isAlreadyDone(result: unknown): boolean {
   const record = asRecord(result);
-  return record['code'] === 'already_done' && Object.keys(record).every(name => problemMembers.has(name));
+  return record['code'] === 'already_done' && Object.keys(record).every(name => /^(type|title|status|code|reference)$/.test(name));
 }

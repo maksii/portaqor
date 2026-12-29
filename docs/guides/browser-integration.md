@@ -201,6 +201,12 @@ with a delay. The browser never resubmits the start on reload. See
 [job recovery](../../src/client/README.md#resume-a-job) and
 [delivery guarantees](../../src/client/README.md#choose-which-tab-handles-a-notification).
 
+## Dialogs in frames
+
+Dialogs of Power Pages are often frames. Input in a frame of the same origin counts as input of the page, also when the frame opens or
+navigates later, so typing in a long form keeps the calls and live updates of the page working. The client cannot see input in a frame of another
+origin. When somebody works only there for 30 minutes, the page gets [`idle`](../../src/client/README.md#sign-out) and continues with the next input.
+
 ## Multiple tabs and devices
 
 Use one client per app in each tab. Use distinct `sessionScope` names when independent apps on one

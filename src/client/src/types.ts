@@ -241,6 +241,11 @@ export interface MountOptions<T> extends FollowHandlers {
   signal?: AbortSignal | undefined;
   /** Read application data on ready, change, reset and explicit refresh. Pass the signal to the call. */
   read?: (signal: AbortSignal) => Promise<T>;
+  /**
+   * Decides which event starts a read. By default every `changed` does and `state` does not, which has a `name`. Return false for
+   * the events of the page's own call only while it runs, and call `refresh()` after it: somebody else can change the record meanwhile.
+   */
+  shouldRead?: (change: Change | StateChange) => boolean;
   /** Reads arrive in order, never after close. */
   onData?: (value: T) => void;
   /**
@@ -250,6 +255,15 @@ export interface MountOptions<T> extends FollowHandlers {
   messageKey?: (message: Message) => string | undefined;
   /** Read failures and any refusals or terminal errors without their own handlers. */
   onError?: (error: unknown) => void;
+}
+
+/** Options of {@link Client.resumeJob}. */
+export interface ResumeOptions {
+  /** Ask again until the start is confirmed. Ends without a job when the name is forgotten, and with the signal's reason. */
+  wait?: boolean | undefined;
+  signal?: AbortSignal | undefined;
+  /** The start is not confirmed yet. Called once. */
+  onPending?: (() => void) | undefined;
 }
 
 /** Options of a new job. */

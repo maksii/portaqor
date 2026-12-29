@@ -1,13 +1,14 @@
 import type { Client } from './client.ts';
-import { PortaqorError } from './errors.ts';
+import { PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
+import { hasPage } from './page.ts';
 import { orAborted } from './time.ts';
-import type { Change, MountOptions, Subscription, Topics, View } from './types.ts';
+import type { Change, MountOptions, StateChange, Subscription, Topics, View } from './types.ts';
 
 /** A page, dialog or component owns its reads and actions, but shares the client's connections and token. */
 export function mount<T>(client: Client, topics: Topics, options: MountOptions<T>): View {
-  const { signal: parent, read, onData, onError, messageKey, ...handlers } = options;
+  const { signal: parent, read, onData, onError, messageKey, shouldRead, ...handlers } = options;
   const controller = new AbortController();
   const { signal } = controller;
   const actions = new Map<string, Promise<unknown>>();
@@ -40,8 +41,8 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
           if (onData && (!dirty || followUp) && !request.aborted) observe(onData(value), onError, request);
         } catch (error) {
           if (!request.aborted) {
-            try { observe((onError ?? reportError)(error)); }
-            catch (failure) { reportError(failure); }
+            try { observe((onError ?? report)(error)); }
+            catch (failure) { report(failure); }
           }
         }
         followUp = !request.aborted;
@@ -57,7 +58,7 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
     if (!reading) {
       // A single reply can carry a reset and several changes. Read once after processing all of them.
       reading = true;
-      queueMicrotask(() => { void load().catch(reportError); });
+      queueMicrotask(() => { void load().catch(report); });
     }
   }
 
@@ -97,10 +98,14 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
     },
     onChanged(change) {
       if (!ready || suspended) return;
-      refresh();
+      if (shouldRead?.(change) ?? true) refresh();
       if (!signal.aborted) return handlers.onChanged?.(change);
     },
-    onState(change) { if (ready && !suspended) return handlers.onState?.(change); },
+    onState(change: StateChange) {
+      if (!ready || suspended) return;
+      if (shouldRead?.(change)) refresh();
+      if (!signal.aborted) return handlers.onState?.(change);
+    },
     // Following with this handler makes the page come back sooner after a lost connection.
     ...(handlers.onPresence && { onPresence(change: Change) { if (ready && !suspended) return handlers.onPresence?.(change); } }),
     onReset() {
@@ -121,21 +126,21 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
     },
     onRefused(refused) {
       // The view's read can depend on all its topics. A partial subscription cannot keep it current.
-      const error = new PortaqorError('denied', 'A required topic was refused.', { status: 403 });
+      const error = new PortaqorError('denied', 'Topic refused.', { status: 403 });
       stop(error);
       if (handlers.onRefused) return handlers.onRefused(refused);
-      return (onError ?? reportError)(error);
+      return (onError ?? report)(error);
     },
     onEnd(error) {
       stop(error);
       if (handlers.onEnd) return handlers.onEnd(error);
-      if (error.code !== 'closed') return (onError ?? reportError)(error);
+      if (error.code !== 'closed') return (onError ?? report)(error);
     },
   };
   if (typeof handlers.onMessage !== 'function') delete callbacks.onMessage;
   subscription = client.follow(topics, callbacks);
   const close = () => stop();
   parent?.addEventListener('abort', () => stop(parent.reason), { signal, once: true });
-  addEventListener('pagehide', event => { if (!event.persisted) close(); }, { signal });
+  if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted) close(); }, { signal });
   return { signal, refresh, once, close };
 }

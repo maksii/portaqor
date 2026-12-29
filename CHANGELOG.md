@@ -74,6 +74,12 @@
 - Check your own settings and dependencies at the start and in `check` with [`p.StartCheck<T>()`](docs/contracts.md#check-your-own-settings).
 - See each outgoing call in the log with its service, method, status and time, without its address.
 - Read when a job was started with `context.CreatedAt`, and get the scope for a `TokenCredential` from `request.Scope`.
+- Decide what a page offers after a failed call with [`error.outcome` and `error.action`](src/client/README.md#errors). `not_done` is certain, also when
+  the token could not be read, and a lost answer stays `unknown` when a repetition is refused.
+- Wait for the ID of a job whose start got no answer with [`resumeJob(name, { wait: true, signal })`](src/client/README.md#resume-a-job), and list
+  the remembered names with `rememberedJobs()`. An empty name no longer asks for a token.
+- Choose which events make a mounted view read with [`shouldRead`](src/client/README.md#mount-a-page-or-component), also for shared state.
+- Use the browser client [in Node 24](src/client/README.md#use-it-in-node) without stand-ins for a page.
 
 ### Fixed
 
@@ -116,6 +122,8 @@
 - The package descriptions on NuGet.org no longer start with HTML.
 - The personal data guide now says that Portaqor stores the results of operations that write, for 24 hours by default,
   and that erasing a contact does not remove a name from the results of other people. `check` lists these operations.
+- Typing only in a [frame of the same origin](docs/guides/browser-integration.md#dialogs-in-frames), such as a dialog, counts as input. Before, the page became idle
+  after 30 minutes and its live updates and calls stopped.
 
 ### Before you upgrade
 
