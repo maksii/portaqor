@@ -104,6 +104,9 @@ public sealed class ScopeTests : IAsyncLifetime
         await AskAsync(_ada, "customers", ("case", $"{_own[0]:D}"));
         _evaluator.Answer = (_, _) => throw new PortaqorException(ErrorCode.Unavailable, "away");
         _world.Dataverse.Faults.On("smp_case", Fault.Error(500, "0x80040216", "a fault"));
+        // An existing grant lasts until invalidated. Then the outage must hold the scope.
+        Assert.Equal([ScopeAnswer.Allowed], await AskAsync(_ada, "customers", ("case", $"{_own[0]:D}")));
+        _world.Access.AccessChanged(_world.Environment(), "smp_case", _own[0], ["smp_contactid"]);
         Assert.Equal([ScopeAnswer.Unknown, ScopeAnswer.Unknown, ScopeAnswer.Refused], await AskAsync(_ada, "customers", ("case", $"{_own[0]:D}"), ("room", "kitchen"), ("partners", "x")));
         _world.Dataverse.Faults.Clear();
 

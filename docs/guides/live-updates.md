@@ -36,7 +36,7 @@ portaqor.follow({ scopes: [{ name: 'case', key: caseId }] }, { onReady: read, on
 - `onReset` reads again when events may be missing. A delayed stream may still deliver older messages.
 
 One stream per tab carries row changes, messages and [job progress](jobs.md). Portaqor checks each subscriber's
-scope access and rechecks about every 30 seconds. For changes made outside your service, register a
+scope access and rechecks about every 30 seconds by default. For changes made outside your service, register a
 [Dataverse webhook](integrations.md#dataverse-webhooks) or [catch up on missed changes](integrations.md#catch-up).
 
 You can also [send messages and keep shared state](../contracts.md#live-updates), such as who is typing.
@@ -296,6 +296,26 @@ Node.js 24 or later and the .NET 11 SDK. Compose pulls the simulator image.
 npm ci --prefix src/client
 node tests/browser/run.mjs notifications.spec.mjs
 ```
+
+## Choose how often to check a scope
+
+For busy pages that read presence or shared state, you can share a [positive record check](permissions.md#how-long-permissions-last)
+with read-only operations on the same row. The following scope accepts a record check up to a minute old
+and runs its rule every 45 seconds while a stream stays open.
+
+```csharp
+p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline())
+    .MaxDecisionAge(TimeSpan.FromMinutes(1))
+    .RecheckEvery(TimeSpan.FromSeconds(45))
+    .TrackPresence(includeContactIds: true, announceChanges: true);
+```
+
+**Both settings affect revocation.** By default, a stream uses facts up to 30 seconds old and
+holds events if the next check has not finished within 30 seconds. With the example above,
+allow for up to 60 seconds of cached facts plus 45 seconds until the next check and two seconds
+for it to finish. An outage holds events until the check succeeds. Other scopes on the same stream,
+the contact and jobs still get their own checks. Opening a stream, polling and claiming a notification
+always run the rule.
 
 ## Limits
 

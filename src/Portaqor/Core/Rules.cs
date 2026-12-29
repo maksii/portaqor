@@ -172,8 +172,9 @@ public abstract class Rule
     /// <summary>
     /// Whether the rule can refuse somebody for the lack of a privilege. The others answer the same for each: whoever has the web role of <see cref="Roles"/>, for
     /// example, may do anything. In "all" one part is enough, and of "any" it must hold for one, because the others are open on purpose.
+    /// MayCreate asks for Create on its own table, independently of the privileges on this row.
     /// </summary>
-    internal bool AsksForPrivileges => SelfAndParts().Any(part => part is BaselineRule or PathRule or CustomRule or MayCreateRule);
+    internal bool AsksForPrivileges => SelfAndParts().Any(part => part is BaselineRule or PathRule or CustomRule);
 
     /// <summary>Whether everybody who passes was looked at. A condition on a row alone would open the row to anybody.</summary>
     internal virtual bool IsAboutCaller => true;

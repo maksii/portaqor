@@ -12,6 +12,7 @@ using Portaqor.Pipeline;
 using Portaqor.Scry;
 using Portaqor.Storage;
 using Portaqor.Tether;
+using Portaqor.Threshold;
 
 namespace Portaqor.Rift;
 
@@ -32,6 +33,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
     private readonly HookBodies _bodies;
     private readonly EventStore _store;
     private readonly IApplicationConnection _dataverse;
+    private readonly IAccessControl _access;
     private readonly IRequestJournal _journal;
     private readonly IRedactor _redactor;
     private readonly TimeProvider _time;
@@ -40,10 +42,11 @@ internal sealed partial class HookEndpoints : IEndpointModule
 
     public HookEndpoints(
         Registrations registrations, StartupState startup, CallerVerifier verifier, HookBodies bodies, EventStore store, IApplicationConnection dataverse,
-        IRequestJournal journal, IRedactor redactor, TimeProvider time, ILogger<HookEndpoints> logger)
+        IAccessControl access, IRequestJournal journal, IRedactor redactor, TimeProvider time, ILogger<HookEndpoints> logger)
     {
         (_registrations, _startup, _verifier, _bodies, _store) = (registrations, startup, verifier, bodies, store);
         (_dataverse, _journal, _redactor, _time, _logger) = (dataverse, journal, redactor, time, logger);
+        _access = access;
         _paces = registrations.Callers.ToFrozenDictionary(entry => entry.Key, entry => new CallerPace(entry.Value.Settings.PerMinute, time), StringComparer.Ordinal);
     }
 
@@ -194,6 +197,9 @@ internal sealed partial class HookEndpoints : IEndpointModule
         // A copy of the environment sends to this address as well, with the same key.
         if (message.OrganizationId != own.OrganizationId)
             throw new HookRefusedException(RefusalReason.Caller, new PortaqorException(ErrorCode.Denied, "The event comes from another Dataverse organization."));
+        // Evict after authentication and organization checks, even for an own change or a duplicate delivery.
+        if (message.Change is { } change) _access.AccessChanged(caller.Sites[0].Environment, change.Row.Table, change.Row.Id,
+            change.Message == "Update" && change.Columns.Count > 0 ? change.Columns : null);
         if (definition.IgnoresOwnChanges && message.IsOwn(own)) return null;
         var input = message.Change ?? definition.Input.ReadLenient(message.Parameters, services);
         return new IncomingEvent(definition, message.EventId, definition.Input.Write(input), message.Change?.Row is { Table: "contact", Id: var contact } ? contact : null);

@@ -14,6 +14,10 @@ internal sealed class ScopeDefinition
 {
     public ConversationDefinition? Conversation { get; init; }
 
+    public TimeSpan? MaxDecisionAge { get; init; }
+
+    public TimeSpan? RecheckEvery { get; init; }
+
     public PresenceMode Presence { get; init; }
 
     /// <summary>Followers are told when a contact joins or leaves a key. Never without <see cref="Presence"/>.</summary>

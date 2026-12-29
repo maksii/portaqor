@@ -176,6 +176,10 @@ internal sealed record LinkDraft(string Name, string Table, Func<object, Guid?>?
 /// <summary>What <see cref="ScopeBuilder"/> writes down.</summary>
 internal sealed class ScopeDraft(string name) : Draft<ScopeDraft>
 {
+    public TimeSpan? MaxDecisionAge { get; set; }
+
+    public TimeSpan? RecheckEvery { get; set; }
+
     public PresenceMode Presence { get; set; }
 
     public bool AnnouncesPresence { get; set; }

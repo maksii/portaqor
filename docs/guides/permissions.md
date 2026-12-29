@@ -141,7 +141,8 @@ right only decides who may call. Run [`check`](../contracts.md#commands-and-heal
 - Live scopes, jobs and [files](../contracts.md#files) take `RequiresAlso` as well. On a job it applies to starting, watching,
   cancelling and sending input, wherever the rule asks for rights on the row.
 - The rule must ask for rights: `Rule.Baseline()`, `Rule.Path` or `Rule.Custom`. Startup fails for a rule such as `Rule.Roles` alone,
-  which would let everybody pass who may read. With `Rule.Any(Rule.Baseline(), Rule.Roles("Manager"))` a manager needs no further right.
+  which would let everybody pass who may read. `MayCreate` alone checks only the right to create a different row.
+  With `Rule.Any(Rule.Baseline(), Rule.Roles("Manager"))` a manager needs no further right.
 - On an [`Enhanced`](#the-permission-model) site, lists and live scopes judge the extra right by the table permissions and record filters.
   The Dataverse roles of the contact's user still decide when something is written.
 
@@ -328,7 +329,24 @@ permission.
 Column permissions of the portal do not apply. List in `Reads` and `Writes` only what the contact may see and change. A
 column that decides access, such as the owner or `parentcustomerid`, needs `ChangesAccess`.
 
-Portaqor caches roles and permissions for 60 seconds by default (`Decisions:MaxAge`).
+## How long permissions last
+
+By default, an operation can use roles and permissions up to 60 seconds old (`Decisions:MaxAge`).
+Set `.MaxDecisionAge(TimeSpan.Zero)` on a registration to ask Dataverse every time.
+
+A read-only operation that needs only the record ID and version can share a successful record check
+with another operation or a [live scope](live-updates.md#choose-how-often-to-check-a-scope). On each instance,
+concurrent tabs wait for one query when the site, contact, Dataverse identity, row, privileges, rule and filter match.
+Each check runs your custom evaluator again. Portaqor never caches a refusal. A read of declared data,
+a version comparison or a write still reads the row. A simple baseline read on a site using
+`PortalUser` can share a check made as the same mapped user. An application query for a mixed rule
+or a join cannot use that grant.
+
+The age starts before the query. A hit does not extend it. A write through Portaqor or a verified Dataverse
+row event clears the affected record checks. Use `context.Access.ClearContactAsync` or
+`context.Access.ClearSiteAsync` to clear permissions for a contact or site. Other instances receive a
+PostgreSQL notification and clear their caches on reconnect. A notification can be delayed or lost,
+so choose an age you can tolerate even without it. Open streams apply changes at the next check.
 
 ## Public operations
 

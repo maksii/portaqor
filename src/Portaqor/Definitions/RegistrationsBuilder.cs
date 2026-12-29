@@ -293,6 +293,7 @@ internal sealed partial class RegistrationsBuilder
             Sites = scope.Sites,
             SharedWith = scope.SharedWith,
             Shown = new JobShown(draft.Name, scope),
+            MaxDecisionAge = draft.MaxDecisionAge ?? _settings.MaxDecisionAge,
         };
     }
 
@@ -656,6 +657,8 @@ internal sealed partial class RegistrationsBuilder
             conversation = new ConversationDefinition(message, chat.Keep, chat.Idle);
         }
 
+        if (draft.MaxDecisionAge is { } age && (age < TimeSpan.Zero || age > OneHour)) _problems.Add($"{label}: MaxDecisionAge must be between zero and one hour.");
+        if (draft.RecheckEvery is { } every && (every < TimeSpan.FromSeconds(1) || every > OneHour)) _problems.Add($"{label}: RecheckEvery must be between one second and one hour.");
         var announces = draft.AnnouncesPresence || draft.Details is not null;
         if (draft.LeaveAfter is { } leave)
         {
@@ -670,6 +673,8 @@ internal sealed partial class RegistrationsBuilder
             Name = draft.Name,
             Conversation = conversation,
             Presence = draft.Presence == PresenceMode.Off && conversation is not null ? PresenceMode.Counts : draft.Presence,
+            MaxDecisionAge = draft.MaxDecisionAge,
+            RecheckEvery = draft.RecheckEvery,
             AnnouncesPresence = announces,
             Details = details,
             LeaveAfter = draft.LeaveAfter ?? (draft.Details is null && conversation is null ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),

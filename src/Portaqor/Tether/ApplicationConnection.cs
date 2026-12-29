@@ -41,8 +41,12 @@ internal sealed class ApplicationConnection(DataverseClient client, DataverseRea
         EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
         FindAsync(environment, table, columns, where, most, purpose, static row => row, cancellationToken);
 
+    public Task<IReadOnlyList<Row>?> FindMappedAsync(
+        EnvironmentRuntime environment, MappedUser user, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
+        FindAsync(environment, table, [], where, most, purpose, static row => row, cancellationToken, user);
+
     private async Task<IReadOnlyList<T>?> FindAsync<T>(
-        EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, Func<Row, T> select, CancellationToken cancellationToken)
+        EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, Func<Row, T> select, CancellationToken cancellationToken, MappedUser? user = null)
     {
         if (where is RowPredicate.NoRow) return [];
         if (where is RowPredicate.EveryRow) throw new InvalidOperationException($"All IDs of '{table}' are never read.");
@@ -50,7 +54,7 @@ internal sealed class ApplicationConnection(DataverseClient client, DataverseRea
         var found = new List<T>();
         for (QueryPage? next = FirstPage(most); next is { } page;)
         {
-            var result = await reader.ReadAsync(DataverseSender.For(environment, purpose), plan, where, page, cancellationToken);
+            var result = await reader.ReadAsync(DataverseSender.For(environment, purpose) with { ActsAs = user }, plan, where, page, cancellationToken);
             found.AddRange(result.Rows.Select(select));
             if (found.Count > most) return null;
             next = result.Next;

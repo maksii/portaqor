@@ -89,7 +89,7 @@ internal sealed class StreamWatch(
             ReadOnly = true,
         });
         using var log = call.BeginLogScope();
-        var answers = await questions.AskAsync(call, streams.QuestionsOf(receiver), CheckLimit, cancellationToken);
+        var answers = await questions.RecheckAsync(call, streams, receiver, CheckLimit, cancellationToken);
         streams.Apply(receiver, answers, askedAt);
         await NoteAsync(call, answers, cancellationToken);
     }

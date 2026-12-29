@@ -5,7 +5,7 @@ using static Portaqor.Threshold.RowPredicate;
 namespace Portaqor.Threshold;
 
 /// <summary>Decides about rows that exist: one that the caller names, one that a rule finds, and lists.</summary>
-internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, QueryPlanner planner, IDataverseConnection dataverse, IApplicationConnection application, ITableCatalog catalog)
+internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, QueryPlanner planner, IDataverseConnection dataverse, IApplicationConnection application, ITableCatalog catalog, AccessFacts facts)
 {
     /// <summary>Conditions that stay free for the filter of a handler.</summary>
     private const int ConditionsOfHandler = 100;
@@ -49,7 +49,14 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
                 continue;
             }
 
-            var row = access is RowAccess.Refused ? null : await dataverse.FindAsync(caller.Call, access, table.Name, id, ChangeChecks.ColumnsOf(data, table), cancellationToken);
+            // Writes, version comparisons, separate application joins and declared data always use the original checked read.
+            var row = access is RowAccess.Refused ? null
+                : access is RowAccess.Filtered filter and not RowAccess.Mapped { Beside: not EveryRow }
+                    && caller.ContactId.HasValue && caller.MaxAge > TimeSpan.Zero
+                    && data is { Target: TargetKind.Record, Named: Privilege.Read, Reads.Count: 0, Lookups.Count: 0, Links.Count: 0 }
+                    && request.Call.Definition is OperationDefinition { ReadOnly: true, IsFileAction: false, ExpectsVersion: null } or JobDefinition
+                ? await facts.Records.FindAsync(caller, data, table, filter, id, cancellationToken)
+                : await dataverse.FindAsync(caller.Call, access, table.Name, id, ChangeChecks.ColumnsOf(data, table), cancellationToken);
             if (row is null) continue;
             if (access is RowAccess.Mapped mapped && !await MayChangeAsync(caller, question, mapped, table, id, cancellationToken))
             {
@@ -201,8 +208,16 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
         {
             var (access, _) = await accesses.MakeAsync(caller, table.Name, RowWay.Application(group.First().Where), 0, 1, cancellationToken);
             if (access is not RowAccess.Application asked_) continue;
+            // Keep the full generated filter of the scope. For a simple read that requires the baseline,
+            // Dataverse can enforce the mapped user's rights as well. A mixed rule or a join may need
+            // application access. It never shares a grant with a query made as a different user.
+            var user = caller.ActsAsUser && caller.ContactId is { } contact && data.Required is Privilege.Read
+                && data.Rule.Contains<BaselineRule>() && !data.Rule.Contains<AnyRule>() && asked_.Where.CountLinks() == 0
+                ? MappedUserDirectory.Find(caller.Model!, contact, caller.Contact).User : null;
             foreach (var part in group.Select(entry => entry.Id).Chunk(500))
-                visible.UnionWith(await application.FindIdsAsync(caller.Environment, table.Name, AllOf(PathReader.In(table, part), asked_.Where), part.Length, caller.Purpose, cancellationToken) ?? []);
+                visible.UnionWith(caller.ContactId.HasValue && caller.MaxAge > TimeSpan.Zero
+                    ? await facts.Records.VisibleAsync(caller, data, table, asked_.Where, user, part, cancellationToken)
+                    : await application.FindIdsAsync(caller.Environment, table.Name, AllOf(PathReader.In(table, part), asked_.Where), part.Length, caller.Purpose, cancellationToken) ?? []);
         }
 
         // The rows that are missing now may be missing only because an evaluator could not ask.
