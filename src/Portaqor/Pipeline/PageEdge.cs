@@ -61,7 +61,7 @@ internal sealed partial class PageEdge(
             }
 
             journal.Refused(visit.Site, visit.Reference, refusal.Reason, refusal.Detail, http.Connection.RemoteIpAddress);
-            await ErrorMapper.WriteAsync(http.Response, refusal.Error, visit.Reference, http.RequestAborted);
+            await ErrorMapper.WriteAsync(http.Response, WithHint(visit, refusal.Error), visit.Reference, http.RequestAborted);
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested)
         {
@@ -275,8 +275,17 @@ internal sealed partial class PageEdge(
         journal.Completed(call, status, code, cause);
         // The page must not take half an answer for a whole one.
         if (http.Response.HasStarted) http.Abort();
-        else await ErrorMapper.WriteAsync(http.Response, error, call.Reference, http.RequestAborted);
+        else await ErrorMapper.WriteAsync(http.Response, WithHint(visit, error), call.Reference, http.RequestAborted);
     }
+
+    /// <summary>
+    /// Only the two refusals that an unknown name leads to, without and with a token. The text goes only to the page, because the name in it is that of
+    /// the caller.
+    /// </summary>
+    private static PageError WithHint(Visit visit, PageError error) =>
+        visit.Route.Hint is { } hint && visit.Definition is null && ((visit.Caller is null && error.Code is ErrorCode.SignIn) || (visit.Caller is not null && error.Code is ErrorCode.Denied))
+            ? error with { Title = hint(visit.Site!) }
+            : error;
 
     /// <summary>Says whose share of the room for waiting answers the answer of this request counts for.</summary>
     private static void Own(Visit visit, string holder, string originator, bool isPublic) => visit.Http.Features.Set(

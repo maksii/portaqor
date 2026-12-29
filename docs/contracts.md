@@ -1992,6 +1992,7 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 | --- | --- |
 | `upgrade [--service-role NAME]` | Creates or updates Portaqor's tables in a database that exists, and gives the named PostgreSQL role the rights that the service needs |
 | `check [--public-url URL]` | Checks settings, registrations, database and Dataverse, and lists open or public registrations and what [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off. Lines with `error:` and `warning:` say what is wrong. Only errors change the exit code. With the address that pages call, it also [checks the settings of the portals](guides/troubleshooting.md#check-the-settings-of-the-portal) |
+| `contract --out FILE` | Writes the names and types of the registrations [for TypeScript](#types-for-typescript) |
 | `contact export ID [--dataverse-environment NAME]` | Exports [contact data](guides/personal-data.md) as JSON, including temporary file metadata |
 | `contact erase ID [--dataverse-environment NAME]` | Cancels the jobs of a contact and erases the stored data |
 | `work list` | Lists unfinished work after a restore |
@@ -2003,6 +2004,21 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 Select Dataverse with `--dataverse-environment`. Commands reject `--environment` after the command name
 because the .NET host interprets it as its runtime environment. Run [`upgrade`](guides/upgrade.md)
 before starting a new version. An incompatible database prevents startup.
+
+### Types for TypeScript
+
+`contract --out contract.d.ts` writes one exported interface `Contract` with the operations, jobs, scopes, messages and shared states
+of the host, and the types that they use. It needs the settings of the host, but asks neither PostgreSQL nor Dataverse. The same registrations
+always give the same file, so keep it with the page and let a build [compare it](guides/browser-integration.md#check-a-page-against-its-host).
+
+- The types are those of the JSON. An input has `?` where a page may leave a field out, and `null` where the type allows it. Enums are their
+  names, and IDs, dates and times are `string`. A type that pages send and receive in different forms has two names, such as `Line` and `LineInput`.
+- Operations that return a file have the result `Blob`. The operations of [`Files`](#files) are in the file too.
+- A job without `StartableByPages` has the input `never`: a page can follow it, but not start it. Progress data is `unknown`, because no
+  registration names its type.
+- A type with a JSON converter of your own is `unknown`. Rules of data annotations, such as a length, are not in the types.
+- What [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off is left out. Registrations of all sites are in one file, also
+  those with `OnSites`.
 
 ### Health endpoints
 
@@ -2069,7 +2085,7 @@ Content-Type: application/json
 | Visitors | On `events` and `cancel` at most 4 KB |
 | Address | A query string is refused |
 | Origin | Use an origin configured for the site. Same-origin requests may omit `Origin`. Send no cookies. An incorrect origin or unknown site returns 403 |
-| Unknown names | 401 without a token, 403 with one |
+| Unknown names | 401 without a token, 403 with one, as for missing access. In .NET's `Development` the `title` of the answer says that no operation or job has this name, or why pages cannot use it |
 | Answers | `Cache-Control: no-store`. A page can read `Retry-After` and `Content-Disposition` |
 
 ### Repeated requests

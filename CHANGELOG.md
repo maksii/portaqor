@@ -90,6 +90,8 @@
   an implicit grant that is off, a client ID that is not registered and a content security policy that blocks the service.
 - Turn contact IDs into names with [`context.Contacts.DescribeAsync`](docs/contracts.md#names-of-contacts), for example for a list of viewers. Many
   contacts take one request, nothing is stored, and an erased contact is gone on each instance.
+- Check a page against its host: the command [`contract --out contract.d.ts`](docs/contracts.md#types-for-typescript) writes the names and types of all
+  registrations for TypeScript. In `Development` a call with an unknown name says so in place of looking like missing access.
 
 ### Fixed
 

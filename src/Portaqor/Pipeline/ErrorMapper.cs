@@ -12,9 +12,10 @@ namespace Portaqor.Pipeline;
 /// <remarks>
 /// <c>Fields</c>: Messages by field of the input or name of a header.<br/>
 /// <c>RetryAfter</c>: Null when the same request must not be sent again, or when nothing is known about it.<br/>
-/// <c>Failure</c>: What the handler adds for the page.
+/// <c>Failure</c>: What the handler adds for the page.<br/>
+/// <c>Title</c>: In place of the usual one, from <see cref="PageRoute.Hint"/>.
 /// </remarks>
-internal sealed record PageError(ErrorCode Code, IReadOnlyDictionary<string, string[]>? Fields = null, TimeSpan? RetryAfter = null, PageFailure? Failure = null)
+internal sealed record PageError(ErrorCode Code, IReadOnlyDictionary<string, string[]>? Fields = null, TimeSpan? RetryAfter = null, PageFailure? Failure = null, string? Title = null)
 {
     public static PageError Invalid(string field, string message) => new(ErrorCode.Invalid, new Dictionary<string, string[]> { [field] = [message] });
 }
@@ -67,7 +68,7 @@ internal static class ErrorMapper
         if (response.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = null;
         if (error.RetryAfter is { } pause)
             response.Headers.RetryAfter = Math.Max(1, (long)Math.Ceiling(pause.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
-        return WriteAsync(response, status, code, title, reference, error.Fields, "application/problem+json", cancellationToken, error.Failure);
+        return WriteAsync(response, status, code, error.Title ?? title, reference, error.Fields, "application/problem+json", cancellationToken, error.Failure);
     }
 
     /// <summary>
