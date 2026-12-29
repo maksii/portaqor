@@ -72,7 +72,8 @@ internal sealed class ExclusiveLocks(IDatabase database, WorkUnits units, Single
         var id = Guid.CreateVersion7();
         var since = time.GetTimestamp();
         var pause = FirstPause;
-        for (var hasWaited = false; ; hasWaited = true)
+        var hasWaited = false;
+        while (true)
         {
             var isTaken = false;
             var work = units.Begin();
@@ -106,6 +107,7 @@ internal sealed class ExclusiveLocks(IDatabase database, WorkUnits units, Single
 
             if (operation.Exclusive!.WhenBusy is not WhenBusy.Queue || time.GetElapsedTime(since) + pause > operation.TimeLimit / 2) throw IsBusy(operation);
             await Task.Delay(pause, time, cancellationToken);
+            hasWaited = true;
             pause = pause * 2 < LongestPause ? pause * 2 : LongestPause;
         }
     }

@@ -338,6 +338,19 @@ public sealed class OperationStart<TInput, TResult> where TInput : class
     }
 }
 
+/// <summary>What a new start of a job with the same OneAtATime key can do.</summary>
+public enum WhenRunning
+{
+    /// <summary>Return the existing job to a caller who may watch it. Ignore any new input and file.</summary>
+    Reuse,
+
+    /// <summary>Return the existing job only if its version, typed input, uploaded file name and content match.</summary>
+    RefuseDifferentInput,
+
+    /// <summary>Refuse every new start with this key until the job ends.</summary>
+    Refuse,
+}
+
 /// <summary>What <c>Exclusive</c> does with work whose key is taken.</summary>
 public enum WhenBusy
 {
@@ -628,7 +641,8 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
 
     /// <summary>
     /// Only one unfinished job for each key, for one site and over all instances: <c>.OneAtATime(input => input.OrderId)</c>. A further start gets the
-    /// job that exists when its caller may watch it, else <see cref="ErrorCode.Conflict"/> without its ID. A new one can start when it has ended.
+    /// job that exists when its caller may watch it, else <see cref="ErrorCode.Conflict"/> without its ID. The new input and file are discarded
+    /// on reuse. A new job can start when the first ends.
     /// </summary>
     /// <param name="key">
     /// At most 200 characters, compared exactly. Null or empty does not limit this start. Only a hash of it is stored. It must depend on the input alone.
@@ -645,6 +659,27 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     {
         ArgumentNullException.ThrowIfNull(key);
         return OneAtATime(input => key(input).ToString("D"));
+    }
+
+    /// <summary>
+    /// Choose how to handle another start with the same key. Refusal gives <see cref="ErrorCode.Conflict"/> without the job ID.
+    /// A caller must still pass Watch to reuse an unfinished job. A retry of the original request key still gets its original answer.
+    /// </summary>
+    /// <param name="key">The key of the job. A null or empty string leaves a start unrestricted.</param>
+    /// <param name="whenRunning">Use Refuse to avoid disclosing whether the input or file matched.</param>
+    public JobBuilder<TContext, TInput, TResult> OneAtATime(Func<TInput, string?> key, WhenRunning whenRunning)
+    {
+        if (!Enum.IsDefined(whenRunning)) throw new ArgumentOutOfRangeException(nameof(whenRunning));
+        OneAtATime(key);
+        Draft.WhenRunning = whenRunning;
+        return this;
+    }
+
+    /// <inheritdoc cref="OneAtATime(Func{TInput,string},WhenRunning)"/>
+    public JobBuilder<TContext, TInput, TResult> OneAtATime(Func<TInput, Guid> key, WhenRunning whenRunning)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return OneAtATime(input => key(input).ToString("D"), whenRunning);
     }
 
     /// <summary>

@@ -70,7 +70,7 @@ internal sealed class MemoryCallServices(IServiceProvider services, CallDouble s
 internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
 {
     /// <summary>The latest start for each key of <c>OneAtATime</c> in work that is not stored yet.</summary>
-    private readonly Dictionary<string, (MemoryWork Work, JobDouble Job)> _single = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (MemoryWork Work, JobDouble Job)> _single = [];
 
     /// <summary>The locks of jobs in work that is not stored yet. Two jobs of one unit of work cannot both have the same one.</summary>
     private readonly HashSet<(MemoryWork Work, string Key)> _locks = [];
@@ -112,23 +112,11 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
         ArgumentNullException.ThrowIfNull(input);
         call.Effects.ThrowIfReadOnly("start of a job");
         await call.Gate.PassAsync(cancellationToken);
-        if (!engine.Registrations.Jobs.TryGetValue(name, out var definition) || !definition.Sites.Contains(call.Site))
-            throw new InvalidOperationException($"There is no job '{name}' on the site {call.Site.Name}.");
-        if (definition.File is null != file is null)
-            throw new InvalidOperationException(definition.File is null ? $"{definition.Label} does not register AcceptsFile." : $"{definition.Label} needs a file.");
-        definition.Input.Validate(input, call.Services);
-        if (call.IsPublic && definition.Public is null) throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} is not public.");
+        var definition = Definition(name, input, file);
         var key = definition.SingleKeyOf(input) is { } single ? $"{definition.Name}/{Convert.ToHexStringLower(single)}" : null;
-        if (key is not null)
-        {
-            var work = engine.Stage.Current;
-            lock (_single)
-            {
-                if (work is not null && _single.TryGetValue(key, out var started) && started.Work == work) return started.Job.Id;
-            }
-
-            if (engine.ActiveJob(key) is { } existing) return existing.Id;
-        }
+        PageFile? copy = null;
+        if (key is not null && file is not null && definition.WhenRunning == WhenRunning.RefuseDifferentInput) copy = await CopyAsync(file, cancellationToken);
+        if (key is not null && Existing(key) is { } existing) return existing.Reuse(input, copy).Id;
 
         var isRefused = definition.Exclusive?.WhenBusy is WhenBusy.Refuse;
         var held = MemoryLocks.KeyOf(definition, input);
@@ -137,15 +125,44 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
         var setup = new CallDouble
         {
             Originator = call.Originator, Roles = call.Authorization.Roles, Information = call.Information,
-            File = file is null ? null : await CopyAsync(file, cancellationToken),
+            File = copy ?? (file is null ? null : await CopyAsync(file, cancellationToken)),
         };
         var job = new JobDouble(engine, definition, definition.Input.Write(input), setup) { SingleKey = key, LockKey = held };
-        if (key is not null && engine.Stage.Current is { } current)
+        if (key is null) return Stage(job, definition, isRefused ? held : null);
+        lock (_single)
         {
-            lock (_single) _single[key] = (current, job);
+            // Another start in this work may have completed while the file was copied.
+            if (Existing(key) is { } other) return other.Reuse(input, setup.File).Id;
+            var id = Stage(job, definition, isRefused ? held : null);
+            if (engine.Stage.Current is { } current) _single[key] = (current, job);
+            return id;
+        }
+    }
+
+    private JobDefinition Definition(string name, object input, IncomingFile? file)
+    {
+        if (!engine.Registrations.Jobs.TryGetValue(name, out var definition) || !definition.Sites.Contains(call.Site))
+            throw new InvalidOperationException($"There is no job '{name}' on the site {call.Site.Name}.");
+        if (definition.File is null != file is null)
+            throw new InvalidOperationException(definition.File is null ? $"{definition.Label} does not register AcceptsFile." : $"{definition.Label} needs a file.");
+        definition.Input.Validate(input, call.Services);
+        if (call.IsPublic && definition.Public is null) throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} is not public.");
+        return definition;
+    }
+
+    private JobDouble? Existing(string key)
+    {
+        lock (_single)
+        {
+            if (_single.TryGetValue(key, out var started) && started.Work == engine.Stage.Current) return started.Job;
         }
 
-        if (!isRefused || held is null)
+        return engine.ActiveJob(key);
+    }
+
+    private Guid Stage(JobDouble job, JobDefinition definition, string? held)
+    {
+        if (held is null)
         {
             engine.Stage.Add(() => engine.Add(job));
             return job.Id;

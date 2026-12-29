@@ -222,7 +222,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
         using var scope = Scopes.CreateScope();
         var value = definition.Input.Read(Json(input), scope.ServiceProvider);
         var key = definition.SingleKeyOf(value) is { } single ? $"{definition.Name}/{Convert.ToHexStringLower(single)}" : null;
-        if (key is not null && ActiveJob(key) is { } existing) return existing;
+        if (key is not null && ActiveJob(key) is { } existing) return existing.Reuse(value, setup.File);
         var held = MemoryLocks.KeyOf(definition, value);
         var started = new JobDouble(this, definition, definition.Input.Write(value), setup) { SingleKey = key, LockKey = held };
         if (held is not null && definition.Exclusive!.WhenBusy is WhenBusy.Refuse) Locks.Take(definition, held, started.Id);

@@ -25,7 +25,7 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
     {
         var (safeName, type) = Identify(rule, name);
         var stored = await StoreAsync(call, rule, safeName, type, content, Scanner(call, rule), cancellationToken);
-        return new StoredFile(stored.Id, stored.Name, stored.Hash);
+        return new StoredFile(stored.Id, stored.Name, stored.Hash, stored.Size);
     }
 
     public async Task<StoredFile> CopyAsync(CallState call, FileRule rule, IncomingFile file, CancellationToken cancellationToken)

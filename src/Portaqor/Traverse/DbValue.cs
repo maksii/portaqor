@@ -16,6 +16,8 @@ internal static class DbValue
 
     public static NpgsqlParameter Of(int? value) => Create(value, NpgsqlDbType.Integer);
 
+    public static NpgsqlParameter Of(long? value) => Create(value, NpgsqlDbType.Bigint);
+
     public static NpgsqlParameter Of(double value) => new NpgsqlParameter<double> { TypedValue = value };
 
     public static NpgsqlParameter Of(bool value) => new NpgsqlParameter<bool> { TypedValue = value };
@@ -31,18 +33,17 @@ internal static class DbValue
     /// <summary>UTF-8 JSON without U+0000.</summary>
     public static NpgsqlParameter Json(byte[]? value) => Create(value, NpgsqlDbType.Jsonb);
 
-    public static NpgsqlParameter Of(IEnumerable<Guid> values) => Create(values.ToArray(), NpgsqlDbType.Array | NpgsqlDbType.Uuid);
+    public static NpgsqlParameter Of(IEnumerable<Guid> values) => new NpgsqlParameter<Guid[]> { TypedValue = values.ToArray() };
 
-    public static NpgsqlParameter Of(IEnumerable<string> values) => Create(values.ToArray(), NpgsqlDbType.Array | NpgsqlDbType.Text);
+    public static NpgsqlParameter Of(IEnumerable<string> values) => new NpgsqlParameter<string[]> { TypedValue = values.ToArray() };
 
-    public static NpgsqlParameter Of(IEnumerable<int> values) => Create(values.ToArray(), NpgsqlDbType.Array | NpgsqlDbType.Integer);
+    public static NpgsqlParameter Of(IEnumerable<int> values) => new NpgsqlParameter<int[]> { TypedValue = values.ToArray() };
 
-    public static NpgsqlParameter Of(IEnumerable<TimeSpan> values) => Create(values.ToArray(), NpgsqlDbType.Array | NpgsqlDbType.Interval);
+    public static NpgsqlParameter Of(IEnumerable<TimeSpan> values) => new NpgsqlParameter<TimeSpan[]> { TypedValue = values.ToArray() };
 
-    public static NpgsqlParameter Of(IEnumerable<DateTimeOffset?> values) =>
-        Create(values.Select(value => value?.ToUniversalTime()).ToArray(), NpgsqlDbType.Array | NpgsqlDbType.TimestampTz);
+    public static NpgsqlParameter Of(IEnumerable<DateTimeOffset?> values) => new NpgsqlParameter<DateTimeOffset?[]> { TypedValue = values.ToArray() };
 
-    public static NpgsqlParameter Bytes(IEnumerable<byte[]?> values) => Create(values.ToArray(), NpgsqlDbType.Array | NpgsqlDbType.Bytea);
+    public static NpgsqlParameter Bytes(IEnumerable<byte[]?> values) => new NpgsqlParameter<byte[]?[]> { TypedValue = values.ToArray() };
 
     private static NpgsqlParameter Create(object? value, NpgsqlDbType type) => new() { Value = value ?? DBNull.Value, NpgsqlDbType = type };
 }

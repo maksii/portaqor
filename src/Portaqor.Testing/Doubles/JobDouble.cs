@@ -25,8 +25,8 @@ public sealed class JobDouble
     private readonly byte[] _input;
     private readonly JobDouble? _ends;
     private readonly List<StoredInput> _inputs = [];
-    private readonly Dictionary<string, (byte[] Json, DateTimeOffset At)> _steps = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _loseAfter = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (byte[] Json, DateTimeOffset At)> _steps = [];
+    private readonly HashSet<string> _loseAfter = [];
     private readonly List<StoredProgress> _progress = [];
     private MemoryRun? _run;
     private Wait? _wait;
@@ -40,6 +40,17 @@ public sealed class JobDouble
         CreatedAt = engine.Now;
         HasFile = call.File is not null && ends is null;
     }
+
+    internal JobDouble Reuse(object input, PageFile? file)
+    {
+        if (_definition.WhenRunning == WhenRunning.Reuse) return this;
+        if (_definition.WhenRunning == WhenRunning.Refuse || !JobStart.SameInput(_input, _definition.Input.Write(input)) || !SameFile(Call.File, file))
+            throw new PortaqorException(ErrorCode.Conflict, $"{_definition.Label} runs already for this key of OneAtATime.");
+        return this;
+    }
+
+    private static bool SameFile(PageFile? first, PageFile? next) => first is null ? next is null :
+        next is not null && first.Name == next.Name && first.Content.AsSpan().SequenceEqual(next.Content);
 
     /// <summary>What the handler gets. Change it between two runs, for example to give a record to a job that a handler has started.</summary>
     public CallDouble Call { get; set; }
@@ -456,8 +467,7 @@ public sealed class JobDouble
         }
         else if (run.IsSuspended)
         {
-            if (_cancelRequested) End(JobState.Cancelled, null, null);
-            else lock (_lock) State = _wait?.Input is null ? JobState.Queued : JobState.Waiting;
+            FinishWait();
         }
         else if (_cancelRequested) End(JobState.Cancelled, null, null);
         else if (error is null)
@@ -466,31 +476,39 @@ public sealed class JobDouble
             ItemFailures = _definition.FailureDisclosure == FailureDisclosure.Full ? run.Failures : [];
             End(run.Failures.Count == 0 ? JobState.Succeeded : JobState.PartlySucceeded, null, null);
         }
-        else
+        else FinishError(error);
+    }
+
+    private void FinishWait()
+    {
+        if (_cancelRequested) End(JobState.Cancelled, null, null);
+        else lock (_lock) State = _wait?.Input is null ? JobState.Queued : JobState.Waiting;
+    }
+
+    private void FinishError(Exception error)
+    {
+        Error = error;
+        var reason = PageFailure.Of(error, _definition.FailureDisclosure)?.Reason;
+        switch (error)
         {
-            Error = error;
-            var reason = PageFailure.Of(error, _definition.FailureDisclosure)?.Reason;
-            switch (error)
-            {
-                case PermanentJobException permanent:
-                    End(JobState.Failed, permanent.Code ?? "failed", reason);
-                    break;
-                case PortaqorException { Code: ErrorCode.Invalid }:
-                    End(JobState.Failed, "invalid", reason);
-                    break;
-                case PortaqorException { Code: ErrorCode.Denied }:
-                    End(JobState.Denied, "denied", reason);
-                    break;
-                case PortaqorException { Code: ErrorCode.Unavailable }:
-                    State = JobState.Queued;
-                    break;
-                case PortaqorException known:
-                    Fail(ErrorCodes.Text(known.Code), reason);
-                    break;
-                default:
-                    Fail("failed", reason);
-                    break;
-            }
+            case PermanentJobException permanent:
+                End(JobState.Failed, permanent.Code ?? "failed", reason);
+                break;
+            case PortaqorException { Code: ErrorCode.Invalid }:
+                End(JobState.Failed, "invalid", reason);
+                break;
+            case PortaqorException { Code: ErrorCode.Denied }:
+                End(JobState.Denied, "denied", reason);
+                break;
+            case PortaqorException { Code: ErrorCode.Unavailable }:
+                State = JobState.Queued;
+                break;
+            case PortaqorException known:
+                Fail(ErrorCodes.Text(known.Code), reason);
+                break;
+            default:
+                Fail("failed", reason);
+                break;
         }
     }
 

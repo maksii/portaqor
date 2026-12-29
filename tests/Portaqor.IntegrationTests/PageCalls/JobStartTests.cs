@@ -71,6 +71,14 @@ public sealed class JobStartTests(PostgresFixture postgres)
         p.Job<Input, None>("public.short").WithoutRecord("test").Allow(Rule.Custom<AllowAll>()).StartableByPages().AcceptsFile(1, ".txt")
             .Public(new PublicLimits(4, 1, 1000, 1000), input => input.Text).Handle(RunAsync);
         p.Job<Input, None>("order.export").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Watch(Rule.SignedIn()).OneAtATime(input => input.Text).Handle(RunAsync);
+        p.Operation<Input, Guid>("relay").WithoutRecord("test").Allow(Rule.SignedIn()).AcceptsFile(1, ".txt")
+            .Handle((context, input, token) => context.Jobs.StartAsync("strict.import", input, context.File, token));
+        p.Job<Input, None>("strict.import").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().AcceptsFile(1, ".txt")
+            .Watch(Rule.SignedIn()).OneAtATime(input => input.Text, WhenRunning.RefuseDifferentInput).Handle(RunAsync);
+        p.Job<Input, None>("strict.export").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages()
+            .Watch(Rule.SignedIn()).OneAtATime(input => input.Text, WhenRunning.RefuseDifferentInput).Handle(RunAsync);
+        p.Job<Input, None>("once").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages()
+            .Watch(Rule.SignedIn()).OneAtATime(input => input.Text, WhenRunning.Refuse).Handle(RunAsync);
         p.Job<Input, None>("order.import").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().AcceptsFile(1, ".txt").OneAtATime(input => input.Text).Handle(RunAsync);
         p.Job<Input, None>("public.single").WithoutRecord("test").Allow(Rule.Custom<AllowAll>()).StartableByPages()
             .Public(new PublicLimits(4, 10, 1000, 1000), input => input.Text).OneAtATime(input => input.Text).Handle(RunAsync);
@@ -154,6 +162,56 @@ public sealed class JobStartTests(PostgresFixture postgres)
             Assert.Equal((200, "queued"), (job.Status, job.Json.GetProperty("state").GetString()));
             Assert.Equal("403 denied", (await PageAnswer.ReadAsync(await ben.GetAsync(address, Token))).Outcome);
         }
+    }
+
+    [Fact]
+    public async Task Duplicate_uploads_can_require_the_same_input_filename_and_content_across_instances()
+    {
+        await using var world = await StartAsync(instances: 2);
+        var key = NewKey();
+        var input = new Input("order", "a");
+        var first = await world.StartJobAsync(Ada, "strict.import", input, file: ("a.txt", "hello"u8.ToArray()));
+        Assert.Equal(202, first.Status);
+        var id = first.Json.GetProperty("id").GetGuid();
+        var same = await world.StartJobAsync(Ben, "strict.import", input, key, file: ("a.txt", "hello"u8.ToArray()), on: world.Second);
+        Assert.Equal((200, id), (same.Status, same.Json.GetProperty("id").GetGuid()));
+        Assert.True(same.Json.GetProperty("existing").GetBoolean());
+        foreach (var (selection, name, text) in new[] { ("b", "a.txt", "hello"), ("a", "b.txt", "hello"), ("a", "a.txt", "world"), ("a", "a.txt", "hi") })
+        {
+            var refused = await world.StartJobAsync(Ben, "strict.import", new Input("order", selection), file: (name, Encoding.UTF8.GetBytes(text)), on: world.Second);
+            Assert.Equal("409 conflict", refused.Outcome);
+            Assert.DoesNotContain($"{id}", refused.Text, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var relayed = await world.RunAsync(Ben, "relay", input, file: ("a.txt", "hello"u8.ToArray()));
+        Assert.Equal((200, id), (relayed.Status, relayed.Json.GetGuid()));
+        Assert.Equal("409 conflict", (await world.RunAsync(Ben, "relay", input, file: ("a.txt", "world"u8.ToArray()))).Outcome);
+        Assert.Equal((1L, 1L), (await CountAsync(world, "job"), await CountAsync(world, "temporary_file")));
+        await world.QueryAsync<Guid>("UPDATE portaqor.job SET state = 'failed', finished_at = now() RETURNING id");
+        Assert.Equal(202, (await world.StartJobAsync(Ada, "strict.import", input, file: ("b.txt", "world"u8.ToArray()))).Status);
+        Assert.Equal(same.Text, (await world.StartJobAsync(Ben, "strict.import", input, key, file: ("a.txt", "hello"u8.ToArray()))).Text);
+    }
+
+    [Fact]
+    public async Task Duplicate_starts_racing_with_another_selection_conflict_and_request_replay_still_works()
+    {
+        await using var world = await StartAsync(instances: 2);
+        var first = new Input("order", "a");
+        var second = new Input("order", "b");
+        var answers = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => world.StartJobAsync(i % 2 == 0 ? Ada : Ben, "strict.export",
+            i % 2 == 0 ? first : second, on: i % 4 < 2 ? world.First : world.Second)));
+        Assert.Single(answers, answer => answer.Status == 202);
+        Assert.Equal(3, answers.Count(answer => answer.Status == 200));
+        Assert.Equal(4, answers.Count(answer => answer.Outcome == "409 conflict"));
+        Assert.Equal(1L, await CountAsync(world, "job"));
+
+        var key = NewKey();
+        var accepted = await world.StartJobAsync(Ada, "once", first, key);
+        Assert.Equal(202, accepted.Status);
+        Assert.Equal("409 conflict", (await world.StartJobAsync(Ada, "once", first)).Outcome);
+        Assert.Equal(accepted.Text, (await world.StartJobAsync(Ada, "once", first, key)).Text);
+        Assert.Equal(202, (await world.StartJobAsync(Ada, "once", new Input(""))).Status);
+        Assert.Equal(202, (await world.StartJobAsync(Ada, "once", new Input(""))).Status);
     }
 
     [Fact]

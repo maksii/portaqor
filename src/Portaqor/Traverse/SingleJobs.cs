@@ -204,7 +204,8 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
 
     private async Task<List<(Guid Id, bool IsChecked)>> SaveAsync(List<(Guid Id, byte[]? Key)> jobs, CancellationToken cancellationToken)
     {
-        for (var attempt = 1; ; attempt++)
+        var attempt = 1;
+        while (true)
         {
             try
             {
@@ -214,6 +215,7 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
             catch (Exception exception) when (DatabaseErrors.IsSecondJob(exception) && attempt < 5)
             {
                 // Another start got one of these keys at the same moment. Now the statement sees that job.
+                attempt++;
             }
         }
     }

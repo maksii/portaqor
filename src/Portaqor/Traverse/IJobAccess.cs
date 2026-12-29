@@ -34,9 +34,9 @@ internal interface IJobAccess
 
     /// <summary>
     /// The unfinished job of the site of the call that has this key of <c>OneAtATime</c>, or null. Its ID may leave Portaqor only when
-    /// <c>MayWatch</c> is true.
+    /// <c>MayReuse</c> is true, after the watch rule and the duplicate start policy both pass.
     /// </summary>
-    Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, Definitions.JobDefinition job, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken);
+    Task<(Guid Id, bool MayReuse)?> FindSingleAsync(CallState call, JobStart start, Portaqor.Files.StoredFile? file, TimeSpan maxAge, CancellationToken cancellationToken);
 
     /// <summary>
     /// The same for the topics of a stream, with as few queries as possible. Never throws for a refusal or an outage.

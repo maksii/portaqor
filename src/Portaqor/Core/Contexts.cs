@@ -384,8 +384,9 @@ public class JobContext : WorkContext
         string input, TimeSpan deadline, string key, CancellationToken cancellationToken) where TValue : class => Call.Run.TryWaitForAsync<TValue>(input, deadline, Key(key), cancellationToken);
 
     /// <summary>
-    /// Goes on later. The worker is released, so nothing after this line runs now: the job is queued, and the handler starts again from the top
-    /// when the time is over. Work before it belongs in steps.
+    /// Schedule a longer pause outside <c>StepAsync</c> only. Each pause ends the attempt, adds timeline rows and releases the worker.
+    /// The next attempt starts the handler from the top. Put earlier work in steps. Allow about five seconds as a practical minimum,
+    /// even for a shorter delay. Use <c>PollAsync</c> to check status in another system.
     /// </summary>
     /// <remarks>
     /// Delays are told apart by their order, so call them in the same order in every attempt, or give each one a key. Portaqor stops the
@@ -398,7 +399,11 @@ public class JobContext : WorkContext
     /// <param name="cancellationToken">Ends with the attempt.</param>
     public virtual Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => Call.Run.DelayAsync(delay, null, cancellationToken);
 
-    /// <summary>As <see cref="DelayAsync(TimeSpan, CancellationToken)"/>, for delays in another order in another attempt.</summary>
+    /// <summary>
+    /// As <see cref="DelayAsync(TimeSpan, CancellationToken)"/>, with a key. Call outside <c>StepAsync</c> only.
+    /// Each pause ends the attempt and adds timeline rows. The next attempt starts from the top. Allow about five seconds
+    /// as a practical minimum. Use <c>PollAsync</c> to check status in another system.
+    /// </summary>
     /// <param name="delay">Time from the first attempt that comes here.</param>
     /// <param name="key">
     /// Names this delay, for example <c>phase-2</c>. The same key is the same delay in every attempt, whatever came before it.

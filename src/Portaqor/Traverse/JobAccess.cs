@@ -47,8 +47,10 @@ internal sealed partial class JobAccess(
         return View(job, site, rules) with { CanCancel = action is JobAction.Watch ? await question.MayCancelAsync(job, site, definition) : null };
     }
 
-    public async Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, JobDefinition definition, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken)
+    public async Task<(Guid Id, bool MayReuse)?> FindSingleAsync(CallState call, JobStart start, Files.StoredFile? file, TimeSpan maxAge, CancellationToken cancellationToken)
     {
+        if (start.SingleKey is not { } key) return null;
+        var definition = start.Job!;
         var isAdopted = false;
         while (true)
         {
@@ -71,17 +73,31 @@ internal sealed partial class JobAccess(
                 continue;
             }
 
-            // The same scope, originator and watch checks as a read, without the state payload or the separate cancellation decision.
-            if (Find(call, stored) is not var (job, site, known)) return (stored.Id, false);
-            try
-            {
-                var question = new Question(this, call, maxAge, cancellationToken);
-                return (job.Id, await question.AllowsAsync(job, site, known, known.Watch));
-            }
-            catch (PortaqorException exception) when (exception.Code is ErrorCode.Denied)
-            {
-                return (job.Id, false);
-            }
+            return (stored.Id, await MayReuseAsync(call, stored, start, file, maxAge, cancellationToken));
+        }
+    }
+
+    private async Task<bool> MayReuseAsync(CallState call, StoredJob stored, JobStart start, Files.StoredFile? file, TimeSpan maxAge, CancellationToken cancellationToken)
+    {
+        // No ID or match information leaves before the same checks as a read.
+        if (Find(call, stored) is not var (job, site, known) || known.WhenRunning == WhenRunning.Refuse) return false;
+        try
+        {
+            var question = new Question(this, call, maxAge, cancellationToken);
+            if (!await question.AllowsAsync(job, site, known, known.Watch)) return false;
+        }
+        catch (PortaqorException exception) when (exception.Code is ErrorCode.Denied)
+        {
+            return false;
+        }
+
+        if (known.WhenRunning == WhenRunning.Reuse) return true;
+        if (job.Version != start.Version) return false;
+        using (call.Timings.Measure(CallPart.Database))
+        {
+            return await _database.QueryAsync(StoredJob.SameInput,
+                [DbValue.Of(job.Id), DbValue.Json(start.Input), DbValue.Of(file?.Name), DbValue.Bytes(file?.Hash), DbValue.Of(file?.Size)],
+                reader => reader.GetBoolean(0), cancellationToken) is [true];
         }
     }
 

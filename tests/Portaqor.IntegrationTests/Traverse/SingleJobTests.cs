@@ -122,6 +122,57 @@ public sealed class SingleJobTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Duplicate_start_after_a_refused_lock_never_returns_the_id_of_an_unstored_job()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn())
+            .OneAtATime(input => input.Text, WhenRunning.RefuseDifferentInput).Exclusive("order", _ => "all")
+            .Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        var instance = lab.Add();
+        var call = instance.Call(Ada);
+        var work = instance.Units.Begin();
+        var id = await call.InUnitOfWorkAsync(work, async () =>
+        {
+            var started = await call.Jobs.StartAsync("export", new Note("first"), JobLab.Token);
+            for (var attempt = 0; attempt < 2; attempt++)
+                Assert.Equal(ErrorCode.Conflict, await CodeAsync(() => call.Jobs.StartAsync("export", new Note("other"), JobLab.Token)));
+            return started;
+        });
+        await work.CommitAsync(JobLab.Token);
+        Assert.Equal([$"{id}"], await lab.ListAsync("SELECT id FROM portaqor.job"));
+    }
+
+    [Theory]
+    [InlineData(WhenRunning.Refuse)]
+    [InlineData(WhenRunning.RefuseDifferentInput)]
+    public async Task Duplicate_handler_starts_check_pending_and_committed_input(WhenRunning policy)
+    {
+        var order = Guid.NewGuid();
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Watch(Rule.SignedIn()).OneAtATime(_ => order, policy).Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        var instance = lab.Add();
+        var call = instance.Call(Ada);
+        var work = instance.Units.Begin();
+        var first = new Note("first");
+        var id = await call.InUnitOfWorkAsync(work, async () =>
+        {
+            var started = await call.Jobs.StartAsync("export", first, JobLab.Token);
+            await CheckAsync(call.Jobs, started);
+            return started;
+        });
+        await work.CommitAsync(JobLab.Token);
+        await CheckAsync(instance.Call(Ben).Jobs, id);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET job_version = 2 WHERE id = $1", id);
+        Assert.Equal(ErrorCode.Conflict, await CodeAsync(() => instance.Call(Ada).Jobs.StartAsync("export", first, JobLab.Token)));
+
+        async Task CheckAsync(IJobs jobs, Guid expected)
+        {
+            Assert.Equal(ErrorCode.Conflict, await CodeAsync(() => jobs.StartAsync("export", new Note("other"), JobLab.Token)));
+            if (policy == WhenRunning.Refuse) Assert.Equal(ErrorCode.Conflict, await CodeAsync(() => jobs.StartAsync("export", first, JobLab.Token)));
+            else Assert.Equal(expected, await jobs.StartAsync("export", first, JobLab.Token));
+        }
+    }
+
+    [Fact]
     public async Task Two_starts_in_one_unit_of_work_are_one_job_and_a_race_of_two_units_ends_with_a_conflict()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p => Export(p, Task.CompletedTask));
