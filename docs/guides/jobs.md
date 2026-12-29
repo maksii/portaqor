@@ -215,6 +215,55 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 
 See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays and failures.
 
+## Work with systems that know no request keys
+
+A step that is interrupted runs again. That is safe when the other system recognizes `step.IdempotencyKey`. When it does not, use `StartOnceAsync`,
+and ask for the result with `PollAsync`:
+
+```csharp
+p.Service("carrier", ServiceSignIn.ApiKey("x-api-key"));
+p.Job<ShipOrder, Shipment>("order.ship")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .StartableByPages()
+    .Handle(async (context, input, cancel) =>
+    {
+        var carrier = context.Service("carrier");
+        var number = await context.StartOnceAsync(
+            "ship",
+            start: async (_, stop) =>
+            {
+                using var answer = await carrier.PostAsJsonAsync("shipments", new { order = input.OrderId }, stop);
+                answer.EnsureSuccessStatusCode();
+                return (await answer.Content.ReadFromJsonAsync<Shipment>(stop))!.Number;
+            },
+            confirm: async (_, stop) => (await carrier.GetFromJsonAsync<Shipment[]>($"shipments?order={input.OrderId}", stop))!.FirstOrDefault()?.Number,
+            confirmFor: TimeSpan.FromSeconds(30), cancel);
+
+        var sent = await context.PollAsync(
+            "sent",
+            async stop => (await carrier.GetFromJsonAsync<Shipment>($"shipments/{number}", stop))! is { IsSent: true } done ? done : null,
+            every: Backoff.From(TimeSpan.FromSeconds(1), max: TimeSpan.FromMinutes(1)), deadline: TimeSpan.FromHours(2), cancel);
+        return sent ?? new Shipment(number, false);
+    });
+
+public sealed record ShipOrder(Guid OrderId);
+public sealed record Shipment(string Number, bool IsSent);
+```
+
+`StartOnceAsync` stores that it starts before `start` runs. After a lost answer or a lost worker no attempt starts the work again: `confirm` looks for
+it, at least once and until `confirmFor` has passed since the start. What it finds is the result of the step. When it finds nothing, the job fails with
+the code `outcome_unknown` and is not repeated. [Retry](#retry-or-submit-again) then only looks again, and a fresh job starts the work anew.
+
+- Do one thing in `start`. It runs again only after a failure before anything was sent. Portaqor knows that for `context.Service` and Dataverse, for
+  example when no connection was possible. Say it yourself with `NothingHappened` of `PortaqorException`, for example after an answer such as "too busy".
+- When `start` throws `PermanentJobException`, or `PortaqorException` with `Invalid` or `Denied`, your code has understood the answer and the job ends.
+- For a row in Dataverse choose [its ID](../contracts.md#choose-the-id-of-a-new-row) instead.
+
+`PollAsync` returns null at the deadline, which counts from the first question, also over failures and restarts. Between two questions that are 10 or
+more seconds apart, and after half a minute of shorter pauses, the job gives its worker back and the handler runs again from the top. `Unavailable`
+counts as no answer yet. A cancellation ends the wait at once.
+
 ## Clean up after the end
 
 A job can end while none of its code runs: its worker is lost for good, somebody cancels it while it waits, its input comes too late, or the
@@ -253,7 +302,8 @@ public sealed class ReleaseCopy : IJobEndHandler<CopyOrder>
 
 - It is queued together with the end and runs as a job of its own, `ended:order.copy` on the staff page, with up to 10 attempts. Like every job
   it can run again after an interruption, so put changes into steps.
-- `Outcome`, `Code` and `Reason` say how the job ended, and `TryGetStep` reads the steps that it had finished.
+- `Outcome`, `Code` and `Reason` say how the job ended, and `TryGetStep` reads the steps that it had finished. `MayHaveStarted` is true for a step of
+  `StartOnceAsync` whose work may exist in the other system.
 - It works for the application, because the contact can have lost the access. Use `AsApplication` for Dataverse.
 - A job that goes on elsewhere, for example after a shutdown, has not ended. Inside a handler `context.StopReason` tells the difference: undo
   something only after `JobStop.Cancelled`.

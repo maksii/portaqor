@@ -31,6 +31,9 @@
 - Let a job [go on without an answer](docs/contracts.md#waiting-for-input) with `TryWaitForAsync`, which returns null at the
   deadline, or continue later with `DelayAsync`. Neither holds a worker or repeats finished steps.
 - Give a wait a [key](docs/contracts.md#waiting-for-input) when a job can skip an earlier one, so it never takes the old answer.
+- Start work in a system without request keys at most once with [`StartOnceAsync`](docs/guides/jobs.md#work-with-systems-that-know-no-request-keys):
+  after a lost answer or worker the job only looks for the work, and otherwise ends with `outcome_unknown`. `PollAsync` asks another system until it
+  answers, with a deadline that a restart does not move and without holding a worker during long pauses.
 - Clean up after a job however it ends, also after a lost worker, a cancellation or a missed deadline, with
   [`OnEnded`](docs/guides/jobs.md#clean-up-after-the-end). `NotifyStarter` tells the contact who started it, and `context.StopReason` tells a
   running handler whether the job goes on.

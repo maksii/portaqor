@@ -181,9 +181,10 @@ internal sealed partial class DataverseClient : IDisposable
                 if (problem.RetryAfter is null) await Task.Delay(wait, _time, cancellationToken);
             }
         }
-        catch when (request.Effect is not null && !mayBeDone)
+        catch (Exception exception) when (request.Effect is not null && !mayBeDone)
         {
             sender.Call?.Effects.Refused();
+            sender.Call?.Effects.Failed(exception);
             throw;
         }
     }

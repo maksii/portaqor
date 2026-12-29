@@ -199,6 +199,38 @@ public class WorkContext : PortaqorContext
             },
             cancellationToken);
     }
+
+    /// <summary>
+    /// A step that starts work in a system which cannot recognize a repeated request. The start is stored before the code runs, so no later attempt
+    /// starts the work again: it only asks whether the work is there.
+    /// </summary>
+    /// <remarks>
+    /// When <paramref name="confirm"/> finds the work, its answer is the result of the step. When it does not, the job fails with the code
+    /// <c>outcome_unknown</c> and without another attempt. The code may start again only after a failure before anything was sent: Portaqor knows it for
+    /// <c>context.Service</c> and Dataverse, and your code says it with <see cref="PortaqorException.NothingHappened"/>. So do one thing in
+    /// <paramref name="start"/>. Like a wait, it can give the worker back and let the handler run again from the top.
+    /// </remarks>
+    /// <param name="name">Unique within the job. Include a number in a loop.</param>
+    /// <param name="start">Starts the work once. Its result is stored as JSON, up to 64 KB.</param>
+    /// <param name="confirm">Looks for the work, for example by an order number. Null: not found. It changes nothing.</param>
+    /// <param name="confirmFor">How long after the start the other system may take to show the work. It is asked at least once.</param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    public virtual Task<TValue> StartOnceAsync<TValue>(
+        string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm,
+        TimeSpan confirmFor, CancellationToken cancellationToken) where TValue : class
+    {
+        ArgumentNullException.ThrowIfNull(confirm);
+        return Call.Run.StartOnceAsync(name, start, async (step, stop) => await confirm(step, stop) is { } found ? (true, found) : default, confirmFor, cancellationToken);
+    }
+
+    /// <inheritdoc cref="StartOnceAsync{TValue}(string, Func{StepContext, CancellationToken, Task{TValue}}, Func{StepContext, CancellationToken, Task{TValue}}, TimeSpan, CancellationToken)"/>
+    public virtual Task<TValue> StartOnceAsync<TValue>(
+        string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm,
+        TimeSpan confirmFor, CancellationToken cancellationToken) where TValue : struct
+    {
+        ArgumentNullException.ThrowIfNull(confirm);
+        return Call.Run.StartOnceAsync(name, start, async (step, stop) => await confirm(step, stop) is { } found ? (true, found) : default, confirmFor, cancellationToken);
+    }
 }
 
 /// <summary>Information about one step.</summary>
@@ -330,6 +362,38 @@ public class JobContext : WorkContext
     /// </param>
     /// <param name="cancellationToken">Ends with the attempt.</param>
     public virtual Task DelayAsync(TimeSpan delay, string key, CancellationToken cancellationToken) => Call.Run.DelayAsync(delay, Key(key), cancellationToken);
+
+    /// <summary>
+    /// Asks another system again and again until it answers or the time is over. A long pause gives the worker back, and the handler starts again from
+    /// the top after it, so work before it belongs in steps.
+    /// </summary>
+    /// <remarks>
+    /// The answer is stored like the result of a step, and so is "no answer". A question that ends with <see cref="ErrorCode.Unavailable"/> counts as no
+    /// answer yet. Any other exception ends the attempt as usual, and the next one goes on asking.
+    /// </remarks>
+    /// <param name="name">Unique within the job. Include a number in a loop.</param>
+    /// <param name="probe">Asks once. Null: no answer yet. It changes nothing.</param>
+    /// <param name="every">The pauses, for example <c>Backoff.From(TimeSpan.FromSeconds(1), max: TimeSpan.FromMinutes(1))</c>.</param>
+    /// <param name="deadline">
+    /// Time from the first question, also over restarts. The last question comes at its end. A job with a file cannot ask longer than the file is kept,
+    /// 24 hours by default.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    /// <returns>The answer, or null when none came in time.</returns>
+    public virtual Task<TValue?> PollAsync<TValue>(
+        string name, Func<CancellationToken, Task<TValue?>> probe, Backoff every, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        return Call.Run.PollAsync<TValue?>(name, async stop => await probe(stop) is { } found ? (true, found) : default, every, deadline, null, cancellationToken);
+    }
+
+    /// <inheritdoc cref="PollAsync{TValue}(string, Func{CancellationToken, Task{TValue}}, Backoff, TimeSpan, CancellationToken)"/>
+    public virtual Task<TValue?> PollAsync<TValue>(
+        string name, Func<CancellationToken, Task<TValue?>> probe, Backoff every, TimeSpan deadline, CancellationToken cancellationToken) where TValue : struct
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        return Call.Run.PollAsync<TValue?>(name, async stop => await probe(stop) is { } found ? (true, found) : default, every, deadline, null, cancellationToken);
+    }
 
     /// <summary>A forgotten key must not turn into a wait by order.</summary>
     private static string Key(string key) => key ?? throw new ArgumentNullException(nameof(key));

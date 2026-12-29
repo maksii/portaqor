@@ -875,6 +875,8 @@ A unique index in PostgreSQL decides, so two starts at the same moment on two in
 - Within a step, Portaqor saves queued jobs, live events, shared state changes and webhooks with the step
   result. Outside a step, these changes take effect immediately and can repeat on the next attempt.
   `State.TrySetAsync` always takes effect immediately.
+- `StartOnceAsync` starts work in a system without request keys [at most once](guides/jobs.md#work-with-systems-that-know-no-request-keys), and
+  `PollAsync` asks until there is an answer or a deadline has passed. Both are steps, also in their names.
 - An interrupted step runs again. Create rows with [an ID from `context.StepId`](#choose-the-id-of-a-new-row). Give
   `step.IdempotencyKey` to another system, or store it in a key column.
   The key includes the step name. To send it as an HTTP header, use step names made of ASCII letters,
@@ -1033,6 +1035,7 @@ public sealed record ScanInput([StringLength(200)] string Title);
 | --- | --- |
 | Returns | `succeeded` or `partly_succeeded` |
 | Throws `PermanentJobException` | `failed` at once. The page sees the message, `Reason` and `Details` |
+| Cannot confirm the work of `StartOnceAsync` | `failed` at once with the code `outcome_unknown` |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once. The page sees the messages of `InvalidField` and `InvalidFields` |
 | Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes, then `failed` |

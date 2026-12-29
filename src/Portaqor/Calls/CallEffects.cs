@@ -6,6 +6,7 @@ namespace Portaqor.Calls;
 /// </summary>
 internal sealed class CallEffects(bool readOnly)
 {
+    private readonly AsyncLocal<EffectWatch?> _watch = new();
     private int _started;
     private int _refused;
 
@@ -40,13 +41,31 @@ internal sealed class CallEffects(bool readOnly)
     {
         ThrowIfReadOnly(what);
         Interlocked.Increment(ref _started);
+        _watch.Value?.Begin();
     }
 
     /// <summary>
     /// The other side has said that it did nothing: 400, 403, 404, 412, or 429 and 503 with an answer of Dataverse itself. Never
     /// after a timeout or a lost connection.
     /// </summary>
-    public void Refused() => Interlocked.Increment(ref _refused);
+    public void Refused()
+    {
+        Interlocked.Increment(ref _refused);
+        _watch.Value?.Refused();
+    }
+
+    /// <summary>
+    /// A client of Portaqor gives this exception to the consumer. A watch can then tell a request that never left from other code that failed.
+    /// </summary>
+    public void Failed(Exception exception) => _watch.Value?.Failed(exception);
+
+    /// <summary>Runs code and watches what it, and everything that it starts, sends with the clients of Portaqor.</summary>
+    public async Task<T> WatchAsync<T>(EffectWatch watch, Func<Task<T>> run)
+    {
+        // Set inside an async method, so it ends with this method and never reaches the caller.
+        _watch.Value = watch;
+        return await run();
+    }
 
     /// <summary>For changes that are only stored in the database.</summary>
     public void ThrowIfReadOnly(string what)

@@ -446,6 +446,14 @@ public sealed class RequestJournalTests : IDisposable
 
         public Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+        public Task<TValue> StartOnceAsync<TValue>(
+            string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
+            TimeSpan confirmFor, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<TValue> PollAsync<TValue>(
+            string name, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> probe, Backoff every, TimeSpan deadline, TValue none, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public Task ReleaseFileAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Guid StepId(string name) => throw new NotSupportedException();

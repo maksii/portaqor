@@ -98,6 +98,17 @@ public class EndedJobContext : WorkContext
         result = JsonSerializer.Deserialize<TValue>(json ?? "null"u8, PortaqorJson.Plain)!;
         return true;
     }
+
+    /// <summary>
+    /// True when <c>StartOnceAsync</c> may have started this step, also when nobody knows whether the other system has done it. Look there before you
+    /// undo it.
+    /// </summary>
+    /// <param name="name">Name of the step.</param>
+    public virtual bool MayHaveStarted(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return Ended.Steps.ContainsKey(Traverse.JobRun.StartedMark(name));
+    }
 }
 
 /// <summary>The message of <c>NotifyStarter</c>. It says that a job has ended and holds neither its input nor its result.</summary>

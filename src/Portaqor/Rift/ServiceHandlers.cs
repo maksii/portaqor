@@ -15,6 +15,20 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        try
+        {
+            return await SendCheckedAsync(request, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            // The effect of the request has ended before, so a watch knows whether it may have arrived.
+            call.Effects.Failed(exception);
+            throw;
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendCheckedAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
         channel.Target.Check(request);
         var effect = new ServiceEffect(call, request, channel.Target);
         var previous = connection.Current.Value;

@@ -269,6 +269,12 @@ public sealed class PortaqorException : Exception
     /// </summary>
     internal bool NeedsNewInput { get; init; }
 
+    /// <summary>
+    /// Set it when the other system has certainly done nothing, for example because it answered that it takes no work now. <c>StartOnceAsync</c> may
+    /// then start again. Portaqor knows it by itself for a request that its own clients never sent.
+    /// </summary>
+    public bool NothingHappened { get; init; }
+
     /// <summary>Messages for the page by field, only for <see cref="ErrorCode.Invalid"/>. Null when no field was named.</summary>
     public IReadOnlyDictionary<string, string[]>? Fields { get; }
 
@@ -372,4 +378,7 @@ public sealed class PermanentJobException(string message, Exception? innerExcept
     }
 
     internal byte[]? DetailsJson { get; private init; }
+
+    /// <summary>The code of the job when it is not <c>failed</c>.</summary>
+    internal string? Code { get; init; }
 }

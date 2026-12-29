@@ -75,6 +75,22 @@ builder.AddPortaqor(p =>
         try
         {
             await AtAsync("begin");
+            if (text.Contains("once", StringComparison.Ordinal))
+            {
+                // A system that knows no request keys. The text says whether it can be found there later.
+                var id = await c.StartOnceAsync("ship", async (_, token) =>
+                {
+                    using var answer = await service.PostAsync("effect", null, token);
+                    await AtAsync("effect");
+                    return $"attempt {attempt}";
+                }, async (_, token) =>
+                {
+                    await AtAsync("confirm");
+                    return text.Contains("found", StringComparison.Ordinal) ? "found" : null;
+                }, TimeSpan.FromSeconds(1), cancellationToken);
+                return new ScriptResult(attempt, id);
+            }
+
             if (text.Contains("wait", StringComparison.Ordinal)) await c.WaitForAsync<ScriptAnswer>("answer", TimeSpan.FromHours(1), cancellationToken);
             await c.StepAsync("effect", async (step, token) =>
             {

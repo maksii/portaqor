@@ -1,0 +1,237 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using Portaqor.Calls;
+using Portaqor.Definitions;
+using Portaqor.Storage;
+
+namespace Portaqor.Traverse;
+
+/// <summary>Work in other systems that starts at most once, and questions that are repeated until there is an answer.</summary>
+internal sealed partial class JobRun
+{
+    private static readonly Backoff ConfirmEvery = Backoff.From(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10));
+
+    /// <summary>Marks that this attempt has stored. Those of the attempts before are among the finished steps.</summary>
+    private readonly HashSet<string> _marks = new(StringComparer.Ordinal);
+
+    /// <summary>The name under which the start of a step is stored before it runs.</summary>
+    public static string StartedMark(string name) => $"{name}/started";
+
+    public async Task<TValue> StartOnceAsync<TValue>(
+        string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
+        TimeSpan confirmFor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        ArgumentOutOfRangeException.ThrowIfLessThan(confirmFor, TimeSpan.Zero);
+        if (_inStep.Value) throw new InvalidOperationException("Start work outside a step. StartOnceAsync is a step itself.");
+        var fullName = FullName(name);
+        var mark = StartedMark(fullName);
+        return await OnceAsync<TValue>(name, fullName, mark, async () =>
+        {
+            Exception? failure = null;
+            if (!await IsMarkedAsync(mark, cancellationToken))
+            {
+                // From here on the work may exist, whatever happens to this process.
+                await MarkAsync(mark, cancellationToken);
+                var watch = new EffectWatch();
+                try
+                {
+                    return await RunStepAsync(
+                        fullName,
+                        async (step, stop) =>
+                        {
+                            try
+                            {
+                                return await Call.Effects.WatchAsync(watch, () => start(step, stop));
+                            }
+                            catch (Exception exception)
+                            {
+                                failure = exception;
+                                throw;
+                            }
+                        },
+                        cancellationToken);
+                }
+                catch (Exception exception) when (ReferenceEquals(exception, failure))
+                {
+                    if (watch.ProvesNothingHappened(exception))
+                    {
+                        await UnmarkAsync(mark, cancellationToken);
+                        throw;
+                    }
+
+                    // The handler has decided what this answer means, or there is no time left to ask. The next attempt then only confirms.
+                    if (cancellationToken.IsCancellationRequested || Call.Gate.IsClosed || exception is PermanentJobException or PortaqorException { Code: ErrorCode.Denied or ErrorCode.Invalid }) throw;
+                    var reason = services.Redactor.Describe(exception);
+                    LogStartUnclear(services.Logger, fullName, Lease.JobId, reason);
+                }
+            }
+
+            var context = new StepContext($"{Lease.JobId:D}/{fullName}");
+            var (isFound, value) = await AskAsync(
+                mark, async token => (await confirm(context, token)) is { IsFound: true } found ? found : default, ConfirmEvery, confirmFor, passOutages: true, cancellationToken);
+            if (!isFound)
+            {
+                throw new PermanentJobException($"The step '{name}' was started, and it is not known whether the other system has done it.", failure) { Code = ErrorCodes.Text(ErrorCode.OutcomeUnknown) };
+            }
+
+            return await RunStepAsync(fullName, (_, _) => Task.FromResult(value), cancellationToken);
+        }, cancellationToken);
+    }
+
+    public async Task<TValue> PollAsync<TValue>(
+        string name, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> probe, Backoff every, TimeSpan deadline, TValue none, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        ArgumentNullException.ThrowIfNull(every);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(deadline, TimeSpan.Zero);
+        CheckWait(deadline);
+        var fullName = FullName(name);
+        var mark = $"{fullName}/since";
+        return await OnceAsync<TValue>(name, fullName, mark, async () =>
+        {
+            if (!await IsMarkedAsync(mark, cancellationToken)) await MarkAsync(mark, cancellationToken);
+            var (isFound, value) = await AskAsync(mark, probe, every, deadline, passOutages: false, cancellationToken);
+            // Also stored when there was no answer: the handler goes on without it, and has to do so in every later attempt.
+            return await RunStepAsync(fullName, (_, _) => Task.FromResult(isFound ? value : none), cancellationToken);
+        }, cancellationToken);
+    }
+
+    /// <summary>As the beginning of <see cref="StepAsync"/>: the stored result, or the code. Both names are taken.</summary>
+    private async Task<TValue> OnceAsync<TValue>(string name, string fullName, string mark, Func<Task<TValue>> run, CancellationToken cancellationToken)
+    {
+        await Call.Gate.PassAsync(cancellationToken);
+        lock (_lock)
+        {
+            if (_used.Contains(fullName) || _used.Contains(mark)) throw new InvalidOperationException($"The step '{name}' was used twice. Include a number in a loop.");
+            _used.UnionWith([fullName, mark]);
+        }
+
+        try
+        {
+            if ((await LoadStepsAsync(cancellationToken)).TryGetValue(fullName, out var stored)) return JsonSerializer.Deserialize<TValue>(stored ?? "null"u8, PortaqorJson.Plain)!;
+            return await run();
+        }
+        catch
+        {
+            // The handler may catch the error and try again.
+            lock (_lock) _used.ExceptWith([fullName, mark]);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Asks until there is an answer or the time since the mark is over. The last question is asked at the end of that time. A long pause gives the
+    /// worker back, and the next attempt goes on here.
+    /// </summary>
+    /// <remarks>
+    /// <c>passOutages</c>: a question that could not be asked says nothing, so the job comes back after the outage, however long it is. Otherwise it
+    /// counts as no answer.
+    /// </remarks>
+    private async Task<(bool IsFound, TValue Value)> AskAsync<TValue>(
+        string mark, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> ask, Backoff every, TimeSpan limit, bool passOutages, CancellationToken cancellationToken)
+    {
+        // By the clock of the database, which wrote the mark. An attempt can run on another computer.
+        var before = await AgeAsync(mark, cancellationToken);
+        var began = services.Time.GetTimestamp();
+        while (true)
+        {
+            await Call.Gate.PassAsync(cancellationToken);
+            var isLast = before + services.Time.GetElapsedTime(began) >= limit;
+            try
+            {
+                var answer = await ask(cancellationToken);
+                Call.Gate.ThrowIfClosed();
+                if (answer.IsFound) return answer;
+            }
+            catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable && !passOutages && !Call.Gate.IsClosed)
+            {
+                var reason = services.Redactor.Describe(exception);
+                LogNoAnswer(services.Logger, mark, Lease.JobId, reason);
+            }
+
+            if (isLast) return default;
+            var here = services.Time.GetElapsedTime(began);
+            var left = limit - before - here;
+            var pause = every.After(before + here);
+            if (pause > left) pause = left > TimeSpan.Zero ? left : TimeSpan.Zero;
+            // Only a job can be queued for later. The work of an event or of the end of a job is short.
+            if (Call.Kind is CallKind.Job && (pause >= services.Times.LongPause || here + pause > services.Times.PollInPlace) && pause > TimeSpan.Zero)
+                await PauseAsync(string.Create(CultureInfo.InvariantCulture, $"~{mark}/{Lease.Attempt}"), pause);
+            await Task.Delay(pause, services.Time, cancellationToken);
+        }
+    }
+
+    private async Task<bool> IsMarkedAsync(string mark, CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            if (_marks.Contains(mark)) return true;
+        }
+
+        return (await LoadStepsAsync(cancellationToken)).ContainsKey(mark);
+    }
+
+    private async Task MarkAsync(string mark, CancellationToken cancellationToken)
+    {
+        var work = services.Units.Begin(Lease);
+        work.Add(WorkPhase.Write, JobSql.StepSave, [DbValue.Of(Lease.JobId), DbValue.Of(mark), DbValue.Of(Lease.Attempt), DbValue.Json("true"u8.ToArray()), DbValue.Of(0)]);
+        work.VerifyWith(async (connection, token) => await FindMarkAsync(connection, mark, token));
+        await Call.CommitAsync(work, cancellationToken);
+        lock (_lock) _marks.Add(mark);
+    }
+
+    private async Task UnmarkAsync(string mark, CancellationToken cancellationToken)
+    {
+        // When this fails, the mark stays, and the next attempt only confirms.
+        var work = services.Units.Begin(Lease);
+        work.Add(WorkPhase.Write, "DELETE FROM portaqor.job_step WHERE job_id = $1 AND name = $2 AND attempt = $3", [DbValue.Of(Lease.JobId), DbValue.Of(mark), DbValue.Of(Lease.Attempt)]);
+        work.VerifyWith(async (connection, token) => !await FindMarkAsync(connection, mark, token));
+        // The attempt may be over already, for example at its time limit. Nothing was sent, so this is still true and worth storing.
+        _ = cancellationToken;
+        try
+        {
+            await Call.CommitFinalAsync(work);
+        }
+        catch (Exception exception) when (exception is not JobLostException)
+        {
+            var reason = services.Redactor.Describe(exception);
+            LogMarkStays(services.Logger, mark, Lease.JobId, reason);
+            return;
+        }
+
+        lock (_lock) _marks.Remove(mark);
+    }
+
+    private async Task<bool> FindMarkAsync(NpgsqlConnection connection, string mark, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM portaqor.job_step WHERE job_id = $1 AND name = $2 AND attempt = $3)", connection)
+        {
+            Parameters = { DbValue.Of(Lease.JobId), DbValue.Of(mark), DbValue.Of(Lease.Attempt) },
+        };
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    private async Task<TimeSpan> AgeAsync(string mark, CancellationToken cancellationToken)
+    {
+        using var measurement = Call.Timings.Measure(CallPart.Database);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(services.Times.QueryLimit);
+        var found = await services.Database.QueryAsync(
+            "SELECT GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - finished_at))::float8 FROM portaqor.job_step WHERE job_id = $1 AND name = $2",
+            [DbValue.Of(Lease.JobId), DbValue.Of(mark)], reader => reader.GetDouble(0), limit.Token);
+        // Without its row the job was taken away or its data was erased.
+        return found is [var seconds] ? TimeSpan.FromSeconds(seconds) : throw new JobLostException();
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The step {Step} of job {JobId} may have started work in another system. It is now confirmed: {Reason}")]
+    private static partial void LogStartUnclear(ILogger logger, string step, Guid jobId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "The question {Step} of job {JobId} got no answer: {Reason}")]
+    private static partial void LogNoAnswer(ILogger logger, string step, Guid jobId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The mark {Step} of job {JobId} could not be removed. The next attempt only confirms: {Reason}")]
+    private static partial void LogMarkStays(ILogger logger, string step, Guid jobId, string reason);
+}
