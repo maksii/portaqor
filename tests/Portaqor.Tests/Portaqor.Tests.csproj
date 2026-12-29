@@ -1,8 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <PortaqorAzureCredentials>true</PortaqorAzureCredentials>
   </PropertyGroup>
+  <Import Project="../../src/Portaqor/buildTransitive/Portaqor.targets" />
   <ItemGroup>
+    <PackageReference Include="Azure.Identity" />
     <PackageReference Include="CsCheck" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />

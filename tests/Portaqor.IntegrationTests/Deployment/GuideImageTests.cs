@@ -67,7 +67,9 @@ public sealed partial class GuideImageTests : IDisposable
         Write("nuget.config", Block(guide, "xml"));
         Write("ServiceDesk/ServiceDesk.csproj", $"""
             <Project Sdk="Microsoft.NET.Sdk.Web">
-              <PropertyGroup><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+                <PortaqorAzureCredentials>true</PortaqorAzureCredentials>
+              </PropertyGroup>
               <ItemGroup>
                 <PackageReference Include="Portaqor" Version="{version}" />
                 <PackageReference Include="Portaqor.Admin" Version="{version}" />

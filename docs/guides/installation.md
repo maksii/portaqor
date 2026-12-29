@@ -305,6 +305,9 @@ dotnet add package Portaqor.Admin --version $version
 dotnet add package Azure.Identity
 ```
 
+In `ServiceDesk.csproj`, add `<PortaqorAzureCredentials>true</PortaqorAzureCredentials>` inside
+`PropertyGroup`. This compiles the optional adapter for Azure credentials into the host.
+
 Replace `ServiceDesk/Program.cs`. The token provider chooses the Entra credential for page requests or jobs.
 
 <!-- example: file Program.cs -->
@@ -324,11 +327,7 @@ TokenCredential Credential(DataversePurpose purpose) => credentials.GetOrAdd(pur
 
 builder.AddPortaqor(p =>
 {
-    p.DataverseToken(async (request, cancel) =>
-    {
-        var token = await Credential(request.Purpose).GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
-        return new DataverseToken(token.Token, token.ExpiresOn);
-    });
+    p.DataverseToken(Credential);
     p.Add<FirstModule>();
     p.AddAdmin();
 });
