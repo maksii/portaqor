@@ -60,6 +60,8 @@ checksum mismatch fails the check. If a cached archive is corrupt, remove that a
 The test starts two 1.0.0 hosts with schema 0003, applies all later migrations under load, replaces
 one host at a time and rolls both back on the upgraded schema. A second test runs the released client
 against the new hosts. The release files stay separate from the current build.
+The worker group also tests the 1.1.1 schema (0012) with existing jobs, shared state and completed
+request keys. It runs the older insert statements again after upgrading to check a mixed deployment.
 
 ## macOS
 
@@ -116,7 +118,7 @@ Logs for each step are in `artifacts/checks/logs`.
 | `image` | An image fails its contents, licence, vulnerability or signing check |
 | `leaks` | A log or output of the run holds a token, a secret or an invented person's name |
 
-On GitHub, `checks.yml` runs the steps in six groups. The worker stress tests run on a separate machine from file and webhook tests.
+On GitHub, `checks.yml` runs the steps in eight groups. The worker stress tests run on a separate machine from file and webhook tests.
 The Windows job also runs the development tool against an installed PostgreSQL server. Add a new step to one group. Require the job `checks` for your branch.
 
 The long tests run only when named: `bash eng/check.sh build outages-long` or `bash eng/check.sh build live-long`.

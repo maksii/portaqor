@@ -106,6 +106,42 @@ public sealed class MigratorTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Jobs_state_and_receipts_from_1_1_1_survive_upgrade_and_accept_old_host_writes()
+    {
+        using var test = new TestDatabase(await postgres.CreateDatabaseAsync());
+        await RunAsync(test, [.. Migration.All.Take(12)]);
+        Assert.Equal(12, await test.ScalarAsync("SELECT max(version) FROM portaqor.schema_version"));
+
+        Task WriteAsync(Guid job) => test.ExecuteAsync($$"""
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, reference, state)
+            VALUES ('{{job}}', 'main', 'site', 'work', 1, 'system', 'erp', 'ABCD-EFGH', 'queued');
+            INSERT INTO portaqor.shared_state (environment, site, name, scope_key, entry_key, owner, value, expires_at)
+            VALUES ('main', 'site', 'draft', 'a', '{{job}}', 'system:erp', '{"number":17}', now() + interval '1 hour');
+            INSERT INTO portaqor.request_key (key_hash, environment, site, operation, content_hash, owner, state, deadline_at, status, result, job_id, reference)
+            VALUES (sha256(uuid_send('{{job}}')), 'main', 'site', 'start', sha256('input'), gen_random_uuid(), 'done',
+                    now(), 200, '{"accepted":true}', '{{job}}', 'ABCD-EFGH')
+            """);
+
+        var existing = Guid.CreateVersion7();
+        var duringRollout = Guid.CreateVersion7();
+        await WriteAsync(existing);
+        await RunAsync(test, Migration.All);
+        await WriteAsync(duringRollout);
+        await RunAsync(test, Migration.All);
+        foreach (var job in new[] { existing, duringRollout })
+        {
+            Assert.Equal(true, await test.ScalarAsync($"""
+                SELECT j.state = 'queued' AND NOT j.lock_checked AND s.value ->> 'number' = '17'
+                       AND s.audience IS NULL AND s.viewers IS NULL AND r.result_until IS NULL
+                       AND r.state = 'done' AND r.result ->> 'accepted' = 'true' AND r.content_hash = sha256('input')
+                  FROM portaqor.job j JOIN portaqor.request_key r ON r.job_id = j.id
+                  JOIN portaqor.shared_state s ON s.entry_key = j.id::text
+                 WHERE j.id = '{job}' AND r.key_hash = sha256(uuid_send(j.id))
+                """));
+        }
+    }
+
+    [Fact]
     public async Task A_file_that_fails_leaves_nothing()
     {
         using var test = await CreateAsync();
