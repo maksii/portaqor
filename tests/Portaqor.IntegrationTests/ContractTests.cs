@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Portaqor.IntegrationTests.PageCalls;
 using Portaqor.TestKit;
 
@@ -9,27 +10,59 @@ public sealed class ContractTests(PostgresFixture postgres)
 {
     private static readonly Guid Ada = Guid.Parse("0c000000-0000-4000-8000-0000000000a1");
 
-    /// <summary>A page that names an operation, a property of its input, a job, an answer, a message and a scope.</summary>
+    /// <summary>A page that uses each part of the contract with the real client.</summary>
     private const string Page = """
+        import { createClient } from 'portaqor';
         import type { Contract } from './contract';
 
-        type Operations = Contract['operations'];
-        type Jobs = Contract['jobs'];
-        declare function run<K extends keyof Operations>(name: K, input: Operations[K]['input']): Promise<Operations[K]['result']>;
-        declare function start<K extends keyof Jobs>(type: K, input: Jobs[K]['input']): Promise<Jobs[K]['result']>;
+        const client = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+        const orderId = 'a';
 
-        const order = await run('order.read', { orderId: 'a' });
-        export const title: string = order.title;
-        export const status: 'Open' | 'Closed' = order.status;
-        export const lines: number[] = order.lines.map(line => line.count);
-        export const file: Blob = await run('order.print', { orderId: 'a' });
-        await run('order.list', {});
-        export const count: number = (await start('order.export', { orderId: 'a', format: 'Csv' })).rows;
-        export const answer: Jobs['order.export']['inputs']['approval'] = { approved: true };
-        export const changed: Contract['messages']['order.changed'] = { at: '2026-01-01T00:00:00Z' };
-        export const scope: Contract['scopes'] = 'order';
-        export const editing: Contract['states']['editing'] = { name: 'Ada' };
+        const order = await client.run('order.read', { orderId });
+        export const title: string | undefined = order?.title;
+        export const status: 'Open' | 'Closed' | undefined = order?.status;
+        export const lines: number[] | undefined = order?.lines.map(line => line.count);
+        export const file: File = await client.download('order.print', { orderId });
+        await client.run('order.list');
+        const job = await client.startJob('order.export', { orderId, format: 'Csv' });
+        await job.sendInput('approval', { approved: true });
+        export const count: number | undefined = (await job.finished()).result?.rows;
+        export const clean = client.job<'order.clean'>('b');
+        client.follow({ scopes: [{ name: 'order', key: orderId }] }, {
+          onMessage(message) {
+            if (message.type === 'order.changed') document.title = message.data.at;
+            if (message.type === 'job.ended') document.title = message.data.jobId;
+          },
+        });
+        export type Name = Contract['states']['editing']['name'];
         """;
+
+    /// <summary>What the pages of the sample do.</summary>
+    private const string SamplePage = """
+        import { createClient } from 'portaqor';
+        import type { Contract } from './contract';
+
+        const client = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+        const caseId = 'a';
+
+        const found = await client.run('case.list', { search: 'pump', page: null });
+        export const titles: (string | null)[] | undefined = found?.items.map(line => line.smp_title);
+        const row = await client.run('case.read', { id: caseId });
+        if (row) await client.run('case.update', { caseId, title: 'a', description: 'b', version: row['@version'] });
+        export const files: number | undefined = (await client.run('case.files.list', { recordId: caseId }))?.items[0]?.size;
+        export const file: File = await client.download('case.files.download', { recordId: caseId, fileId: 'b' });
+        await client.run('case.files.upload', { recordId: caseId }, { file });
+        const job = await client.startJob('orders.import', { accountId: 'a', dryRun: true }, { file });
+        await job.sendInput('approval', { accepted: true });
+        export const imported: number | undefined = (await job.finished()).result?.imported;
+        client.mount({ scopes: [{ name: 'case', key: caseId }, { name: 'case-form', key: caseId }] }, {
+          read: signal => client.run('case.viewers', { caseId }, { signal }),
+          onData(viewers) { document.title = `${viewers?.count}`; },
+          onMessage(message) { if (message.type === 'maintenance') document.title = message.data.startsAt; },
+        });
+        """;
+
+    private static readonly string[] Pages = ["page.ts"];
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -43,17 +76,21 @@ public sealed class ContractTests(PostgresFixture postgres)
 
         var (code, output) = await CheckAsync(folder, Register<OrderReadRenamed>);
         Assert.NotEqual(0, code);
-        Assert.Contains("page.ts(8,41): error TS2353", output, StringComparison.Ordinal);
+        Assert.Contains("page.ts(7,48): error TS2353", output, StringComparison.Ordinal);
         Assert.Contains("'orderId' does not exist", output, StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData("await run('order.raed', { orderId: 'a' });", "'\"order.raed\"' is not assignable")]
-    [InlineData("await run('order.read', {});", "Property 'orderId' is missing")]
-    [InlineData("await run('order.list', { orderId: 'a' });", "is not assignable to type 'never'")]
-    [InlineData("await start('order.export', { orderId: 'a', format: 'Pdf' });", "is not assignable to type 'Format'")]
-    [InlineData("await start('order.clean', { orderId: 'a' });", "is not assignable to parameter of type 'never'")]
-    [InlineData("export const other: Contract['scopes'] = 'region';", "is not assignable to type '\"order\"'")]
+    [InlineData("await client.run('order.raed', { orderId });", "'\"order.raed\"' is not assignable")]
+    [InlineData("await client.run('order.read', {});", "Property 'orderId' is missing")]
+    [InlineData("await client.run('order.read');", "Expected 2-3 arguments")]
+    [InlineData("await client.run('order.list', { orderId });", "is not assignable to type 'never'")]
+    [InlineData("await client.download('order.read', { orderId });", "is not assignable to parameter of type '\"order.print\"'")]
+    [InlineData("await client.download('order.close', { orderId });", "is not assignable to parameter of type '\"order.print\"'")]
+    [InlineData("await client.startJob('order.export', { orderId, format: 'Pdf' });", "is not assignable to type 'Format'")]
+    [InlineData("await client.startJob('order.clean', { orderId });", "is not assignable to parameter of type 'never'")]
+    [InlineData("await job.sendInput('refusal', { approved: true });", "is not assignable to parameter of type '\"approval\"'")]
+    [InlineData("client.follow({ scopes: [{ name: 'region', key: 'a' }] }, {});", "is not assignable to type '\"order\"'")]
     public async Task Other_mistakes_of_a_page_are_found_too(string line, string expected)
     {
         using var folder = new Folder();
@@ -66,6 +103,34 @@ public sealed class ContractTests(PostgresFixture postgres)
         Assert.Single(output.Split('\n'), text => text.Contains(": error ", StringComparison.Ordinal));
     }
 
+    /// <summary>The program itself, as its developers run it, without a database, Dataverse or keys of a portal.</summary>
+    [Fact]
+    public async Task The_contract_of_the_sample_fits_the_client()
+    {
+        using var folder = new Folder();
+        await folder.WriteAsync("page.ts", SamplePage);
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var settings = new Dictionary<string, string?>
+        {
+            ["ASPNETCORE_ENVIRONMENT"] = "Development",
+            ["ASPNETCORE_CONTENTROOT"] = Repository.PathOf("samples", "Sample.Host"),
+            ["ConnectionStrings:Portaqor"] = "Host=127.0.0.1;Port=1;Database=none",
+        };
+        await using (var host = await ProductProcess.StartAsync(
+            Repository.PathOf("samples", "Sample.Host", "bin", output.Parent!.Name, output.Name, "Sample.Host.dll"), settings,
+            ["contract", "--out", folder.PathOf("contract.d.ts")], ready: null, name: "sample contract"))
+        {
+            var code = await host.WaitForExitAsync(TimeSpan.FromSeconds(60));
+            Assert.True(code == 0, string.Join('\n', host.Output));
+        }
+
+        Assert.Equal((0, ""), await CompileAsync(folder));
+
+        var contract = await File.ReadAllTextAsync(folder.PathOf("contract.d.ts"), Token);
+        await folder.WriteAsync("contract.d.ts", contract.Replace("dryRun: boolean;", "check: boolean;", StringComparison.Ordinal));
+        Assert.Contains("'dryRun' does not exist", (await CompileAsync(folder)).Output, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task The_command_writes_the_same_file_again_and_says_when_it_cannot()
     {
@@ -73,7 +138,7 @@ public sealed class ContractTests(PostgresFixture postgres)
         await using var product = await Product.BuildAsync(postgres, Register<OrderRead>);
         var file = folder.PathOf("contract.d.ts");
 
-        Assert.Equal((0, $"Operations: 3, jobs: 2. Written to {file}."), Trim(await product.RunAsync("contract", "--out", file)));
+        Assert.Equal((0, $"Operations: 4, jobs: 2. Written to {file}."), Trim(await product.RunAsync("contract", "--out", file)));
         var first = await File.ReadAllBytesAsync(file, Token);
         Assert.Equal((byte)'/', first[0]);
         Assert.DoesNotContain((byte)'\r', first);
@@ -153,6 +218,7 @@ public sealed class ContractTests(PostgresFixture postgres)
     {
         p.Operation<TInput, Order>("order.read").WithoutRecord("For a test.").Allow(Rule.Roles("Nobody")).Handle((_, _, _) => throw new NotSupportedException());
         p.Operation<TInput, OutgoingFile>("order.print").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
+        p.Operation<TInput, None>("order.close").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
         p.Operation<None, Page<Order>>("order.list").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
         p.Job<Export, Exported>("order.export").WithoutRecord("For a test.").Allow(Rule.SignedIn()).StartableByPages().Input<Approval>("approval").Handle((_, _, _) => throw new NotSupportedException());
         p.Job<TInput, None>("order.clean").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
@@ -170,12 +236,27 @@ public sealed class ContractTests(PostgresFixture postgres)
             Assert.True(code == 0, output);
         }
 
-        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, WorkingDirectory = folder.PathOf() };
-        foreach (var argument in new[]
+        return await CompileAsync(folder);
+    }
+
+    /// <summary>The page, its contract and the source of the client, with the strict options of the client.</summary>
+    private static async Task<(int Code, string Output)> CompileAsync(Folder folder)
+    {
+        await folder.WriteAsync("tsconfig.json", JsonSerializer.Serialize(new
         {
-            Repository.PathOf("src", "client", "node_modules", "typescript", "bin", "tsc"), "--noEmit", "--strict", "--exactOptionalPropertyTypes", "--pretty", "false",
-            "--target", "es2024", "--module", "esnext", "--moduleResolution", "bundler", "--lib", "es2024,dom", "page.ts",
-        }) start.ArgumentList.Add(argument);
+            extends = Repository.PathOf("src", "client", "tsconfig.json"),
+            compilerOptions = new
+            {
+                module = "ESNext",
+                moduleResolution = "Bundler",
+                paths = new { portaqor = new[] { Repository.PathOf("src", "client", "src", "index.ts") } },
+                typeRoots = new[] { Repository.PathOf("src", "client", "node_modules", "@types") },
+            },
+            files = Pages,
+            include = Array.Empty<string>(),
+        }));
+        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, WorkingDirectory = folder.PathOf() };
+        foreach (var argument in new[] { Repository.PathOf("src", "client", "node_modules", "typescript", "bin", "tsc"), "--pretty", "false" }) start.ArgumentList.Add(argument);
         using var compiler = Process.Start(start)!;
         var errors = compiler.StandardError.ReadToEndAsync(Token);
         var text = await compiler.StandardOutput.ReadToEndAsync(Token);

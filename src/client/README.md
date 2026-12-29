@@ -242,6 +242,16 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 
 Give `createClient` the types of your host. A renamed property, a wrong name or a missing input then fails the type check of the page, before anybody opens it.
 
+The host writes the types itself:
+
+```bash
+<your host> contract --out src/contract.d.ts
+```
+
+Then `import type { Contract } from './contract'` takes the place of the interface below. Run the command again after a change of the host, or let the build
+[compare the file](../../docs/guides/browser-integration.md#check-a-page-against-its-host). The reference says
+[what the types mean](../../docs/contracts.md#types-for-typescript). You can also write them by hand:
+
 ```ts
 import { createClient } from 'portaqor';
 

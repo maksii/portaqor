@@ -101,8 +101,8 @@ internal sealed partial class TypeScriptTypes
             case JsonTypeInfoKind.Dictionary:
                 return $"{{ [key: string]: {Entry(info, isInput, member)} }}";
             case JsonTypeInfoKind.Object when info is { Properties.Count: 0, PolymorphismOptions: null }:
-                // The service refuses a field that it does not know. Whoever reads an answer loses nothing by it.
-                return isInput ? "{ [name: string]: never }" : "{}";
+                // Not {}, which everything fits: a page could then send any field, or download an answer that is no file.
+                return "{ [name: string]: never }";
             case JsonTypeInfoKind.Object:
                 return Name(new Shape(type, isInput));
             default:

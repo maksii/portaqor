@@ -145,8 +145,15 @@ Let the host write the names and types of its registrations, and keep the file i
 <your host> contract --out src/contract.d.ts
 ```
 
-A renamed property or a wrong name then fails the type check of the page. In a build, run the command again and compare the file, for
-example with `git diff --exit-code src/contract.d.ts`. The [reference](../contracts.md#types-for-typescript) says what is in it.
+```ts
+import { createClient } from 'portaqor';
+import type { Contract } from './contract';
+
+const client = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+```
+
+A renamed property or a wrong name then [fails the type check](../../src/client/README.md#check-names-and-data-with-typescript) of the
+page. In a build, run the command again and compare the file, for example with `git diff --exit-code src/contract.d.ts`. The [reference](../contracts.md#types-for-typescript) says what is in it.
 
 While you develop, start the host with `ASPNETCORE_ENVIRONMENT=Development`. An unknown name then gets an answer that says so. In every other
 environment it looks like missing access, so nobody can find out which names exist.

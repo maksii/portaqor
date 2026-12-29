@@ -34,7 +34,7 @@ namespace Portaqor.Tests
                 Header + """
                 export interface Contract {
                   operations: {
-                    'order.files.delete': { input: FileInput; result: {} };
+                    'order.files.delete': { input: FileInput; result: { [name: string]: never } };
                     'order.files.download': { input: FileInput; result: Blob };
                     'order.files.list': { input: FileListInput; result: FilePage };
                     'order.list': { input: { [name: string]: never }; result: PageOfOrder };
@@ -42,8 +42,8 @@ namespace Portaqor.Tests
                     'order.read': { input: OrderRead; result: Order };
                   };
                   jobs: {
-                    'order.clean': { input: never; result: {}; progress: unknown; inputs: {} };
-                    'order.export': { input: OrderRead; result: {}; progress: unknown; inputs: { 'approval': Approval } };
+                    'order.clean': { input: never; result: { [name: string]: never }; progress: unknown; inputs: {} };
+                    'order.export': { input: OrderRead; result: { [name: string]: never }; progress: unknown; inputs: { 'approval': Approval } };
                   };
                   scopes: 'area' | 'order';
                   messages: {
