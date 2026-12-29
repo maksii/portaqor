@@ -17,7 +17,7 @@ public sealed class ChildPermissionTests
     public async Task Orders_inherit_the_roles_of_the_membership_unless_the_host_requires_child_roles(
         DataModel storage, bool enhanced, bool strict)
     {
-        Guid root = default, orders = default, lines = default, memberRole = default, lineRole = default;
+        Guid root = Guid.Empty, orders = Guid.Empty, lines = Guid.Empty, memberRole = Guid.Empty, lineRole = Guid.Empty;
         var settings = new Dictionary<string, string?>();
         if (strict) settings["Portaqor:Sites:customers:RequireChildPermissionRoles"] = "true";
         await using var host = await PortaqorTestHost.StartAsync(Register, new PortaqorTestOptions

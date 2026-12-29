@@ -59,7 +59,7 @@ public sealed class ChildPermissionJobTests(PostgresFixture postgres)
         Prepare = Prepare,
         Settings = requireChild
             ? new Dictionary<string, string?> { ["Portaqor:Sites:customers:RequireChildPermissionRoles"] = "true" }
-            : new Dictionary<string, string?>(),
+            : [],
         Services = services => services.AddSingleton(new EngineTimes { CheckAccessEvery = TimeSpan.FromSeconds(1), AccessAge = TimeSpan.FromSeconds(0.5) }),
     });
 

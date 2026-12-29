@@ -82,12 +82,12 @@ public sealed class ChildPermissionPageTests(PostgresFixture postgres)
         await using var host = await StartAsync();
         foreach (var caller in new[] { _member, _senior })
         {
-            var read = await Call(host, caller, "read").SendAsync();
+            var read = await Call(host, caller, "read").SendAsync(Token);
             Assert.True(read.Status == 200, read.Text);
             Assert.Equal(caller.Name, read.Json.GetProperty("smp_name").GetString());
         }
 
-        Assert.Equal("403 denied", (await Call(host, _senior, "read", _member).SendAsync()).Outcome);
+        Assert.Equal("403 denied", (await Call(host, _senior, "read", _member).SendAsync(Token)).Outcome);
     }
 
     [Fact]
@@ -96,7 +96,7 @@ public sealed class ChildPermissionPageTests(PostgresFixture postgres)
         await using var host = await StartAsync();
         foreach (var caller in new[] { _member, _senior })
         {
-            var list = await Call(host, caller, "list").SendAsync();
+            var list = await Call(host, caller, "list").SendAsync(Token);
             Assert.Equal(caller.Name, Assert.Single(list.Json.GetProperty("items").EnumerateArray()).GetProperty("smp_name").GetString());
         }
     }
@@ -105,12 +105,12 @@ public sealed class ChildPermissionPageTests(PostgresFixture postgres)
     public async Task Both_parent_roles_may_change_their_own_order_only()
     {
         await using var host = await StartAsync();
-        Assert.Equal("403 denied", (await Call(host, _senior, "change", _member).SendAsync()).Outcome);
-        Assert.Equal("403 denied", (await Call(host, _member, "change", _senior).SendAsync()).Outcome);
+        Assert.Equal("403 denied", (await Call(host, _senior, "change", _member).SendAsync(Token)).Outcome);
+        Assert.Equal("403 denied", (await Call(host, _member, "change", _senior).SendAsync(Token)).Outcome);
         Assert.Empty(host.Dataverse.Requests.Writes);
         foreach (var caller in new[] { _member, _senior })
         {
-            Assert.Equal(200, (await Call(host, caller, "change").SendAsync()).Status);
+            Assert.Equal(200, (await Call(host, caller, "change").SendAsync(Token)).Status);
             Assert.Equal("Changed", host.Dataverse.Find("smp_order", caller.Order)!["smp_name"]);
         }
     }
@@ -121,7 +121,7 @@ public sealed class ChildPermissionPageTests(PostgresFixture postgres)
     public async Task A_child_role_never_grants_access_and_a_site_can_require_it_in_addition(bool strict)
     {
         await using var host = await StartAsync(strict);
-        Assert.Equal(200, (await Call(host, _member, "read").SendAsync()).Status);
+        Assert.Equal(200, (await Call(host, _member, "read").SendAsync(Token)).Status);
         await RefusedAsync(host, _childOnly);
         await RefusedAsync(host, _neither);
         if (strict) await RefusedAsync(host, _senior);
@@ -137,8 +137,8 @@ public sealed class ChildPermissionPageTests(PostgresFixture postgres)
         await Product.WaitForChangeListenerAsync(host);
         var page = Call(host, _senior, "editable");
         var replay = page with { Key = PageCall.NewKey() };
-        Assert.Equal(200, (await replay.SendAsync()).Status);
-        Assert.Equal(200, (await page.SendAsync()).Status);
+        Assert.Equal(200, (await replay.SendAsync(Token)).Status);
+        Assert.Equal(200, (await page.SendAsync(Token)).Status);
         Assert.Single(host.Dataverse.Requests.For("smp_order"));
         var access = EchoWorld.Call(host, new Originator(OriginatorKind.System, Name: "erp"), host.Site.Name).Access;
         if (change == "role")
@@ -152,15 +152,15 @@ public sealed class ChildPermissionPageTests(PostgresFixture postgres)
             await access.ClearSiteAsync(host.Site.Name, Token);
         }
 
-        Assert.Equal("403 denied", (await replay.SendAsync()).Outcome);
+        Assert.Equal("403 denied", (await replay.SendAsync(Token)).Outcome);
         await RefusedAsync(host, _senior);
     }
 
     private static async Task RefusedAsync(Product host, Member caller)
     {
         foreach (var action in new[] { "editable", "read", "change" })
-            Assert.Equal("403 denied", (await Call(host, caller, action).SendAsync()).Outcome);
-        var list = await Call(host, caller, "list").SendAsync();
+            Assert.Equal("403 denied", (await Call(host, caller, action).SendAsync(Token)).Outcome);
+        var list = await Call(host, caller, "list").SendAsync(Token);
         Assert.Empty(list.Json.GetProperty("items").EnumerateArray());
         Assert.Empty(host.Dataverse.Requests.Writes);
     }
