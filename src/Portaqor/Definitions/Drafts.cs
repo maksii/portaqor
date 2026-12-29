@@ -88,6 +88,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public (int MaxMb, string[] Extensions)? File { get; set; }
 
+    public FileCheckRule? FileCheck { get; set; }
+
     public Func<object, object?>? Logs { get; set; }
 
     public Func<object, string?>? ExpectsVersion { get; set; }

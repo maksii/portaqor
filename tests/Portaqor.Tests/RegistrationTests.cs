@@ -592,6 +592,20 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_check_of_files_needs_files()
+    {
+        Assert.Equal("operation test: ChecksFile needs AcceptsFile.", TestModel.OneProblem(
+            p => p.Operation<None, None>("test").WithoutRecord("test").Allow(Rule.SignedIn()).ChecksFile<AnyFile>().Handle((_, _, _) => Task.FromResult(None.Value))));
+        Assert.Equal("files case.files: ChecksFile needs Accepts.", TestModel.OneProblem(
+            p => p.Files("case.files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.List).ChecksFile<AnyFile>()));
+    }
+
+    private sealed class AnyFile : IFileCheck
+    {
+        public Task<string?> FindProblemAsync(IncomingFile file, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+    }
+
+    [Fact]
     public void Limits_of_a_service_in_code_replace_the_defaults_and_settings_replace_both()
     {
         const string Path = "Portaqor:Services:erp:";

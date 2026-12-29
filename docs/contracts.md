@@ -199,6 +199,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `ReadOnly()` | The handler changes nothing and needs no idempotency key. It can send a service only GET, HEAD and [marked questions](#questions-by-post). Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
 | `DiscardResult()` | Store only that the call succeeded. Without this, the result of an operation that writes is [kept for a retry](guides/personal-data.md#results-of-operations). `KeepResult()` is the exception when the host calls `p.DiscardResults()` |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
+| `ChecksFile<T>()` | Your class decides [whether the file fits](guides/files.md#check-uploads) this call. A refusal is `invalid` before the handler runs or the job exists |
 | `OnSites(sites)` | Only on these sites. Default: all |
 | `Limits(bodyKb, perMinute)` | Default: 1024 KB without a file, and 60 calls a minute for each contact on each instance |
 | `TimeLimit(time)` | Default: 30 seconds, and 10 minutes for upload, replace and download of [files](#files) and for starting a job with a file. At most one day |
@@ -722,6 +723,7 @@ p.Files("case.files", "smp_case")
   on every site where the files are available.
 - The extension must be accepted and, for common types, the first bytes must fit. Dataverse's limits also apply.
 - An `IFileScanner` in the host's services scans every upload. A refused file is `wrong_type`.
+- `ChecksFile<T>()` checks the uploads and replacements of [this registration only](guides/files.md#check-uploads).
 - [Job](#jobs) files wait in PostgreSQL, or in your `ITemporaryFileStore`.
 
 ## Public operations
@@ -1771,7 +1773,7 @@ Setting `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` prevents startup.
 | `Files:PerContactMb`, `Files:PerSiteMb`, `Files:TotalMb` | 100, 2048, 5120 | Space for temporary files |
 | `Files:FilesPerContact` | 20 | Temporary files of one contact, or of all visitors of a site together |
 | `Files:RequireScanner` | `false` | True: the service starts only with an `IFileScanner` |
-| `Files:Scan` | `00:01:00` | Longest scan of a file |
+| `Files:Scan` | `00:01:00` | Longest scan of a file, and longest [check](guides/files.md#check-uploads) of a registration |
 
 **Work of systems** (incoming events, catch-ups, outgoing webhooks) takes at most three quarters of the worker slots,
 and one source at most half. For about a minute after an instance is lost, its slots still count, so the others can start

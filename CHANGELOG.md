@@ -80,6 +80,8 @@
   the remembered names with `rememberedJobs()`. An empty name no longer asks for a token.
 - Choose which events make a mounted view read with [`shouldRead`](src/client/README.md#mount-a-page-or-component), also for shared state.
 - Use the browser client [in Node 24](src/client/README.md#use-it-in-node) without stand-ins for a page.
+- Refuse a file that is not the right one for an operation, a job or a files registration with [`ChecksFile<T>()`](docs/guides/files.md#check-uploads).
+  The page gets 400 before a job exists, and other uploads are not affected.
 
 ### Fixed
 

@@ -261,7 +261,7 @@ internal sealed partial class RegistrationsBuilder
                     _problems.Add($"{label}: the scope '{name}' does not exist on the site '{site.Name}'.");
             }
         }
-        var file = File(label, "Accepts", draft.File);
+        var file = File(label, "Accepts", draft);
         if ((draft.Actions & (FileActions.Upload | FileActions.Replace)) != 0 && draft.File is null) _problems.Add($"{label}: Accepts is required for upload and replace.");
         Limits(label, draft);
         var byPortal = draft.Notes is BaselineRule;
@@ -338,7 +338,7 @@ internal sealed partial class RegistrationsBuilder
         Also(label, draft.Also, target, draft.Rule);
         Columns(draft, target);
         var publicRule = Public(draft);
-        var file = File(label, "AcceptsFile", draft.File);
+        var file = File(label, "AcceptsFile", draft);
         Limits(label, draft);
         var input = Input(label, draft.InputType);
         var result = Output(label, draft.ResultType);
@@ -472,9 +472,14 @@ internal sealed partial class RegistrationsBuilder
         return new PublicRule(limits, draft.Reference!, draft.BotCheck);
     }
 
-    private FileRule? File(string label, string method, (int MaxMb, string[] Extensions)? file)
+    private FileRule? File(string label, string method, CallDraft draft)
     {
-        if (file is not var (maxMb, extensions)) return null;
+        if (draft.File is not var (maxMb, extensions))
+        {
+            if (draft.FileCheck is not null) _problems.Add($"{label}: ChecksFile needs {method}.");
+            return null;
+        }
+
         if (maxMb is < 1 or > 10_240) _problems.Add($"{label}: {method} needs a size from 1 to 10240 MB.");
         if (extensions is null || extensions.Length == 0) _problems.Add($"{label}: {method} needs the accepted types, such as \".pdf\".");
         var known = new HashSet<string>(StringComparer.Ordinal);
@@ -484,7 +489,7 @@ internal sealed partial class RegistrationsBuilder
             else known.Add(extension);
         }
 
-        return new FileRule(maxMb * 1024L * 1024L, known.ToFrozenSet(StringComparer.Ordinal));
+        return new FileRule(maxMb * 1024L * 1024L, known.ToFrozenSet(StringComparer.Ordinal), draft.FileCheck);
     }
 
     private void Limits(string label, CallDraft draft)

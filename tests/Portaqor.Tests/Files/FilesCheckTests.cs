@@ -24,16 +24,36 @@ public sealed class FilesCheckTests
         Assert.Contains("which is 20 MB", Assert.Single(await ErrorsAsync(isScanned: true, 25, ("Portaqor:Files:PerContactMb", "20"))), StringComparison.Ordinal);
     }
 
-    private static async Task<IReadOnlyList<string>> ErrorsAsync(bool isScanned, int maxMb, params (string Key, string? Value)[] settings)
+    [Fact]
+    public async Task A_file_with_a_check_of_its_own_has_to_fit_too()
+    {
+        Assert.Empty(await ErrorsAsync(isScanned: false, 25, isChecked: true));
+        Assert.Contains("Files:MaxMb (25 MB)", Assert.Single(await ErrorsAsync(isScanned: false, 60, isChecked: true)), StringComparison.Ordinal);
+    }
+
+    private static Task<IReadOnlyList<string>> ErrorsAsync(bool isScanned, int maxMb, params (string Key, string? Value)[] settings) => ErrorsAsync(isScanned, maxMb, false, settings);
+
+    private static async Task<IReadOnlyList<string>> ErrorsAsync(bool isScanned, int maxMb, bool isChecked, params (string Key, string? Value)[] settings)
     {
         var services = new ServiceCollection();
         if (isScanned) services.AddSingleton<IFileScanner, Scanner>();
         var valid = TestModel.Create(
-            p => p.Operation<None, None>("import").WithoutRecord("test").Allow(Rule.SignedIn()).AcceptsFile(maxMb, ".pdf").Handle((_, _, _) => Task.FromResult(None.Value)), null, settings).Require();
+            p =>
+            {
+                var operation = p.Operation<None, None>("import").WithoutRecord("test").Allow(Rule.SignedIn()).AcceptsFile(maxMb, ".pdf");
+                if (isChecked) operation.ChecksFile<OwnCheck>();
+                operation.Handle((_, _, _) => Task.FromResult(None.Value));
+            },
+            null, settings).Require();
         await using var provider = services.BuildServiceProvider();
         var report = new StartupReport();
         await new FilesCheck(provider.GetRequiredService<IServiceProviderIsService>(), valid.Settings, valid.Registrations).CheckAsync(report, TestContext.Current.CancellationToken);
         return report.Errors;
+    }
+
+    private sealed class OwnCheck : IFileCheck
+    {
+        public Task<string?> FindProblemAsync(IncomingFile file, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
     }
 
     private sealed class Scanner : IFileScanner

@@ -176,6 +176,20 @@ public interface IFileScanner
 }
 
 /// <summary>
+/// Checks whether a file is what one operation, job or files registration needs, for example an order in XML. Add it there with <c>ChecksFile</c>. It
+/// runs after the <see cref="IFileScanner"/> of the host and before the handler or the job, so the page learns of a wrong file at once.
+/// </summary>
+public interface IFileCheck
+{
+    /// <summary>
+    /// Null when the file fits. Otherwise a short text that tells the user what is wrong. The page gets it as the message of the field <c>file</c>, with
+    /// status 400. It is also logged, so repeat nothing from the file. Catch what a parser throws for a file that it cannot read: an exception counts as
+    /// a failure of the service, and no answer within <c>Portaqor:Files:Scan</c> as an outage.
+    /// </summary>
+    Task<string?> FindProblemAsync(IncomingFile file, CancellationToken cancellationToken);
+}
+
+/// <summary>
 /// Holds the bytes of temporary files. PostgreSQL is built in; register another one as a normal service. Portaqor itself keeps
 /// names, owners, sizes and expiry times, and deletes every file.
 /// </summary>

@@ -170,4 +170,8 @@ internal sealed record BotCheckRule(Type Type, Func<IServiceProvider, IBotCheck>
 
 /// <param name="MaxBytes">Largest file.</param>
 /// <param name="Extensions">Lower case, with the dot.</param>
-internal sealed record FileRule(long MaxBytes, FrozenSet<string> Extensions);
+/// <param name="Check">Of this registration, beside the scanner of the host.</param>
+internal sealed record FileRule(long MaxBytes, FrozenSet<string> Extensions, FileCheckRule? Check = null);
+
+/// <remarks><c>Create</c>: Resolves the check from the services of the call.</remarks>
+internal sealed record FileCheckRule(Type Type, Func<IServiceProvider, IFileCheck> Create);

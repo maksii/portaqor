@@ -190,6 +190,17 @@ public abstract class CallBuilder<TSelf, TInput> : RuleBuilder<TSelf> where TSel
         return Self;
     }
 
+    /// <summary>
+    /// Checks the file of this registration only, after the <see cref="IFileScanner"/> of the host. A file with a problem is refused with
+    /// 400 before the handler runs or the job exists. The file waits in temporary storage during the check.
+    /// </summary>
+    public TSelf ChecksFile<TCheck>() where TCheck : class, IFileCheck
+    {
+        Draft.Owner.Services.TryAddTransient<TCheck>();
+        Draft.Once(nameof(ChecksFile)).FileCheck = new FileCheckRule(typeof(TCheck), static services => services.GetRequiredService<TCheck>());
+        return Self;
+    }
+
     /// <summary>Fields of the input that may appear in detailed logs. Without it, no field is logged.</summary>
     public TSelf Logs(Func<TInput, object?> fields)
     {
@@ -666,6 +677,17 @@ public sealed class FilesBuilder : RuleBuilder<FilesBuilder>
     public FilesBuilder Accepts(int maxMb, params string[] extensions)
     {
         Draft.Once(nameof(Accepts)).File = (maxMb, extensions);
+        return this;
+    }
+
+    /// <summary>
+    /// Checks the file of this registration only, after the <see cref="IFileScanner"/> of the host. A file with a problem is refused with
+    /// 400 before anything is written. The file waits in temporary storage during the check.
+    /// </summary>
+    public FilesBuilder ChecksFile<TCheck>() where TCheck : class, IFileCheck
+    {
+        Draft.Owner.Services.TryAddTransient<TCheck>();
+        Draft.Once(nameof(ChecksFile)).FileCheck = new FileCheckRule(typeof(TCheck), static services => services.GetRequiredService<TCheck>());
         return this;
     }
 }
