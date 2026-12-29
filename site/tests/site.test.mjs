@@ -226,6 +226,7 @@ test('the version is set in one place, and sync writes it into everything that c
   assert.equal(json('src/client/package.json').version, next.version);
   assert.equal(json('src/client/package.json').exports['.'].default, './dist/portaqor-client-9.8.7-rc.6.js');
   assert.equal(json('src/client/package.json').exports['./browser'].default, './dist/portaqor-client-9.8.7-rc.6.browser.js');
+  assert.equal(json('src/client/package.json').exports['./core'].default, './dist/portaqor-client-9.8.7-rc.6.core.js');
   assert.equal(json('src/client/package.json').jsdelivr, './dist/portaqor-client-9.8.7-rc.6.classic.js');
   assert.equal(json('src/client/package-lock.json').version, next.version);
   assert.equal(json('src/client/package-lock.json').packages[''].version, next.version);
@@ -235,11 +236,12 @@ test('the version is set in one place, and sync writes it into everything that c
   assert.equal(json('deploy/power-automate/portaqor.swagger.json').info.version, next.version);
   for (const file of ['README.md', 'docs/README.md']) assert.match(written[file], /<!--version-->9\.8\.7-rc\.6<!--\/-->/, file);
   for (const file of ['src/client/README.md', 'docs/guides/installation.md'])
-    for (const name of written[file].match(/portaqor-client-\d[\w.-]*?(?=(\.browser)?(\.classic)?\.(js|tgz))/g) ?? []) assert.equal(name, 'portaqor-client-9.8.7-rc.6', file);
+    for (const name of written[file].match(/portaqor-client-\d[\w.-]*?(?=(\.(?:browser|core))?(\.classic)?\.(js|tgz))/g) ?? []) assert.equal(name, 'portaqor-client-9.8.7-rc.6', file);
 });
 
-test('switching from a development build to a release and back keeps the browser helper suffixes', () => {
-  const scripts = version => `portaqor-client-${version}.browser.js portaqor-client-${version}.browser.classic.js`;
+test('switching from a development build to a release and back keeps the browser and core suffixes', () => {
+  const scripts = version => ['browser', 'core'].map(name =>
+    `portaqor-client-${version}.${name}.js portaqor-client-${version}.${name}.classic.js`).join(' ');
   const released = apply('src/client/README.md', scripts('2.0.0-rc.1.dev'), { version: '2.0.0' });
   assert.equal(released, scripts('2.0.0'));
   assert.equal(apply('src/client/README.md', released, { version: '2.0.1-dev' }), scripts('2.0.1-dev'));
