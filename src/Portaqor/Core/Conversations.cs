@@ -115,20 +115,37 @@ public sealed record ConversationOptions
     internal static readonly ConversationOptions Default = new();
 
     internal string? Problem(int maxKeep, TimeSpan maxIdle) =>
-        ChangeRetention < TimeSpan.FromSeconds(1) || ChangeRetention > TimeSpan.FromDays(1)
-            ? "ChangeRetention must be between one second and one day." :
-        RememberEndFor is { } remember && (remember < TimeSpan.Zero || remember > TimeSpan.FromDays(1) || CanOpen is null)
-            ? "RememberEndFor needs CanOpen and a duration between zero and one day." :
-        Keep is { } keep && (keep < 1 || keep > maxKeep) ? "Keep must be between one and the registered limit." :
-        Idle is { } idle && (idle < TimeSpan.FromSeconds(1) || idle > maxIdle) ? "Idle must be between one second and the registered idle time." :
-        !Enum.IsDefined(Invitation) || (Invitation == ConversationInvitation.OnFirstAccess && History != ConversationHistory.SinceJoin)
-            ? "Choose AtSelection or combine OnFirstAccess with SinceJoin." :
-        !Enum.IsDefined(History) || !Enum.IsDefined(Audience) || !Enum.IsDefined(End) ? "Choose a known history, audience and end policy." :
-        MinParticipants < 1 || MinParticipants > MaxViewers || (Audience == ConversationAudience.PrivateOnly && MinParticipants > MaxPrivateParticipants)
-            ? "Choose MinParticipants between one and the number of possible viewers." :
-        MaxMessageBytes is < 1 or > 4096 ? "MaxMessageBytes must be 1 to 4096." :
-        MaxViewers is < 1 or > 1000 ? "MaxViewers must be 1 to 1000." :
-        MaxPrivateParticipants is < 2 or > 20 ? "MaxPrivateParticipants must be 2 to 20." :
-        MaxPrivateConversations is < 1 or > 50 ? "MaxPrivateConversations must be 1 to 50." :
-        null;
+        RetentionProblem(maxKeep, maxIdle) ?? ParticipationProblem() ?? LimitProblem();
+
+    private string? RetentionProblem(int maxKeep, TimeSpan maxIdle)
+    {
+        if (ChangeRetention < TimeSpan.FromSeconds(1) || ChangeRetention > TimeSpan.FromDays(1))
+            return "ChangeRetention must be between one second and one day.";
+        if (RememberEndFor is { } remember && (remember < TimeSpan.Zero || remember > TimeSpan.FromDays(1) || CanOpen is null))
+            return "RememberEndFor needs CanOpen and a duration between zero and one day.";
+        if (Keep is { } keep && (keep < 1 || keep > maxKeep)) return "Keep must be between one and the registered limit.";
+        if (Idle is { } idle && (idle < TimeSpan.FromSeconds(1) || idle > maxIdle))
+            return "Idle must be between one second and the registered idle time.";
+        return null;
+    }
+
+    private string? ParticipationProblem()
+    {
+        if (!Enum.IsDefined(Invitation) || (Invitation == ConversationInvitation.OnFirstAccess && History != ConversationHistory.SinceJoin))
+            return "Choose AtSelection or combine OnFirstAccess with SinceJoin.";
+        if (!Enum.IsDefined(History) || !Enum.IsDefined(Audience) || !Enum.IsDefined(End))
+            return "Choose a known history, audience and end policy.";
+        if (MinParticipants < 1 || MinParticipants > MaxViewers || (Audience == ConversationAudience.PrivateOnly && MinParticipants > MaxPrivateParticipants))
+            return "Choose MinParticipants between one and the number of possible viewers.";
+        return null;
+    }
+
+    private string? LimitProblem()
+    {
+        if (MaxMessageBytes is < 1 or > 4096) return "MaxMessageBytes must be 1 to 4096.";
+        if (MaxViewers is < 1 or > 1000) return "MaxViewers must be 1 to 1000.";
+        if (MaxPrivateParticipants is < 2 or > 20) return "MaxPrivateParticipants must be 2 to 20.";
+        if (MaxPrivateConversations is < 1 or > 50) return "MaxPrivateConversations must be 1 to 50.";
+        return null;
+    }
 }
