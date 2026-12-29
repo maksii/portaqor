@@ -120,6 +120,38 @@ public interface ISharedState
     /// </summary>
     Task ClearAsync(string name, ScopeKey key, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This implementation cannot clear shared state.");
+
+    /// <summary>
+    /// Adds a value to a list and removes the oldest additions beyond <paramref name="keep"/>, for example for the last changes by other people. No
+    /// addition is lost or replaces another one, however many come at once. This is part of the same transaction as <see cref="SetAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// Portaqor names the entry. In <see cref="GetAsync"/> the ordinal order of these names is the order of the additions, the oldest first. Entries that were set by
+    /// name do not count and are never removed. Each addition ends by itself after the time of the state.
+    /// </remarks>
+    /// <param name="name">Name of the state.</param>
+    /// <param name="key">Key of its scope.</param>
+    /// <param name="value">The new value.</param>
+    /// <param name="keep">How many additions stay, 1 to 100.</param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    Task AppendAsync<TValue>(string name, ScopeKey key, TValue value, int keep, CancellationToken cancellationToken) where TValue : class =>
+        throw new NotSupportedException("This implementation cannot append to shared state.");
+
+    /// <summary>
+    /// Changes an entry from its current value, whoever set it. When somebody else changes it at the same time, <paramref name="change"/> runs again with the newer
+    /// value, so no change is lost. Like <see cref="TrySetAsync"/> it takes effect at once, also when the handler fails later.
+    /// </summary>
+    /// <param name="name">Name of the state.</param>
+    /// <param name="key">Key of its scope.</param>
+    /// <param name="entry">Name of the entry.</param>
+    /// <param name="change">
+    /// Gets the current value, or null when there is no entry, and returns the next one, or null to remove the entry. It can run several times, so it must
+    /// only calculate.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    /// <returns>The value that is stored now.</returns>
+    Task<TValue?> UpdateAsync<TValue>(string name, ScopeKey key, string entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken) where TValue : class =>
+        throw new NotSupportedException("This implementation cannot update shared state.");
 }
 
 /// <summary>

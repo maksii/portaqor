@@ -277,7 +277,9 @@ interface Portaqor.ISharedState
     abstract Task SetAsync<TValue>(String name, ScopeKey key, String entry, TValue value, CancellationToken cancellationToken)
     abstract Task<Boolean> TrySetAsync<TValue>(String name, ScopeKey key, String entry, TValue value, CancellationToken cancellationToken)
     abstract Task<IReadOnlyDictionary<String, TValue>> GetAsync<TValue>(String name, ScopeKey key, CancellationToken cancellationToken)
+    virtual Task AppendAsync<TValue>(String name, ScopeKey key, TValue value, Int32 keep, CancellationToken cancellationToken)
     virtual Task ClearAsync(String name, ScopeKey key, CancellationToken cancellationToken)
+    virtual Task<TValue?> UpdateAsync<TValue>(String name, ScopeKey key, String entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken)
 interface Portaqor.IStartCheck
     abstract Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken)
 interface Portaqor.ITemporaryFileStore

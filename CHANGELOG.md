@@ -82,6 +82,8 @@
 - Use the browser client [in Node 24](src/client/README.md#use-it-in-node) without stand-ins for a page.
 - Refuse a file that is not the right one for an operation, a job or a files registration with [`ChecksFile<T>()`](docs/guides/files.md#check-uploads).
   The page gets 400 before a job exists, and other uploads are not affected.
+- Keep a list with a limit in shared state with [`State.AppendAsync`](docs/guides/live-updates.md#show-the-last-changes), and change an entry
+  from its current value with `State.UpdateAsync`. Neither loses a change when several instances write at once.
 
 ### Fixed
 

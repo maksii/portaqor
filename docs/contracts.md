@@ -316,7 +316,7 @@ Every handler of an operation, job or event has these members:
 | `AddAuditNote(text)` | Adds a line to the audit. Use no names or other personal data. An entry keeps 20 notes of 500 characters: a longer one ends in `[cut]`, and a last line counts the notes that were left out |
 
 Portaqor commits changes from `Jobs`, `Live`, `State` and `Webhooks` with the operation result. They are
-discarded if the operation fails. One exception is `State.TrySetAsync`, which takes effect immediately.
+discarded if the operation fails. The exceptions are `State.TrySetAsync` and `State.UpdateAsync`, which take effect immediately.
 Dataverse and external service calls are [outside that transaction](architecture.md).
 
 `Information` holds only declared fields, checked for length and pattern. GUIDs in a value become `{id}` unless you set
@@ -906,7 +906,7 @@ A unique index in PostgreSQL decides, so two starts at the same moment on two in
 - Use a unique name for each step in the job. Its JSON result can be up to 64 KB.
 - Within a step, Portaqor saves queued jobs, live events, shared state changes and webhooks with the step
   result. Outside a step, these changes take effect immediately and can repeat on the next attempt.
-  `State.TrySetAsync` always takes effect immediately.
+  `State.TrySetAsync` and `State.UpdateAsync` always take effect immediately.
 - `StartOnceAsync` starts work in a system without request keys [at most once](guides/jobs.md#work-with-systems-that-know-no-request-keys), and
   `PollAsync` asks until there is an answer or a deadline has passed. Both are steps, also in their names.
 - An interrupted step runs again. Create rows with [an ID from `context.StepId`](#choose-the-id-of-a-new-row). Give
@@ -1249,6 +1249,8 @@ public sealed record Editing(Guid? Contact);
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
 | `State.ClearAsync` | Removes every entry of a key at once and sends one `state` event. An empty state sends none |
 | `State.TrySetAsync` | Sets an entry unless somebody else holds it. It informs people and does not protect data |
+| `State.AppendAsync(name, key, value, keep)` | Adds a value to a list and removes the oldest beyond `keep`, up to 100. See [a list of the last changes](guides/live-updates.md#show-the-last-changes) |
+| `State.UpdateAsync(name, key, entry, old => next)` | Changes an entry from its current value, so that no change of others is lost. Return null to remove it |
 
 A handler that runs for a contact reaches only keys that the scope's rule allows them. A message or value has at most
 64 KB. Give a `LiveAudience` up to 64 exact role names and up to 256 contact IDs. Supply at least one recipient.

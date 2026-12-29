@@ -69,6 +69,8 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
             () => state.TrySetAsync("presence", _key, "ada", new Presence("x"), Token),
             () => state.RemoveAsync("presence", _key, "system", Token),
             () => state.ClearAsync("presence", _key, Token),
+            () => state.AppendAsync("presence", _key, new Presence("x"), 5, Token),
+            () => state.UpdateAsync<Presence>("presence", _key, "system", _ => new("x"), Token),
         })
         {
             Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(act)).Code);
@@ -95,6 +97,8 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
             () => call.State.TrySetAsync("presence", _key, "ada", new Presence("x"), Token),
             () => call.State.RemoveAsync("presence", _key, "ada", Token),
             () => call.State.ClearAsync("presence", _key, Token),
+            () => call.State.AppendAsync("presence", _key, new Presence("x"), 5, Token),
+            () => call.State.UpdateAsync<Presence>("presence", _key, "ada", _ => new("x"), Token),
         })
         {
             await Assert.ThrowsAnyAsync<Exception>(act);
@@ -126,6 +130,135 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
         Assert.Empty(await state.GetAsync<Presence>("presence", _key, Token));
         Assert.Single(await state.GetAsync<Greeting>("brief", _key, Token));
         Assert.Single(await state.GetAsync<Presence>("presence", $"{_key}-other", Token));
+    }
+
+    [Fact]
+    public async Task Of_fifty_additions_at_once_the_newest_twenty_stay()
+    {
+        var states = Enumerable.Range(0, 10).Select(i => World.Call(Guid.CreateVersion7(), i % 2 == 0 ? null : fixture.Second).State).ToArray();
+        await states[0].SetAsync("presence", _key, "named", new Presence("named"), Token);
+        // Older additions leave first, also when the clock of the database had been ahead.
+        for (var i = 0; i < 3; i++) await states[0].AppendAsync("presence", _key, new Presence($"old {i}"), 20, Token);
+        await World.ExecuteAsync($"UPDATE portaqor.shared_state SET entry_key = '9' || substr(entry_key, 2) WHERE scope_key LIKE '%{_key}' AND entry_key <> 'named'");
+
+        await Parallel.ForEachAsync(Enumerable.Range(0, 50), new ParallelOptions { MaxDegreeOfParallelism = 50, CancellationToken = Token },
+            async (i, token) => await states[i % states.Length].AppendAsync("presence", _key, new Presence($"new {i}"), 20, token));
+
+        var left = await states[1].GetAsync<Presence>("presence", _key, Token);
+        Assert.Equal("named", left["named"].Status);
+        var added = left.Where(entry => entry.Key != "named").OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Value.Status).ToList();
+        Assert.Equal(20, added.Distinct().Count());
+        Assert.All(added, status => Assert.StartsWith("new ", status, StringComparison.Ordinal));
+        // The events were stored in the order of the additions, one for each: nothing was lost on the way.
+        Assert.Equal(54L, await World.ScalarAsync($"SELECT count(*) FROM portaqor.event WHERE topic LIKE '%{_key}'"));
+
+        for (var i = 0; i < 3; i++) await states[i].AppendAsync("presence", _key, new Presence($"last {i}"), 2, Token);
+        left = await states[1].GetAsync<Presence>("presence", _key, Token);
+        Assert.Equal(["last 1", "last 2", "named"], left.OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Value.Status));
+    }
+
+    [Fact]
+    public async Task An_addition_is_announced_and_ends_by_itself()
+    {
+        await using var there = await World.OpenAsync(Guid.CreateVersion7(), [new { name = "topic", key = _key }], on: fixture.Second);
+        await there.UntilAsync("ready");
+        var state = World.Call(_contact).State;
+
+        await state.AppendAsync("presence", _key, new Presence("added"), 3, Token);
+        await there.ShowsAsync(Announced);
+        await state.AppendAsync("brief", _key, new Greeting("short"), 3, Token);
+
+        await Eventually.TrueAsync(async () => (await state.GetAsync<Greeting>("brief", _key, Token)).Count == 0, TimeSpan.FromSeconds(3));
+        Assert.Single(await state.GetAsync<Presence>("presence", _key, Token));
+        // What a contact added belongs to the contact.
+        Assert.Equal(_contact, await World.ScalarAsync($"SELECT contact_id FROM portaqor.shared_state WHERE name = 'presence' AND scope_key LIKE '%{_key}'"));
+    }
+
+    [Fact]
+    public async Task An_addition_is_stored_once_with_other_work_or_not_at_all()
+    {
+        var call = World.Call(_contact);
+        var units = World.First.Services.GetRequiredService<WorkUnits>();
+        foreach (var isWorking in (bool[])[false, true])
+        {
+            var work = units.Begin();
+            await call.InUnitOfWorkAsync(work, async () =>
+            {
+                await call.State.AppendAsync("presence", _key, new Presence("one"), 5, Token);
+                await call.State.AppendAsync("presence", _key, new Presence("two"), 5, Token);
+                return 0;
+            });
+            if (!isWorking) work.Add(WorkPhase.Write, "SELECT portaqor.require(false, 'PQ004')", []);
+            await (isWorking ? work.CommitAsync(Token) : Assert.ThrowsAsync<PortaqorException>(() => work.CommitAsync(Token)));
+            Assert.Equal(isWorking ? ["one", "two"] : [], (await call.State.GetAsync<Presence>("presence", _key, Token)).OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Value.Status));
+        }
+    }
+
+    [Fact]
+    public async Task A_list_of_several_sites_has_the_same_entries_on_each()
+    {
+        var system = World.System("customers", "partners").State;
+        await World.Call(_contact).State.AppendAsync("presence", _key, new Presence("customers only"), 2, Token);
+        for (var i = 0; i < 2; i++) await system.AppendAsync("presence", _key, new Presence($"both {i}"), 2, Token);
+
+        var all = await system.GetAsync<Presence>("presence", _key, Token);
+        Assert.Equal(["both 0", "both 1"], all.OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Value.Status));
+        Assert.Equal(all.Keys.Order(), (await World.Call(_contact, site: "partners").State.GetAsync<Presence>("presence", _key, Token)).Keys.Order());
+    }
+
+    [Fact]
+    public async Task Simultaneous_updates_of_an_entry_all_count()
+    {
+        await using var there = await World.OpenAsync(Guid.CreateVersion7(), [new { name = "topic", key = _key }], on: fixture.Second);
+        await there.UntilAsync("ready");
+        var states = new[] { World.Call(_contact).State, World.Call(Guid.CreateVersion7(), fixture.Second).State };
+
+        var results = new System.Collections.Concurrent.ConcurrentBag<string>();
+        await Parallel.ForEachAsync(Enumerable.Range(0, 50), new ParallelOptions { MaxDegreeOfParallelism = 50, CancellationToken = Token }, async (i, token) =>
+            results.Add((await states[i % 2].UpdateAsync<Presence>("presence", _key, "count", old => new($"{int.Parse(old?.Status ?? "0", System.Globalization.CultureInfo.InvariantCulture) + 1}"), token))!.Status));
+
+        Assert.Equal("50", Assert.Single(await states[0].GetAsync<Presence>("presence", _key, Token)).Value.Status);
+        // Everybody got the value of their own change.
+        Assert.Equal(50, results.Distinct().Count());
+        await there.UntilAsync(() => there.Events.Count(received => received.Event == "state") == 50, "an event for each change");
+    }
+
+    [Fact]
+    public async Task An_update_can_remove_an_entry_keep_it_or_do_nothing()
+    {
+        var state = World.Call(_contact).State;
+        Assert.Null(await state.UpdateAsync<Presence>("presence", _key, "ada", old => old, Token));
+        Assert.Equal(0L, await EventsAsync());
+        await World.Call(Guid.CreateVersion7()).State.SetAsync("presence", _key, "ada", new Presence("a"), Token);
+
+        Assert.Equal("ab", (await state.UpdateAsync<Presence>("presence", _key, "ada", old => new(old!.Status + "b"), Token))!.Status);
+        // The same value of the same owner only moves the end.
+        await state.UpdateAsync<Presence>("presence", _key, "ada", old => old, Token);
+        Assert.Equal(2L, await EventsAsync());
+        await Assert.ThrowsAsync<FormatException>(() => state.UpdateAsync<Presence>("presence", _key, "ada", _ => throw new FormatException(), Token));
+        Assert.Single(await state.GetAsync<Presence>("presence", _key, Token));
+
+        Assert.Null(await state.UpdateAsync<Presence>("presence", _key, "ada", _ => null, Token));
+        Assert.Empty(await state.GetAsync<Presence>("presence", _key, Token));
+        Assert.Equal(3L, await EventsAsync());
+
+        // An entry that has ended does not count any more, also before a sweep.
+        await state.SetAsync("presence", _key, "ada", new Presence("a"), Token);
+        await World.ExecuteAsync($"UPDATE portaqor.shared_state SET expires_at = now() - interval '1 second' WHERE scope_key LIKE '%{_key}'");
+        Assert.Equal("new", (await state.UpdateAsync<Presence>("presence", _key, "ada", old => new(old?.Status ?? "new"), Token))!.Status);
+
+        Task<object?> EventsAsync() => World.ScalarAsync($"SELECT count(*) FROM portaqor.event WHERE topic LIKE '%{_key}'");
+    }
+
+    [Fact]
+    public async Task Each_site_of_a_system_is_updated_from_its_own_value()
+    {
+        await World.Call(_contact).State.SetAsync("presence", _key, "ada", new Presence("a"), Token);
+        await World.Call(_contact, site: "partners").State.SetAsync("presence", _key, "ada", new Presence("b"), Token);
+
+        Assert.Equal("a+", (await World.System("customers", "partners").State.UpdateAsync<Presence>("presence", _key, "ada", old => new(old!.Status + "+"), Token))!.Status);
+
+        Assert.Equal("b+", Assert.Single(await World.Call(_contact, site: "partners").State.GetAsync<Presence>("presence", _key, Token)).Value.Status);
     }
 
     [Fact]
@@ -300,6 +433,9 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
         var text = new string('x', 70_000);
         await Assert.ThrowsAsync<InvalidOperationException>(() => World.System().Live.SendAsync("topic", _key, new Comment(text), Token));
         await Assert.ThrowsAsync<InvalidOperationException>(() => World.System().State.SetAsync("presence", _key, "ada", new Presence(text), Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => World.System().State.AppendAsync("presence", _key, new Presence(text), 5, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => World.System().State.UpdateAsync<Presence>("presence", _key, "ada", _ => new(text), Token));
+        foreach (var keep in (int[])[0, 101]) await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => World.System().State.AppendAsync("presence", _key, new Presence("x"), keep, Token));
         Assert.Equal(0L, await World.ScalarAsync($"SELECT count(*) FROM portaqor.event WHERE topic LIKE '%{_key}'"));
     }
 
