@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Portaqor.IntegrationTests.Storage;
 using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Traverse;
@@ -68,6 +70,32 @@ public sealed class JobEndTests(PostgresFixture postgres)
 
     private static Task<List<string>> NoticesAsync(JobLab lab) => lab.ListAsync(
         "SELECT concat_ws(' ', message_type, payload->>'state', payload->>'code', payload->>'reason', payload->>'type') FROM portaqor.notification WHERE contacts = ARRAY[$1]::uuid[]", Ada);
+
+    [Fact]
+    public async Task A_notice_alone_does_not_read_input_or_finished_steps()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn())
+            .NotifyStarter().Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{export}')");
+        var id = await lab.Add().StartJobAsync("export", new Note(""), Ada);
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms)
+            SELECT $1, i::text, 1, to_jsonb(repeat('x', 16384)), 1 FROM generate_series(1, 128) i
+            """, id);
+        await lab.ExecuteAsync("""
+            UPDATE portaqor.job SET attempt = 1, state = 'succeeded', finished_at = now(), input = jsonb_build_object('text', repeat('x', 524288)) WHERE id = $1
+            """, id);
+        var bytes = 0;
+        await using var counter = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer => Interlocked.Add(ref bytes, answer.Length),
+        };
+        await lab.StartAsync(new JobInstanceOptions { Port = counter.Port });
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        Assert.Equal(["job.ended succeeded export"], await NoticesAsync(lab));
+        TestContext.Current.TestOutputHelper!.WriteLine($"PostgreSQL sent {bytes} bytes to the worker.");
+        Assert.InRange(bytes, 1, 256 * 1024);
+    }
 
     [Theory]
     [InlineData("succeeds", "Succeeded - - 42", "job.ended succeeded export")]

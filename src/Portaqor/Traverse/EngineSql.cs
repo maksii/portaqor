@@ -15,6 +15,28 @@ internal static class EngineSql
     /// </summary>
     public const string Lock = "SELECT pg_advisory_xact_lock(1347375700, 2)";
 
+    // A long queue can wait for the same few locks. Let PostgreSQL hash the held keys once instead of looking them up for every
+    // job. The sets must fit in memory even in a small database. When many jobs hold locks (also while waiting for input), use
+    // the primary key instead. Both paths let a job resume with its own lock. Jobs without locks need neither.
+    private const string LockLimit = "256";
+
+    private const string Held = $"""
+        held AS MATERIALIZED (
+            SELECT environment, key_hash, job_id FROM portaqor.exclusive_lock
+             WHERE until IS NULL OR until >= statement_timestamp() LIMIT {LockLimit}
+        )
+        """;
+
+    private const string LockAvailable = $"""
+        (j.lock_hash IS NULL OR CASE WHEN (SELECT count(*) FROM held) = {LockLimit} THEN NOT EXISTS (
+            SELECT 1 FROM portaqor.exclusive_lock x
+             WHERE x.environment = j.environment AND x.key_hash = j.lock_hash AND x.job_id IS DISTINCT FROM j.id
+               AND (x.until IS NULL OR x.until >= statement_timestamp()))
+         ELSE (j.environment, j.lock_hash) NOT IN (SELECT environment, key_hash FROM held)
+           OR (j.environment, j.lock_hash, j.id) IN (SELECT environment, key_hash, job_id FROM held WHERE job_id IS NOT NULL)
+         END)
+        """;
+
     /// <summary>
     /// $1 free slots, $2 instance, $3 environments, $4 sites, $5 most running for each site, $6 types, $7 lowest and $8 highest version, $9 most running
     /// for each site and type, $10 most running for a contact, $11 most running public jobs of a site, $12 lease, $13 most running for systems,
@@ -40,6 +62,7 @@ internal static class EngineSql
     /// </remarks>
     public const string Claim = $"""
         WITH RECURSIVE
+        {Held},
         known_site AS (
             SELECT * FROM unnest($3::text[], $4::text[], $5::int[]) AS s (environment, site, site_max)
         ),
@@ -112,10 +135,7 @@ internal static class EngineSql
                    AND j.job_type = o.job_type AND j.job_version = o.job_version
                    AND j.run_after <= statement_timestamp()
                    AND (j.contact_id IS NULL OR j.contact_id <> ALL (o.full_contacts))
-                   AND NOT EXISTS (
-                        SELECT 1 FROM portaqor.exclusive_lock x
-                         WHERE x.environment = j.environment AND x.key_hash = j.lock_hash AND x.job_id IS DISTINCT FROM j.id
-                           AND (x.until IS NULL OR x.until >= statement_timestamp()))
+                   AND {LockAvailable}
                  ORDER BY j.run_after, j.id
                  LIMIT (SELECT n FROM take)) c
              ORDER BY o.environment, c.lock_hash, CASE WHEN c.lock_hash IS NULL THEN c.id END, c.run_after, c.id
@@ -206,15 +226,12 @@ internal static class EngineSql
     /// version, $6 lease.
     /// </summary>
     public const string ClaimPaused = $"""
-        WITH ready AS (
+        WITH {Held}, ready AS (
             SELECT j.id, j.environment, j.lock_hash, j.run_after FROM portaqor.job j
               JOIN unnest($3::text[], $4::int[], $5::int[]) AS t (job_type, min_version, max_version)
                 ON t.job_type = j.job_type AND j.job_version BETWEEN t.min_version AND t.max_version
              WHERE j.state = 'queued' AND j.released AND j.run_after <= statement_timestamp()
-               AND NOT EXISTS (
-                  SELECT 1 FROM portaqor.exclusive_lock x
-                   WHERE x.environment = j.environment AND x.key_hash = j.lock_hash AND x.job_id IS DISTINCT FROM j.id
-                     AND (x.until IS NULL OR x.until >= statement_timestamp()))
+               AND {LockAvailable}
              ORDER BY j.run_after, j.id LIMIT $1
                FOR NO KEY UPDATE OF j SKIP LOCKED
         ), locked AS (

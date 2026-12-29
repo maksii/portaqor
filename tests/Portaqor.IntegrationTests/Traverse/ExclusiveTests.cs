@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Storage;
 using Portaqor.TestKit;
@@ -57,6 +58,58 @@ public sealed class ExclusiveTests(PostgresFixture postgres)
     }
 
     private static Task<List<string>> LocksAsync(JobLab lab) => lab.ListAsync("SELECT environment, name, site, job_id FROM portaqor.exclusive_lock ORDER BY job_id");
+
+    [Fact]
+    public async Task A_claim_does_not_look_up_the_same_locks_for_every_waiting_job()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.exclusive_lock (environment, key_hash, name, site, call_id, until, originator_kind, reference)
+            SELECT 'main', int4send(i), 'order', 'customers', gen_random_uuid(), now() + interval '1 hour', 'system', 'test'
+              FROM generate_series(1, 80) i;
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, reference, input,
+                                      run_after, lock_checked, single_checked, lock_name, lock_hash)
+            SELECT gen_random_uuid(), 'main', 'customers', 'print', 1, 'contact', gen_random_uuid(), i::text, '{}',
+                   now() - interval '30 seconds' + interval '1 ms' * i, true, true, 'order', int4send(CASE WHEN i <= 10000 THEN 1 + i % 80 ELSE i END)
+              FROM generate_series(1, 10008) i;
+            ANALYZE portaqor.job;
+            ANALYZE portaqor.exclusive_lock
+            """);
+        // Exercise the prepared claim used by a busy worker. The last eight jobs need locks of their own.
+        var plan = await lab.ScalarAsync<string>("SET plan_cache_mode = force_generic_plan; PREPARE claim AS " + EngineSql.Claim + """
+            ;
+            EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
+            EXECUTE claim(8, gen_random_uuid(), '{main}', '{customers}', '{40}', '{print}', '{1}', '{1}', '{40}', 2, 3, interval '40 seconds', 3, 2, 2)
+            """);
+        using var document = JsonDocument.Parse(plan!, new JsonDocumentOptions { MaxDepth = 500 });
+        var root = document.RootElement[0].GetProperty("Plan");
+        var blocks = root.GetProperty("Shared Hit Blocks").GetInt32() + root.GetProperty("Shared Read Blocks").GetInt32();
+        TestContext.Current.TestOutputHelper!.WriteLine($"The claim used {blocks} blocks.");
+        Assert.Equal(8L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'running' AND reference::int > 10000"));
+        Assert.InRange(blocks, 1, 5000);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(500)]
+    public async Task A_released_job_with_its_own_lock_can_resume_even_when_many_locks_are_held(int otherLocks)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.exclusive_lock (environment, key_hash, name, site, call_id, until, originator_kind, reference)
+            SELECT 'main', int4send(i), 'order', 'customers', gen_random_uuid(), now() + interval '1 hour', 'system', 'test'
+              FROM generate_series(1, $1) i
+            """, otherLocks);
+        var page = lab.Add();
+        var blocked = await page.Call(Ada).Jobs.StartAsync("print", new Note("A100"), JobLab.Token);
+        var holder = await page.Call(Ada).Jobs.StartAsync("finish", new Note("A100"), JobLab.Token);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET released = true");
+        // Even when staff release both, only the one that has the lock may run.
+        string[] types = ["finish", "print"];
+        int[] versions = [1, 1];
+        Assert.Equal(holder, await lab.ScalarAsync<Guid>(EngineSql.ClaimPaused, 8, Guid.NewGuid(), types, versions, versions, JobLab.Short.Lease));
+        Assert.Equal("queued", await lab.StateAsync(blocked));
+    }
 
     [Fact]
     public async Task The_oldest_ready_upload_goes_first_even_when_it_is_another_sites_turn()

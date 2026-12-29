@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.Http.Json;
+using Npgsql;
+using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
 using Portaqor.Traverse;
 
@@ -49,6 +51,46 @@ public sealed class AskingTests(PostgresFixture postgres)
     }
 
     private static Task<List<string>> ResultAsync(JobLab lab, Guid id) => lab.ListAsync("SELECT result->>'text', error_code FROM portaqor.job WHERE id = $1", id);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_resumed_question_does_not_read_unrelated_steps(bool confirm)
+    {
+        var bytes = 0;
+        var atQuestion = 0;
+        Task<int?> AnswerAsync()
+        {
+            atQuestion = Volatile.Read(ref bytes);
+            return Task.FromResult<int?>(7);
+        }
+
+        await using var lab = await JobLab.CreateAsync(postgres, p => Start(p, async (context, stop) =>
+        {
+            var value = confirm
+                ? await context.StartOnceAsync<int>("ship", (_, _) => throw new InvalidOperationException(), (_, _) => AnswerAsync(), TimeSpan.FromMinutes(1), stop)
+                : await context.PollAsync("ship", _ => AnswerAsync(), Backoff.Every(TimeSpan.FromSeconds(1)), TimeSpan.FromMinutes(1), stop);
+            // After the question the rest of the step results must still be there.
+            return $"{value} {await context.StepAsync<int>("count", (_, _) => throw new InvalidOperationException(), stop)}";
+        }));
+        var id = await lab.Add().StartJobAsync("ship", new Note(""), Ada);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET attempt = 1 WHERE id = $1", id);
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms)
+            SELECT $1, i::text, 1, to_jsonb(repeat('x', 16384)), 1 FROM generate_series(1, 128) i
+            UNION ALL SELECT $1, $2, 1, 'true'::jsonb, 1
+            UNION ALL SELECT $1, 'count', 1, '128'::jsonb, 1
+            """, id, confirm ? "ship/started" : "ship/since");
+        await using var counter = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer => Interlocked.Add(ref bytes, answer.Length),
+        };
+        await lab.StartAsync(new JobInstanceOptions { Port = counter.Port });
+        await lab.WaitForAsync(id, "succeeded");
+        Assert.Equal(["7 128 -"], await ResultAsync(lab, id));
+        TestContext.Current.TestOutputHelper!.WriteLine($"PostgreSQL sent {atQuestion} bytes before the question.");
+        Assert.InRange(atQuestion, 1, 256 * 1024);
+    }
 
     [Fact]
     public async Task A_hundred_questions_keep_one_summary_and_no_synthetic_inputs()
