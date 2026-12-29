@@ -133,3 +133,99 @@ test('two fakes share nothing', async () => {
     await other.stop();
   }
 });
+
+test('job starts in the fake can be repeated and looked up with the original key', async () => {
+  const client = connect();
+  const key = crypto.randomUUID();
+  const job = await client.startJob('report', {}, { key });
+  assert.equal((await client.startJob('report', {}, { key })).id, job.id);
+  const lookup = await fetch(fake.apiUrl + '/v1/customers/job-starts/report', {
+    method: 'POST', headers: { 'Idempotency-Key': key, Authorization: fake.calls[0]!.headers['authorization']! }, body: '{}',
+  });
+  assert.deepEqual(await lookup.json(), { id: job.id });
+  assert.equal(fake.jobs.size, 1);
+});
+
+test('the fake sends a closed cancellation point and omits oversized progress only from the event', async () => {
+  const client = connect();
+  const job = await client.startJob('report');
+  const states: JobState[] = [];
+  client.follow({ jobs: [job] }, { onJob: state => states.push(state) });
+  await until(() => states.length);
+  const data = { value: 'é'.repeat(520) };
+  fake.updateJob(job.id, { state: 'running', can: { cancel: false }, data });
+  await until(() => states.length === 2);
+  assert.deepEqual(states[1]!.can, { cancel: false });
+  assert.equal(states[1]!.dataOmitted, true);
+  assert.equal(states[1]!.data, undefined);
+  assert.deepEqual((await job.state()).data, data);
+});
+
+test('the fake parses JSON values other than objects', async () => {
+  fake.operations['numbers'] = call => ({ json: call.json });
+  const client = connect();
+  for (const input of [[1, 2, 3], 12, false, 'text']) assert.deepEqual(await client.run('numbers', input), input);
+});
+
+test('a different contact or site reusing the same key gets no earlier answers', async () => {
+  let runs = 0;
+  fake.operations['write'] = once(() => ({ json: ++runs }));
+  const key = crypto.randomUUID();
+  const first = connect();
+  const answer = await first.run('write', {}, { key });
+  const job = await first.startJob('report', {}, { key });
+  first.close();
+  fake.user = bram;
+  const other = connect();
+  assert.notEqual(await other.run('write', {}, { key }), answer);
+  assert.notEqual((await other.startJob('report', {}, { key })).id, job.id);
+  const partner = connect({ site: 'partners' });
+  assert.equal(await partner.run('write', {}, { key }), 3);
+});
+
+test('jobs in the fake are cancellable until the job closes cancellation or ends', async () => {
+  const client = connect();
+  const job = await client.startJob('report');
+  assert.equal((await job.state()).can?.cancel, true);
+  fake.updateJob(job.id, { state: 'running', can: { cancel: false } });
+  await assert.rejects(job.cancel(), { code: 'conflict', reason: 'too_late' });
+  const done = await client.startJob('report');
+  fake.updateJob(done.id, { state: 'succeeded' });
+  assert.equal((await done.state()).can?.cancel, false);
+});
+
+test('client.jobs on the fake lists only the signed-in contact’s jobs for that site', async () => {
+  const first = connect();
+  const older = await first.startJob('report');
+  const current = await first.startJob('report');
+  await connect({ site: 'partners' }).startJob('report');
+  await connect({ clientId: undefined }).startJob('report');
+  assert.deepEqual((await first.jobs()).map(({ id }) => id), [current.id, older.id]);
+  first.close();
+  fake.user = bram;
+  assert.deepEqual(await connect().jobs(), []);
+});
+
+test('even names found on Object.prototype require a registered operation', async () => {
+  await assert.rejects(connect().run('constructor'), { code: 'denied' });
+});
+
+test('the fake rejects a changed input under a previously used key', async () => {
+  const client = connect();
+  const key = crypto.randomUUID();
+  fake.operations['write'] = once(call => ({ json: call.json }));
+  await client.run('write', { value: 1 }, { key });
+  await assert.rejects(client.run('write', { value: 2 }, { key }), { code: 'key_reused' });
+  await client.startJob('report', { value: 1 }, { key });
+  await assert.rejects(client.startJob('report', { value: 2 }, { key }), { code: 'key_reused' });
+  assert.equal(fake.jobs.size, 1);
+});
+
+test('the fake compares file bytes independently of each multipart boundary', async () => {
+  const client = connect();
+  const key = crypto.randomUUID();
+  const upload = (byte: number) => client.startJob('import', {}, { key, file: new Blob([Uint8Array.of(byte)]) });
+  const first = await upload(255);
+  assert.equal((await upload(255)).id, first.id);
+  await assert.rejects(upload(254), { code: 'key_reused' });
+});
