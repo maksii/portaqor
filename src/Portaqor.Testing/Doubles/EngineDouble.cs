@@ -268,7 +268,10 @@ public sealed partial class EngineDouble : IAsyncDisposable
         var definition = ScopeOf(scope);
         var contract = LivePresence.DetailsOf<TDetails>(definition);
         using var services = Scopes.CreateScope();
-        SetViewers(definition, key, [.. contacts.DistinctBy(contact => contact.ContactId).Select(contact => new MemoryViewer(contact.ContactId, contact.Since, Checked(contact.Details)))]);
+        SetViewers(definition, key, [.. contacts.DistinctBy(contact => contact.ContactId).Select(contact => new MemoryViewer(contact.ContactId, contact.Since, Checked(contact.Details))
+        {
+            Roles = Array.AsReadOnly<string>([.. definition.ViewerRoles.Where(name => contact.Roles.Contains(name, StringComparer.Ordinal))]),
+        })]);
 
         byte[]? Checked(TDetails? details)
         {
@@ -556,6 +559,8 @@ public sealed partial class EngineDouble : IAsyncDisposable
 internal sealed record MemoryViewer(Guid Contact, DateTimeOffset Since, byte[]? Details)
 {
     public Guid Ref { get; init; } = Guid.NewGuid();
+
+    public IReadOnlyList<string> Roles { get; init; } = [];
 }
 
 internal sealed record MemoryEntry(byte[] Json, string Owner, DateTimeOffset ExpiresAt, LiveAudience? Audience, HashSet<Guid>? Visits, bool Appended)

@@ -208,6 +208,20 @@ internal sealed class FactCache<TKey, T>(
         }
     }
 
+    /// <summary>
+    /// A table change invalidates every grant that joins it. Remove those keys so a burst of writes
+    /// does not keep scanning the same obsolete grants. Pending readers still see the invalidation.
+    /// </summary>
+    public void ForgetIndexed<TGroup>(Dictionary<TGroup, HashSet<TKey>> groups, TGroup group) where TGroup : notnull
+    {
+        lock (_lock)
+        {
+            if (!groups.TryGetValue(group, out var keys)) return;
+            // Forget updates this index and the other indexes for the same entries.
+            foreach (var key in keys.ToArray()) Forget(key, _entries[key]);
+        }
+    }
+
     public void ClearWhere(Func<TKey, bool> isMeant)
     {
         lock (_lock)

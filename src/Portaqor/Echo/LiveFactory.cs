@@ -10,14 +10,14 @@ namespace Portaqor.Echo;
 /// <inheritdoc cref="ILiveFactory"/>
 internal sealed class LiveFactory(
     Registrations registrations, PortaqorSettings settings, IAccessControl access, IEventPublisher events, IDatabase database, WorkUnits units,
-    IDataProtectionProvider protection) : ILiveFactory
+    IDataProtectionProvider protection, CallerReader callers) : ILiveFactory
 {
     public ILive CreateLive(CallState call)
     {
         var scopes = ScopesOf(call);
         return new Live(call, registrations, scopes, events)
         {
-            Presence = new LivePresence(call, scopes, access, database, protection),
+            Presence = new LivePresence(call, scopes, access, database, protection, callers),
             Conversations = new ConversationControl(call, scopes, database),
         };
     }
@@ -49,6 +49,9 @@ internal sealed class CallScopes(CallState call, Registrations registrations, IA
         return sites.Count > 0 ? sites : throw new InvalidOperationException($"The scope '{scope.Name}' does not exist on {string.Join(", ", call.Sites)}.");
     }
 
+    public TimeSpan AgeOf(ScopeDefinition scope) =>
+        scope.MaxDecisionAge is { } limit && limit < maxAge ? limit : maxAge;
+
     public static void CheckKey(ScopeDefinition scope, ScopeKey key)
     {
         if (!scope.Accepts(key)) throw new PortaqorException(ErrorCode.Invalid, $"The scope '{scope.Name}' needs the ID of a row as key.");
@@ -63,7 +66,7 @@ internal sealed class CallScopes(CallState call, Registrations registrations, IA
         await call.Gate.PassAsync(cancellationToken);
         if (call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule) return;
         if (call.Row is { } row && row.Table == scope.Data.Table && row.Id.ToString("D") == key.Value && HasPassed(scope)) return;
-        var age = scope.MaxDecisionAge is { } limit && limit < maxAge ? limit : maxAge;
+        var age = AgeOf(scope);
         switch ((await access.DecideScopesAsync(call, [(scope, key)], age, null, cancellationToken))[0])
         {
             case ScopeAnswer.Allowed:

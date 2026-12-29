@@ -31,8 +31,10 @@ public sealed class FactCacheTests
     private static async Task<int> GetAsync(FactCache<string, int> cache, TimeSpan? maxAge = null, string key = "ada", CancellationToken? token = null) =>
         (await cache.GetAsync(key, maxAge ?? Minute, DataversePurpose.Pages, token ?? Token)).Value;
 
-    [Fact]
-    public async Task Secondary_keys_cover_pending_loads_and_leave_with_evictions_failures_and_refusals()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Secondary_keys_cover_pending_loads_and_leave_with_evictions_failures_and_refusals(bool forget)
     {
         var index = new Dictionary<int, HashSet<string>> { [0] = [] };
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -55,7 +57,8 @@ public sealed class FactCacheTests
         });
         var request = GetAsync(cache);
         await started.Task;
-        cache.ClearIndexed(index, 0);
+        if (forget) cache.ForgetIndexed(index, 0);
+        else cache.ClearIndexed(index, 0);
         resume.SetResult();
         Assert.Equal(2, await request);
         await GetAsync(cache, key: "denied");
@@ -65,6 +68,30 @@ public sealed class FactCacheTests
         Assert.InRange(index[0].Count, 1, 10);
         cache.ForgetAll();
         Assert.Empty(index[0]);
+    }
+
+    [Fact]
+    public async Task A_burst_of_joined_table_changes_visits_each_obsolete_grant_once()
+    {
+        var index = new Dictionary<int, HashSet<int>> { [0] = [], [1] = [] };
+        var cache = new FactCache<int, int>(_time, 10_000, _ => 1,
+            (keys, _, _) => Task.FromResult<IReadOnlyDictionary<int, Fact<int>>>(keys.ToDictionary(key => key, _ => new Fact<int>(_truth))),
+            (key, add) =>
+            {
+                var set = index[key < 6400 ? 0 : 1];
+                if (add) set.Add(key);
+                else set.Remove(key);
+            });
+        await cache.GetManyAsync(Enumerable.Range(0, 6401).ToArray(), 400, Minute, DataversePurpose.Pages, Token);
+        Assert.Equal(6400, index[0].Count);
+        _truth = 2;
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (var i = 0; i < 1000; i++) cache.ForgetIndexed(index, 0);
+        TestContext.Current.TestOutputHelper!.WriteLine($"1,000 changes to the joined table took {System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:0.00} ms");
+        Assert.Empty(index[0]);
+        Assert.Equal(1, (await cache.GetAsync(6400, Minute, DataversePurpose.Pages, Token)).Value);
+        Assert.Equal(2, (await cache.GetAsync(0, Minute, DataversePurpose.Pages, Token)).Value);
+        Assert.Equal(0, Assert.Single(index[0]));
     }
 
     [Fact]

@@ -1050,6 +1050,21 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Viewer_roles_need_details_and_a_bounded_explicit_list()
+    {
+        Assert.Contains("Details", TestModel.OneProblem(p => Viewers(p).ViewerRoles("Agent")), StringComparison.Ordinal);
+        Assert.Contains("ViewerRoles", Problem(scope => scope.ViewerRoles()), StringComparison.Ordinal);
+        Assert.Contains("ViewerRoles", Problem(scope => scope.ViewerRoles(" ")), StringComparison.Ordinal);
+        Assert.Contains("ViewerRoles", Problem(scope => scope.ViewerRoles([.. Enumerable.Range(1, 65).Select(i => $"role{i}")])), StringComparison.Ordinal);
+        Assert.Contains("ViewerRoles", Problem(scope => scope.ViewerRoles(TimeSpan.FromSeconds(-1), "Agent")), StringComparison.Ordinal);
+        Assert.Contains("ViewerRoles", Problem(scope => scope.ViewerRoles(TimeSpan.FromHours(2), "Agent")), StringComparison.Ordinal);
+        Assert.Contains("called twice", Problem(scope => scope.ViewerRoles("A").ViewerRoles("B")), StringComparison.Ordinal);
+
+        static ScopeBuilder Viewers(PortaqorBuilder p) => p.Scope("case").WithoutRecord("room").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true);
+        static string Problem(Action<ScopeBuilder> more) => TestModel.OneProblem(p => more(Viewers(p).Details<Approval>()));
+    }
+
+    [Fact]
     public void Details_of_contacts_need_their_ids_and_a_short_leave()
     {
         var scope = TestModel.Valid(p => p.Scope("a").WithoutRecord("r").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true).Details<Approval>()).Scopes["a"];

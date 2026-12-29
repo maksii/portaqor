@@ -4,7 +4,7 @@ namespace Portaqor;
 public sealed record ActiveScope(string Key, int ContactCount);
 
 /// <summary>One contact with a key open, and what its page says about it.</summary>
-/// <param name="ContactId">The contact. Names, roles and what the reader may see of them are yours to add.</param>
+/// <param name="ContactId">The contact. Choose what the reader may see of this viewer.</param>
 /// <param name="Since">When the contact came. It stays the same over a reload and over several tabs, and begins again after the contact had left.</param>
 /// <param name="Details">
 /// What the page has set, checked like an input. Of several tabs the one that has set its details last counts, and after it the one before. Null without any.
@@ -13,6 +13,13 @@ public sealed record PresentContact<TDetails>(Guid ContactId, DateTimeOffset Sin
 {
     /// <summary>Opaque reference to this viewer for this site, scope, key and visit. Give the page this instead of the contact ID.</summary>
     public Guid Ref { get; init; }
+
+    /// <summary>
+    /// Verified web role names selected with <c>ViewerRoles</c> for this scope. Empty by default.
+    /// For server-side display decisions only. Explicitly map any label the page may see.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string> Roles { get; init; } = [];
 }
 
 /// <summary>

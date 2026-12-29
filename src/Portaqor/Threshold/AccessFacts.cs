@@ -74,6 +74,10 @@ internal sealed class AccessFacts : IDisposable
     public ValueTask<Known<ContactFacts>> ContactAsync(ContactKey contact, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken) =>
         _contacts.GetAsync(contact, maxAge, purpose, cancellationToken);
 
+    /// <summary>One batch for the contacts on a page of viewers, sharing the normal permissions cache.</summary>
+    public Task<Dictionary<ContactKey, ContactFacts>> ContactsAsync(ContactKey[] contacts, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken) =>
+        _contacts.GetManyAsync(contacts, ContactReader.Most, maxAge, purpose, cancellationToken);
+
     /// <summary>The privileges and record filters of a generated security role.</summary>
     public ValueTask<Known<RoleGrants>> RoleAsync(EnvironmentRuntime environment, Guid role, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken) =>
         _roles.GetAsync((environment, role), maxAge, purpose, cancellationToken);

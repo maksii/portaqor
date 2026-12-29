@@ -134,6 +134,24 @@ form.addEventListener('focusin', event => visitors.setPresence({ part: event.tar
   A [conversation scope](#return-after-navigation) can wait longer for a return.
 - Details are for people. Never decide access or a save by them, and leave out what the readers of the scope must not know.
 
+### Show a verified role label
+
+A page can put any text in a detail field. For a trusted label, choose the web roles the handler
+may read on this scope. For example, add `.ViewerRoles("Order Manager", "Contributor")` after
+`.Details<FormActivity>()` above. In the operation, first decide whether this caller may
+see labels. Map `viewer.Roles.Contains("Order Manager")` to a label and leave it blank if none
+of the chosen roles apply. Use [contact cards](#show-who-is-there) to add names. The page still
+sends only its section and editing status. No heartbeat operation or shared state is needed.
+
+- The default is an empty `Roles` list. Select 1 to 64 exact, case-sensitive names. The server
+  checks active contacts on the current site, including roles for all signed-in contacts.
+  Inactive, anonymous-only and ambiguous roles are excluded.
+- The server reads missing contacts together for the page. Roles use the shorter of the operation
+  and scope decision ages. Use `.ViewerRoles(TimeSpan.Zero, "Order Manager")` to ask Dataverse
+  every time, or set a shorter positive age up to an hour. A role change alone sends no presence hint.
+- The server keeps roles out of the presence lease, change events and JSON of `PresentContact`.
+  Return only the label readers should see. Never use a viewer label to authorize an operation.
+
 ## Find active pages and viewers
 
 Use `context.Live.Presence.ActiveAsync("case-form", new PageRequest(Size: 25), cancel)`

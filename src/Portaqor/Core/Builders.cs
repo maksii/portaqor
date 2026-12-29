@@ -1101,6 +1101,23 @@ public sealed class ScopeBuilder
     }
 
     /// <summary>
+    /// Include these exact web role names in the server's view of each viewer. Needs <c>Details</c>.
+    /// With no registration the handler receives no role names.
+    /// </summary>
+    public ScopeBuilder ViewerRoles(params string[] roles) => ViewerRoles(TimeSpan.FromHours(1), roles);
+
+    /// <summary>
+    /// Also limit how old the role information may be. Zero asks Dataverse on each read.
+    /// The scope and calling registration may require fresher information.
+    /// </summary>
+    public ScopeBuilder ViewerRoles(TimeSpan maxAge, params string[] roles)
+    {
+        ArgumentNullException.ThrowIfNull(roles);
+        _draft.Once(nameof(ViewerRoles)).ViewerRoles = (maxAge, [.. roles]);
+        return this;
+    }
+
+    /// <summary>
     /// Pages may say more about their contact, such as the part of the form or that somebody is typing: <c>view.setPresence(value)</c> in the browser.
     /// Handlers read it with <see cref="ILivePresence.ViewersAsync{TDetails}"/>. Needs <see cref="TrackPresence(bool, bool)"/> with contact IDs, and always
     /// announces changes, also those of the details. They belong to the open page and end with it.

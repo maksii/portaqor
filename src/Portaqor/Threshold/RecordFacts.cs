@@ -84,7 +84,7 @@ internal sealed class RecordFacts
     {
         if (id.HasValue) _rows.ClearIndexed(_dependencies, (environment, table, id));
         else _rows.ClearWhere(key => key.Contact.Site.Environment == environment && key.Table.Name == table);
-        _rows.ClearIndexed(_dependencies, (environment, table, null));
+        _rows.ForgetIndexed(_dependencies, (environment, table, null));
     }
 
     // Keep indexes for the lifetime of the entry, including loads. Trimming, negative answers and cancellation
