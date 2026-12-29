@@ -72,7 +72,7 @@ internal sealed class ConversationChanges(IDatabase database, Registrations regi
                 if (registrations.Scopes.GetValueOrDefault(change.Address.Scope)?.Conversation is { } definition)
                 {
                     var options = definition.Choose is { } choose ? choose(change.Address) : definition.Options;
-                    if (options?.OnChange is { } notify)
+                    if (options?.OnChange is { } notify && options.Problem(definition.Keep, definition.Idle) is null)
                     {
                         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         timeout.CancelAfter(TimeSpan.FromSeconds(15));

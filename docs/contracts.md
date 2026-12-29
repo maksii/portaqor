@@ -2626,6 +2626,13 @@ deny the request. See [choosing by key](guides/presence.md#choose-who-sees-earli
 | `ResolveParticipants` | False. Enables `ParticipantsAsync` to identify all participating visits, including readers and people who left, until the room ends |
 | `MaxPrivateConversations` | 1 to 50 simultaneous private groups started per contact on this key, default 50 |
 
+Opening a private group requires its starter and at least one other viewer. `PrivateOnly` requires
+`MaxViewers >= 2` and `MinParticipants <= MaxPrivateParticipants`. `Both` still allows public
+conversations if either limit prevents opening a private group. You can reuse numeric limits such
+as `MaxPrivateConversations` on public keys. Setting `RequireAllRecipients = true` or
+`Invitation = ConversationInvitation.JoinOnFirstUse` requires a policy that permits opening a
+private group. Both choices are invalid with `EveryoneOnly`. `JoinOnFirstUse` also requires `SinceJoin`.
+
 Send `scope`, `key` and `action` to `POST /v1/{site}/conversation`. Omit `viewers` for everybody.
 For a private conversation give the same set of viewer references on each call, including 1 to 19
 others, within the host's limits. Portaqor adds your own reference if missing.
