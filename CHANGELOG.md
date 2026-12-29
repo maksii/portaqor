@@ -4,6 +4,15 @@
 
 ### New
 
+- [Manage conversations from the server](docs/guides/presence.md). A host can check who may reopen a room,
+  observe departures, resolve authors and end conversations from a webhook. Choose a minimum number of
+  viewers and whether to show message times. One unread summary covers the room and its private groups.
+- [Control job locks](docs/guides/jobs.md) through cleanup and while waiting for user input.
+  `StartOnceAsync` now counts its confirmation period from the first check after an uncertain start.
+- [Update browser settings](docs/guides/upgrade.md#page-behaviour-changes) for hidden tabs, draft writes,
+  discarded results, polling intervals and call deadlines. The smaller `portaqor/core` client handles
+  operations, files, jobs, presence and live events without mounted views or persistent storage.
+
 - [Choose privacy, retention and delivery settings](docs/guides/personal-data.md#choose-policies-for-your-application)
   per feature. Two rooms can use the same scope and give new participants different access to earlier messages.
   Set server limits on record checks, state and presence. Choose browser storage, tab behavior and live transport separately.
@@ -194,7 +203,7 @@
 
 ### Before you upgrade
 
-- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0055](docs/guides/upgrade.md#check-compatibility).
+- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0065](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
 - Review which operations and jobs hold personal data or data that depends on roles, and add `DiscardResult` or `DiscardData` to them.
   `check` lists those that keep it.
