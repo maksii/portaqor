@@ -7,7 +7,8 @@ namespace Portaqor.IntegrationTests.Rift;
 /// <summary>What the answer of an outside service does to a job, and what of it is kept.</summary>
 public sealed class ServiceAnswerTests(PostgresFixture postgres)
 {
-    private const string Private = "Order 4711 of Ada Example, see https://erp.example.com/orders?key=t0ken";
+    private const string OrderMarker = "private-order-4711";
+    private const string Private = $"Order {OrderMarker} of Ada Example, see https://erp.example.com/orders?key=t0ken";
 
     [Theory]
     [InlineData(400, "failed 1 0", 1)]
@@ -56,7 +57,7 @@ public sealed class ServiceAnswerTests(PostgresFixture postgres)
         }, TimeSpan.FromSeconds(30));
 
         Assert.Equal(requests, service.Requests.Count);
-        foreach (var secret in (string[])["4711", "Ada Example", "t0ken", "erp.example.com", "elsewhere", service.Url.Authority])
+        foreach (var secret in (string[])[OrderMarker, "Ada Example", "t0ken", "erp.example.com", "elsewhere", service.Url.Authority])
         {
             Assert.DoesNotContain(secret, stored, StringComparison.Ordinal);
             Assert.DoesNotContain(secret, product.Logs.ToString(), StringComparison.Ordinal);
