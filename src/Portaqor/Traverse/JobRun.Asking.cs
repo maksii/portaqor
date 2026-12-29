@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Extensions.Logging;
 using Npgsql;
 using Portaqor.Calls;
 using Portaqor.Definitions;
@@ -222,13 +221,4 @@ internal sealed partial class JobRun
         // Without its row the job was taken away or its data was erased.
         return found is [var seconds] ? TimeSpan.FromSeconds(seconds) : throw new JobLostException();
     }
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "The step {Step} of job {JobId} may have started work in another system. It is now confirmed: {Reason}")]
-    private static partial void LogStartUnclear(ILogger logger, string step, Guid jobId, string reason);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "The question {Step} of job {JobId} got no answer: {Reason}")]
-    private static partial void LogNoAnswer(ILogger logger, string step, Guid jobId, string reason);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "The mark {Step} of job {JobId} could not be removed. The next attempt only confirms: {Reason}")]
-    private static partial void LogMarkStays(ILogger logger, string step, Guid jobId, string reason);
 }

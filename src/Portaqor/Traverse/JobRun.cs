@@ -375,8 +375,18 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
         }
     }
 
+    // Keep these methods in one file. The logging generator can emit partial declarations in a different order between builds.
     [LoggerMessage(Level = LogLevel.Information, Message = "The step {Step} {What} after {DurationMs} ms.")]
     private static partial void LogStep(ILogger logger, string step, string what, int durationMs);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The step {Step} of job {JobId} may have started work in another system. It is now confirmed: {Reason}")]
+    private static partial void LogStartUnclear(ILogger logger, string step, Guid jobId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "The question {Step} of job {JobId} got no answer: {Reason}")]
+    private static partial void LogNoAnswer(ILogger logger, string step, Guid jobId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The mark {Step} of job {JobId} could not be removed. The next attempt only confirms: {Reason}")]
+    private static partial void LogMarkStays(ILogger logger, string step, Guid jobId, string reason);
 }
 
 /// <summary>Whether a lease still holds, read after a lost answer.</summary>
