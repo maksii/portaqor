@@ -14,17 +14,17 @@ public sealed partial class PowerPagesSite
     private long _generated = -1;
 
     /// <summary>A portal generates after a while, and not always completely. True keeps what was generated last.</summary>
-    public bool Lagging { get; set; }
+    internal bool Lagging { get; set; }
 
     /// <summary>ID of the security role that Power Pages generates for a web role.</summary>
-    public Guid SecurityRoleOf(Guid webRole) => StableId.For($"portal-web-role/{WebsiteId}/{webRole}");
+    internal Guid SecurityRoleOf(Guid webRole) => StableId.For($"portal-web-role/{WebsiteId}/{webRole}");
 
     /// <summary>ID of the <c>recordfilter</c> row of one privilege of a web role.</summary>
-    public Guid RecordFilterOf(Guid webRole, Rights right, string table) =>
+    internal Guid RecordFilterOf(Guid webRole, Rights right, string table) =>
         StableId.For($"recordfilter/{SecurityRoleOf(webRole)}/{Principal.PrivilegeName(right, _d.Tables[table])}");
 
     /// <summary>Stores a privilege as given, until the next generation. Null as <paramref name="depth"/> removes it.</summary>
-    public void SetPrivilege(Guid webRole, Rights right, string table, string? depth, Guid? recordFilter = null)
+    internal void SetPrivilege(Guid webRole, Rights right, string table, string? depth, Guid? recordFilter = null)
     {
         _d.Generate();
         lock (_d.Store.Gate)
@@ -41,7 +41,7 @@ public sealed partial class PowerPagesSite
     /// The rows that the stored filters of the user's roles select, evaluated by the query engine of the fake Dataverse itself: a second way to say
     /// what Portaqor should read out of them. Without <paramref name="withoutCondition"/>, a grant that has no condition selects nothing.
     /// </summary>
-    public IReadOnlySet<Guid> SelectedByStoredFilters(Guid user, Rights right, string table, bool withoutCondition = true)
+    internal IReadOnlySet<Guid> SelectedByStoredFilters(Guid user, Rights right, string table, bool withoutCondition = true)
     {
         _d.Generate();
         lock (_d.Store.Gate)

@@ -55,6 +55,10 @@ internal sealed class Store
 
     public Lock Gate { get; } = new();
     public long Version { get; private set; }
+
+    /// <summary>Told after every change that is kept. It must not wait.</summary>
+    public event Action? Changed;
+
     public List<Tombstone> Deleted { get; } = [];
 
     public IReadOnlyCollection<DataverseRow> All(string table) => _tables.TryGetValue(table, out var rows) ? rows.ById.Values : [];
@@ -81,6 +85,7 @@ internal sealed class Store
         if (!_tables.TryGetValue(table.Name, out var rows)) _tables[table.Name] = rows = new Rows();
         var before = rows.ById.GetValueOrDefault(id);
         var row = new DataverseRow(table, id, ++Version, values);
+        AfterCommit(() => Changed?.Invoke());
         rows.ById[id] = row;
         rows.ByReference.Clear();
         _undo?.Push(() =>
@@ -99,6 +104,7 @@ internal sealed class Store
         rows.ByReference.Clear();
         var tombstone = new Tombstone(row.Table.Name, row.Id, ++Version);
         Deleted.Add(tombstone);
+        AfterCommit(() => Changed?.Invoke());
         _undo?.Push(() =>
         {
             rows.ById[row.Id] = row;

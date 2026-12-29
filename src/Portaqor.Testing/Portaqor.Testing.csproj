@@ -2,7 +2,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Portaqor.Testing</PackageId>
-    <Description>Test your Portaqor application for Microsoft Power Pages without a portal or cloud. Run the real host against a simulated Dataverse and portal, follow jobs and live updates, and unit test handlers.</Description>
+    <Description>Test your Portaqor application for Microsoft Power Pages without a portal or cloud. Run the real host against a simulated Dataverse and portal, call operations, and follow jobs and live updates.</Description>
     <PackageProjectUrl>https://maksii.github.io/portaqor/guides/testing.html</PackageProjectUrl>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReleaseNotes>https://github.com/maksii/portaqor/releases/tag/v$(Version)</PackageReleaseNotes>

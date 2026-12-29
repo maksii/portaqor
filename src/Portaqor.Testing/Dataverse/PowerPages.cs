@@ -84,10 +84,10 @@ public sealed partial class PowerPagesSite
     public Guid AnonymousUsers { get; }
 
     /// <summary>True lets mapping rows without a site belong to this site, as Mirage writes them.</summary>
-    public bool MapsWithoutSite { get; set; }
+    internal bool MapsWithoutSite { get; set; }
 
     /// <summary>Changes the state of enhanced authorization: null, 0 off, 1 migrating, 2 failed, 3 on.</summary>
-    public void SetEnhancedAuthorization(int? state) => _d.Update("powerpagesite", WebsiteId, new { enhancedauthorization = state });
+    internal void SetEnhancedAuthorization(int? state) => _d.Update("powerpagesite", WebsiteId, new { enhancedauthorization = state });
 
     // ------------------------------------------------------------------------------------------------ roles
 
@@ -111,6 +111,17 @@ public sealed partial class PowerPagesSite
             name, powerpagecomponenttype = WebRole, powerpagesiteid = WebsiteId, state.statecode, state.statuscode,
             content = new JsonObject { ["authenticatedusersrole"] = authenticated, ["anonymoususersrole"] = anonymous, ["securityrole"] = security.ToString("D") }.ToJsonString(),
         });
+    }
+
+    /// <summary>Web roles by name.</summary>
+    internal IReadOnlyDictionary<string, Guid> Roles()
+    {
+        lock (_d.Store.Gate)
+        {
+            var (table, name, site) = Model == DataModel.Standard ? ("adx_webrole", "adx_name", "adx_websiteid") : ("powerpagecomponent", "name", "powerpagesiteid");
+            return _d.Store.All(table).Where(row => row.LookupId(site) == WebsiteId && (Model == DataModel.Standard || row["powerpagecomponenttype"] is WebRole))
+                .GroupBy(row => (string)row[name]!, StringComparer.Ordinal).ToDictionary(rows => rows.Key, rows => rows.First().Id, StringComparer.Ordinal);
+        }
     }
 
     /// <summary>Switches a web role or a table permission on or off.</summary>
@@ -195,7 +206,7 @@ public sealed partial class PowerPagesSite
     }
 
     /// <summary>Adds a permission of an enhanced site with exactly this content, for shapes that Portaqor must refuse.</summary>
-    public Guid PermissionWithContent(string name, string content)
+    internal Guid PermissionWithContent(string name, string content)
     {
         if (Model != DataModel.Enhanced) throw new InvalidOperationException("Only the enhanced data model stores content.");
         return _d.Add("powerpagecomponent", new { name, powerpagecomponenttype = TablePermission, powerpagesiteid = WebsiteId, content });
@@ -250,7 +261,7 @@ public sealed partial class PowerPagesSite
     }
 
     /// <summary>Adds only a mapping row, for wrong and incomplete mappings.</summary>
-    public Guid AddMapping(Guid? contact, Guid? user, bool withSite = true, bool active = true) => _d.Add("powerpagesusermapping", new
+    internal Guid AddMapping(Guid? contact, Guid? user, bool withSite = true, bool active = true) => _d.Add("powerpagesusermapping", new
     {
         contact, systemuser = user, siteid = withSite ? WebsiteId : (Guid?)null,
         statecode = active ? 0 : 1, statuscode = active ? 1 : 2,
@@ -264,7 +275,7 @@ public sealed partial class PowerPagesSite
     /// ancestor, Read among them, say nothing about the rows below it.
     /// A child without roles uses those of its parent. A permission at the top without roles grants nothing.
     /// </summary>
-    public bool Allows(Guid contact, Rights right, string table, Guid id)
+    internal bool Allows(Guid contact, Rights right, string table, Guid id)
     {
         lock (_d.Store.Gate)
             return _d.Store.Find("contact", contact) is { } person && person["statecode"] is 0
@@ -272,11 +283,11 @@ public sealed partial class PowerPagesSite
     }
 
     /// <summary>IDs of all rows of a table for which <see cref="Allows"/> is true.</summary>
-    public IReadOnlySet<Guid> Allowed(Guid contact, Rights right, string table) =>
+    internal IReadOnlySet<Guid> Allowed(Guid contact, Rights right, string table) =>
         _d.Rows(table).Select(row => row.Id).Where(id => Allows(contact, right, table, id)).ToHashSet();
 
     /// <summary>Whether a permission with Global access gives the contact the right on the table, by the rules of <see cref="Allows"/>.</summary>
-    public bool HoldsGlobal(Guid contact, Rights right, string table)
+    internal bool HoldsGlobal(Guid contact, Rights right, string table)
     {
         lock (_d.Store.Gate)
             return _d.Store.Find("contact", contact)?["statecode"] is 0 && Chains(contact, right, table).Any(chain => chain[0].Scope == (int)Scope.Global);

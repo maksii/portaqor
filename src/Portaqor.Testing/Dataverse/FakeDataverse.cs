@@ -239,6 +239,29 @@ public sealed partial class FakeDataverse : IAsyncDisposable
         }
     }
 
+    /// <summary>Adds a contact who can sign in to the portals, and returns the ID.</summary>
+    /// <param name="name">Full name. What comes after the last space is the last name.</param>
+    /// <param name="role">Name of a web role that the contact gets on every site that has it.</param>
+    /// <param name="values">More columns of the row, as in <see cref="Add(string, object)"/>.</param>
+    public Guid Contact(string name, string? role = null, object? values = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        lock (Store.Gate)
+        {
+            var roles = _sites.Select(site => (Site: site, Roles: site.Roles())).ToList();
+            var holders = role is null ? [] : roles.Where(entry => entry.Roles.ContainsKey(role)).ToList();
+            if (role is not null && holders.Count == 0)
+                throw new ArgumentException($"No site has the web role '{role}'. There are: {string.Join(", ", roles.SelectMany(entry => entry.Roles.Keys).Distinct())}.", nameof(role));
+            var last = name.LastIndexOf(' ');
+            var row = new Dictionary<string, object?> { ["fullname"] = name, ["lastname"] = name[(last + 1)..] };
+            if (last > 0) row["firstname"] = name[..last];
+            foreach (var property in values?.GetType().GetProperties() ?? []) row[property.Name] = property.GetValue(values);
+            var id = Add("contact", row);
+            foreach (var (site, known) in holders) site.Assign(id, known[role!]);
+            return id;
+        }
+    }
+
     /// <summary>Adds an ordinary staff user, who has an Entra object ID.</summary>
     public Guid User(string fullName, Guid objectId, params SecurityRole[] roles)
     {
