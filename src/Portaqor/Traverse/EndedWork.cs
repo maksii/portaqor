@@ -7,7 +7,7 @@ namespace Portaqor.Traverse;
 
 /// <summary>
 /// Runs what a job type registers for the end of its jobs. The trigger <c>job_end</c> queues it in the transaction of each end, so it has the same
-/// guarantees as every other job.
+/// guarantees as every other job. It also runs for a type that is switched off, so that what such a job began is cleaned up.
 /// </summary>
 internal sealed class EndedWork(Registrations registrations, IDatabase database, IServiceProvider services) : IWorkSource
 {
@@ -21,7 +21,7 @@ internal sealed class EndedWork(Registrations registrations, IDatabase database,
 
     public IReadOnlyList<WorkType> Types { get; } =
     [
-        .. registrations.Jobs.Values.Where(job => job.HasEndWork).Select(job => new WorkType
+        .. registrations.StoredJobs.Where(job => job.HasEndWork).Select(job => new WorkType
         {
             Name = WorkNames.Ended(job.Name),
             Kind = CallKind.Ended,

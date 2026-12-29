@@ -24,6 +24,8 @@ internal sealed partial class RegistrationsBuilder
     private readonly Dictionary<Type, InputContract?> _inputs = [];
     private readonly Dictionary<Type, OutputContract?> _outputs = [];
     private readonly IServiceProvider _services;
+    private readonly HashSet<string> _disabled;
+    private readonly List<string> _disabledLabels = [];
 
     private RegistrationsBuilder(
         PortaqorBuilder registered, PortaqorSettings settings, SiteRegistry sites, IServiceProvider services, List<string> problems)
@@ -33,6 +35,7 @@ internal sealed partial class RegistrationsBuilder
         _sites = sites;
         _services = services;
         _problems = problems;
+        _disabled = settings.Disabled.ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>With new problems the result is incomplete and must not be used.</summary>
@@ -73,7 +76,8 @@ internal sealed partial class RegistrationsBuilder
         // Repeated names are also found among registrations that have other problems.
         foreach (var twice in _registered.Calls.GroupBy(draft => (draft.Kind, draft.Name)).Where(group => group.Count() > 1))
             _problems.Add($"{twice.First().Label} is registered {twice.Count()} times.");
-        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null))
+        Disabled(operations, files);
+        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null && !_disabled.Contains(job.Name)))
         {
             if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
         }
@@ -100,7 +104,9 @@ internal sealed partial class RegistrationsBuilder
         return new Registrations
         {
             Operations = Freeze(operations),
-            Jobs = Freeze(jobs),
+            Jobs = jobs.Where(job => !_disabled.Contains(job.Key)).ToFrozenDictionary(StringComparer.Ordinal),
+            DisabledJobs = jobs.Where(job => _disabled.Contains(job.Key)).ToFrozenDictionary(StringComparer.Ordinal),
+            Disabled = _disabledLabels,
             Scopes = Freeze(scopes),
             Messages = Freeze(messages),
             MessagesByType = messages.Values.DistinctBy(message => message.Content.Type).ToFrozenDictionary(message => message.Content.Type),
@@ -116,6 +122,28 @@ internal sealed partial class RegistrationsBuilder
             Stamps = Freeze(_stamps),
             GetDataverseToken = _registered.TokenSources.FirstOrDefault() ?? ((_, _) => throw new InvalidOperationException("DataverseToken was not called.")),
         };
+    }
+
+    /// <summary>
+    /// Takes out what is switched off, after all of it was judged: nobody should find its mistakes only when they switch it on. The jobs stay until the
+    /// schedules and events that start them are judged as well.
+    /// </summary>
+    private void Disabled(Dictionary<string, OperationDefinition> operations, Dictionary<string, FilesDefinition> files)
+    {
+        if (_disabled.Count == 0) return;
+        var known = _registered.Calls.Select(draft => draft.Name).Concat(operations.Keys).ToHashSet(StringComparer.Ordinal);
+        foreach (var name in _disabled.Where(name => !known.Contains(name)).Order(StringComparer.Ordinal))
+            _problems.Add($"Portaqor:Disabled names '{name}', which is not a registered operation, job or files registration.");
+        _disabledLabels.AddRange(_registered.Calls.Where(draft => _disabled.Contains(draft.Name)).Select(draft => draft.Label).Order(StringComparer.Ordinal));
+        foreach (var name in _disabled)
+        {
+            if (files.Remove(name, out var made))
+            {
+                foreach (var action in made.Notes.Keys) operations.Remove(FileOperationDefinitions.NameOf(made, action));
+            }
+
+            if (operations.Remove(name, out var operation) && !_disabledLabels.Contains(operation.Label)) _disabledLabels.Add(operation.Label);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------------
@@ -690,7 +718,10 @@ internal sealed partial class RegistrationsBuilder
             if (entry.Starts is { } start && SystemJob(eventLabel, start.Job, new Originator(OriginatorKind.System, Name: draft.Name), sites, jobs) is { } job
                 && job.Input.Type != start.Input)
                 _problems.Add($"{eventLabel}: '{job.Name}' expects input of type {job.Input.Type.Name}. Starts gives it {start.Input.Name}.");
-            if (Event(eventLabel, entry) is { } definition) Add(events, entry.Name, definition, eventLabel);
+            if (Event(eventLabel, entry) is not { } definition) continue;
+            // It answers like an event that does not exist. An accepted one that nobody works on would be lost.
+            if (entry.Starts is { } off && _disabled.Contains(off.Job)) _disabledLabels.Add(eventLabel);
+            else Add(events, entry.Name, definition, eventLabel);
         }
 
         return new CallerDefinition(draft.Name, draft.SignIn, settings, sites, Freeze(events));
@@ -831,6 +862,12 @@ internal sealed partial class RegistrationsBuilder
         catch (Exception exception) when (exception is PortaqorException or InvalidOperationException)
         {
             _problems.Add($"{label}: the input does not fit the job '{job.Name}': {exception.Message}");
+        }
+
+        if (_disabled.Contains(job.Name))
+        {
+            _disabledLabels.Add(label);
+            return null;
         }
 
         return cron is null || zone is null || input is null ? null

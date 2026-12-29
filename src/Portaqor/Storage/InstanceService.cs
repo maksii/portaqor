@@ -62,7 +62,7 @@ internal sealed partial class InstanceService(
             : [];
         var registrations = services.GetRequiredService<Registrations>();
         string[] singles = settings.Workers.Worker ? [.. registrations.Jobs.Values.Where(job => job.SingleKey is not null).Select(job => job.Name)] : [];
-        string[] ended = [.. registrations.Jobs.Values.Where(job => job.HasEndWork).Select(job => job.Name)];
+        string[] ended = [.. registrations.StoredJobs.Where(job => job.HasEndWork).Select(job => job.Name)];
         var announces = PresenceSweep.Announcing(registrations);
         var dependencies = services.GetServices<IDependencyHealth>().Where(dependency => dependency.IsUsed).ToList();
         while (true)

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
+using Portaqor.Files;
 using Portaqor.Tether;
 
 namespace Portaqor.Threshold;
@@ -35,7 +36,7 @@ internal sealed record RuleOnRows(string Table, Rule Rule, DataRules Data, IRead
         var scopes = registrations.Scopes.Values.Select(scope => (scope.Data, Sites: scope.Sites.Union(scope.SharedWith)));
         // The rules for notes run on the sites of the operations that were made for them.
         var notes = registrations.Files.Values.SelectMany(files => files.Notes.Select(entry =>
-            (Data: entry.Value, Sites: registrations.Operations.Values.Where(operation => operation.Name == $"{files.Name}.{entry.Key.ToString().ToLowerInvariant()}").SelectMany(operation => operation.Sites))));
+            (Data: entry.Value, Sites: registrations.Operations.Values.Where(operation => operation.Name == FileOperationDefinitions.NameOf(files, entry.Key)).SelectMany(operation => operation.Sites))));
         return calls.Concat(scopes.Select(entry => (entry.Data, Sites: entry.Sites))).Concat(notes);
     }
 }

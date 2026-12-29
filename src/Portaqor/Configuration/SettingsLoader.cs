@@ -47,6 +47,7 @@ internal static partial class SettingsLoader
             Admin = reader.Has("Admin") ? Admin(reader.Section("Admin")) : null,
             MaxDecisionAge = Decisions(reader.Section("Decisions")),
             Paused = reader.Flag("Paused"),
+            Disabled = reader.Texts("Disabled"),
             Secrets = secrets,
         };
         reader.Finish();

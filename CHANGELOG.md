@@ -84,6 +84,8 @@
   The page gets 400 before a job exists, and other uploads are not affected.
 - Keep a list with a limit in shared state with [`State.AppendAsync`](docs/guides/live-updates.md#show-the-last-changes), and change an entry
   from its current value with `State.UpdateAsync`. Neither loses a change when several instances write at once.
+- Switch operations, jobs and files registrations off with the setting [`Disabled`](docs/guides/operations.md#switch-an-operation-or-job-off).
+  They then answer like unknown names, and stored jobs wait until their type is on again.
 
 ### Fixed
 

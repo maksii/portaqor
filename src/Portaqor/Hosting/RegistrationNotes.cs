@@ -7,6 +7,7 @@ internal static class RegistrationNotes
 {
     public static IEnumerable<string> Of(PortaqorModel model)
     {
+        if (model.Registrations.Disabled is { Count: > 0 } disabled) yield return $"Portaqor:Disabled switches off: {string.Join(", ", disabled)}.";
         foreach (var call in model.Registrations.Calls.OrderBy(call => call.Label, StringComparer.Ordinal))
         {
             var data = call.Data;

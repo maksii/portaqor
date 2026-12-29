@@ -11,6 +11,15 @@ internal sealed class Registrations
     /// <summary>Job types of the consumer. The types of events, catch-up and webhooks are in the other definitions.</summary>
     public required FrozenDictionary<string, JobDefinition> Jobs { get; init; }
 
+    /// <summary>
+    /// Job types that <c>Portaqor:Disabled</c> switches off. Nobody can start, see or run their jobs. But stored ones still end, and the promises
+    /// about their data stay.
+    /// </summary>
+    public required FrozenDictionary<string, JobDefinition> DisabledJobs { get; init; }
+
+    /// <summary>Labels of everything that <c>Portaqor:Disabled</c> switches off, with the schedules and events that only start such jobs.</summary>
+    public required IReadOnlyList<string> Disabled { get; init; }
+
     public required FrozenDictionary<string, ScopeDefinition> Scopes { get; init; }
 
     public required FrozenDictionary<string, MessageDefinition> Messages { get; init; }
@@ -42,6 +51,9 @@ internal sealed class Registrations
 
     public required Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> GetDataverseToken { get; init; }
 
-    /// <summary>Every operation and job.</summary>
+    /// <summary>With those that are switched off, for work on jobs that are stored already.</summary>
+    public IEnumerable<JobDefinition> StoredJobs => Jobs.Values.Concat(DisabledJobs.Values);
+
+    /// <summary>Every operation and job that is not switched off.</summary>
     public IEnumerable<CallDefinition> Calls => Operations.Values.Concat<CallDefinition>(Jobs.Values);
 }
