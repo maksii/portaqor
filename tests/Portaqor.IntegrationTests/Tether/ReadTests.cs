@@ -28,6 +28,8 @@ public sealed class ReadTests : IAsyncLifetime
                 .Handle((_, _, _) => throw new NotSupportedException());
             p.Operation<PageInput, Page<Row>>("case.other").OnList("smp_case").Reads("smp_title").Allow(Rule.SignedIn())
                 .Handle((_, _, _) => throw new NotSupportedException());
+            p.Operation<PageInput, Page<Row>>("case.tagged").OnList("smp_case").Reads("smp_title").ReadsFrom("smp_tag", "smp_name").Allow(Rule.SignedIn())
+                .Handle((_, _, _) => throw new NotSupportedException());
             p.Operation<PageInput, Page<Row>>("case.staff").OnList("smp_case").Reads("smp_title").ReadsFrom("systemuser", "fullname").ReadsFrom("team", "name")
                 .Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
         });
@@ -215,11 +217,15 @@ public sealed class ReadTests : IAsyncLifetime
     [InlineData("<link-entity name='smp_task' from='smp_caseid' to='smp_caseid' alias='t'/>")]
     [InlineData("<link-entity name='smp_region' from='smp_name' to='smp_title' alias='r'/>")]
     [InlineData("<link-entity name='contact' from='contactid' to='smp_accountid' alias='c'/>")]
+    // The mark of a link table opens none.
+    [InlineData("<link-entity name='smp_case_tag' from='smp_caseid' to='smp_caseid' intersect='true'/>")]
+    [InlineData("<link-entity name='account' from='accountid' to='smp_accountid' intersect='true'/>")]
+    [InlineData("<filter><link-entity name='smp_case_tag' from='smp_caseid' to='smp_caseid' link-type='any' intersect='true'/></filter>")]
     [InlineData("<link-entity name='contact' from='contactid' to='smp_customerid' alias='c'><attribute name='adx_identity_passwordhash'/></link-entity>")]
     public async Task An_undeclared_column_or_join_is_refused_before_anything_is_sent(string content)
     {
         var call = _world.Call("case.list");
-        foreach (var table in new[] { "smp_case", "smp_region", "contact", "account", "smp_task" }) await _world.Catalog.FindAsync(_world.Environment, table, Token);
+        foreach (var table in new[] { "smp_case", "smp_region", "contact", "account", "smp_task", "smp_case_tag" }) await _world.Catalog.FindAsync(_world.Environment, table, Token);
         var query = TetherWorld.Parse(($"<fetch><entity name='smp_case'>{content}</entity></fetch>"));
 
         Assert.Equal(0, await _world.Dataverse.Requests.CountDuringAsync(() => Assert.ThrowsAsync<InvalidOperationException>(
@@ -238,6 +244,37 @@ public sealed class ReadTests : IAsyncLifetime
 
         Assert.Equal(0, await _world.Dataverse.Requests.CountDuringAsync(() => Assert.ThrowsAsync<InvalidOperationException>(
             () => _world.Connection.QueryAsync(call, Everything, call.Definition!.Data, query, new PageRequest(), Token))));
+    }
+
+    /// <summary>The form that tools of Dataverse write for a many-to-many relationship.</summary>
+    [Fact]
+    public async Task A_link_table_gives_the_same_rows_with_and_without_its_mark()
+    {
+        var call = _world.Call("case.tagged");
+        var tag = _world.Dataverse.Add("smp_tag", new { smp_name = "Urgent" });
+        await call.AsApplication("test").LinkAsync(new("smp_case", _case), "smp_case_tag", new("smp_tag", tag), Token);
+        _world.Dataverse.Add("smp_case", new { smp_title = "Without a tag" });
+        await ReadAsync("");
+        _world.Dataverse.Requests.Clear();
+
+        var plain = await ReadAsync("");
+        Assert.Equal([(_case, "Urgent")], plain.Rows);
+        foreach (var mark in (string[])["intersect='true'", "intersect='false'"])
+        {
+            var marked = await ReadAsync(mark);
+            Assert.Equal(plain.Rows, marked.Rows);
+            // Also the same request, so that the limits and the token of a page cannot tell them apart.
+            Assert.Equal(plain.Sent, marked.Sent);
+        }
+
+        async Task<((Guid, string?)[] Rows, string Sent)> ReadAsync(string mark)
+        {
+            var query = TetherWorld.Parse(
+                $"<fetch><entity name='smp_case'><attribute name='smp_title'/><link-entity name='smp_case_tag' from='smp_caseid' to='smp_caseid' {mark}>"
+                + "<link-entity name='smp_tag' from='smp_tagid' to='smp_tagid' alias='t'><attribute name='smp_name'/></link-entity></link-entity></entity></fetch>");
+            var page = await _world.Connection.QueryAsync(call, Everything, call.Definition!.Data, query, new PageRequest(), Token);
+            return ([.. page.Items.Select(row => (row.Id, row.Get<string>("t.smp_name")))], _world.Dataverse.Requests.For("smp_case")[^1].DecodedAddress);
+        }
     }
 
     [Fact]

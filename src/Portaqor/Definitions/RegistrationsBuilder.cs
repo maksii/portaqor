@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Cronos;
 using Portaqor.Configuration;
 using Portaqor.Files;
+using Portaqor.Rift;
 
 namespace Portaqor.Definitions;
 
@@ -82,6 +83,8 @@ internal sealed partial class RegistrationsBuilder
         var states = Collect(_registered.States, state => State(state.Name, state.Type, state.Scope, state.ExpiresAfter, scopes), state => state.Name, "state");
         var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn), service => service.Name, "service");
         Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
+        foreach (var name in _registered.Questions.Select(question => question.Service).Except(_registered.OutsideServices.Select(service => service.Name)))
+            _problems.Add($"service {name}: Asks names a service that is not registered.");
         var callers = Collect(_registered.Callers, caller => Caller(caller, jobs), caller => caller.Name, "caller");
         Unregistered("Callers", _settings.Callers.Keys, _registered.Callers.Select(caller => caller.Name));
         var webhooks = Collect(_registered.Webhooks, webhook => Webhook(webhook.Type, webhook.Payload), webhook => webhook.Type, "webhook");
@@ -569,7 +572,18 @@ internal sealed partial class RegistrationsBuilder
                 break;
         }
 
-        return new ServiceDefinition(name, signIn, settings);
+        var questions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (_, paths) in _registered.Questions.Where(question => question.Service == name))
+        {
+            if (paths.Length == 0) _problems.Add($"{label}: Asks needs at least one path.");
+            foreach (var path in paths)
+            {
+                if (ServiceTarget.Question(settings.Url, path) is { } question) questions.Add(question);
+                else _problems.Add($"{label}: Asks cannot use '{path}'. Write one path below the registered address as it is sent, such as 'versions', without a leading '/', '..' or placeholders and with special characters escaped.");
+            }
+        }
+
+        return new ServiceDefinition(name, signIn, settings, questions.ToFrozenSet(StringComparer.Ordinal));
 
         void Missing(string key) => _problems.Add($"{settings.Path}:{key} is required for the sign-in of the {label}.");
     }

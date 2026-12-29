@@ -37,6 +37,8 @@ public sealed class PortaqorBuilder
 
     internal List<(string Name, ServiceSignIn SignIn)> OutsideServices { get; } = [];
 
+    internal List<(string Service, string?[] Paths)> Questions { get; } = [];
+
     internal List<(string Type, Type Payload)> Webhooks { get; } = [];
 
     internal List<(string Name, int MaxLength, string? Pattern, bool MayContainIds)> InformationFields { get; } = [];
@@ -247,6 +249,9 @@ public sealed class PortaqorBuilder
         OutsideServices.Add((name, signIn));
         return this;
     }
+
+    /// <summary>Says more about a service that this host registers with <see cref="Service(string,ServiceSignIn)"/>, before or after.</summary>
+    public ServiceBuilder Service(string name) => new(this, name);
 
     /// <summary>
     /// Registers an outgoing webhook type. Receivers are read from <c>Portaqor:WebhookEndpoints</c>. Each type

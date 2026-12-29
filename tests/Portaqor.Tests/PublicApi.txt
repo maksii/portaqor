@@ -386,6 +386,7 @@ sealed class Portaqor.PortaqorBuilder
     PortaqorBuilder Webhook<TPayload>(String type)
     ScheduleBuilder Schedule(String name, String cron, String timeZone)
     ScopeBuilder Scope(String name)
+    ServiceBuilder Service(String name)
 abstract class Portaqor.PortaqorContext
     new()
     virtual AuthorizationInfo Authorization { get; }
@@ -494,6 +495,8 @@ sealed class Portaqor.ScopeBuilder
 struct Portaqor.ScopeKey : IEquatable<ScopeKey>
     String Value { get; }
     new(String value)
+sealed class Portaqor.ServiceBuilder
+    ServiceBuilder Asks(String[] paths)
 sealed class Portaqor.ServiceSignIn
     static ServiceSignIn ApiKey(String header)
     static ServiceSignIn ClientCredentials()

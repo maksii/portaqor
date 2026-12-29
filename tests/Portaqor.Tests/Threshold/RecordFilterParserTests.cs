@@ -61,10 +61,13 @@ public sealed class RecordFilterParserTests
             Related("case", "caseid", "caseid", Related("contact", "contactid", "customerid", Related("powerpagesusermapping", "contact", "contactid", Equal("systemuser", User)))),
             Filtered($"""<link-entity name="case" from="caseid" to="caseid" link-type="any"><link-entity name="contact" from="contactid" to="customerid" link-type="inner">{OfContact}</link-entity></link-entity>""", "child"), "child");
         await IsAsync(Related("case", "caseid", "caseid", Everything), Filtered("""<link-entity name="case" from="caseid" to="caseid" link-type="any"/>""", "child"), "child");
-        // Many-to-many.
-        await IsAsync(
-            Related("link", "caseid", "caseid", Related("contact", "contactid", "contactid", Related("powerpagesusermapping", "contact", "contactid", Equal("systemuser", User)))),
-            Filtered($"""<link-entity name="link" from="caseid" to="caseid" link-type="any" visible="false" intersect="true"><link-entity name="contact" from="contactid" to="contactid" link-type="inner">{OfContact}</link-entity></link-entity>"""));
+        // Many-to-many. The mark of the table in between says nothing about the rows.
+        foreach (var mark in (string[])["visible=\"false\" intersect=\"true\"", "intersect=\"false\"", ""])
+        {
+            await IsAsync(
+                Related("link", "caseid", "caseid", Related("contact", "contactid", "contactid", Related("powerpagesusermapping", "contact", "contactid", Equal("systemuser", User)))),
+                Filtered($"""<link-entity name="link" from="caseid" to="caseid" link-type="any" {mark}><link-entity name="contact" from="contactid" to="contactid" link-type="inner">{OfContact}</link-entity></link-entity>"""));
+        }
     }
 
     [Fact]
@@ -165,7 +168,8 @@ public sealed class RecordFilterParserTests
     [InlineData("""<link-entity name="contact" from="fullname" to="customerid" link-type="any">OWN</link-entity>""", "no ID column")]
     [InlineData("""<link-entity name="contact" from="contactid" to="title" link-type="any">OWN</link-entity>""", "no ID column")]
     [InlineData("""<link-entity name="contact" from="contactid" to="customerid" link-type="any" alias="c">OWN</link-entity>""", "not known")]
-    [InlineData("""<link-entity name="contact" from="contactid" to="customerid" link-type="any" intersect="false">OWN</link-entity>""", "unknown value")]
+    [InlineData("""<link-entity name="contact" from="contactid" to="customerid" link-type="any" intersect="maybe">OWN</link-entity>""", "unknown value")]
+    [InlineData("""<link-entity name="contact" from="contactid" to="customerid" link-type="any" visible="true">OWN</link-entity>""", "unknown value")]
     [InlineData("""<link-entity name="contact" from="contactid" to="customerid" link-type="any"><attribute name="fullname"/></link-entity>""", "stands where")]
     public async Task An_unknown_link_refuses(string link, string reason) => await IsRefusedAsync(Filtered(link.Replace("OWN", OfContact, StringComparison.Ordinal)), reason);
 

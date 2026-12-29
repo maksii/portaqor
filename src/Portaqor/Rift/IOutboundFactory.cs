@@ -13,8 +13,9 @@ internal interface IOutboundFactory
     IWebhooks CreateWebhooks(CallState call);
 
     /// <summary>
-    /// A client for a registered service. Every request passes the gate and is measured. It counts as an effect unless it is GET or HEAD, or the
-    /// call is a check (<see cref="CallState.IsCheck"/>): asking a CAPTCHA provider by POST changes nothing.
+    /// A client for a registered service. Every request passes the gate and is measured. It counts as an effect unless it is GET, HEAD or a
+    /// registered question (<see cref="ServiceBuilder.Asks"/>), or the call is a check (<see cref="CallState.IsCheck"/>): asking a CAPTCHA provider by
+    /// POST changes nothing.
     /// An unknown name throws <see cref="InvalidOperationException"/>. The handler may dispose the client or not.
     /// </summary>
     HttpClient CreateClient(CallState call, string service);

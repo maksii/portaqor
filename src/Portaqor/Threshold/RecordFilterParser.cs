@@ -124,7 +124,8 @@ internal sealed class RecordFilterParser(ITableCatalog catalog)
             Count();
             Attributes(link, "name", "from", "to", "link-type", "visible", "intersect");
             if (Text(link, "link-type") != type) throw new UnknownForm($"a link-type is '{link.Attribute("link-type")?.Value}' where only '{type}' is known.");
-            if (link.Attribute("visible") is { Value: not "false" } || link.Attribute("intersect") is { Value: not "true" }) throw new UnknownForm("'visible' or 'intersect' has an unknown value.");
+            // FetchQuery accepts the same values of "intersect". Dataverse documents that it does not change the query.
+            if (link.Attribute("visible") is { Value: not "false" } || link.Attribute("intersect") is { Value: not ("true" or "false") }) throw new UnknownForm("'visible' or 'intersect' has an unknown value.");
             var name = Text(link, "name");
             var table = await catalog.FindAsync(environment, name, cancellationToken) ?? throw new UnknownForm($"the table '{name}' does not exist.");
             var (from, to) = (IdColumn(table, Text(link, "from")), IdColumn(parent, Text(link, "to")));

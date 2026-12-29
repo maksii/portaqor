@@ -167,7 +167,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `DeletesChildRows()` | Needed when deleting the row also deletes other rows |
 | `ExpectsVersion(input => version)` | The call is a `conflict` when the row has changed since the page read this version. Null or empty skips the check. Use an input field marked `[Required]` to require a version |
 | `RequiresAlso(privileges)` | The caller also needs these rights on the row, or on every row of a list. The handler gets nothing from them. See [reading for editors](guides/permissions.md#read-only-for-people-who-may-write) |
-| `ReadOnly()` | The handler changes nothing and needs no idempotency key. Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
+| `ReadOnly()` | The handler changes nothing and needs no idempotency key. It can send a service only GET, HEAD and [marked questions](#questions-by-post). Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
 | `DiscardResult()` | Store only that the call succeeded. Without this, the result of an operation that writes is [kept for a retry](guides/personal-data.md#results-of-operations). `KeepResult()` is the exception when the host calls `p.DiscardResults()` |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
 | `OnSites(sites)` | Only on these sites. Default: all |
@@ -563,7 +563,8 @@ read the case because `ReadsFrom` does not check the account's row permissions.
 - `FetchQuery.Parse` takes only an interpolated text, and a value can only be the value of a condition. There is also a
   builder: `FetchQuery.From("smp_case").Select("smp_title").Where("smp_priority", Comparison.In, 2, 3).OrderBy("createdon")`.
 - Possible: `attribute`, `order`, `filter`, `condition`, `value`, and `link-entity` with `inner`, `outer`, `any` or
-  `not any`.
+  `not any`. The attribute `intersect`, which Dataverse tools write for a many-to-many relationship, can be `true` or
+  `false` and changes nothing.
 - Not possible: aggregates, `distinct`, `top`, own paging, all columns, and operators about the current user or a
   hierarchy.
 
@@ -1227,7 +1228,7 @@ public sealed record OrderNumber(string Smp_Number);
 - Use relative addresses under the configured base URL. Keep destinations, methods and authentication
   headers in server code. Portaqor checks the destination and does not follow redirects.
 - Reuse the client provided by `context.Service(name)`. Do not dispose it.
-- Portaqor can retry GET, HEAD and calls with one nonblank `Idempotency-Key` up to twice after a lost connection,
+- Portaqor can retry GET, HEAD, [marked questions](#questions-by-post) and calls with one nonblank `Idempotency-Key` up to twice after a lost connection,
   a timeout, 408, 429 or 5xx. It needs a body it can send again. Streams are sent once.
   Use a key without commas. Portaqor treats a comma as a separator between values and sends the write once.
 - A custom sign-in handler must preserve the method and idempotency key, even for streams.
@@ -1235,7 +1236,38 @@ public sealed record OrderNumber(string Smp_Number);
   Portaqor checks the path of keyed writes and whether it can send the body again. Your handler must keep
   the data and the meaning of any query parameters the same.
 - A service that stays unreachable gives `unavailable`, and a job tries again later.
-- In a `ReadOnly` operation the handler can only use GET and HEAD.
+- In a `ReadOnly` operation the handler can only use GET, HEAD and marked questions. Anything else fails before it is sent.
+
+#### Questions by POST
+
+Some services take a question in the body of a POST, for example a list of IDs. Name such a path when you
+register the service. An operation with `ReadOnly()` can then ask it, and Portaqor stores no result.
+
+```csharp
+p.Service("contracts").Asks("versions");
+
+p.Operation<ContractIds, ContractVersions>("contract.versions")
+    .WithoutRecord("Version numbers are public to every signed-in contact.")
+    .Allow(Rule.SignedIn())
+    .ReadOnly()
+    .Handle(async (context, input, cancel) =>
+    {
+        using var answer = await context.Service("contracts").PostAsJsonAsync("versions", input.Ids, cancel);
+        answer.EnsureSuccessStatusCode();
+        return new ContractVersions((await answer.Content.ReadFromJsonAsync<string[]>(cancel))!);
+    });
+
+public sealed record ContractIds([MaxLength(100)] string[] Ids);
+public sealed record ContractVersions(string[] Versions);
+```
+
+- A marked POST is treated like GET everywhere. Portaqor can retry it, and it does not count as a change when an
+  operation that writes fails later. Only name a path that changes nothing. Do not mark one that accepts a value
+  only once, such as a CAPTCHA check.
+- The path is relative to the configured base URL and must match the request exactly, with the same case, slashes and
+  query string. A request to `versions/`, `Versions` or `versions?all=1` is not the question above. There are no patterns.
+- Only POST can be marked. A custom sign-in handler can change the query string of a question but not its path.
+- Startup fails when a path is malformed or its service is not registered.
 
 ### Outgoing webhooks
 

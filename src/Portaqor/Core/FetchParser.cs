@@ -119,7 +119,10 @@ internal static class FetchParser
 
         private FetchTable Link(XElement element, bool insideFilter)
         {
-            Attributes(element, "name", "from", "to", "alias", "link-type");
+            Attributes(element, "name", "from", "to", "alias", "link-type", "intersect");
+            // Tools mark the table between two others with it. Dataverse documents that it does not change the query, so it goes no further, and the
+            // link is checked and counted like any other.
+            if (Text(element, "intersect") is not (null or "true" or "false")) throw new FormatException("The attribute 'intersect' of <link-entity> must be true or false.");
             var join = Text(element, "link-type") switch
             {
                 null or "inner" => FetchJoin.Inner,

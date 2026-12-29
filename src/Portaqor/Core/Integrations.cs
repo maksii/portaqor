@@ -312,6 +312,30 @@ public sealed class CatchUpBuilder
 /// <param name="IsLast">True for the last page of this run.</param>
 public sealed record ChangeSet(IReadOnlyList<Row> Changed, IReadOnlyList<Guid> Deleted, bool FullRead, bool IsLast);
 
+/// <summary>What an outside service does with certain requests.</summary>
+public sealed class ServiceBuilder
+{
+    private readonly PortaqorBuilder _owner;
+    private readonly string _name;
+
+    internal ServiceBuilder(PortaqorBuilder owner, string name) => (_owner, _name) = (owner, name);
+
+    /// <summary>
+    /// Paths that take a question by POST and change nothing. Such a request counts as a read, like GET: a read-only operation can send it, and
+    /// Portaqor can repeat it. Never name a path that changes, sends or books something, or that accepts a value only once.
+    /// </summary>
+    /// <param name="paths">
+    /// Relative to the registered address, such as <c>versions</c>. A request must have exactly this path, in the same case and with the same query
+    /// string if there is one. There are no patterns.
+    /// </param>
+    public ServiceBuilder Asks(params string[] paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        _owner.Questions.Add((_name, paths));
+        return this;
+    }
+}
+
 /// <summary>How Portaqor signs in to an outside service. Secrets are read from <c>Portaqor:Services:{name}</c>.</summary>
 public sealed class ServiceSignIn
 {

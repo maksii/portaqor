@@ -15,12 +15,15 @@
 - Show an outage while a page waits for a job with `job.finished(onState, { onMode })`.
 - Remove all entries of a shared state with `State.ClearAsync`, which sends one event.
 - Report several refused fields at once with `PortaqorException.InvalidFields`, and read them in `Fields`.
+- Ask a service by POST in a read-only operation. Mark the path with [`p.Service("name").Asks("path")`](docs/contracts.md#questions-by-post).
 - Test access evaluators and row mappings [without a host](docs/contracts.md#test-an-evaluator).
   `AccessAnswer` shows its `Kind`, `RecordIds` and `Reason`, and `Row.Create` builds a row. Tests can also create
   a `PortalIdentity` and read the recipients of a `LiveAudience`.
 
 ### Fixed
 
+- `FetchQuery.Parse` accepts [`intersect`](docs/contracts.md#lists) on a `link-entity`, as Dataverse tools write it for a
+  many-to-many relationship.
 - Startup checks no longer ask Dataverse about every table that has a table permission. A host that only reads
   asks for the tables that lead to its own. Other hosts load the remaining tables in batches. Several sites of an
   environment are checked at the same time.

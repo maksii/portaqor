@@ -16,7 +16,7 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         channel.Target.Check(request);
-        var effect = new ServiceEffect(call, request);
+        var effect = new ServiceEffect(call, request, channel.Target);
         var previous = connection.Current.Value;
         connection.Current.Value = effect;
         var began = time.GetTimestamp();
@@ -66,15 +66,17 @@ internal sealed class ServiceEffect
 {
     private readonly CallEffects? _effects;
     private readonly HttpMethod _method;
+    private readonly string? _question;
     private readonly string? _retryKey;
     private string? _retryPath;
     private bool _hasBegun;
     private bool _mayHaveArrived;
 
-    public ServiceEffect(CallState call, HttpRequestMessage request)
+    public ServiceEffect(CallState call, HttpRequestMessage request, ServiceTarget target)
     {
         _method = request.Method;
-        var reads = _method == HttpMethod.Get || _method == HttpMethod.Head;
+        if (target.Asks(request)) _question = request.RequestUri!.AbsolutePath;
+        var reads = _method == HttpMethod.Get || _method == HttpMethod.Head || _question is not null;
         // A rule can ask a question by POST, for example of a CAPTCHA provider.
         if (!reads && !call.IsCheck) _effects = call.Effects;
         if (!reads) _retryKey = RetryKey(request);
@@ -87,6 +89,8 @@ internal sealed class ServiceEffect
     public void Check(HttpRequestMessage request)
     {
         if (request.Method != _method) throw new InvalidOperationException("The sign-in handler changed the HTTP method.");
+        // The host has said only of this path that it changes nothing.
+        if (_question is not null && request.RequestUri!.AbsolutePath != _question) throw new InvalidOperationException("The sign-in handler changed the path of a question.");
         // A worker can rerun a step even when this client can send its stream only once.
         if (_retryKey is not null && RetryKey(request) != _retryKey) throw new InvalidOperationException("The sign-in handler changed the Idempotency-Key.");
         if (!CanRepeat) return;

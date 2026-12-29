@@ -565,6 +565,49 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void The_questions_of_a_service_are_kept_from_the_root_of_its_server()
+    {
+        var registrations = TestModel.Valid(p =>
+        {
+            // The order does not matter, so a module can say it of a service of the host.
+            p.Service("erp").Asks("versions", "v2/items:search").Asks("versions", "a%20b", "prices?api-version=1");
+            p.Service("erp", ServiceSignIn.None());
+        }, null, ("Portaqor:Services:erp:Url", "https://erp.example.com/api"));
+
+        Assert.Equal(["/api/a%20b", "/api/prices?api-version=1", "/api/v2/items:search", "/api/versions"], registrations.Services["erp"].Questions.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("/versions")]
+    [InlineData("//evil.example.com/versions")]
+    [InlineData("https://erp.example.com/versions")]
+    [InlineData("../versions")]
+    [InlineData("./versions")]
+    [InlineData("a/../versions")]
+    [InlineData("a/%2e%2e/versions")]
+    [InlineData("a%252f%252e%252e")]
+    [InlineData("a//b")]
+    [InlineData("a\\b")]
+    [InlineData("versions#part")]
+    [InlineData("versions/{id}")]
+    [InlineData("a b")]
+    [InlineData("?all=1")]
+    public void A_question_that_no_request_can_match_is_refused_at_the_start(string? path) =>
+        Assert.StartsWith($"service erp: Asks cannot use '{path}'.", TestModel.OneProblem(
+            p => p.Service("erp", ServiceSignIn.None()).Service("erp").Asks(path!), null, ("Portaqor:Services:erp:Url", "https://erp.example.com")), StringComparison.Ordinal);
+
+    [Fact]
+    public void Questions_need_a_registered_service_and_a_path()
+    {
+        Assert.Equal("service erp: Asks names a service that is not registered.", TestModel.OneProblem(p => p.Service("erp").Asks("versions")));
+        Assert.Equal("service erp: Asks needs at least one path.", TestModel.OneProblem(
+            p => p.Service("erp", ServiceSignIn.None()).Service("erp").Asks(), null, ("Portaqor:Services:erp:Url", "https://erp.example.com")));
+    }
+
+    [Fact]
     public void A_catch_up_gets_a_schedule()
     {
         var registrations = TestModel.Valid(p => p.CatchUp("cases", "smp_case").Reads("smp_title").Every("*/15 * * * *", "UTC").Handle((_, _, _) => Task.CompletedTask));

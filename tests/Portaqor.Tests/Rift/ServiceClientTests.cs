@@ -574,6 +574,113 @@ public sealed class ServiceClientTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_registered_question_is_a_read_although_it_is_sent_by_POST()
+    {
+        _service.Script.Next(Reply.Status(500), Reply.Drop());
+        var host = Asking("versions", "v2/search?api-version=1");
+        var call = host.Call(readOnly: true);
+
+        using var answer = await host.Client(call).PostAsJsonAsync("versions", Enumerable.Range(1, 2), Token);
+        using var search = await host.Client(call).PostAsJsonAsync("v2/search?api-version=1", 3, Token);
+
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (answer.StatusCode, search.StatusCode));
+        // Repeated like GET, with the same body.
+        Assert.Equal([("/versions", "[1,2]"), ("/versions", "[1,2]"), ("/versions", "[1,2]"), ("/v2/search?api-version=1", "3")], _service.Requests.Select(sent => (sent.Address, sent.Text)));
+        Assert.False(call.Effects.Possible);
+        // A stream is gone after the first time.
+        _service.Script.Next(Reply.Busy(503, 0));
+        await FailsAsync(ErrorCode.Unavailable, () => host.Client(call).PostAsync("versions", new StreamContent(new MemoryStream("4"u8.ToArray())), Token));
+        Assert.Equal(5, _service.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("POST", "orders")]
+    [InlineData("POST", "")]
+    [InlineData("POST", "Versions")]
+    [InlineData("POST", "versions/")]
+    [InlineData("POST", "versions/5")]
+    [InlineData("POST", "versions5")]
+    [InlineData("POST", "other/versions")]
+    [InlineData("POST", "versions?delete=1")]
+    [InlineData("POST", "versions?")]
+    [InlineData("POST", "versions%3Fdelete=1")]
+    [InlineData("POST", "versions%2F")]
+    [InlineData("POST", "versions%20")]
+    [InlineData("POST", "versions;a=1")]
+    [InlineData("POST", "versions#part")]
+    [InlineData("POST", "versions/../orders")]
+    [InlineData("POST", "versions/%2e%2e/orders")]
+    [InlineData("POST", "versions/%252e%252e/orders")]
+    [InlineData("POST", "versions%5C..%5Corders")]
+    [InlineData("POST", "//versions")]
+    [InlineData("PUT", "versions")]
+    [InlineData("PATCH", "versions")]
+    [InlineData("DELETE", "versions")]
+    public async Task Only_a_POST_to_exactly_the_registered_path_is_a_question(string method, string address)
+    {
+        var host = Asking("versions");
+        var call = host.Call(readOnly: true);
+        using var request = new HttpRequestMessage(new HttpMethod(method), address) { Content = JsonContent.Create(1) };
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => host.Client(call).SendAsync(request, Token));
+
+        Assert.True(error is InvalidOperationException or PortaqorException { Code: ErrorCode.Failed }, error.ToString());
+        Assert.Empty(_service.Requests);
+    }
+
+    /// <summary>.NET writes these in the plain form before anything is compared, so the service gets what was registered.</summary>
+    [Theory]
+    [InlineData("./versions")]
+    [InlineData("other/../versions")]
+    [InlineData("%76ersions")]
+    public async Task Another_form_of_an_address_is_refused_or_sent_as_the_registered_one(string address)
+    {
+        var host = Asking("versions");
+        try
+        {
+            using var _ = await host.Client(host.Call(readOnly: true)).PostAsJsonAsync(address, 1, Token);
+        }
+        catch (InvalidOperationException)
+        {
+            Assert.Empty(_service.Requests);
+        }
+
+        Assert.All(_service.Requests, sent => Assert.Equal("/versions", sent.Address));
+    }
+
+    [Fact]
+    public async Task A_question_is_no_effect_of_an_operation_that_writes()
+    {
+        var host = Asking("versions");
+        var asked = host.Call();
+        _service.Script.Next(Reply.Drop(), Reply.Drop(), Reply.Drop());
+        await FailsAsync(ErrorCode.Unavailable, () => host.Client(asked).PostAsJsonAsync("versions", 1, Token));
+        Assert.False(asked.Effects.Possible);
+
+        (await host.Client(asked).PostAsJsonAsync("orders", 1, Token)).Dispose();
+        Assert.True(asked.Effects.Possible);
+    }
+
+    [Theory]
+    [InlineData("versions", "/orders", false)]
+    [InlineData("orders", "/versions", false)]
+    // A signature in the query, for example.
+    [InlineData("versions", "/versions?signature=1", true)]
+    public async Task A_sign_in_handler_cannot_make_a_question_of_a_change_or_a_change_of_a_question(string address, string rewritten, bool works)
+    {
+        var host = Asking(
+            ["versions"], ServiceSignIn.Handler<EditingHandler>(),
+            services => services.AddTransient(_ => new EditingHandler(request => request.RequestUri = new Uri(request.RequestUri!, rewritten))));
+        var call = host.Call(readOnly: true);
+
+        if (works) (await host.Client(call).PostAsJsonAsync(address, 1, Token)).Dispose();
+        else await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(call).PostAsJsonAsync(address, 1, Token));
+
+        Assert.Equal(works ? [rewritten] : [], _service.Requests.Select(sent => sent.Address));
+        Assert.False(call.Effects.Possible);
+    }
+
+    [Fact]
     public async Task Nothing_leaves_through_a_closed_gate()
     {
         var host = Host();
@@ -622,6 +729,15 @@ public sealed class ServiceClientTests : IAsyncLifetime
         return error;
     }
 
+    private OutboundHost Asking(params string[] paths) => Asking(paths, null, null);
+
+    private OutboundHost Asking(string[] paths, ServiceSignIn? signIn, Action<IServiceCollection>? add)
+    {
+        var host = new OutboundHost(_service.Url, signIn, add: add, register: p => p.Service("erp").Asks(paths));
+        _used.Add(host);
+        return host;
+    }
+
     private OutboundHost Host(ServiceSignIn? signIn = null, params (string, string?)[] settings) => Host(_service.Url, signIn, null, null, null, settings);
 
     private OutboundHost Host(ServiceSignIn signIn, Action<IServiceCollection> add) => Host(_service.Url, signIn, null, null, add);
@@ -633,7 +749,7 @@ public sealed class ServiceClientTests : IAsyncLifetime
         Uri url, ServiceSignIn? signIn, TimeProvider? time, Func<string, CancellationToken, Task<IPAddress[]>>? resolve, Action<IServiceCollection>? add,
         params (string, string?)[] settings)
     {
-        var host = new OutboundHost(url, signIn, time, resolve, add, settings);
+        var host = new OutboundHost(url, signIn, time, resolve, add, null, settings);
         _used.Add(host);
         return host;
     }

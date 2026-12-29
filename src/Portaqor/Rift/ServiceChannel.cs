@@ -25,7 +25,7 @@ internal sealed partial class ServiceChannel : IDisposable
         Health = new ServiceHealth(time);
         SignIn = definition.SignIn;
         Settings = definition.Settings;
-        Target = new ServiceTarget(Name, Settings.Url);
+        Target = new ServiceTarget(Name, Settings.Url, definition.Questions);
         Slots = new SemaphoreSlim(Settings.MaxParallel);
         Connections = new HttpMessageInvoker(transport.Create(Settings.AllowedNetworks));
         Tokens = tokens(Connections);

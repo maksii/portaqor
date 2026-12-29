@@ -97,7 +97,11 @@ internal sealed class EventDefinition
 }
 
 /// <summary>An outside service.</summary>
-internal sealed record ServiceDefinition(string Name, ServiceSignIn SignIn, ServiceSettings Settings);
+/// <param name="Name">Registered name.</param>
+/// <param name="SignIn">How Portaqor signs in.</param>
+/// <param name="Settings">Address, secrets and limits.</param>
+/// <param name="Questions">Path and query, from the root of the server, of each POST that changes nothing.</param>
+internal sealed record ServiceDefinition(string Name, ServiceSignIn SignIn, ServiceSettings Settings, FrozenSet<string> Questions);
 
 /// <summary>An outgoing webhook type and the configured receivers of it. Each receiver has the job type <c>webhook:{endpoint}</c>.</summary>
 internal sealed record WebhookDefinition(string Type, OutputContract Content, IReadOnlyList<WebhookEndpointSettings> Endpoints);
