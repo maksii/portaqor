@@ -100,11 +100,10 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
             PermissionProblems(model, permission, problems);
         }
 
-        if (model.Site.Model is PermissionModel.Enhanced)
-        {
-            foreach (var role in model.Roles.Values.Where(role => role is { IsActive: true, IsForAnonymous: false, SecurityRole: null } && model.Permissions.Values.Any(permission => permission.IsActive && permission.Roles.Contains(role.Id))).OrderBy(role => role.Id))
-                problems.Add(([.. model.Permissions.Values.Where(permission => permission.IsActive && permission.Roles.Contains(role.Id)).Select(permission => permission.Table)], $"The web role '{role.Name}' ({role.Id}) names no security role of Power Pages, so its table permissions give nothing."));
-        }
+        foreach (var (table, warning) in model.ChildRoleWarnings) problems.Add(([table], warning));
+
+        foreach (var (role, tables) in model.MissingSecurityRoles)
+            problems.Add((tables, $"The web role '{role.Name}' ({role.Id}) names no security role of Power Pages, so its table permissions give nothing."));
 
         foreach (var (table, name) in model.TooWideTables.OrderBy(entry => entry.Key, StringComparer.Ordinal))
             problems.Add(([table], $"The baseline is refused for '{table}': the query of the Custom permission '{name}' joins other tables, and hosted portals leave the joins out."));
@@ -113,36 +112,17 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
 
     private static void PermissionProblems(SiteModel model, TablePermission permission, List<(string[]? Tables, string Text)> problems)
     {
-        var label = $"The table permission '{permission.Name}' ({permission.Id})";
         if (permission.Fault is { } fault)
         {
-            problems.Add(([permission.Table], $"{label} is ignored: {fault}"));
+            problems.Add(([permission.Table], $"{Label()} is ignored: {fault}"));
             return;
         }
 
-        if (permission.Scope is PermissionScope.Custom && model.Site.Model is PermissionModel.Standard) problems.Add(([permission.Table], $"{label} is ignored: Custom access works only with enhanced authorization."));
-        if (permission.Scope is PermissionScope.Global) GlobalProblems(model, permission, label, problems);
-        var (root, broken) = InspectChain(model, permission);
-        if (broken is not null) problems.Add(([permission.Table], $"{label} grants nothing: {broken}"));
-        else if (ChildRoleWarning(model, permission, root) is { } warning) problems.Add(([permission.Table], warning));
-    }
+        if (permission.Scope is PermissionScope.Custom && model.Site.Model is PermissionModel.Standard) problems.Add(([permission.Table], $"{Label()} is ignored: Custom access works only with enhanced authorization."));
+        if (permission.Scope is PermissionScope.Global) GlobalProblems(model, permission, Label(), problems);
+        if (Chain(model, permission) is { } broken) problems.Add(([permission.Table], $"{Label()} grants nothing: {broken}"));
 
-    /// <summary>The same advisory for the command as for the refreshable staff notice. No role names, IDs or free text from the portal.</summary>
-    internal static IEnumerable<string> ChildRoleWarnings(SiteModel model)
-    {
-        foreach (var child in model.Permissions.Values.Where(permission => permission is { Counts: true, Scope: PermissionScope.Parent, Roles.Count: > 0 }).OrderBy(permission => permission.Id))
-        {
-            if (ChildRoleWarning(model, child, InspectChain(model, child).Root) is { } warning) yield return warning;
-        }
-    }
-
-    private static string? ChildRoleWarning(SiteModel model, TablePermission child, TablePermission? root)
-    {
-        if (root is null || child.Scope is not PermissionScope.Parent || child.Roles.Count == 0 || child.Roles.SetEquals(root.Roles)) return null;
-        var policy = model.Site.Settings.RequireChildPermissionRoles
-            ? "RequireChildPermissionRoles also requires a matching role on each child that lists roles."
-            : "The child inherits the root's web roles. Edit the roles on the root permission.";
-        return $"The child permission on '{child.Table}' lists different web roles from the root permission on '{root.Table}'. {policy}";
+        string Label() => $"The table permission '{permission.Name}' ({permission.Id})";
     }
 
     private static void GlobalProblems(SiteModel model, TablePermission permission, string label, List<(string[]? Tables, string Text)> problems)
@@ -165,26 +145,8 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
 
     private static string Audience(WebRole role) => role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in";
 
-    /// <summary>What is wrong with the chain of a permission, whoever asks. Null when nothing is.</summary>
-    internal static string? Chain(SiteModel model, TablePermission leaf) => InspectChain(model, leaf).Fault;
-
-    private static (TablePermission? Root, string? Fault) InspectChain(SiteModel model, TablePermission leaf)
-    {
-        var seen = new HashSet<Guid>();
-        var current = leaf;
-        while (true)
-        {
-            if (!seen.Add(current.Id)) return (null, "its parents form a circle.");
-            if (seen.Count > BaselineCompiler.MostLevels) return (null, $"it has more than {BaselineCompiler.MostLevels} levels.");
-            if (current.Scope is not PermissionScope.Parent) break;
-            if (current.Parent is not { } id || !model.Permissions.TryGetValue(id, out var parent)) return (null, $"the parent of '{current.Name}' does not exist on this site.");
-            if (!parent.IsActive) return (null, $"its parent '{parent.Name}' is inactive.");
-            if (parent.Fault is not null) return (null, $"its parent '{parent.Name}' is ignored.");
-            current = parent;
-        }
-
-        return current.Roles.Count == 0 ? (null, $"'{current.Name}' has no web role.") : (current, null);
-    }
+    /// <summary>What is wrong with the chain of an active permission, whoever asks. Null when nothing is.</summary>
+    internal static string? Chain(SiteModel model, TablePermission leaf) => model.ChainFaults.GetValueOrDefault(leaf.Id);
 
     private static string? Compare(SiteRuntime site, int? state) => (state, site.Model) switch
     {

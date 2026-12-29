@@ -21,6 +21,8 @@ public sealed class ChildPermissionCheckTests
         var root = site.Permission("cases", "smp_case", Scope.Contact, Rights.None, [first, second], "smp_contact_smp_case");
         var middle = site.Permission("tasks", "smp_task", Scope.Parent, Rights.None, [first], "smp_case_smp_task", root);
         site.Permission("steps", "smp_step", Scope.Parent, Rights.Read, [first], "smp_task_smp_step", middle);
+        // Different permission IDs and rights can produce the same guidance for the same pair of tables.
+        site.Permission("steps write", "smp_step", Scope.Parent, Rights.Write, [second], "smp_task_smp_step", middle);
         // A child matching the root differs from its immediate parent. An empty list simply inherits.
         site.Permission("same", "smp_step", Scope.Parent, Rights.Read, [second, first], "smp_task_smp_step", middle);
         site.Permission("none", "smp_step", Scope.Parent, Rights.Read, [], "smp_task_smp_step", middle);
@@ -43,6 +45,24 @@ public sealed class ChildPermissionCheckTests
         Assert.Empty((await world.CheckAsync()).Known);
         Assert.DoesNotContain(notices.Unused, item => item.Text.Contains("different web roles", StringComparison.Ordinal));
         Assert.Contains(notices.Unused, item => item.Text.Contains("inactive", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Distinct_roots_on_the_same_child_table_keep_their_own_guidance()
+    {
+        await using var world = await AccessWorld.StartAsync();
+        var site = world.Site;
+        var first = site.Role("First");
+        var second = site.Role("Second");
+        var cases = site.Permission("cases", "smp_case", Scope.Contact, Rights.Read, [first], "smp_contact_smp_case");
+        var contacts = site.Permission("contacts", "contact", Scope.Self, Rights.Read, [first]);
+        site.Permission("of cases", "smp_task", Scope.Parent, Rights.Read, [second], "smp_case_smp_task", cases);
+        site.Permission("of contacts", "smp_task", Scope.Parent, Rights.Read, [second], "smp_contact_smp_task", contacts);
+
+        var report = await world.CheckAsync();
+        Assert.Equal(2, report.Known.Count);
+        foreach (var table in (string[])["smp_case", "contact"])
+            Assert.Single(report.Known, warning => warning.Contains($"'{table}'", StringComparison.Ordinal));
     }
 
     [Fact]
