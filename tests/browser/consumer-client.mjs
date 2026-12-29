@@ -6,9 +6,10 @@ import { join } from 'node:path';
 export async function stageClient(root, folder) {
   const source = join(root, 'src/client');
   const client = join(folder, 'src/client');
-  for (const name of ['package.json', 'LICENSE', 'README.md', 'tsconfig.json', 'tsconfig.types.json', 'src', 'scripts', 'tests', 'playwright.config.ts']) {
+  for (const name of ['package.json', 'LICENSE', 'README.md', 'tsconfig.json', 'tsconfig.types.json', 'tsconfig.testing.json', 'src', 'testing', 'scripts', 'tests', 'playwright.config.ts']) {
     await cp(join(source, name), join(client, name), { recursive: true });
   }
+  await cp(join(root, 'cdn/integrity.json'), join(folder, 'cdn/integrity.json'));
   await cp(join(root, 'samples/browser'), join(folder, 'samples/browser'), { recursive: true });
   await symlink(join(source, 'node_modules'), join(client, 'node_modules'), 'junction');
   return client;
