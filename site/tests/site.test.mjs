@@ -123,6 +123,15 @@ test('a comment never conceals a following resource or joins two fragments into 
   assert.match(check(`<!-- note --!>${image}<!-- end -->`).join(), /from elsewhere/);
 });
 
+test('resource checks use the parsed elements and attributes a browser sees', () => {
+  const check = body => checkOutput({ dist: folder({ 'index.html': built(body) }), base: '/base/', routes: ['index'] });
+  assert.match(check('<img SRC = https://example.com/image.png>').join(), /from elsewhere/);
+  assert.match(check('<img src="https&#58;//example.com/image.png">').join(), /from elsewhere/);
+  assert.deepEqual(check('<script>const text = \'<img src="elsewhere.png">\';</script>'), []);
+  assert.deepEqual(check("<a href='#details'>Go</a><p id='details'>Details</p>"), []);
+  assert.match(check('<!-- <p id="missing"> --> <a href="#missing">Page</a>').join(), /no heading/);
+});
+
 test('the built site: everything in it exists, and nothing is loaded from elsewhere', () => {
   const good = folder({ 'index.html': built('<h2 id="x">x</h2><a href="/base/#x">x</a><a href="https://example.com">out</a><img src="data:image/png;base64,">') });
   assert.deepEqual(checkOutput({ dist: good, base: '/base/', routes: ['index'] }), []);
