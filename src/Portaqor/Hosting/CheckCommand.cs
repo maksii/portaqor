@@ -9,7 +9,7 @@ internal sealed class CheckCommand(PortaqorModel model, StartupService startup, 
 
     public string Name => "check";
 
-    public IReadOnlyList<string> Usage { get; } = 
+    public IReadOnlyList<string> Usage { get; } =
     [
         "check [--public-url URL]    Checks configuration, registrations, database and Dataverse, and exits. With the address that pages call, also the settings of the portals.",
     ];

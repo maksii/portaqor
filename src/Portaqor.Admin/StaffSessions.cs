@@ -154,8 +154,8 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
             [
                 new("""
                     SELECT object_id, display_name, role, role_checked_at, clock_timestamp() - role_checked_at AS role_age, clock_timestamp() AS asked_at
-                      FROM portaqor.staff_session WHERE 
-                    """ + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle() } },
+                      FROM portaqor.staff_session WHERE
+                    """ + " " + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle() } },
             ],
             cancellationToken);
         if (rows is not [var row]) return null;
