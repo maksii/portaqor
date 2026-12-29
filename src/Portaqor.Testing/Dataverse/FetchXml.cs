@@ -65,23 +65,8 @@ internal sealed class FetchXml
         _distinct = fetch.Attribute("distinct")?.Value is "true" or "1";
         _total = fetch.Attribute("returntotalrecordcount")?.Value is "true" or "1";
         _rawOrder = fetch.Attribute("useraworderby")?.Value is "true" or "1";
-        _top = Number(fetch, "top");
-        var count = Number(fetch, "count");
-        if (_top is not null && (count is not null || fetch.Attribute("page") is not null))
-            throw DataverseError.Condition("The top attribute can't be specified with paging attribute count");
-        _count = count is null or 0 ? _d.Limits.PageSize : Math.Min(count.Value, _d.Limits.PageSize);
-        _page = Math.Max(1, Number(fetch, "page") ?? 1);
-        if (fetch.Attribute("paging-cookie")?.Value is { Length: > 0 } cookie)
-        {
-            try
-            {
-                _cookie = XElement.Parse(cookie);
-            }
-            catch (XmlException)
-            {
-                throw new DataverseError(400, "0x80040201", "Malformed XML in the Paging Cookie");
-            }
-        }
+        (_top, _count, _page) = Paging(fetch, _d.Limits.PageSize);
+        _cookie = ReadCookie(fetch);
 
         _root = new Link(Find(entity));
         Read(entity, _root);
@@ -90,9 +75,35 @@ internal sealed class FetchXml
         if (isLimited && _links + _conditions > _d.Limits.Conditions)
             throw new DataverseError(400, "0x8004430c", "Number of conditions in query exceeded maximum limit.");
         if (_root.Table != set) throw DataverseError.NoProperty(_root.Table.Id, set.Name);
+    }
 
-        static int? Number(XElement fetch, string name) => fetch.Attribute(name)?.Value is not { } value ? null
-            : int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : throw new DataverseError(400, "0x80040201", "Invalid XML.");
+    private static (int? Top, int Count, int Page) Paging(XElement fetch, int limit)
+    {
+        var top = Number(fetch, "top");
+        var count = Number(fetch, "count");
+        if (top is not null && (count is not null || fetch.Attribute("page") is not null))
+            throw DataverseError.Condition("The top attribute can't be specified with paging attribute count");
+        var size = count is null or 0 ? limit : Math.Min(count.Value, limit);
+        return (top, size, Math.Max(1, Number(fetch, "page") ?? 1));
+    }
+
+    private static int? Number(XElement fetch, string name)
+    {
+        if (fetch.Attribute(name)?.Value is not { } value) return null;
+        return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : throw new DataverseError(400, "0x80040201", "Invalid XML.");
+    }
+
+    private static XElement? ReadCookie(XElement fetch)
+    {
+        if (fetch.Attribute("paging-cookie")?.Value is not { Length: > 0 } cookie) return null;
+        try
+        {
+            return XElement.Parse(cookie);
+        }
+        catch (XmlException)
+        {
+            throw new DataverseError(400, "0x80040201", "Malformed XML in the Paging Cookie");
+        }
     }
 
     // ------------------------------------------------------------------------------------------------ reading
@@ -253,19 +264,13 @@ internal sealed class FetchXml
         var rows = candidates.Where(row => _principal.May(Rights.Read, row)).Select(_principal.Masked).SelectMany(row => Below(_root, row)).ToList();
         rows.Sort(Compare);
         var writer = new RowWriter(_d, preferences);
-        var values = rows.Select(r => (Rows: r, Json: Write(writer, r))).ToList();
-        if (_distinct) values = [.. values.DistinctBy(v => v.Json.ToJsonString())];
-
-        var total = values.Count;
-        var more = false;
-        if (_top is { } top) values = [.. values.Take(top)];
-        else
-        {
-            // Like the real service: with a cookie the page starts after the last row of the page before, whatever its number is.
-            var rest = _cookie is null || !KeySet ? values.Skip((_page - 1) * _count).ToList() : [.. values.Where(v => AfterCookie(v.Rows))];
-            more = rest.Count > _count;
-            values = [.. rest.Take(_count)];
-        }
+        // Distinct compares projected values, so it must run before paging. Otherwise only render the page.
+        var distinct = _distinct ? rows.Select(row => Write(writer, row)).DistinctBy(json => json.ToJsonString()).ToList() : null;
+        var total = distinct?.Count ?? rows.Count;
+        var offset = PageOffset(rows, total);
+        var count = _top ?? _count;
+        var more = _top is null && total - offset > count;
+        var values = distinct?.Skip(offset).Take(count) ?? rows.Skip(offset).Take(count).Select(row => Write(writer, row));
 
         var result = new JsonObject { ["@odata.context"] = $"{_d.Api}$metadata#{table.SetName}" };
         if (_total) result["@odata.count"] = total;
@@ -278,10 +283,27 @@ internal sealed class FetchXml
             if (preferences.Annotates("OData.Community.Display.V1.CurrentEntityField")) result[$"@{join.Alias}.OData.Community.Display.V1.CurrentEntityField"] = join.To;
         // Observed: the cookie comes when no annotations are asked for, "morerecords" only when it is.
         if (more && KeySet && (!preferences.HasAnnotationPreference || preferences.Annotates("Microsoft.Dynamics.CRM.fetchxmlpagingcookie")))
-            result["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"] = Cookie(values[0].Rows, values[^1].Rows);
+            result["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"] = Cookie(rows[offset], rows[offset + count - 1]);
         if (more && preferences.Annotates("Microsoft.Dynamics.CRM.morerecords")) result["@Microsoft.Dynamics.CRM.morerecords"] = true;
-        result["value"] = new JsonArray([.. values.Select(v => (JsonNode)v.Json)]);
+        result["value"] = new JsonArray([.. values]);
         return result;
+    }
+
+    private int PageOffset(List<Dictionary<Link, DataverseRow?>> rows, int total)
+    {
+        if (_top is not null) return 0;
+        if (_cookie is null || !KeySet) return (int)Math.Clamp((long)(_page - 1) * _count, 0, total);
+        // KeySet guarantees that the cookie follows the sort order of the root rows, including the ID tie-breaker.
+        var start = 0;
+        var end = rows.Count;
+        while (start < end)
+        {
+            var middle = start + (end - start) / 2;
+            if (AfterCookie(rows[middle])) end = middle;
+            else start = middle + 1;
+        }
+
+        return start;
     }
 
     private static IEnumerable<Link> Joins(Link link) => link.Joins.SelectMany(join => Joins(join).Prepend(join));
@@ -331,7 +353,8 @@ internal sealed class FetchXml
         foreach (var (column, _) in CookieColumns)
             inner.Add(new XElement(column.Name, Edge("last", last[_root]![column.Name]), Edge("first", first[_root]![column.Name])));
         var encoded = LowerCaseEscapes(Uri.EscapeDataString(LowerCaseEscapes(Uri.EscapeDataString(inner.ToString(SaveOptions.DisableFormatting)))));
-        return $"<cookie pagenumber=\"{_page + 1}\" pagingcookie=\"{encoded}\" istracking=\"False\" />";
+        var next = _page == int.MaxValue ? _page : _page + 1;
+        return $"<cookie pagenumber=\"{next}\" pagingcookie=\"{encoded}\" istracking=\"False\" />";
 
         static XAttribute Edge(string name, object? value) => value is null ? new XAttribute(name + "null", "1")
             : new XAttribute(name, value is Guid or Reference ? $"{{{Values.Text(value).ToUpperInvariant()}}}" : Values.Text(value));

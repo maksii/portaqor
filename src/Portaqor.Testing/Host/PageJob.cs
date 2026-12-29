@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 
 namespace Portaqor.Testing;
@@ -75,8 +74,11 @@ public sealed class PageJob
     {
         await WaitAsync(JobState.Succeeded, cancellationToken);
         var job = await ReadAsync(cancellationToken);
-        return PageClient.Read<TResult>(job.TryGetProperty("result", out var result) ? Encoding.UTF8.GetBytes(result.GetRawText()) : []);
+        return ReadResult<TResult>(job);
     }
+
+    internal static TResult ReadResult<TResult>(JsonElement job) =>
+        job.TryGetProperty("result", out var result) ? PageClient.Read<TResult>(result) : PageClient.Read<TResult>([]);
 
     /// <summary>Answers a job that waits.</summary>
     /// <param name="input">Name of the registered input.</param>
