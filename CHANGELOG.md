@@ -144,8 +144,12 @@
 - Show everybody who has a record open that [a job runs for it](docs/guides/jobs.md#show-a-running-job-to-others), whoever started it. Name the scope and who
   may see it with `ShownOn("order", rule)`, and handle `onShownJobs` in the page. Start, percentage and end arrive by themselves, without input or result.
 - Find the own job of a record again with `client.jobs({ type, record, unfinished })`. The state of a job names its `record`.
-- Share [positive record checks](docs/guides/permissions.md#how-long-permissions-last) across read-only calls and set
-  [how often a scope is checked](docs/guides/live-updates.md#choose-how-often-to-check-a-scope) with `MaxDecisionAge` and `RecheckEvery`.
+- Share [positive record checks](docs/guides/permissions.md#how-long-permissions-last) across read-only calls.
+  Use `SharesRecordCheck()` for operations that require write permission but only change local state.
+  The handler cannot write to Dataverse through Portaqor.
+- Set [how often a scope is checked](docs/guides/live-updates.md#choose-how-often-to-check-a-scope) with
+  `MaxDecisionAge` and `RecheckEvery`. Open streams reuse contact, role and site facts for up to 30 seconds
+  by default. Choose a longer or shorter limit with `Live:MaxDecisionAge`. The shortest applicable limit wins.
 - Limit [shared state](docs/guides/live-updates.md#share-a-value-with-selected-viewers) to an audience, tie it to presence,
   keep its values out of the write-ahead log or keep it entirely on the server.
 - Give [several message names](docs/guides/live-updates.md#send-and-withdraw-a-named-message) the same content type.
