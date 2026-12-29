@@ -194,6 +194,48 @@ test('a hidden tab that others count on keeps its stream', async ({ page, portal
   expect(await readLog(page)).not.toContain('paused');
 });
 
+test('typing only in a frame of the same site keeps the page active, and a frame of another site changes nothing', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.pages['/dialog'] = { headers: { 'Content-Type': 'text/html' }, text: '<!doctype html><input autofocus>' };
+  fake.operations['x'] = () => ({ json: 1 });
+  await page.clock.install();
+  await portal.open(`<iframe name="other" src="data:text/html,<input>"></iframe>${clientPage()}`);
+  await page.evaluate(topics => void follow(topics), scope);
+  await expect.poll(() => readLog(page)).toContain('ready');
+  // Dialogs open later than the client, and they navigate.
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.name = 'dialog';
+    frame.src = '/dialog';
+    document.querySelector('main')!.append(frame);
+  });
+  const field = page.frameLocator('iframe[name=dialog]').locator('input');
+  await field.focus();
+  for (let i = 0; i < 3; i++) {
+    await page.clock.fastForward(20 * 60_000);
+    await field.press('a');
+  }
+  fake.lastStream.end('time');
+  await expect.poll(async () => {
+    await page.clock.runFor(1_000);
+    return (await readLog(page)).filter(entry => entry === 'ready' || entry === 'reset').length;
+  }).toBeGreaterThan(1);
+  expect(await page.evaluate(() => portaqor.run('x'))).toBe(1);
+  expect(await readLog(page)).not.toContain('idle');
+
+  // This page cannot see input in a frame of another site, so it still becomes idle, and nothing throws.
+  await page.frameLocator('iframe[name=other]').locator('input').focus();
+  await page.clock.fastForward(20 * 60_000);
+  await page.keyboard.press('b');
+  await page.clock.fastForward(15 * 60_000);
+  fake.lastStream.end('time');
+  await expect.poll(async () => {
+    await page.clock.runFor(1_000);
+    return readLog(page);
+  }).toContain('idle');
+  expect(portal.problems).toEqual([]);
+});
+
 test('nobody at the page for 30 minutes: no more tokens until there is input', async ({ page, portal }) => {
   await page.clock.install();
   await portal.open(clientPage());

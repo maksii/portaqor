@@ -104,6 +104,8 @@
 - The package descriptions on NuGet.org no longer start with HTML.
 - The personal data guide now says that Portaqor stores the results of operations that write, for 24 hours by default,
   and that erasing a contact does not remove a name from the results of other people. `check` lists these operations.
+- Typing only in a [frame of the same origin](docs/guides/browser-integration.md#dialogs-in-frames), such as a dialog, counts as input. Before, the page became idle
+  after 30 minutes and its live updates and calls stopped.
 
 ### Before you upgrade
 

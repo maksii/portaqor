@@ -1,4 +1,4 @@
-import { now, since, times, type Moment } from './time.ts';
+import { now, since, times, touch, type Moment } from './time.ts';
 
 export interface PageHooks {
   /** Input after a time without any that was long enough to stop renewing. */
@@ -10,6 +10,11 @@ export interface PageHooks {
 }
 
 const inputs = ['pointerdown', 'pointermove', 'touchstart', 'keydown', 'wheel'] as const;
+
+/** False in Node and in workers. Without a page nobody is away, and there are no tabs to talk to. */
+export function hasPage(): boolean {
+  return typeof document !== 'undefined';
+}
 
 /** Watches input, tab visibility, suspension and restores from the browser's back-forward cache. */
 export class PageWatch {
@@ -25,10 +30,25 @@ export class PageWatch {
 
   constructor(hooks: PageHooks) {
     this.#hooks = hooks;
+    if (!hasPage()) return;
     const { signal } = this.#listening;
-    const touch = () => this.#touch();
-    for (const name of inputs) addEventListener(name, touch, { capture: true, passive: true, signal });
-    addEventListener('focus', touch, { signal });
+    const active = () => this.#touch();
+    const options = { capture: true, passive: true, signal };
+    // Dialogs on Power Pages are often frames, and their input does not reach this window. A frame that loads tells its document
+    // so. One in a shadow root does not, but this window loses the focus to it. Listening twice is the same as once.
+    const watch = (view: Window) => {
+      try {
+        for (const name of inputs) view.addEventListener(name, active, options);
+        view.document.addEventListener('load', watchAll, options);
+        for (let i = 0; i < view.length; i++) watch(view[i]!);
+      } catch {
+        // A frame of another origin.
+      }
+    };
+    const watchAll = () => watch(globalThis as unknown as Window);
+    watchAll();
+    addEventListener('blur', watchAll, { signal });
+    addEventListener('focus', active, { signal });
     addEventListener('online', () => { if (!this.hidden && !this.#background) this.#hooks.returned(false); }, { signal });
     addEventListener('pagehide', () => {
       this.#cached = true;
@@ -58,7 +78,7 @@ export class PageWatch {
   }
 
   get idle(): boolean {
-    return since(this.#input) >= times.idle;
+    return hasPage() && since(this.#input) >= times.idle;
   }
 
   close(): void {
@@ -68,11 +88,7 @@ export class PageWatch {
 
   #touch(returning = false, stale = false): void {
     if (this.hidden || this.#background) return;
-    // The pointer can move hundreds of times a second. Update two numbers in place, without a timer or allocation.
-    const steady = performance.now(), wall = Date.now();
-    const elapsed = Math.max(steady - this.#input.steady, wall - this.#input.wall);
-    this.#input.steady = steady;
-    this.#input.wall = wall;
+    const elapsed = touch(this.#input);
     const idle = elapsed >= times.idle;
     // Some devices sleep without ever hiding the tab. Check the session before an active handler can make calls.
     if (returning || idle || elapsed >= times.silence) this.#hooks.returned(stale || idle);
