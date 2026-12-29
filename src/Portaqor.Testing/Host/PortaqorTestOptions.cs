@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Portaqor.Testing;
 
@@ -27,6 +28,45 @@ public sealed record PortaqorTestOptions
     /// <c>PORTAQOR_TESTING_POSTGRES</c> with one of these, then installed programs, then Docker.
     /// </summary>
     public string? Postgres { get; init; }
+
+    /// <summary>Copy a migrated database. False runs every migration on a fresh database. Either way each test gets a private database.</summary>
+    public bool UseDatabaseTemplate { get; init; } = true;
+
+    /// <summary>Forget cached permissions whenever fake data changes. False lets the host expire them as in production.</summary>
+    public bool ClearAccessOnChange { get; init; } = true;
+
+    /// <summary>Dataverse requests to retain from startup on. May also be changed on <see cref="RequestLog.Capture"/>.</summary>
+    public RequestCapture<DataverseRequest> DataverseRequests { get; init; } = new();
+
+    /// <summary>Portal requests to retain from startup on. May also be changed on <see cref="FakePortal.Capture"/>.</summary>
+    public RequestCapture<ReceivedRequest> PortalRequests { get; init; } = new();
+
+    /// <summary>Lowest level to keep. Use <see cref="LogLevel.None"/> to disable host logs.</summary>
+    public LogLevel MinimumLogLevel { get; init; } = LogLevel.Information;
+
+    /// <summary>Maximum recent log entries per host instance. Default: keep all.</summary>
+    public int LogLimit { get; init; } = int.MaxValue;
+
+    /// <summary>How long to wait for each application instance to start and become ready. Default: 30 seconds.</summary>
+    public TimeSpan StartupTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long to wait for a live event, including the first ready event. Default: 30 seconds.</summary>
+    public TimeSpan EventTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    internal void Validate()
+    {
+        ArgumentNullException.ThrowIfNull(DataverseRequests);
+        ArgumentNullException.ThrowIfNull(PortalRequests);
+        ArgumentOutOfRangeException.ThrowIfNegative(LogLimit);
+        if (!Enum.IsDefined(MinimumLogLevel)) throw new ArgumentOutOfRangeException(nameof(MinimumLogLevel));
+        CheckTimeout(StartupTimeout, nameof(StartupTimeout));
+        CheckTimeout(EventTimeout, nameof(EventTimeout));
+
+        static void CheckTimeout(TimeSpan timeout, string name)
+        {
+            if (timeout.TotalMilliseconds is < 1 or >= uint.MaxValue) throw new ArgumentOutOfRangeException(name);
+        }
+    }
 
     /// <summary>How the site stores its roles and permissions.</summary>
     public DataModel DataModel { get; init; } = DataModel.Standard;

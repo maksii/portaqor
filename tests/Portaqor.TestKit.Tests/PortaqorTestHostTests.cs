@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using Xunit;
 
@@ -177,6 +179,76 @@ public sealed class PortaqorTestHostTests
             using var reader = new StreamReader(await file.OpenReadAsync(cancel));
             return $"{file.Name}: {await reader.ReadToEndAsync(cancel)}";
         }
+    }
+
+    [Fact]
+    public async Task Host_timeouts_and_log_limits_are_checked_before_starting_any_server()
+    {
+        var options = Orders with { Postgres = "never-used" };
+        foreach (var invalid in new[]
+        {
+            options with { StartupTimeout = TimeSpan.Zero }, options with { EventTimeout = TimeSpan.MaxValue },
+            options with { LogLimit = -1 }, options with { MinimumLogLevel = (LogLevel)100 },
+        })
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => PortaqorTestHost.StartAsync(_ => { }, invalid, Cancel));
+    }
+
+    [Fact]
+    public async Task An_application_that_never_starts_is_cancelled_at_its_own_deadline()
+    {
+        var options = Orders with { StartupTimeout = TimeSpan.FromSeconds(1), Services = services => services.AddHostedService<BlockedService>() };
+        var error = await Assert.ThrowsAsync<PortaqorTestException>(() => PortaqorTestHost.StartAsync(_ => { }, options, Cancel));
+        Assert.Contains("not ready after 1 ", error.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class BlockedService : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task A_host_can_run_its_own_migrations_without_recording_logs_or_requests()
+    {
+        static async Task<DateTime> FirstMigrationAsync(PortaqorTestHost host)
+        {
+            await using var database = NpgsqlDataSource.Create(host.ConnectionString);
+            await using var command = database.CreateCommand("SELECT min(applied_at) FROM portaqor.schema_version");
+            return Assert.IsType<DateTime>(await command.ExecuteScalarAsync(Cancel));
+        }
+
+        await using var usual = await PortaqorTestHost.StartAsync(p => p.Add<OrderModule>(), Orders, Cancel);
+        var options = Orders with
+        {
+            UseDatabaseTemplate = false, MinimumLogLevel = LogLevel.None,
+            DataverseRequests = new() { Limit = 0 }, PortalRequests = new() { Limit = 0 }, EventTimeout = TimeSpan.FromSeconds(2),
+        };
+        await using var isolated = await PortaqorTestHost.StartAsync(p => p.Add<OrderModule>(), options, Cancel);
+        Assert.True(await FirstMigrationAsync(isolated) > await FirstMigrationAsync(usual));
+        using var http = new HttpClient();
+        using var answer = await http.GetAsync(isolated.Portal.PublicKeyUrl, Cancel);
+        Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+        Assert.Empty(isolated.Portal.Requests);
+        Assert.Empty(isolated.Dataverse.Requests.All);
+        Assert.NotEmpty(usual.Dataverse.Requests.All);
+        Assert.Empty(isolated.Logs);
+        await using var stream = await isolated.PageClient(isolated.Dataverse.Contact("Ada", role: "Order Manager")).FollowAsync("orders", "all", Cancel);
+        var error = await Assert.ThrowsAsync<PortaqorTestException>(() => stream.NextAsync("never", Cancel));
+        Assert.Contains("2 seconds", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Access_caching_can_be_tested_as_in_production()
+    {
+        await using var host = await PortaqorTestHost.StartAsync(p => p.Add<OrderModule>(), Orders with { ClearAccessOnChange = false, LogLimit = 1 }, Cancel);
+        var visitor = host.Dataverse.Contact("Ada");
+        var page = host.PageClient(visitor);
+        var order = host.Dataverse.Add("smp_order", new { smp_name = "O-1" });
+        Task RenameAsync() => page.CallAsync<None>("order.rename", new { orderId = order, name = "Changed" }, Cancel);
+        await Assert.ThrowsAsync<PageException>(RenameAsync);
+        host.Site.Assign(visitor, host.Dataverse.Rows("adx_webrole").Single(row => row["adx_name"] as string == "Order Manager").Id);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Assert.ThrowsAsync<PageException>(RenameAsync)).Status);
+        Assert.Single(host.Logs);
     }
 
     [Fact]

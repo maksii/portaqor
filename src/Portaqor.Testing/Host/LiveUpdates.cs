@@ -11,14 +11,15 @@ public sealed record LiveEvent(string Name, JsonElement Data);
 /// <summary>An open live stream of a page. It reads only while a test asks for the next event.</summary>
 public sealed class LiveUpdates : IAsyncDisposable
 {
-    private static readonly TimeSpan Longest = TimeSpan.FromSeconds(30);
+    private readonly TimeSpan _timeout;
 
     private readonly HttpResponseMessage _response;
     private readonly CancellationTokenSource _close = new();
     private readonly IAsyncEnumerator<SseItem<string>> _events;
 
-    private LiveUpdates(HttpResponseMessage response, Stream body)
+    private LiveUpdates(HttpResponseMessage response, Stream body, TimeSpan timeout)
     {
+        _timeout = timeout;
         _response = response;
         _events = SseParser.Create(body).EnumerateAsync(_close.Token).GetAsyncEnumerator(_close.Token);
     }
@@ -30,11 +31,11 @@ public sealed class LiveUpdates : IAsyncDisposable
     public bool IsRefused { get; private set; }
 
     /// <summary>The next event with a name. Events before it with other names are skipped.</summary>
-    /// <exception cref="PortaqorTestException">The host closed the stream, or nothing came for 30 seconds.</exception>
+    /// <exception cref="PortaqorTestException">The host closed the stream, or the configured event timeout passed.</exception>
     /// <exception cref="OperationCanceledException">Your token ended the wait. The stream is of no use after that.</exception>
     public async Task<LiveEvent> NextAsync(string name, CancellationToken cancellationToken = default)
     {
-        using var late = new CancellationTokenSource(Longest);
+        using var late = new CancellationTokenSource(_timeout);
         using var ended = CancellationTokenSource.CreateLinkedTokenSource(late.Token, cancellationToken);
         await using var close = ended.Token.Register(_close.Cancel);
         var skipped = new List<string>();
@@ -50,7 +51,7 @@ public sealed class LiveUpdates : IAsyncDisposable
         catch (Exception exception) when (exception is OperationCanceledException or IOException)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            throw new PortaqorTestException($"No event '{name}' came {(late.IsCancellationRequested ? $"in {Longest.TotalSeconds} seconds" : "before the stream broke")}. {Skipped()}", exception);
+            throw new PortaqorTestException($"No event '{name}' came {(late.IsCancellationRequested ? $"in {_timeout.TotalSeconds} seconds" : "before the stream broke")}. {Skipped()}", exception);
         }
 
         throw new PortaqorTestException($"The host closed the stream before an event '{name}'. {Skipped()}");
@@ -86,9 +87,9 @@ public sealed class LiveUpdates : IAsyncDisposable
     }
 
     internal static async Task<LiveUpdates> OpenAsync(
-        HttpResponseMessage response, Func<Guid, object?, CancellationToken, Task>? setPresence, CancellationToken cancellationToken)
+        HttpResponseMessage response, Func<Guid, object?, CancellationToken, Task>? setPresence, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var stream = new LiveUpdates(response, await response.Content.ReadAsStreamAsync(cancellationToken));
+        var stream = new LiveUpdates(response, await response.Content.ReadAsStreamAsync(cancellationToken), timeout);
         try
         {
             var ready = await stream.NextAsync("ready", cancellationToken);

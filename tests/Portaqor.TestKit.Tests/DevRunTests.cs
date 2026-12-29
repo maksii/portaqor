@@ -45,7 +45,12 @@ public sealed class DevRunTests(ITestOutputHelper output)
         var port = FreePort.Next();
         var log = new StringBuilder();
         var fresh = end == "command" ? Directory.CreateTempSubdirectory("portaqor-fresh-") : null;
-        using var program = Start(simulator, port, fresh, log, end == "container" ? ["--postgres", "postgres:18-alpine"] : []);
+        using var program = Start(simulator, port, fresh, log, end switch
+        {
+            "container" => ["--postgres", "postgres:18-alpine"],
+            "command" => ["--simulator-grace", "0"],
+            _ => [],
+        });
         try
         {
             using var http = new HttpClient();
@@ -132,6 +137,27 @@ public sealed class DevRunTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Readiness_and_simulator_lifetime_can_be_set_for_a_project()
+    {
+        var options = DevOptions.Parse(["--project", Project, "--portal", "https://localhost:1", "--dataverse", "http://localhost:2",
+            "--startup-timeout", "12", "--simulator-grace", "0", "--verify-portal-tls"], _ => null);
+        Assert.Empty(options.Settings);
+        Assert.Equal((TimeSpan.FromSeconds(12), 0, true), (options.StartupTimeout, options.SimulatorGrace, options.VerifyPortalTls));
+    }
+
+    [Fact]
+    public async Task A_silent_portal_respects_the_configured_startup_limit()
+    {
+        await using var simulator = await PortaqorTestHost.StartAsync(_ => { }, null, Cancel);
+        simulator.Portal.Faults.Always(Reply.After(TimeSpan.FromSeconds(30)));
+        var log = new StringBuilder();
+        using var program = Start(simulator, FreePort.Next(), null, log, "--startup-timeout", "1");
+        await program.WaitForExitAsync(Cancel).WaitAsync(TimeSpan.FromMinutes(2), Cancel);
+        Assert.NotEqual(0, program.ExitCode);
+        Assert.Contains("The portal gives no public key", log.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Addresses_come_from_the_simulator_or_the_command()
     {
         var companion = new Dictionary<string, string> { ["PORT"] = "5001", ["MIRAGE_PORTAL_ORIGIN"] = "http://127.0.0.1:8101", ["MIRAGE_DATAVERSE_ORIGIN"] = "http://127.0.0.1:8110" };
@@ -165,6 +191,9 @@ public sealed class DevRunTests(ITestOutputHelper output)
     [InlineData("--port needs a value", "--port")]
     [InlineData("'x' is no port", "--port", "x")]
     [InlineData("--set needs <key>=<value>", "--set", "x")]
+    [InlineData("--startup-timeout needs", "--startup-timeout", "0")]
+    [InlineData("--simulator-grace needs", "--simulator-grace", "-1")]
+    [InlineData("--verify-portal-tls needs HTTPS", "--verify-portal-tls", "--portal", "http://localhost:1", "--dataverse", "http://localhost:2")]
     public void A_wrong_command_says_what_is_missing(string message, params string[] args) =>
         Assert.Contains(message, Assert.Throws<DevException>(() => DevOptions.Parse([.. args, "--project", Project], _ => null)).Message, StringComparison.Ordinal);
 

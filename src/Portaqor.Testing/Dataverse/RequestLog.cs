@@ -2,6 +2,32 @@ using System.Net;
 
 namespace Portaqor.Testing;
 
+/// <summary>Controls what a fake keeps for later inspection. Excluded requests still run and count.</summary>
+/// <typeparam name="T">The type of request that the fake receives.</typeparam>
+public sealed record RequestCapture<T>
+{
+    /// <summary>Keep at most this many recent requests. Zero keeps none. Default: keep all.</summary>
+    public int Limit
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            field = value;
+        }
+    } = int.MaxValue;
+
+    /// <summary>Which requests to keep, before the answer. A batch is one request, including all its parts. Null accepts all.</summary>
+    public Func<T, bool>? Include { get; init; }
+
+    internal void Remember(Queue<T> log, T request)
+    {
+        if (Limit == 0 || Include?.Invoke(request) == false) return;
+        if (log.Count == Limit) log.Dequeue();
+        log.Enqueue(request);
+    }
+}
+
 /// <summary>One request that reached the server, or one part of a batch.</summary>
 public sealed class DataverseRequest
 {
@@ -88,10 +114,25 @@ public sealed class DataverseRequest
 public sealed class RequestLog
 {
     private readonly Lock _gate = new();
-    private readonly List<DataverseRequest> _requests = [];
+    private readonly Queue<DataverseRequest> _requests = [];
     private int _number;
 
-    /// <summary>HTTP requests so far. A batch counts once.</summary>
+    /// <summary>Which requests to keep. Lowering the limit also trims the existing log.</summary>
+    public RequestCapture<DataverseRequest> Capture
+    {
+        get;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            lock (_gate)
+            {
+                field = value;
+                while (_requests.Count > value.Limit) _requests.Dequeue();
+            }
+        }
+    } = new();
+
+    /// <summary>HTTP requests kept so far. A batch counts once.</summary>
     public int Count
     {
         get
@@ -167,7 +208,7 @@ public sealed class RequestLog
         lock (_gate)
         {
             request.Number = ++_number;
-            _requests.Add(request);
+            Capture.Remember(_requests, request);
         }
     }
 }

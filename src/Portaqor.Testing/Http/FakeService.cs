@@ -24,7 +24,7 @@ public sealed class FakeService : IAsyncDisposable
     public static async Task<FakeService> StartAsync()
     {
         FakeService? service = null;
-        service = new FakeService(await HttpFixture.StartAsync((context, request) => service!.HandleAsync(context, request)));
+        service = new FakeService(await HttpFixture.StartAsync((context, request) => service!.HandleAsync(context, request), IsToken));
         return service;
     }
 
@@ -35,7 +35,17 @@ public sealed class FakeService : IAsyncDisposable
     public Uri TokenUrl => new(Url, "/oauth2/token");
 
     /// <summary>Requests, without those to <see cref="TokenUrl"/>.</summary>
-    public IReadOnlyList<ReceivedRequest> Requests => [.. _server.Requests.Where(r => !IsToken(r))];
+    public IReadOnlyList<ReceivedRequest> Requests => _server.Requests;
+
+    /// <summary>Which requests to keep. Token requests are always excluded.</summary>
+    public RequestCapture<ReceivedRequest> Capture
+    {
+        get => _server.Capture;
+        set => _server.Capture = value;
+    }
+
+    /// <summary>Forgets all retained requests.</summary>
+    public void ClearRequests() => _server.Clear();
 
     /// <summary>What to answer instead of the normal answer. It also applies to <see cref="TokenUrl"/>.</summary>
     public FaultScript Script => _server.Script;

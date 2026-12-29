@@ -65,6 +65,21 @@ public sealed class FakePortal : IAsyncDisposable
     /// <summary>All requests the site got.</summary>
     public IReadOnlyList<ReceivedRequest> Requests => Server.Requests;
 
+    /// <summary>Which requests to keep. May be set before the portal starts.</summary>
+    public RequestCapture<ReceivedRequest> Capture
+    {
+        get;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            field = value;
+            if (_server is not null) _server.Capture = value;
+        }
+    } = new();
+
+    /// <summary>Forgets all retained requests.</summary>
+    public void ClearRequests() => Server.Clear();
+
     /// <summary>Failures of the site's addresses.</summary>
     public FaultScript Faults => Server.Script;
 
@@ -201,6 +216,7 @@ public sealed class FakePortal : IAsyncDisposable
     public async Task<FakePortal> StartAsync()
     {
         _server = await HttpFixture.StartAsync(HandleAsync);
+        _server.Capture = Capture;
         _issuer ??= Url.Authority;
         return this;
     }

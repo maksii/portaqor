@@ -33,6 +33,20 @@ public sealed class FakePortalTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_portal_can_limit_history_and_clear_it_without_interrupting_authentication()
+    {
+        _portal.Capture = new() { Include = request => request.Method == "GET", Limit = 1 };
+        await _portal.StartAsync();
+        using var client = new HttpClient();
+        using var first = await client.GetAsync(_portal.PublicKeyUrl);
+        using var second = await client.GetAsync(_portal.PublicKeyUrl);
+        Assert.Equal(2, Assert.Single(_portal.Requests).Number);
+        _portal.ClearRequests();
+        Assert.Empty(_portal.Requests);
+        Assert.Equal(_contact.Id.ToString("D"), await SubjectAsync(_portal.Create(_contact, "nonce").Sign()));
+    }
+
+    [Fact]
     public async Task A_correct_token_is_accepted() =>
         Assert.Equal(_contact.Id.ToString("D"), await SubjectAsync(_portal.Create(_contact, "nonce").Sign()));
 

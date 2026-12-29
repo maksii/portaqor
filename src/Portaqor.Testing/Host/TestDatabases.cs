@@ -8,7 +8,7 @@ using Portaqor.Storage;
 namespace Portaqor.Testing;
 
 /// <summary>
-/// Databases with the newest schema. One server for each source and process, because its start takes longer than most tests. Each database is a copy
+/// Databases with the newest schema. One server for each source and process, because its start takes longer than most tests. By default each database is a copy
 /// of a template, which is quicker than running all migrations again.
 /// </summary>
 [SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "It lives as long as the process.")]
@@ -22,6 +22,7 @@ internal sealed class TestDatabases
     private readonly string _prefix = $"portaqor_test_{Guid.NewGuid():N}";
     private string? _server;
     private int _count;
+    private bool _hasTemplate;
 
     private TestDatabases(string? source) => _source = source;
 
@@ -33,20 +34,35 @@ internal sealed class TestDatabases
     }
 
     /// <summary>Creates a database and returns its connection string.</summary>
-    public async Task<string> CreateAsync(CancellationToken cancellationToken)
+    public async Task<string> CreateAsync(bool useTemplate, CancellationToken cancellationToken)
     {
+        string name;
         await _turn.WaitAsync(cancellationToken);
         try
         {
-            _server ??= await PrepareAsync(cancellationToken);
-            var name = $"{_prefix}_{++_count}";
-            await RunAsync(_server, $"CREATE DATABASE {name} TEMPLATE {_prefix}", cancellationToken);
-            return Named(_server, name);
+            var isGiven = _source?.Contains('=', StringComparison.Ordinal) == true;
+            _server ??= isGiven ? _source! : (await TemporaryPostgres.StartAsync(_source, $"You can also set {Variable} to a connection string.", cancellationToken)).ConnectionString;
+            name = $"{_prefix}_{++_count}";
+            if (useTemplate)
+            {
+                if (!_hasTemplate)
+                {
+                    await CreateAndMigrateAsync(_prefix, cancellationToken);
+                    if (isGiven) AppDomain.CurrentDomain.ProcessExit += (_, _) => Remove(_server);
+                    _hasTemplate = true;
+                }
+
+                await RunAsync(_server, $"CREATE DATABASE {name} TEMPLATE {_prefix}", cancellationToken);
+                return Named(_server, name);
+            }
         }
         finally
         {
             _turn.Release();
         }
+
+        // Migrations on private databases can run in parallel.
+        return await CreateAndMigrateAsync(name, cancellationToken);
     }
 
     public Task DropAsync(string connection)
@@ -55,20 +71,25 @@ internal sealed class TestDatabases
         return RunAsync(_server!, $"DROP DATABASE IF EXISTS {new NpgsqlConnectionStringBuilder(connection).Database} WITH (FORCE)", CancellationToken.None);
     }
 
-    private async Task<string> PrepareAsync(CancellationToken cancellationToken)
+    private async Task<string> CreateAndMigrateAsync(string name, CancellationToken cancellationToken)
     {
-        var isGiven = _source?.Contains('=', StringComparison.Ordinal) == true;
-        // It ends with the process.
-        var server = isGiven ? _source! : (await TemporaryPostgres.StartAsync(_source, $"You can also set {Variable} to a connection string.", cancellationToken)).ConnectionString;
-        await RunAsync(server, $"CREATE DATABASE {_prefix}", cancellationToken);
-        if (isGiven) AppDomain.CurrentDomain.ProcessExit += (_, _) => Remove(server);
-        var template = new NpgsqlConnectionStringBuilder(Named(server, _prefix)) { Pooling = false }.ConnectionString;
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection([new("ConnectionStrings:Portaqor", template), new("Portaqor:Dataverse:Url", "https://dataverse.example.com")]).Build();
-        using (var database = new PostgresDatabase(SettingsLoader.Load(configuration, []), NullLogger<PostgresDatabase>.Instance))
-            await new Migrator(database, TimeProvider.System).RunAsync(Migration.All, null, _ => { }, cancellationToken);
-        // Nobody may be connected to a database that is copied, whatever the product pools.
-        await RunAsync(server, $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{_prefix}'", cancellationToken);
-        return server;
+        var connection = Named(_server!, name);
+        await RunAsync(_server!, $"CREATE DATABASE {name}", cancellationToken);
+        try
+        {
+            var unpooled = new NpgsqlConnectionStringBuilder(connection) { Pooling = false }.ConnectionString;
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection([new("ConnectionStrings:Portaqor", unpooled), new("Portaqor:Dataverse:Url", "https://dataverse.example.com")]).Build();
+            using (var database = new PostgresDatabase(SettingsLoader.Load(configuration, []), NullLogger<PostgresDatabase>.Instance))
+                await new Migrator(database, TimeProvider.System).RunAsync(Migration.All, null, _ => { }, cancellationToken);
+            // Nobody may be connected to a database that is copied, whatever the product pools.
+            if (name == _prefix) await RunAsync(_server!, $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{_prefix}'", cancellationToken);
+            return connection;
+        }
+        catch
+        {
+            await DropAsync(connection);
+            throw;
+        }
     }
 
     private void Remove(string server)
