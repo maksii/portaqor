@@ -1972,7 +1972,7 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 | Command | Effect |
 | --- | --- |
 | `upgrade [--service-role NAME]` | Creates or updates Portaqor's tables in a database that exists, and gives the named PostgreSQL role the rights that the service needs |
-| `check` | Checks settings, registrations, database and Dataverse, and lists open or public registrations and what [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off. Lines with `error:` and `warning:` say what is wrong. Only errors change the exit code |
+| `check [--public-url URL]` | Checks settings, registrations, database and Dataverse, and lists open or public registrations and what [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off. Lines with `error:` and `warning:` say what is wrong. Only errors change the exit code. With the address that pages call, it also [checks the settings of the portals](guides/troubleshooting.md#check-the-settings-of-the-portal) |
 | `contact export ID [--dataverse-environment NAME]` | Exports [contact data](guides/personal-data.md) as JSON, including temporary file metadata |
 | `contact erase ID [--dataverse-environment NAME]` | Cancels the jobs of a contact and erases the stored data |
 | `work list` | Lists unfinished work after a restore |

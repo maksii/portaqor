@@ -43,6 +43,7 @@ internal static class HostingSetup
         services.AddHostedService<AutomaticUpgrade>();
         services.AddSingleton<StartupService>();
         services.AddHostedService(provider => provider.GetRequiredService<StartupService>());
+        services.AddSingleton<PortalCheck>();
         services.AddSingleton<IPortaqorCommand, CheckCommand>();
 
         StorageSetup.Add(services);

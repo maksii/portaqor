@@ -86,6 +86,8 @@
   from its current value with `State.UpdateAsync`. Neither loses a change when several instances write at once.
 - Switch operations, jobs and files registrations off with the setting [`Disabled`](docs/guides/operations.md#switch-an-operation-or-job-off).
   They then answer like unknown names, and stored jobs wait until their type is on again.
+- Find mistakes in the settings of a portal with [`check --public-url`](docs/guides/troubleshooting.md#check-the-settings-of-the-portal):
+  an implicit grant that is off, a client ID that is not registered and a content security policy that blocks the service.
 
 ### Fixed
 

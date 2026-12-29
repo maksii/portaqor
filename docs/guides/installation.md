@@ -473,6 +473,8 @@ If the check fails, see [startup troubleshooting](troubleshooting.md#the-service
    Check that `https://portal.example.com/portaqor-client-1.1.2.js` serves the script. If necessary, restart the site.
 3. **Check the [content security policy](https://learn.microsoft.com/en-us/power-pages/security/manage-content-security-policy).**
    Allow your API in `connect-src`, preserving other required sources. For example, `connect-src 'self' https://api.example.com;`.
+   Then run [`check --public-url https://api.example.com`](troubleshooting.md#check-the-settings-of-the-portal). It compares
+   the policy, the grant and the client ID with your settings.
 4. **Create a page.** In design studio, select **Pages** > **+ Page** > **Other ways to add a page**.
    Enter a name, select **Start from blank**, then **Add**.
 5. **Add the code.** In the management app, open **Content** > **Web Pages**. Choose the **Content Page** record.
