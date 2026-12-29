@@ -89,6 +89,13 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
 
         """;
 
+    // The logical address index is the arbiter of ON CONFLICT. Two simultaneous first inserts with the same physical
+    // address could otherwise collide in the primary key before PostgreSQL resolves the logical conflict.
+    private const string EntryLock = "SELECT pg_advisory_xact_lock(hashtextextended('entry/' || $1::text || '/' || $2::text || '/' || $3::text || '/' || $4::text, 0))";
+
+    private static void LockEntry(UnitOfWork work, OpenState state, string entry) =>
+        work.Add(WorkPhase.Limit, EntryLock, [Parameters.Text(state.Environment), Parameters.Text(state.Definition.Name), Parameters.Text(state.Scope), Parameters.Text(entry)]);
+
     /// <summary>Additions to one list follow each other. Only a new statement sees what the previous one has stored.</summary>
     private const string AppendLock = "SELECT pg_advisory_xact_lock(hashtextextended('state/' || $1::text || '/' || $2::text || '/' || $3::text, 0))";
 
@@ -208,6 +215,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         var recipients = Recipients(call, state.Definition, audience);
         await call.SaveAsync("change of shared state", work =>
         {
+            LockEntry(work, state, entry);
             foreach (var site in state.InLockOrder) work.Add(WorkPhase.Write, state.Sql(Set), Values(state, site, entry, content, recipients));
             FinishWrite(work, state, entry, recipients);
             work.Ring(Hints.Event);
@@ -222,6 +230,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         var isHeld = false;
         // Not in the unit of work of the handler: the answer is needed now, and it must not hold the row until the handler has ended.
         var work = units.Begin(call.Lease);
+        LockEntry(work, state, entry);
         // The same owner can set it twice.
         work.VerifyWith(static (_, _) => Task.FromResult(false));
         foreach (var site in state.InLockOrder)
@@ -390,6 +399,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         }
         else if (old is null)
         {
+            LockEntry(work, state, entry);
             work.Add(WorkPhase.Write, state.Sql(AddOnly), Values(state, site, entry, next), read);
             FinishWrite(work, state, entry);
         }
