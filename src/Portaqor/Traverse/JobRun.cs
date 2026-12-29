@@ -30,6 +30,8 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
 
     public JobLease Lease { get; } = lease;
 
+    public required DateTimeOffset CreatedAt { get; init; }
+
     public JobStop Stop => stop();
 
     /// <summary>Set once by the engine, because the call and its run need each other.</summary>

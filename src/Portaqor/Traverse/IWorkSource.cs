@@ -101,6 +101,9 @@ internal interface IJobRun
 
     int Attempt => Lease.Attempt;
 
+    /// <summary>When the job was stored.</summary>
+    DateTimeOffset CreatedAt { get; }
+
     /// <summary>Why the handler is asked to stop.</summary>
     JobStop Stop { get; }
 

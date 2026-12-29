@@ -162,6 +162,12 @@ public class WorkContext : PortaqorContext
     public virtual int Attempt => Call.Run.Attempt;
 
     /// <summary>
+    /// When the job was started, by the clock of PostgreSQL. It stays the same in every attempt and after a wait, so it can be a limit such as "rows
+    /// changed before the start". For an event it is the time of its arrival.
+    /// </summary>
+    public virtual DateTimeOffset CreatedAt => Call.Run.CreatedAt;
+
+    /// <summary>
     /// Why the cancellation token of the handler ended. Undo prepared work only after <see cref="JobStop.Cancelled"/>: after
     /// <see cref="JobStop.GoesOn"/> the job runs again. Clean-up that must not be missed belongs in <c>OnEnded</c>.
     /// </summary>
