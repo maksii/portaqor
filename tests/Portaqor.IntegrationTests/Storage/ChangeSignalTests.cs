@@ -143,6 +143,20 @@ public sealed class ChangeSignalTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task After_each_burst_a_single_connection_is_available_to_callers_again()
+    {
+        using var test = new TestDatabase(new NpgsqlConnectionStringBuilder(_connection) { MaxPoolSize = 1, Timeout = 2 }.ConnectionString);
+        await using var signal = new ChangeSignal(test.Database, NullLogger<ChangeSignal>.Instance);
+        foreach (var hint in new[] { Hints.Cancel + "first", Hints.Cancel + "next" })
+        {
+            signal.Ring(hint);
+            await _second.WaitForAsync(hint);
+            await using var connection = await test.Database.OpenAsync(Token);
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+        }
+    }
+
+    [Fact]
     public async Task A_broken_doorbell_is_replaced_and_its_hints_are_sent_again()
     {
         _first.Signal.Ring(Hints.Cancel + "before");

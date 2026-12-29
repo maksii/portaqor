@@ -126,6 +126,7 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
     /// <summary>Runs until nothing waits. The first hint leaves at once, and what comes meanwhile leaves together.</summary>
     private async Task SendAsync()
     {
+        NpgsqlConnection? returned = null;
         var isDone = false;
         try
         {
@@ -136,6 +137,9 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
                 {
                     if (_outgoing.Count == 0)
                     {
+                        // Detach under the lock before another sender starts. Keep the PID until the next burst
+                        // so a delayed notification of our own is still recognized after the connection returns.
+                        (returned, _bell) = (_bell, null);
                         (_isSending, isDone) = (false, true);
                         return;
                     }
@@ -144,9 +148,8 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
                     _outgoing.Clear();
                 }
 
-                // A connection that waited for a long time can be broken. A new one is not tried twice.
-                var isNew = _bell is null;
-                if (!await TrySendAsync(hints) && !isNew) await TrySendAsync(hints);
+                // Even a connection just rented from the pool may have broken while idle. Retry a broken send once.
+                if (await NeedsRetryAsync(hints)) await NeedsRetryAsync(hints);
                 await Task.Delay(Pause);
             }
         }
@@ -155,12 +158,18 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
             // Whatever ends it, the next hint starts another one. Not after the last hint, when another one can have started.
             if (!isDone)
             {
-                lock (_lock) _isSending = false;
+                lock (_lock)
+                {
+                    (returned, _bell) = (_bell, null);
+                    _isSending = false;
+                }
             }
+
+            if (returned is not null) await returned.DisposeAsync();
         }
     }
 
-    private async Task<bool> TrySendAsync(string[] hints)
+    private async Task<bool> NeedsRetryAsync(string[] hints)
     {
         try
         {
@@ -184,7 +193,7 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
                 },
             };
             await batch.ExecuteNonQueryAsync();
-            return true;
+            return false;
         }
         // Every failure, also one that nobody foresaw: a broken connection can fail as "not open", and sending must go on with another.
         catch (Exception exception)
@@ -192,9 +201,10 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
             if (exception is NpgsqlException or PortaqorException || DatabaseErrors.IsLostConnection(exception)) LogNotSent(logger, hints.Length);
             else LogBroken(logger, hints.Length, exception.GetType().Name);
             _bellProcess = 0;
-            if (_bell is { } broken) await broken.DisposeAsync();
+            if (_bell is not { } broken) return false;
             _bell = null;
-            return false;
+            await broken.DisposeAsync();
+            return true;
         }
     }
 
