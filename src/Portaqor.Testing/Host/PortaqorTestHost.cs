@@ -247,6 +247,14 @@ public sealed class PortaqorTestHost : IAsyncDisposable
             while (hasApi && (!startup.TakesCalls || streams.State is null)) await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
             // Only now it takes jobs.
             await Services.GetRequiredService<IInstance>().Announced.WaitAsync(limit.Token);
+            if (hasApi && !_shared.Options.ClearAccessOnChange)
+            {
+                // The first LISTEN connection clears any decisions made before it. Let that reset
+                // finish before a test starts measuring how long the cache retains a decision.
+                var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var subscription = Services.GetRequiredService<IChangeSignal>().Subscribe(Hints.Access, _ => { }, () => connected.TrySetResult());
+                await connected.Task.WaitAsync(limit.Token);
+            }
         }
         catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {

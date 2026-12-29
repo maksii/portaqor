@@ -316,10 +316,16 @@ public sealed class PortaqorTestHostTests
         var page = host.PageClient(visitor);
         var order = host.Dataverse.Add("smp_order", new { smp_name = "O-1" });
         Task RenameAsync() => page.CallAsync<None>("order.rename", new { orderId = order, name = "Changed" }, Cancel);
-        await Assert.ThrowsAsync<PageException>(RenameAsync);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Assert.ThrowsAsync<PageException>(RenameAsync)).Status);
         host.Site.Assign(visitor, host.Dataverse.Rows("adx_webrole").Single(row => row["adx_name"] as string == "Order Manager").Id);
         Assert.Equal(HttpStatusCode.Forbidden, (await Assert.ThrowsAsync<PageException>(RenameAsync)).Status);
         Assert.Single(host.Logs);
+        Assert.Equal("O-1", host.Dataverse.Find("smp_order", order)!["smp_name"]);
+
+        // The grant exists. A fresh instance without the cached decision can use it.
+        await using var fresh = await host.StartAnotherAsync(Cancel);
+        await fresh.PageClient(visitor).CallAsync<None>("order.rename", new { orderId = order, name = "Changed" }, Cancel);
+        Assert.Equal("Changed", host.Dataverse.Find("smp_order", order)!["smp_name"]);
     }
 
     [Fact]
