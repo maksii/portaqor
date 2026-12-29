@@ -91,9 +91,10 @@ sender and any audience. The page gets only the scope, key and state name. Serve
 Keep personal text out of keys. Disk snapshots and raw file copies can include unlogged data. Disable logging
 of database parameter values. Avoid copying values to job inputs, messages or [stored results](#results-of-operations).
 
-Contact export includes the author's values in either mode. A named recipient does not get another author's
-private value. Erasure deletes entries owned by the contact and those addressed solely to them. It removes
-their ID from other audiences and deletes entries that depend on their visit.
+Contact export includes the author's values in either mode. A named recipient sees only the site and times
+for another author's entry. Erasure deletes entries owned by the contact, those addressed solely
+to them, and those with their GUID in the scope or entry key. It removes their ID from other audiences
+and deletes entries that depend on their visit.
 
 ### Results of operations
 

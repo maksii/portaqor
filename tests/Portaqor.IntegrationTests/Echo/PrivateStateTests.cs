@@ -140,6 +140,31 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Naming_somebody_does_not_export_the_private_address_and_erasure_recognizes_contact_keys()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, oneSite: true, register: Register);
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        var state = world.System().State;
+        foreach (var name in new[] { "note", "stored" })
+        {
+            await state.SetAsync(name, "private-order", "private-entry", new Presence("private-value"), new LiveAudience(contacts: [ada]), Token);
+            await state.SetAsync(name, $"a-{ada:N}".ToUpperInvariant(), "key", new Presence("other"), Token);
+            await state.SetAsync(name, "b", $"a-{ada:D}".ToUpperInvariant(), new Presence("other"), Token);
+            await state.SetAsync(name, $"a-{ben:N}", "key", new Presence("kept"), Token);
+        }
+
+        await using var command = await Product.BuildAsync(postgres, Register, new() { Database = world.Database, Sites = world.First.Sites });
+        var (code, output) = await command.RunAsync("contact", "export", $"{ada}");
+        Assert.True(code == 0, output);
+        foreach (var hidden in new[] { "private-order", "private-entry", "private-value" }) Assert.DoesNotContain(hidden, output, StringComparison.Ordinal);
+        (code, output) = await command.RunAsync("contact", "erase", $"{ada}");
+        Assert.True(code == 0, output);
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.shared_state"));
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.ephemeral_state"));
+        Assert.Equal(0L, await world.ScalarAsync($"SELECT count(*) FROM portaqor.event WHERE lower(topic) LIKE '%{ada:N}%'"));
+    }
+
+    [Fact]
     public async Task Server_only_state_has_no_page_topic_or_events_and_expires_silently()
     {
         await using var world = await EchoWorld.StartAsync(postgres, register: Register);
@@ -258,7 +283,7 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         Task<string> FindAsync(string text) => server.RunAsync("sh", "-c", $$"""
             for path in /tmp/default.sql /tmp/excluded.sql /tmp/backup/base/ /tmp/backup/pg_wal/ "$PGDATA/pg_wal/"
             do
-                if find "$path" -type f -exec cat {} + | tr '\000' '\n' | grep -qF '{{text}}'; then echo "$path"; fi
+                if find "$path" -type f -exec cat {} + | tr -s '\000' '\n' | grep -qF '{{text}}'; then echo "$path"; fi
             done
             """);
     }
