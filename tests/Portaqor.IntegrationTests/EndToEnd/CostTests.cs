@@ -24,17 +24,26 @@ public sealed class CostTests(PostgresFixture postgres)
         var tag = world.Dataverse.Add("smp_tag", new { smp_name = "Urgent" });
         var text = ("a.txt", "Invented content"u8.ToArray());
         var csv = ("orders.csv", "SO-1;1"u8.ToArray());
+        // Shared reads run outside the requesting trace. Check their actual cost on the server too.
+        int Cases() => world.Dataverse.Requests.For("smp_case").Count;
+        int Accounts() => world.Dataverse.Requests.For("account").Count;
+
         // Every kind of question once before, so that everything is in memory.
         await world.RunAsync(Ada, "case.list", new { });
         await world.RunAsync(Bram, "case.read", new { id = OfAda });
+        var cases = Cases();
         await world.RunAsync(Ada, "case.comment", new { caseId = OfAda, text = "x" });
+        Assert.Equal(5, Cases() - cases);
         await world.RunAsync(Ada, "case.tag", new { caseId = OfBram, tagId = tag });
         await world.RunAsync(null, "case.status", new { caseNumber = "C-1002", postcode = "90102", captcha = "person" });
         await world.RunAsync(Ada, "order.price", new { orderId = FirstOrder });
         var file = (await world.RunAsync(Ada, "case.files.upload", new { recordId = OfAda }, file: text)).Json.GetProperty("id").GetGuid();
         await world.RunAsync(Ada, "case.files.download", new { recordId = OfAda, fileId = file });
         var version = (await world.RunAsync(Ada, "case.read", new { id = OfAda })).Json.GetProperty("@version").GetString();
+        var accounts = Accounts();
         await world.StartJobAsync(Ada, "orders.import", new { accountId = North, dryRun = true }, file: csv);
+        await DoneAsync();
+        Assert.Equal(["pages", "jobs"], world.Dataverse.Requests.For("account").Skip(accounts).Select(request => request.Caller));
         await SendHookAsync("m-0", ActivityTraceId.CreateRandom());
         await DoneAsync();
 
@@ -42,26 +51,36 @@ public sealed class CostTests(PostgresFixture postgres)
         await PageAsync("list", "operations/case.list", new { });
         await PageAsync("read", "operations/case.read", new { id = OfAda });
         await PageAsync("create", "operations/case.create", new { title = "x", description = "" });
+        cases = Cases();
         await PageAsync("create below a row, message", "operations/case.comment", new { caseId = OfAda, text = "x" });
+        Assert.Equal(4, Cases() - cases);
         await PageAsync("update, event, webhook", "operations/case.update", new { caseId = OfAda, title = "x", description = "", version });
         await PageAsync("link", "operations/case.tag", new { caseId = OfAda, tagId = tag });
         await PageAsync("delete, event", "operations/case.delete", new { caseId = OfBram });
         await PageAsync("shared state", "operations/case.typing", new { caseId = OfAda, isTyping = true });
         await PageAsync("call of a service", "operations/order.price", new { orderId = FirstOrder });
         await PageAsync("public", "operations/case.status", new { caseNumber = "C-1001", postcode = "90101", captcha = "person" }, isPublic: true);
-        await PageAsync("question for events", "events", new { scopes = new[] { new { name = "case", key = OfAda } } });
+        cases = Cases();
+        var question = new { scopes = new[] { new { name = "case", key = OfAda } } };
+        await PageAsync("question for events", "events", question);
+        Assert.Equal(1, Cases() - cases); // The update cleared the grant.
+        cases = Cases();
+        await PageAsync("repeat question for events", "events", question);
+        Assert.Equal(0, Cases() - cases);
         await PageAsync("file list", "operations/case.files.list", new { recordId = OfAda });
         await PageAsync("upload", "operations/case.files.upload", new { recordId = OfAda }, text);
         await PageAsync("download", "operations/case.files.download", new { recordId = OfAda, fileId = file });
+        accounts = Accounts();
         await PageAsync("job with a file", "jobs/orders.import", new { accountId = North, dryRun = true }, csv);
+        Assert.Equal(0, Accounts() - accounts);
         await PageAsync("public job with a step", "jobs/case.report", new { caseNumber = "C-1001", postcode = "90101", captcha = "person" }, isPublic: true);
         await MeasureAsync("incoming, with a step and an event", trace => SendHookAsync("m-1", trace));
 
         // The second number for PostgreSQL is the job that follows: the delivery of the webhook, or the job itself.
         string[] expected =
         [
-            "list: 1, 0", "read: 1, 0", "create: 1, 2", "create below a row, message: 4, 2", "update, event, webhook: 2, 2 + 2", "link: 3, 2", "delete, event: 2, 2", "shared state: 1, 3",
-            "call of a service: 1, 0", "public: 2, 2", "question for events: 1, 0", "file list: 2, 0", "upload: 6, 2", "download: 4, 0", "job with a file: 2, 5 + 9",
+            "list: 1, 0", "read: 1, 0", "create: 1, 2", "create below a row, message: 3, 2", "update, event, webhook: 2, 2 + 2", "link: 3, 2", "delete, event: 2, 2", "shared state: 1, 3",
+            "call of a service: 1, 0", "public: 2, 2", "question for events: 0, 0", "repeat question for events: 0, 0", "file list: 2, 0", "upload: 6, 2", "download: 4, 0", "job with a file: 0, 5 + 9",
             "public job with a step: 3, 5 + 2", "incoming, with a step and an event: 2, 1 + 3",
         ];
         Assert.True(costs.SequenceEqual(expected), string.Join('\n', costs));
