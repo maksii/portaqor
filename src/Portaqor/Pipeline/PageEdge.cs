@@ -236,23 +236,7 @@ internal sealed partial class PageEdge(
         Exception cause;
         try
         {
-            var originator = OriginatorText.Of(call);
-            var holder = call.IsPublic ? PublicCalls.Network(http.Connection.RemoteIpAddress) : $"{call.Site.Environment.Name}/{call.Site.Name}/{originator}";
-            Own(visit, holder, originator, call.IsPublic);
-            // Before anything is done for a caller whose answers wait already.
-            if (answers.IsFull(holder)) throw new PortaqorException(ErrorCode.Unavailable, "Earlier answers to this caller still wait to be taken.");
-
-            var isUnknown = visit.Definition is null && visit.Route.Definition is not null;
-            if (call.Originator.ContactId is { } contact
-                && _contacts.Take((call.Site, contact, isUnknown ? UnknownName : call.Name), visit.Definition?.PerMinute ?? settings.Limits.PerMinute) is { } pause)
-                throw new PortaqorException(ErrorCode.Limited, "Too many calls of one contact.") { RetryAfter = pause };
-            if (isUnknown) throw new PortaqorException(ErrorCode.Denied, "Nothing with this name is registered for the site.");
-            if (HttpMethods.IsPost(http.Request.Method))
-            {
-                var most = visit.Definition?.BodyLimit ?? (call.IsPublic ? Math.Min(visit.Route.VisitorBodyLimit, visit.Route.BodyLimit) : visit.Route.BodyLimit);
-                visit.Body = PageBody.Of(http.Request, most, visit.Definition?.File, _bodies, settings.Limits.Duration, time);
-            }
-
+            PrepareCall(visit);
             await next(visit.Caller, http.RequestAborted);
             journal.Completed(call, http.Response.StatusCode, null, null);
             return;
@@ -278,6 +262,27 @@ internal sealed partial class PageEdge(
         // The page must not take half an answer for a whole one.
         if (http.Response.HasStarted) http.Abort();
         else await ErrorMapper.WriteAsync(http.Response, WithHint(visit, error), call.Reference, http.RequestAborted);
+    }
+
+    private void PrepareCall(Visit visit)
+    {
+        var (http, call) = (visit.Http, visit.Caller!.Call);
+        var originator = OriginatorText.Of(call);
+        var holder = call.IsPublic ? PublicCalls.Network(http.Connection.RemoteIpAddress) : $"{call.Site.Environment.Name}/{call.Site.Name}/{originator}";
+        Own(visit, holder, originator, call.IsPublic);
+        // Before anything is done for a caller whose answers wait already.
+        if (answers.IsFull(holder)) throw new PortaqorException(ErrorCode.Unavailable, "Earlier answers to this caller still wait to be taken.");
+
+        var isUnknown = visit.Definition is null && visit.Route.Definition is not null;
+        if (call.Originator.ContactId is { } contact
+            && _contacts.Take((call.Site, contact, isUnknown ? UnknownName : call.Name), visit.Definition?.PerMinute ?? settings.Limits.PerMinute) is { } pause)
+            throw new PortaqorException(ErrorCode.Limited, "Too many calls of one contact.") { RetryAfter = pause };
+        if (isUnknown) throw new PortaqorException(ErrorCode.Denied, "Nothing with this name is registered for the site.");
+        if (HttpMethods.IsPost(http.Request.Method))
+        {
+            var most = visit.Definition?.BodyLimit ?? (call.IsPublic ? Math.Min(visit.Route.VisitorBodyLimit, visit.Route.BodyLimit) : visit.Route.BodyLimit);
+            visit.Body = PageBody.Of(http.Request, most, visit.Definition?.File, _bodies, settings.Limits.Duration, time);
+        }
     }
 
     /// <summary>

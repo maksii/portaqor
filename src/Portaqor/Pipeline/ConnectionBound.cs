@@ -181,11 +181,16 @@ internal sealed partial class ConnectionGate(Func<long?> bound, Func<bool> takes
         // The preface of HTTP/2 ends in HTTP/2.0.
         if (!line.EndsWith(" HTTP/1.1"u8) && !line.EndsWith(" HTTP/1.0"u8)) return true;
         var request = line[..^" HTTP/1.1".Length];
-        answer = request.SequenceEqual("GET /health/live"u8) ? Healthy
-            : request.SequenceEqual("GET /health/ready"u8) ? (takesCalls() ? Healthy : NotReady)
-            : request.SequenceEqual("GET /health/started"u8) ? (hasStarted() ? Healthy : NotReady)
-            : Full;
+        answer = HealthResponse(request);
         return true;
+    }
+
+    private byte[] HealthResponse(ReadOnlySpan<byte> request)
+    {
+        if (request.SequenceEqual("GET /health/live"u8)) return Healthy;
+        if (request.SequenceEqual("GET /health/ready"u8)) return takesCalls() ? Healthy : NotReady;
+        if (request.SequenceEqual("GET /health/started"u8)) return hasStarted() ? Healthy : NotReady;
+        return Full;
     }
 
     private void Count(string answer, long most)

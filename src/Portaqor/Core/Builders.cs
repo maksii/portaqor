@@ -747,12 +747,16 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     /// </param>
     public JobBuilder<TContext, TInput, TResult> ShownOn(string scope, Rule rule) => ShownOn(scope, rule, null);
 
+    /// <summary>Limits the initial job list and inherits the starter visibility from the scope.</summary>
+    public JobBuilder<TContext, TInput, TResult> ShownOn(string scope, Rule rule, int listLimit) =>
+        ShownOn(scope, rule, null, listLimit);
+
     /// <summary>Shows this job type to authorized followers of a record and controls the initial list and starter identity.</summary>
     /// <param name="scope">The record scope.</param>
     /// <param name="rule">Additional permission required on the row.</param>
     /// <param name="includeStarter">Defaults to the scope's presence setting. True requires TrackPresence with contact IDs.</param>
     /// <param name="listLimit">Number of latest unfinished jobs in each snapshot, from 1 to 50. Live changes still cover all jobs.</param>
-    public JobBuilder<TContext, TInput, TResult> ShownOn(string scope, Rule rule, bool? includeStarter = null, int listLimit = 50)
+    public JobBuilder<TContext, TInput, TResult> ShownOn(string scope, Rule rule, bool? includeStarter, int listLimit = 50)
     {
         ArgumentNullException.ThrowIfNull(scope);
         Draft.ShownOn.Add((scope, Draft.Owner.Use(rule), includeStarter, listLimit));

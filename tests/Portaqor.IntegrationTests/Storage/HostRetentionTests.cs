@@ -80,10 +80,10 @@ public sealed class HostRetentionTests(PostgresFixture postgres)
         try
         {
             var batch = await entered.Task.WaitAsync(TimeSpan.FromSeconds(15), Token);
-            Assert.Equal(true, await database.ScalarAsync("""
+            Assert.True(Assert.IsType<bool>(await database.ScalarAsync("""
                 SELECT pg_terminate_backend(pid) FROM pg_stat_activity
                  WHERE datname = current_database() AND application_name LIKE '% retention'
-                """));
+                """)));
             await Eventually.TrueAsync(() => batch.IsCancellationRequested, what: "the leader to notice the lost lock");
             Assert.False(stop.IsCancellationRequested);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);

@@ -367,16 +367,7 @@ public static partial class Packages
     {
         var name = Path.GetFileName(package);
         using var archive = ZipFile.OpenRead(package);
-        var list = archive.GetEntry($"{Manifest}/{id}.cdx.json");
-        if (list is null) report.Problems.Add($"{name} holds no list of its contents.");
-        else
-        {
-            using var stream = list.Open();
-            var found = Sbom.Libraries(JsonNode.Parse(stream)!, "nuget");
-            var wanted = Sbom.Libraries(expected, "nuget");
-            if (!found.SequenceEqual(wanted)) report.Problems.Add($"{name}: the list of contents differs from the lock file. Missing: {string.Join(", ", wanted.Except(found))}. Too many: {string.Join(", ", found.Except(wanted))}.");
-            else report.Checked.Add($"{name}: the list of contents names the {found.Count} packages of the lock file and the projects");
-        }
+        CheckContents(archive, name, id, expected, report);
         using var nuspecStream = (archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal))
             ?? throw new InvalidOperationException($"{name} has no nuspec.")).Open();
         var metadata = XDocument.Load(nuspecStream).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
@@ -387,6 +378,31 @@ public static partial class Packages
             if (!core.Select(element => (string?)element.Attribute("version")).SequenceEqual([required]))
                 report.Problems.Add($"{name} must depend on Portaqor {required} because it uses internal APIs.");
         }
+        CheckMetadata(archive, name, metadata, commit, report);
+        foreach (var assembly in archive.Entries.Where(entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal)))
+        {
+            using var content = Memory(assembly);
+            using var reader = new PEReader(content);
+            if (!reader.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.Reproducible)) report.Problems.Add($"{name}: {assembly.FullName} was not built to be reproducible.");
+        }
+    }
+
+    private static void CheckContents(ZipArchive archive, string name, string id, JsonNode expected, Report report)
+    {
+        var list = archive.GetEntry($"{Manifest}/{id}.cdx.json");
+        if (list is null) report.Problems.Add($"{name} holds no list of its contents.");
+        else
+        {
+            using var stream = list.Open();
+            var found = Sbom.Libraries(JsonNode.Parse(stream)!, "nuget");
+            var wanted = Sbom.Libraries(expected, "nuget");
+            if (!found.SequenceEqual(wanted)) report.Problems.Add($"{name}: the list of contents differs from the lock file. Missing: {string.Join(", ", wanted.Except(found))}. Too many: {string.Join(", ", found.Except(wanted))}.");
+            else report.Checked.Add($"{name}: the list of contents names the {found.Count} packages of the lock file and the projects");
+        }
+    }
+
+    private static void CheckMetadata(ZipArchive archive, string name, XElement metadata, string commit, Report report)
+    {
         var licence = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "license");
         if (licence?.Value != "MIT") report.Problems.Add($"{name} does not say that its licence is MIT.");
         var repository = metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "repository");
@@ -402,12 +418,6 @@ public static partial class Packages
             report.Problems.Add($"{name} needs an HTTPS project link.");
         if (string.IsNullOrWhiteSpace(Field("description")) || string.IsNullOrWhiteSpace(Field("tags")))
             report.Problems.Add($"{name} needs a description and tags.");
-        foreach (var assembly in archive.Entries.Where(entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal)))
-        {
-            using var content = Memory(assembly);
-            using var reader = new PEReader(content);
-            if (!reader.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.Reproducible)) report.Problems.Add($"{name}: {assembly.FullName} was not built to be reproducible.");
-        }
     }
 
     /// <summary>Every source file of every symbol file is inside it, or SourceLink leads to it at the commit that was built.</summary>
@@ -550,14 +560,24 @@ public static partial class Packages
         for (var line = 0; line < lines.Length; line++)
         {
             var start = lines[line].TrimStart();
-            // The other kind of fence can stand inside as text.
-            if (fence is null) fence = start.StartsWith("```", StringComparison.Ordinal) ? "```" : start.StartsWith("~~~", StringComparison.Ordinal) ? "~~~" : null;
-            else if (start.StartsWith(fence, StringComparison.Ordinal)) (fence, start) = (null, "```");
-            if (fence is null && !start.StartsWith("```", StringComparison.Ordinal))
+            if (fence is not null)
+            {
+                if (start.StartsWith(fence, StringComparison.Ordinal)) fence = null;
+                continue;
+            }
+
+            fence = OpeningFence(start);
+            if (fence is null)
                 // Between backticks it is an example.
                 lines[line] = pattern.Replace(lines[line], match => lines[line].AsSpan(0, match.Index).Count('`') % 2 == 1 ? match.Value : change(match));
         }
         return string.Join('\n', lines);
+    }
+
+    private static string? OpeningFence(string start)
+    {
+        if (start.StartsWith("```", StringComparison.Ordinal)) return "```";
+        return start.StartsWith("~~~", StringComparison.Ordinal) ? "~~~" : null;
     }
 
     // Inline links and images, a definition of a reference, and the two HTML attributes.

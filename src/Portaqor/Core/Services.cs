@@ -443,7 +443,7 @@ public sealed class PortaqorException : Exception
     public object? Details
     {
         get;
-        init => (field, DetailsJson) = (value, PageFailure.Write(value));
+        init => (field, DetailsJson) = (value, PageFailure.SerializeDetails(value));
     }
 
     internal byte[]? DetailsJson { get; private init; }
@@ -508,7 +508,7 @@ public sealed class PermanentJobException(string message, Exception? innerExcept
     public object? Details
     {
         get;
-        init => (field, DetailsJson) = (value, PageFailure.Write(value));
+        init => (field, DetailsJson) = (value, PageFailure.SerializeDetails(value));
     }
 
     internal byte[]? DetailsJson { get; private init; }

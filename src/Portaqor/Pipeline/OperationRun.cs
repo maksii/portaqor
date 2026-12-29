@@ -94,17 +94,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
             return;
         }
 
-        if (operation.LockOf(input) is { } wanted)
-        {
-            var hasWaited = await Services.Locks.TakeAsync(Call, operation, wanted, asking);
-            _lock = wanted;
-            // A process that was frozen notices the end of its lock before its next request, and not when a timer comes round.
-            var since = Services.Time.GetTimestamp();
-            Call.Gate.Check = () => Services.Time.GetElapsedTime(since) > operation.TimeLimit + Grace
-                ? new PortaqorException(ErrorCode.OutcomeUnknown, "The time limit was reached, and other work can have the lock.") : null;
-            // What was checked before the wait can be another row now, and the caller can have lost it.
-            if (hasWaited) Call.Allow(await DecideAsync(input, asking, isFresh: true));
-        }
+        if (operation.LockOf(input) is { } wanted) await TakeLockAsync(input, wanted, asking);
 
         // Only now: before the claim, the repetition of a successful save would be in conflict with its own result.
         if (operation.ExpectsVersion?.Invoke(input) is { Length: > 0 } version && version != Call.Row?.ETag)
@@ -129,6 +119,18 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
             await FinishAsync(work, null);
             await SendAsync(file, asking);
         }
+    }
+
+    private async Task TakeLockAsync(object input, WorkLock wanted, CancellationToken asking)
+    {
+        var hasWaited = await Services.Locks.TakeAsync(Call, operation, wanted, asking);
+        _lock = wanted;
+        // A process that was frozen notices the end of its lock before its next request, and not when a timer comes round.
+        var since = Services.Time.GetTimestamp();
+        Call.Gate.Check = () => Services.Time.GetElapsedTime(since) > operation.TimeLimit + Grace
+            ? new PortaqorException(ErrorCode.OutcomeUnknown, "The time limit was reached, and other work can have the lock.") : null;
+        // What was checked before the wait can be another row now, and the caller can have lost it.
+        if (hasWaited) Call.Allow(await DecideAsync(input, asking, isFresh: true));
     }
 
     private Task<object?> HandleAsync(object input, CancellationToken working) => operation.Handler(ContextFactory.Create(Call), input, working);

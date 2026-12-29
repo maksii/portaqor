@@ -41,7 +41,7 @@ internal sealed record PageFailure(string? Reason, byte[]? Details, bool Details
     }
 
     /// <summary>Written where the exception is made: the object can change afterwards, and what is no JSON shows its mistake there.</summary>
-    public static byte[]? Write(object? details)
+    public static byte[]? SerializeDetails(object? details)
     {
         // Even before escaping, a string needs its quotes and binary data needs Base64.
         if (details is null or string { Length: > LargestDetails - 2 } or byte[] { Length: > (LargestDetails - 2) / 4 * 3 }) return null;
