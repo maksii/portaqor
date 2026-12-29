@@ -1,10 +1,10 @@
 // Parts of the running system are stopped and started again while pages are open. The pages that are open must go on.
 import { caseId } from '../../samples/environment/mirage/model.mjs';
 import { rows, unique, update } from './data.mjs';
-import { backend, choose, composeLater, expect, orderNumberFile, startImport, test } from './pw.mjs';
+import { choose, composeLater, composeProxy, expect, orderNumberFile, startImport, test } from './pw.mjs';
 
 /** 200 when PostgreSQL and Dataverse answer the instance that is asked, 503 when one of them does not. */
-const dependencies = () => fetch(`${backend}/health/dependencies`).then((response) => response.status, () => 0);
+const dependencies = () => fetch(`${composeProxy()}/health/dependencies`, { redirect: 'error' }).then((response) => response.status, () => 0);
 
 /** Both instances answer, one after the other as the proxy takes turns. */
 async function healthy() {

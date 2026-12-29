@@ -20,3 +20,12 @@ export async function prefix(env, available = isFree) {
   }
   throw new Error('No free ports up to 9999.');
 }
+
+// Credentials and health probes stay on this runner's proxy even if the simulator description changes.
+export function proxyFor(ports, configured) {
+  const range = Number(ports);
+  const proxy = `http://127.0.0.1:${range * 100}`;
+  if (!Number.isInteger(range) || String(range) !== ports || range < 1 || range * 100 > 65535 || proxy !== configured)
+    throw new Error('The sample backend must match the Compose proxy.');
+  return proxy;
+}
