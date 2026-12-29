@@ -222,7 +222,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
 
     private async Task<NpgsqlParameter[]> ReadAccessAsync(StateDefinition definition, CancellationToken cancellationToken)
     {
-        var roles = await scopes.RolesAsync(cancellationToken);
+        var roles = await scopes.RolesAsync(definition.Scope, cancellationToken);
         return
         [
             new NpgsqlParameter<bool> { TypedValue = call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule },

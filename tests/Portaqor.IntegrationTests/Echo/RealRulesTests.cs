@@ -85,13 +85,69 @@ public sealed class RealRulesTests(PostgresFixture postgres)
         Assert.Empty(await ExchangeAsync(second, _ada, new { subscriptions }));
         var ben = Assert.Single(await ExchangeAsync(second, _ben, new { subscriptions }));
         Assert.Equal(_otherCase, ben.GetProperty("data").GetProperty("visitId").GetGuid());
+    }
 
-        static async Task<JsonElement[]> ExchangeAsync(Product instance, Guid contact, object body)
+    private static async Task<JsonElement[]> ExchangeAsync(Product instance, Guid contact, object body)
+    {
+        using var client = instance.Client(contact);
+        using var response = await client.PostAsJsonAsync("/v1/customers/notifications", body, Token);
+        response.EnsureSuccessStatusCode();
+        return [.. (await response.Content.ReadFromJsonAsync<JsonElement>(Token)).GetProperty("notifications").EnumerateArray()];
+    }
+
+    [Fact]
+    public async Task A_role_notification_claim_uses_the_shortest_scope_age_even_if_another_subscription_allows_cached_roles()
+    {
+        await using var product = await Product.StartAsync(postgres, p =>
         {
-            using var client = instance.Client(contact);
-            using var response = await client.PostAsJsonAsync("/v1/customers/notifications", body, Token);
-            response.EnsureSuccessStatusCode();
-            return [.. (await response.Content.ReadFromJsonAsync<JsonElement>(Token)).GetProperty("notifications").EnumerateArray()];
+            p.Scope("normal").WithoutRecord("test").Allow(Rule.SignedIn());
+            p.Scope("fresh").WithoutRecord("test").Allow(Rule.SignedIn()).MaxDecisionAge(TimeSpan.Zero);
+            p.Message<Visit>("visit", LiveDelivery.OneActiveTab, "normal", "fresh");
+        }, new ProductOptions { Prepare = site => Prepare(site, TimeProvider.System) });
+        var live = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers").Live;
+        await live.SendAsync("fresh", "a", new LiveAudience(roles: ["Agent"]), new Visit(_case), Token);
+        var subscriptions = new[] { new { type = "visit", scope = "normal", key = "a" }, new { type = "visit", scope = "fresh", key = "a" } };
+        var first = Assert.Single(await ExchangeAsync(product, _ada, new { subscriptions }));
+        Assert.Empty(await ExchangeAsync(product, _ada, new { release = new[] { first.GetProperty("lease").GetGuid() } }));
+        product.Site.Website.Unassign(_ada, _role);
+        Assert.Empty(await ExchangeAsync(product, _ada, new { subscriptions }));
+        product.Site.Website.Assign(_ada, _role);
+        Assert.Single(await ExchangeAsync(product, _ada, new { subscriptions }));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_private_state_audience_uses_the_scope_age_even_when_the_handler_would_reuse_an_old_role(bool durable)
+    {
+        var rule = new DuringScopeCheck();
+        await using var product = await Product.StartAsync(postgres, p =>
+        {
+            p.Scope("fresh").WithoutRecord("test").Allow(Rule.Custom<DuringScopeCheck>()).MaxDecisionAge(TimeSpan.Zero);
+            p.State<Presence>("note", "fresh", TimeSpan.FromMinutes(5), durable);
+        }, new ProductOptions { Prepare = site => Prepare(site, TimeProvider.System), Services = services => services.AddSingleton(rule) });
+        var system = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+        await system.State.SetAsync("note", "a", "one", new Presence("private"), new LiveAudience(roles: ["Agent"]), Token);
+        var state = EchoWorld.Call(product, new Originator(OriginatorKind.Contact, _ada), "customers").State;
+        Assert.Single(await state.GetAsync<Presence>("note", "a", Token));
+
+        // The scope itself allows everyone. The role changes before the audience check.
+        rule.OnCheck = () => product.Site.Website.Unassign(_ada, _role);
+        Assert.Empty(await state.GetAsync<Presence>("note", "a", Token));
+        product.Site.Website.Assign(_ada, _role);
+        var denied = await Assert.ThrowsAsync<PortaqorException>(() =>
+            state.UpdateAsync<Presence>("note", "a", "one", _ => throw new InvalidOperationException(), Token));
+        Assert.Equal(ErrorCode.Denied, denied.Code);
+    }
+
+    private sealed class DuringScopeCheck : IAccessEvaluator
+    {
+        public Action? OnCheck { get; set; }
+
+        public Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken)
+        {
+            OnCheck?.Invoke();
+            return Task.FromResult(AccessAnswer.Allow());
         }
     }
 
