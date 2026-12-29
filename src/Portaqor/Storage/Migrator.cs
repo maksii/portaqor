@@ -19,6 +19,7 @@ internal sealed partial class Migrator(PostgresDatabase database, TimeProvider t
     /// <exception cref="PortaqorException">With a text for people.</exception>
     public async Task RunAsync(IReadOnlyList<Migration> migrations, string? serviceRole, Action<string> report, CancellationToken cancellationToken)
     {
+        Migration.RequireFiles(migrations);
         // The lock belongs to this connection. When it breaks, the transaction of the running file is gone as well.
         await using var connection = await database.OpenDirectAsync("upgrade", 30, cancellationToken);
         var action = "The upgrade";

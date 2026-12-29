@@ -37,6 +37,9 @@ With at least two instances, you can keep serving requests during a rolling upgr
    ```
 
    For a **source build**, run these commands in the folder that contains `portaqor` and `ServiceDesk`.
+   Source builds also work through symbolic links. If the host reports missing
+   `Portaqor.Storage.Migrations.*.sql` resources, replace the incomplete package or rebuild it
+   from the release tag. The upgrade stops before opening the database in this case.
 
    ```bash
    cd -P . &&
