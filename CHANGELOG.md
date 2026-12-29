@@ -73,7 +73,7 @@
   with `ServiceLimits`. Settings still win.
 - Check your own settings and dependencies at the start and in `check` with [`p.StartCheck<T>()`](docs/contracts.md#check-your-own-settings).
 - See each outgoing call in the log with its service, method, status and time, without its address.
-- Read when a job was started with `context.CreatedAt`, and get the scope for a `TokenCredential` from `request.Scope`.
+- Read when a job was started with `context.CreatedAt`, and pass Azure credentials directly to `p.DataverseToken(pages, jobs)`.
 - Decide what a page offers after a failed call with [`error.outcome` and `error.action`](src/client/README.md#errors). `not_done` is certain, also when
   the token could not be read, and a lost answer stays `unknown` when a repetition is refused.
 - Wait for the ID of a job whose start got no answer with [`resumeJob(name, { wait: true, signal })`](src/client/README.md#resume-a-job), and list
@@ -126,6 +126,15 @@
 - Show everybody who has a record open that [a job runs for it](docs/guides/jobs.md#show-a-running-job-to-others), whoever started it. Name the scope and who
   may see it with `ShownOn("order", rule)`, and handle `onShownJobs` in the page. Start, percentage and end arrive by themselves, without input or result.
 - Find the own job of a record again with `client.jobs({ type, record, unfinished })`. The state of a job names its `record`.
+- Share [positive record checks](docs/guides/permissions.md#how-long-permissions-last) across read-only calls and set
+  [how often a scope is checked](docs/guides/live-updates.md#choose-how-often-to-check-a-scope) with `MaxDecisionAge` and `RecheckEvery`.
+- Limit [shared state](docs/guides/live-updates.md#share-a-value-with-selected-viewers) to an audience, tie it to presence,
+  keep its values out of the write-ahead log or keep it entirely on the server.
+- Give [several message names](docs/guides/live-updates.md#send-and-withdraw-a-named-message) the same content type.
+  Send by name, set a shorter lifetime with `KeptFor` and remove a stored message with `WithdrawAsync`.
+- [Talk on a record](docs/guides/presence.md#talk-on-a-record) with all viewers or just the ones you choose.
+  Messages and read marks disappear when the conversation ends.
+- Run a [cleanup task](docs/contracts.md#clean-up-application-data) on one instance at a time with `p.Retention`.
 
 ### Fixed
 
@@ -176,7 +185,7 @@
 
 ### Before you upgrade
 
-- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0040](docs/guides/upgrade.md#check-compatibility).
+- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0049](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
 - Review which operations and jobs hold personal data or data that depends on roles, and add `DiscardResult` or `DiscardData` to them.
   `check` lists those that keep it.

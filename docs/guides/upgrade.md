@@ -9,7 +9,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
    Keep the old packages and page files for rollback. Download each release into an empty folder before
    verifying it. To build from source, use the upgrade guide from the tag of the release you want.
    To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
-   The 1.0.0 release predates migrations 0004 through 0040, job resubmission, site notices, form presence
+   The 1.0.0 release predates migrations 0004 through 0049, job resubmission, site notices, form presence
    and notifications for one active tab.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
@@ -120,10 +120,17 @@ use the browser filename from that checkout's `src/client/dist`.
 - Migrations 0039 and 0040 are for [`ShownOn`](jobs.md#show-a-running-job-to-others): two columns and a trigger on the job table, and an index that is built concurrently.
   The end and progress of a shown job arrive also when an older host runs it. A job that an older host stores is not shown, and a page that is connected
   to an older host sees no such jobs until it has moved. Use the filters of `client.jobs` after all hosts are replaced, because older ones refuse them.
-- Migrations 0041 and 0051 add a concurrent index for shared state, viewer references, [audience restrictions](live-updates.md#share-a-value-with-selected-viewers)
+- Migrations 0041 and 0042 add a concurrent index for shared state, viewer references, [audience restrictions](live-updates.md#share-a-value-with-selected-viewers)
   and an unlogged table. Enable these features after upgrading every instance. Older hosts cannot read addressed entries
   or deliver their hints. They can still reject a write that reuses the same entry name. Before rollback, clear affected
   entries or let them expire. Use a fresh registration name when changing durability to avoid reusing earlier values.
+- Migration 0043 adds message IDs, senders and expiry times to events and notifications. Migrations 0046 through 0049
+  build their indexes concurrently. Enable [withdrawal and shorter lifetimes](live-updates.md#send-and-withdraw-a-named-message)
+  only after replacing all readers. Older hosts ignore the extra columns and may still deliver expired or queued messages.
+- Migration 0044 adds two unlogged tables for [conversations](presence.md#talk-on-a-record) and their send receipts.
+  Upgrade all hosts before enabling conversations. A database crash or failover ends them.
+- Migration 0045 records when each [application cleanup task](../contracts.md#clean-up-application-data) finished.
+  All instances running the same task must use the same name.
 - Migrations 0026 and 0027 add the table `created_row` with an index. It holds the
   [IDs that jobs chose for new rows](../contracts.md#choose-the-id-of-a-new-row). Older hosts do not use it.
 - If you copied the health check of the [container image](../../deploy/README.md), let it ask `/health/started`. With `/health/ready` the
@@ -253,7 +260,7 @@ saved note can duplicate it.
 Disable the new notification senders. If pending notifications still matter, keep their registrations,
 upgraded hosts and clients available through the retention window. Rolling back sooner can leave
 unclaimed notifications unavailable until you upgrade again. Restore the old page scripts before
-rolling back the hosts. Keep migrations 0004 through 0040 in place if applied. Older staff pages hide replacement links.
+rolling back the hosts. Keep migrations 0004 through 0049 in place if applied. Older staff pages hide replacement links.
 Check for replacements and active runs before allowing staff to retry jobs.
 
 Replace the instances one at a time. If the service says that it is too old for the database,
