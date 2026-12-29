@@ -111,7 +111,39 @@ public sealed class ChildPermissionTests(PostgresFixture postgres)
         }
     }
 
-    private Task<Product> StartAsync(bool strict, Action<ProductSite> prepare)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SignalR_checks_child_roles_and_the_order_owner_on_each_subscription(bool strict)
+    {
+        await using var product = await StartAsync(strict, Prepare, signalR: true);
+        await EchoWorld.IsReadingAsync(product);
+        var portal = product.Site.Portal;
+        var own = _orders[_senior];
+        var foreign = _orders[_member];
+        await using var page = LivePage.Start(new LivePageSettings(product.Url, "customers", portal.Url, portal.ClientId, portal.SignIn(new PortalContact(_senior)))
+        {
+            SignalR = true,
+            Scopes = [new { name = "order", key = own }, new { name = "order", key = foreign }],
+        });
+        var refused = $$"""["refused",[{"name":"order","key":"{{own}}"}]]""";
+        await page.UntilAsync($$"""["refused",[{"name":"order","key":"{{foreign}}"}]]""");
+        if (!strict)
+        {
+            await page.UntilAsync("[\"ready\"]");
+            var system = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+            await system.Live.ChangedAsync("order", foreign, Token);
+            await system.Live.ChangedAsync("order", own, Token);
+            await page.UntilAsync($$"""["changed","{{own}}"]""");
+            Assert.DoesNotContain($$"""["changed","{{foreign}}"]""", page.Lines);
+            product.Site.Website.Unassign(_senior, _seniorRole).Assign(_senior, _childRole);
+            await system.Access.ClearContactAsync(_senior, Token);
+        }
+
+        await page.UntilAsync(refused);
+    }
+
+    private Task<Product> StartAsync(bool strict, Action<ProductSite> prepare, bool signalR = false)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -122,7 +154,12 @@ public sealed class ChildPermissionTests(PostgresFixture postgres)
         if (strict) settings["Portaqor:Sites:customers:RequireChildPermissionRoles"] = "true";
         return Product.StartAsync(postgres, p =>
             p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline()).MaxDecisionAge(Long).MaxRecordAge(Long).RecheckEvery(TimeSpan.FromHours(1)),
-            new ProductOptions { Prepare = prepare, Settings = settings });
+            new ProductOptions
+            {
+                Prepare = prepare,
+                Settings = settings,
+                Services = services => { if (signalR) services.AddPortaqorSignalR(); },
+            });
     }
 
     private void Prepare(ProductSite site)

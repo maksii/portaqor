@@ -58,7 +58,7 @@ other sees it immediately. Only one of them has permission to delete the case.
 
 - **[Dataverse permissions](guides/permissions.md)** Combine web roles and table permissions with your own C# rules.
 - **[External APIs](guides/implicit-grant.md#call-an-external-service)** Call a service for the verified contact and keep its credentials on the server.
-- **[Live updates](guides/live-updates.md#follow-a-case)** Stream edits to open forms and [see who is viewing a record](guides/presence.md).
+- **[Live updates](guides/live-updates.md#follow-a-case)** Follow edits over HTTP or [SignalR](guides/signalr.md) and [see who is viewing a record](guides/presence.md).
 - **[Notifications](guides/live-updates.md#notify-contacts-and-web-roles)** Target contacts or web roles. Deliver to every tab or [one active tab across browsers](guides/live-updates.md#notify-one-active-tab).
 - **[Background jobs](guides/jobs.md)** Run a [file import](guides/files.md) after the tab closes or schedule deadline reminders.
 

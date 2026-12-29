@@ -11,7 +11,7 @@ The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optio
 
 For a bundled app, run `npm install portaqor` and import `createClient` from `portaqor`.
 For a smaller page, [choose the core client](#choose-a-client) and import from `portaqor/core`.
-Load `portaqor/browser` only on pages or workers that use its notification helpers.
+Load `portaqor/browser` for its notification helpers or the optional [SignalR transport](#signalr).
 For a plain page, choose [self-hosted files or jsDelivr](../../docs/guides/browser-integration.md#cdn-or-self-hosting).
 The following steps use self-hosted files.
 
@@ -32,7 +32,7 @@ The following steps use self-hosted files.
 | `portaqor-client-1.1.2.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
 | `portaqor-client-1.1.2.core.js` | Core module with `createClient` |
 | `portaqor-client-1.1.2.core.classic.js` | Core classic script with `PortaqorCore.createClient` |
-| `portaqor-client-1.1.2.browser.js` | Optional module for [browser notifications](#browser-notifications) |
+| `portaqor-client-1.1.2.browser.js` | Optional module for [browser notifications](#browser-notifications) and [SignalR](#signalr) |
 | `portaqor-client-1.1.2.browser.classic.js` | Optional classic script with the same functions on `PortaqorBrowser` |
 | `web/` | The six scripts above for a portal, without the reference to a source map, and `integrity.json` with their hashes |
 | `types/` | TypeScript declarations |
@@ -246,7 +246,7 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `retry` | `false` disables automatic retries of calls after a transient failure or an in-progress reply |
 | `frameInput`, `idleAfter`, `jobKeepsActive` | [Which activity keeps the page active](#tabs-browsers-and-long-absences) |
 | `hiddenAfter`, `keepPresenceWhenHidden` | [When to pause live updates](#tabs-browsers-and-long-absences) |
-| `liveTransport`, `pollInterval`, `hiddenPollInterval` | [Streams, polling and renewal of presence](#live-updates) |
+| `liveTransport`, `pollInterval`, `hiddenPollInterval` | [Streams, polling and renewal of presence](#live-updates), [SignalR](#signalr) |
 | `presenceDetails` | `false` suppresses outbound [presence details](#live-updates) |
 | `onQueueResult` | Optional function that hears how each [queued write](#queue-a-write) ended |
 | `information` | [Declared fields](../../docs/contracts.md#context) sent with every call, as text values. At most 2 KB, not trusted by the server |
@@ -668,6 +668,39 @@ miss those messages, including during automatic fallback.
 | `onMode(mode, error)` | `live`, `polling` (every 5 seconds by default), `connecting` or `paused`. `connecting` means that updates are interrupted, and comes once per outage with its `error`, also if the first connection fails. When updates work again, `live` or `polling` follows |
 | `onRefused(topics)` | Not allowed, or it does not exist. The other topics continue |
 | `onEnd(error)` | Following has ended for good |
+
+### SignalR
+
+For a self-hosted SignalR hub, register `builder.Services.AddPortaqorSignalR()` on the host before
+`builder.Build()`. Keep `app.MapPortaqor()`. Allow WebSocket upgrades to `/v1/signalr` on the proxy
+and the API's `wss://` origin in the portal's `connect-src` policy. Existing clients continue to use
+the ordinary stream and polling.
+
+On pages that choose SignalR, install `@microsoft/signalr` alongside `portaqor`. The adapter works
+with both the full client and the core client.
+
+```ts
+import * as hub from '@microsoft/signalr';
+import { createClient } from 'portaqor';
+import { signalR } from 'portaqor/browser';
+
+const client = createClient({
+  url: 'https://api.example.com', site: 'customers', clientId: 'portaqor',
+  liveTransport: signalR(hub),
+});
+```
+
+For classic scripts load Microsoft's browser SDK and the Portaqor browser helper, then set
+`liveTransport: PortaqorBrowser.signalR(signalR)`.
+
+A host using the Azure SignalR relay takes the same client options. The page connects to the
+Portaqor host, which manages its connection to Azure. See the [SignalR setup guide](../../docs/guides/signalr.md).
+
+Only pass trusted code to `liveTransport`. The adapter receives the portal token or visitor job key
+and sends it in the hub's `Follow` invocation. Portaqor still checks every subscription and resumes
+from the last delivered position on reconnect. The mode is `live` on either SignalR connection.
+The client retries the selected transport without falling back to Portaqor polls. Operations and
+direct reads still use HTTP.
 
 ## Choose which tab handles a notification
 

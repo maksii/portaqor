@@ -91,6 +91,10 @@ The [browser client](guides/live-updates.md) shares a stream among subscriptions
 changes, the page reads it again with the contact's permissions. A page can also tell other contacts
 following the same row that someone opened it, excluding every tab of the sender.
 
+The default connection uses HTTP streaming with a polling fallback. With [SignalR](guides/signalr.md),
+the browser opens a WebSocket to the host. The host can serve the hub locally or relay the connection to
+Azure SignalR Service. Both paths run the same subscription and event checks.
+
 A default maintenance broadcast reaches every authorized stream on the selected sites, including visitors following
 a job. Use only public information in these messages.
 

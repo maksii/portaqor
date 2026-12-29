@@ -4,6 +4,8 @@
 
 ### New
 
+- [Use SignalR for live updates](docs/guides/signalr.md) with a self-hosted hub or Azure SignalR Service.
+  Each browser client can opt in. Existing pages keep HTTP streaming and automatic polling fallback.
 - [Manage conversations from the server](docs/guides/presence.md). A host can check who may reopen a room,
   observe departures, resolve authors and end conversations from a webhook. Choose a minimum number of
   viewers and whether to show message times. One unread summary covers the room and its private groups.

@@ -14,7 +14,7 @@ export type { Job } from './job.ts';
 export { newKey } from './transport.ts';
 export type {
   CallOptions, Change, FollowHandlers, Following, JobsOptions, JobState, JobStateName, LiveMode, Message,
-  RecordReference, RefusedTopic, Scope, ShownJob, ShownJobs, TokenRequest, WorkOptions,
+  RecordReference, RefusedTopic, Scope, ShownJob, ShownJobs, StreamTransport, TokenRequest, WorkOptions,
 } from './types.ts';
 export { version } from './version.ts';
 

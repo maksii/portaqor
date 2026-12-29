@@ -1,7 +1,9 @@
 // A page in Node: the real browser client of src/client, with what Node lacks. It writes everything that the page is told to the standard output,
 // one JSON array in each line. Settings: { api, site, portal, clientId, cookie, information, scopes, jobs, shows, times }.
 // The test can call the client: it writes [number, method, ...arguments] in a line and gets ["done", number, result] or ["failed", number, code].
+import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
+import { signalR } from '../../../src/client/src/browser.ts';
 import { createClient, PortaqorError, type Following, type Topics } from '../../../src/client/src/index.ts';
 import { times } from '../../../src/client/src/time.ts';
 
@@ -19,6 +21,7 @@ Object.assign(globalThis, {
 // A browser sends the cookie of the portal and the origin of the page by itself.
 const { fetch } = globalThis;
 globalThis.fetch = (input, init) => {
+  if (settings.signalR && String(input).endsWith('/events')) throw new Error('Unexpected HTTP events request.');
   const headers = new Headers(init?.headers);
   if (String(input).startsWith(settings.portal)) {
     headers.set('Cookie', settings.cookie);
@@ -28,7 +31,10 @@ globalThis.fetch = (input, init) => {
   return fetch(input, { ...init, headers });
 };
 
-const client = createClient({ url: settings.api, site: settings.site, clientId: settings.clientId, information: settings.information });
+const client = createClient({
+  url: settings.api, site: settings.site, clientId: settings.clientId, information: settings.information,
+  ...(settings.signalR && { liveTransport: signalR(createRequire(new URL('../../../src/client/package.json', import.meta.url))('@microsoft/signalr')) }),
+});
 // A page that shows one thing: it reads it whenever it is told to, and never two readings at the same time.
 let reading = Promise.resolve();
 const show = () => {

@@ -3,6 +3,10 @@
 When one customer renames a case, other readers can see the new title without reloading.
 The backend announces the change. Each page reads the row again with the current contact's permissions.
 
+The client opens an HTTP stream by default and can fall back to polling. To use WebSockets, enable
+[SignalR](signalr.md) on the host and select it when you create the client. Both transports use the
+same scopes, callbacks and reconnect positions. Calls to read or change a record still use HTTP.
+
 ## Follow a case
 
 Register a scope to decide who may follow a case. Call `ChangedAsync` after the update succeeds.

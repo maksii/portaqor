@@ -15,7 +15,8 @@ internal static class EchoSetup
         services.AddSingleton<LiveStreams>();
         services.AddSingleton<IInstanceActivity, LiveActivity>();
         services.AddSingleton<TopicQuestions>();
-        services.AddSingleton<IEndpointModule, EventsEndpoint>();
+        services.AddSingleton<EventsEndpoint>();
+        services.AddSingleton<IEndpointModule>(provider => provider.GetRequiredService<EventsEndpoint>());
         services.AddSingleton<IEndpointModule, NotificationsEndpoint>();
         services.AddSingleton<IEndpointModule, PresenceEndpoint>();
         services.AddSingleton<IEndpointModule, ConversationEndpoint>();

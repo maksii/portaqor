@@ -1,7 +1,7 @@
 import { asRecord, codeOf, invalid, isJson, PortaqorError, problemError, readError, report } from './errors.ts';
 import { checkAbort, createController, now, orAborted, seconds, since, sleep, times, type Moment } from './time.ts';
 import { jitter } from './pace.ts';
-import type { CallOptions } from './types.ts';
+import type { CallOptions, ClientOptions, StreamTransport } from './types.ts';
 import type { TokenSource } from './token.ts';
 import { randomText } from './token.ts';
 import { sendFile, type UploadProgress } from './upload.ts';
@@ -67,6 +67,7 @@ interface OpenCall {
 export class Transport {
   readonly #base: string;
   readonly #timing;
+  readonly #stream: StreamTransport | undefined;
   readonly #information: string | undefined;
   readonly #tokens: TokenSource | undefined;
   #stop = createController();
@@ -74,7 +75,8 @@ export class Transport {
   /** Calls with a file that have not ended. */
   uploads = 0;
 
-  constructor(base: string, information: string | undefined, tokens: TokenSource | undefined, options: CallOptions = {}) {
+  constructor(base: string, information: string | undefined, tokens: TokenSource | undefined, options: CallOptions & Pick<ClientOptions, 'liveTransport'> = {}) {
+    if (typeof options.liveTransport === 'function') this.#stream = options.liveTransport;
     this.#timing = timing(options);
     this.#base = base;
     this.#information = information;
@@ -165,6 +167,9 @@ export class Transport {
       checkAbort(signal);
     }
     request.pending = true;
+    if (this.#stream && request.path === '/events') {
+      return this.#stream(this.#base, content.headers, request.json!, signal);
+    }
     const url = this.#base + request.path;
     const init: RequestInit = {
       ...content,
@@ -271,7 +276,7 @@ export class Transport {
     }
   }
 
-  #content(request: Request, token: string | undefined): RequestInit {
+  #content(request: Request, token: string | undefined): RequestInit & { headers: Headers } {
     const headers = new Headers({ 'Portaqor-Client': version, Accept: request.accept ?? 'application/json' });
     if (token) headers.set('Authorization', `Bearer ${token}`);
     if (request.jobKey !== undefined) headers.set('Portaqor-Job-Key', request.jobKey);

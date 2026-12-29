@@ -17,6 +17,8 @@ internal sealed record LivePageSettings(Uri Api, string Site, Uri Portal, string
     /// <summary>Followed from the start.</summary>
     public Guid[] Jobs { get; init; } = [];
 
+    public bool SignalR { get; init; }
+
     /// <summary>Additional information that every call sends.</summary>
     public Dictionary<string, string> Information { get; init; } = [];
 
@@ -59,6 +61,7 @@ internal sealed class LivePage : IAsyncDisposable
             portal = page.Portal.GetLeftPart(UriPartial.Authority),
             clientId = page.ClientId,
             cookie = page.Cookie,
+            signalR = page.SignalR,
             information = page.Information,
             scopes = page.Scopes,
             jobs = page.Jobs,

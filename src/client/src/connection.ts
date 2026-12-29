@@ -295,11 +295,12 @@ export class BaseClient extends EventTarget {
 
 function livePolicy(options: ClientOptions): LivePolicy {
   const { tabSyncUserId, liveTransport } = options;
+  const mode = typeof liveTransport === 'function' ? 'stream' : liveTransport;
   const flags = [options.frameInput, options.presenceDetails, options.keepPresenceWhenHidden, options.jobKeepsActive, tabSyncUserId];
   if (flags.some(value => value !== undefined && typeof value !== 'boolean') ||
-      (liveTransport !== undefined && !['auto', 'poll', 'stream'].includes(liveTransport))) throw invalid('Invalid client options.');
+      (mode !== undefined && !['auto', 'poll', 'stream'].includes(mode))) throw invalid('Invalid client options.');
   return {
-    liveTransport, presenceDetails: options.presenceDetails,
+    liveTransport: mode, presenceDetails: options.presenceDetails,
     pollInterval: seconds(options.pollInterval, 3, 10),
     hiddenPollInterval: seconds(options.hiddenPollInterval, options.pollInterval ?? 5, 60),
   };

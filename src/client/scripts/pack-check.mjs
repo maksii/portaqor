@@ -207,7 +207,7 @@ assert.equal('Portaqor' in globalThis, false);
 await checkClassic('${base}.classic.js', 'Portaqor', client);
 assert.equal(globalThis.Portaqor.version, client.version);
 assert.deepEqual(Object.keys(browser).sort(), [
-  'browserCapabilities', 'followNotifications', 'installNotificationClicks', 'requestNotificationPermission',
+  'browserCapabilities', 'followNotifications', 'installNotificationClicks', 'requestNotificationPermission', 'signalR',
 ]);
 console.log(Object.keys(client).sort().join());
 `);

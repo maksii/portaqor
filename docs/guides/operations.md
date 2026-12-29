@@ -300,6 +300,10 @@ sessions. If another instance has a free worker, it can take over jobs within ab
 Use [`Workers:Roles`](../contracts.md#workers-live-updates-and-files) to separate API and worker instances.
 After changing settings or portal keys, restart one instance at a time.
 
+For [SignalR](signalr.md), allow WebSocket upgrades on `/v1/signalr` and test reconnects through the
+same proxy your users reach. With the Azure relay, budget one browser connection and one outbound
+WebSocket per connected tab on the host. Include both in connection limits and capacity tests.
+
 ## Under load
 
 Limit request rates and open connections at the proxy. Add instances before the CPU saturates.

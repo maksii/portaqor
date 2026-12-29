@@ -656,6 +656,7 @@ sealed class Portaqor.PortaqorException : Exception, ISerializable
     static PortaqorException InvalidFields(IReadOnlyDictionary<String, String[]> fields)
 static class Portaqor.PortaqorHostExtensions
     static IEndpointRouteBuilder MapPortaqor(IEndpointRouteBuilder endpoints)
+    static ISignalRServerBuilder AddPortaqorSignalR(IServiceCollection services, Uri? azureEndpoint = null)
     static Task<Int32> RunPortaqorAsync(WebApplication app, String[] args)
     static WebApplicationBuilder AddPortaqor(WebApplicationBuilder builder, Action<PortaqorBuilder> configure)
 sealed class Portaqor.PresentContact<TDetails> : IEquatable<PresentContact<TDetails>>

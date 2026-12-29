@@ -242,6 +242,9 @@ in the case and order forms after updating every host.
 
 ### Page behaviour changes
 
+- **SignalR.** Existing pages keep streaming over HTTP. To opt in, enable the [SignalR endpoint](signalr.md)
+  on every API instance and allow WebSocket upgrades at the proxy before changing the browser client.
+  To roll back, restore the default client transport before removing the hub.
 - **Hidden tabs.** Since 1.1.2 a hidden tab keeps following scopes that count it as present by
   default. Allow for those connections and viewer counts. Set `keepPresenceWhenHidden: false`
   to pause them after `hiddenAfter` seconds (30 by default), as in 1.1.1. With the new client,

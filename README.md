@@ -39,6 +39,9 @@ docker compose -f deploy/compose.yml up -d --wait
 2. In a private window, sign in as `bram` and open the same case.
 3. Change the description as `ada` and save. Bram sees the change without refreshing the page.
 
+The sample uses HTTP streaming. To use WebSockets, [add SignalR](docs/guides/signalr.md) to the host and
+select it in the browser client. You can run the hub locally or connect it to Azure SignalR Service.
+
 ## Connect your apps
 
 - Add [Power Pages JavaScript](docs/guides/browser-integration.md#plain-power-pages) to a form or use the typed client in a

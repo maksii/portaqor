@@ -1,4 +1,5 @@
 import type { Client, Message, MessageOf, MountOptions, Subscription, Topics } from './index.ts';
+export { signalR, type SignalRClient } from './signalr.ts';
 export { installNotificationClicks } from './clicks.ts';
 
 export interface BrowserCapabilities {

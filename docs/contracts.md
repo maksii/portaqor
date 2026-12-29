@@ -1425,7 +1425,7 @@ can follow the `order` scope with an order ID. The server checks each subscriber
 
 Use `ChangedAsync` to tell pages to reread a record, a message to send a small payload or shared state
 for temporary values such as the name of a field someone is editing. See the
-[browser callbacks](../src/client/README.md#live-updates) and [stream format](#live-stream).
+[browser callbacks](../src/client/README.md#live-updates), [stream format](#live-stream) and [SignalR transport](guides/signalr.md).
 
 ```csharp
 p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline());

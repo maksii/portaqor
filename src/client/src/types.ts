@@ -20,6 +20,9 @@ interface CallTiming {
   onSlow?: false | (() => void) | undefined;
 }
 
+/** Trusted live transport. Receives the same credentials as a stream request. Use signalR from portaqor/browser. */
+export type StreamTransport = (base: string, headers: Headers, body: string, signal: AbortSignal) => Promise<Response>;
+
 /** Settings of {@link createClient}. */
 export interface ClientOptions extends CallTiming {
   /** Address of Portaqor, for example `https://api.example.com`. */
@@ -51,8 +54,8 @@ export interface ClientOptions extends CallTiming {
   presenceDetails?: boolean;
   /** Keep counted visits open when hidden. Defaults to true unless hiddenAfter is zero. */
   keepPresenceWhenHidden?: boolean;
-  /** Use only streams, only polls, or switch automatically (default). */
-  liveTransport?: 'auto' | 'stream' | 'poll';
+  /** Use only streams, only polls, SignalR, or switch between streams and polls automatically (default). */
+  liveTransport?: 'auto' | 'stream' | 'poll' | StreamTransport;
   /** Seconds between foreground live polls, 3 to 10. Defaults to 5. */
   pollInterval?: number;
   /** Seconds between hidden live polls, from pollInterval to 60. Defaults to 30. Short leases cap this at 15. */

@@ -1,7 +1,9 @@
 using System.Runtime.InteropServices;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Echo;
 using Portaqor.Hosting;
 
 namespace Portaqor;
@@ -27,6 +29,16 @@ public static class PortaqorHostExtensions
         configure(registered);
         HostingSetup.Add(builder.Services, registered);
         return builder;
+    }
+
+    /// <summary>
+    /// Adds the optional SignalR transport to <see cref="MapPortaqor"/>. For Azure, pass the service origin
+    /// and chain <c>AddAzureSignalR</c> from the Azure SDK. The ordinary event stream and polling remain available.
+    /// </summary>
+    public static ISignalRServerBuilder AddPortaqorSignalR(this IServiceCollection services, Uri? azureEndpoint = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        return SignalREndpoint.Add(services, azureEndpoint);
     }
 
     /// <summary>Maps the HTTP API, the incoming calls, the health checks and, when added, the staff page.</summary>

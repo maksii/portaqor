@@ -191,6 +191,9 @@ if [ -z "$only" ]; then echo "-- tests, wave 2, and release"; fi
 turn; ( step packages release packages; step sign release sign; step image release image ) &
 apart
 (
+  # On Windows these groups can exhaust the TCP port range even with ample RAM.
+  # Keep the same tests and timeouts, with at most three groups opening connections at once.
+  if [ -n "$exe" ] && [ "$most" -gt 3 ]; then most=3; fi
   # Each part keeps its PostgreSQL databases on one disposable Docker volume until that part ends.
   turn; tests staff "$I" -namespace $N.Admin -namespace $N.SampleConsumer -namespace $N.Outages -namespace $N.Solution -namespace $N.Guides &
   turn; tests jobs "$I" -namespace $N.Traverse -namespace $N.Storage & turn; tests files "$I" -namespace $N.Files -namespace $N.Logs &

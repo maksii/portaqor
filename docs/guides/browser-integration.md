@@ -281,6 +281,9 @@ Pass `restore: false` in that view's mount options to close it even in the brows
 sensitive content on abort. See the [client options](../../src/client/README.md#call-an-operation) and
 [live transport settings](../../src/client/README.md#live-updates).
 
+For [SignalR](signalr.md), use the adapter from `portaqor/browser` with Microsoft's JavaScript client.
+The normal HTTP stream and polling modes work without that dependency.
+
 ## Multiple tabs and devices
 
 Use one client per app in each tab. Use distinct `sessionScope` names when independent apps on one

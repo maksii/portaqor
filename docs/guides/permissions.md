@@ -327,6 +327,24 @@ For a valid, active chain, a warning names the site and tables when the child an
 both list roles and their lists differ. Compare the permissions in Power Pages and manage inherited roles
 on the root. Review the [upgrade steps](upgrade.md#review-child-permissions) before changing an existing site's policy.
 
+### Check a hierarchy of custom tables
+
+Suppose a contact belongs to one organization through a membership row. An order points to the
+membership, an order line points to the order, and a delivery points to the line.
+
+1. Give the Member web role Contact access through the membership's contact lookup. On each child
+   permission, choose Parent access and the relationship to the preceding table. Grant Read at each
+   level you intend to show. Grant Write only on the tables the contact can edit.
+2. Create one branch for that contact and one for another contact. Compare the IDs from the portal
+   and the operation at each level. A list should contain only the first branch. Check individual
+   reads and updates separately, including a row from the second branch.
+3. If the portal Web API reports a nested lookup error, compare the same rows with a Liquid FetchXML
+   query on a page signed in as that contact. An error response alone tells you nothing about which
+   rows the contact can read.
+4. With enhanced authorization, check that Power Pages has generated a record filter for each
+   restricted table and privilege. A matching parent role alone cannot grant a child row when the
+   corresponding privilege is missing. Repeat the checks after the portal applies permission changes.
+
 ## Table permission rights
 
 For `Rule.Baseline()`, grant the rights in the row and linked row columns. On enhanced sites, add the rights in the last column.
