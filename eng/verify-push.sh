@@ -45,7 +45,7 @@ PORTAQOR_DOTNET=$(executable dotnet)
 export PORTAQOR_GIT PORTAQOR_DOTNET
 git diff --check "$base" HEAD
 bash eng/lint-workflows.sh
-node --test eng/sonar-dotnet.test.mjs eng/sonar-js/changes.test.mjs
+node --test eng/sonar-dotnet.test.mjs eng/sonar-js/changes.test.mjs eng/sonar-js/tools.test.mjs
 npm ci --prefix src/client --ignore-scripts --prefer-offline --no-audit --no-fund
 node eng/sonar-js.mjs "$base"
 node eng/sonar-dotnet.mjs "$base"

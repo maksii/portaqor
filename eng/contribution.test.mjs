@@ -112,6 +112,7 @@ test('push validation runs the complete matrix and consumes only a matching succ
   writeFileSync(join(cwd, 'src/client/package-lock.json'), '{"lockfileVersion":3,"packages":{"":{}}}');
   writeFileSync(join(cwd, 'eng/sonar-dotnet.test.mjs'), '');
   writeFileSync(join(cwd, 'eng/sonar-js/changes.test.mjs'), '');
+  writeFileSync(join(cwd, 'eng/sonar-js/tools.test.mjs'), '');
   copyFileSync('eng/verify-push.sh', join(cwd, 'eng/verify-push.sh'));
   writeFileSync(join(cwd, 'eng/lint-workflows.sh'), 'echo lint\n');
   for (const language of ['js', 'dotnet']) {

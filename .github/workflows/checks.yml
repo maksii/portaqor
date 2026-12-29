@@ -113,7 +113,7 @@ jobs:
         with:
           node-version: 26
           package-manager-cache: false
-      - run: node --test eng/contribution.test.mjs eng/sonar-dotnet.test.mjs eng/sonar-js/changes.test.mjs
+      - run: node --test eng/contribution.test.mjs eng/sonar-dotnet.test.mjs eng/sonar-js/changes.test.mjs eng/sonar-js/tools.test.mjs
       - run: bash eng/lint-workflows.sh --install
   checks:
     needs: [check, windows-plugin, safari, contribution]
