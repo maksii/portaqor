@@ -249,7 +249,12 @@ public sealed class CampaignTests(PostgresFixture postgres)
         await Eventually.PassesAsync(async () =>
         {
             stuck = await world.ScalarAsync(
-                "SELECT max(application_name) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%schedule_run%'");
+                """
+                SELECT max(a.application_name)
+                  FROM pg_stat_activity a JOIN pg_locks l ON a.pid = l.pid
+                 WHERE a.datname = current_database() AND a.application_name IN ('first', 'second')
+                   AND l.relation = 'portaqor.schedule_run'::regclass AND NOT l.granted
+                """);
             Assert.NotNull(stuck);
         });
         var (victim, survivor, name) = stuck == "first" ? (first, second, "first") : (second, first, "second");
