@@ -155,6 +155,13 @@ const client = createClient<Contract>({ url: 'https://api.example.com', site: 'c
 A renamed property or a wrong name then [fails the type check](../../src/client/README.md#check-names-and-data-with-typescript) of the
 page. In a build, run the command again and compare the file, for example with `git diff --exit-code src/contract.d.ts`. The [reference](../contracts.md#types-for-typescript) says what is in it.
 
+A build can generate the file without connection strings, keys or external service URLs. Include any settings that choose
+which modules the application registers and which registrations it disables. Add `--site customers` to limit the file to one site.
+
+Use `keyof Contract['states']` when you need the possible names in `onState`. The client receives no stored value.
+If an older page uses `Contract['states']['editing']` as a value type, give the page the type of the operation result
+it actually receives, or explicitly publish the type with `StateOptions.ExportValueType`.
+
 While you develop, start the host with `ASPNETCORE_ENVIRONMENT=Development`. An unknown name then gets an answer that says so. In every other
 environment it looks like missing access, so nobody can find out which names exist.
 

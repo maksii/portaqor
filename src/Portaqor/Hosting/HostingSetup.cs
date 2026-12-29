@@ -45,7 +45,8 @@ internal static class HostingSetup
         services.AddHostedService(provider => provider.GetRequiredService<StartupService>());
         services.AddSingleton<PortalCheck>();
         services.AddSingleton<IPortaqorCommand, CheckCommand>();
-        services.AddSingleton<IPortaqorCommand, ContractCommand>();
+        services.AddSingleton<ContractCommand>();
+        services.AddSingleton<IPortaqorCommand>(provider => provider.GetRequiredService<ContractCommand>());
 
         StorageSetup.Add(services, registered);
         ScrySetup.Add(services);

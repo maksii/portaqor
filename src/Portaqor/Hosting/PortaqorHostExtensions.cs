@@ -60,7 +60,9 @@ public static class PortaqorHostExtensions
                 return CommandLine.UsageError;
             }
 
-            app.Services.GetRequiredService<PortaqorModel>().Require();
+            // The browser contract uses no runtime service. Resolving all commands would require their credentials.
+            var contract = command?.Name == "contract";
+            if (!contract) app.Services.GetRequiredService<PortaqorModel>().Require();
             if (command is not var (name, arguments))
             {
                 await app.RunAsync();
@@ -70,7 +72,13 @@ public static class PortaqorHostExtensions
             using var stop = new CancellationTokenSource();
             using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
             using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
-            await using (app) return await CommandLine.RunAsync(app.Services.GetServices<IPortaqorCommand>(), name, arguments, Console.Out, Console.Error, stop.Token);
+            await using (app)
+            {
+                IEnumerable<IPortaqorCommand> commands = contract
+                    ? [app.Services.GetRequiredService<ContractCommand>()]
+                    : app.Services.GetServices<IPortaqorCommand>();
+                return await CommandLine.RunAsync(commands, name, arguments, Console.Out, Console.Error, stop.Token);
+            }
 
             void Stop(PosixSignalContext context)
             {

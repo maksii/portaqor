@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.Extensions.Configuration;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
 
@@ -8,7 +9,7 @@ namespace Portaqor.Hosting;
 /// <c>contract</c>: the names and types of the registrations for TypeScript, for <c>createClient&lt;Contract&gt;()</c>. It asks neither the database
 /// nor Dataverse. The same registrations always give the same file, so a build can compare it.
 /// </summary>
-internal sealed class ContractCommand(Registrations registrations, SiteRegistry sites) : IPortaqorCommand
+internal sealed class ContractCommand(PortaqorModel model, PortaqorBuilder registered, IConfiguration configuration, IServiceProvider services) : IPortaqorCommand
 {
     private const string Out = "--out";
     private const string Site = "--site";
@@ -24,6 +25,9 @@ internal sealed class ContractCommand(Registrations registrations, SiteRegistry 
     {
         var options = new CommandArguments(arguments, Out, Site);
         if (options.Values.Count > 0 || options[Out] is not { Length: > 0 } path) throw new CommandUsageException($"contract needs {Out} and the file to write.");
+        var (registrations, sites) = model.Problems.Count == 0
+            ? (new BrowserRegistrations(model.Registrations), model.Sites)
+            : RegistrationsBuilder.ForContract(registered, model.Settings, configuration, services);
         var site = options[Site] is { } name ? sites.Find(name) ?? throw new CommandUsageException($"There is no site '{name}'.") : null;
         var text = Write(registrations, site);
         try
@@ -45,7 +49,9 @@ internal sealed class ContractCommand(Registrations registrations, SiteRegistry 
     private static bool Visible(JobDefinition job, SiteRuntime? site) => site is null || job.Sites.Contains(site) || job.SharedWith.Contains(site);
 
     /// <summary>What is switched off is not in it, because pages cannot use it.</summary>
-    internal static string Write(Registrations registrations, SiteRuntime? site = null)
+    internal static string Write(Registrations registrations, SiteRuntime? site = null) => Write(new BrowserRegistrations(registrations), site);
+
+    private static string Write(BrowserRegistrations registrations, SiteRuntime? site)
     {
         var types = new TypeScriptTypes();
         var operations = Sorted(registrations.Operations).Where(operation => site is null || operation.Sites.Contains(site)).ToList();
@@ -53,7 +59,7 @@ internal sealed class ContractCommand(Registrations registrations, SiteRegistry 
         var visibleScopes = Sorted(registrations.Scopes).Where(scope => site is null || scope.IsOn(site)).ToList();
         var messages = Sorted(registrations.Messages).Where(message => site is null || message.Scopes.Count == 0
             || message.Scopes.Any(name => registrations.Scopes[name].IsOn(site))).ToList();
-        var states = Sorted(registrations.States).Where(state => state.Scope is not null && (site is null || state.Scope.IsOn(site))).ToList();
+        var states = Sorted(registrations.States).Where(state => state.Scope is not null && state.Options.AnnounceChanges && (site is null || state.Scope.IsOn(site))).ToList();
         var conversations = visibleScopes.Where(scope => scope.Conversation is not null)
             .Select(scope => (scope.Name, scope.Conversation!.Message.Type)).ToList();
         foreach (var call in operations.Concat<CallDefinition>(jobs))
@@ -64,7 +70,9 @@ internal sealed class ContractCommand(Registrations registrations, SiteRegistry 
         }
 
         foreach (var input in jobs.SelectMany(job => job.Inputs.Values)) types.Add(input.Input.Type, isInput: true);
-        foreach (var content in messages.Select(message => message.Content).Concat(states.Select(state => state.Content))) types.Add(content.Type, isInput: false);
+        foreach (var message in messages) types.Add(message.Content.Type, isInput: false);
+        foreach (var state in states)
+            if (state.Options.ExportValueType) types.Add(state.Content.Type, isInput: false);
 
         foreach (var (_, type) in conversations)
         {
@@ -83,7 +91,7 @@ internal sealed class ContractCommand(Registrations registrations, SiteRegistry 
         text.Append("  scopes: ").Append(scopes.Count == 0 ? "never" : string.Join(" | ", scopes)).Append(";\n");
         Section("conversations", conversations.Select(chat => (chat.Name, $"{{ input: {types.Text(chat.Type, true)}; data: {types.Text(chat.Type, false)} }}")));
         Section("messages", messages.Select(message => (message.Name, types.Text(message.Content.Type, false))));
-        Section("states", states.Select(state => (state.Name, types.Text(state.Content.Type, false))));
+        Section("states", states.Select(state => (state.Name, state.Options.ExportValueType ? types.Text(state.Content.Type, false) : "never")));
         text.Append("}\n");
         if (declarations.Length > 0) text.Append('\n').Append(declarations.TrimEnd('\n')).Append('\n');
         return text.ToString();

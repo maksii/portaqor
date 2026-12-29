@@ -32,6 +32,23 @@ namespace Portaqor.Tests
         }
 
         [Fact]
+        public void State_changes_name_the_state_and_never_describe_private_values()
+        {
+            var text = Write(p =>
+            {
+                p.Scope("orders").WithoutRecord("test").Allow(Rule.SignedIn());
+                p.State<ActivityState>("activity", "orders", TimeSpan.FromMinutes(5));
+                p.State<ActivityState>("quiet", "orders", new StateOptions { AnnounceChanges = false });
+                p.ServerState<ActivityState>("secret", TimeSpan.FromMinutes(5));
+            });
+            Assert.Contains("'activity': never;", text, StringComparison.Ordinal);
+            foreach (var privateName in new[] { "ActivityState", "contactId", "secret", "quiet" })
+                Assert.DoesNotContain(privateName, text, StringComparison.Ordinal);
+        }
+
+        public sealed record ActivityState(Guid ContactId);
+
+        [Fact]
         public void Every_registration_that_pages_use_is_in_the_file()
         {
             var text = Write(p =>
@@ -46,7 +63,7 @@ namespace Portaqor.Tests
                 p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline()).Conversations<Approval>(20, TimeSpan.FromMinutes(5));
                 p.Scope("area").WithoutRecord("For a test.").Allow(Rule.SignedIn());
                 p.Message<Approval>("order.approved", "order");
-                p.State<Order>("editing", "order", TimeSpan.FromMinutes(1));
+                p.State<Order>("editing", "order", new StateOptions { ExpiresAfter = TimeSpan.FromMinutes(1), ExportValueType = true });
                 p.ServerState<Order>("internal", TimeSpan.FromMinutes(5));
             });
 
