@@ -290,6 +290,7 @@ internal sealed partial class RegistrationsBuilder
             Notice = draft.Notice,
             EndOutcomes = draft.EndOutcomes,
             Retry = draft.Retry,
+            Outage = draft.Outage ?? OutageSchedule.Default,
             EndRetry = draft.EndRetry,
             EndAttempts = draft.EndAttempts,
             EndTimeLimit = draft.EndTimeLimit ?? TimeSpan.FromMinutes(10),

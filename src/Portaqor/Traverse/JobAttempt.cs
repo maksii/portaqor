@@ -444,20 +444,18 @@ internal sealed partial class JobAttempt : IDisposable
 
     private byte[] Describe(Exception error) => AttemptEnd.Explain("error", _services.Redactor.Describe(error), _services.Redactor, PageFailure.Of(error));
 
-    /// <summary>
-    /// Before the next attempt of a job that has to wait for something else: what the other side asks for, or 5 seconds that double up to 45 seconds,
-    /// so that work goes on within a minute after the other side has returned. A random part keeps many jobs from coming back at the same moment.
-    /// </summary>
-    private TimeSpan Pause(TimeSpan? asked)
-    {
-        var pause = asked ?? TimeSpan.FromSeconds(Math.Min(45, 5 * Math.Pow(2, Math.Min(_job.Deferrals, 10))));
-        return pause * (1 + 0.2 * Random.Shared.NextDouble());
-    }
+    /// <summary>Before the next attempt after an outage. When the other side gives a time, never come back earlier.</summary>
+    private TimeSpan Pause(TimeSpan? asked) => _type.Outage.After(_job.Deferrals, asked);
 
     /// <summary>Before the next attempt after a failure: what the handler asks for, or the delay of the job.</summary>
     private TimeSpan RetryDelay(TimeSpan? asked)
     {
-        if (asked is not null) return Pause(asked);
+        if (asked is not null)
+        {
+            var jitter = _type.Kind is CallKind.Job or CallKind.Ended ? _type.Jitter : WorkType.DefaultJitter;
+            return asked.Value * (1 + jitter * Random.Shared.NextDouble());
+        }
+
         var delay = _type.Delays[Math.Min(_job.Failures, _type.Delays.Count - 1)];
         return delay * (1 + _type.Jitter * (2 * Random.Shared.NextDouble() - 1));
     }

@@ -333,14 +333,41 @@ public sealed class JobEndTests(PostgresFixture postgres)
         await lab.ExecuteAsync("UPDATE portaqor.job SET attempt = 1, state = 'succeeded', finished_at = now() WHERE id = $1", id);
         await lab.ExecuteAsync("UPDATE portaqor.job SET released = true WHERE ends = $1", id);
         // Staff released this work while paused. A different deployment picks it up after the lease expires.
-        var hook = await lab.ScalarAsync<Guid>(EngineSql.ClaimPaused, 1, Guid.NewGuid(), new[] { "ended:export" }, new[] { 1 }, new[] { 1 },
-            TimeSpan.FromSeconds(-1), $$"""{"ended:export":{{attempts}}}""");
+        string[] types = ["ended:export"];
+        int[] versions = [1];
+        var hook = await lab.ScalarAsync<Guid>(EngineSql.ClaimPaused, 1, Guid.NewGuid(), types, versions, versions, TimeSpan.FromSeconds(-1), $$"""{"ended:export":{{attempts}}}""");
         Assert.NotEqual(Guid.Empty, hook);
         await lab.ExecuteAsync(EngineSql.SweepLeases, true);
         Assert.Equal(afterLoss, await lab.StateAsync(hook));
         await lab.StartAsync();
         await Eventually.PassesAsync(async () => Assert.Equal("failed", await lab.StateAsync(hook)));
         Assert.Equal([$"failed {attempts} {attempts}"], await lab.ListAsync("SELECT state, failures, max_failures FROM portaqor.job WHERE id = $1", hook));
+    }
+
+    [Fact]
+    public async Task The_job_and_its_hook_back_off_during_outages_and_honor_retry_after()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Attempts(1).EndAttempts(1).OutageDelays(Backoff.From(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2)), jitter: 0)
+            .OnEnded((context, _, _) => context.Attempt == 1 ? throw new PortaqorException(ErrorCode.Unavailable, "Away.") : Task.CompletedTask)
+            .Handle((context, _, _) => context.Attempt switch
+            {
+                <= 3 => throw new PortaqorException(ErrorCode.Unavailable, "Away."),
+                4 => throw new PortaqorException(ErrorCode.Unavailable, "Wait.") { RetryAfter = TimeSpan.FromMinutes(5) },
+                _ => Task.FromResult(new Answer("ok")),
+            }));
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{export}')");
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("export", new Note("x"), Ada);
+        foreach (var (hook, attempt, seconds) in new[] { (false, 1, 60), (false, 2, 120), (false, 3, 120), (false, 4, 300), (true, 1, 60) })
+        {
+            await Eventually.PassesAsync(async () => Assert.Equal([$"queued {attempt} 0"], await lab.ListAsync(
+                "SELECT state, deferrals, failures FROM portaqor.job WHERE (ends IS NOT NULL) = $1", hook)));
+            Assert.InRange(await lab.ScalarAsync<int>("SELECT extract(epoch FROM run_after - now())::int FROM portaqor.job WHERE state = 'queued'"), seconds - 30, seconds);
+            await lab.ExecuteAsync("UPDATE portaqor.job SET run_after = now() WHERE state = 'queued'");
+        }
+
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
     }
 
     [Fact]

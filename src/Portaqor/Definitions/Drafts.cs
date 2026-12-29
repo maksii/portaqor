@@ -170,6 +170,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public RetrySchedule? Retry { get; set; }
 
+    public OutageSchedule? Outage { get; set; }
+
     public RetrySchedule? EndRetry { get; set; }
 
     public int? EndAttempts { get; set; }

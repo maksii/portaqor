@@ -17,6 +17,7 @@ internal sealed class ConsumerJobs(Registrations registrations) : IWorkSource
         Definition = job,
         AtMostPerSite = job.AtMost,
         TimeLimit = job.TimeLimit,
+        Outage = job.Outage,
         Delays = job.Retry?.Delays ?? WorkType.DefaultDelays,
         Jitter = job.Retry?.Jitter ?? WorkType.DefaultJitter,
         // The engine has read the input and decided about the access before.

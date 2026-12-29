@@ -599,6 +599,8 @@ public sealed class RegistrationTests
         Assert.Contains("RetryDelays", Problem(job => job.RetryDelays([TimeSpan.Zero])), StringComparison.Ordinal);
         Assert.Contains("RetryDelays", Problem(job => job.RetryDelays([TimeSpan.FromSeconds(1)], double.NaN)), StringComparison.Ordinal);
         Assert.Contains("EndRetryDelays", Problem(job => job.EndRetryDelays([TimeSpan.FromMinutes(1)])), StringComparison.Ordinal);
+        Assert.Contains("OutageDelays", Problem(job => job.OutageDelays(Backoff.Every(TimeSpan.FromDays(2)))), StringComparison.Ordinal);
+        Assert.Contains("OutageDelays", Problem(job => job.OutageDelays(Backoff.Every(TimeSpan.FromSeconds(1)), 1)), StringComparison.Ordinal);
         Assert.Contains("EndAttempts", Problem(job => job.NotifyStarter().EndAttempts(0)), StringComparison.Ordinal);
         Assert.Contains("EndLimits", Problem(job => job.NotifyStarter().EndLimits(TimeSpan.Zero)), StringComparison.Ordinal);
         Assert.Contains("NotifyStarter", Problem(job => job.NotifyStarter(new JobNoticeOptions { Outcomes = [] })), StringComparison.Ordinal);
