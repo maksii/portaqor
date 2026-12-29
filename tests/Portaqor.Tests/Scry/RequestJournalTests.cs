@@ -440,6 +440,8 @@ public sealed class RequestJournalTests : IDisposable
 
     private sealed class Run : IJobRun
     {
+        public JobStop Stop => JobStop.None;
+
         public JobLease Lease { get; } = new(Guid.CreateVersion7(), 1, Guid.NewGuid());
 
         public Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken) => throw new NotSupportedException();

@@ -361,6 +361,8 @@ internal sealed class LabInstance(JobLab lab, Guid id) : IInstance
     public int LivingSlots => lab.LivingSlots;
 
     public IReadOnlyList<string> SilentScopes => [];
+
+    public Task Announced => Task.CompletedTask;
 }
 
 /// <summary>The doorbell between the instances of one lab.</summary>

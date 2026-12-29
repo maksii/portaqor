@@ -49,8 +49,10 @@ internal sealed partial class JobEngine(
     private readonly List<IDisposable> _subscriptions = [];
     private Task _claims = Task.CompletedTask;
     private Task _others = Task.CompletedTask;
+
     /// <summary>Claimed jobs of <see cref="AdoptAndStartAsync"/> that do not run yet. They need a slot too.</summary>
     private int _adopting;
+
     private bool _isStopping;
     private bool _claiming;
     private bool _renewRequested;
@@ -166,6 +168,7 @@ internal sealed partial class JobEngine(
         try
         {
             await services.Startup.WaitUntilReadyAsync(_stopping.Token);
+            await instance.Announced.WaitAsync(_stopping.Token);
             while (!_stopping.IsCancellationRequested)
             {
                 // A claim that is cut off can still have given jobs to this instance, so it is not cancelled at a stop. Its jobs are given back at once.

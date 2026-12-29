@@ -55,7 +55,7 @@ internal sealed class CallerReader(AccessFacts facts, TimeProvider time)
 {
     public async ValueTask<Caller> ReadAsync(CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
     {
-        var purpose = call.Kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook ? DataversePurpose.Jobs : DataversePurpose.Pages;
+        var purpose = call.Kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook or CallKind.Ended ? DataversePurpose.Jobs : DataversePurpose.Pages;
         var caller = new Caller { Call = call, Purpose = purpose, MaxAge = maxAge };
         if (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: var id }) return caller;
         // An empty ID is a mistake of Portaqor and nobody's contact.

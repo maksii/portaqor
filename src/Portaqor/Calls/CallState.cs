@@ -32,6 +32,9 @@ internal enum CallKind
     /// <summary>An attempt to send an outgoing webhook. No consumer code runs, so there is no context.</summary>
     Webhook,
 
+    /// <summary>An attempt of the work after the end of a job.</summary>
+    Ended,
+
     /// <summary>A live stream, event poll or notification request.</summary>
     Stream,
 }

@@ -101,6 +101,9 @@ internal interface IJobRun
 
     int Attempt => Lease.Attempt;
 
+    /// <summary>Why the handler is asked to stop.</summary>
+    JobStop Stop { get; }
+
     /// <summary>
     /// Returns the stored result when the step is complete. Otherwise it runs the code with a new unit of work
     /// (<see cref="CallState.InUnitOfWorkAsync"/>) and stores the result with it.

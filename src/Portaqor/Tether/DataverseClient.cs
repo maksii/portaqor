@@ -48,7 +48,7 @@ internal sealed record DataverseSender(EnvironmentRuntime Environment, Dataverse
     public static DataverseLane InternalLane(DataversePurpose purpose) => new(null, false, purpose is DataversePurpose.Jobs);
 
     public static DataversePurpose PurposeOf(CallKind kind) =>
-        kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook ? DataversePurpose.Jobs : DataversePurpose.Pages;
+        kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook or CallKind.Ended ? DataversePurpose.Jobs : DataversePurpose.Pages;
 }
 
 /// <summary>

@@ -474,6 +474,44 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     }
 
     /// <summary>
+    /// Runs this class after every end of the job: success, failure, a cancellation, a lost worker, a missed deadline or lost access. Use it to undo
+    /// what the job has prepared, such as a reservation. It runs at least once for each end, as a job of its own.
+    /// </summary>
+    public JobBuilder<TContext, TInput, TResult> OnEnded<THandler>() where THandler : class, IJobEndHandler<TInput>
+    {
+        Draft.Owner.Services.TryAddTransient<THandler>();
+        return OnEnded(static (context, input, cancellationToken) => context.Call.Services.GetRequiredService<THandler>().EndedAsync(context, input, cancellationToken));
+    }
+
+    /// <inheritdoc cref="OnEnded{THandler}"/>
+    public JobBuilder<TContext, TInput, TResult> OnEnded(Func<EndedJobContext, TInput, CancellationToken, Task> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        Draft.Once(nameof(OnEnded)).OnEnded = (context, input, cancellationToken) => handler(context, (TInput)input, cancellationToken);
+        return this;
+    }
+
+    /// <summary>
+    /// Sends the message <c>job.ended</c> with a <see cref="JobEnded"/> to the contact who started the job, once for every end, also when no page follows
+    /// the job. Visitors and systems get none.
+    /// </summary>
+    /// <param name="delivery">To one active tab, stored until a page confirms it, or to all open tabs. The same for all jobs of the host.</param>
+    public JobBuilder<TContext, TInput, TResult> NotifyStarter(LiveDelivery delivery = LiveDelivery.OneActiveTab)
+    {
+        Draft.Once(nameof(NotifyStarter)).NotifiesStarter = true;
+        if (Draft.Owner.Messages.Find(message => message.Type == typeof(JobEnded)) is { Type: not null } known)
+        {
+            if (known.Delivery != delivery) Draft.Problems.Add("NotifyStarter must have the same delivery for all jobs.");
+        }
+        else
+        {
+            Draft.Owner.Message<JobEnded>(JobEnded.MessageName, delivery);
+        }
+
+        return this;
+    }
+
+    /// <summary>
     /// Converts the stored input of an older version to the current one, for jobs accepted before an upgrade. Results of saved
     /// steps are not converted: give a step a new name when its result changes.
     /// </summary>

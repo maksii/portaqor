@@ -8,6 +8,12 @@ internal sealed class Instance(PortaqorSettings settings) : IInstance
     private int _livingSlots = settings.Workers.Count;
     private volatile IReadOnlyList<string> _silentScopes = [];
 
+    private readonly TaskCompletionSource _announced = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task Announced => _announced.Task;
+
+    internal void SetAnnounced() => _announced.TrySetResult();
+
     public Guid Id { get; } = Guid.CreateVersion7();
 
     public int LivingSlots

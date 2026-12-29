@@ -123,6 +123,14 @@ sealed class Portaqor.DataverseTokenRequest : IEquatable<DataverseTokenRequest>
     String Environment { get; init; }
     Uri Url { get; init; }
     new(String Environment, Uri Url, DataversePurpose Purpose)
+class Portaqor.EndedJobContext : WorkContext
+    new()
+    virtual Boolean TryGetStep<TValue>(String name, TValue&? result)
+    virtual Guid EndedJobId { get; }
+    virtual JobEnd Outcome { get; }
+    virtual Originator StartedBy { get; }
+    virtual String? Code { get; }
+    virtual String? Reason { get; }
 enum Portaqor.ErrorCode
     Conflict = 3
     Denied = 2
@@ -211,6 +219,8 @@ interface Portaqor.IHandler<TContext, TInput>
     abstract Task HandleAsync(TContext? context, TInput? input, CancellationToken cancellationToken)
 interface Portaqor.IHandler<TContext, TInput, TResult>
     abstract Task<TResult?> HandleAsync(TContext? context, TInput? input, CancellationToken cancellationToken)
+interface Portaqor.IJobEndHandler<TInput>
+    abstract Task EndedAsync(EndedJobContext context, TInput? input, CancellationToken cancellationToken)
 interface Portaqor.IJobs
     abstract Task CancelAsync(Guid jobId, CancellationToken cancellationToken)
     abstract Task SendInputAsync<TValue>(Guid jobId, String input, TValue value, CancellationToken cancellationToken)
@@ -281,6 +291,9 @@ sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBui
     JobBuilder<TContext, TInput, TResult?> FromVersion(Int32 version, Func<JsonNode, JsonNode> convert)
     JobBuilder<TContext, TInput, TResult?> Input<TValue>(String name, Rule? rule = null)
     JobBuilder<TContext, TInput, TResult?> KeepData()
+    JobBuilder<TContext, TInput, TResult?> NotifyStarter(LiveDelivery delivery = OneActiveTab)
+    JobBuilder<TContext, TInput, TResult?> OnEnded(Func<EndedJobContext, TInput, CancellationToken, Task> handler)
+    JobBuilder<TContext, TInput, TResult?> OnEnded<THandler>()
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, Guid> key)
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, String?> key)
     JobBuilder<TContext, TInput, TResult?> Resubmittable()
@@ -302,6 +315,20 @@ class Portaqor.JobContext : WorkContext
     virtual Task<JobInput<TValue>?> TryWaitForAsync<TValue>(String input, TimeSpan deadline, CancellationToken cancellationToken)
     virtual Task<JobInput<TValue>?> TryWaitForAsync<TValue>(String input, TimeSpan deadline, String key, CancellationToken cancellationToken)
     virtual Void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures)
+enum Portaqor.JobEnd
+    Cancelled = 3
+    Denied = 4
+    Failed = 2
+    PartlySucceeded = 1
+    Succeeded = 0
+sealed class Portaqor.JobEnded : IEquatable<JobEnded>
+    Guid JobId { get; init; }
+    RowReference? Record { get; init; }
+    String State { get; init; }
+    String Type { get; init; }
+    String? Code { get; init; }
+    String? Reason { get; init; }
+    new(Guid JobId, String Type, String State, String? Code, String? Reason, RowReference? Record)
 sealed class Portaqor.JobInput<TValue> : IEquatable<JobInput<TValue>>
     Originator From { get; init; }
     TValue Value { get; init; }
@@ -317,6 +344,12 @@ sealed class Portaqor.JobStart<TInput, TResult>
     JobBuilder<ListJobContext, TInput, TResult?> OnList(String table)
     JobBuilder<RecordJobContext, TInput, TResult?> OnRecord(String table, Func<TInput, Guid> id, Privilege privilege)
     JobBuilder<RecordJobContext, TInput, TResult?> OnRecord(String table, Privilege privilege)
+enum Portaqor.JobStop
+    AccessLost = 4
+    Cancelled = 1
+    GoesOn = 2
+    None = 0
+    TimeLimit = 3
 class Portaqor.ListContext : OperationContext
     new()
     virtual IRecordList List { get; }
@@ -548,6 +581,7 @@ class Portaqor.WorkContext : PortaqorContext
     virtual Guid JobId { get; }
     virtual Guid StepId(String name)
     virtual Int32 Attempt { get; }
+    virtual JobStop StopReason { get; }
     virtual Task StepAsync(String name, Func<StepContext, CancellationToken, Task> run, CancellationToken cancellationToken)
     virtual Task<TValue?> StepAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue?>> run, CancellationToken cancellationToken)
 static class Portaqor.Admin.AdminExtensions

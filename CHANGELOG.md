@@ -31,6 +31,9 @@
 - Let a job [go on without an answer](docs/contracts.md#waiting-for-input) with `TryWaitForAsync`, which returns null at the
   deadline, or continue later with `DelayAsync`. Neither holds a worker or repeats finished steps.
 - Give a wait a [key](docs/contracts.md#waiting-for-input) when a job can skip an earlier one, so it never takes the old answer.
+- Clean up after a job however it ends, also after a lost worker, a cancellation or a missed deadline, with
+  [`OnEnded`](docs/guides/jobs.md#clean-up-after-the-end). `NotifyStarter` tells the contact who started it, and `context.StopReason` tells a
+  running handler whether the job goes on.
 - [Release the file of a job](docs/contracts.md#release-the-file-of-a-job) with `ReleaseFileAsync` when the job has finished with it. The job
   can then wait longer than 24 hours, and later attempts run without the file.
 - Say when a job should [run again](docs/contracts.md#how-an-attempt-ends) with `RetryAfter` of `PortaqorException`.
@@ -104,7 +107,7 @@
 
 ### Before you upgrade
 
-- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0031](docs/guides/upgrade.md#check-compatibility).
+- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0033](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
 - Review which operations and jobs hold personal data or data that depends on roles, and add `DiscardResult` or `DiscardData` to them.
   `check` lists those that keep it.

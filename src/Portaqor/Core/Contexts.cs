@@ -35,6 +35,9 @@ public abstract class PortaqorContext
         }
     }
 
+    /// <summary>For the one answer that a handler needs after its context was closed: why.</summary>
+    private protected CallState ClosedCall => _call ?? throw new NotSupportedException("A test must override this member.");
+
     /// <summary>Who caused this work. Verified, except that a public visitor is unknown.</summary>
     public virtual Originator Originator => Call.Originator;
 
@@ -157,6 +160,12 @@ public class WorkContext : PortaqorContext
 
     /// <summary>Number of this attempt, starting with 1.</summary>
     public virtual int Attempt => Call.Run.Attempt;
+
+    /// <summary>
+    /// Why the cancellation token of the handler ended. Undo prepared work only after <see cref="JobStop.Cancelled"/>: after
+    /// <see cref="JobStop.GoesOn"/> the job runs again. Clean-up that must not be missed belongs in <c>OnEnded</c>.
+    /// </summary>
+    public virtual JobStop StopReason => ClosedCall.Run.Stop;
 
     /// <summary>
     /// An ID for a new row that is the same in every attempt of this job and different in every other job. Create the row with it, so that a step that is

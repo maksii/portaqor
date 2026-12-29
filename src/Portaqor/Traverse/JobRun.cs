@@ -10,7 +10,7 @@ using Portaqor.Storage;
 namespace Portaqor.Traverse;
 
 /// <inheritdoc cref="IJobRun"/>
-internal sealed partial class JobRun(EngineServices services, JobLease lease) : IJobRun
+internal sealed partial class JobRun(EngineServices services, JobLease lease, Func<JobStop> stop) : IJobRun
 {
     private const int LongestName = 200;
     private const int LargestResult = 64 * 1024;
@@ -29,6 +29,8 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
     private string? _part;
 
     public JobLease Lease { get; } = lease;
+
+    public JobStop Stop => stop();
 
     /// <summary>Set once by the engine, because the call and its run need each other.</summary>
     public CallState Call

@@ -25,6 +25,8 @@ internal sealed class JobDataSweep(IDatabase database, Registrations registratio
                 SELECT id FROM portaqor.job
                  WHERE job_type = kept.job_type AND finished_at < now() - kept.after AND discarded_at IS NULL AND finished_at IS NOT NULL
                    AND (state <> 'failed' OR finished_at < now() - kept.after_failure) AND environment = ANY ($4)
+                   -- What works on the end of the job still needs its input and steps.
+                   AND NOT EXISTS (SELECT 1 FROM portaqor.job e WHERE e.ends = job.id AND e.finished_at IS NULL)
                  ORDER BY finished_at LIMIT $5 FOR NO KEY UPDATE SKIP LOCKED) j
              LIMIT $5
         ), steps AS (
@@ -44,7 +46,8 @@ internal sealed class JobDataSweep(IDatabase database, Registrations registratio
         """;
 
     private readonly (string Name, JobDataAge Age)[] _types =
-        [.. registrations.Jobs.Values.Where(job => job.Discards is not null).Select(job => (job.Name, job.Discards!.Value))];
+        [.. registrations.Jobs.Values.Where(job => job.Discards is not null)
+            .SelectMany(job => job.HasEndWork ? new[] { job.Name, WorkNames.Ended(job.Name) } : [job.Name], (job, name) => (name, job.Discards!.Value))];
 
     private readonly string[] _environments = [.. registrations.Jobs.Values.SelectMany(job => job.Sites).Select(site => site.Environment.Name).Distinct()];
 

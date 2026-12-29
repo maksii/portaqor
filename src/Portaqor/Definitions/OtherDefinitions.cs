@@ -188,6 +188,11 @@ internal static class WorkNames
     /// <summary>The system that outgoing webhooks run as, whoever caused them. No caller can have this name.</summary>
     public const string WebhookOriginator = "webhook";
 
+    /// <summary>The system that the work after the end of a job runs as. No caller can have this name.</summary>
+    public const string EndedOriginator = "ended";
+
+    public static string Ended(string job) => $"ended:{job}";
+
     public static string Hook(string caller, string name) => $"hook:{caller}:{name}";
 
     public static string CatchUp(string name) => $"catchup:{name}";

@@ -1,0 +1,195 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+using Portaqor.Traverse;
+
+namespace Portaqor.IntegrationTests.Traverse;
+
+/// <summary><c>OnEnded</c> and <c>NotifyStarter</c>: what runs after the end of a job, in every way in which a job ends.</summary>
+public sealed class JobEndTests(PostgresFixture postgres)
+{
+    private static readonly Guid Ada = Guid.NewGuid();
+
+    /// <summary>Everything that the hook saw, one line for each run.</summary>
+    private readonly ConcurrentQueue<string> _seen = new();
+    private readonly ConcurrentQueue<JobStop> _stops = new();
+    private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private void Register(PortaqorBuilder p) => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("approval").Attempts(1).TimeLimit(TimeSpan.FromSeconds(1.5))
+        .NotifyStarter()
+        .OnEnded((context, input, cancellationToken) =>
+        {
+            var reserved = context.TryGetStep<int>("reserve", out var id) ? $"{id}" : "nothing";
+            _seen.Enqueue($"{input.Text}: {context.Outcome} {context.Code ?? "-"} {context.Reason ?? "-"} {reserved} {context.StartedBy.ContactId == Ada} {context.Originator.Kind}");
+            return context.StepAsync("release", (_, _) => Task.CompletedTask, cancellationToken);
+        })
+        .Handle(async (context, input, cancellationToken) =>
+        {
+            await context.StepAsync("reserve", (_, _) => Task.FromResult(42), cancellationToken);
+            switch (input.Text)
+            {
+                case "fails":
+                    throw new PermanentJobException("The order is closed.") { Reason = "order_closed" };
+                case "waits":
+                    await context.WaitForAsync<Note>("approval", TimeSpan.FromMinutes(5), cancellationToken);
+                    break;
+                case "late":
+                    await context.WaitForAsync<Note>("approval", TimeSpan.FromSeconds(1), cancellationToken);
+                    break;
+                case "works":
+                    _started.TrySetResult();
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromMinutes(1), cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        _stops.Enqueue(context.StopReason);
+                        throw;
+                    }
+
+                    break;
+            }
+
+            return new Answer("done");
+        });
+
+    /// <summary>A lab writes no rows of instances.</summary>
+    private async Task<JobLab> CreateAsync()
+    {
+        var lab = await JobLab.CreateAsync(postgres, Register);
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{export}')");
+        return lab;
+    }
+
+    private static Task<List<string>> NoticesAsync(JobLab lab) => lab.ListAsync(
+        "SELECT concat_ws(' ', message_type, payload->>'state', payload->>'code', payload->>'reason', payload->>'type') FROM portaqor.notification WHERE contacts = ARRAY[$1]::uuid[]", Ada);
+
+    [Theory]
+    [InlineData("succeeds", "Succeeded - - 42", "job.ended succeeded export")]
+    [InlineData("fails", "Failed failed order_closed 42", "job.ended failed failed order_closed export")]
+    [InlineData("late", "Failed input_deadline - 42", "job.ended failed input_deadline export")]
+    [InlineData("works", "Failed time_limit - 42", "job.ended failed time_limit export")]
+    public async Task The_work_after_the_end_sees_how_the_job_ended_and_what_it_had_done(string text, string seen, string notice)
+    {
+        await using var lab = await CreateAsync();
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("export", new Note(text), Ada);
+
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        Assert.Equal([$"{text}: {seen} True System"], _seen);
+        Assert.Equal([notice], await NoticesAsync(lab));
+        if (text is "works") Assert.Equal([JobStop.TimeLimit], _stops);
+    }
+
+    [Theory]
+    [InlineData("queued")]
+    [InlineData("waiting")]
+    [InlineData("running")]
+    public async Task A_cancelled_job_is_cleaned_up_wherever_it_was(string state)
+    {
+        await using var lab = await CreateAsync();
+        var api = lab.Add();
+        if (state is not "queued") await lab.StartAsync();
+        var id = await api.StartJobAsync("export", new Note(state is "running" ? "works" : "waits"), Ada);
+        if (state is "running") await _started.Task.WaitAsync(TimeSpan.FromSeconds(10), JobLab.Token);
+        else await lab.WaitForAsync(id, state);
+
+        await api.Call(Ada).Jobs.CancelAsync(id, JobLab.Token);
+        await lab.WaitForAsync(id, "cancelled");
+        if (state is "queued") await lab.StartAsync();
+
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        var line = Assert.Single(_seen);
+        Assert.Contains($": Cancelled - - {(state is "queued" ? "nothing" : "42")} True", line, StringComparison.Ordinal);
+        Assert.Single(await NoticesAsync(lab));
+        if (state is "running") Assert.Equal([JobStop.Cancelled], _stops);
+    }
+
+    [Fact]
+    public async Task A_lost_worker_lost_access_and_an_older_instance_are_ends_too()
+    {
+        await using var lab = await CreateAsync();
+        var api = lab.Add();
+        var (lost, denied, older) = (await api.StartJobAsync("export", new Note("lost"), Ada), await api.StartJobAsync("export", new Note("denied"), Ada), await api.StartJobAsync("export", new Note("older"), Ada));
+        await lab.ExecuteAsync("UPDATE portaqor.job SET state = 'running', attempt = 1, worker_id = gen_random_uuid(), lease_until = now() - interval '1 second' WHERE id = $1", lost);
+        // As 1.1.1 ends a job.
+        await lab.ExecuteAsync("UPDATE portaqor.job SET state = 'succeeded', finished_at = now() WHERE id = $1", older);
+        lab.Access.Inactive[Ada] = true;
+        await lab.StartAsync();
+
+        await Eventually.PassesAsync(() =>
+        {
+            Assert.Equal(
+                ["denied: Denied denied - nothing True System", "lost: Failed worker_lost - nothing True System", "older: Succeeded - - nothing True System"], _seen.Order());
+            return Task.CompletedTask;
+        });
+        Assert.Equal("denied", await lab.StateAsync(denied));
+    }
+
+    /// <summary>The job goes on in the other instance, so nothing may be undone.</summary>
+    [Fact]
+    public async Task A_shutdown_is_no_end_and_the_handler_can_tell()
+    {
+        await using var lab = await CreateAsync();
+        var first = await lab.StartAsync();
+        var id = await first.StartJobAsync("export", new Note("works"), Ada);
+        await _started.Task.WaitAsync(TimeSpan.FromSeconds(10), JobLab.Token);
+        await first.StopAsync();
+
+        Assert.Equal([JobStop.GoesOn], _stops);
+        Assert.Equal("queued", await lab.StateAsync(id));
+        Assert.Equal(0L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE ends IS NOT NULL"));
+    }
+
+    [Fact]
+    public async Task A_hook_that_fails_runs_again_and_tells_the_starter_once()
+    {
+        var runs = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn()).NotifyStarter()
+            .OnEnded((_, _, _) => ++runs < 2 ? throw new InvalidOperationException("Not now.") : Task.CompletedTask).Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{export}')");
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("export", new Note("x"), Ada);
+
+        await Eventually.PassesAsync(async () => Assert.Equal(["queued 1"], await lab.ListAsync("SELECT state, failures FROM portaqor.job WHERE ends = $1", id)));
+        await lab.ExecuteAsync("UPDATE portaqor.job SET run_after = now()");
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        Assert.Equal(2, runs);
+        Assert.Single(await NoticesAsync(lab));
+        // The work after the end is no job of the contact.
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE contact_id = $1", Ada));
+    }
+
+    [Fact]
+    public async Task Without_an_instance_that_knows_the_type_nothing_is_queued()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        var api = lab.Add();
+        var id = await api.StartJobAsync("export", new Note("x"), Ada);
+        await api.Call(Ada).Jobs.CancelAsync(id, JobLab.Token);
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job"));
+    }
+
+    [Fact]
+    public async Task The_data_of_the_job_stays_until_the_work_after_its_end_is_done()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn()).DiscardData()
+            .OnEnded((_, _, _) => Task.CompletedTask).Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{export}')");
+        var instance = lab.Add();
+        var id = await instance.StartJobAsync("export", new Note("x"), Ada);
+        await instance.Call(Ada).Jobs.CancelAsync(id, JobLab.Token);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET finished_at = now() - interval '2 days' WHERE finished_at IS NOT NULL");
+        var sweep = instance.Services.GetServices<IRetentionTask>().OfType<JobDataSweep>().Single();
+
+        await sweep.RunBatchAsync(JobLab.Token);
+        Assert.True(await lab.ScalarAsync<bool>("SELECT discarded_at IS NULL FROM portaqor.job WHERE id = $1", id));
+
+        await instance.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        await sweep.RunBatchAsync(JobLab.Token);
+        Assert.True(await lab.ScalarAsync<bool>("SELECT discarded_at IS NOT NULL FROM portaqor.job WHERE id = $1", id));
+    }
+}

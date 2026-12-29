@@ -215,6 +215,8 @@ internal sealed partial class RegistrationsBuilder
             AtMost = draft.AtMost,
             SingleKey = draft.SingleKey,
             Discards = DataAge(label, draft),
+            OnEnded = draft.OnEnded,
+            NotifiesStarter = draft.NotifiesStarter,
             SharedWith = OtherSites(label, draft.SharedWith, parts.Sites),
         };
     }
@@ -622,6 +624,7 @@ internal sealed partial class RegistrationsBuilder
         Report(label, draft.Problems);
         var sites = OneEnvironment(label, draft.Sites);
         if (draft.Events.Count == 0) _problems.Add($"{label}: register at least one event.");
+        if (draft.Name == WorkNames.EndedOriginator) _problems.Add($"{label}: Portaqor uses this name for the work after the end of a job. Choose another one.");
         if (draft.Name == WorkNames.WebhookOriginator) _problems.Add($"{label}: Portaqor uses this name for the jobs that send webhooks. Choose another one.");
         if (!_settings.Callers.TryGetValue(draft.Name, out var settings))
         {

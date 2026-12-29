@@ -5,6 +5,9 @@ using Portaqor.Configuration;
 namespace Portaqor.Definitions;
 
 /// <summary>Runs consumer code. The input has the type of the registration.</summary>
+/// <summary>From <c>OnEnded</c>, with the input of the ended job.</summary>
+internal delegate Task EndHandler(EndedJobContext context, object input, CancellationToken cancellationToken);
+
 internal delegate Task<object?> CallHandler(PortaqorContext context, object input, CancellationToken cancellationToken);
 
 /// <summary>What operations and jobs have in common. Everything is precompiled; a call uses no reflection.</summary>
@@ -111,6 +114,15 @@ internal sealed class JobDefinition : CallDefinition
 
     /// <summary>From <c>DiscardData</c>. Null: the data stays as long as the job.</summary>
     public JobDataAge? Discards { get; init; }
+
+    /// <summary>From <c>OnEnded</c>.</summary>
+    public EndHandler? OnEnded { get; init; }
+
+    /// <summary>Whether the trigger <c>job_end</c> queues work for this type.</summary>
+    public bool HasEndWork => OnEnded is not null || NotifiesStarter;
+
+    /// <summary>From <c>NotifyStarter</c>.</summary>
+    public bool NotifiesStarter { get; init; }
 
     /// <summary>Other sites on which the owner can follow, cancel and answer the job.</summary>
     public required FrozenSet<SiteRuntime> SharedWith { get; init; }

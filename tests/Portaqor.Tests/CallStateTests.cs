@@ -166,6 +166,8 @@ public sealed class CallStateTests
 
         foreach (var property in type.GetProperties())
         {
+            // The one answer that a handler needs after the stop: why.
+            if (property.Name == nameof(WorkContext.StopReason)) continue;
             var exception = Assert.Throws<TargetInvocationException>(() => property.GetValue(context));
             Assert.IsType<JobSuspendedException>(exception.InnerException);
         }

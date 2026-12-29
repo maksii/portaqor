@@ -17,4 +17,10 @@ internal interface IInstance
     /// option yet. Empty before the first answer.
     /// </summary>
     IReadOnlyList<string> SilentScopes { get; }
+
+    /// <summary>
+    /// Ends when the other instances and the triggers of the database can see what this one looks after. No job may run before: the work after its end
+    /// would not be queued.
+    /// </summary>
+    Task Announced { get; }
 }

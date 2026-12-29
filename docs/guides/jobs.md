@@ -215,6 +215,54 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 
 See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays and failures.
 
+## Clean up after the end
+
+A job can end while none of its code runs: its worker is lost for good, somebody cancels it while it waits, its input comes too late, or the
+contact loses access. `OnEnded` runs after each of these ends, and after success.
+
+```csharp
+p.Job<CopyOrder, None>("order.copy")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .StartableByPages()
+    .NotifyStarter()
+    .OnEnded<ReleaseCopy>()
+    .Handle(async (context, input, cancel) =>
+    {
+        var target = await context.StepAsync("reserve", (_, stop) => ReserveAsync(input.OrderId, stop), cancel);
+        await context.StepAsync("copy", (_, stop) => CopyAsync(input.OrderId, target, stop), cancel);
+        return None.Value;
+    });
+
+static Task<string> ReserveAsync(Guid orderId, CancellationToken cancel) => Task.FromResult("A-17"); // Your code.
+static Task CopyAsync(Guid orderId, string target, CancellationToken cancel) => Task.CompletedTask;
+
+public sealed record CopyOrder(Guid OrderId);
+
+public sealed class ReleaseCopy : IJobEndHandler<CopyOrder>
+{
+    public async Task EndedAsync(EndedJobContext context, CopyOrder input, CancellationToken cancel)
+    {
+        if (context.Outcome is JobEnd.Succeeded || !context.TryGetStep<string>("reserve", out var target)) return;
+        await context.StepAsync("release", (_, stop) => ReleaseAsync(target, stop), cancel);
+    }
+
+    private static Task ReleaseAsync(string target, CancellationToken cancel) => Task.CompletedTask; // Your code.
+}
+```
+
+- It is queued together with the end and runs as a job of its own, `ended:order.copy` on the staff page, with up to 10 attempts. Like every job
+  it can run again after an interruption, so put changes into steps.
+- `Outcome`, `Code` and `Reason` say how the job ended, and `TryGetStep` reads the steps that it had finished.
+- It works for the application, because the contact can have lost the access. Use `AsApplication` for Dataverse.
+- A job that goes on elsewhere, for example after a shutdown, has not ended. Inside a handler `context.StopReason` tells the difference: undo
+  something only after `JobStop.Cancelled`.
+- A failed job that staff [start again](#retry-or-submit-again) ends once more, and the code runs again.
+
+`NotifyStarter` sends the message `job.ended` to the contact who started the job, also when no page follows it. It holds the job ID, type, state,
+code, reason and record, but no input or result. One active tab gets it; pass `LiveDelivery.AllTabs` for all of them. See
+[messages to contacts](../contracts.md#live-updates).
+
 ## Waiting, files and visitors
 
 | You need | Use |

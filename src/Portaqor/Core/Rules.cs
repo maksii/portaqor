@@ -77,7 +77,7 @@ public abstract class Rule
     public static Rule Callers(params string[] names)
     {
         ArgumentNullException.ThrowIfNull(names);
-        if (names.Length == 0 || names.Any(name => !Names.IsRegistration(name) || name == Definitions.WorkNames.WebhookOriginator))
+        if (names.Length == 0 || names.Any(name => !Names.IsRegistration(name) || name is Definitions.WorkNames.WebhookOriginator or Definitions.WorkNames.EndedOriginator))
             throw new ArgumentException("Supply at least one valid incoming caller name.", nameof(names));
         return new CallersRule([.. names]);
     }

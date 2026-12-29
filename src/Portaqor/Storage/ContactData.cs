@@ -18,6 +18,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     /// <summary>A running job ends at its time limit at the latest, and the content of a file goes with the next sweep.</summary>
     private static readonly TimeSpan Longest = TimeSpan.FromHours(1);
 
+    private static readonly TimeSpan ForEnds = TimeSpan.FromMinutes(5);
+
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(1);
 
     // Running instances still store log entries that they have collected.
@@ -242,7 +244,7 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         {
             if (time.GetElapsedTime(start) > Longest)
                 throw new PortaqorException(ErrorCode.Failed, "Nothing is erased: jobs of this contact still run, or files are in use. Run the command again later.");
-            var waitsFor = await CancelJobsAsync(entry.Environment, contactId, cancelled, cancellationToken) ? "jobs that still run"
+            var waitsFor = await CancelJobsAsync(entry.Environment, contactId, cancelled, time.GetElapsedTime(start) < ForEnds, cancellationToken) ? "jobs that still run"
                 : await DeleteFilesAsync(entry.Environment, contactId, cancellationToken) ? "files that are still in use"
                 : null;
             if (waitsFor is null && isSettled && await TryEraseAsync(entry, contactId, cancellationToken)) return;
@@ -256,11 +258,14 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         [new NpgsqlParameter<string> { TypedValue = environment }, new NpgsqlParameter<Guid> { TypedValue = contactId }];
 
     /// <returns>True while a job is not finished.</returns>
-    private async Task<bool> CancelJobsAsync(string environment, Guid contactId, HashSet<Guid> cancelled, CancellationToken cancellationToken)
+    private async Task<bool> CancelJobsAsync(string environment, Guid contactId, HashSet<Guid> cancelled, bool mayWait, CancellationToken cancellationToken)
     {
+        // What works on the end of a job undoes what it had prepared, and needs its data for that. It gets five minutes.
         var unfinished = await ReadIdsAsync(
             "SELECT id FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) AND finished_at IS NULL", environment, contactId, cancellationToken);
-        foreach (var id in unfinished.Where(cancelled.Add))
+        var ends = mayWait ? await ReadIdsAsync(
+            "SELECT id FROM portaqor.job WHERE id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) AND finished_at IS NULL AND ends IS NOT NULL", environment, contactId, cancellationToken) : [];
+        foreach (var id in unfinished.Except(ends).Where(cancelled.Add))
         {
             var work = units.Begin();
             jobs.Cancel(work, id, "erase");

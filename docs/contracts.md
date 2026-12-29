@@ -830,6 +830,8 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `Attempts(count)` | Attempts before it fails. Default: 5 |
 | `TimeLimit(time)` | For each attempt. Default: one hour |
 | `AtMost(count)` | How many can run at once for one site, over all instances |
+| `OnEnded<THandler>()` or `OnEnded(handler)` | Code that runs [after every end](guides/jobs.md#clean-up-after-the-end) of the job, also when its worker is lost |
+| `NotifyStarter(delivery)` | Send the message `job.ended` to the contact who started it. Default: one active tab |
 | `DiscardData(after, afterFailure)` | Remove the input, result and messages [soon after the job ends](guides/personal-data.md#data-of-jobs): after 10 minutes, or a day if it failed. `KeepData()` is the exception when the host calls `p.DiscardResults()` |
 | `OneAtATime(key)` | [One unfinished job for each key](#one-job-at-a-time) of its input, such as `input => input.OrderId` |
 | `FromVersion(version, convert)` | Converts stored input of an older version. See [versions](#versions-of-a-job) |

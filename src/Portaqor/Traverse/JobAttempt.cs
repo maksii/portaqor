@@ -56,11 +56,30 @@ internal sealed partial class JobAttempt : IDisposable
         _leaseSince = claimedAt;
         _startedAt = services.Time.GetTimestamp();
         Lease = new JobLease(job.Id, job.Attempt, instance);
-        _run = new JobRun(services, Lease) { FileId = job.FileId };
+        _run = new JobRun(services, Lease, () => WhyStopped) { FileId = job.FileId };
         _gaveUp = new Bell(services.Time);
     }
 
     public JobLease Lease { get; }
+
+    /// <summary>For the handler: whether the job goes on.</summary>
+    private JobStop WhyStopped
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _reason switch
+                {
+                    StopReason.None => JobStop.None,
+                    StopReason.Cancelled => JobStop.Cancelled,
+                    StopReason.TimeLimit => JobStop.TimeLimit,
+                    StopReason.Denied => JobStop.AccessLost,
+                    _ => JobStop.GoesOn,
+                };
+            }
+        }
+    }
 
     private bool IsLeaseOver => _services.Time.GetElapsedTime(Volatile.Read(ref _leaseSince)) > _services.Times.StopAfter;
 
@@ -187,8 +206,8 @@ internal sealed partial class JobAttempt : IDisposable
         var registered = _job.Originator.Kind switch
         {
             OriginatorKind.Schedule => _services.Registrations.Schedules.GetValueOrDefault(name)?.Sites ?? [],
-            // Outgoing deliveries belong to Portaqor, not to an incoming caller.
-            OriginatorKind.System when _type.Kind != CallKind.Webhook => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites ?? [],
+            // Outgoing deliveries and the work after an end belong to Portaqor, not to an incoming caller.
+            OriginatorKind.System when _type.Kind is not (CallKind.Webhook or CallKind.Ended) => _services.Registrations.Callers.GetValueOrDefault(name)?.Sites ?? [],
             _ => null,
         };
         if (registered is null) return [_site];

@@ -129,6 +129,11 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public string[] SharedWith { get; set; } = [];
 
+    public EndHandler? OnEnded { get; set; }
+
+    /// <summary>From <c>NotifyStarter</c>.</summary>
+    public bool NotifiesStarter { get; set; }
+
     // Files
     public Rule? Notes { get; private set; }
 
