@@ -144,9 +144,14 @@ at most 3% duplication and at least 50% coverage.
 
 The [analysis job](../.github/workflows/sonarqube.yml) runs SonarScanner for .NET around a fresh
 solution build. The test projects and their fixture hosts count as tests. The published testing
-library counts as product code. The job imports .NET unit coverage as XML and browser client
+library counts as product code. The job imports .NET unit and test kit coverage as XML and browser client
 unit coverage as LCOV. Integration and browser journeys run separately. Fork and Dependabot
 pull requests run the checks that need no SonarQube credentials.
+
+The runner imports the Roslyn analyzers from the authenticated SonarQube plugin API.
+When upgrading the server plugins, verify the version and both archive checksums in
+[`eng/sonar-analyzers.sh`](sonar-analyzers.sh). After a scanner upgrade, check that the scanner
+uses that cache and the analysis logs show both XML reports and the LCOV report.
 
 ## A release
 

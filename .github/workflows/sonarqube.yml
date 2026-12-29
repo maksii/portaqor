@@ -50,6 +50,8 @@ jobs:
           REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           PR: ${{ github.event.pull_request.number }}
         run: |
+          export TMPDIR="$RUNNER_TEMP/sonar"
+          bash eng/sonar-analyzers.sh
           args=("/d:sonar.branch.name=$GITHUB_REF_NAME")
           if [[ -n "$PR" ]]; then
             args=("/d:sonar.pullrequest.key=$PR" "/d:sonar.pullrequest.branch=$GITHUB_HEAD_REF" "/d:sonar.pullrequest.base=$GITHUB_BASE_REF")
@@ -57,7 +59,8 @@ jobs:
           dotnet sonarscanner begin /k:portaqor "/d:sonar.host.url=${SONAR_HOST_URL:?}" "/d:sonar.token=${SONAR_TOKEN:?}" \
             "/d:sonar.scm.revision=$REVISION" "${args[@]}" /d:sonar.qualitygate.wait=true /d:sonar.qualitygate.timeout=600 \
             '/d:sonar.exclusions=**/node_modules/**,**/bin/**,**/obj/**,**/dist/**,**/.portaqor/**,**/artifacts/**,**/.sonarqube/**' \
-            /d:sonar.cs.vscoveragexml.reportsPaths=coverage/dotnet.xml /d:sonar.javascript.lcov.reportPaths=coverage/client.info
+            "/d:sonar.cs.vscoveragexml.reportsPaths=$PWD/coverage/dotnet.xml,$PWD/coverage/kit.xml" \
+            "/d:sonar.javascript.lcov.reportPaths=$PWD/coverage/client.info"
       - name: Build and collect unit coverage
         env:
           PORTAQOR_PRIVATE_NAMES: none
@@ -66,7 +69,9 @@ jobs:
           dotnet build Portaqor.slnx -c Release --no-incremental
           mkdir -p coverage
           dotnet-coverage collect -f xml -o coverage/dotnet.xml tests/Portaqor.Tests/bin/Release/net11.0/Portaqor.Tests
+          dotnet-coverage collect -f xml -o coverage/kit.xml tests/Portaqor.TestKit.Tests/bin/Release/net11.0/Portaqor.TestKit.Tests
           grep -q 'Portaqor.dll' coverage/dotnet.xml
+          grep -q 'Portaqor.Testing.dll' coverage/kit.xml
           node --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=lcov --test-reporter-destination=coverage/client.info --test 'src/client/tests/unit/*.test.ts'
           test -s coverage/dotnet.xml
