@@ -385,6 +385,12 @@ Portaqor reuses the active role IDs and names for that contact on that site. Ref
 site permissions or the contact's assignments resolves the roles again.
 Set `.MaxDecisionAge(TimeSpan.Zero)` on a registration to ask Dataverse every time.
 
+**After a schema change**, the service can keep table metadata for up to an hour. If you add a
+relationship to an existing table and immediately use it in a child permission, a running instance
+may still deny those rows. Publish the lookup, then restart the instances one at a time or allow
+the metadata to refresh. Verify the new path with a signed-in contact before routing traffic to it.
+Changing the decision age alone does not refresh the table schema.
+
 To keep the role and permission caches while asking for the record every time, set
 `Decisions:MaxRecordAge` to `00:00:00`. For one sensitive operation, job, file registration or scope, use
 `.MaxRecordAge(TimeSpan.Zero)` on that registration. A positive duration lets callers reuse a

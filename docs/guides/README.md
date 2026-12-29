@@ -16,6 +16,7 @@
 | [Permissions](permissions.md) | Restrict rows by portal permissions, a path through your tables or your own policy |
 | [Jobs](jobs.md) | Keep work running after the page closes |
 | [Live updates](live-updates.md) | Notify contacts, web roles or form viewers in every tab or [one active tab](live-updates.md#notify-one-active-tab) |
+| [SignalR](signalr.md) | Choose a self-hosted hub or Azure SignalR Service for WebSocket delivery |
 | [Active pages and forms](presence.md) | Find open forms and count distinct contacts across tabs and instances |
 | [Browser integration](browser-integration.md) | Mount a form with the classic script or the typed module for code apps |
 | [Files](files.md) | Handle attachments and imports |

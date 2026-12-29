@@ -10,6 +10,7 @@ start with a representative week of traffic. Measure peak usage as well as total
 | Instances | CPU, memory, number of instances and hours running |
 | PostgreSQL | Size, storage, backups, high availability |
 | Logs and traces | Volume and retention |
+| [SignalR](signalr.md), if enabled | Open sockets on the host and, for Azure SignalR Service, the tier, units and message volume |
 | Network | Data sent to portals and other systems |
 
 Include idle hours, backup retention and the extra [instances](operations.md#instances) needed to handle
