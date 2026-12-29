@@ -5,7 +5,7 @@ const client = createClient({
   url: process.env['FAKE_API']!,
   site: 'customers',
   clientId: 'portaqor',
-  tokenProvider: async () => process.env['FAKE_TOKEN']!,
+  tokenProvider: () => Promise.resolve(process.env['FAKE_TOKEN']!),
 });
 console.log(await client.run('x'));
 client.close();

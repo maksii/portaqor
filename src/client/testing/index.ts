@@ -296,9 +296,9 @@ export class FakePortaqor {
   }
 
   /** The `tokenProvider` for a client in Node, where no portal page exists. */
-  readonly tokenProvider = async ({ clientId }: { clientId: string }): Promise<string | null> => {
-    if (typeof this.user === 'function') throw new Error('Set user to an ID to use tokenProvider.');
-    return this.user && this.token(this.user, new URLSearchParams({ client_id: clientId }));
+  readonly tokenProvider = ({ clientId }: { clientId: string }): Promise<string | null> => {
+    if (typeof this.user === 'function') return Promise.reject(new Error('Set user to an ID to use tokenProvider.'));
+    return Promise.resolve(this.user && this.token(this.user, new URLSearchParams({ client_id: clientId })));
   };
 
   /** Lets every token that was given out end now. */
@@ -379,7 +379,7 @@ export class FakePortaqor {
   readonly #handle = async (
     request: IncomingMessage,
     response: ServerResponse,
-    serve: (call: Call, headers: Record<string, string>) => Promise<Answer | typeof stream>,
+    serve: (call: Call, headers: Record<string, string>) => Answer | Promise<Answer | typeof stream>,
   ): Promise<void> => {
     try {
       const headers: Record<string, string> = {};
@@ -433,7 +433,7 @@ export class FakePortaqor {
     };
   };
 
-  readonly #serveApi = async (call: Call, headers: Record<string, string>): Promise<Answer | typeof stream> => {
+  readonly #serveApi = (call: Call, headers: Record<string, string>): Answer | Promise<Answer | typeof stream> => {
     headers['Vary'] = 'Origin';
     if (call.headers['origin']) {
       headers['Access-Control-Allow-Origin'] = call.headers['origin'];
@@ -457,73 +457,89 @@ export class FakePortaqor {
       }
       call.contact = session.user;
     }
+    return this.#dispatch(call, token !== undefined);
+  };
+
+  #dispatch(call: Call, signedIn: boolean): Answer | Promise<Answer | typeof stream> {
     const [kind = '', name = '', action] = call.path.replace(site, '').split('/');
-    if (kind === 'operations') {
-      return Object.hasOwn(this.operations, name) ? this.operations[name]!(call) : problem(403, 'denied');
+    switch (kind) {
+      case 'operations':
+        return Object.hasOwn(this.operations, name) ? this.operations[name]!(call) : problem(403, 'denied');
+      case 'notifications':
+        if (call.method !== 'POST' || !signedIn) return problem(403, 'denied');
+        return this.onNotifications?.(call) ?? { json: { notifications: [], leaseSeconds: 30 } };
+      case 'conversation':
+        if (call.method !== 'POST' || !signedIn) return problem(403, 'denied');
+        return this.onConversation?.(call) ?? problem(403, 'denied');
+      case 'presence': return this.onPresence?.(call) ?? { status: 204 };
+      case 'events': return this.#events(call);
+      case 'jobs': return this.#job(call, name, action);
+      case 'job-starts': return call.method === 'POST' ? this.#lookup(call) : problem(403, 'denied');
+      default: return problem(403, 'denied');
     }
-    if (kind === 'notifications') {
-      if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
-      return this.onNotifications?.(call) ?? { json: { notifications: [], leaseSeconds: 30 } };
+  }
+
+  async #events(call: Call): Promise<Answer | typeof stream> {
+    const special = await this.onOpen?.(call);
+    if (special) {
+      return special;
     }
-    if (kind === 'conversation') {
-      if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
-      return this.onConversation?.(call) ?? problem(403, 'denied');
+    if (call.headers['accept']?.startsWith('application/json; presence=')) {
+      return this.onPoll(call);
     }
-    if (kind === 'presence') return this.onPresence?.(call) ?? { status: 204 };
-    if (kind === 'events') {
-      const special = await this.onOpen?.(call);
-      if (special) {
-        return special;
-      }
-      if (call.headers['accept']?.startsWith('application/json; presence=')) {
-        return this.onPoll(call);
-      }
-      return stream;
+    return stream;
+  }
+
+  async #readJob(call: Call, name: string): Promise<Answer> {
+    const special = await this.onRead?.(call);
+    if (special) {
+      return special;
     }
-    if (kind === 'jobs' && call.method === 'GET') {
-      const special = await this.onRead?.(call);
-      if (special) {
-        return special;
-      }
-      if (!name) {
-        const items = [...this.jobs].reverse().filter(([id, job]) => {
-          const owner = this.#owners.get(id);
-          return (!owner || (owner.contact === call.contact && owner.site === call.path)) && matches(job, call.query);
-        }).slice(0, 50).map(([, job]) => job);
-        return { json: { items } };
-      }
-      const job = this.jobs.get(name);
-      return job ? { json: job } : problem(403, 'denied');
+    if (!name) {
+      const items = [...this.jobs].reverse().filter(([id, job]) => {
+        const owner = this.#owners.get(id);
+        return (!owner || (owner.contact === call.contact && owner.site === call.path)) && matches(job, call.query);
+      }).slice(0, 50).map(([, job]) => job);
+      return { json: { items } };
     }
-    if (kind === 'job-starts' && call.method === 'POST') {
-      if (this.onLookup) return this.onLookup(call);
-      const id = this.#starts.get(requestKey(call, call.path.replace(/\/job-starts\/([^/]+)$/, '/jobs/$1')))?.id;
-      return id ? { json: { id } } : { status: 204 };
-    }
-    if (kind === 'jobs' && action === undefined) {
-      if (this.onStart) return this.onStart(call);
-      const key = requestKey(call);
-      const input = requestInput(call);
-      const previous = this.#starts.get(key);
-      if (previous) return previous.input === input ? { status: 202, json: { id: previous.id } } : problem(422, 'key_reused');
-      const id = randomUUID();
-      this.#starts.set(key, { id, input });
-      this.#owners.set(id, { site: call.path.slice(0, -name.length - 1), ...(call.contact && { contact: call.contact }) });
-      this.jobs.set(id, { id, type: name, state: 'queued', version: 1, can: { cancel: true } });
-      return { status: 202, json: { id } };
-    }
-    if (kind !== 'jobs') return problem(403, 'denied');
+    const job = this.jobs.get(name);
+    return job ? { json: job } : problem(403, 'denied');
+  }
+
+  #lookup(call: Call): Answer | Promise<Answer> {
+    if (this.onLookup) return this.onLookup(call);
+    const id = this.#starts.get(requestKey(call, call.path.replace(/\/job-starts\/([^/]+)$/, '/jobs/$1')))?.id;
+    return id ? { json: { id } } : { status: 204 };
+  }
+
+  #startJob(call: Call, name: string): Answer | Promise<Answer> {
+    if (this.onStart) return this.onStart(call);
+    const key = requestKey(call);
+    const input = requestInput(call);
+    const previous = this.#starts.get(key);
+    if (previous) return previous.input === input ? { status: 202, json: { id: previous.id } } : problem(422, 'key_reused');
+    const id = randomUUID();
+    this.#starts.set(key, { id, input });
+    this.#owners.set(id, { site: call.path.slice(0, -name.length - 1), ...(call.contact && { contact: call.contact }) });
+    this.jobs.set(id, { id, type: name, state: 'queued', version: 1, can: { cancel: true } });
+    return { status: 202, json: { id } };
+  }
+
+  #job(call: Call, name: string, action?: string): Answer | Promise<Answer> {
+    if (call.method === 'GET') return this.#readJob(call, name);
+    if (action === undefined) return this.#startJob(call, name);
     if (this.onAction) return this.onAction(call);
     const job = this.jobs.get(name);
     if (action === 'cancel' && job && unfinished(job['state']) && (job['can'] as { cancel?: boolean })?.cancel === false) {
       return problem(409, 'conflict', { reason: 'too_late' });
     }
     return { status: 202, json: {} };
-  };
+  }
 }
 
 function frame(event: string, data: unknown, id?: string): string {
-  return `${id === undefined ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const prefix = id === undefined ? '' : `id: ${id}\n`;
+  return `${prefix}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
 function unfinished(state: unknown): boolean {
