@@ -81,6 +81,9 @@ internal sealed class JobsFactory(
             if (call.IsPublic && job.Public is null) throw new PortaqorException(ErrorCode.Denied, $"{job.Label} is not public.");
             var decision = await modules.Access.DecideAsync(AccessRequest.For(call, job, input), cancellationToken);
             if (!decision.IsAllowed) throw new PortaqorException(ErrorCode.Denied, $"{job.Label}: {decision.Reason}");
+            var single = job.SingleKeyOf(input) is { } key ? $"{job.Name}/{Convert.ToHexStringLower(key)}" : null;
+            // Nobody else sees it before the commit. Asked before the limit, which counts it already.
+            if (single is not null && call.CurrentWork is { } current && _single.TryGetValue(single, out var started) && started.Work == current) return started.Id;
             while (true)
             {
                 if (await FindExistingAsync(job, input, cancellationToken) is { } existing) return existing;
@@ -91,6 +94,12 @@ internal sealed class JobsFactory(
                 catch (PortaqorException exception) when (DatabaseErrors.IsSecondJob(exception))
                 {
                     // Only a start that is stored at once gets here. Another one was faster, and the next question finds it.
+                }
+                catch (PortaqorException exception) when (single is not null && exception.Code is ErrorCode.Limited)
+                {
+                    // The faster one can also be the last job that the limit allows.
+                    if (await FindExistingAsync(job, input, cancellationToken) is { } faster) return faster;
+                    throw;
                 }
             }
         }

@@ -113,6 +113,7 @@ public sealed class StaffSessionTests(PostgresFixture postgres)
             Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
         }
 
+        Assert.Equal((HttpStatusCode.BadRequest, "Use at most 200 characters."), await browser.PostAsync(address, new { state = "queued", attempt = 0, reason = new string('x', 201) }));
         Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync(address, new { state = "queued", attempt = 0, reason = "INC-42 <b>x</b> password=hidden-value" })).Status);
         var text = (await browser.OpenAsync("/admin/audit?operation=staff%20job.cancel")).Text;
         Assert.Contains("Reason: INC-42 &lt;b&gt;x&lt;/b&gt; password=[removed]", text, StringComparison.Ordinal);

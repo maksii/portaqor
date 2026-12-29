@@ -91,6 +91,6 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "The evaluator {Evaluator} counts as refused: {Reason}")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "The evaluator {Evaluator} allows nothing: {Reason}")]
     private static partial void LogFailed(ILogger logger, string evaluator, string reason);
 }

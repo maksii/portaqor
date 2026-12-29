@@ -39,6 +39,12 @@ public sealed class RedactorTests
     public void What_looks_like_a_secret_is_removed(string text, string expected) => Assert.Equal(expected, Plain.Redact(text));
 
     [Theory]
+    [InlineData("Copying from https://svc:InventedPw@files.example.test/a", "Copying from https://[removed]@files.example.test/a")]
+    [InlineData("Tell ada@example.test about https://files.example.test/a", "Tell ada@example.test about https://files.example.test/a")]
+    [InlineData("a\u202Eb", "a\uFFFDb")]
+    public void What_staff_read_shows_no_password_of_an_address(string text, string shown) => Assert.Equal(shown, Redactor.Show(text));
+
+    [Theory]
     [InlineData("""{"password":"abc\"hidden"}""")]
     [InlineData("""{"error":"{\"clientSecret\":\"hidden\"}"}""")]
     [InlineData("""{"error":"{\u0022api_key\u0022:\u0022hidden\u0022}"}""")]

@@ -680,6 +680,86 @@ public sealed class ServiceClientTests : IAsyncLifetime
         Assert.False(call.Effects.Possible);
     }
 
+    [Theory]
+    [InlineData("start-copy?id=1", false, true)]
+    // The server may take these for the same path.
+    [InlineData("Start%2Dcopy/?id=1", false, true)]
+    [InlineData("orders", true, true)]
+    [InlineData("start-copying", false, false)]
+    [InlineData("orders", false, false)]
+    public async Task A_GET_that_changes_something_is_sent_once(string address, bool isMarked, bool changes)
+    {
+        foreach (var method in new[] { HttpMethod.Get, HttpMethod.Head })
+        {
+            foreach (var failure in new[] { Reply.Status(500), Reply.Busy(503, 0), Reply.Drop(), Reply.After(TimeSpan.FromMinutes(1)) })
+            {
+                var host = Changing("1");
+                var call = host.Call();
+                // The connection is used again. When it is lost then, .NET itself sends a request without a body a second time.
+                (await host.Client(call).GetAsync("first", Token)).Dispose();
+                var before = _service.Requests.Count;
+                _service.Script.Next(failure);
+                using var request = Request(method);
+
+                var error = await Record.ExceptionAsync(async () => (await host.Client(call).SendAsync(request, Token)).Dispose());
+
+                Assert.True(error is null or PortaqorException { Code: ErrorCode.Unavailable }, error?.ToString());
+                Assert.Equal(changes ? 1 : 2, _service.Requests.Count - before);
+                Assert.Equal(changes, call.Effects.Possible);
+                _service.Script.Clear();
+            }
+        }
+
+        // Nothing is sent in a read-only operation.
+        var count = _service.Requests.Count;
+        using var refused = Request(HttpMethod.Get);
+        var reading = Changing("30").Client(Changing("30").Call(readOnly: true));
+        if (changes) await Assert.ThrowsAsync<InvalidOperationException>(() => reading.SendAsync(refused, Token));
+        else (await reading.SendAsync(refused, Token)).Dispose();
+        Assert.Equal(changes ? 0 : 1, _service.Requests.Count - count);
+
+        HttpRequestMessage Request(HttpMethod method)
+        {
+            var request = new HttpRequestMessage(method, address);
+            return isMarked ? request.HasEffect() : request;
+        }
+
+        OutboundHost Changing(string seconds)
+        {
+            var host = new OutboundHost(_service.Url, register: p => p.Service("erp").Changes("start-copy"), settings: ("Timeout", $"00:00:{seconds}"));
+            _used.Add(host);
+            return host;
+        }
+    }
+
+    [Fact]
+    public async Task A_marked_GET_with_a_key_is_repeated_as_a_POST_is()
+    {
+        _service.Script.Next(Reply.Status(502));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "start-copy").HasEffect();
+        request.Headers.Add("Idempotency-Key", "step-1");
+
+        using var response = await Host().Client().SendAsync(request, Token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("DELETE")]
+    public async Task A_write_without_a_body_is_not_sent_again_on_a_new_connection(string method)
+    {
+        var client = Host().Client();
+        (await client.GetAsync("first", Token)).Dispose();
+        _service.Script.Next(Reply.Drop());
+        using var request = new HttpRequestMessage(new HttpMethod(method), "orders/1");
+
+        await FailsAsync(ErrorCode.Unavailable, () => client.SendAsync(request, Token));
+
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
     [Fact]
     public async Task Nothing_leaves_through_a_closed_gate()
     {

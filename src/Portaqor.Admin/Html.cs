@@ -49,7 +49,7 @@ internal readonly struct Html
         public void AppendFormatted(string? text)
         {
             // Whatever a job, a file name or another system wrote: it must not turn the text around it.
-            if (!string.IsNullOrEmpty(text)) _text.Append(Encoder.Encode(Redactor.Clean(text)));
+            if (!string.IsNullOrEmpty(text)) _text.Append(Encoder.Encode(Redactor.Show(text)));
         }
 
         public void AppendFormatted(long number) => _text.Append(number.ToString("N0", CultureInfo.InvariantCulture));

@@ -29,12 +29,18 @@ internal sealed record InstanceReport(LiveUsage? Live = null, IReadOnlyList<Site
     /// <summary>False for a version that does not report. Its numbers are missing, and that is no fault.</summary>
     public bool IsKnown { get; init; } = true;
 
+    /// <summary>JSON can leave out what the types promise. One such row must not take the overview away from everybody.</summary>
+    private bool IsWhole => Live is not { Sites: null } && Live?.Sites.Any(site => site is null) is not true
+        && Requests?.Any(site => site is not { Environment: not null, Site: not null, Minutes: not null } || site.Minutes.Any(minute => minute is null)) is not true
+        && Services?.Any(service => service is not { Name: not null }) is not true;
+
     public static InstanceReport Of(AdminRow row)
     {
         if (row.Json("activity") is not { ValueKind: JsonValueKind.Object } json || !json.TryGetProperty("requests", out _)) return new InstanceReport { IsKnown = false };
         try
         {
-            return json.Deserialize<InstanceReport>(JsonSerializerOptions.Web)!;
+            var report = json.Deserialize<InstanceReport>(JsonSerializerOptions.Web)!;
+            return report.IsWhole ? report : new InstanceReport { IsKnown = false };
         }
         catch (JsonException)
         {

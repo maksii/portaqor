@@ -71,6 +71,18 @@ public sealed class RequestJournalTests : IDisposable
     }
 
     [Fact]
+    public void Every_record_that_a_page_loses_is_told_once_a_minute()
+    {
+        var call = Create();
+        var (first, second) = (new RowReference("smp_order", Guid.NewGuid()), new RowReference("smp_order", Guid.NewGuid()));
+        for (var round = 0; round < 2; round++)
+            foreach (var record in new[] { first, second }) _journal.StreamLost(call, ErrorCode.Denied, record, "The scope 'order' ended on an open page: No row with this ID fits the rules.");
+
+        Assert.Equal([first, second], new[] { Problem(), Problem() }.Select(problem => problem.Record!.Value));
+        Assert.False(_queue.Problems.TryRead(out _));
+    }
+
+    [Fact]
     public void What_waits_to_be_stored_does_not_keep_the_input_of_its_call()
     {
         // 10,000 entries can wait while PostgreSQL is away, and the input of each call can have megabytes.
@@ -436,11 +448,11 @@ public sealed class RequestJournalTests : IDisposable
 
         public Task ReportAsync(JobProgress progress, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+        public Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
 
-        public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+        public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
 
-        public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task DelayAsync(TimeSpan delay, string? key, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures) => throw new NotSupportedException();
     }

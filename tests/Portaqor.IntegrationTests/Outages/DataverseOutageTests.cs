@@ -135,7 +135,7 @@ public sealed class DataverseOutageTests(PostgresFixture postgres)
             // A create may have arrived when its answer did not, so the page is not told to send it again. 429 says that nothing happened.
             Assert.Equal("503 unavailable", write.Outcome);
             if (how == "throttling") Assert.NotNull(write.RetryAfter);
-            // A custom rule that waits for Dataverse longer than its own 5 seconds counts as refused.
+            // A custom rule that waits for Dataverse longer than its own 5 seconds allows nothing.
             Assert.Contains(status.Outcome, how is "throttling" or "too slow" ? ["503 unavailable", "403 denied"] : (string[])["503 unavailable"]);
             // Throttling is an answer: Dataverse is there.
             Assert.Equal(how == "throttling" ? 200 : 503, health.Status);

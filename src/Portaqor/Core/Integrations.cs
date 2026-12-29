@@ -334,6 +334,43 @@ public sealed class ServiceBuilder
         _owner.Questions.Add((_name, paths));
         return this;
     }
+
+    /// <summary>
+    /// Paths where every request changes something, also GET and HEAD, as some old services do. Such a request counts as a write, like POST: it is
+    /// sent once unless it has an <c>Idempotency-Key</c>, and a read-only operation cannot send it.
+    /// </summary>
+    /// <param name="paths">
+    /// Relative to the registered address, such as <c>start-copy</c>, without a query string. It counts with every query string, in any case and
+    /// with or without a slash at the end.
+    /// </param>
+    /// <seealso cref="ServiceRequests.HasEffect"/>
+    public ServiceBuilder Changes(params string[] paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        _owner.ChangingPaths.Add((_name, paths));
+        return this;
+    }
+}
+
+/// <summary>What Portaqor cannot see in a request to a service.</summary>
+public static class ServiceRequests
+{
+    private static readonly HttpRequestOptionsKey<bool> Effect = new("Portaqor.HasEffect");
+
+    /// <summary>
+    /// This request changes something at the service, although it is GET or HEAD. It then counts as a write, like POST: it is sent once unless it
+    /// has an <c>Idempotency-Key</c>, a lost answer ends in <see cref="ErrorCode.OutcomeUnknown"/>, and a read-only operation cannot send it.
+    /// </summary>
+    /// <returns>The same request.</returns>
+    /// <seealso cref="ServiceBuilder.Changes"/>
+    public static HttpRequestMessage HasEffect(this HttpRequestMessage request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        request.Options.Set(Effect, true);
+        return request;
+    }
+
+    internal static bool IsMarked(HttpRequestMessage request) => request.Options.TryGetValue(Effect, out var marked) && marked;
 }
 
 /// <summary>How Portaqor signs in to an outside service. Secrets are read from <c>Portaqor:Services:{name}</c>.</summary>

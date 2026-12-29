@@ -23,6 +23,9 @@ public sealed class InstanceTests(PostgresFixture postgres)
         var instance = first.Services.GetRequiredService<IInstance>();
         await Eventually.TrueAsync(async () => await test.ScalarAsync("SELECT health ->> 'postgresql' FROM portaqor.instance WHERE id = $1", Uuid(instance.Id)) is not null);
         Assert.Equal(3, instance.LivingSlots);
+        // Here the test program is the host.
+        Assert.Equal(ProductVersion.Host, await test.ScalarAsync("SELECT host_version FROM portaqor.instance WHERE id = $1", Uuid(instance.Id)));
+        Assert.NotNull(ProductVersion.Host);
 
         await using (var second = await first.StartAnotherAsync())
         {

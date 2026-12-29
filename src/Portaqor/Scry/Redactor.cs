@@ -109,6 +109,12 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
         return new string(clean);
     }
 
+    /// <summary>
+    /// For a text of the database that staff read. The application wrote some of them itself, such as the step of a job, and some were stored by a version
+    /// that let the password of an address through.
+    /// </summary>
+    public static string Show(string text) => Clean(text.Contains('@') ? UserInfo.Replace(text, "${scheme}" + Removed + "@") : text);
+
     private static int FindUnwanted(string text, int start)
     {
         for (var i = start; i < text.Length; i++)

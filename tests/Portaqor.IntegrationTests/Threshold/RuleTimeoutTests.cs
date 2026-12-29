@@ -64,8 +64,15 @@ public sealed class RuleTimeoutTests(PostgresFixture postgres)
         rule.Gives(AccessAnswer.Allow());
         await stream.UntilAsync("changed");
 
-        rule.Gives(AccessAnswer.Deny("closed"));
+        // The answer counts at once. Why it was given is asked after that, and may take its time.
+        var asked = 0;
+        rule.Answer = async (_, _) =>
+        {
+            if (Interlocked.Increment(ref asked) == 2) await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None);
+            return AccessAnswer.Deny("closed");
+        };
         await stream.UntilAsync("end");
+        Assert.InRange(Volatile.Read(ref asked), 1, 2);
 
         // Whoever asks "why did it disappear?" gets an answer: once that nobody could tell for a while, and once why it ended.
         await using var source = NpgsqlDataSource.Create(product.Database);
@@ -81,11 +88,51 @@ public sealed class RuleTimeoutTests(PostgresFixture postgres)
                 found.Add((reader.GetString(0), reader.GetInt16(1), reader.GetString(2), reader.GetString(3)));
             }
 
-            Assert.Contains(found, problem => problem is { Code: "denied", Status: 403 } && problem.Reason.StartsWith("The scope 'order' ended on an open page: ", StringComparison.Ordinal)
-                && problem.Reason.Contains("closed", StringComparison.Ordinal));
+            Assert.Contains(found, problem => problem is { Code: "denied", Status: 403 } && problem.Reason.StartsWith("The scope 'order' ended on an open page: ", StringComparison.Ordinal));
             Assert.Contains(found, problem => problem is { Code: "unavailable", Status: 503 } && problem.Reason.StartsWith("The scope 'order' is on hold on an open page: ", StringComparison.Ordinal));
             // Twenty times faster, so several minutes can have passed. Each has one at most.
             Assert.InRange(found.Count, 2, 6);
+        });
+    }
+
+    [Fact]
+    public async Task A_job_whose_rule_runs_out_of_time_is_tried_again_and_a_refused_one_is_denied()
+    {
+        var rule = new Evaluator();
+        rule.Gives(AccessAnswer.Allow());
+        await using var product = await StartAsync(rule, TimeProvider.System, "00:00:01");
+        await using var source = NpgsqlDataSource.Create(product.Database);
+        var call = EchoWorld.Call(product, new Originator(OriginatorKind.Contact, Ada), "customers");
+
+        var job = await BeginAsync(() => throw new TimeoutException());
+        await Eventually.PassesAsync(async () => Assert.Contains("given_back", await KindsAsync(job), StringComparison.Ordinal));
+        rule.Gives(AccessAnswer.Allow());
+        await EndsAsync(job, "succeeded");
+
+        await EndsAsync(await BeginAsync(() => AccessAnswer.Deny("closed")), "denied");
+
+        // The start asks the rule too, and has to be allowed.
+        Task<Guid> BeginAsync(Func<AccessAnswer> later)
+        {
+            var asked = 0;
+            rule.Answer = (_, _) => Task.FromResult(Interlocked.Increment(ref asked) == 1 ? AccessAnswer.Allow() : later());
+            return call.Jobs.StartAsync("order.copy", new CaseInput(Guid.CreateVersion7()), Token);
+        }
+
+        async Task<string> KindsAsync(Guid id)
+        {
+            await using var command = source.CreateCommand("SELECT coalesce(string_agg(kind, ' ' ORDER BY seq), '') FROM portaqor.job_timeline WHERE job_id = $1");
+            command.Parameters.AddWithValue(id);
+            return (string)(await command.ExecuteScalarAsync(Token))!;
+        }
+
+        Task EndsAsync(Guid id, string state) => Eventually.PassesAsync(async () =>
+        {
+            // Not after the ten seconds of the first repetition.
+            await using var command = source.CreateCommand("UPDATE portaqor.job SET run_after = now() - interval '5 seconds' WHERE id = $1 AND state = 'queued'");
+            command.Parameters.AddWithValue(id);
+            await command.ExecuteNonQueryAsync(Token);
+            Assert.EndsWith(state, await KindsAsync(id), StringComparison.Ordinal);
         });
     }
 
@@ -95,6 +142,7 @@ public sealed class RuleTimeoutTests(PostgresFixture postgres)
         {
             var both = Rule.All(Rule.SignedIn(), Rule.Custom<Evaluator>());
             p.Operation<CaseInput, Found>("order.show").WithoutRecord("Invented for tests.").Allow(both).ReadOnly().Handle((_, _, _) => Task.FromResult(new Found(1)));
+            p.Job<CaseInput, None>("order.copy").WithoutRecord("Invented for tests.").Allow(Rule.Custom<Evaluator>()).Handle((_, _, _) => Task.FromResult(None.Value));
             p.Scope("order").WithoutRecord("Invented for tests.").Allow(both);
         },
         new ProductOptions

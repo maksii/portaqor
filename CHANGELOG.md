@@ -18,18 +18,20 @@
 - Get the progress data of a running job with the live update, without another request. Data above 1 KB is left out
   and marked with [`dataOmitted`](docs/contracts.md#live-updates).
 - Ask a service by POST in a read-only operation. Mark the path with [`p.Service("name").Asks("path")`](docs/contracts.md#questions-by-post).
+- Send a GET that starts work in an old service only once. Name its path with `p.Service("name").Changes("path")` or mark
+  the request with [`HasEffect()`](docs/contracts.md#changes-by-get).
 - Run [one job at a time](docs/guides/jobs.md#run-one-job-at-a-time) for each record or other key with
   `.OneAtATime(input => input.OrderId)`, on all instances and for every way a job starts. A second start gets the running job when its
   caller may watch it, and `job.existing` tells the page.
 - Let a job [go on without an answer](docs/contracts.md#waiting-for-input) with `TryWaitForAsync`, which returns null at the
   deadline, or continue later with `DelayAsync`. Neither holds a worker or repeats finished steps.
+- Give a wait a [key](docs/contracts.md#waiting-for-input) when a job can skip an earlier one, so it never takes the old answer.
 - Test access evaluators and row mappings [without a host](docs/contracts.md#test-an-evaluator).
   `AccessAnswer` shows its `Kind`, `RecordIds` and `Reason`, and `Row.Create` builds a row. Tests can also create
   a `PortalIdentity` and read the recipients of a `LiveAudience`.
 - See the whole service on the [staff dashboard](docs/guides/operations.md#read-the-dashboard): contacts, streams and
   requests of all instances, the share of each, lost instances by name, the version of your application, and failing named services.
-- Find work by site, record, time, staff member or delivery state, and leave out expected refusals. Each filter uses an
-  index. Pages say when a list is cut, show failed items of a job, and mark missed schedules and expired worker leases.
+- Find work by site, record, time, staff member or delivery state, and leave out expected refusals. Pages say when a list is cut, show failed items of a job, and mark missed schedules and expired worker leases.
 - Learn from the reference why a call was refused: the message of a refused field, the part of a combined rule that refused,
   and why an open page lost a live scope.
 - [Export](docs/guides/operations.md#export-a-list) the filtered audit and problems as CSV or JSON.
@@ -43,12 +45,16 @@
 
 - A custom rule that runs out of time no longer counts as a refusal. The page gets 503 instead of 403, an open scope waits
   for the next check, and a job attempt is repeated.
+- Reading, following, cancelling and answering a job respect its `MaxDecisionAge`. Before, only the running job did, so a removed
+  role could count for up to a minute more.
 - A staff member whose role was removed can no longer change anything. Before, that took up to five minutes.
 - While the service is paused, staff actions say that the queued job is held.
 - Staff sign-in works while startup checks are still reading permissions. Sign-ins and refusals are in the audit.
-- The staff page masks passwords in URLs, replaces characters that change the direction of text, no longer names environments before
+- The staff page and its exports mask passwords in URLs, replaces characters that change the direction of text, no longer names environments before
   sign-in, and tells the two hours apart when clocks go back.
 - The audit no longer shows **Succeeded** for a job that has only started.
+- A write to a service without a body, such as a POST or DELETE, is no longer sent again by .NET when the service closes a
+  reused connection without an answer. It now always has `Content-Length: 0`.
 - `FetchQuery.Parse` accepts [`intersect`](docs/contracts.md#lists) on a `link-entity`, as Dataverse tools write it for a
   many-to-many relationship.
 - Startup checks no longer ask Dataverse about every table that has a table permission. A host that only reads
@@ -72,9 +78,10 @@
   The container then stays unhealthy, and the proxy of the single-host Compose setup waits for it.
   See [how to find the reason](docs/guides/operations.md#health).
 - An alert on `/health/dependencies` can now fire during a start. Never use this address for restarts or traffic.
-- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 00NN](docs/guides/upgrade.md#check-compatibility).
+- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0025](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
 - Staff sessions now end after one hour without an action. Set `Admin:IdleTimeout` to keep them longer.
+- The messages of refused fields now reach staff and the host log. Check that your messages do not repeat what somebody entered.
 - Staff changes need an answer of Dataverse at that moment. While Dataverse is down nobody can change anything.
 - Update every host before you register a scope with `announceChanges`. Older browser clients ignore the new event.
 - Update every host before you rely on `OneAtATime`. Jobs that an older host stores are not limited.

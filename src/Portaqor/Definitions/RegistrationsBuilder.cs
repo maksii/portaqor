@@ -85,6 +85,8 @@ internal sealed partial class RegistrationsBuilder
         Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
         foreach (var name in _registered.Questions.Select(question => question.Service).Except(_registered.OutsideServices.Select(service => service.Name)))
             _problems.Add($"service {name}: Asks names a service that is not registered.");
+        foreach (var name in _registered.ChangingPaths.Select(change => change.Service).Except(_registered.OutsideServices.Select(service => service.Name)))
+            _problems.Add($"service {name}: Changes names a service that is not registered.");
         var callers = Collect(_registered.Callers, caller => Caller(caller, jobs), caller => caller.Name, "caller");
         Unregistered("Callers", _settings.Callers.Keys, _registered.Callers.Select(caller => caller.Name));
         var webhooks = Collect(_registered.Webhooks, webhook => Webhook(webhook.Type, webhook.Payload), webhook => webhook.Type, "webhook");
@@ -584,7 +586,20 @@ internal sealed partial class RegistrationsBuilder
             }
         }
 
-        return new ServiceDefinition(name, signIn, settings, questions.ToFrozenSet(StringComparer.Ordinal));
+        var changes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (_, paths) in _registered.ChangingPaths.Where(change => change.Service == name))
+        {
+            if (paths.Length == 0) _problems.Add($"{label}: Changes needs at least one path.");
+            foreach (var path in paths)
+            {
+                if (path?.Contains('?') is not true && ServiceTarget.Question(settings.Url, path) is { } change) changes.Add(ServiceTarget.Change(change));
+                else _problems.Add($"{label}: Changes cannot use '{path}'. Write one path below the registered address, such as 'start-copy', without a leading '/', '..', placeholders or a query string and with special characters escaped.");
+            }
+        }
+
+        foreach (var both in questions.Where(question => changes.Contains(ServiceTarget.Change(question.Split('?')[0]))))
+            _problems.Add($"{label}: '{both}' is in Asks and in Changes.");
+        return new ServiceDefinition(name, signIn, settings, questions.ToFrozenSet(StringComparer.Ordinal), changes.ToFrozenSet(StringComparer.Ordinal));
 
         void Missing(string key) => _problems.Add($"{settings.Path}:{key} is required for the sign-in of the {label}.");
     }

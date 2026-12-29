@@ -100,7 +100,7 @@ internal sealed class DashboardData(
             Shares = reports.Where(entry => entry.Value.IsKnown).ToDictionary(entry => entry.Key, entry => Share(entry.Value)),
             Reporting = live.Count,
             RefusalGroups = groups.Count,
-            Services = [.. registrations.Services.Keys.Order(StringComparer.Ordinal).Select(name => Service(name, reports.Values, at))],
+            Services = [.. registrations.Services.Keys.Order(StringComparer.Ordinal).Select(name => Service(name, reports.Values, living, at))],
         };
         return snapshot with { Signals = DashboardSignal.Find(snapshot, engine.Lease) };
 
@@ -115,15 +115,15 @@ internal sealed class DashboardData(
             (environment is null || row.Text("environment") == environment) && (site is null || row.Text("site") == site);
     }
 
-    private static ServiceState Service(string name, IEnumerable<InstanceReport> reports, DateTimeOffset at)
+    private static ServiceState Service(string name, IEnumerable<InstanceReport> reports, IEnumerable<InstanceReport> living, DateTimeOffset at)
     {
         // The report of an instance that is gone keeps its numbers, so an old one is left out.
         var found = reports.SelectMany(report => report.Services ?? []).Where(report => report.Name == name && Latest(report) > at - TimeSpan.FromMinutes(15)).ToList();
         var calls = found.Sum(report => report.Calls);
         return new ServiceState(
             name, calls, found.Sum(report => report.Failures), calls == 0 ? null : (double)found.Sum(report => report.ElapsedMs) / calls, found.Max(report => report.LastFailure),
-            // One instance can lose its way to a service that all others reach.
-            found.Any(report => report.LastFailure > at - TimeSpan.FromMinutes(5) && !(report.LastSuccess > report.LastFailure)));
+            // One instance can lose its way to a service that all others reach. When it has stopped, nobody has this problem any more.
+            living.SelectMany(report => report.Services ?? []).Any(report => report.Name == name && report.LastFailure > at - TimeSpan.FromMinutes(5) && !(report.LastSuccess > report.LastFailure)));
 
         static DateTimeOffset? Latest(ServiceReport report) => report.LastFailure > report.LastSuccess || report.LastSuccess is null ? report.LastFailure : report.LastSuccess;
     }

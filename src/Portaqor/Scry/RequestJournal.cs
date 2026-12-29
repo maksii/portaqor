@@ -65,7 +65,9 @@ internal sealed partial class RequestJournal(
         try
         {
             var isRefused = code is ErrorCode.Denied;
-            if (!(isRefused ? _ended : _held).IsFirst($"{call.Site.Environment.Name}/{call.Site.Name} {OriginatorText.Of(call)}")) return;
+            // Each lost scope or job is told. Staff look for the record, and several can have the same reason.
+            var who = $"{call.Site.Environment.Name}/{call.Site.Name} {OriginatorText.Of(call)}";
+            if (!(isRefused ? _ended.IsFirst($"{who} {record} {reason}") : _held.IsFirst(who))) return;
             foreach (var entry in call.LogScope.Release()) queue.Add(entry);
             queue.Add(Problem(call, CallParts.Of(call), (short)(isRefused ? 403 : 503), ErrorCodes.Text(code), null) with { Record = record, Reason = Line(reason) });
         }

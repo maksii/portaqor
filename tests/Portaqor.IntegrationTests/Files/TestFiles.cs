@@ -141,11 +141,11 @@ internal sealed class TestFiles : IAsyncDisposable
 
         public Task ReportAsync(JobProgress progress, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+        public Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
 
-        public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
+        public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class => throw new NotSupportedException();
 
-        public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task DelayAsync(TimeSpan delay, string? key, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures) => throw new NotSupportedException();
     }

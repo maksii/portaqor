@@ -405,7 +405,7 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         return this;
     }
 
-    /// <summary>An input the job can wait for with <see cref="JobContext.WaitForAsync"/> or <see cref="JobContext.TryWaitForAsync"/>.</summary>
+    /// <summary>An input the job can wait for with <see cref="JobContext.WaitForAsync{TValue}(string, TimeSpan, CancellationToken)"/> or <see cref="JobContext.TryWaitForAsync{TValue}(string, TimeSpan, CancellationToken)"/>.</summary>
     /// <param name="name">Name of the input.</param>
     /// <param name="rule">Who may send it. Default <see cref="Rule.Owner"/>. A row rule is checked with the job's own privilege.</param>
     public JobBuilder<TContext, TInput, TResult> Input<TValue>(string name, Rule? rule = null) where TValue : class

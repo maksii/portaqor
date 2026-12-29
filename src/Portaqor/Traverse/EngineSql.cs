@@ -284,7 +284,8 @@ internal static class EngineSql
 
     /// <summary>
     /// Jobs that go on without the input that did not come in time. $1 paused. Returns them. The stored answer "nobody" makes every later attempt take
-    /// the same way. A job keeps its place at the front of the queue, as with an input.
+    /// the same way. A job keeps its place at the front of the queue, as with an input. A host before 1.1.2 leaves the name of an older wait at a new one.
+    /// That wait has its answer, and one such job must not stop all others.
     /// </summary>
     public const string ContinueWaits = $"""
         WITH late AS (
@@ -300,6 +301,7 @@ internal static class EngineSql
          RETURNING t.id, environment, site, contact_id, state, percent, step, progress, revision, attempt, waited, wait
         ), nobody AS (
             INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT id, waited, 'null', 'deadline', wait FROM j
+                ON CONFLICT DO NOTHING
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail) SELECT id, 'no_input', attempt, jsonb_build_object('input', waited) FROM j
         ), told AS (

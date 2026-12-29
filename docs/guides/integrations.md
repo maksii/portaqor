@@ -72,6 +72,7 @@ client credentials, managed identity or a custom .NET handler, choose the matchi
 In the operation, choose a fixed relative path or build one from validated values. Never forward an
 arbitrary browser URL, headers or Dataverse query. Map the service response to a result type you own.
 Use `ReadOnly()` for reads. If the service takes its question by POST, [mark that path](../contracts.md#questions-by-post).
+If an old service starts work on GET, [mark that too](../contracts.md#changes-by-get), or a retry starts it again.
 For a change, plan for [retries](../contracts.md#repeated-requests)
 and make sure the receiving system recognizes duplicate writes.
 

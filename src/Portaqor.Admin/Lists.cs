@@ -160,6 +160,15 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
     /// <summary>The query with the filters, for an address that uses the same ones. Empty without any.</summary>
     public string Query(params (string Name, string? Value)[] more) => Parts.Link("", [.. _used.Select(pair => (pair.Key, pair.Value)), .. more]);
 
+    /// <summary>
+    /// The filters for the audit. The ID of a contact or of a record, which can be one, belongs into a column of its own so that an erasure finds it.
+    /// </summary>
+    public string Describe() => string.Join('&', _used.Where(pair => pair.Value is not null).Select(pair => pair.Key switch
+    {
+        "contact" or "record" => $"{pair.Key}=one {pair.Key}",
+        _ => $"{pair.Key}={pair.Value}",
+    })) is { Length: > 0 } filters ? filters : "none";
+
     /// <summary>A parameter that is not one of the filters. To ignore it could show too much.</summary>
     public string? Unknown(IEnumerable<string> names) => names.FirstOrDefault(name => !_used.ContainsKey(name));
 

@@ -272,7 +272,7 @@ public sealed class PortaqorException : Exception
     /// Refuses the input as <see cref="ErrorCode.Invalid"/> because of one field.
     /// </summary>
     /// <param name="field">Name of the field as the page sends it.</param>
-    /// <param name="message">Shown on the page.</param>
+    /// <param name="message">Shown on the page and to staff, and written to the log. Do not repeat the value in it.</param>
     public static PortaqorException InvalidField(string field, string message)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(field);
@@ -285,6 +285,7 @@ public sealed class PortaqorException : Exception
     /// </summary>
     /// <param name="fields">
     /// The messages for the page by the name of the field as the page sends it. At least one field, and at least one message for each.
+    /// Staff and the log get them too, so do not repeat the values in them.
     /// </param>
     public static PortaqorException InvalidFields(IReadOnlyDictionary<string, string[]> fields)
     {

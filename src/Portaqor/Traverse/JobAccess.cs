@@ -164,7 +164,7 @@ internal sealed partial class JobAccess(
     /// <summary>One question about one or several jobs. The same part of it is asked once.</summary>
     private sealed class Question(JobAccess owner, CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
     {
-        private readonly ConcurrentDictionary<(string Label, SiteRuntime Site, Guid? Record, bool IsOwner), Lazy<Task<bool>>> _answers = new();
+        private readonly ConcurrentDictionary<(string Label, SiteRuntime Site, Guid? Record, bool IsOwner, TimeSpan MaxAge), Lazy<Task<bool>>> _answers = new();
 
         public async Task<ScopeAnswer> AnswerAsync(StoredJob job, SiteRuntime site, JobDefinition definition)
         {
@@ -194,8 +194,8 @@ internal sealed partial class JobAccess(
             // Watching a job that reads a list or creates rows is no question about these rows.
             var asked = rules.Target is TargetKind.List or TargetKind.Create ? rules with { Target = TargetKind.None, Table = null, Named = Privilege.None } : rules;
             // An evaluator of the consumer sees the input of the job, as it sees the input of an operation.
-            if (!asked.Rule.Contains<CustomRule>()) return await DecideAsync(asked, job, site, isOwner, null);
-            return await ReadInputAsync(job, definition) is { } input && await DecideAsync(asked, job, site, isOwner, input);
+            if (!asked.Rule.Contains<CustomRule>()) return await DecideAsync(asked, job, site, definition, isOwner, null);
+            return await ReadInputAsync(job, definition) is { } input && await DecideAsync(asked, job, site, definition, isOwner, input);
         }
 
         private async Task<bool> IsOwnerAsync(StoredJob job, SiteRuntime site, JobDefinition definition)
@@ -203,11 +203,11 @@ internal sealed partial class JobAccess(
             if (call.IsPublic) return true;
             if (call.Originator.ContactId is not { } contact || job.Originator.ContactId != contact) return false;
             var rules = owner._ownerRules[definition.Name];
-            if (!NeedInput(rules)) return await DecideAsync(rules, job, site, false, null);
-            return await ReadInputAsync(job, definition) is { } input && await DecideAsync(rules, job, site, false, input);
+            if (!NeedInput(rules)) return await DecideAsync(rules, job, site, definition, false, null);
+            return await ReadInputAsync(job, definition) is { } input && await DecideAsync(rules, job, site, definition, false, input);
         }
 
-        private Task<bool> DecideAsync(DataRules rules, StoredJob job, SiteRuntime site, bool isOwner, object? input)
+        private Task<bool> DecideAsync(DataRules rules, StoredJob job, SiteRuntime site, JobDefinition definition, bool isOwner, object? input)
         {
             // Nothing says which row it was.
             if (rules.Target is TargetKind.Record && job.Record is null) return Task.FromResult(false);
@@ -218,9 +218,10 @@ internal sealed partial class JobAccess(
                 RecordId = rules.Target is TargetKind.Record ? job.Record!.Value.Id : null,
                 Input = input,
                 IsOwner = isOwner,
-                MaxAge = maxAge,
+                // Who asks does not know the job yet. It can want a fresher answer than its caller, as it does while it runs.
+                MaxAge = definition.MaxDecisionAge < maxAge ? definition.MaxDecisionAge : maxAge,
             };
-            return input is not null ? AskAsync() : _answers.GetOrAdd((rules.Label, site, request.RecordId, isOwner), _ => new(AskAsync)).Value;
+            return input is not null ? AskAsync() : _answers.GetOrAdd((rules.Label, site, request.RecordId, isOwner, request.MaxAge), _ => new(AskAsync)).Value;
 
             async Task<bool> AskAsync() => (await owner._access.DecideAsync(request, cancellationToken)).AllowsJob();
         }

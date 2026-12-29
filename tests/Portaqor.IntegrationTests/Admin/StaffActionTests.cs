@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.RegularExpressions;
 using Npgsql;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
@@ -19,6 +20,10 @@ public sealed class StaffActionTests(PostgresFixture postgres)
         Assert.Equal("cancelled", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
         Assert.Equal($"staff:{person}", await site.Source.ScalarAsync<string>("SELECT cancel_requested_by FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
         Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
+        // The page of the job says it in the same words: in its facts, and in its timeline for the request and for the end.
+        var cancelled = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Queued}")).Text;
+        Assert.Equal(3, Regex.Count(cancelled, $"Staff <a class=\"code id\" title=\"{person}\""));
+        Assert.DoesNotContain("staff:", cancelled, StringComparison.Ordinal);
         Assert.Equal((StoredWorld.Queued, "QVEV-ED01"), await JobOfAsync("job.cancel"));
         Assert.Equal((StoredWorld.Failed, "FA1K-ED01"), await JobOfAsync("job.retry"));
         // The retried job stays the contact's own, and the audit says who started it again.

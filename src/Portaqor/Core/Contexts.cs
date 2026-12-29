@@ -223,6 +223,7 @@ public class JobContext : WorkContext
     /// </summary>
     /// <remarks>
     /// Input sent before the job waits is kept. Each input counts once: a second wait for the same name takes the second input.
+    /// Waits for the same name are told apart by their order, so call them in the same order in every attempt, or give each one a key.
     /// Portaqor stops the handler with an exception. Code that catches it changes nothing, because its result is ignored.
     /// </remarks>
     /// <param name="input">Name of the input.</param>
@@ -232,10 +233,24 @@ public class JobContext : WorkContext
     /// </param>
     /// <param name="cancellationToken">Ends with the attempt.</param>
     public virtual Task<JobInput<TValue>> WaitForAsync<TValue>(
-        string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => Call.Run.WaitForAsync<TValue>(input, deadline, cancellationToken);
+        string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => Call.Run.WaitForAsync<TValue>(input, deadline, null, cancellationToken);
 
     /// <summary>
-    /// As <see cref="WaitForAsync"/>, but the job goes on after the deadline: the handler starts again from the top, and this returns null. It
+    /// As <see cref="WaitForAsync{TValue}(string, TimeSpan, CancellationToken)"/>, for a job that does not come to its waits in the same order
+    /// in every attempt, for example because it skips a phase that is done.
+    /// </summary>
+    /// <param name="input">Name of the input.</param>
+    /// <param name="deadline">Time from the first wait. After it the job fails.</param>
+    /// <param name="key">
+    /// Names this wait, for example <c>phase-2</c>. The same key gives the same answer in every attempt, whatever was waited for before it.
+    /// Use another key for each wait, with a number in a loop. At most 200 characters.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    public virtual Task<JobInput<TValue>> WaitForAsync<TValue>(
+        string input, TimeSpan deadline, string key, CancellationToken cancellationToken) where TValue : class => Call.Run.WaitForAsync<TValue>(input, deadline, Key(key), cancellationToken);
+
+    /// <summary>
+    /// As <see cref="WaitForAsync{TValue}(string, TimeSpan, CancellationToken)"/>, but the job goes on after the deadline: the handler starts again from the top, and this returns null. It
     /// stays null in every later attempt.
     /// </summary>
     /// <remarks>
@@ -248,22 +263,46 @@ public class JobContext : WorkContext
     /// <param name="cancellationToken">Ends with the attempt.</param>
     /// <returns>The input, or null when none came in time.</returns>
     public virtual Task<JobInput<TValue>?> TryWaitForAsync<TValue>(
-        string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => Call.Run.TryWaitForAsync<TValue>(input, deadline, cancellationToken);
+        string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => Call.Run.TryWaitForAsync<TValue>(input, deadline, null, cancellationToken);
+
+    /// <summary>As <see cref="TryWaitForAsync{TValue}(string, TimeSpan, CancellationToken)"/>, for waits in another order in another attempt.</summary>
+    /// <param name="input">Name of the input.</param>
+    /// <param name="deadline">Time from the first wait.</param>
+    /// <param name="key">
+    /// Names this wait, for example <c>phase-2</c>. The same key gives the same answer in every attempt, whatever was waited for before it.
+    /// Use another key for each wait, with a number in a loop. At most 200 characters.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    /// <returns>The input, or null when none came in time.</returns>
+    public virtual Task<JobInput<TValue>?> TryWaitForAsync<TValue>(
+        string input, TimeSpan deadline, string key, CancellationToken cancellationToken) where TValue : class => Call.Run.TryWaitForAsync<TValue>(input, deadline, Key(key), cancellationToken);
 
     /// <summary>
     /// Goes on later. The worker is released, so nothing after this line runs now: the job is queued, and the handler starts again from the top
     /// when the time is over. Work before it belongs in steps.
     /// </summary>
     /// <remarks>
-    /// Delays are told apart by their order, so call them in the same order in every attempt. Portaqor stops the handler with an exception.
-    /// Code that catches it changes nothing, because its result is ignored.
+    /// Delays are told apart by their order, so call them in the same order in every attempt, or give each one a key. Portaqor stops the
+    /// handler with an exception. Code that catches it changes nothing, because its result is ignored.
     /// </remarks>
     /// <param name="delay">
     /// Time from the first attempt that comes here. The job continues when a worker is free then. A job with a file cannot wait longer than the
     /// file is kept, 24 hours by default.
     /// </param>
     /// <param name="cancellationToken">Ends with the attempt.</param>
-    public virtual Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => Call.Run.DelayAsync(delay, cancellationToken);
+    public virtual Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => Call.Run.DelayAsync(delay, null, cancellationToken);
+
+    /// <summary>As <see cref="DelayAsync(TimeSpan, CancellationToken)"/>, for delays in another order in another attempt.</summary>
+    /// <param name="delay">Time from the first attempt that comes here.</param>
+    /// <param name="key">
+    /// Names this delay, for example <c>phase-2</c>. The same key is the same delay in every attempt, whatever came before it.
+    /// Use another key for each delay, with a number in a loop. At most 200 characters.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    public virtual Task DelayAsync(TimeSpan delay, string key, CancellationToken cancellationToken) => Call.Run.DelayAsync(delay, Key(key), cancellationToken);
+
+    /// <summary>A forgotten key must not turn into a wait by order.</summary>
+    private static string Key(string key) => key ?? throw new ArgumentNullException(nameof(key));
 
     /// <summary>
     /// Ends the job as <c>partly_succeeded</c> when the handler returns. The page sees the failures beside the result. An empty

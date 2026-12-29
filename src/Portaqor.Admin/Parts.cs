@@ -174,7 +174,7 @@ internal static class Parts
     public static Html Notes(JsonElement? detail) => detail is not { } json || json.ValueKind is JsonValueKind.Null ? None : json.ValueKind switch
     {
         JsonValueKind.Object => Html.Join(json.EnumerateObject(), property => Html.Of(
-            $"""<div class="fact">{Html.If(property.Name != "notes", () => Html.Of($"<span class=\"fact-name\">{Words(property.Name)}:</span> "))}{Value(property.Value)}</div>""")),
+            $"""<div class="fact">{Html.If(property.Name != "notes", () => Html.Of($"<span class=\"fact-name\">{Words(property.Name)}:</span> "))}{(property.Name == "by" && property.Value.ValueKind is JsonValueKind.String ? By(property.Value.GetString()) : Value(property.Value))}</div>""")),
         _ => Value(json),
     };
 

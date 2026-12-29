@@ -13,7 +13,7 @@ internal sealed class ServiceHealth(TimeProvider time)
     private DateTimeOffset? _lastSuccess;
 
     /// <param name="began">From <see cref="TimeProvider.GetTimestamp"/>.</param>
-    /// <param name="failed">The service could not be reached, was too late or answered that it cannot answer.</param>
+    /// <param name="failed">The service could not be reached, was too late answered that it cannot answer, or does not accept the credential of the host.</param>
     public void Record(long began, bool failed)
     {
         var elapsed = time.GetElapsedTime(began).TotalMilliseconds;

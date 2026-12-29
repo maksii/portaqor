@@ -226,6 +226,16 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
         text = await TextAsync(browser, $"/admin/jobs/{StoredWorld.Failed}");
         Assert.Equal(100, Item().Count(text));
         Assert.Contains("Showing the first 100 of 1,000 failed items.", text, StringComparison.Ordinal);
+
+        // The handler wrote these texts, so no redactor has seen them.
+        await site.Source.ExecuteAsync(Store, StoredWorld.Failed, "https://svc:InventedPw@files.example.test/a", 1);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET step = 'Reads https://svc:InventedPw@files.example.test/b', percent = 5 WHERE id = $1", StoredWorld.Running);
+        foreach (var path in new[] { $"/admin/jobs/{StoredWorld.Failed}", $"/admin/jobs/{StoredWorld.Running}", "/admin/jobs" })
+        {
+            text = await TextAsync(browser, path);
+            Assert.Contains("https://[removed]@files.example.test/", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("InventedPw", text, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

@@ -9,7 +9,8 @@ namespace Portaqor.Rift;
 /// <param name="service">Registered name.</param>
 /// <param name="registered">The registered address, which ends with a slash.</param>
 /// <param name="questions">What <see cref="Question"/> made of the paths that only ask.</param>
-internal sealed class ServiceTarget(string service, Uri registered, FrozenSet<string>? questions = null)
+/// <param name="changes">What <see cref="Change"/> made of the paths where every request changes something.</param>
+internal sealed class ServiceTarget(string service, Uri registered, FrozenSet<string>? questions = null, FrozenSet<string>? changes = null)
 {
     private readonly string _prefix = registered.AbsolutePath;
 
@@ -35,6 +36,16 @@ internal sealed class ServiceTarget(string service, Uri registered, FrozenSet<st
         !string.IsNullOrWhiteSpace(path) && path[0] is not '?' && Uri.TryCreate(registered.AbsoluteUri + path, UriKind.Absolute, out var address)
         && address.PathAndQuery == registered.AbsolutePath + path && new ServiceTarget("", registered).IsInside(address)
             ? address.PathAndQuery : null;
+
+    /// <summary>
+    /// The host has said that this request changes something, whatever its method is. A path that some server may take for a registered one counts too:
+    /// the mistake would be to send a change twice.
+    /// </summary>
+    public bool Changes(HttpRequestMessage request) =>
+        ServiceRequests.IsMarked(request) || (changes is { Count: > 0 } && request.RequestUri is { IsAbsoluteUri: true } address && changes.Contains(Change(address.AbsolutePath)));
+
+    /// <summary>One form for all spellings of a path.</summary>
+    public static string Change(string path) => Uri.UnescapeDataString(path).TrimEnd('/').ToUpperInvariant();
 
     private bool IsInside(Uri address)
     {

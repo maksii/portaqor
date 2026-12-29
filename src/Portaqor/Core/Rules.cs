@@ -140,7 +140,10 @@ public enum Privilege
     AppendTo = 32,
 }
 
-/// <summary>A consumer's own access check. An exception, a timeout (5 seconds by default) or an answer that does not fit denies.</summary>
+/// <summary>
+/// A consumer's own access check. An exception or an answer that does not fit denies. No answer in time (5 seconds by default), a
+/// <see cref="TimeoutException"/> or a cancelled task allows nothing either, but the caller gets <see cref="ErrorCode.Unavailable"/> and can ask again.
+/// </summary>
 public interface IAccessEvaluator
 {
     /// <summary>Answers one question. It may be asked again while a page follows a record or a job runs.</summary>

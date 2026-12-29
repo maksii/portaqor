@@ -305,6 +305,9 @@ internal sealed class CallState
         return await run();
     }
 
+    /// <summary>Where <see cref="SaveAsync"/> puts what is stored together. Null when everything is stored at once.</summary>
+    public UnitOfWork? CurrentWork => _current.Value;
+
     /// <summary>
     /// The call as rules and bot checks use it: every <see cref="AccessQuestion"/> and every request of Threshold gets this one. It shares
     /// input, scope, timings and effects. It has a gate of its own, because the answer that opens a held gate cannot wait at that gate, and

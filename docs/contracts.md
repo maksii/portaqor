@@ -173,7 +173,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `OnSites(sites)` | Only on these sites. Default: all |
 | `Limits(bodyKb, perMinute)` | Default: 1024 KB without a file, and 60 calls a minute for each contact on each instance |
 | `TimeLimit(time)` | Default: 30 seconds, and 10 minutes for upload, replace and download of [files](#files) and for starting a job with a file. At most one day |
-| `MaxDecisionAge(time)` | How old cached roles and permissions can be. Default: 60 seconds. Zero always asks. At most one hour |
+| `MaxDecisionAge(time)` | How old cached roles and permissions can be. Default: 60 seconds. Zero always asks. At most one hour. For a job it also counts while it runs and when somebody reads, follows, cancels or answers it |
 | `RequireAudit()` | The audit entry is stored before the work, and if that fails nothing runs. Without this it is stored with the result |
 | `Logs(input => fields)` | Fields of the input for detailed logs. Without it, none |
 | `Public(limits, reference)`, `BotCheck<T>(answer)` | See [public operations](#public-operations) |
@@ -200,7 +200,8 @@ Inputs and results use camelCase JSON properties. Enums serialize as strings.
 - `None` as input or result is `{}`. `OutgoingFile` as result sends a file, always as a download.
 
 Throw an exception to reject a request. Use `InvalidField` for a message the page can show beside a field,
-or `InvalidFields` with a dictionary to report several at once: up to 50 fields with 10 messages of 500 characters each. Keep internal
+or `InvalidFields` with a dictionary to report several at once: up to 50 fields with 10 messages of 500 characters each.
+Staff and the host log get these messages too, so do not repeat the entered value in them. Keep internal
 details out of these messages. Other exception messages stay on the server. A job has no fields to show, so a page only sees that it failed.
 
 ```csharp
@@ -913,9 +914,13 @@ public sealed record ApprovalNeeded(Guid CaseId);
 - The time runs from the first attempt that comes to the wait. Restarts and failed attempts do not extend it. The job can
   continue some seconds later, or when a worker is free. Cancelling ends it at once.
 - Waits for the same name, and delays, are told apart by their order. Call them in the same order in every attempt,
-  and decide with values from steps.
+  and decide with values from steps. A job that skips a finished phase would otherwise give the next wait the old answer.
+- If the order can change, give each wait a key: `WaitForAsync<Approval>("approval", deadline, key: "phase-2", cancel)`.
+  `TryWaitForAsync` and `DelayAsync` take one too. A key returns the same answer in every attempt, whatever came before it.
+  Use another key for each wait, with a number in a loop.
 - Each round runs the handler from the top and adds to the timeline. For something that repeats all the time use a [schedule](#schedules).
-- A job with a file cannot wait longer than the file is kept.
+- A job with a file cannot wait longer than the file is kept, [24 hours](#workers-live-updates-and-files) after the upload by default.
+  All waits together count. A job that is still waiting then ends as failed, also with `TryWaitForAsync` and `DelayAsync`.
 
 ### How an attempt ends
 
@@ -1322,12 +1327,13 @@ public sealed record OrderNumber(string Smp_Number);
 - Portaqor can retry GET, HEAD, [marked questions](#questions-by-post) and calls with one nonblank `Idempotency-Key` up to twice after a lost connection,
   a timeout, 408, 429 or 5xx. It needs a body it can send again. Streams are sent once.
   Use a key without commas. Portaqor treats a comma as a separator between values and sends the write once.
+- For a service that starts work on GET, [mark the request](#changes-by-get). It is then sent once.
 - A custom sign-in handler must preserve the method and idempotency key, even for streams.
   On a retry, keep the same resource and body.
   Portaqor checks the path of keyed writes and whether it can send the body again. Your handler must keep
   the data and the meaning of any query parameters the same.
 - A service that stays unreachable gives `unavailable`, and a job tries again later.
-- In a `ReadOnly` operation the handler can only use GET, HEAD and marked questions. Anything else fails before it is sent.
+- In a `ReadOnly` operation the handler can only use GET, HEAD and marked questions. Anything else, also a [marked GET](#changes-by-get), fails before it is sent.
 
 #### Questions by POST
 
@@ -1359,6 +1365,41 @@ public sealed record ContractVersions(string[] Versions);
   query string. A request to `versions/`, `Versions` or `versions?all=1` is not the question above. There are no patterns.
 - Only POST can be marked. A custom sign-in handler can change the query string of a question but not its path.
 - Startup fails when a path is malformed or its service is not registered.
+
+#### Changes by GET
+
+Some old services start work when they get a GET, for example `GET start-copy?id=…`. Portaqor would repeat it after a
+500, a timeout or a lost connection, and the service would start the work again. Name such paths when you register the
+service, or mark one request:
+
+```csharp
+p.Service("contracts").Changes("start-copy");
+
+p.Operation<CopyContract, None>("contract.copy")
+    .OnRecord("smp_contract", input => input.ContractId, Privilege.Write)
+    .Allow(Rule.Baseline())
+    .Handle(async (context, input, cancel) =>
+    {
+        using var copy = await context.Service("contracts").GetAsync($"start-copy?id={input.ContractId}", cancel);
+        copy.EnsureSuccessStatusCode();
+
+        // Or for one request, whatever its path is.
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"notify?id={input.ContractId}").HasEffect();
+        using var notified = await context.Service("contracts").SendAsync(request, cancel);
+        return None.Value;
+    });
+
+public sealed record CopyContract(Guid ContractId);
+```
+
+- A marked request is treated like a POST. It is sent once unless it has an `Idempotency-Key`, and a read-only operation
+  cannot send it. When it may have arrived and the operation then fails, a repeated call gets `outcome_unknown`
+  and does not run the handler again.
+- In a job, put it into a step of its own. If the worker is lost before the step is saved, the step runs again.
+- `Changes` takes paths without a query string. A path counts with every query string, in any case and with or without a
+  slash at the end. A path cannot be in both `Asks` and `Changes`.
+- Portaqor sends a request that must not be repeated with `Content-Length: 0` when it has no body. Otherwise .NET could
+  send it again on a new connection.
 
 ### Outgoing webhooks
 
@@ -1699,19 +1740,22 @@ A condition compares one column of the table:
 Another support tool can read what the staff pages show. Without `DataAudience` these addresses do not exist.
 
 1. Register an API in the tenant of the staff page, with access token version 2. Set `DataAudience` to its application ID.
-2. Let the tool ask for an access token for this API and send it as `Authorization: Bearer <token>`.
-3. Give the user, or the application user of the tool, the role **Portaqor Viewer** or **Portaqor Admin** in the
+2. Give the tool a permission for this API. A tool that signs in as itself needs an
+   [app role](https://learn.microsoft.com/entra/identity-platform/howto-add-app-roles-in-apps) that an administrator has
+   granted. One that acts for a signed-in user needs a scope. Portaqor refuses a token with neither. Their names do not matter.
+3. Let the tool ask for an access token for this API and send it as `Authorization: Bearer <token>`.
+4. Give the user, or the application user of the tool, the role **Portaqor Viewer** or **Portaqor Admin** in the
    primary Dataverse environment. A removed role counts within one minute.
 
 | Address | Answer |
 | --- | --- |
 | `/admin/data/overview` | Totals, connections, named services and what to check. Filters: `environment`, `site` |
 | `/admin/data/jobs`, `/problems`, `/audit`, `/webhooks`, `/incoming` | `{ "items": [...], "next": "<id>" }`, newest first. The filters have the names in the address of the page |
-| `/admin/data/jobs/{id}` | One job with its timeline, steps, inputs and log. Sizes stand in for contents |
+| `/admin/data/jobs/{id}` | One job with its timeline, steps, inputs and log. Sizes stand in for contents. `totals` tells how many rows of each list are stored |
 
 `limit` is 1 to 500, 50 by default. Send `next` as `before` for older rows. An unknown filter gets 400, so a typing
 error never returns more than you asked for. The addresses only read, use no session and send no CORS headers. Call
-them from a server. The rows hold contact IDs, so treat them as [personal data](guides/personal-data.md).
+them from a server. Reads are not in the audit. Refused requests are in the log of the host. The rows hold contact IDs, so treat them as [personal data](guides/personal-data.md).
 
 ## Commands and health
 

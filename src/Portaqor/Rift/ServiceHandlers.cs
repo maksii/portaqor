@@ -27,7 +27,8 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
             var pipeline = effect.CanRepeat ? channel.Repeated : channel.Once;
             var response = await pipeline.ExecuteAsync(static async (state, token) => await state.Handler.PassOnAsync(state.Request, token), (Handler: this, Request: request), cancellationToken);
             // The status codes with which a service or the proxy before it says that it cannot answer now.
-            failed = response.StatusCode is HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;
+            // 401 says that the credential of the host is not valid any more.
+            failed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;
             if (response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)) return response;
             using (response) throw channel.Unavailable($"answered {(int)response.StatusCode}.", retryAfter: channel.RetryAfter(response));
         }
@@ -48,6 +49,7 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
         {
             connection.Current.Value = previous;
             effect.End();
+            if (effect.HasNoCredential) failed = true;
             if (failed is { } outcome) channel.Health.Record(began, outcome);
         }
     }
@@ -75,8 +77,9 @@ internal sealed class ServiceEffect
     public ServiceEffect(CallState call, HttpRequestMessage request, ServiceTarget target)
     {
         _method = request.Method;
-        if (target.Asks(request)) _question = request.RequestUri!.AbsolutePath;
-        var reads = _method == HttpMethod.Get || _method == HttpMethod.Head || _question is not null;
+        var changes = target.Changes(request);
+        if (!changes && target.Asks(request)) _question = request.RequestUri!.AbsolutePath;
+        var reads = !changes && (_method == HttpMethod.Get || _method == HttpMethod.Head || _question is not null);
         // A rule can ask a question by POST, for example of a CAPTCHA provider.
         if (!reads && !call.IsCheck) _effects = call.Effects;
         if (!reads) _retryKey = RetryKey(request);
@@ -84,6 +87,11 @@ internal sealed class ServiceEffect
     }
 
     public bool CanRepeat { get; }
+
+    /// <summary>The service could not be asked, because the host has no usable key or got no token for it.</summary>
+    public bool HasNoCredential { get; private set; }
+
+    public void MissCredential() => HasNoCredential = true;
 
     // A sign-in handler runs after the choice of retry policy, before each attempt.
     public void Check(HttpRequestMessage request)
@@ -93,7 +101,14 @@ internal sealed class ServiceEffect
         if (_question is not null && request.RequestUri!.AbsolutePath != _question) throw new InvalidOperationException("The sign-in handler changed the path of a question.");
         // A worker can rerun a step even when this client can send its stream only once.
         if (_retryKey is not null && RetryKey(request) != _retryKey) throw new InvalidOperationException("The sign-in handler changed the Idempotency-Key.");
-        if (!CanRepeat) return;
+        if (!CanRepeat)
+        {
+            // On a connection that was closed in this moment .NET itself sends a request again, also one that the service has carried out. It does not
+            // when the request has a body, even an empty one.
+            request.Content ??= new ByteArrayContent([]);
+            return;
+        }
+
         if (!ServiceHandler.HasLastingBody(request)) throw new InvalidOperationException("The sign-in handler supplied a body that cannot be sent again.");
         if (_retryKey is null) return;
         // A service may scope a key to the method and path. A handler can rewrite that path once and refresh the query on every attempt.
@@ -122,7 +137,7 @@ internal sealed class ServiceEffect
 
     /// <summary>
     /// The request did not fail while connecting. .NET itself sends a request without a body again on a new connection when an old one was closed, so only
-    /// a request with a body has certainly not arrived.
+    /// a request with a body has certainly not arrived. One that is sent once always has a body here.
     /// </summary>
     public void Sent(HttpRequestMessage request, Exception? failure) => _mayHaveArrived |= request.Content is null
         || failure is not HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError };
@@ -134,7 +149,7 @@ internal sealed class ServiceEffect
 }
 
 /// <summary>Adds the credential to every attempt, and gets a new token when the service refuses the old one.</summary>
-internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState call, HttpMessageHandler inner) : DelegatingHandler(inner)
+internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState call, ServiceConnection connection) : DelegatingHandler(connection)
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -144,7 +159,10 @@ internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState cal
             // Read again for each request, so a replaced key works at once.
             var value = channel.Settings.Key.Value;
             if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsControl) || !request.Headers.TryAddWithoutValidation(header, value))
+            {
+                connection.Current.Value?.MissCredential();
                 throw new InvalidOperationException($"{channel.Settings.Key.Path} cannot be sent in the header '{header}'.");
+            }
         }
 
         if (channel.Tokens is not { } tokens) return await base.SendAsync(request, cancellationToken);
@@ -161,9 +179,17 @@ internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState cal
             await call.Gate.PassAsync(cancellationToken);
             using (call.Timings.Measure(CallPart.Service))
             {
-                var value = await tokens.GetAsync(refused, cancellationToken);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
-                return value;
+                try
+                {
+                    var value = await tokens.GetAsync(refused, cancellationToken);
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", value);
+                    return value;
+                }
+                catch (PortaqorException)
+                {
+                    connection.Current.Value?.MissCredential();
+                    throw;
+                }
             }
         }
     }

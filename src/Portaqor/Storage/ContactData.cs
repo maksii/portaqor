@@ -107,7 +107,7 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
             SELECT id, site, originator_kind, originator_name, operation, record_table, record_id, rule, roles, reference, job_id, intended_at,
                    outcome, outcome_at, detail
               FROM portaqor.audit_entry
-             WHERE environment = $1 AND (contact_id = $2 OR record_table = 'contact' AND record_id = $2) ORDER BY id
+             WHERE environment = $1 AND (contact_id = $2 OR record_table IN ('contact', 'record') AND record_id = $2) ORDER BY id
             """),
         ("requestProblems", """
             SELECT id, at, site, operation, code, status, rule, reason, record_table, record_id, duration_ms, reference
@@ -172,6 +172,11 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         """
         UPDATE portaqor.audit_entry SET contact_id = NULL, record_id = NULL, detail = NULL, erased_at = now()
          WHERE environment = $1 AND (contact_id = $2 OR record_table = 'contact' AND record_id = $2)
+        """,
+        // An export of a list can cover every environment, and the ID in its filter can be that of any record.
+        """
+        UPDATE portaqor.audit_entry SET record_id = NULL, detail = NULL, erased_at = now()
+         WHERE $1::text IS NOT NULL AND record_id = $2 AND operation IN ('staff audit.export', 'staff problem.export')
         """,
     ];
 

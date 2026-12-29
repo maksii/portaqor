@@ -634,6 +634,32 @@ public sealed class RegistrationTests
             p => p.Service("erp", ServiceSignIn.None()).Service("erp").Asks(), null, ("Portaqor:Services:erp:Url", "https://erp.example.com")));
     }
 
+    [Theory]
+    [InlineData("/start-copy")]
+    [InlineData("start-copy?id=1")]
+    [InlineData("start-copy/{id}")]
+    [InlineData("../start-copy")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void A_changing_path_that_no_request_can_have_is_refused_at_the_start(string? path) =>
+        Assert.StartsWith($"service erp: Changes cannot use '{path}'.", Problem(p => p.Service("erp").Changes(path!)), StringComparison.Ordinal);
+
+    [Fact]
+    public void Changing_paths_need_a_registered_service_and_are_no_questions()
+    {
+        Assert.Equal("service erp: Changes names a service that is not registered.", TestModel.OneProblem(p => p.Service("erp").Changes("copy")));
+        Assert.Equal("service erp: Changes needs at least one path.", Problem(p => p.Service("erp").Changes()));
+        Assert.Equal("service erp: '/Copy?all=1' is in Asks and in Changes.", Problem(p => p.Service("erp").Asks("Copy?all=1", "other").Changes("copy")));
+    }
+
+    private static string Problem(Action<PortaqorBuilder> register) => TestModel.OneProblem(
+        p =>
+        {
+            p.Service("erp", ServiceSignIn.None());
+            register(p);
+        },
+        null, ("Portaqor:Services:erp:Url", "https://erp.example.com"));
+
     [Fact]
     public void A_catch_up_gets_a_schedule()
     {

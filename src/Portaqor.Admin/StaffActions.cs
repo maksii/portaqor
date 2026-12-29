@@ -40,6 +40,9 @@ internal sealed record StaffChange
 
     public Guid? Contact { get; init; }
 
+    /// <summary>A record of any table that the action names. It can be a contact, so an erasure looks here too.</summary>
+    public Guid? Record { get; init; }
+
     /// <summary>Adds the statements, for the person in <c>staff:{object ID}</c>.</summary>
     public required Func<UnitOfWork, string, CancellationToken, Task<StaffResult>> RunAsync { get; init; }
 }
@@ -90,6 +93,8 @@ internal sealed partial class StaffActions(
         {
             var body = await BodyAsync(http.Request, cancellationToken);
             reason = Field(body, "reason");
+            if (reason is null && body.TryGetProperty("reason", out var given) && given.ValueKind is JsonValueKind.String && !string.IsNullOrWhiteSpace(given.GetString()))
+                throw Wrong("reason", "Use at most 200 characters.");
             change = await action.FindAsync(http, body, cancellationToken);
             if (reason is null && settings.Admin!.RequireReason) throw Wrong("reason", "Enter a reason or a ticket number.");
         }
@@ -169,7 +174,7 @@ internal sealed partial class StaffActions(
             OriginatorName = staff.ObjectId.ToString("D"),
             Work = $"staff {action.Name}",
             Roles = staff.IsRevoked ? [] : [StaffAudit.RoleName(staff.Role)],
-            Record = change?.Contact is { } contact ? new RowReference("contact", contact) : null,
+            Record = change?.Contact is { } contact ? new RowReference("contact", contact) : change?.Record is { } record ? new RowReference("record", record) : null,
             Reference = result?.Delivery?.Reference ?? change?.Reference ?? Reference.New(),
             JobId = result?.Delivery?.JobId ?? result?.JobId ?? change?.JobId,
         };
@@ -184,13 +189,12 @@ internal sealed partial class StaffActions(
         if (filters.IsWrong) throw Wrong("filter", "A filter has a value that cannot be used. Correct it and show the results first.");
         var isCsv = http.Request.Query["format"] == "csv";
         if (!isCsv && http.Request.Query["format"] != "json") throw Wrong("format", "Choose CSV or JSON.");
-        var query = filters.Query();
         return Task.FromResult<StaffChange?>(new StaffChange
         {
-            Environment = sites.Primary,
-            // The filters can hold the ID of a contact, which belongs into its own column so that an erasure finds it.
+            Environment = filters.Filter.Environment is { } environment ? sites.FindEnvironment(environment)! : sites.Primary,
             Contact = filters.Filter.Contact,
-            Note = $"{list.Name} as {(isCsv ? "CSV" : "JSON")}, filters: {Filters(query, filters.Filter.Contact)}",
+            Record = filters.Filter.Record,
+            Note = $"{list.Name} as {(isCsv ? "CSV" : "JSON")}, filters: {filters.Describe()}",
             RunAsync = async (_, _, token) =>
             {
                 var page = await list.ReadAsync(filters.Filter with { Before = null }, MostExported, token);
@@ -201,8 +205,6 @@ internal sealed partial class StaffActions(
                 return new StaffResult(page.HasMore ? $"Exported the newest {count}. Older rows match too: choose an earlier end of the period to export them." : $"Exported {count}.", File: file);
             },
         });
-
-        static string Filters(string query, Guid? contact) => query.Length == 0 ? "none" : contact is null ? query : query.Replace(contact.Value.ToString("D"), "one contact", StringComparison.OrdinalIgnoreCase);
     }
 
     private Task<StaffChange?> FindCancelAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, (unit, id, by, _, _) =>

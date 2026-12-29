@@ -39,6 +39,8 @@ public sealed class PortaqorBuilder
 
     internal List<(string Service, string?[] Paths)> Questions { get; } = [];
 
+    internal List<(string Service, string?[] Paths)> ChangingPaths { get; } = [];
+
     internal List<(string Type, Type Payload)> Webhooks { get; } = [];
 
     internal List<(string Name, int MaxLength, string? Pattern, bool MayContainIds)> InformationFields { get; } = [];

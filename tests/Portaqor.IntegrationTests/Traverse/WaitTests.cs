@@ -262,6 +262,70 @@ public sealed class WaitTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task What_an_older_host_leaves_at_a_wait_stops_no_other_job()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("approval").Input<Note>("choice").Handle(async (c, _, stop) =>
+        {
+            var first = await c.TryWaitForAsync<Note>("approval", TimeSpan.FromHours(1), stop);
+            var second = await c.TryWaitForAsync<Note>("choice", TimeSpan.FromHours(1), stop);
+            return new Answer($"{first?.Value.Text ?? "nobody"} {second?.Value.Text ?? "nobody"}");
+        }));
+        var instance = await lab.StartAsync(OneSlot);
+        var (old, other) = (await instance.StartJobAsync("order", new Note(""), Ada), await instance.StartJobAsync("order", new Note(""), Ada));
+        await lab.WaitForAsync(old, "waiting");
+        await lab.WaitForAsync(other, "waiting");
+        await instance.Call(Ada).Jobs.SendInputAsync(old, "approval", new Note("yes"), JobLab.Token);
+        await Eventually.PassesAsync(async () => Assert.Equal(["choice choice#1"], await lab.ListAsync("SELECT wait_name, wait_continue FROM portaqor.job WHERE id = $1", old)));
+
+        // The SQL of 1.1.1 does not know the column. Both deadlines pass before the next look.
+        await lab.ExecuteAsync("UPDATE portaqor.job SET wait_continue = 'approval#1', wait_deadline = now() - interval '1 second'");
+
+        await Eventually.PassesAsync(async () => Assert.Equal(["choice choice#1", "choice choice#1"], await lab.ListAsync("SELECT wait_name, wait_continue FROM portaqor.job WHERE state = 'waiting'")));
+        await lab.ExecuteAsync("UPDATE portaqor.job SET wait_deadline = now() - interval '1 second'");
+        await lab.WaitForAsync(old, "succeeded");
+        await lab.WaitForAsync(other, "succeeded");
+        Assert.Equal(("yes nobody", "nobody nobody"), (await ResultAsync(lab, old), await ResultAsync(lab, other)));
+    }
+
+    [Fact]
+    public async Task A_wait_with_a_key_keeps_its_answer_when_another_attempt_skips_the_one_before()
+    {
+        var ends = new ConcurrentDictionary<int, string>();
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("phases").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("changed").Input<Note>("choice").Handle(async (c, _, stop) =>
+        {
+            // The mark is not a step of Portaqor, so the next attempt does not come to this wait at all.
+            if (!ends.ContainsKey(1)) ends[1] = (await c.WaitForAsync<Note>("changed", TimeSpan.FromHours(1), key: "phase-1", stop)).Value.Text;
+            var choice = await c.WaitForAsync<Note>("choice", TimeSpan.FromHours(1), stop);
+            if (!ends.ContainsKey(2))
+            {
+                await c.DelayAsync(TimeSpan.FromMilliseconds(1), key: "before-2", stop);
+                ends[2] = "delayed";
+            }
+
+            var second = await c.TryWaitForAsync<Note>("changed", TimeSpan.FromHours(1), key: "phase-2", stop);
+            // The same key again, and one without a key that does not count the others.
+            var again = await c.WaitForAsync<Note>("changed", TimeSpan.FromHours(1), key: "phase-2", stop);
+            var third = await c.WaitForAsync<Note>("changed", TimeSpan.FromHours(1), stop);
+            return new Answer($"{ends[1]} {choice.Value.Text} {second?.Value.Text} {again.Value.Text} {third.Value.Text}");
+        }));
+        var instance = await lab.StartAsync();
+        var job = await instance.StartJobAsync("phases", new Note(""), Ada);
+        foreach (var (wait, input, value) in new[] { (1, "changed", "one"), (2, "choice", "left"), (3, "changed", "two"), (4, "changed", "three") })
+        {
+            await Eventually.PassesAsync(async () => Assert.Equal(
+                [$"waiting {input} {wait}"],
+                await lab.ListAsync("SELECT state, wait_name, (SELECT count(*) FROM portaqor.job_timeline WHERE job_id = $1 AND kind = 'waiting') FROM portaqor.job WHERE id = $1", job)));
+            await instance.Call(Ada).Jobs.SendInputAsync(job, input, new Note(value), JobLab.Token);
+        }
+
+        await lab.WaitForAsync(job, "succeeded");
+        Assert.Equal("one left two two three", await ResultAsync(lab, job));
+        Assert.Equal(
+            ["changed changed@phase-1", "choice choice#1", " @before-2", "changed changed@phase-2", "changed changed#1"],
+            await lab.ListAsync("SELECT name, used_by FROM portaqor.job_input WHERE job_id = $1 ORDER BY seq", job));
+    }
+
+    [Fact]
     public async Task A_wait_that_cannot_work_is_refused_and_one_that_failed_before_still_fails()
     {
         var problems = new ConcurrentQueue<string>();
@@ -275,6 +339,7 @@ public sealed class WaitTests(PostgresFixture postgres)
                 await ProblemAsync(() => c.TryWaitForAsync<Note>("approval", TimeSpan.Zero, stop));
                 await ProblemAsync(() => c.TryWaitForAsync<Note>("unknown", TimeSpan.FromHours(1), stop));
                 await ProblemAsync(() => c.TryWaitForAsync<Answer>("approval", TimeSpan.FromHours(1), stop));
+                foreach (var key in new[] { null, " ", "a\nb", new string('k', 201) }) await ProblemAsync(() => c.DelayAsync(TimeSpan.FromHours(1), key!, stop));
                 await c.WaitForAsync<Note>("approval", TimeSpan.FromHours(1), stop);
                 return new Answer("");
             });
@@ -289,15 +354,15 @@ public sealed class WaitTests(PostgresFixture postgres)
         var job = await instance.StartJobAsync("order", new Note("chairs"), Ada);
         await lab.WaitForAsync(job, "waiting");
         Assert.Equal(["Wait outside a step.", "Wait outside a step.", "ArgumentOutOfRangeException", "ArgumentOutOfRangeException"], problems.Take(4));
-        Assert.Equal(6, problems.Count);
+        Assert.Equal(10, problems.Count);
         await ExpireAsync(lab, job);
         await lab.WaitForAsync(job, "failed");
         Assert.Equal("input_deadline", await lab.ScalarAsync<string>("SELECT error_code FROM portaqor.job WHERE id = $1", job));
 
         var file = await instance.StartJobAsync("file", new Note(""), Ada);
         await lab.WaitForAsync(file, "succeeded");
-        Assert.All(problems.Skip(6), text => Assert.Contains("which is kept for 1.00:00:00. It cannot wait for 1.01:00:00", text, StringComparison.Ordinal));
-        Assert.Equal(8, problems.Count);
+        Assert.All(problems.Skip(10), text => Assert.Contains("which is kept for 1.00:00:00. It cannot wait for 1.01:00:00", text, StringComparison.Ordinal));
+        Assert.Equal(12, problems.Count);
 
         async Task ProblemAsync(Func<Task> run)
         {
@@ -309,7 +374,7 @@ public sealed class WaitTests(PostgresFixture postgres)
             {
                 problems.Enqueue(nameof(ArgumentOutOfRangeException));
             }
-            catch (InvalidOperationException exception)
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
             {
                 problems.Enqueue(exception.Message);
             }

@@ -120,6 +120,27 @@ public sealed class SingleJobTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_job_that_takes_the_last_place_of_a_contact_is_found_before_its_limit_counts()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => Export(p, Task.CompletedTask));
+        var instance = lab.Add();
+        for (var number = 0; number < 19; number++) await instance.Call(Ada).Jobs.StartAsync("export", new Note($"job{number}"), JobLab.Token);
+
+        var call = instance.Call(Ada);
+        await call.InUnitOfWorkAsync(instance.Units.Begin(), async () =>
+        {
+            var id = await call.Jobs.StartAsync("export", new Note("last"), JobLab.Token);
+            Assert.Equal(id, await call.Jobs.StartAsync("export", new Note("last again"), JobLab.Token));
+            Assert.Equal(ErrorCode.Limited, await CodeAsync(() => call.Jobs.StartAsync("export", new Note("other"), JobLab.Token)));
+            return 0;
+        });
+
+        // At the same moment, each stored at once.
+        var ids = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => instance.Call(Ada).Jobs.StartAsync("export", new Note("last"), JobLab.Token)));
+        Assert.Single(ids.Distinct());
+    }
+
+    [Fact]
     public async Task A_retry_and_a_fresh_submission_wait_for_the_other_job()
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

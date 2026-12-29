@@ -15,6 +15,7 @@ internal sealed class SessionsPage(StaffSessions sessions, PortaqorSettings sett
         return new PageContent("Staff sessions", Html.Of(
             $"""
             <p>A session ends {Parts.Duration(settings.Admin!.IdleTimeout)} after the last action and 8 hours after the sign-in. Dataverse is asked for the role before every change, and at least every 5 minutes while pages are opened.</p>
+            {Parts.Cut(people, "people")}
             {Parts.Table("People who are signed in", people, "Nobody is signed in.", [
                 new("Person", row => Html.Of($"""{Html.If(isAdmin || row.Id("object_id") == request.Staff.ObjectId, () => Html.Of($"""<bdi>{row.Text("display_name")}</bdi> """))}{Parts.Staff(row.Id("object_id")?.ToString("D"))}{Html.If(row.Id("object_id") == request.Staff.ObjectId, () => Html.Of($""" <span class="source">you</span>"""))}""")),
                 new("Role", row => Html.Of($"{(row.Text("role") == "admin" ? "Administrator" : "Viewer")}")),

@@ -37,7 +37,7 @@ internal sealed partial class DataEndpoints(
         var filters = list.Filters(new PageRequest(http, null!));
         var limit = AdminQueries.PageSize;
         if (filters.IsWrong) return Wrong("A filter has a value that cannot be used.");
-        if (filters.Unknown(http.Request.Query.Keys.Except(["before", "limit"])) is { } unknown) return Wrong($"There is no filter '{(unknown.Length > 50 ? unknown[..50] : unknown)}'.");
+        if (filters.Unknown(http.Request.Query.Keys.Except(["before", "limit"])) is { } unknown) return NoFilter(unknown);
         if (http.Request.Query.ContainsKey("before") && filters.Filter.Before is null) return Wrong("'before' must be the value of 'next' in an earlier answer.");
         if (http.Request.Query.ContainsKey("limit") && (!int.TryParse(http.Request.Query["limit"], out limit) || limit is < 1 or > MostRows)) return Wrong($"'limit' must be a number from 1 to {MostRows}.");
         var page = await list.ReadAsync(filters.Filter, limit, cancellationToken);
@@ -49,8 +49,9 @@ internal sealed partial class DataEndpoints(
 
     public Task OverviewAsync(HttpContext http) => AnswerAsync(http, async cancellationToken =>
     {
+        if (http.Request.Query.Keys.FirstOrDefault(name => name is not ("environment" or "site")) is { } unknown) return NoFilter(unknown);
         string? environment = Query("environment"), site = Query("site");
-        if (environment is not null && sites.FindEnvironment(environment) is null || site is not null && sites.Find(site) is null) return Wrong("This environment or site does not exist.");
+        if (environment is not null && sites.FindEnvironment(environment) is null || site is not null && (sites.Find(site) is not { } found || environment is not null && found.Environment.Name != environment)) return Wrong("This environment or site does not exist.");
         var now = await dashboard.ReadAsync(environment, site, cancellationToken);
         return new JsonObject
         {
@@ -100,6 +101,8 @@ internal sealed partial class DataEndpoints(
     }
 
     private const string Failure = "$status";
+
+    private static JsonObject NoFilter(string name) => Wrong($"There is no filter '{(name.Length > 50 ? name[..50] : name)}'.");
 
     private static JsonObject Wrong(string message) => Problem(StatusCodes.Status400BadRequest, message);
 

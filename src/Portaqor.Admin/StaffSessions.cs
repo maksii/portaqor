@@ -164,7 +164,8 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
             new("""
                 SELECT object_id, (array_agg(display_name ORDER BY created_at DESC))[1] AS display_name, (array_agg(role ORDER BY role_checked_at DESC))[1] AS role,
                        count(*) AS sessions, min(created_at) AS created_at, max(seen_at) AS seen_at, max(role_checked_at) AS role_checked_at,
-                       max(least(expires_at, seen_at + $2)) AS ends_at
+                       max(least(expires_at, seen_at + $2)) AS ends_at,
+                       count(*) OVER () AS total
                   FROM portaqor.staff_session WHERE tenant_id = $1 AND expires_at > clock_timestamp() AND seen_at > clock_timestamp() - $2
                  GROUP BY object_id ORDER BY max(seen_at) DESC, object_id LIMIT 200
                 """) { Parameters = { Tenant(), Idle() } },

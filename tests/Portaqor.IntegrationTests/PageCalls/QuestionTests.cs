@@ -4,7 +4,7 @@ using static Portaqor.IntegrationTests.PageCalls.PageWorld;
 
 namespace Portaqor.IntegrationTests.PageCalls;
 
-/// <summary>Services that take their question by POST.</summary>
+/// <summary>Services that take their question by POST or start work on GET.</summary>
 public sealed class QuestionTests(PostgresFixture postgres)
 {
     public sealed record Ask(string Path);
@@ -47,6 +47,24 @@ public sealed class QuestionTests(PostgresFixture postgres)
         Assert.Equal(3, catalogue.Requests.Count);
     }
 
+    [Theory]
+    [InlineData("start-copy?id=1", "500 failed", "409 outcome_unknown", 1)]
+    // As before: three attempts, and the key is free again.
+    [InlineData("copies?id=1", "500 failed", "500 failed", 6)]
+    public async Task A_page_cannot_start_the_work_of_a_GET_twice(string path, string first, string second, int requests)
+    {
+        var (world, catalogue) = await StartAsync();
+        await using var _ = world;
+        await using var __ = catalogue;
+        catalogue.Script.Always(Reply.Status(500));
+
+        var key = NewKey();
+        Assert.Equal(first, (await world.RunAsync(Ada, "copy", new Ask(path), key)).Outcome);
+        Assert.Equal(second, (await world.RunAsync(Ada, "copy", new Ask(path), key)).Outcome);
+
+        Assert.Equal(requests, catalogue.Requests.Count);
+    }
+
     private async Task<(PageWorld World, FakeService Catalogue)> StartAsync()
     {
         var catalogue = await FakeService.StartAsync();
@@ -54,7 +72,13 @@ public sealed class QuestionTests(PostgresFixture postgres)
         var world = await PageWorld.StartAsync(postgres, p =>
         {
             p.Service("catalogue", ServiceSignIn.None());
-            p.Service("catalogue").Asks("versions");
+            p.Service("catalogue").Asks("versions").Changes("start-copy");
+            p.Operation<Ask, None>("copy").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
+            {
+                using var answer = await context.Service("catalogue").GetAsync(input.Path, cancel);
+                answer.EnsureSuccessStatusCode();
+                return None.Value;
+            });
             p.Operation<Ask, Versions>("ask").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle(AskAsync);
             p.Operation<Ask, Versions>("break").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
             {

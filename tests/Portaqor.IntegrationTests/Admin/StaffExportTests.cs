@@ -1,7 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Storage;
 using Portaqor.TestKit;
+using Portaqor.Vestige;
 
 namespace Portaqor.IntegrationTests.Admin;
 
@@ -56,6 +59,26 @@ public sealed class StaffExportTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Erasing_a_contact_finds_the_exports_that_asked_for_it()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        // A record can be a contact, and an ID can be written without hyphens.
+        foreach (var filter in new[] { $"contact={StoredWorld.Contact:N}", $"record={StoredWorld.Contact:D}", $"record={StoredWorld.Case:B}" })
+            Assert.Equal(HttpStatusCode.OK, (await ExportAsync(browser, $"/admin/api/audit/export?format=json&{filter}")).Status);
+        Assert.Equal("audit as JSON, filters: contact=one contact|audit as JSON, filters: record=one record|audit as JSON, filters: record=one record", await site.Source.ScalarAsync<string>(
+            "SELECT string_agg(detail->'notes'->>0, '|' ORDER BY id) FROM portaqor.audit_entry WHERE operation = 'staff audit.export'"));
+
+        // Also when the list covered several environments, of which another one is erased.
+        var data = site.Product.Services.GetRequiredService<ContactData>();
+        await data.EraseAsync(AuditEntry.ForCommand("other", null, "contact.erase"), StoredWorld.Contact, _ => { }, Token);
+
+        Assert.Equal(StoredWorld.Case, await site.Source.ScalarAsync<Guid>("SELECT record_id FROM portaqor.audit_entry WHERE operation = 'staff audit.export' AND erased_at IS NULL"));
+        Assert.Equal(2, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry WHERE operation = 'staff audit.export' AND erased_at IS NOT NULL AND record_id IS NULL AND detail IS NULL"));
+    }
+
+    [Fact]
     public async Task An_export_says_when_there_is_more_and_refuses_a_wrong_filter()
     {
         await using var site = await StaffSite.StartAsync(postgres);
@@ -107,6 +130,7 @@ public sealed class StaffExportTests(PostgresFixture postgres)
         var (found, job) = await GetAsync(site, $"/admin/data/jobs/{StoredWorld.Failed}", token);
         Assert.Equal((HttpStatusCode.OK, "failed", 3, "load"), (found, job.GetProperty("state").GetString(), job.GetProperty("timeline").GetArrayLength(), job.GetProperty("steps")[0].GetProperty("name").GetString()));
         Assert.DoesNotContain(StoredWorld.Payload, job.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(3, job.GetProperty("totals").GetProperty("timeline").GetInt32());
         Assert.Equal(HttpStatusCode.NotFound, (await GetAsync(site, $"/admin/data/jobs/{StoredWorld.Id(99)}", token)).Status);
 
         var (_, overview) = await GetAsync(site, "/admin/data/overview?environment=main&site=customers", token);
@@ -114,7 +138,7 @@ public sealed class StaffExportTests(PostgresFixture postgres)
         Assert.True(overview.GetProperty("signals").GetArrayLength() > 0);
 
         // A filter that nobody knows would show more than was asked for.
-        foreach (var wrong in new[] { "jobs?stat=failed", "jobs?contact=half", "jobs?limit=0", "jobs?limit=501", "jobs?before=x", "overview?site=missing" })
+        foreach (var wrong in new[] { "jobs?stat=failed", "jobs?contact=half", "jobs?limit=0", "jobs?limit=501", "jobs?before=x", "overview?site=missing", "overview?stie=customers", "overview?environment=missing&site=customers" })
             Assert.True((await GetAsync(site, "/admin/data/" + wrong, token)).Status == HttpStatusCode.BadRequest, wrong);
         Assert.Equal(HttpStatusCode.NotFound, (await GetAsync(site, "/admin/data/sessions", token)).Status);
         using var post = new HttpRequestMessage(HttpMethod.Post, "/admin/data/jobs") { Content = JsonContent.Create(new { }) };

@@ -234,7 +234,7 @@ internal static class JobSql
     public const string InputWake = $"""
         WITH j AS (
             UPDATE portaqor.job
-               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, revision = revision + 1
+               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, revision = revision + 1
              WHERE id = $1 AND state = 'waiting' AND wait_name = $2 AND (wait_continue IS NULL OR wait_deadline >= clock_timestamp())
          RETURNING id, environment, site, contact_id, state, percent, step, progress, revision, attempt
         ), line AS (

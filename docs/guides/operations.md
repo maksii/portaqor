@@ -63,11 +63,11 @@ every five minutes while pages are opened. If Dataverse is down, staff can still
 | --- | --- |
 | [Overview](#read-the-dashboard) | Service health, traffic, queue delays and recommended checks |
 | [Jobs](#follow-a-job) | Filter by state, type, time, site, contact, record, reference or job ID |
-| Schedules | Next and last runs. An Admin can run one now |
-| Problems, Find a reference | Denied and failed calls, open pages that lost a live scope, and everything with one reference |
+| Schedules | Next and last runs, with a mark when a run was missed or skipped because the last one still ran. An Admin can run one now |
+| Problems, Find a reference | Denied and failed calls, open pages that lost a live scope, and everything with one reference. **Except codes** and **Except operations** leave out what you expect |
 | Audit | Who did what. Filter by staff member, operation, record or time |
 | Incoming events, Webhooks | What arrived and was sent. An Admin can pause or resume a receiver or send again |
-| Temporary data | Temporary files, events for pages, and how many viewers and shared entries each live scope has |
+| Temporary data | Temporary files, events for pages, and how many viewers and shared entries each live scope has. Viewers are signed-in contacts on pages that use [presence](presence.md) |
 | Detailed logging | Switch it on and off |
 | Staff sessions | Who is signed in. An Admin can end the sessions of a person |
 
@@ -82,14 +82,14 @@ away in Dataverse and then end the sessions of this person.
 
 Every change asks for an optional reason. Set [`RequireReason`](../contracts.md#staff-page) to make it required. The
 audit holds the reason, sign-ins, sign-outs, refused sign-ins of known accounts, exports, and refused or failed
-changes. It does not record which pages somebody opened.
+changes. It does not record which pages somebody opened, or what another tool read as [staff data](../contracts.md#staff-data).
 
 The start of a job is an audit entry of its own that reads **Start accepted**. How the job ended is a later entry.
 
 ### Export a list
 
 An Admin can export **Audit** and **Problems** as CSV or JSON with the current filters. A file has at most the newest
-10,000 rows and says when older ones match. Texts that a spreadsheet would run as a formula start with an apostrophe.
+10,000 rows, and the page says when older ones match. Texts that a spreadsheet would run as a formula start with an apostrophe.
 The file can hold personal data, so [store and delete it](personal-data.md) by your rules. For regular reads by another
 tool, use the [staff data](../contracts.md#staff-data).
 
@@ -98,7 +98,8 @@ tool, use the [staff data](../contracts.md#staff-data).
 On **Overview**, filter by environment or site. Follow the links under **What to check** to investigate
 without changing anything.
 
-- **Action needed** flags a failed dependency check, a named service whose last call failed in the last five minutes,
+- **Action needed** flags a failed dependency check, a named service whose last call failed in the last five minutes, also
+  because its key or sign-in was refused,
   an unsupported job version or a paused webhook receiver.
 - **Needs review** covers notices, paused work and warnings, such as an instance that ended without a clean stop in the
   last hour or a running job whose worker is gone. Notices about table permissions that no registration uses are in a closed list
@@ -140,6 +141,16 @@ With JavaScript, the visible page refreshes every 10 seconds. Updates go **On ho
 focus a dashboard link or read **Minute breakdown**. Use **Pause updates** to freeze the view and
 **Refresh now** for one update. **Stale** means a refresh failed. Check the **Updated** time.
 **Session ended** clears the figures.
+
+### Find out why a live page stopped
+
+When a page loses a live scope, **Problems** has an entry for its contact and record with the rule that refused, up to ten
+for one check. While nobody can decide, for example during an outage of Dataverse, the page keeps its scope on hold. This
+is recorded once a minute for a contact and site, and at most 100 times a minute, so do not count these entries.
+
+A [custom rule](permissions.md) that runs out of time refuses nobody. It gives a running job back without counting a failure.
+The job tries again until the rule answers or somebody cancels it. Look for **Given back** in its timeline and for the name of
+the rule in the log.
 
 ### Follow a job
 

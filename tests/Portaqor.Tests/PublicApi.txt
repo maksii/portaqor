@@ -287,9 +287,12 @@ class Portaqor.JobContext : WorkContext
     virtual IncomingFile File { get; }
     virtual ScheduleRun? Schedule { get; }
     virtual Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    virtual Task DelayAsync(TimeSpan delay, String key, CancellationToken cancellationToken)
     virtual Task ReportAsync(JobProgress progress, CancellationToken cancellationToken)
     virtual Task<JobInput<TValue>> WaitForAsync<TValue>(String input, TimeSpan deadline, CancellationToken cancellationToken)
+    virtual Task<JobInput<TValue>> WaitForAsync<TValue>(String input, TimeSpan deadline, String key, CancellationToken cancellationToken)
     virtual Task<JobInput<TValue>?> TryWaitForAsync<TValue>(String input, TimeSpan deadline, CancellationToken cancellationToken)
+    virtual Task<JobInput<TValue>?> TryWaitForAsync<TValue>(String input, TimeSpan deadline, String key, CancellationToken cancellationToken)
     virtual Void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures)
 sealed class Portaqor.JobInput<TValue> : IEquatable<JobInput<TValue>>
     Originator From { get; init; }
@@ -501,6 +504,9 @@ struct Portaqor.ScopeKey : IEquatable<ScopeKey>
     new(String value)
 sealed class Portaqor.ServiceBuilder
     ServiceBuilder Asks(String[] paths)
+    ServiceBuilder Changes(String[] paths)
+static class Portaqor.ServiceRequests
+    static HttpRequestMessage HasEffect(HttpRequestMessage request)
 sealed class Portaqor.ServiceSignIn
     static ServiceSignIn ApiKey(String header)
     static ServiceSignIn ClientCredentials()

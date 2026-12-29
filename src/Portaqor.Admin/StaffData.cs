@@ -21,6 +21,8 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
     private static readonly (string, Func<AdminRow, object?>)[] Who =
         [Text("originator_kind"), Id("contact_id"), Text("originator_name")];
 
+    private static readonly string[] JobParts = ["timeline", "steps", "inputs", "log"];
+
     private static readonly (string, Func<AdminRow, object?>)[] Where = [Text("environment"), Text("site")];
 
     private static readonly (string, Func<AdminRow, object?>)[] Row = [Text("record_table"), Id("record_id"), Text("reference")];
@@ -68,6 +70,9 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
         answer["steps"] = ToJson(results[2], [Text("name"), Number("attempt"), Number("duration_ms"), Time("finished_at"), Number("result_bytes")]);
         answer["inputs"] = ToJson(results[3], [Text("name"), .. Who, Time("received_at"), Number("value_bytes")]);
         answer["log"] = ToJson(results[4], [Time("at"), Number("attempt"), Number("level"), Text("category"), Number("event_id"), Text("message"), Text("exception")]);
+        // As the page says that a table is cut.
+        answer["totals"] = new JsonObject(JobParts.Select((name, index) =>
+            KeyValuePair.Create(name, (JsonNode?)JsonValue.Create(results[index + 1] is [var first, ..] ? first.Number("total") ?? 0 : 0))));
         return answer;
     }
 
@@ -88,8 +93,8 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
     private static JsonNode? Node(object? value) => value switch
     {
         null => null,
-        string text => JsonValue.Create(Redactor.Clean(text)),
-        IReadOnlyList<string> texts => new JsonArray([.. texts.Select(text => (JsonNode?)JsonValue.Create(Redactor.Clean(text)))]),
+        string text => JsonValue.Create(Redactor.Show(text)),
+        IReadOnlyList<string> texts => new JsonArray([.. texts.Select(text => (JsonNode?)JsonValue.Create(Redactor.Show(text)))]),
         JsonElement json => Node(json),
         DateTime time => JsonValue.Create(time),
         Guid id => JsonValue.Create(id),
@@ -100,9 +105,9 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
 
     private static JsonNode? Node(JsonElement json) => json.ValueKind switch
     {
-        JsonValueKind.Object => new JsonObject(json.EnumerateObject().DistinctBy(entry => Redactor.Clean(entry.Name)).Select(entry => KeyValuePair.Create(Redactor.Clean(entry.Name), Node(entry.Value)))),
+        JsonValueKind.Object => new JsonObject(json.EnumerateObject().DistinctBy(entry => Redactor.Show(entry.Name)).Select(entry => KeyValuePair.Create(Redactor.Show(entry.Name), Node(entry.Value)))),
         JsonValueKind.Array => new JsonArray([.. json.EnumerateArray().Select(Node)]),
-        JsonValueKind.String => JsonValue.Create(Redactor.Clean(json.GetString()!)),
+        JsonValueKind.String => JsonValue.Create(Redactor.Show(json.GetString()!)),
         JsonValueKind.Null => null,
         _ => JsonValue.Create(json),
     };
@@ -123,7 +128,7 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
 
     private static string Quoted(string text)
     {
-        text = Redactor.Clean(text);
+        text = Redactor.Show(text);
         // A spreadsheet starts a formula with one of these, also in their wide form and after spaces.
         var first = text.AsSpan().TrimStart();
         if ((first.Length > 0 && "=+-@\uFF1D\uFF0B\uFF0D\uFF20|%".Contains(first[0], StringComparison.Ordinal)) || (text.Length > 0 && text[0] is '\t' or '\r' or '\n')) text = "'" + text;

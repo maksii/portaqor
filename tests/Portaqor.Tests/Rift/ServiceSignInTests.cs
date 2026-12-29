@@ -91,6 +91,7 @@ public sealed class ServiceSignInTests : IAsyncLifetime
 
         Assert.DoesNotContain("secret-1", error.ToString(), StringComparison.Ordinal);
         Assert.Empty(_service.Requests);
+        Assert.True(Assert.Single(host.Factory.Health()) is { Calls: 1, Failures: 1, LastFailure: not null, LastSuccess: null });
     }
 
     [Fact]
@@ -111,6 +112,8 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         using var refused = await host.Client().PostAsync("orders", new StringContent("1"), Token);
         Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
         Assert.Equal(2, _service.Requests.Count(request => request.Method == "POST"));
+        // Staff see that the credential does not work any more.
+        Assert.Equal(1, Assert.Single(host.Factory.Health()).Failures);
     }
 
     [Fact]
@@ -125,6 +128,7 @@ public sealed class ServiceSignInTests : IAsyncLifetime
         Assert.Contains("invalid_client", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("secret-1", error.ToString(), StringComparison.Ordinal);
         Assert.Empty(_service.Requests);
+        Assert.True(Assert.Single(host.Factory.Health()) is { Calls: 1, Failures: 1, LastFailure: not null, LastSuccess: null });
     }
 
     [Theory]

@@ -110,20 +110,20 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         Reports.Report(progress);
     }
 
-    public async Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class =>
+    public async Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class =>
         // Null only when an older version of the handler went on without an answer here.
-        await WaitForAsync<TValue>(input, deadline, goesOn: false, cancellationToken) ?? throw new PermanentJobException($"The deadline of the input '{input}' has passed.");
+        await WaitForAsync<TValue>(input, deadline, key, goesOn: false, cancellationToken) ?? throw new PermanentJobException($"The deadline of the input '{input}' has passed.");
 
-    public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class =>
-        WaitForAsync<TValue>(input, deadline, goesOn: true, cancellationToken);
+    public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, string? key, CancellationToken cancellationToken) where TValue : class =>
+        WaitForAsync<TValue>(input, deadline, key, goesOn: true, cancellationToken);
 
-    private async Task<JobInput<TValue>?> WaitForAsync<TValue>(string input, TimeSpan deadline, bool goesOn, CancellationToken cancellationToken) where TValue : class
+    private async Task<JobInput<TValue>?> WaitForAsync<TValue>(string input, TimeSpan deadline, string? key, bool goesOn, CancellationToken cancellationToken) where TValue : class
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(deadline, TimeSpan.Zero);
         if (Call.Definition is not JobDefinition definition || !definition.Inputs.TryGetValue(input, out var registered))
             throw new InvalidOperationException($"{Call.Name} registers no input '{input}'.");
         if (registered.Input.Type != typeof(TValue)) throw new InvalidOperationException($"The input '{input}' of {Call.Name} is registered as {registered.Input.Type.Name}.");
-        var wait = await BeginWaitAsync(input, deadline, cancellationToken);
+        var wait = await BeginWaitAsync(input, key, deadline, cancellationToken);
 
         (byte[] Value, Originator? From)? received = null;
         var work = services.Units.Begin(Lease);
@@ -138,24 +138,33 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         return from is null ? null : new JobInput<TValue>((TValue)registered.Input.ReadLenient(value, Call.Services), from);
     }
 
-    public async Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    public async Task DelayAsync(TimeSpan delay, string? key, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(delay, TimeSpan.Zero);
         // No input has an empty name.
-        var wait = await BeginWaitAsync("", delay, cancellationToken);
+        var wait = await BeginWaitAsync("", key, delay, cancellationToken);
         await ReleaseAsync(
             services.Units.Begin(Lease), JobSql.Delay, JobSql.DelayWithProgress,
             [DbValue.Of(Lease.JobId), DbValue.Of(wait), DbValue.Of(delay), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds)]);
     }
 
-    /// <summary>Returns the name of the wait, such as <c>approval#2</c>. It is the same in every attempt.</summary>
-    private async Task<string> BeginWaitAsync(string input, TimeSpan time, CancellationToken cancellationToken)
+    /// <summary>
+    /// Returns the name of the wait, such as <c>approval#2</c> for the second one without a key, or <c>approval@phase-2</c>. It is the same in every attempt.
+    /// </summary>
+    private async Task<string> BeginWaitAsync(string input, string? key, TimeSpan time, CancellationToken cancellationToken)
     {
         // The step would be forgotten, and everything in it would run again after the wait.
         if (_inStep.Value) throw new InvalidOperationException("Wait outside a step.");
         if (Call.Definition is JobDefinition { File: not null } && time > services.Settings.Retention.TemporaryFiles)
             throw new InvalidOperationException($"{Call.Name} has a file, which is kept for {services.Settings.Retention.TemporaryFiles}. It cannot wait for {time}.");
+        if (key is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(key);
+            if (key.Length > LongestName || key.Any(char.IsControl)) throw new ArgumentException($"The key of a wait has at most {LongestName} characters and no control characters.", nameof(key));
+        }
+
         await Call.Gate.PassAsync(cancellationToken);
+        if (key is not null) return $"{input}@{key}";
         lock (_lock) return $"{input}#{_waits[input] = _waits.GetValueOrDefault(input) + 1}";
     }
 

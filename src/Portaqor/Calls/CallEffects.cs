@@ -32,6 +32,7 @@ internal sealed class CallEffects(bool readOnly)
     /// <summary>
     /// Call it before every write to Dataverse, before a token is given to a handler, and before a service call other than GET,
     /// HEAD and a registered question (<see cref="ServiceBuilder.Asks"/>), unless the call is a check (<see cref="CallState.IsCheck"/>).
+    /// GET and HEAD count too when the host says so (<see cref="ServiceBuilder.Changes"/>, <see cref="ServiceRequests.HasEffect"/>).
     /// A question that Dataverse wants as POST is no write. In a read-only operation it throws.
     /// </summary>
     /// <param name="what">For the message, such as "update of a row".</param>

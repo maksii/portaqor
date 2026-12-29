@@ -9,7 +9,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
    Keep the old packages and page files for rollback. Download each release into an empty folder before
    verifying it. To build from source, use the upgrade guide from the tag of the release you want.
    To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
-   The 1.0.0 release predates migrations 0004 through 00NN, job resubmission, site notices, form presence
+   The 1.0.0 release predates migrations 0004 through 0025, job resubmission, site notices, form presence
    and notifications for one active tab.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
@@ -101,6 +101,12 @@ use the browser filename from that checkout's `src/client/dist`.
 - Migration 0013 adds columns for the staff page, and 0014 through 0022 build indexes concurrently for its filters. All
   of them suit older hosts, so you can still roll back to 1.1. The indexes need disk space and time in proportion to the
   tables `job`, `audit_entry`, `request_problem` and `webhook_delivery`.
+- Migrations 0023 through 0025 are for [`OneAtATime`](../contracts.md#one-job-at-a-time) and
+  [`TryWaitForAsync`](../contracts.md#waiting-for-input). Use either only after all hosts run 1.1.2. Before a rollback,
+  let the jobs that wait in this way finish: an older host ends them as failed at the deadline.
+- Send staff to updated hosts during the rollout. An older host does not record the last action of a session, so somebody who
+  worked there for an hour is signed out on an updated host.
+- Audit entries for the start of a job that older hosts wrote still read **Succeeded**. New ones read **Start accepted**.
 - Keep existing registrations on `AllTabs` during rollout. Upgrade API hosts, workers and staff tools,
   then deploy a client that supports [`OneActiveTab`](live-updates.md#notify-one-active-tab). Register
   a separate message type if older pages must keep receiving ordinary messages. Older clients cannot
@@ -221,7 +227,7 @@ saved note can duplicate it.
 Disable the new notification senders. If pending notifications still matter, keep their registrations,
 upgraded hosts and clients available through the retention window. Rolling back sooner can leave
 unclaimed notifications unavailable until you upgrade again. Restore the old page scripts before
-rolling back the hosts. Keep migrations 0004 through 00NN in place if applied. Older staff pages hide replacement links.
+rolling back the hosts. Keep migrations 0004 through 0025 in place if applied. Older staff pages hide replacement links.
 Check for replacements and active runs before allowing staff to retry jobs.
 
 Replace the instances one at a time. If the service says that it is too old for the database,
