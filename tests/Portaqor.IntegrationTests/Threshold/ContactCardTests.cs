@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Portaqor.IntegrationTests.PageCalls;
 using Portaqor.Storage;
 using Portaqor.TestKit;
+using Portaqor.Threshold;
 
 namespace Portaqor.IntegrationTests.Threshold;
 
@@ -22,13 +23,16 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         {
             foreach (var id in many) site.Dataverse.Add("contact", id, new { fullname = $"Marked {id:N}", emailaddress1 = $"{id:N}@marked.example" });
         });
+        await WaitForCardsAsync(product);
         await NamesAsync(product, Ada);
         product.Dataverse.Requests.Clear();
 
         var names = await NamesAsync(product, [.. many, .. many, Ada, Guid.NewGuid()]);
         Assert.Equal(301, names.Count);
+        Assert.Equal("Ada", names[Ada]);
         Assert.Equal($"Marked {many[0]:N} {many[0]:N}@marked.example", names[many[0]]);
         var read = Assert.Single(Reads(product));
+        Assert.DoesNotContain(Ada.ToString(), read.DecodedAddress + read.Body, StringComparison.OrdinalIgnoreCase);
         // Only the columns of the registration are read.
         Assert.DoesNotContain("lastname", read.DecodedAddress + read.Body, StringComparison.Ordinal);
 
@@ -44,12 +48,46 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_listener_connect_during_a_batch_refreshes_both_hits_and_pending_cards()
+    {
+        // Put the first connection exactly between sending the query and receiving its answer.
+        await using var product = await StartAsync(listen: false);
+        Assert.Equal("Ada", (await NamesAsync(product, Ada))[Ada]);
+        product.Dataverse.Requests.Clear();
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        product.Dataverse.Faults.Add(Fault.Until(release.Task), request => request.Table == "contact" && ReadsCardColumns(request) && sent.TrySetResult(), 1);
+        var pending = NamesAsync(product, Ada, Ben);
+        try
+        {
+            await sent.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            product.Dataverse.Update("contact", Ada, new { fullname = "Changed" });
+            product.Services.GetRequiredService<ChangeSignal>().SetConnected(true);
+            await WaitForCardsAsync(product);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        var cards = await pending;
+        Assert.Equal("Changed", cards[Ada]);
+        Assert.Equal("Ben", cards[Ben]);
+        var reads = Reads(product);
+        Assert.Equal(2, reads.Count);
+        Assert.DoesNotContain(Ada.ToString(), reads[0].DecodedAddress, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(Ada.ToString(), reads[1].DecodedAddress, StringComparison.OrdinalIgnoreCase);
+        Assert.All(reads, read => Assert.Contains(Ben.ToString(), read.DecodedAddress, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task A_host_can_disable_retention_limit_lists_and_force_a_refresh_for_one_call()
     {
         await using var product = await StartAsync(register: p => p.ContactCards(new ContactCardOptions
         {
             Cache = false, MaxContacts = 2, BatchSize = 1,
         }, "fullname", "emailaddress1"));
+        await WaitForCardsAsync(product);
         await NamesAsync(product, Ada);
         product.Dataverse.Requests.Clear();
         await NamesAsync(product, Ada, Ben);
@@ -60,6 +98,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         Assert.Equal(500, (await SendAsync(product, "names", new { ids = new[] { Ada, Ben, Caller } })).Status);
 
         await using var cached = await StartAsync();
+        await WaitForCardsAsync(cached);
         await NamesAsync(cached, Ada);
         cached.Dataverse.Update("contact", Ada, new { fullname = "Byron" });
         var answer = await PostAsync(cached, "names.fresh", new { ids = new[] { Ada } });
@@ -86,6 +125,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     {
         await using var product = await StartAsync(register: p => p.ContactCards(new ContactCardOptions { IncludeInactive = false }, "fullname", "emailaddress1"));
         await using var second = await product.StartAnotherAsync();
+        await WaitForCardsAsync(product, second);
         foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada, Ben))[Ada]);
 
         await PostAsync(product, "deactivate", new { id = Ada });
@@ -102,11 +142,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         {
             foreach (var id in many) site.Dataverse.Add("contact", id, new { fullname = "Somebody" });
         });
-        // The listener's first connection deliberately invalidates any in-flight cards. Measure a cold cache
-        // after that reset so a slow startup cannot turn the three requests into six.
-        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var subscription = product.Services.GetRequiredService<IChangeSignal>().Subscribe(Hints.Card, _ => { }, () => connected.TrySetResult());
-        await connected.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        await WaitForCardsAsync(product);
         product.Dataverse.Requests.Clear();
 
         Assert.Equal(900, (await NamesAsync(product, many)).Count);
@@ -118,6 +154,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     {
         await using var product = await StartAsync();
         await using var second = await product.StartAnotherAsync();
+        await WaitForCardsAsync(product, second);
         foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada, Ben))[Ada]);
 
         product.Dataverse.Delete("contact", Ada);
@@ -144,6 +181,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     {
         await using var product = await StartAsync();
         await using var second = await product.StartAnotherAsync();
+        await WaitForCardsAsync(product, second);
         foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada))[Ada]);
 
         product.Dataverse.Update("contact", Ada, new { fullname = "Ada Byron" });
@@ -159,6 +197,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     {
         await using var product = await StartAsync();
         await using var second = await product.StartAnotherAsync();
+        await WaitForCardsAsync(product, second);
         foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada))[Ada]);
 
         await PostAsync(product, "rename", new { id = Ada });
@@ -171,6 +210,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     public async Task Another_age_and_a_wrong_column_are_possible_and_refused()
     {
         await using var product = await StartAsync(register: p => p.ContactCards(TimeSpan.FromSeconds(1), "fullname", "emailaddress1"));
+        await WaitForCardsAsync(product);
         Assert.Equal("Ada", (await NamesAsync(product, Ada))[Ada]);
         product.Dataverse.Update("contact", Ada, new { fullname = "Ada Byron" });
         await Eventually.TrueAsync(async () => (await NamesAsync(product, Ada))[Ada] == "Ada Byron");
@@ -196,10 +236,24 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         Assert.Contains("at most 5000 contacts", other.Logs.ToString(), StringComparison.Ordinal);
     }
 
-    private static List<DataverseRequest> Reads(Product product) =>
-        [.. product.Dataverse.Requests.For("contact").Where(request => (request.DecodedAddress + request.Body).Contains("emailaddress1", StringComparison.Ordinal))];
+    private static bool ReadsCardColumns(DataverseRequest request) =>
+        (request.DecodedAddress + request.Body).Contains("emailaddress1", StringComparison.Ordinal);
 
-    private Task<Product> StartAsync(Action<ProductSite>? prepare = null, Action<PortaqorBuilder>? register = null) => Product.StartAsync(postgres, p =>
+    private static List<DataverseRequest> Reads(Product product) => [.. product.Dataverse.Requests.For("contact").Where(ReadsCardColumns)];
+
+    // The listener's first connection invalidates hits and in-flight reads. Subscribe after
+    // ContactCards so its reset completes before measuring cache hits or request counts.
+    private static async Task WaitForCardsAsync(params Product[] instances)
+    {
+        foreach (var product in instances)
+        {
+            var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var subscription = product.Services.GetRequiredService<IChangeSignal>().Subscribe(Hints.Card, _ => { }, () => connected.TrySetResult());
+            await connected.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        }
+    }
+
+    private Task<Product> StartAsync(Action<ProductSite>? prepare = null, Action<PortaqorBuilder>? register = null, bool listen = true) => Product.StartAsync(postgres, p =>
     {
         (register ?? (p => p.ContactCards("fullname", "emailaddress1")))(p);
         p.Operation<People, Dictionary<Guid, string>>("names").WithoutRecord("The test asks for contacts.").Allow(Rule.SignedIn()).DiscardResult().Handle(async (context, input, cancel) =>
@@ -234,6 +288,9 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         });
     }, new()
     {
+        // Register the card subscriber before the listener starts, including on a second instance.
+        Map = app => _ = app.Services.GetRequiredService<ContactCards>(),
+        Without = listen ? [] : [typeof(ChangeListener)],
         Prepare = site =>
         {
             site.Dataverse.Add("contact", Caller, new { fullname = "Caller" });
