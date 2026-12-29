@@ -44,13 +44,15 @@ internal sealed class EndedWork(Registrations registrations, IDatabase database,
         var handler = job.HandlerFor(outcome);
         var notice = job.NoticeFor(outcome);
         if (handler is null && notice is null) return WorkResult.Done;
+        // An older worker may have stored a reason that the current job policy no longer permits.
+        var readReason = job.FailureDisclosure != FailureDisclosure.CodeOnly && (handler is not null || notice?.IncludeReason == true);
         List<(Guid Id, int Version, byte[]? Input, Originator By, RowReference? Record, string? Reason)> found;
         Dictionary<string, byte[]?> steps;
         using (call.Timings.Measure(CallPart.Database))
         {
             found = await database.QueryAsync<(Guid, int, byte[]?, Originator, RowReference?, string?)>(
                 Load, [DbValue.Of(call.Run.JobId), DbValue.Of(how.State), DbValue.Of(how.Attempt), DbValue.Of(handler is not null),
-                    DbValue.Of(notice?.IncludeRecord == true), DbValue.Of(handler is not null || notice?.IncludeReason == true)],
+                    DbValue.Of(notice?.IncludeRecord == true), DbValue.Of(readReason)],
                 reader => (reader.GetGuid(0), reader.GetInt32(1), reader.Get<byte[]>(2), StoredJob.ReadOriginator(reader, 3),
                     reader.IsDBNull(6) || reader.IsDBNull(7) ? null : new RowReference(reader.GetString(6), reader.GetGuid(7)), reader.Get<string>(8)), cancellationToken);
             if (found.Count != 1) throw new PermanentJobException("The data of the ended job does not exist any more.");

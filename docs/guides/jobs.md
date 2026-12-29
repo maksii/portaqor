@@ -391,6 +391,10 @@ p.Job<None, None>("report.export")
 
 All jobs that share a message name must use the same delivery. Only the starting contact can get the notice.
 Excluding a field makes it null in the message. It does not change the job state visible to authorized viewers.
+The job's [failure disclosure](../contracts.md#operations) also applies. With `FailureDisclosure.CodeOnly`, a
+worker preparing a notice or running a hook withholds the reason even if an earlier worker stored it.
+Changing the policy does not recall messages already sent or stored for delivery.
+
 The separate job that sends the notice and runs the hook shares one attempt limit, time limit and retry schedule.
 The first worker to claim it saves the attempt limit, so later workers keep it even after a worker loss.
 During an upgrade, an older worker that claims first uses ten. Finish upgrading workers before relying on new
