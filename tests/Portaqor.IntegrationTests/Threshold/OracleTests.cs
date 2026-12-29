@@ -431,8 +431,7 @@ public sealed class OracleTests
             var worlds = new Worlds();
             for (var i = 0; i < Threads; i++)
             {
-                // Thousands of portals in a few seconds are no load that a real one would see.
-                var world = await AccessWorld.StartAsync(portals: portals, prepare: d => d.Limits.RequestsPerFiveMinutes = int.MaxValue);
+                var world = await AccessWorld.StartAsync(portals: portals, prepare: PortalModel.Prepare);
                 worlds._all.Add(world);
                 worlds.Return(world);
             }

@@ -175,9 +175,11 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         var mine = Step(_ada);
         var theirs = Step(_ben);
         var childOnly = Step(_cleo);
+        var ownSteps = Enumerable.Range(0, 63).Select(_ => Step(_ada)).Append(mine).ToHashSet();
         Assert.True(await _world.MayAsync(Privilege.Read, _ada, mine, table: "smp_step", site: site));
         Assert.False(await _world.MayAsync(Privilege.Read, _cleo, childOnly, table: "smp_step", site: site));
-        Assert.Equal([mine], await _world.ListAsync(_ada, table: "smp_step", site: site));
+        Assert.Equal(1, await _d.Requests.CountDuringAsync(async () =>
+            Assert.True(ownSteps.SetEquals((await _world.ListAsync(_ada, table: "smp_step", site: site))!))));
         Assert.Equal([theirs], await _world.ListAsync(_ben, table: "smp_step", site: site));
         var change = Ask.Rules(Rule.Baseline(), Privilege.Write, "smp_step", writes: ["smp_name"]);
         Assert.Null(await _world.UpdateAsync(change, _ada, mine, new { smp_name = "changed" }, site));
