@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Portaqor.Definitions;
+using Portaqor.Echo;
 using Portaqor.Hosting;
 using Portaqor.Threshold;
 
@@ -88,6 +90,7 @@ public sealed class PortaqorTestHost : IAsyncDisposable
             host = new PortaqorTestHost(app, dataverse, site, portal, databases, connection, folder, logs);
             AddMissingRoles(app.Services, site);
             await app.StartAsync(cancellationToken);
+            await host.WaitUntilReadyAsync(cancellationToken);
             return host;
         }
         catch
@@ -139,6 +142,21 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         _http.Dispose();
         await Database.DisposeAsync();
         await RemoveAsync(Dataverse, Portal, _databases, ConnectionString, _folder);
+    }
+
+    /// <summary>
+    /// The first calls and streams get 503 while Dataverse is checked and the reader of events looks for its start. A page tries again by itself, but
+    /// a test would fail now and then.
+    /// </summary>
+    private async Task WaitUntilReadyAsync(CancellationToken cancellationToken)
+    {
+        var (startup, streams, since) = (Services.GetRequiredService<StartupService>(), Services.GetRequiredService<LiveStreams>(), Stopwatch.StartNew());
+        var hasApi = Services.GetRequiredService<PortaqorModel>().Settings.Workers.Api;
+        while (hasApi && (!startup.TakesCalls || streams.State is null))
+        {
+            if (since.Elapsed > TimeSpan.FromSeconds(30)) throw new PortaqorTestException($"The host was not ready after 30 seconds. It logged:\n{string.Join('\n', Logs.TakeLast(20))}");
+            await Task.Delay(TimeSpan.FromMilliseconds(5), cancellationToken);
+        }
     }
 
     private static async Task RemoveAsync(FakeDataverse dataverse, FakePortal portal, TestDatabases databases, string connection, string folder)

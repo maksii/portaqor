@@ -119,6 +119,8 @@ public static partial class Packages
                 <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
               </PropertyGroup>
               <ItemGroup>
+                <!-- Without it, a restore also takes packages that are part of ASP.NET Core, and the local folder does not have them. -->
+                <FrameworkReference Include="Microsoft.AspNetCore.App" />
                 <PackageReference Include="Portaqor.Testing" Version="[{version}]" />
               </ItemGroup>
             </Project>
