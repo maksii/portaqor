@@ -51,7 +51,9 @@ internal class RedactedLogger(ILogger inner, IRedactor redactor) : ILogger
             IEnumerable<KeyValuePair<string, string>> texts => texts.Select(pair => new KeyValuePair<string, object?>(pair.Key, pair.Value)),
             _ => null,
         };
-        var values = new List<KeyValuePair<string, object?>>();
+        // Generated log messages know their field count. A handler can provide its own list, so bound the initial reservation.
+        var capacity = named is IReadOnlyCollection<KeyValuePair<string, object?>> fieldsWithCount ? Math.Clamp(fieldsWithCount.Count, 0, 32) : 0;
+        var values = new List<KeyValuePair<string, object?>>(capacity);
         if (named is not null)
         {
             foreach (var (key, value) in named)

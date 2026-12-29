@@ -42,6 +42,31 @@ public sealed class RequestJournalTests : IDisposable
     public void Dispose() => _loggers.Dispose();
 
     [Fact]
+    public void Recording_success_does_not_grow_a_buffer_for_every_few_log_fields()
+    {
+        var settings = TestModel.Create().Require().Settings;
+        var redactor = new Redactor(settings);
+        using var factory = LoggerFactory.Create(logging => logging.AddProvider(new LogCapture(_queue, _time)));
+        var logger = new RedactedLogger<RequestJournal>(factory, redactor);
+        var journal = new RequestJournal(_queue, redactor, _time, logger, settings);
+        var call = Create();
+        using var scope = logger.BeginScope(call.LogScope);
+        for (var i = 0; i < 100; i++) journal.Completed(call, 200, null, null);
+
+        const int count = 2_000;
+        var start = Stopwatch.GetTimestamp();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < count; i++) journal.Completed(call, 200, null, null);
+        var bytes = (GC.GetAllocatedBytesForCurrentThread() - before) / count;
+        var elapsed = Stopwatch.GetElapsedTime(start);
+        var result = $"{bytes:N0} bytes per completion, {elapsed.TotalMilliseconds:N1} ms for {count} calls";
+        TestContext.Current.TestOutputHelper?.WriteLine(result);
+
+        Assert.Contains("ended: succeeded 200", call.LogScope.Release().Last().Message, StringComparison.Ordinal);
+        Assert.True(bytes < 2_000, result);
+    }
+
+    [Fact]
     public void A_failed_request_is_stored_with_everything_that_was_logged_during_it()
     {
         var call = Create();
@@ -213,6 +238,33 @@ public sealed class RequestJournalTests : IDisposable
             using (call.Timings.Measure(part)) _time.Advance(TimeSpan.FromMilliseconds(milliseconds));
             await Task.Yield();
         }
+    }
+
+    [Theory]
+    [InlineData("portaqor.call.duration")]
+    [InlineData("portaqor.call.time")]
+    public void A_listener_can_collect_either_call_measurement_on_its_own(string instrument)
+    {
+        using var measured = new Measurements(instrument);
+        var call = Create("operation independent");
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+
+        _journal.Completed(call, 200, null, null);
+
+        Assert.Equal(0.01, Assert.Single(measured.Of(instrument, "work", call.Name)).Value, 6);
+    }
+
+    [Fact]
+    public void A_span_keeps_each_timing_without_a_metrics_listener()
+    {
+        using var span = new Activity("trace only").Start();
+        var call = Create();
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+
+        _journal.Completed(call, 200, null, null);
+
+        Assert.Equal(10d, span.GetTagItem("portaqor.time.code"));
+        Assert.Equal(0d, span.GetTagItem("portaqor.time.database"));
     }
 
     [Fact]
