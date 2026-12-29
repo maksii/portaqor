@@ -3,7 +3,7 @@ import { codeOf, invalid, isPassing, PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { hasPage } from './page.ts';
 import { orAborted, sleep, times } from './time.ts';
-import type { Conversation, Scope } from './types.ts';
+import type { Conversation, ConversationOptions, Scope } from './types.ts';
 
 type Snapshot<T> = Pick<Conversation<T>, 'entries' | 'unread' | 'me' | 'viewers' | 'private'> & { id: string | null; revision?: string | null; unchanged?: boolean };
 
@@ -19,18 +19,21 @@ function sameGroups(a: readonly (readonly string[])[], b: readonly (readonly str
 export function conversation<T>(
   client: PortaqorClient, scope: Scope | undefined, audience: 'all' | readonly string[],
   changed: ((chat: Conversation<T>) => void) | undefined, onError: ((error: unknown) => void) | undefined,
-  parent: AbortSignal, opened: Promise<void>, suspended: () => boolean,
+  parent: AbortSignal, opened: Promise<void>, suspended: () => boolean, options?: ConversationOptions,
 ): Conversation<T> {
   parent.throwIfAborted();
   if (!scope) throw invalid('Follow one scope for a conversation.');
   if (audience !== 'all' && (!Array.isArray(audience) || !audience.length)) throw invalid('Choose the viewers.');
+  const interval = options?.pollInterval;
+  if (interval !== undefined && interval !== 0 && (!Number.isInteger(interval) || interval < 1000 || interval > 3600000))
+    throw invalid('Use 0 for manual reads or 1000 to 3600000 milliseconds.');
   const address = { scope: scope.name, key: scope.key, viewers: audience === 'all' ? undefined : [...audience] };
   const controller = new AbortController();
   const signal = AbortSignal.any([parent, controller.signal]);
   let current: Snapshot<T> | undefined;
   let tail = opened;
   let reading: Promise<void> | undefined;
-  let sending: { id: string | null } | undefined;
+  let opening: { id: string | null } | undefined;
   signal.addEventListener('abort', () => { current = undefined; }, { once: true });
 
   // One snapshot at a time, including replies to writes. A slow read can never undo a later end or mark.
@@ -88,6 +91,17 @@ export function conversation<T>(
     return pending;
   }
 
+  function open(message?: { data: T; request: string }): Promise<void> {
+    const target = { id: message ? current?.id ?? null : null };
+    opening = target;
+    return run(async () => {
+      if (!message || (!target.id && !current?.id)) await ask('open');
+      signal.throwIfAborted();
+      target.id ??= current!.id;
+      if (message) await ask('send', { id: target.id, ...message });
+    }).finally(() => { if (opening === target) opening = undefined; });
+  }
+
   const chat: Conversation<T> = {
     get me() { return current?.me; },
     get viewers() { return current?.viewers ?? []; },
@@ -95,24 +109,16 @@ export function conversation<T>(
     get entries() { return current?.entries ?? []; },
     get unread() { return current?.unread ?? 0; },
     read: () => read(),
-    send(data, request = crypto.randomUUID()) {
-      const target = { id: current?.id ?? null };
-      sending = target;
-      return run(async () => {
-        if (!target.id && !current?.id) await ask('open');
-        signal.throwIfAborted();
-        target.id ??= current!.id;
-        await ask('send', { id: target.id, request, data });
-      }).finally(() => { if (sending === target) sending = undefined; });
-    },
+    join: () => open(),
+    send: (data, request = crypto.randomUUID()) => open({ data, request }),
     markRead() {
       const id = current?.id, through = current?.entries.at(-1)?.sequence;
       return run(async () => { if (id && through) await ask('mark', { id, through }); });
     },
     end() {
-      // Pin the room seen at the click, or the one a queued send is about to open. Never retarget a
+      // Pin the room seen at the click, or the one a queued join or send is about to open. Never retarget a
       // delayed end to a replacement that an intervening refresh happened to find.
-      const target = sending ?? (current && { id: current.id });
+      const target = opening ?? (current && { id: current.id });
       return run(async () => {
         if (!target && !current) await ask('read');
         signal.throwIfAborted();
@@ -133,9 +139,9 @@ export function conversation<T>(
           if (!isPassing(error) && !['idle', 'conflict'].includes(codeOf(error) ?? '')) return;
         }
       }
-      await sleep(times.poll, signal);
+      await sleep(interval ?? times.poll, signal);
     }
   }
-  if (changed) void watch().catch(error => { if (!signal.aborted) report(error); });
+  if (changed && interval !== 0) void watch().catch(error => { if (!signal.aborted) report(error); });
   return chat;
 }

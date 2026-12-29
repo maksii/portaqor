@@ -934,9 +934,25 @@ public sealed class ScopeBuilder
     /// <typeparam name="TMessage">Validated like operation input. Each message takes at most 4 KiB.</typeparam>
     /// <param name="keep">How many of the latest messages to show, from 1 to 100.</param>
     /// <param name="idle">End the conversation this long after the last send, from one second to 24 hours.</param>
-    public ScopeBuilder Conversations<TMessage>(int keep, TimeSpan idle) where TMessage : class
+    public ScopeBuilder Conversations<TMessage>(int keep, TimeSpan idle) where TMessage : class =>
+        Conversations<TMessage>(keep, idle, ConversationOptions.Default);
+
+    /// <summary>Choose history, audience, end permissions and limits for every conversation in this scope.</summary>
+    public ScopeBuilder Conversations<TMessage>(int keep, TimeSpan idle, ConversationOptions options) where TMessage : class
     {
-        _draft.Once(nameof(Conversations)).Conversation = (typeof(TMessage), keep, idle);
+        ArgumentNullException.ThrowIfNull(options);
+        _draft.Once(nameof(Conversations)).Conversation = (typeof(TMessage), keep, idle, options, null);
+        return this;
+    }
+
+    /// <summary>
+    /// Choose options by site and key after authorization on each request. Use a fast, deterministic function
+    /// on all instances. A null result or invalid options deny the request.
+    /// </summary>
+    public ScopeBuilder Conversations<TMessage>(int keep, TimeSpan idle, Func<ConversationAddress, ConversationOptions?> choose) where TMessage : class
+    {
+        ArgumentNullException.ThrowIfNull(choose);
+        _draft.Once(nameof(Conversations)).Conversation = (typeof(TMessage), keep, idle, ConversationOptions.Default, choose);
         return this;
     }
 

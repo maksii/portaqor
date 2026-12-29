@@ -109,7 +109,9 @@ export async function typed(client: Client<Contract>, empty: Client<Empty>, job:
     shouldRead: change => change.scope === 'oder',
   });
   const view = client.mount({ scopes: [{ name: 'order', key: ada }] }, {});
-  const chat = view.conversation('all', current => current.entries[0]?.data.text.trim());
+  const chat = view.conversation('all', current => current.entries[0]?.data.text.trim(), { pollInterval: 30000 });
+  // @ts-expect-error History is set by the host, never by the page.
+  view.conversation('all', undefined, { history: 'retained' });
   await chat.send({ text: 'ready' });
   same<(typeof chat.entries)[number]['data'], { text: string; pinned: boolean }>(true);
   // @ts-expect-error A renamed conversation field.

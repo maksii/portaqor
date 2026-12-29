@@ -313,9 +313,15 @@ export interface Following extends Subscription {
   setPresence(value: unknown): void;
 }
 
+/** How this page refreshes one conversation. The host chooses what this page may receive. */
+export interface ConversationOptions {
+  /** Milliseconds between automatic reads with a callback. Defaults to 5000. Use 0 for manual reads or 1000 to 3600000. */
+  pollInterval?: number;
+}
+
 /** A message in an open conversation. */
 export interface ConversationEntry<T> {
-  /** Increasing within one conversation, including messages that have fallen off the list. */
+  /** Increasing for this visit. A host that hides earlier history starts this visit at 1. */
   readonly sequence: number;
   /** Opaque viewer reference for this key and visit. */
   readonly from: string;
@@ -334,13 +340,15 @@ export interface Conversation<T = unknown, TInput = T> extends Subscription {
   readonly entries: readonly ConversationEntry<T>[];
   /** Retained messages from others since your last mark on any tab. */
   readonly unread: number;
-  /** Refresh without marking anything read. */
+  /** Join this conversation, starting it if absent, so you can receive the first entry. */
+  join(): Promise<void>;
+  /** Refresh without marking anything read. Joins an existing conversation. */
   read(): Promise<void>;
   /** Start if needed. Pass the same UUID to retry a send in the same conversation. */
   send(data: TInput, request?: string): Promise<void>;
-  /** Mark through the last entry you have seen. */
+  /** Mark through the last entry you have seen. The host may disable marks. */
   markRead(): Promise<void>;
-  /** Delete the current conversation for everybody in it. */
+  /** Delete the current conversation for everybody in it if the host allows you to. */
   end(): Promise<void>;
 }
 

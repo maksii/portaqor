@@ -205,7 +205,7 @@ internal sealed class ScopeDraft(string name) : Draft<ScopeDraft>
 
     public bool AnnouncesPresence { get; set; }
 
-    public (Type Message, int Keep, TimeSpan Idle)? Conversation { get; set; }
+    public (Type Message, int Keep, TimeSpan Idle, ConversationOptions Options, Func<ConversationAddress, ConversationOptions?>? Choose)? Conversation { get; set; }
 
     public Type? Details { get; set; }
 

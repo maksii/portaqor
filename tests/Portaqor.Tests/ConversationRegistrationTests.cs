@@ -16,6 +16,14 @@ public sealed class ConversationRegistrationTests
         Assert.False(scope.AnnouncesPresence);
         Assert.Equal(TimeSpan.FromSeconds(5), scope.LeaveAfter);
         Assert.Equal((50, idle, typeof(Approval)), (scope.Conversation!.Keep, scope.Conversation.Idle, scope.Conversation.Message.Type));
+        Assert.Equal(ConversationHistory.Retained, scope.Conversation.Options.History);
+        foreach (var options in new ConversationOptions[]
+        {
+            new() { History = (ConversationHistory)44 }, new() { End = (ConversationEnd)44 }, new() { Audience = (ConversationAudience)44 },
+            new() { MaxMessageBytes = 4097 }, new() { MaxViewers = 1001 }, new() { MaxPrivateParticipants = 1 }, new() { MaxPrivateConversations = 51 },
+        })
+            Assert.Contains("Conversations", TestModel.OneProblem(p => Scope(p).Conversations<Approval>(2, idle, options)), StringComparison.Ordinal);
+
         Assert.Contains("1 to 100", Problem(0, idle), StringComparison.Ordinal);
         Assert.Contains("1 to 100", Problem(101, idle), StringComparison.Ordinal);
         Assert.Contains("idle time", Problem(2, TimeSpan.Zero), StringComparison.Ordinal);

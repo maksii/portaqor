@@ -1407,7 +1407,7 @@ public sealed record Editing(Guid? Contact);
 | `MaxRecordAge(time)` | Caps the age of a successful record check for this scope. Zero disables reuse. The host and handler limits still apply |
 | `RecheckEvery(time)` | How often to run this scope's rule on an open stream, one second to one hour. The default is about 30 seconds. Longer intervals [delay revocation](guides/live-updates.md#choose-how-often-to-check-a-scope) |
 | `TrackPresence(includeContactIds: false, announceChanges: false)` | Opt a scope into distinct contact counts and discovery. Set the first flag only if handlers need to list identities. Set the second to [tell pages](guides/presence.md#keep-the-count-current) when a contact comes or leaves |
-| `Conversations<T>(keep, idle)` | [Temporary conversations](guides/presence.md#talk-on-a-record) among signed-in viewers. Enables presence with a five-second leave delay by default. Keeps 1 to 100 messages of at most 4 KiB each, for one second to 24 hours after the last send |
+| `Conversations<T>(keep, idle)`, optionally with [options or a selector](#conversation-requests) | [Temporary conversations](guides/presence.md#talk-on-a-record) among signed-in viewers. Enables presence with a five-second leave delay by default. Keeps 1 to 100 messages of at most 4 KiB each, for one second to 24 hours after the last send |
 | `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Announces changes by default |
 | `Details<T>(announceChanges, maxBytes)` | Silence detail changes or lower their limit to 1–1,024 bytes. Join and leave announcements can stay on independently |
 | `PollPresenceFor(foreground, hidden)` | [Limit poll leases](guides/presence.md#when-counts-change) to 1–15 and 1–90 seconds respectively. Zero disables renewal by that kind of poll |
@@ -2472,19 +2472,35 @@ replace only the topics and types that they name, and each change of a job is an
 
 ### Conversation requests
 
+The host registers `Conversations<T>(keep, idle)`. The optional third argument is a `ConversationOptions`
+or a function from `ConversationAddress` to options. It receives `Environment`, `Site`, `Scope` and
+`Key`. Invalid static options prevent startup. A null result or invalid options from the function
+deny the request. See [choosing by key](guides/presence.md#choose-who-sees-earlier-messages).
+
+| Server option | Default and choices |
+| --- | --- |
+| `History` | `ConversationHistory.Retained` or `SinceJoin`. The latter hides earlier entries and counts on every reply. Sequences start at 1 for each visit. Private invitations join at selection |
+| `Audience` | `ConversationAudience.Both`, `EveryoneOnly` or `PrivateOnly`. With `PrivateOnly`, a read without `viewers` still discovers viewers and private groups but returns no public conversation |
+| `End` | `ConversationEnd.Participant`, `Starter` or `Automatic`. Automatic refuses manual ends. The idle time, last departure and erasure always apply |
+| `TrackUnread` | True. False disables marks and returns zero unread messages |
+| `MaxMessageBytes` | 1 to 4096 UTF-8 bytes after validation, default 4096 |
+| `MaxViewers` | 1 to 1000. Above this many viewers on the key, requests fail with `limited`. Default 1000 |
+| `MaxPrivateParticipants` | 2 to 20 including the starter, default 20 |
+| `MaxPrivateConversations` | 1 to 50 simultaneous private groups started per contact on this key, default 50 |
+
 Send `scope`, `key` and `action` to `POST /v1/{site}/conversation`. Omit `viewers` for everybody.
 For a private conversation give the same set of viewer references on each call, including 1 to 19
-others. Portaqor adds your own reference if missing. The key must have at most 1,000 current viewers.
+others, within the host's limits. Portaqor adds your own reference if missing.
 Conversations stay on one site even for a scope shared with other sites. All actions share the
 `Limits:PerMinute` allowance for conversations per contact, site and instance (60 by default). This
 includes automatic reads. The server answers `429 limited` with `Retry-After` when you reach it.
 
 | Action | Other fields and effect |
 | --- | --- |
-| `read` | Read without creating a conversation. Optionally send the previous `revision` and your previous `me` as `seenAs` together |
-| `open` | Get or reserve a conversation ID before sending. At creation every selected viewer must be present. Each viewer can start up to 50 simultaneous private conversations on this key |
+| `read` | Join an existing conversation without creating one. Optionally send the previous `revision` and your previous `me` as `seenAs` together |
+| `open` | Join or reserve a conversation before sending. At creation every selected viewer must be present |
 | `send` | `id`, a new UUID in `request` and the registered value in `data`. Reusing a request UUID for the same sender and conversation adds nothing |
-| `mark` | `id` and the last sequence seen in `through`. An earlier mark cannot undo a later one |
+| `mark` | `id` and the last sequence seen on this visit in `through`. An earlier mark cannot undo a later one |
 | `end` | `id`. Delete messages, marks and request IDs for all participants |
 
 Every success returns the current `id` or null, your reference in `me`, the current `viewers`, up to
