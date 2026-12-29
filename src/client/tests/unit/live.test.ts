@@ -4,7 +4,7 @@ import { PortaqorError } from '../../src/errors.ts';
 import type { Client, FollowHandlers, Topics } from '../../src/index.ts';
 import { pause } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
-import { ada, bram, Fake, problem } from '../fake-server.ts';
+import { ada, bram, fakePortaqor, problem } from '../../testing/index.ts';
 import { connect, fake, input, page, reported, setup, show, until, wait } from './page.ts';
 
 setup();
@@ -925,7 +925,7 @@ test('visitor unsubscribe releases a stream and preserves Retry-After on remount
 });
 
 test('passing a job from another client never sends its key to a different backend', async () => {
-  const other = await new Fake().start();
+  const other = await fakePortaqor();
   const visitor = connect({ clientId: undefined });
   const job = await visitor.startJob('case.report');
   const second = connect({ clientId: undefined, url: other.apiUrl });

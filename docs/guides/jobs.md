@@ -336,7 +336,9 @@ public sealed class ReleaseCopy : IJobEndHandler<CopyOrder>
 - A failed job that staff [start again](#retry-or-submit-again) ends once more, and the code runs again.
 
 `NotifyStarter` sends the message `job.ended` to the contact who started the job, also when no page follows it. It holds the job ID, type, state,
-code, reason and record, but no input or result. One active tab gets it; pass `LiveDelivery.AllTabs` for all of them. See
+code, reason and record, but no input or result. One active tab gets it; pass `LiveDelivery.AllTabs` for all of them. The page
+receives it with `follow({ notifications: ['job.ended'] }, { onMessage })`, and `message.data` is `{ jobId, type, state, code, reason, record }`, in which
+`code`, `reason` and `record` can be null and `record` is `{ table, id }`. See
 [messages to contacts](../contracts.md#live-updates).
 
 ## Waiting, files and visitors

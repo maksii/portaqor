@@ -89,6 +89,19 @@
 - Say in a job that it is [too late to cancel](docs/contracts.md#when-it-is-too-late-to-cancel) with `DisallowCancelAsync`, and show the button only when
   `state.can.cancel` is true for the user.
 - Require something only when a job starts with [`AllowStart`](docs/guides/jobs.md#a-job-that-closes-its-record), so that a job can close its own record.
+- Let a mounted view [read again after a failure](src/client/README.md#mount-a-page-or-component) with `retryRead`, and limit how often it reads with
+  `minInterval`. The last change always leads to a read.
+- Send only the newest value of a draft with [`view.latest`](src/client/README.md#mount-a-page-or-component), one call at a time.
+- Show [how much of a file has left](src/client/README.md#show-the-progress-of-an-upload) with `onUploadProgress`, and warn before a page is left while
+  `client.uploading` is true.
+- Keep a write that must not be lost when the user opens another page with [`client.queue`](src/client/README.md#queue-a-write). The next page of the same
+  user sends it again with the same key until it expires, so the work is done once.
+- Let TypeScript check the names, inputs, results and messages of a page with
+  [`createClient<Contract>()`](src/client/README.md#check-names-and-data-with-typescript). The data of the message `job.ended` has the type `JobEnded`.
+- Test a page without a host, a database or a container: [`portaqor/testing`](src/client/README.md#test-a-page) is the fake portal and Portaqor of the
+  client's own tests, for Node and for the routes of a browser test.
+- Upload the browser client to a portal unchanged: the package has [files without a source map reference](src/client/README.md#add-it-to-a-portal) in
+  `dist/web`, with their hashes, and `npx portaqor-web-file` writes one with its record into the source of a site.
 
 ### Fixed
 
@@ -127,7 +140,6 @@
 - A tab in the background still counts in [presence](docs/guides/presence.md#keep-the-count-current). Before, it was gone after 30 seconds
   although its form was open.
 - Logs and the staff page show which fields a call refused and why, with `[entered value]` in place of what somebody typed.
-- The browser client stays under 15 KiB gzipped with all new functions. Its files name the MIT License and link to it instead of repeating the text.
 - The package descriptions on NuGet.org no longer start with HTML.
 - The personal data guide now says that Portaqor stores the results of operations that write, for 24 hours by default,
   and that erasing a contact does not remove a name from the results of other people. `check` lists these operations.

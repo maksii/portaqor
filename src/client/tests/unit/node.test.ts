@@ -6,15 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createClient, type ClientOptions } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
-import { ada, Fake } from '../fake-server.ts';
+import { ada, fakePortaqor, type FakePortaqor } from '../../testing/index.ts';
 
-const fake = new Fake();
-before(() => fake.start());
+let fake: FakePortaqor;
+before(async () => { fake = await fakePortaqor(); });
 after(() => fake.stop());
 
 const connect = (options: Partial<ClientOptions> = {}) => createClient({
   url: fake.apiUrl, site: 'customers', clientId: 'portaqor',
-  tokenProvider: async ({ clientId }) => fake.token(ada, new URLSearchParams({ client_id: clientId })), ...options,
+  tokenProvider: fake.tokenProvider, ...options,
 });
 
 test('a program without a page runs operations and jobs and follows changes', async () => {

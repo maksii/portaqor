@@ -13,8 +13,8 @@ node src/client/scripts/cdn.mjs --html
 ```
 
 For offline use, serve the selected files from this directory. Keep the hashes in
-[integrity.json](integrity.json) with their scripts. The package also includes source maps
-and TypeScript declarations. Its files include a map reference and have different hashes.
+[integrity.json](integrity.json) with their scripts. The npm package has the same files with versioned
+names in `dist/web`. The files in its `dist` folder include a source map reference and have different hashes.
 
 ## Update the files
 

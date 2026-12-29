@@ -14,6 +14,7 @@
   },
   "type": "module",
   "sideEffects": false,
+  "bin": { "portaqor-web-file": "dist/web-file.js" },
   "jsdelivr": "./dist/portaqor-client-1.1.2.classic.js",
   "exports": {
     ".": {
@@ -23,6 +24,10 @@
     "./browser": {
       "types": "./dist/types/browser.d.ts",
       "default": "./dist/portaqor-client-1.1.2.browser.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
     }
   },
   "files": [

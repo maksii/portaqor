@@ -1,3 +1,4 @@
+import type { MessageName, MessageOf, ScopeName, StateName } from './contract.ts';
 import type { PortaqorError } from './errors.ts';
 import type { Job } from './job.ts';
 
@@ -27,6 +28,8 @@ export interface ClientOptions {
   information?: Readonly<Record<string, string>> | undefined;
   /** Opt in to resuming named jobs in this tab after reload. By default handles stay in memory. */
   jobStorage?: (() => TabStorage) | undefined;
+  /** A write of {@link Client.queue} has ended, on this page or for an earlier one. Without an error it was done. */
+  onQueueResult?: (write: QueuedWrite, error?: PortaqorError) => void;
   /** The tab could not store jobs, or saved data was corrupt. The job still runs. */
   onStorageError?: (error: PortaqorError) => void;
 }
@@ -42,6 +45,24 @@ export interface TabStore<T = unknown> {
   /** Stores a value that JSON can hold. */
   set(value: T): Promise<void>;
   remove(): Promise<void>;
+  /**
+   * Reads, changes and stores the value at once, for example in `pagehide`. Return undefined to remove it. Does nothing and
+   * returns false unless an earlier call has confirmed who is signed in.
+   */
+  update(change: (value: T | undefined) => T | undefined): boolean;
+}
+
+/** A write that {@link Client.queue} has kept. */
+export interface QueuedWrite {
+  /** Registered name of the operation. */
+  name: string;
+  input: unknown;
+}
+
+/** Options of {@link Client.queue}. */
+export interface QueueOptions {
+  /** Seconds after which the write is dropped when it could not be delivered. 600 by default, at most 86400. */
+  expiresIn?: number | undefined;
 }
 
 /** Request to the host's token provider. Return null if signed out and throw on a temporary failure. */
@@ -71,6 +92,11 @@ export interface WorkOptions extends CallOptions {
    * again; otherwise the client makes and keeps the key.
    */
   key?: string | undefined;
+  /**
+   * Called while the file is sent, with the bytes of the file that have left and its size. After a lost connection the file is sent again
+   * and the values start again.
+   */
+  onUploadProgress?: ((sent: number, total: number) => void) | undefined;
 }
 
 /** State of a job. The last five are final. */
@@ -134,48 +160,48 @@ export interface JobState<TResult = unknown, TData = unknown> {
 }
 
 /** Something to follow besides jobs, such as one record. The server decides what a scope means and who may follow it. */
-export interface Scope {
+export interface Scope<TName extends string = string> {
   /** Registered name of the scope. */
-  name: string;
+  name: TName;
   /** Record ID or another key. */
   key: string;
 }
 
 /** What a page wants to follow. */
-export interface Topics {
+export interface Topics<TContract = unknown> {
   /** Keep receiving contact messages and site broadcasts even without jobs or scopes. Signed-in pages only. */
   messages?: boolean | undefined;
   /**
    * A nonempty list filters all messages by type and claims matching OneActiveTab notifications
    * while visible and focused. Requires a signed-in client and an onMessage handler.
    */
-  notifications?: readonly string[] | undefined;
+  notifications?: readonly MessageName<TContract>[] | undefined;
   /** Jobs, as IDs or as {@link Job}. A visitor's job must be a {@link Job} with its key, and followed alone. */
-  jobs?: readonly (string | Job)[] | undefined;
+  jobs?: readonly (string | Job<any, any, any>)[] | undefined;
   /** Scopes, at most 50 topics for a whole page together with the jobs, unless the server is set otherwise. */
-  scopes?: readonly Scope[] | undefined;
+  scopes?: readonly Scope<ScopeName<TContract>>[] | undefined;
 }
 
 /** A change of a followed scope. It never holds the new data: read them with an operation. */
-export interface Change {
+export interface Change<TScope extends string = string> {
   /** Name of the scope. */
-  scope: string;
+  scope: TScope;
   /** Key of the scope. */
   key: string;
 }
 
 /** A change of temporary shared state, for example who is typing. Read the state with an operation. */
-export interface StateChange extends Change {
+export interface StateChange<TScope extends string = string, TName extends string = string> extends Change<TScope> {
   /** Registered name of the state. */
-  name: string;
+  name: TName;
 }
 
 /** A message that the consumer's server code has sent. It can arrive twice. */
-export interface Message<TData = unknown> {
+export interface Message<TData = unknown, TType extends string = string> {
   /** Stable across delivery attempts of a OneActiveTab notification. Absent for ordinary messages. */
   deliveryId?: string;
   /** Registered name of the message type. */
-  type: string;
+  type: TType;
   /** Name of the scope, absent for contact messages and site broadcasts. */
   scope?: string;
   /** Key of the scope. */
@@ -194,7 +220,7 @@ export type RefusedTopic = { job: string } | Scope;
 export type LiveMode = 'connecting' | 'live' | 'polling' | 'paused';
 
 /** Functions of the page that {@link Client.follow} calls. Only notification subscriptions require onMessage. */
-export interface FollowHandlers {
+export interface FollowHandlers<TContract = unknown> {
   /** Every later change will arrive. Read the current state of the scopes now. */
   onReady?: () => void;
   /** Changes may have been missed. Read the current state again. Repeats while the server is behind. */
@@ -202,16 +228,16 @@ export interface FollowHandlers {
   /** State of a followed job: once at the start, then after every change, never an older one. */
   onJob?: (job: JobState) => void;
   /** Something in a scope has changed. */
-  onChanged?: (change: Change) => void;
+  onChanged?: (change: Change<ScopeName<TContract>>) => void;
   /** Temporary shared state has changed. */
-  onState?: (change: StateChange) => void;
+  onState?: (change: StateChange<ScopeName<TContract>, StateName<TContract>>) => void;
   /**
    * Somebody has joined or left a scope that announces presence. Read who is there with an operation. Several changes
    * within about a second can arrive as one.
    */
-  onPresence?: (change: Change) => void;
+  onPresence?: (change: Change<ScopeName<TContract>>) => void;
   /** Return a promise for asynchronous handling. Only successful OneActiveTab deliveries are acknowledged. */
-  onMessage?: (message: Message) => void;
+  onMessage?: (message: MessageOf<TContract>) => void;
   /**
    * The way in which updates arrive has changed. `connecting` is told once per outage, also when the first attempt
    * fails, with the error when a request failed. The client keeps trying. The recovery is told with `live` or `polling`,
@@ -234,14 +260,19 @@ export interface Subscription {
 export interface View extends Subscription {
   /** Aborted on close, refusal, session loss or cancellation by the parent. */
   readonly signal: AbortSignal;
-  /** Request a fresh read. Repeated requests during a read share a single follow-up read. */
+  /** Request a fresh read, also before `minInterval` is over. Repeated requests during a read share a single follow-up read. */
   refresh(): void;
   /** Concurrent submits under one name share the first promise. Use one result type per name. */
   once<T>(name: string, work: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  /**
+   * For drafts and other values that change faster than they can be sent. One call runs at a time under one name, and after it one with
+   * the newest value. Values in between are left out, and their callers get the result of the call that has replaced them.
+   */
+  latest<V, T>(name: string, value: V, work: (value: V, signal: AbortSignal) => Promise<T>): Promise<T>;
 }
 
 /** A mounted view needs every requested topic. Any refusal ends the view. */
-export interface MountOptions<T> extends FollowHandlers {
+export interface MountOptions<T, TContract = unknown> extends FollowHandlers<TContract> {
   /** Unmount the view when this signal is aborted. */
   signal?: AbortSignal | undefined;
   /** Read application data on ready, change, reset and explicit refresh. Pass the signal to the call. */
@@ -250,14 +281,24 @@ export interface MountOptions<T> extends FollowHandlers {
    * Decides which event starts a read. By default every `changed` does and `state` does not, which has a `name`. Return false for
    * the events of the page's own call only while it runs, and call `refresh()` after it: somebody else can change the record meanwhile.
    */
-  shouldRead?: (change: Change | StateChange) => boolean;
+  shouldRead?: (change: Change<ScopeName<TContract>> | StateChange<ScopeName<TContract>, StateName<TContract>>) => boolean;
+  /**
+   * Read again after a failure that passes by itself, such as a lost connection or a busy server, with growing delays and without a
+   * new event. `onError` still gets each failure. A refusal is never repeated.
+   */
+  retryRead?: boolean;
+  /**
+   * Seconds between the starts of two reads, or a function that the view asks before each read, for example to wait longer when many
+   * people have the record open. The last event always leads to a read. `refresh()` does not wait.
+   */
+  minInterval?: number | (() => number);
   /** Reads arrive in order, never after close. */
   onData?: (value: T) => void;
   /**
    * Deduplicate ordinary messages by the last 256 distinct keys in this view. Return undefined for unkeyed messages.
    * OneActiveTab notifications use deliveryId automatically after a successful callback.
    */
-  messageKey?: (message: Message) => string | undefined;
+  messageKey?: (message: MessageOf<TContract>) => string | undefined;
   /** Read failures and any refusals or terminal errors without their own handlers. */
   onError?: (error: unknown) => void;
 }
