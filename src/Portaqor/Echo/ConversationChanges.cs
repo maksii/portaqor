@@ -10,13 +10,7 @@ internal sealed class ConversationChanges(IDatabase database, Registrations regi
 {
     private const int Batch = 64;
     private const string Sweep = """
-        WITH forgotten AS (
-            DELETE FROM portaqor.conversation_control WHERE ctid IN (
-                SELECT ctid FROM portaqor.conversation_control WHERE forget_at <= now() LIMIT 1000 FOR UPDATE SKIP LOCKED)
-        ), expired AS (
-            DELETE FROM portaqor.conversation_change WHERE ctid IN (
-                SELECT ctid FROM portaqor.conversation_change WHERE expires_at <= now() LIMIT 1000 FOR UPDATE SKIP LOCKED)
-        ), changed AS (
+        WITH changed AS (
             SELECT w.*, missing.refs FROM portaqor.conversation_control w
               CROSS JOIN LATERAL (
                 SELECT ARRAY(SELECT unnest(w.remaining) EXCEPT
@@ -39,12 +33,28 @@ internal sealed class ConversationChanges(IDatabase database, Registrations regi
         UPDATE portaqor.conversation_change SET available = now() + interval '30 seconds'
          WHERE number = (
             SELECT e.number FROM portaqor.conversation_change e
-             WHERE available <= now() AND expires_at > now() AND NOT EXISTS (
+             WHERE available <= now() AND expires_at > now()
+               AND (e.environment, e.site, e.scope) IN (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))
+               AND NOT EXISTS (
                  SELECT 1 FROM portaqor.conversation_change prior
                   WHERE (prior.environment,prior.site,prior.id) = (e.environment,e.site,e.id) AND prior.number < e.number)
              ORDER BY number LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING number, environment, site, scope, scope_key, id, kind, at, viewer
         """;
+
+    // A worker sharing this database must not take another site's events or send them to its own handler.
+    private readonly Targets _targets = Subscriptions(registrations);
+
+    private sealed record Targets(string[] Environments, string[] Sites, string[] Names);
+
+    private static Targets Subscriptions(Registrations registrations)
+    {
+        var targets = (from scope in registrations.Scopes.Values
+                       where scope.Conversation is { Choose: not null } or { Options.OnChange: not null }
+                       from site in scope.Sites.Union(scope.SharedWith)
+                       select (Environment: site.Environment.Name, Site: site.Name, Scope: scope.Name)).ToArray();
+        return new([.. targets.Select(t => t.Environment)], [.. targets.Select(t => t.Site)], [.. targets.Select(t => t.Scope)]);
+    }
 
     public string Name => "conversation changes";
     public int Lock => 34;
@@ -52,13 +62,10 @@ internal sealed class ConversationChanges(IDatabase database, Registrations regi
 
     public async Task<bool> RunBatchAsync(CancellationToken cancellationToken)
     {
-        if (!registrations.Scopes.Values.Any(s => s.Conversation is not null)) return false;
-        await using (var connection = await database.OpenAsync(cancellationToken))
-        await using (var sweep = new NpgsqlCommand(Sweep, connection))
-            await sweep.ExecuteNonQueryAsync(cancellationToken);
+        if (_targets.Names.Length == 0) return false;
         for (var i = 0; i < Batch; i++)
         {
-            if (await TakeAsync(cancellationToken) is not { } change) return false;
+            if (await TakeAsync(i == 0, cancellationToken) is not { } change) return false;
             var done = false;
             try
             {
@@ -92,11 +99,16 @@ internal sealed class ConversationChanges(IDatabase database, Registrations regi
         return true;
     }
 
-    private async Task<ConversationChange?> TakeAsync(CancellationToken token)
+    private async Task<ConversationChange?> TakeAsync(bool checkDepartures, CancellationToken token)
     {
         await using var connection = await database.OpenAsync(token);
-        await using var command = new NpgsqlCommand(Claim, connection);
-        await using var row = await command.ExecuteReaderAsync(token);
+        await using var batch = new NpgsqlBatch(connection);
+        if (checkDepartures) batch.BatchCommands.Add(new NpgsqlBatchCommand(Sweep));
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(Claim)
+        {
+            Parameters = { Parameters.Texts(_targets.Environments), Parameters.Texts(_targets.Sites), Parameters.Texts(_targets.Names) },
+        });
+        await using var row = await batch.ExecuteReaderAsync(token);
         if (!await row.ReadAsync(token)) return null;
         return new ConversationChange(row.GetInt64(0), new ConversationAddress(row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4)),
             row.GetGuid(5), Enum.Parse<ConversationChangeKind>(row.GetString(6)), row.GetFieldValue<DateTimeOffset>(7), row.IsDBNull(8) ? null : row.GetGuid(8));

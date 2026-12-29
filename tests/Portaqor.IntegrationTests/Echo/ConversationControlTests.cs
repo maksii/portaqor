@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Echo;
 using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Vestige;
@@ -18,6 +19,39 @@ public sealed class ConversationControlTests(PostgresFixture postgres)
     private Task<EchoWorld> StartAsync(ConversationOptions policy) => EchoWorld.StartAsync(postgres, register: p =>
         p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
             .Conversations<Comment>(1, TimeSpan.FromMinutes(1), policy).LeaveAfter(TimeSpan.Zero));
+
+    [Fact]
+    public async Task Removing_the_last_conversation_registration_does_not_stop_expiry()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, without: [typeof(RetentionRunner)]);
+        await world.ExecuteAsync("""
+            INSERT INTO portaqor.conversation_control (environment, site, scope, scope_key, id, recipients, observe, authors,
+                remember, retention, ended_at, forget_at)
+            VALUES ('main','customers','retired','a',gen_random_uuid(),'{}',false,false,'1 minute','1 minute',now() - interval '2 minutes',now() - interval '1 minute');
+            INSERT INTO portaqor.conversation_change (environment, site, scope, scope_key, id, kind, expires_at)
+            VALUES ('main','customers','retired','a',gen_random_uuid(),'Ended',now() - interval '1 minute')
+            """);
+        foreach (var task in world.First.Services.GetServices<IRetentionTask>().Where(task => task is ConversationSweep or ConversationChanges))
+            await task.RunBatchAsync(Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT (SELECT count(*) FROM portaqor.conversation_control) + (SELECT count(*) FROM portaqor.conversation_change)"));
+    }
+
+    [Fact]
+    public async Task A_worker_delivers_changes_only_for_the_environment_and_site_it_serves()
+    {
+        var seen = new List<ConversationAddress>();
+        await using var world = await EchoWorld.StartAsync(postgres, oneSite: true, without: [typeof(RetentionRunner)], register: p =>
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Comment>(1, TimeSpan.FromMinutes(1),
+                new ConversationOptions { OnChange = (_, change, _) => { seen.Add(change.Address); return Task.CompletedTask; } }));
+        await world.ExecuteAsync("""
+            INSERT INTO portaqor.conversation_change (environment, site, scope, scope_key, id, kind, expires_at)
+            SELECT env, site, 'order', 'a', gen_random_uuid(), 'Ended', now() + interval '1 hour'
+              FROM (VALUES ('other', 'customers'), ('main', 'partners'), ('main', 'customers')) AS targets(env, site)
+            """);
+        await world.First.Services.GetServices<IRetentionTask>().OfType<ConversationChanges>().Single().RunBatchAsync(Token);
+        Assert.Equal(new ConversationAddress("main", "customers", "order", "a"), Assert.Single(seen));
+        Assert.Equal(2L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_change"));
+    }
 
     [Fact]
     public async Task Only_the_ender_can_reopen_a_private_group_even_on_another_host()
