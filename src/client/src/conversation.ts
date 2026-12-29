@@ -133,9 +133,10 @@ export function conversation<T>(
 
 function cadence(options: ConversationOptions | undefined): number {
   const interval = options?.pollInterval;
-  if (interval !== undefined && interval !== 0 && (!Number.isInteger(interval) || interval < 1000 || interval > 3600000))
-    throw invalid('Use 0 for manual reads or 1000 to 3600000 milliseconds.');
-  return interval ?? times.poll;
+  if (interval === undefined) return times.poll;
+  if (interval !== 0 && (!Number.isFinite(interval) || interval < 1 || interval > 3600))
+    throw invalid('Use 0 for manual reads or 1 to 3600 seconds.');
+  return interval * 1000;
 }
 
 function watchReads(read: (automatic: boolean) => Promise<void>, signal: AbortSignal, suspended: () => boolean,

@@ -333,9 +333,9 @@ const same = await client.resumeJob<'order.export'>('export');
   In this example `client.mount({ scopes: [{ name: 'order', key: orderId }] }, {}).conversation('all')` accepts
   `send({ text: 'Ready' })`. Every received entry includes `data.pinned`. The `region` scope has no conversation.
   The host decides whether newcomers see earlier entries. Use `await chat.join()` to join before the first send.
-  `view.conversation('all', show, { pollInterval: 15000 })` reads every 15 seconds while active. Set the interval
+  `view.conversation('all', show, { pollInterval: 15 })` reads every 15 seconds while active. Set the interval
   to 0 for manual `chat.read()` calls. Keep one [summary](../../docs/guides/presence.md#check-unread-counts-on-one-record)
-  with `view.unread(showCounts, { pollInterval: 5000 })` for the whole record, including collapsed panels.
+  with `view.unread(showCounts, { pollInterval: 5 })` for the whole record, including collapsed panels.
   Its separate request allowance covers the common room's `all` count and each `private` group's `viewers`
   and `unread`. It never joins a conversation or marks a message read.
 - A saved job or an ID says nothing about its type, so name it: `resumeJob<'order.export'>(name)` and `job<'order.export'>(id)`.

@@ -345,7 +345,7 @@ export interface Following extends Subscription {
 
 /** How this page refreshes one conversation. The host chooses what this page may receive. */
 export interface ConversationOptions {
-  /** Milliseconds between automatic reads with a callback. Defaults to 5000. Use 0 for manual reads or 1000 to 3600000. */
+  /** Seconds between automatic reads with a callback. Defaults to 5. Use 0 for manual reads or 1 to 3600. */
   pollInterval?: number;
 }
 
