@@ -112,6 +112,9 @@ public sealed record ConversationOptions
     /// <summary>Keep the author of each sending visit available to host handlers until the conversation ends.</summary>
     public bool ResolveAuthors { get; init; }
 
+    /// <summary>Allow server handlers to resolve all participating visits, including readers, until the conversation ends.</summary>
+    public bool ResolveParticipants { get; init; }
+
     internal static readonly ConversationOptions Default = new();
 
     internal string? Problem(int maxKeep, TimeSpan maxIdle) =>

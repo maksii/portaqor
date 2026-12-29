@@ -35,6 +35,18 @@ CREATE UNLOGGED TABLE portaqor.conversation_author (
 ALTER TABLE portaqor.conversation_author
     ALTER COLUMN id SET STATISTICS 0, ALTER COLUMN viewer_id SET STATISTICS 0, ALTER COLUMN contact_id SET STATISTICS 0;
 
+CREATE UNLOGGED TABLE portaqor.conversation_participant (
+    environment text COLLATE "C" NOT NULL,
+    site text COLLATE "C" NOT NULL,
+    id uuid NOT NULL,
+    viewer_id uuid NOT NULL,
+    contact_id uuid NOT NULL,
+    PRIMARY KEY (environment, site, id, viewer_id),
+    FOREIGN KEY (environment, site, id) REFERENCES portaqor.conversation (environment, site, id) ON DELETE CASCADE
+);
+ALTER TABLE portaqor.conversation_participant
+    ALTER COLUMN id SET STATISTICS 0, ALTER COLUMN viewer_id SET STATISTICS 0, ALTER COLUMN contact_id SET STATISTICS 0;
+
 CREATE UNLOGGED TABLE portaqor.conversation_change (
     number bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     environment text COLLATE "C" NOT NULL,

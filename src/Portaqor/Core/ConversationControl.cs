@@ -6,6 +6,9 @@ public interface IConversationControl
     /// <summary>End one conversation by ID, or all conversations on the key with a null ID. A missing ID is harmless.</summary>
     Task EndAsync(string scope, ScopeKey key, Guid? id, CancellationToken cancellationToken);
 
+    /// <summary>Map participating visits, including readers who left, to contact IDs. Requires ResolveParticipants on the room.</summary>
+    Task<IReadOnlyDictionary<Guid, Guid>> ParticipantsAsync(string scope, ScopeKey key, Guid id, CancellationToken cancellationToken);
+
     /// <summary>Map the viewer references of authors to contact IDs, including departed authors. Empty after the room ends.</summary>
     Task<IReadOnlyDictionary<Guid, Guid>> AuthorsAsync(string scope, ScopeKey key, Guid id, CancellationToken cancellationToken);
 }

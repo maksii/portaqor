@@ -386,6 +386,12 @@ contact ID. The page never receives those server decisions.
 In an event handler, call `await context.Live.Conversations.EndAsync("order", orderId, null, cancel)`
 to end every room on that key on the handler's primary site. Pass a conversation ID instead of null
 to close one room safely even if a replacement has since opened. The end commits with the handler's work.
+To include people who read without posting, explicitly set `ResolveParticipants = true` and call
+`await context.Live.Conversations.ParticipantsAsync("order", orderId, roomId, cancel)`. The host records
+the mapping on membership changes, including invitations that count as joins. It is not a read receipt.
+The mapping is server-only and lasts until the room ends, even for visits that have left. Leave it off
+when only authors need to be identified. The two lookups have separate permissions.
+
 To resolve a departed author, call `await context.Live.Conversations.AuthorsAsync("order", orderId, roomId, cancel)`.
 The returned dictionary maps sending visits to contacts for the life of that room, even after the
 entry falls out of the retained list. Keep the mapping on the server. Both actions are disabled by

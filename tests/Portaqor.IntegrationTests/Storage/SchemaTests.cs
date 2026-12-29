@@ -20,6 +20,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
     [InlineData("live_presence", "viewer_id", "environment", "site", "contact_id", "instance_id", "scope", "scope_key", "since", "expires_at")]
     [InlineData("conversation_control", "environment", "site", "scope", "scope_key", "id", "recipients", "remaining")]
     [InlineData("conversation_author", "environment", "site", "id", "viewer_id", "contact_id")]
+    [InlineData("conversation_participant", "environment", "site", "id", "viewer_id", "contact_id")]
     [InlineData("conversation_change", "environment", "site", "scope", "scope_key", "id", "kind", "at")]
     [InlineData("live_presence_detail", "environment", "site", "contact_id", "page_id", "scope", "scope_key", "details", "set_at", "expires_at")]
     [InlineData("notification", "id", "environment", "site", "originator_kind", "message_type", "roles", "contacts", "payload", "created_at")]

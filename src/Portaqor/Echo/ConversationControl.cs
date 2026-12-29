@@ -88,21 +88,37 @@ internal sealed class ConversationControl(CallState call, CallScopes scopes, IDa
     {
         var options = await CheckAsync(scope, key, cancellationToken);
         if (!options.ResolveAuthors) throw new PortaqorException(ErrorCode.Denied, "Author resolution is disabled.");
-        await using var connection = await database.OpenAsync(cancellationToken);
-        await using var command = new NpgsqlCommand($"""
-            SELECT a.viewer_id, a.contact_id FROM portaqor.conversation c
-              JOIN portaqor.conversation_author a USING (environment, site, id)
+        return await ResolveAsync(scope, key, id, Authors, cancellationToken);
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, Guid>> ParticipantsAsync(string scope, ScopeKey key, Guid id, CancellationToken cancellationToken)
+    {
+        var options = await CheckAsync(scope, key, cancellationToken);
+        if (!options.ResolveParticipants) throw new PortaqorException(ErrorCode.Denied, "Participant resolution is disabled.");
+        return await ResolveAsync(scope, key, id, Participants, cancellationToken);
+    }
+
+    private const string ActiveRoom = $"""
+
              WHERE {Match} AND c.expires_at > statement_timestamp()
                AND portaqor.conversation_active(c.participants, ARRAY(
                     SELECT p.viewer_id FROM portaqor.live_presence p
                      WHERE (p.environment, p.site, p.scope, p.scope_key) = ($1,$2,$3,$4)
                        AND p.expires_at > statement_timestamp()), c.min_participants)
-            """, connection);
+            """;
+
+    private const string Authors = "SELECT a.viewer_id, a.contact_id FROM portaqor.conversation c JOIN portaqor.conversation_author a USING (environment, site, id)" + ActiveRoom;
+    private const string Participants = "SELECT a.viewer_id, a.contact_id FROM portaqor.conversation c JOIN portaqor.conversation_participant a USING (environment, site, id)" + ActiveRoom;
+
+    private async Task<IReadOnlyDictionary<Guid, Guid>> ResolveAsync(string scope, ScopeKey key, Guid id, string query, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(query, connection);
         command.Parameters.AddRange(At(scope, key, id));
-        var authors = new Dictionary<Guid, Guid>();
+        var people = new Dictionary<Guid, Guid>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) authors.Add(reader.GetGuid(0), reader.GetGuid(1));
-        return authors;
+        while (await reader.ReadAsync(cancellationToken)) people.Add(reader.GetGuid(0), reader.GetGuid(1));
+        return people;
     }
 
     private NpgsqlParameter[] At(string scope, ScopeKey key, Guid? id) =>

@@ -74,6 +74,7 @@ public sealed class ConversationControlTests(PostgresFixture postgres)
         var control = world.System().Live.Conversations;
         await Eventually.TrueAsync(() => Task.FromResult(changes.Any(c => c.Kind == ConversationChangeKind.Left && c.Viewer == left)),
             TimeSpan.FromSeconds(15), "departed participant");
+        await Assert.ThrowsAsync<PortaqorException>(() => control.ParticipantsAsync("order", "a", id, Token));
         Assert.Equal(ada, (await control.AuthorsAsync("order", new ScopeKey("a"), id, Token))[left]);
         Assert.Empty(await control.AuthorsAsync("order", new ScopeKey("b"), id, Token));
         await control.EndAsync("order", new ScopeKey("a"), id, Token);
@@ -85,6 +86,28 @@ public sealed class ConversationControlTests(PostgresFixture postgres)
         await control.EndAsync("order", new ScopeKey("a"), null, Token);
         await Eventually.TrueAsync(() => Task.FromResult(changes.Count(c => c.Kind == ConversationChangeKind.Server) == 2),
             TimeSpan.FromSeconds(15), "server end");
+    }
+
+    [Fact]
+    public async Task A_departed_reader_is_resolvable_only_with_explicit_participant_permission()
+    {
+        await using var world = await StartAsync(new ConversationOptions { AllowServerEnd = true, ResolveParticipants = true });
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var a = await world.OpenAsync(ada, Order);
+        var b = await world.OpenAsync(ben, Order);
+        await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"));
+        using var first = world.Client(ada);
+        using var other = world.Client(ben);
+        var id = (await RequestAsync(first, "open")).GetProperty("id").GetGuid();
+        var control = world.System().Live.Conversations;
+        Assert.Single(await control.ParticipantsAsync("order", "a", id, Token));
+        var visit = (await RequestAsync(other)).GetProperty("me").GetGuid();
+        await b.DisposeAsync();
+        Assert.Equal(ben, (await control.ParticipantsAsync("order", "a", id, Token))[visit]);
+        Assert.Empty(await control.ParticipantsAsync("order", "b", id, Token));
+        await Assert.ThrowsAsync<PortaqorException>(() => control.AuthorsAsync("order", "a", id, Token));
+        await control.EndAsync("order", "a", id, Token);
+        Assert.Empty(await control.ParticipantsAsync("order", "a", id, Token));
     }
 
     [Fact]

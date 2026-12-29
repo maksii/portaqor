@@ -69,6 +69,16 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
                expires_at = CASE WHEN $12 THEN excluded.expires_at ELSE c.expires_at END
         """;
 
+    // Keep mappings for the same visits that determine membership. Use the already-authorized
+    // snapshot so a concurrent lease expiry cannot attribute an entry to a later visit.
+    private const string SaveWithParticipants = "WITH saved AS (" + Save + """
+         RETURNING environment, site, id)
+        INSERT INTO portaqor.conversation_participant (environment, site, id, viewer_id, contact_id)
+        SELECT environment, site, id, viewer, person FROM saved
+         CROSS JOIN unnest($14::uuid[], $15::uuid[]) AS v(viewer, person)
+        ON CONFLICT DO NOTHING
+        """;
+
     // One statement sees membership, history and private groups at the same instant. No row locks
     // or content transfer on an unchanged poll. Only a new participant needs a write transaction.
     // The mine CTE finds invitations by the unique reference for this visit. Filtering the key
@@ -286,10 +296,17 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
         // Keep invitations for erasure even if the invitee has not joined. Only members prolong the room.
         var known = group.Selected.Length == 0 ? members : group.Selected;
         Guid[] contacts = [.. known.Where(viewers.ContainsKey).Select(person => viewers[person])];
-        await using var save = AtKey(Save, Ids(group.Address), Parameters.Id(id), Parameters.Id(contact), Ids(members), Ids(contacts),
+        await using var save = AtKey(options.ResolveParticipants ? SaveWithParticipants : Save, Ids(group.Address), Parameters.Id(id), Parameters.Id(contact), Ids(members), Ids(contacts),
             new NpgsqlParameter<byte[]> { TypedValue = JsonSerializer.SerializeToUtf8Bytes(history, PortaqorJson.Plain) },
             Parameters.Time(options.IdleAtMost ?? definition.Idle), new NpgsqlParameter<bool> { TypedValue = sent },
             Parameters.Number(history.Last == 0 ? 1 : options.MinParticipants));
+        if (options.ResolveParticipants)
+        {
+            Guid[] active = [.. members.Where(viewers.ContainsKey)];
+            save.Parameters.Add(Ids(active));
+            save.Parameters.Add(Ids([.. active.Select(viewer => viewers[viewer])]));
+        }
+
         await save.ExecuteNonQueryAsync(token);
     }
 

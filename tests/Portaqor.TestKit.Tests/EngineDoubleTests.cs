@@ -36,7 +36,7 @@ public sealed class EngineDoubleTests
             {
                 "end" => new ConversationOptions { AllowServerEnd = true },
                 "read" => new ConversationOptions { ResolveAuthors = true },
-                "invalid" => new ConversationOptions { AllowServerEnd = true, ResolveAuthors = true, Keep = 2 },
+                "invalid" => new ConversationOptions { AllowServerEnd = true, ResolveAuthors = true, KeepAtMost = 2 },
                 "missing" => null,
                 _ => new ConversationOptions(),
             });
@@ -136,7 +136,7 @@ public sealed class EngineDoubleTests
     public async Task Conversation_ends_only_commit_with_successful_work()
     {
         var id = Guid.NewGuid();
-        var policy = new ConversationOptions { AllowServerEnd = true, ResolveAuthors = true };
+        var policy = new ConversationOptions { AllowServerEnd = true, ResolveAuthors = true, ResolveParticipants = true };
         await using var engine = Copying(async (context, token) =>
         {
             var rooms = context.Live.Conversations;
@@ -145,8 +145,10 @@ public sealed class EngineDoubleTests
                 await rooms.EndAsync("order", "a", id, cancel);
                 throw new IOException();
             }, token));
+            Assert.Single(await rooms.ParticipantsAsync("order", "a", id, token));
             Assert.Single(await rooms.AuthorsAsync("order", "a", id, token));
             await context.StepAsync("commit", (_, cancel) => rooms.EndAsync("order", "a", id, cancel), token);
+            Assert.Empty(await rooms.ParticipantsAsync("order", "a", id, token));
             Assert.Empty(await rooms.AuthorsAsync("order", "a", id, token));
             return new Copied("done");
         }, p =>
@@ -171,6 +173,7 @@ public sealed class EngineDoubleTests
             });
         });
         engine.SetConversationAuthors("order", "a", id, new Dictionary<Guid, Guid> { [Guid.NewGuid()] = Guid.NewGuid() });
+        engine.SetConversationParticipants("order", "a", id, new Dictionary<Guid, Guid> { [Guid.NewGuid()] = Guid.NewGuid() });
         await engine.CallAsync<None>("read", cancellationToken: Cancel);
         await Assert.ThrowsAsync<IOException>(() => engine.CallAsync<None>("fail", cancellationToken: Cancel));
         Assert.Empty(engine.ConversationEnds);
