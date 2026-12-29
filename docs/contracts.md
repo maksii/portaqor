@@ -328,7 +328,8 @@ p.AdditionalInformation("page", maxLength: 200, pattern: "/[a-z0-9/-]*");
 p.StampOriginator("smp_case", onCreate: "smp_requestedbyid", onUpdate: "smp_lastchangedbyid");
 ```
 
-For unit tests, derive from the context classes and `AccessQuestion`: their members are virtual.
+For unit tests, run your registrations in an [`EngineDouble`](#engine-double). You can also derive from the context classes and
+`AccessQuestion`: their members are virtual.
 
 ## Rules
 
@@ -2288,6 +2289,34 @@ The package `Portaqor.Testing` runs your registrations in the real host, in the 
 Each request has a new token and counts against the [limits](#configuration), except `WaitAsync`, which reads the database. A refusal
 throws `PageException` with `Status`, `Code` and the whole `Problem`. A job that ends in another state than the expected one, and an event
 that doesn't come within 30 seconds, throw `PortaqorTestException`.
+
+### Engine double
+
+`EngineDouble(register, options)` of the same package runs registered handlers in memory, with the rules of the engine for steps, waits,
+shared state, live messages and jobs. Access rules, declared columns, time limits and the size of files are not checked.
+
+| Member of the engine | Meaning |
+| --- | --- |
+| `CallAsync<T>(operation, input, call)` | Runs the handler of an operation. Its exception arrives as it is |
+| `StartJob(job, input, call)` | A job as a page starts it. It runs only with `RunAsync` |
+| `Now`, `Advance(time)` | The clock, also for handlers that ask a `TimeProvider`. Short pauses of `StartOnceAsync` and `PollAsync` move it too |
+| `Jobs`, `Messages`, `Webhooks`, `State<T>(name, key)` | What is stored. Nothing of an operation or step that failed or still runs |
+| `SetState(name, key, entry, value, owner)`, `SetViewers(scope, key, contacts)` | Shared state and presence that the handlers find |
+
+| Member of the job | Meaning |
+| --- | --- |
+| `RunAsync()` | One run from the top, until it ends, waits or fails. Returns the state, and throws only when the job can't run now |
+| `Answer(input, value, from)`, `Cancel()` | As from a page |
+| `LoseWorkerAfter(step)` | Ends the run right after the step is stored, once. It counts as a failure |
+| `State`, `Attempt`, `Failures`, `WaitsFor`, `WaitsUntil` | Where it is |
+| `Result<T>()`, `Code`, `Reason`, `Error`, `ItemFailures`, `Progress`, `Steps`, `StepResult<T>(name)` | What came out |
+| `EndWork` | The job that runs `OnEnded` and tells the starter. Null when nothing is registered |
+
+`CallDouble` has the originator, web roles, information and file of a call, and the `Record`, `List`, `NewRecords` and `Application` that
+its handler uses. `RecordDouble` is a row in memory. `EngineDoubleOptions` has `Services`, `Settings` and `Service`, which answers the
+requests to a named service.
+
+A step returns what its stored JSON says already in the run that makes it. In the engine only later runs do that.
 
 ## Large answers
 

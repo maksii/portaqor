@@ -23,6 +23,8 @@ await job.WaitAsync(JobState.Succeeded, cancel);
 env.AssertNotStored("Ada Example");
 ```
 
+For unit tests without a host and a database, `EngineDouble` runs a handler with the rules of the job engine.
+
 It works with any test framework. PostgreSQL 16 or later comes from installed programs, Docker or a connection string.
 
 [Testing guide](../../docs/guides/testing.md) · [Reference](../../docs/contracts.md#test-host) ·

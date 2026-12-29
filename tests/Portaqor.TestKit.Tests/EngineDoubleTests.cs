@@ -1,0 +1,486 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace Portaqor.TestKit.Tests;
+
+/// <summary>The doubles for unit tests. The last test compares them with the real engine.</summary>
+public sealed class EngineDoubleTests
+{
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    private static EngineDouble Copying(Func<JobContext, CancellationToken, Task<Copied>> run, Action<PortaqorBuilder>? more = null, EngineDoubleOptions? options = null) => new(
+        p =>
+        {
+            p.Job<None, Copied>("copy").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Input<Approval>("approval").Attempts(3)
+                .Handle((context, _, cancel) => run(context, cancel));
+            more?.Invoke(p);
+        }, options);
+
+    [Fact]
+    public async Task A_step_result_that_is_no_JSON_fails()
+    {
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            await context.StepAsync("read", (_, _) => Task.FromResult(new Circle()), cancel);
+            return new Copied("never");
+        });
+        var job = engine.StartJob("copy");
+        Assert.Equal(JobState.Queued, await job.RunAsync(Cancel));
+        Assert.Contains("The result of the step 'read' cannot be stored as JSON", job.Error!.Message, StringComparison.Ordinal);
+        Assert.Equal((1, 1), (job.Attempt, job.Failures));
+        Assert.Empty(job.Steps);
+
+        // The third failure is the last.
+        await job.RunAsync(Cancel);
+        Assert.Equal(JobState.Failed, await job.RunAsync(Cancel));
+        Assert.Same(job.Error, Assert.Throws<PortaqorTestException>(() => job.Result<Copied>()).InnerException);
+        await Assert.ThrowsAsync<PortaqorTestException>(() => job.RunAsync(Cancel));
+    }
+
+    [Fact]
+    public async Task A_step_gives_what_its_JSON_says_and_no_more_than_64_KB()
+    {
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            var lossy = await context.StepAsync("lossy", (_, _) => Task.FromResult(new Lossy { Kept = "a", Lost = "b" }), cancel);
+            if (context.Attempt == 1) await context.StepAsync("large", (_, _) => Task.FromResult(new string('x', 70_000)), cancel);
+            return new Copied($"{lossy.Kept}{lossy.Lost}");
+        });
+        var job = engine.StartJob("copy");
+        await job.RunAsync(Cancel);
+        Assert.Contains("At most 65536 are stored", job.Error!.Message, StringComparison.Ordinal);
+        Assert.Equal(["lossy"], job.Steps);
+        Assert.Equal(JobState.Succeeded, await job.RunAsync(Cancel));
+        Assert.Equal("a", job.Result<Copied>()!.Name);
+    }
+
+    [Fact]
+    public async Task A_repeated_step_name_fails_and_a_failed_step_frees_its_name()
+    {
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            await Assert.ThrowsAsync<IOException>(() => context.StepAsync<int>("line", (_, _) => throw new IOException(), cancel));
+            await context.StepAsync("line", (_, _) => Task.FromResult(1), cancel);
+            await context.StepAsync("line", (_, _) => Task.FromResult(2), cancel);
+            return new Copied("never");
+        });
+        var job = engine.StartJob("copy");
+        await job.RunAsync(Cancel);
+        Assert.Equal("The step 'line' was used twice. Include a number in a loop.", job.Error!.Message);
+        Assert.Equal(1, job.StepResult<int>("line"));
+    }
+
+    [Fact]
+    public async Task A_wait_ends_the_run_and_the_next_one_replays()
+    {
+        var trace = new List<string>();
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            trace.Add($"top {context.Attempt}");
+            var lines = await context.StepAsync("lines", (_, _) =>
+            {
+                trace.Add("lines");
+                return Task.FromResult(3);
+            }, cancel);
+            var answer = await context.WaitForAsync<Approval>("approval", TimeSpan.FromDays(1), cancel);
+            trace.Add("after");
+            return new Copied($"{lines} {answer.Value.Text} {answer.From.Name}");
+        });
+        var job = engine.StartJob("copy");
+        Assert.Equal(JobState.Waiting, await job.RunAsync(Cancel));
+        Assert.Null(job.Error);
+        Assert.Equal(("approval", engine.Now.AddDays(1)), (job.WaitsFor, job.WaitsUntil));
+        var early = await Assert.ThrowsAsync<PortaqorTestException>(() => job.RunAsync(Cancel));
+        Assert.Contains("waits for the input 'approval'", early.Message, StringComparison.Ordinal);
+
+        job.Answer("approval", new Approval("fine"), new Originator(OriginatorKind.System, null, "erp"));
+        Assert.Equal(JobState.Succeeded, await job.RunAsync(Cancel));
+        Assert.Equal("3 fine erp", job.Result<Copied>()!.Name);
+        Assert.Equal(["top 1", "lines", "top 2", "after"], trace);
+        Assert.Equal((2, 0), (job.Attempt, job.Failures));
+        Assert.Equal(ErrorCode.Conflict, Assert.Throws<PortaqorException>(() => job.Answer("approval", new Approval("late"))).Code);
+    }
+
+    [Fact]
+    public async Task A_caught_wait_still_ends_the_run()
+    {
+        var after = 0;
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            try
+            {
+                await context.WaitForAsync<Approval>("approval", TimeSpan.FromDays(1), cancel);
+            }
+            catch (Exception)
+            {
+                // A handler that catches everything.
+            }
+
+            await context.Live.BroadcastAsync(new Notice("too early"), cancel);
+            after++;
+            return new Copied("wrong");
+        }, p => p.Broadcast<Notice>("notice"));
+        var job = engine.StartJob("copy");
+        Assert.Equal(JobState.Waiting, await job.RunAsync(Cancel));
+        Assert.Equal((0, 0), (after, engine.Messages.Count));
+    }
+
+    [Fact]
+    public async Task Deadlines_and_delays_follow_the_clock()
+    {
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            var first = await context.TryWaitForAsync<Approval>("approval", TimeSpan.FromHours(1), cancel);
+            await context.DelayAsync(TimeSpan.FromHours(1), cancel);
+            await context.WaitForAsync<Approval>("approval", TimeSpan.FromHours(1), "second", cancel);
+            return new Copied(first?.Value.Text ?? "nobody");
+        });
+        var job = engine.StartJob("copy");
+        await job.RunAsync(Cancel);
+        engine.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(JobState.Queued, job.State);
+
+        // The first wait stays without an answer, and the delay is over only later.
+        Assert.Equal(JobState.Queued, await job.RunAsync(Cancel));
+        await Assert.ThrowsAsync<PortaqorTestException>(() => job.RunAsync(Cancel));
+        engine.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(JobState.Waiting, await job.RunAsync(Cancel));
+        engine.Advance(TimeSpan.FromHours(1));
+        Assert.Equal((JobState.Failed, "input_deadline", 0), (job.State, job.Code, job.Failures));
+    }
+
+    [Fact]
+    public async Task A_wait_or_a_start_inside_a_step_fails()
+    {
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            if (context.Attempt == 1) await context.StepAsync("a", (_, token) => context.DelayAsync(TimeSpan.FromHours(1), token), cancel);
+            await context.StepAsync("b", (_, token) => context.StartOnceAsync("c", (_, _) => Task.FromResult("x"), (_, _) => Task.FromResult<string?>(null), TimeSpan.Zero, token), cancel);
+            return new Copied("never");
+        });
+        var job = engine.StartJob("copy");
+        await job.RunAsync(Cancel);
+        Assert.Equal("Wait outside a step.", job.Error!.Message);
+        await job.RunAsync(Cancel);
+        Assert.StartsWith("Start work outside a step.", job.Error!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task What_a_failed_operation_stores_is_not_visible()
+    {
+        var locks = 0;
+        await using var engine = Copying((_, _) => Task.FromResult(new Copied("job")), p =>
+        {
+            p.Scope("orders").WithoutRecord("test").Allow(Rule.SignedIn());
+            p.State<Note>("draft", "orders", TimeSpan.FromMinutes(5));
+            p.Broadcast<Notice>("notice");
+            p.Operation<Note, Copied>("save").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
+            {
+                await context.State.SetAsync("draft", "all", "a", input, cancel);
+                // Only stored state can be read, as in the engine.
+                var visible = (await context.State.GetAsync<Note>("draft", "all", cancel)).Count;
+                await context.Live.BroadcastAsync(new Notice("saved"), cancel);
+                await context.Jobs.StartAsync("copy", None.Value, cancel);
+                if (await context.State.TrySetAsync("draft", "all", "lock", input, cancel)) locks++;
+                if (input.Text == "bad") throw new PortaqorException(ErrorCode.Conflict, "Bad.");
+                return new Copied($"{visible}");
+            });
+        });
+        await Assert.ThrowsAsync<PortaqorException>(() => engine.CallAsync<Copied>("save", new Note("bad"), cancellationToken: Cancel));
+        // Only the lock, which is taken at once.
+        Assert.Equal(["lock"], engine.State<Note>("draft", "all").Keys);
+        Assert.Equal((0, 0, 1), (engine.Messages.Count, engine.Jobs.Count, locks));
+
+        Assert.Equal("1", (await engine.CallAsync<Copied>("save", new { text = "good" }, cancellationToken: Cancel))!.Name);
+        Assert.Equal("good", engine.State<Note>("draft", "all")["a"].Text);
+        Assert.Equal(new SentMessage(SentTo.Everybody, "notice", new Notice("saved")), Assert.Single(engine.Messages));
+        // Somebody else holds the lock.
+        Assert.Equal(1, locks);
+        Assert.Equal(JobState.Succeeded, await Assert.Single(engine.Jobs).RunAsync(Cancel));
+
+        engine.Advance(TimeSpan.FromMinutes(5));
+        Assert.Empty(engine.State<Note>("draft", "all"));
+    }
+
+    [Fact]
+    public async Task What_a_failed_step_stores_is_not_visible()
+    {
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            await context.Live.BroadcastAsync(new Notice($"outside {context.Attempt}"), cancel);
+            await context.StepAsync("tell", async (_, token) =>
+            {
+                await context.Live.BroadcastAsync(new Notice($"inside {context.Attempt}"), token);
+                if (context.Attempt == 1) throw new IOException("Once.");
+            }, cancel);
+            return new Copied("done");
+        }, p => p.Broadcast<Notice>("notice"));
+        var job = engine.StartJob("copy");
+        await job.RunAsync(Cancel);
+        await job.RunAsync(Cancel);
+        Assert.Equal(["outside 1", "outside 2", "inside 2"], engine.Messages.Select(message => ((Notice)message.Message!).Text));
+    }
+
+    [Fact]
+    public async Task A_lost_worker_leaves_its_finished_steps()
+    {
+        var trace = new List<string>();
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            foreach (var step in new[] { "copy-lines", "copy-totals" })
+                await context.StepAsync(step, (_, _) => { trace.Add($"{step} {context.Attempt}"); return Task.FromResult(1); }, cancel);
+            return new Copied($"attempt {context.Attempt}");
+        });
+        var job = engine.StartJob("copy");
+        job.LoseWorkerAfter("copy-lines");
+        Assert.Equal(JobState.Queued, await job.RunAsync(Cancel));
+        Assert.Equal((1, "worker_lost"), (job.Failures, job.Code));
+        Assert.Equal(JobState.Succeeded, await job.RunAsync(Cancel));
+        Assert.Equal(["copy-lines 1", "copy-totals 2"], trace);
+        Assert.Null(job.Code);
+    }
+
+    [Fact]
+    public async Task Work_in_another_system_starts_once_and_is_asked_for()
+    {
+        var (starts, asks) = (0, 0);
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            var id = await context.StartOnceAsync(
+                "ship", (_, _) => { starts++; throw new IOException("No answer."); }, (_, _) => Task.FromResult(++asks < 3 ? null : "S-1"), TimeSpan.FromMinutes(1), cancel);
+            var arrived = await context.PollAsync(
+                "arrived", _ => Task.FromResult<int?>(context.Attempt < 3 ? null : 7), Backoff.Every(TimeSpan.FromMinutes(1)), TimeSpan.FromHours(1), cancel);
+            return new Copied($"{id} {arrived} {context.CreatedAt:HH:mm}");
+        });
+        var job = engine.StartJob("copy");
+        // The short pauses move the clock, a long one ends the run.
+        Assert.Equal(JobState.Queued, await job.RunAsync(Cancel));
+        Assert.Null(job.Error);
+        Assert.Equal((1, 3), (starts, asks));
+        for (var i = 0; i < 2; i++)
+        {
+            engine.Advance(TimeSpan.FromMinutes(1));
+            await job.RunAsync(Cancel);
+        }
+
+        Assert.Equal("S-1 7 00:00", job.Result<Copied>()!.Name);
+        Assert.Equal((1, 3), (starts, asks));
+    }
+
+    [Fact]
+    public async Task Work_that_nobody_can_confirm_ends_the_job_and_its_end_handler_knows()
+    {
+        var ended = new List<string>();
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Job<Note, Copied>("ship").WithoutRecord("test").Allow(Rule.SignedIn()).NotifyStarter()
+                .OnEnded(async (context, input, cancel) =>
+                {
+                    Assert.True(context.TryGetStep<string>("prepare", out var prepared));
+                    await context.StepAsync("undo", (_, _) => Task.FromResult(1), cancel);
+                    ended.Add($"{context.Outcome} {context.Code} {input.Text} {prepared} {context.MayHaveStarted("send")} {context.StartedBy.Kind} {context.Originator.Name}");
+                })
+                .Handle(async (context, _, cancel) =>
+                {
+                    await context.StepAsync("prepare", (_, _) => Task.FromResult("P-1"), cancel);
+                    await context.StartOnceAsync<string>("send", (_, _) => throw new IOException("No answer."), (_, _) => Task.FromResult<string?>(null), TimeSpan.FromSeconds(5), cancel);
+                    return new Copied("never");
+                });
+        });
+        var contact = Guid.NewGuid();
+        var job = engine.StartJob("ship", new { text = "x" }, new CallDouble { Originator = new Originator(OriginatorKind.Contact, contact) });
+        Assert.Equal(JobState.Failed, await job.RunAsync(Cancel));
+        Assert.Equal("outcome_unknown", job.Code);
+        job.EndWork!.LoseWorkerAfter("portaqor/notice");
+        await job.EndWork.RunAsync(Cancel);
+        Assert.Equal(JobState.Succeeded, await job.EndWork.RunAsync(Cancel));
+        Assert.Equal(["Failed outcome_unknown x P-1 True Contact ended"], ended);
+        var told = Assert.Single(engine.Messages);
+        Assert.Equal((contact, new JobEnded(job.Id, "ship", "failed", "outcome_unknown", null, null)), (told.ContactId, told.Message));
+        Assert.Null(job.EndWork.EndWork);
+    }
+
+    [Fact]
+    public async Task A_service_that_was_not_reached_can_be_started_again()
+    {
+        var answers = new Queue<Func<HttpResponseMessage>>(
+        [
+            () => throw new HttpRequestException(HttpRequestError.ConnectionError, "refused"),
+            () => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("S-2") },
+        ]);
+        await using var engine = Copying(
+            async (context, cancel) => new Copied(await context.StartOnceAsync(
+                "ship", async (step, token) =>
+                {
+                    using var answer = await context.Service("erp").PostAsync("shipments", new StringContent(step.IdempotencyKey), token);
+                    return await answer.Content.ReadAsStringAsync(token);
+                }, (_, _) => throw new InvalidOperationException("Nothing to confirm."), TimeSpan.FromSeconds(5), cancel)),
+            p => p.Service("erp", ServiceSignIn.None()),
+            new EngineDoubleOptions
+            {
+                Settings = new Dictionary<string, string?> { ["Portaqor:Services:erp:Url"] = "https://erp.example.com/api/" },
+                Service = _ => new Answers(answers),
+            });
+        var job = engine.StartJob("copy");
+        // An outage is no failure of the job.
+        Assert.Equal((JobState.Queued, 0), (await job.RunAsync(Cancel), job.Failures));
+        Assert.Equal(ErrorCode.Unavailable, Assert.IsType<PortaqorException>(job.Error).Code);
+        Assert.Equal(JobState.Succeeded, await job.RunAsync(Cancel));
+        Assert.Equal("S-2", job.Result<Copied>()!.Name);
+    }
+
+    [Fact]
+    public async Task A_job_can_be_cancelled_between_runs_and_by_its_own_handler()
+    {
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            await context.Jobs.CancelAsync(context.JobId, cancel);
+            await Task.Delay(Timeout.Infinite, cancel);
+            return new Copied("never");
+        });
+        var first = engine.StartJob("copy");
+        first.Cancel();
+        Assert.Equal(JobState.Cancelled, first.State);
+        Assert.Equal(JobState.Cancelled, await engine.StartJob("copy").RunAsync(Cancel));
+    }
+
+    [Fact]
+    public async Task A_handler_gets_its_record_file_services_and_presence()
+    {
+        var order = new RecordDouble("smp_order", Guid.NewGuid(), new Dictionary<string, object?> { ["smp_name"] = "O-1" });
+        await using var engine = new EngineDouble(
+            p =>
+            {
+                p.Scope("order").OnRecord("smp_order").Allow(Rule.SignedIn()).TrackPresence();
+                p.Operation<CopyOrder, Copied>("read").OnRecord("smp_order", input => input.OrderId, Privilege.Write).Allow(Rule.Roles("Clerk")).Reads("smp_name").Writes("smp_name")
+                    .AcceptsFile(1, ".txt").Handle<OrderReader>();
+            },
+            new EngineDoubleOptions { Services = services => services.AddSingleton(new Greeting("hello")) });
+        engine.SetViewers("order", order.Id, Guid.NewGuid(), Guid.NewGuid());
+        var call = new CallDouble { Record = order, Roles = ["Clerk"], File = new PageFile("a.txt", "text"u8.ToArray()) };
+        Assert.Equal("O-1 text Clerk 2 hello", (await engine.CallAsync<Copied>("read", new CopyOrder(order.Id), call, Cancel))!.Name);
+        Assert.Equal("O-2", order["smp_name"]);
+        var missing = await Assert.ThrowsAsync<PortaqorTestException>(() => engine.CallAsync<Copied>("read", new CopyOrder(order.Id), call with { Record = null }, Cancel));
+        Assert.Contains("CallDouble.Record", missing.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>One handler with everything that the double imitates, in both. A difference is a fault of the double.</summary>
+    [Fact]
+    public async Task The_double_does_what_the_engine_does()
+    {
+        var real = new ConcurrentQueue<string>();
+        var end = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var env = await PortaqorTestHost.StartAsync(p => Register(p, real, end), null, Cancel);
+        var page = env.PageClient(env.Dataverse.Contact("Ada"));
+        env.LoseWorkerAfter("lines");
+        var started = await page.StartJobAsync("mixed", new Note("x"), Cancel);
+        await started.WaitAsync(JobState.Waiting, Cancel);
+        await started.SendAsync("approval", new Approval("fine"), Cancel);
+        var realResult = await started.ResultAsync<Copied>(Cancel);
+        var realEnd = await end.Task.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+
+        var imitated = new ConcurrentQueue<string>();
+        end = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var engine = new EngineDouble(p => Register(p, imitated, end));
+        var job = engine.StartJob("mixed", new Note("x"));
+        job.LoseWorkerAfter("lines");
+        while (!job.HasEnded)
+        {
+            if (await job.RunAsync(Cancel) is JobState.Waiting) job.Answer("approval", new Approval("fine"));
+            else if (job.WaitsUntil is { } until && !job.HasEnded) engine.Advance(until - engine.Now);
+        }
+
+        await job.EndWork!.RunAsync(Cancel);
+        Assert.Equal(realResult, job.Result<Copied>());
+        Assert.Equal(realEnd, await end.Task);
+        Assert.Equal(real, imitated);
+
+        static void Register(PortaqorBuilder p, ConcurrentQueue<string> trace, TaskCompletionSource<string> end)
+        {
+            p.Scope("notes").WithoutRecord("test").Allow(Rule.SignedIn());
+            p.State<Note>("draft", "notes", TimeSpan.FromMinutes(5));
+            p.Job<Note, Copied>("mixed").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Input<Approval>("approval")
+                .OnEnded((context, input, _) =>
+                {
+                    context.TryGetStep<int>("lines", out var lines);
+                    end.TrySetResult($"{context.Outcome} {input.Text} {lines} {context.MayHaveStarted("ship")} {context.StartedBy.Kind} {context.Originator}");
+                    return Task.CompletedTask;
+                })
+                .Handle(async (context, input, cancel) =>
+                {
+                    trace.Enqueue($"top {context.Attempt} {context.StepId("lines") == context.StepId("lines")}");
+                    var lines = await context.StepAsync("lines", async (step, token) =>
+                    {
+                        await context.State.SetAsync("draft", "all", "a", input, token);
+                        trace.Enqueue($"lines, stored {(await context.State.GetAsync<Note>("draft", "all", token)).Count}, key {step.IdempotencyKey == $"{context.JobId:D}/lines"}");
+                        return 3;
+                    }, cancel);
+                    trace.Enqueue($"stored {(await context.State.GetAsync<Note>("draft", "all", cancel)).Count}");
+                    try
+                    {
+                        await context.StepAsync("lines", (_, _) => Task.FromResult(4), cancel);
+                    }
+                    catch (InvalidOperationException exception)
+                    {
+                        trace.Enqueue(exception.Message);
+                    }
+
+                    var asked = 0;
+                    var id = await context.StartOnceAsync("ship", (_, _) =>
+                    {
+                        trace.Enqueue("ship");
+                        throw new IOException();
+                    }, (_, _) =>
+                    {
+                        trace.Enqueue("confirm");
+                        return Task.FromResult(++asked < 2 ? null : "S-1");
+                    }, TimeSpan.FromSeconds(20), cancel);
+                    await context.DelayAsync(TimeSpan.FromMilliseconds(50), cancel);
+                    var nobody = await context.TryWaitForAsync<Approval>("approval", TimeSpan.FromHours(1), cancel);
+                    trace.Enqueue($"answer {nobody?.Value.Text} from {nobody?.From.Kind}");
+                    return new Copied($"{lines} {id} {nobody?.Value.Text}");
+                });
+        }
+    }
+
+    private sealed class Circle
+    {
+        public Circle Self => this;
+    }
+
+    private sealed class Lossy
+    {
+        public string? Kept { get; init; }
+
+        [JsonIgnore]
+        public string? Lost { get; init; }
+    }
+
+    private sealed class Answers(Queue<Func<HttpResponseMessage>> answers) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(answers.Dequeue()());
+    }
+}
+
+public sealed record Note(string Text);
+
+public sealed record Notice(string Text);
+
+public sealed record OrderName(string Smp_Name);
+
+public sealed record Greeting(string Text);
+
+public sealed class OrderReader(Greeting greeting) : IHandler<RecordContext, CopyOrder, Copied>
+{
+    public async Task<Copied> HandleAsync(RecordContext context, CopyOrder input, CancellationToken cancellationToken)
+    {
+        var name = (await context.Record.ReadAsync<OrderName>(cancellationToken)).Smp_Name;
+        await context.Record.UpdateAsync(new { smp_name = "O-2" }, cancellationToken);
+        using var reader = new StreamReader(await context.File.OpenReadAsync(cancellationToken));
+        var viewers = await context.Live.Presence.CountAsync("order", input.OrderId, cancellationToken);
+        return new Copied($"{name} {await reader.ReadToEndAsync(cancellationToken)} {context.Authorization.Roles[0]} {viewers} {greeting.Text}");
+    }
+}
