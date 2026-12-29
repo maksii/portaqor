@@ -20,6 +20,7 @@ internal static class EchoSetup
         services.AddSingleton<IEndpointModule, PresenceEndpoint>();
         services.AddSingleton<IEndpointModule, ConversationEndpoint>();
         services.AddSingleton<IRetentionTask, ConversationSweep>();
+        services.AddSingleton<IRetentionTask, ConversationChanges>();
         services.AddSingleton<NotificationStore>();
         services.AddSingleton<IRetentionTask>(services => services.GetRequiredService<NotificationStore>());
         services.AddSingleton<IRetentionTask, EventRetention>();

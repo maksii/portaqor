@@ -315,6 +315,55 @@ conversations with their old rules. Changing history, invitation timing, retenti
 visibility of times or tracking of read marks can also select a different room. End old rooms or let
 them expire before switching back.
 
+### Keep consent and end a conversation from the host
+
+Choose the rules in server code. This example lets the contact who ended a private group decide
+when to start it again. A new tab or visit does not bypass the check. The server compares the sorted
+contact IDs of the group, independent of viewer references. In a public conversation the recipient
+list is empty. The decision runs under the opening lock, so keep it fast and free of side effects.
+
+```csharp
+var options = new ConversationOptions
+{
+    CanOpen = opening => opening.Recipients.Count == 0
+        || opening.Previous?.ContactId is not { } last
+        || opening.ContactId == last,
+    RememberEndFor = TimeSpan.FromMinutes(10),
+    AllowServerEnd = true,
+    ResolveAuthors = true,
+    OnChange = (services, change, token) =>
+        services.GetRequiredService<IConsentStore>().ObserveAsync(change, token)
+};
+
+public interface IConsentStore
+{
+    Task ObserveAsync(ConversationChange change, CancellationToken token);
+}
+```
+
+Pass the options to `Conversations<T>` or return them for selected keys. Register `IConsentStore` with the host. Use `change.Id` to identify a conversation and `change.Number` to ignore duplicate callbacks.
+`Opened` and `Left` include a viewer reference. Clear consent on `Ended` (a participant ended it),
+`Server` (a handler ended it), `Empty` (too few participants), `Idle` and `Erased`. A participant end
+identifies the ender's visit in `change.Viewer`. The next opening decision can also see the ender's
+contact ID. The page never receives those server decisions.
+
+- With `CanOpen`, the server remembers ends for the room's idle interval by default. Choose zero to
+  forget immediately or a duration of at most one day. Erasure removes the associated end history.
+- A callback runs in a new service scope after commit. Changes for one conversation are delivered in
+  order. Allow for retries after a failure or a lost worker. Return within 15 seconds and honor the
+  cancellation token. Pending changes expire after one day by default. Shorten this with `ChangeRetention` down to one second.
+- Lifecycle records, author references and pending callbacks use unlogged tables. A database crash or
+  failover clears them with the rooms. Give application consent its own expiry and check it independently
+  if opening a new room needs durable authorization.
+
+In an event handler, call `await context.Live.Conversations.EndAsync("order", orderId, null, cancel)`
+to end every room on that key on the handler's primary site. Pass a conversation ID instead of null
+to close one room safely even if a replacement has since opened. The end commits with the handler's work.
+To resolve a departed author, call `await context.Live.Conversations.AuthorsAsync("order", orderId, roomId, cancel)`.
+The returned dictionary maps sending visits to contacts for the life of that room, even after the
+entry falls out of the retained list. Keep the mapping on the server. Both actions are disabled by
+default and require access to the scope.
+
 ### Follow the conversation on a page
 
 ```js

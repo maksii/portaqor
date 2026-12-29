@@ -94,9 +94,31 @@ public sealed record ConversationOptions
     /// <summary>Maximum simultaneous private groups started by one contact on this key, 1 to 50.</summary>
     public int MaxPrivateConversations { get; init; } = 50;
 
+    /// <summary>Called under the opening lock on every new room. Return false to refuse the open. Keep this check short.</summary>
+    public Func<ConversationOpening, bool>? CanOpen { get; init; }
+
+    /// <summary>How long CanOpen sees the last end for the same key and group. Defaults to the idle interval. Zero forgets immediately.</summary>
+    public TimeSpan? RememberEndFor { get; init; }
+
+    /// <summary>Receive committed lifecycle changes in a service scope. Use the event number to tolerate retries.</summary>
+    public Func<IServiceProvider, ConversationChange, CancellationToken, Task>? OnChange { get; init; }
+
+    /// <summary>How long to retry an undelivered lifecycle change, from one second to a day.</summary>
+    public TimeSpan ChangeRetention { get; init; } = TimeSpan.FromDays(1);
+
+    /// <summary>Allow handlers on this site to end rooms through ILive.Conversations.</summary>
+    public bool AllowServerEnd { get; init; }
+
+    /// <summary>Keep the author of each sending visit available to host handlers until the conversation ends.</summary>
+    public bool ResolveAuthors { get; init; }
+
     internal static readonly ConversationOptions Default = new();
 
     internal string? Problem(int maxKeep, TimeSpan maxIdle) =>
+        ChangeRetention < TimeSpan.FromSeconds(1) || ChangeRetention > TimeSpan.FromDays(1)
+            ? "ChangeRetention must be between one second and one day." :
+        RememberEndFor is { } remember && (remember < TimeSpan.Zero || remember > TimeSpan.FromDays(1) || CanOpen is null)
+            ? "RememberEndFor needs CanOpen and a duration between zero and one day." :
         Keep is { } keep && (keep < 1 || keep > maxKeep) ? "Keep must be between one and the registered limit." :
         Idle is { } idle && (idle < TimeSpan.FromSeconds(1) || idle > maxIdle) ? "Idle must be between one second and the registered idle time." :
         !Enum.IsDefined(Invitation) || (Invitation == ConversationInvitation.OnFirstAccess && History != ConversationHistory.SinceJoin)

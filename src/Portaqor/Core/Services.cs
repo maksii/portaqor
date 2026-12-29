@@ -34,6 +34,9 @@ public enum LiveDelivery
 /// <summary>Tells pages about changes. A message has at most 64 KB. The registration determines its <see cref="LiveDelivery"/>.</summary>
 public interface ILive
 {
+    /// <summary>Server actions for conversations on this call's site. Each action needs explicit permission in the registration.</summary>
+    IConversationControl Conversations => throw new NotSupportedException("This implementation cannot control conversations.");
+
     /// <summary>Active authorized subscriptions on scopes that opted in.</summary>
     ILivePresence Presence => throw new NotSupportedException("This implementation cannot read presence.");
 

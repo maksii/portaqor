@@ -15,7 +15,11 @@ internal sealed class LiveFactory(
     public ILive CreateLive(CallState call)
     {
         var scopes = ScopesOf(call);
-        return new Live(call, registrations, scopes, events) { Presence = new LivePresence(call, scopes, access, database, protection) };
+        return new Live(call, registrations, scopes, events)
+        {
+            Presence = new LivePresence(call, scopes, access, database, protection),
+            Conversations = new ConversationControl(call, scopes, database),
+        };
     }
 
     public ISharedState CreateState(CallState call) => new SharedState(call, registrations, ScopesOf(call), database, units);

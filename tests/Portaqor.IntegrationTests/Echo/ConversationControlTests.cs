@@ -1,0 +1,186 @@
+using System.Collections.Concurrent;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+using Portaqor.Vestige;
+
+namespace Portaqor.IntegrationTests.Echo;
+
+public sealed class ConversationControlTests(PostgresFixture postgres)
+{
+    private static readonly object[] Order = [new { name = "order", key = "a" }];
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private Task<EchoWorld> StartAsync(ConversationOptions policy) => EchoWorld.StartAsync(postgres, register: p =>
+        p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
+            .Conversations<Comment>(1, TimeSpan.FromMinutes(1), policy).LeaveAfter(TimeSpan.Zero));
+
+    [Fact]
+    public async Task Only_the_ender_can_reopen_a_private_group_even_on_another_host()
+    {
+        var changes = new ConcurrentQueue<ConversationChange>();
+        await using var world = await StartAsync(new ConversationOptions
+        {
+            CanOpen = attempt => attempt.Previous?.ContactId is not { } last || last == attempt.ContactId,
+            OnChange = (_, change, _) => { changes.Enqueue(change); return Task.CompletedTask; },
+        });
+        var second = await world.AddInstanceAsync();
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var a = await world.OpenAsync(ada, Order);
+        await using var b = await world.OpenAsync(ben, Order, on: second);
+        await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"));
+        using var first = world.Client(ada);
+        using var other = world.Client(ben, on: second);
+        var left = (await RequestAsync(first)).GetProperty("me").GetGuid();
+        var right = (await RequestAsync(other)).GetProperty("me").GetGuid();
+        var id = (await RequestAsync(first, "open", [right])).GetProperty("id").GetGuid();
+        await RequestAsync(other, "end", [left], id);
+        await RequestAsync(first, "open", [right], expected: 403);
+        var next = (await RequestAsync(other, "open", [left])).GetProperty("id").GetGuid();
+        Assert.NotEqual(id, next);
+        await Eventually.TrueAsync(() => Task.FromResult(changes.Count >= 3), TimeSpan.FromSeconds(15), "open and end callbacks");
+        var ended = Assert.Single(changes, c => c.Kind == ConversationChangeKind.Ended);
+        Assert.Equal(id, ended.Id);
+        Assert.Equal(right, ended.Viewer);
+        Assert.Equal(2, changes.Count(c => c.Kind == ConversationChangeKind.Opened));
+    }
+
+    [Fact]
+    public async Task Author_resolution_outlives_the_visit_and_the_entry_but_never_the_room()
+    {
+        var changes = new ConcurrentQueue<ConversationChange>();
+        await using var world = await StartAsync(new ConversationOptions
+        {
+            AllowServerEnd = true,
+            ResolveAuthors = true,
+            OnChange = (_, change, _) => { changes.Enqueue(change); return Task.CompletedTask; },
+        });
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        var a = await world.OpenAsync(ada, Order);
+        await using var b = await world.OpenAsync(ben, Order);
+        await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"));
+        using var first = world.Client(ada);
+        using var other = world.Client(ben);
+        var start = await RequestAsync(first, "open");
+        var id = start.GetProperty("id").GetGuid();
+        var left = start.GetProperty("me").GetGuid();
+        await RequestAsync(first, "send", id: id);
+        await RequestAsync(other, "send", id: id);
+        await a.DisposeAsync();
+        var control = world.System().Live.Conversations;
+        await Eventually.TrueAsync(() => Task.FromResult(changes.Any(c => c.Kind == ConversationChangeKind.Left && c.Viewer == left)),
+            TimeSpan.FromSeconds(15), "departed participant");
+        Assert.Equal(ada, (await control.AuthorsAsync("order", new ScopeKey("a"), id, Token))[left]);
+        Assert.Empty(await control.AuthorsAsync("order", new ScopeKey("b"), id, Token));
+        await control.EndAsync("order", new ScopeKey("a"), id, Token);
+        Assert.Empty(await control.AuthorsAsync("order", new ScopeKey("a"), id, Token));
+        Assert.Equal(JsonValueKind.Null, (await RequestAsync(other)).GetProperty("id").ValueKind);
+        var fresh = (await RequestAsync(other, "open")).GetProperty("id").GetGuid();
+        await control.EndAsync("order", new ScopeKey("a"), id, Token);
+        Assert.Equal(fresh, (await RequestAsync(other)).GetProperty("id").GetGuid());
+        await control.EndAsync("order", new ScopeKey("a"), null, Token);
+        await Eventually.TrueAsync(() => Task.FromResult(changes.Count(c => c.Kind == ConversationChangeKind.Server) == 2),
+            TimeSpan.FromSeconds(15), "server end");
+    }
+
+    [Fact]
+    public async Task Server_actions_are_separate_opt_ins_and_do_not_create_author_records_by_default()
+    {
+        await using var world = await StartAsync(new ConversationOptions());
+        var ada = Guid.NewGuid();
+        await using var page = await world.OpenAsync(ada, Order);
+        await page.UntilAsync("ready");
+        using var client = world.Client(ada);
+        var id = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+        await RequestAsync(client, "send", id: id);
+        var control = world.System().Live.Conversations;
+        var end = await Assert.ThrowsAsync<PortaqorException>(() => control.EndAsync("order", "a", id, Token));
+        Assert.Equal(ErrorCode.Denied, end.Code);
+        var read = await Assert.ThrowsAsync<PortaqorException>(() => control.AuthorsAsync("order", "a", id, Token));
+        Assert.Equal(ErrorCode.Denied, read.Code);
+        Assert.Equal(id, (await RequestAsync(client)).GetProperty("id").GetGuid());
+        Assert.Equal(0L, await world.ScalarAsync("SELECT (SELECT count(*) FROM portaqor.conversation_author) + (SELECT count(*) FROM portaqor.conversation_control) + (SELECT count(*) FROM portaqor.conversation_change)"));
+    }
+
+    [Fact]
+    public async Task An_incoming_event_can_close_all_rooms_on_a_record_after_the_record_locks()
+    {
+        const string Key = "test-events-0123456789-0123456789-0123456789";
+        var settings = new Dictionary<string, string?>
+        {
+            ["Portaqor:Callers:erp:KeyHashes"] = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Key)))}",
+        };
+        await using var world = await EchoWorld.StartAsync(postgres, settings, oneSite: true, register: p =>
+        {
+            p.Scope("order").WithoutRecord("An order.").Allow(Rule.SignedIn())
+                .Conversations<Comment>(3, TimeSpan.FromMinutes(1), new ConversationOptions { AllowServerEnd = true });
+            p.Caller("erp", CallerSignIn.ApiKey("X-Key")).Event<Rift.OrderChanged>("order.locked").EventId(change => change.EventId)
+                .Handle((context, change, token) => context.Live.Conversations.EndAsync("order", change.Number, null, token));
+        });
+        var ada = Guid.NewGuid();
+        await using var page = await world.OpenAsync(ada, Order);
+        await page.UntilAsync("ready");
+        using var client = world.Client(ada);
+        await RequestAsync(client, "open");
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation"));
+        using var service = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = world.First.Url };
+        service.DefaultRequestHeaders.Add("X-Key", Key);
+        using var response = await service.PostAsJsonAsync("/v1/hooks/erp/order.locked", new { number = "a", eventId = "locked" }, Token);
+        Assert.Equal(System.Net.HttpStatusCode.Accepted, response.StatusCode);
+        await Eventually.TrueAsync(async () => (long)(await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation"))! == 0,
+            TimeSpan.FromSeconds(15), "ending a room through the worker");
+        Assert.Equal(JsonValueKind.Null, (await RequestAsync(client)).GetProperty("id").ValueKind);
+    }
+
+    [Theory]
+    [InlineData(ConversationChangeKind.Idle)]
+    [InlineData(ConversationChangeKind.Empty)]
+    [InlineData(ConversationChangeKind.Erased)]
+    public async Task Every_automatic_end_clears_consent_even_after_a_callback_failure(ConversationChangeKind kind)
+    {
+        var consent = new ConcurrentDictionary<Guid, bool>();
+        var attempts = 0;
+        await using var world = await StartAsync(new ConversationOptions
+        {
+            OnChange = (_, change, _) =>
+            {
+                if (change.Kind == ConversationChangeKind.Opened) consent[change.Id] = true;
+                if (change.Kind == kind)
+                {
+                    if (Interlocked.Increment(ref attempts) == 1) throw new InvalidOperationException("Temporary failure");
+                    consent.TryRemove(change.Id, out _);
+                }
+                return Task.CompletedTask;
+            },
+        });
+        var ada = Guid.NewGuid();
+        var page = await world.OpenAsync(ada, Order);
+        await using var remaining = kind == ConversationChangeKind.Empty ? null : page;
+        await page.UntilAsync("ready");
+        using var client = world.Client(ada);
+        var id = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+        await Eventually.TrueAsync(() => Task.FromResult(consent.ContainsKey(id)), TimeSpan.FromSeconds(15), "open consent");
+        if (kind == ConversationChangeKind.Idle)
+            await world.ExecuteAsync("UPDATE portaqor.conversation SET expires_at = now() - interval '1 minute'");
+        else if (kind == ConversationChangeKind.Empty)
+            await page.DisposeAsync();
+        else
+            await world.First.Services.GetRequiredService<ContactData>().EraseAsync(AuditEntry.ForCommand("main", null, "contact.erase"), ada, _ => { }, Token);
+        await Eventually.TrueAsync(() => Task.FromResult(!consent.ContainsKey(id)), TimeSpan.FromSeconds(20), "close consent");
+        Assert.Equal(2, attempts);
+    }
+
+    private static async Task<JsonElement> RequestAsync(HttpClient client, string action = "read", Guid[]? viewers = null, Guid? id = null, int expected = 200)
+    {
+        Guid? request = action == "send" ? Guid.NewGuid() : null;
+        var data = action == "send" ? new { text = "test" } : null;
+        using var response = await client.PostAsJsonAsync("/v1/customers/conversation", new { scope = "order", key = "a", action, viewers, id, request, data }, Token);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(Token);
+        Assert.True((int)response.StatusCode == expected, $"{response.StatusCode} for {action}, wanted {expected}: {body}");
+        return body;
+    }
+}

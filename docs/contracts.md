@@ -2591,6 +2591,9 @@ deny the request. See [choosing by key](guides/presence.md#choose-who-sees-earli
 | `MaxMessageBytes` | 1 to 4096 UTF-8 bytes after validation, default 4096 |
 | `MaxViewers` | 1 to 1000. Above this many viewers on the key, requests fail with `limited`. Default 1000 |
 | `MaxPrivateParticipants` | 2 to 20 including the starter, default 20 |
+| `CanOpen`, `RememberEndFor` | [Decide whether a room can reopen](guides/presence.md#keep-consent-and-end-a-conversation-from-the-host) with the previous end and ender for the same key and group. Off by default |
+| `OnChange`, `ChangeRetention` | Receive committed lifecycle callbacks. Retry undelivered changes for one second to one day, default one day |
+| `AllowServerEnd`, `ResolveAuthors` | Opt into `context.Live.Conversations.EndAsync` and `AuthorsAsync` independently. Both default to false |
 | `MaxPrivateConversations` | 1 to 50 simultaneous private groups started per contact on this key, default 50 |
 
 Send `scope`, `key` and `action` to `POST /v1/{site}/conversation`. Omit `viewers` for everybody.

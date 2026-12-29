@@ -338,6 +338,19 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         work.Add(WorkPhase.Write, EraseDetails, Key(entry.Environment, contactId));
         work.Add(WorkPhase.Write, ErasePresence, [.. Key(entry.Environment, contactId), Parameters.Texts(PresenceSweep.Announcing(registrations))]);
         // After the calls holding a lease have committed their last changes.
+        work.Add(WorkPhase.Write, $"""
+            UPDATE portaqor.conversation_control SET reason = 'Erased',
+                   scope_key = CASE WHEN {ContactKey} THEN 'erased' ELSE scope_key END
+             WHERE (environment, site, id) IN (
+                SELECT environment, site, id FROM portaqor.conversation
+                 WHERE environment = $1 AND ($2 = ANY(contacts) OR {ContactKey}) ORDER BY id FOR UPDATE)
+            """, Key(entry.Environment, contactId));
+        work.Add(WorkPhase.Write, $"""
+            DELETE FROM portaqor.conversation_control
+             WHERE environment = $1 AND ended_at IS NOT NULL AND ($2 = ANY(recipients) OR contact_id = $2 OR {ContactKey})
+            """, Key(entry.Environment, contactId));
+        work.Add(WorkPhase.Write, $"DELETE FROM portaqor.conversation_change WHERE environment = $1 AND ({ContactKey})",
+            Key(entry.Environment, contactId));
         work.Add(WorkPhase.Write, $"DELETE FROM portaqor.conversation WHERE environment = $1 AND ($2 = ANY(contacts) OR {ContactKey})",
             Key(entry.Environment, contactId));
         work.Ring(Hints.Event);

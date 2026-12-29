@@ -15,6 +15,12 @@ internal abstract class MessageSender(CallState call, Registrations registration
 
     protected CallScopes Scopes => scopes;
 
+    public IConversationControl Conversations
+    {
+        get => field ?? throw new NotSupportedException("No conversation control was registered.");
+        init;
+    }
+
     public required ILivePresence Presence { get; init; }
 
     public abstract Task ChangedAsync(string scope, ScopeKey key, CancellationToken cancellationToken);
