@@ -252,10 +252,19 @@ interface Portaqor.ILive
     virtual Task SendAsync<TMessage>(String scope, ScopeKey key, LiveAudience audience, TMessage message, CancellationToken cancellationToken)
     virtual Task SendToOthersAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
     virtual Task SendToSelfAsync<TMessage>(String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
+    virtual Task WithdrawAsync(Guid messageId, CancellationToken cancellationToken = null)
+    virtual Task<Guid> BroadcastAsync<TMessage>(String name, TMessage message, CancellationToken cancellationToken)
+    virtual Task<Guid> SendAsync<TMessage>(String name, LiveAudience audience, TMessage message, CancellationToken cancellationToken)
+    virtual Task<Guid> SendAsync<TMessage>(String name, String scope, ScopeKey key, LiveAudience audience, TMessage message, CancellationToken cancellationToken)
+    virtual Task<Guid> SendAsync<TMessage>(String name, String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
+    virtual Task<Guid> SendToContactAsync<TMessage>(String name, Guid contactId, TMessage message, CancellationToken cancellationToken)
+    virtual Task<Guid> SendToOthersAsync<TMessage>(String name, String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
+    virtual Task<Guid> SendToSelfAsync<TMessage>(String name, String scope, ScopeKey key, TMessage message, CancellationToken cancellationToken)
 interface Portaqor.ILivePresence
     abstract Task<Int32> CountAsync(String scope, ScopeKey key, CancellationToken cancellationToken)
     abstract Task<Page<ActiveScope>> ActiveAsync(String scope, PageRequest page, CancellationToken cancellationToken)
     abstract Task<Page<Guid>> ViewersAsync(String scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken)
+    virtual Task<LiveAudience> AudienceAsync(String scope, ScopeKey key, IReadOnlyCollection<Guid> references, CancellationToken cancellationToken)
     virtual Task<Page<PresentContact<TDetails>>> ViewersAsync<TDetails>(String scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken)
 interface Portaqor.INewRecords
     abstract Task<BulkResult> CreateManyAsync(IReadOnlyList<Object> rows, CancellationToken cancellationToken)
@@ -285,6 +294,7 @@ interface Portaqor.ISharedState
     abstract Task<IReadOnlyDictionary<String, TValue>> GetAsync<TValue>(String name, ScopeKey key, CancellationToken cancellationToken)
     virtual Task AppendAsync<TValue>(String name, ScopeKey key, TValue value, Int32 keep, CancellationToken cancellationToken)
     virtual Task ClearAsync(String name, ScopeKey key, CancellationToken cancellationToken)
+    virtual Task SetAsync<TValue>(String name, ScopeKey key, String entry, TValue value, LiveAudience audience, CancellationToken cancellationToken)
     virtual Task<TValue?> UpdateAsync<TValue>(String name, ScopeKey key, String entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken)
 interface Portaqor.IStartCheck
     abstract Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken)
@@ -318,6 +328,7 @@ sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBui
     JobBuilder<TContext, TInput, TResult?> OnEnded<THandler>()
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, Guid> key)
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, String?> key)
+    JobBuilder<TContext, TInput, TResult?> Progress<TData>()
     JobBuilder<TContext, TInput, TResult?> Resubmittable()
     JobBuilder<TContext, TInput, TResult?> SharedWith(String[] sites)
     JobBuilder<TContext, TInput, TResult?> ShownOn(String scope, Rule rule)
@@ -455,9 +466,13 @@ sealed class Portaqor.PortaqorBuilder
     PortaqorBuilder ContactCards(String[] columns)
     PortaqorBuilder ContactCards(TimeSpan maxAge, String[] columns)
     PortaqorBuilder DataverseToken(Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
+    PortaqorBuilder DataverseToken(TokenCredential pages, TokenCredential? jobs = null)
     PortaqorBuilder DiscardResults()
+    PortaqorBuilder KeptFor(TimeSpan lifetime)
     PortaqorBuilder Message<TMessage>(String name, LiveDelivery delivery, String[] scopes)
     PortaqorBuilder Message<TMessage>(String name, String[] scopes)
+    PortaqorBuilder Retention(String name, TimeSpan every, Func<IServiceProvider, CancellationToken, Task<Boolean>> runBatchAsync)
+    PortaqorBuilder ServerState<TValue>(String name, TimeSpan expiresAfter, Boolean durable = True)
     PortaqorBuilder Service(String name, ServiceSignIn signIn)
     PortaqorBuilder Service(String name, ServiceSignIn signIn, ServiceLimits limits)
     PortaqorBuilder StampOriginator(String table, String? onCreate = null, String? onUpdate = null)
@@ -467,6 +482,8 @@ sealed class Portaqor.PortaqorBuilder
     ScheduleBuilder Schedule(String name, String cron, String timeZone)
     ScopeBuilder Scope(String name)
     ServiceBuilder Service(String name)
+    StateBuilder State<TValue>(String name, String scope, Boolean durable = True)
+    StateBuilder State<TValue>(String name, String scope, TimeSpan expiresAfter, Boolean durable)
 abstract class Portaqor.PortaqorContext
     new()
     virtual AuthorizationInfo Authorization { get; }
@@ -503,6 +520,7 @@ static class Portaqor.PortaqorHostExtensions
 sealed class Portaqor.PresentContact<TDetails> : IEquatable<PresentContact<TDetails>>
     DateTimeOffset Since { get; init; }
     Guid ContactId { get; init; }
+    Guid Ref { get; init; }
     TDetails? Details { get; init; }
     new(Guid ContactId, DateTimeOffset Since, TDetails? Details)
 enum Portaqor.Privilege
@@ -583,10 +601,13 @@ sealed class Portaqor.ScheduleRun : IEquatable<ScheduleRun>
     new(DateTimeOffset? DueAt, Int32 Skipped)
 sealed class Portaqor.ScopeBuilder
     ScopeBuilder Allow(Rule rule)
+    ScopeBuilder Conversations<TMessage>(Int32 keep, TimeSpan idle)
     ScopeBuilder Details<TDetails>()
     ScopeBuilder LeaveAfter(TimeSpan time)
+    ScopeBuilder MaxDecisionAge(TimeSpan time)
     ScopeBuilder OnRecord(String table)
     ScopeBuilder OnSites(String[] sites)
+    ScopeBuilder RecheckEvery(TimeSpan time)
     ScopeBuilder RequiresAlso(Privilege privileges)
     ScopeBuilder SharedWith(String[] sites)
     ScopeBuilder TrackPresence(Boolean includeContactIds = False, Boolean announceChanges = False)
@@ -632,6 +653,8 @@ sealed class Portaqor.StartCheckReport
     Void Waiting(String message)
     Void Warning(String message)
     new()
+sealed class Portaqor.StateBuilder
+    StateBuilder EndsWithPresence()
 sealed class Portaqor.StepContext : IEquatable<StepContext>
     String IdempotencyKey { get; init; }
     new(String IdempotencyKey)
