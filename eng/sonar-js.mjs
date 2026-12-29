@@ -4,15 +4,16 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
-import { addedIssues, fileType, profileRules } from './sonar-js/changes.mjs';
+import { addedIssues, fileType, included, profileRules, projectContext } from './sonar-js/changes.mjs';
+import { tool, extractZip } from './sonar-js/tools.mjs';
 
 const version = '14.0.0.46108';
 const digest = '7b22c36730ea1938557c01c1b64ded684808c896f6baba05b0d4725a75dfd1b7';
 const cache = resolve('artifacts/sonar-js');
 const read = file => readFileSync(file, 'utf8');
-const git = (...args) => execFileSync('/usr/bin/git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+const git = (...args) => execFileSync(tool('git'), args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 
 function changes(base, head) {
   const before = {}, after = {};
@@ -20,7 +21,7 @@ function changes(base, head) {
   const rows = git('diff', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=AMT', '-z', commit(base), commit(head)).split('\0');
   for (let i = 0; i + 1 < rows.length; i += 2) {
     const file = rows[i + 1];
-    if (!/\.[cm]?[jt]sx?$/i.test(file) || /(^|\/)(node_modules|bin|obj|dist|\.portaqor|artifacts|\.sonarqube)\//.test(file)) continue;
+    if (!/\.[cm]?[jt]sx?$/i.test(file) || !included(file)) continue;
     const [oldMode, mode, oldId, id] = rows[i].slice(1).split(' ');
     if (!mode.startsWith('100')) throw new Error('Expected a regular source file at ' + file);
     const snapshot = blob => ({ fileType: fileType(file), fileContent: git('cat-file', 'blob', blob), fileStatus: 2 });
@@ -50,12 +51,14 @@ async function prepare(folder) {
   const jar = await plugin();
   const rules = 'org/sonar/l10n/javascript/rules/javascript';
   const proto = 'grpc/src/proto/analyze-project.proto';
-  execFileSync('/usr/bin/unzip', ['-q', jar, 'sonarjs-1.0.0.tgz', proto, rules + '/*.json'], { cwd: folder });
-  execFileSync('/usr/bin/tar', ['-xzf', 'sonarjs-1.0.0.tgz'], { cwd: folder });
+  extractZip(jar, folder, 'sonarjs-1.0.0.tgz', proto, rules + '/*.json');
+  execFileSync(tool('tar'), ['-xzf', 'sonarjs-1.0.0.tgz'], { cwd: folder });
   const dir = join(folder, rules);
   const metadata = readdirSync(dir).map(name => JSON.parse(read(join(dir, name))));
   for (const name of ['package.json', 'package-lock.json']) copyFileSync(join('eng/sonar-js', name), join(folder, name));
-  const npm = realpathSync(join(dirname(process.execPath), 'npm'));
+  const npm = process.platform === 'win32'
+    ? join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')
+    : realpathSync(join(dirname(process.execPath), 'npm'));
   execFileSync(process.execPath, [npm, 'ci', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline'], { cwd: folder });
   const load = createRequire(join(folder, 'package.json'));
   const grpc = load('@grpc/grpc-js');
@@ -74,7 +77,7 @@ async function address(output) {
 }
 
 function collect({ filePath, result }, files) {
-  const path = relative(process.cwd(), filePath);
+  const path = relative(process.cwd(), filePath).replaceAll(sep, '/');
   const failure = result.error || result.parsingErrors?.[0]?.message;
   if (failure) throw new Error(path + ' - ' + failure);
   const lines = files[filePath].fileContent.split('\n');
@@ -87,6 +90,7 @@ async function analyze(client, rules, files) {
   const pending = new Set(Object.keys(files));
   if (!pending.size) return [];
   const configuration = {
+    ...projectContext(git('ls-files', '-z', '--', 'tsconfig.json', '*/tsconfig.json').split('\0').filter(Boolean)),
     baseDir: process.cwd(), skipAst: true, analysisMode: 1, allowTsParserJsFiles: true,
     canAccessFileSystem: true, createTsProgramForOrphanFiles: true,
   };
@@ -98,13 +102,14 @@ async function analyze(client, rules, files) {
       pending.delete(fileResult.filePath);
       findings.push(...collect(fileResult, files));
     }
+    if (meta?.warnings?.length) throw new Error(meta.warnings.join('\n'));
     if (meta) completed = true;
   }
   if (!completed) throw new Error('Incomplete SonarJS analysis.');
   // Like the server, the bridge omits minified publication copies. Any other
   // skipped input is unexpected and could make the local result misleading.
   for (const file of pending) {
-    const path = relative(process.cwd(), file);
+    const path = relative(process.cwd(), file).replaceAll(sep, '/');
     if (!/^cdn\/(?:client|core|browser)(?:\.classic)?\.js$/.test(path)) {
       throw new Error('SonarJS did not analyze ' + path);
     }
