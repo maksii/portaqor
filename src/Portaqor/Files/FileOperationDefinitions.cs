@@ -8,6 +8,9 @@ namespace Portaqor.Files;
 /// <summary>Makes a normal operation for each file action, so the pipeline has no special case for files.</summary>
 internal static class FileOperationDefinitions
 {
+    /// <summary>Name of the operation for this action.</summary>
+    public static string NameOf(FilesDefinition files, FileActions action) => $"{files.Name}.{action.ToString().ToLowerInvariant()}";
+
     public static OperationDefinition Create(
         FilesDefinition files, FileActions action, CallDraft draft, FrozenSet<SiteRuntime> sites, PortaqorSettings settings, Func<Type, bool> discards) => action switch
         {
@@ -37,7 +40,7 @@ internal static class FileOperationDefinitions
         Func<TInput, Guid> recordId,
         Func<IFileOperations, PortaqorContext, TInput, CancellationToken, Task<object?>> run)
     {
-        var name = $"{files.Name}.{action.ToString().ToLowerInvariant()}";
+        var name = NameOf(files, action);
         var takesFile = action is FileActions.Upload or FileActions.Replace;
         var readOnly = action is FileActions.List or FileActions.Download;
         var changeScope = readOnly ? null : draft.ChangeScope;

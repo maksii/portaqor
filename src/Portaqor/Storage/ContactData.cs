@@ -318,6 +318,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         work.Add(WorkPhase.Write, EraseDetails, Key(entry.Environment, contactId));
         work.Add(WorkPhase.Write, ErasePresence, [.. Key(entry.Environment, contactId), Parameters.Texts(PresenceSweep.Announcing(registrations))]);
         work.Ring(Hints.Event);
+        // No instance may keep what it had read about the contact.
+        work.Ring($"{Hints.Access}contact/{entry.Environment}/{contactId:D}");
         audit.AddComplete(work, entry, AuditOutcome.Succeeded, []);
         work.Ring(Hints.Log);
         // Erasing twice changes nothing, and the entry is stored once.

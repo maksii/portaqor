@@ -6,7 +6,7 @@ namespace Portaqor.Traverse;
 
 /// <summary>
 /// Empties ended jobs whose type does not keep its data: what people entered, what the handler answered, and what it wrote and logged about both. The job itself
-/// stays with its state, times and reference until <see cref="TableRetention"/> deletes it.
+/// stays with its state, times and reference until <see cref="TableRetention"/> deletes it. A type that is switched off keeps its data no longer than others.
 /// </summary>
 internal sealed class JobDataSweep(IDatabase database, Registrations registrations) : IRetentionTask
 {
@@ -46,10 +46,10 @@ internal sealed class JobDataSweep(IDatabase database, Registrations registratio
         """;
 
     private readonly (string Name, JobDataAge Age)[] _types =
-        [.. registrations.Jobs.Values.Where(job => job.Discards is not null)
+        [.. registrations.StoredJobs.Where(job => job.Discards is not null)
             .SelectMany(job => job.HasEndWork ? new[] { job.Name, WorkNames.Ended(job.Name) } : [job.Name], (job, name) => (name, job.Discards!.Value))];
 
-    private readonly string[] _environments = [.. registrations.Jobs.Values.SelectMany(job => job.Sites).Select(site => site.Environment.Name).Distinct()];
+    private readonly string[] _environments = [.. registrations.StoredJobs.SelectMany(job => job.Sites).Select(site => site.Environment.Name).Distinct()];
 
     public string Name => "data of ended jobs";
 

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
 using Portaqor.Hosting;
@@ -19,19 +18,18 @@ internal sealed class NoteSettings
     /// <summary>Name of the site setting for another marker.</summary>
     public const string MarkerSetting = "KnowledgeManagement/NotesFilter";
 
-    private const int SiteSettingType = 9;
     private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(1);
 
     private readonly IApplicationConnection _dataverse;
-    private readonly ITableCatalog _catalog;
+    private readonly SiteSettingReader _siteSettings;
     private readonly Registrations _registrations;
     private readonly Notices _notices;
     private readonly FactCache<EnvironmentRuntime, NoteLimits> _limits;
     private readonly FactCache<SiteRuntime, Marker> _markers;
 
-    public NoteSettings(IApplicationConnection dataverse, ITableCatalog catalog, Registrations registrations, Notices notices, TimeProvider time)
+    public NoteSettings(IApplicationConnection dataverse, SiteSettingReader siteSettings, Registrations registrations, Notices notices, TimeProvider time)
     {
-        (_dataverse, _catalog, _registrations, _notices) = (dataverse, catalog, registrations, notices);
+        (_dataverse, _siteSettings, _registrations, _notices) = (dataverse, siteSettings, registrations, notices);
         _limits = new(time, int.MaxValue, _ => 1, (keys, purpose, token) => ReadEachAsync(keys, key => ReadLimitsAsync(key, purpose, token)));
         _markers = new(time, int.MaxValue, _ => 1, (keys, purpose, token) => ReadEachAsync(keys, key => ReadMarkerAsync(key, purpose, token)));
     }
@@ -76,16 +74,9 @@ internal sealed class NoteSettings
         }
     }
 
-    /// <summary>The setting is a row of its own in the standard data model, and JSON in a component in the enhanced one.</summary>
     private async Task<Marker> ReadMarkerAsync(SiteRuntime site, DataversePurpose purpose, CancellationToken cancellationToken)
     {
-        var environment = site.Environment;
-        var found = await _catalog.FindAsync(environment, "powerpagesite", cancellationToken) is not null
-            && await _dataverse.QueryAsync(environment, FetchQuery.From("powerpagesite").Select("powerpagesiteid").Where("powerpagesiteid", Comparison.Equal, site.WebsiteId), purpose, cancellationToken) is [_]
-            ? await EnhancedAsync(site, purpose, cancellationToken)
-            : await StandardAsync(site, purpose, cancellationToken);
-        // Dataverse also finds names that differ in accents or in spaces at the end.
-        var settings = found.Where(setting => string.Equals(setting.Name, MarkerSetting, StringComparison.OrdinalIgnoreCase)).ToList();
+        var settings = await _siteSettings.ReadAsync(site, [MarkerSetting], purpose, cancellationToken);
         var marker = settings switch
         {
             [] => new Marker(DefaultMarker, null),
@@ -96,7 +87,7 @@ internal sealed class NoteSettings
         return marker;
     }
 
-    private static Marker Judge(Setting setting) => setting switch
+    private static Marker Judge(SiteSetting setting) => setting switch
     {
         { IsActive: false } => new Marker(null, "it is inactive. Delete it to use the default."),
         { IsInline: false } => new Marker(null, "its value comes from an environment variable."),
@@ -105,53 +96,8 @@ internal sealed class NoteSettings
         _ => new Marker(setting.Value, null),
     };
 
-    private async Task<List<Setting>> StandardAsync(SiteRuntime site, DataversePurpose purpose, CancellationToken cancellationToken)
-    {
-        // Without the table nobody knows whether the site has another marker.
-        var table = await _catalog.FindAsync(site.Environment, "adx_sitesetting", cancellationToken)
-            ?? throw new PortaqorException(ErrorCode.Failed, $"The site settings of '{site.Name}' cannot be read.");
-        // Older versions of the portal have no other source than the value itself.
-        var hasSource = table.Columns.ContainsKey("adx_source");
-        var query = FetchQuery.From(table.Name).Select("adx_name", "adx_value", "statecode")
-            .Where("adx_websiteid", Comparison.Equal, site.WebsiteId).Where("adx_name", Comparison.Equal, MarkerSetting);
-        if (hasSource) query = query.Select("adx_source");
-        var rows = await _dataverse.QueryAsync(site.Environment, query, purpose, cancellationToken);
-        return
-        [
-            .. rows.Select(row => new Setting(
-                row.Get<string>("adx_name"), row.Get<string>("adx_value"), row.Get<int?>("statecode") is 0, !hasSource || row.Get<int?>("adx_source") is null or 0)),
-        ];
-    }
-
-    private async Task<List<Setting>> EnhancedAsync(SiteRuntime site, DataversePurpose purpose, CancellationToken cancellationToken)
-    {
-        var query = FetchQuery.From("powerpagecomponent").Select("name", "content", "statecode")
-            .Where("powerpagesiteid", Comparison.Equal, site.WebsiteId).Where("powerpagecomponenttype", Comparison.Equal, SiteSettingType)
-            .Where("name", Comparison.Equal, MarkerSetting);
-        var rows = await _dataverse.QueryAsync(site.Environment, query, purpose, cancellationToken);
-        return [.. rows.Select(row => FromContent(row.Get<string>("name"), row.Get<int?>("statecode") is 0, row.Get<string>("content") ?? ""))];
-    }
-
-    private static Setting FromContent(string? name, bool isActive, string content)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(content, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 16 });
-            var root = document.RootElement;
-            var isInline = !root.TryGetProperty("source", out var source) || source.ValueKind is JsonValueKind.Null || (source.TryGetInt32(out var number) && number == 0);
-            return new Setting(name, root.TryGetProperty("value", out var value) ? value.GetString() : null, isActive, isInline);
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
-        {
-            // Without a value it is refused.
-            return new Setting(name, null, isActive, true);
-        }
-    }
-
     /// <summary>Exactly one member is set.</summary>
     private sealed record Marker(string? Text, string? Problem);
-
-    private sealed record Setting(string? Name, string? Value, bool IsActive, bool IsInline);
 }
 
 /// <summary>

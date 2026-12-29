@@ -43,8 +43,8 @@ public static class PortaqorHostExtensions
 
     /// <summary>
     /// Runs the command in <paramref name="args"/> and returns the process exit code. Without a command it checks the
-    /// configuration and serves until shutdown. Commands: <c>upgrade</c>, <c>check</c>, <c>contact export|erase</c>,
-    /// <c>work list|release|discard</c>, <c>log detail</c>.
+    /// configuration and serves until shutdown. Commands: <c>upgrade</c>, <c>check</c>, <c>contract</c>,
+    /// <c>contact export|erase</c>, <c>work list|release|discard</c>, <c>log detail</c>.
     /// </summary>
     public static async Task<int> RunPortaqorAsync(this WebApplication app, string[] args)
     {

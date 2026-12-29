@@ -199,6 +199,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `ReadOnly()` | The handler changes nothing and needs no idempotency key. It can send a service only GET, HEAD and [marked questions](#questions-by-post). Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
 | `DiscardResult()` | Store only that the call succeeded. Without this, the result of an operation that writes is [kept for a retry](guides/personal-data.md#results-of-operations). `KeepResult()` is the exception when the host calls `p.DiscardResults()` |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
+| `ChecksFile<T>()` | Your class decides [whether the file fits](guides/files.md#check-uploads) this call. A refusal is `invalid` before the handler runs or the job exists |
 | `OnSites(sites)` | Only on these sites. Default: all |
 | `Limits(bodyKb, perMinute)` | Default: 1024 KB without a file, and 60 calls a minute for each contact on each instance |
 | `Exclusive(name, key, whenBusy)` | [Only one piece of work at a time](#work-that-must-not-overlap) for each key, together with everything else that uses the same name. Not with `ReadOnly` |
@@ -311,12 +312,13 @@ Every handler of an operation, job or event has these members:
 | `Logger` | Adds site, originator, operation, job and reference to each line |
 | `Jobs`, `Live`, `State`, `Webhooks` | See [jobs](#jobs), [live updates](#live-updates) and [webhooks](#outgoing-webhooks) |
 | `Access` | `ClearContactAsync` and `ClearSiteAsync` forget cached permissions on every instance |
+| `Contacts` | `DescribeAsync(ids)` reads the [registered columns](#names-of-contacts) of contacts, **without a permission check** |
 | `Service(name)` | An `HttpClient` for a registered [service](#outgoing-calls) |
 | `AsApplication(reason)` | Dataverse with all rights of the application user and **without a permission check**. Each use is logged |
 | `AddAuditNote(text)` | Adds a line to the audit. Use no names or other personal data. An entry keeps 20 notes of 500 characters: a longer one ends in `[cut]`, and a last line counts the notes that were left out |
 
 Portaqor commits changes from `Jobs`, `Live`, `State` and `Webhooks` with the operation result. They are
-discarded if the operation fails. One exception is `State.TrySetAsync`, which takes effect immediately.
+discarded if the operation fails. The exceptions are `State.TrySetAsync` and `State.UpdateAsync`, which take effect immediately.
 Dataverse and external service calls are [outside that transaction](architecture.md).
 
 `Information` holds only declared fields, checked for length and pattern. GUIDs in a value become `{id}` unless you set
@@ -330,6 +332,24 @@ p.StampOriginator("smp_case", onCreate: "smp_requestedbyid", onUpdate: "smp_last
 ```
 
 For unit tests, derive from the context classes and `AccessQuestion`: their members are virtual.
+
+### Names of contacts
+
+Register the columns once, then `Contacts.DescribeAsync(ids, cancel)` turns contact IDs into rows with these columns.
+See the [example](guides/presence.md#show-who-is-there).
+
+```csharp
+p.ContactCards("fullname");
+```
+
+- Portaqor reads them as the application user and checks **no permission**. Your handler decides which IDs it asks for and what
+  the caller may see. `check` names the columns that every handler can read.
+- One call takes up to 5,000 contacts of the environment. Contacts that are not in memory are read with one request for each 400.
+- A contact that does not exist is missing in the answer. An inactive one is included.
+- Values stay in the memory of each instance, about 10,000 contacts for each environment, and never reach PostgreSQL. They are at most
+  5 minutes old. `p.ContactCards(TimeSpan.FromMinutes(1), "fullname")` changes this, from one second to one hour.
+- `contact erase`, `Access.ClearContactAsync` and `Access.ClearSiteAsync` remove them on every instance, and so does a change of a registered
+  column through Portaqor. For changes made elsewhere, call `ClearContactAsync` from a [Dataverse webhook](#incoming-calls) or wait for the age.
 
 ## Rules
 
@@ -788,6 +808,7 @@ p.Files("case.files", "smp_case")
   on every site where the files are available.
 - The extension must be accepted and, for common types, the first bytes must fit. Dataverse's limits also apply.
 - An `IFileScanner` in the host's services scans every upload. A refused file is `wrong_type`.
+- `ChecksFile<T>()` checks the uploads and replacements of [this registration only](guides/files.md#check-uploads).
 - [Job](#jobs) files wait in PostgreSQL, or in your `ITemporaryFileStore`.
 
 ## Public operations
@@ -1001,6 +1022,7 @@ PostgreSQL holds the lock, so it counts for all instances. What happens to work 
 
 - A job holds the lock from its start until it has ended, also while it waits, between attempts and when its worker is lost.
   With `Refuse` it has the lock from the moment it is stored. An operation holds it until it has answered.
+- A job whose type [is switched off](guides/operations.md#switch-an-operation-or-job-off) holds no lock while it waits.
 - When the process of an operation dies, its lock ends 15 seconds after its time limit.
 - The key is a text of at most 200 characters or a GUID. A null or empty text needs no lock. Portaqor stores only a hash.
 - The lock is for the whole environment, because all its sites change the same rows. For one lock on each site, put the site into the key.
@@ -1017,7 +1039,7 @@ PostgreSQL holds the lock, so it counts for all instances. What happens to work 
 - Use a unique name for each step in the job. Its JSON result can be up to 64 KB.
 - Within a step, Portaqor saves queued jobs, live events, shared state changes and webhooks with the step
   result. Outside a step, these changes take effect immediately and can repeat on the next attempt.
-  `State.TrySetAsync` always takes effect immediately.
+  `State.TrySetAsync` and `State.UpdateAsync` always take effect immediately.
 - `StartOnceAsync` starts work in a system without request keys [at most once](guides/jobs.md#work-with-systems-that-know-no-request-keys), and
   `PollAsync` asks until there is an answer or a deadline has passed. Both are steps, also in their names.
 - An interrupted step runs again. Create rows with [an ID from `context.StepId`](#choose-the-id-of-a-new-row). Give
@@ -1393,6 +1415,8 @@ public sealed record Editing(Guid? Contact);
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
 | `State.ClearAsync` | Removes every entry of a key at once and sends one `state` event. An empty state sends none |
 | `State.TrySetAsync` | Sets an entry unless somebody else holds it. It informs people and does not protect data |
+| `State.AppendAsync(name, key, value, keep)` | Adds a value to a list and removes the oldest beyond `keep`, up to 100. See [a list of the last changes](guides/live-updates.md#show-the-last-changes) |
+| `State.UpdateAsync(name, key, entry, old => next)` | Changes an entry from its current value, so that no change of others is lost. Return null to remove it |
 
 A handler that runs for a contact reaches only keys that the scope's rule allows them. A message or value has at most
 64 KB. Give a `LiveAudience` up to 64 exact role names and up to 256 contact IDs. Supply at least one recipient.
@@ -1883,6 +1907,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Retention:TemporaryFiles` | `1.00:00:00` | Longest life of a temporary file. Cannot be longer |
 | `Retention:VisitorJobKeys` | `1.00:00:00` | How long a visitor can open a finished job |
 | `Paused` | `false` | Pauses automatic schedules. Workers process only [released jobs](guides/backup-and-restore.md#after-a-restore), including webhook deliveries |
+| `Disabled` | None | Names of operations, jobs and files registrations that this deployment does not offer. See [switch something off](guides/operations.md#switch-an-operation-or-job-off) |
 
 ### Proxy
 
@@ -1917,7 +1942,7 @@ Setting `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` prevents startup.
 | `Files:PerContactMb`, `Files:PerSiteMb`, `Files:TotalMb` | 100, 2048, 5120 | Space for temporary files |
 | `Files:FilesPerContact` | 20 | Temporary files of one contact, or of all visitors of a site together |
 | `Files:RequireScanner` | `false` | True: the service starts only with an `IFileScanner` |
-| `Files:Scan` | `00:01:00` | Longest scan of a file |
+| `Files:Scan` | `00:01:00` | Longest scan of a file, and longest [check](guides/files.md#check-uploads) of a registration |
 
 **Work of systems** (incoming events, catch-ups, outgoing webhooks) takes at most three quarters of the worker slots,
 and one source at most half. For about a minute after an instance is lost, its slots still count, so the others can start
@@ -2113,7 +2138,8 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 | Command | Effect |
 | --- | --- |
 | `upgrade [--service-role NAME]` | Creates or updates Portaqor's tables in a database that exists, and gives the named PostgreSQL role the rights that the service needs |
-| `check` | Checks settings, registrations, database and Dataverse, and lists open or public registrations. Lines with `error:` and `warning:` say what is wrong. Only errors change the exit code |
+| `check [--public-url URL]` | Checks settings, registrations, database and Dataverse, and lists open or public registrations and what [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off. Lines with `error:` and `warning:` say what is wrong. Only errors change the exit code. With the address that pages call, it also [checks the settings of the portals](guides/troubleshooting.md#check-the-settings-of-the-portal) |
+| `contract --out FILE` | Writes the names and types of the registrations [for TypeScript](#types-for-typescript) |
 | `contact export ID [--dataverse-environment NAME]` | Exports [contact data](guides/personal-data.md) as JSON, including temporary file metadata |
 | `contact erase ID [--dataverse-environment NAME]` | Cancels the jobs of a contact and erases the stored data |
 | `work list` | Lists unfinished work after a restore |
@@ -2125,6 +2151,21 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 Select Dataverse with `--dataverse-environment`. Commands reject `--environment` after the command name
 because the .NET host interprets it as its runtime environment. Run [`upgrade`](guides/upgrade.md)
 before starting a new version. An incompatible database prevents startup.
+
+### Types for TypeScript
+
+`contract --out contract.d.ts` writes one exported interface `Contract` with the operations, jobs, scopes, messages and shared states
+of the host, and the types that they use. It needs the settings of the host, but asks neither PostgreSQL nor Dataverse. The same registrations
+always give the same file, so keep it with the page and let a build [compare it](guides/browser-integration.md#check-a-page-against-its-host).
+
+- The types are those of the JSON. An input has `?` where a page may leave a field out, and `null` where the type allows it. Enums are their
+  names, and IDs, dates and times are `string`. A type that pages send and receive in different forms has two names, such as `Line` and `LineInput`.
+- Operations that return a file have the result `Blob`. The operations of [`Files`](#files) are in the file too.
+- A job without `StartableByPages` has the input `never`: a page can follow it, but not start it. Progress data is `unknown`, because no
+  registration names its type.
+- A type with a JSON converter of your own is `unknown`. Rules of data annotations, such as a length, are not in the types.
+- What [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off is left out. Registrations of all sites are in one file, also
+  those with `OnSites`.
 
 ### Health endpoints
 
@@ -2203,7 +2244,7 @@ Content-Type: application/json
 | Visitors | On `events` and `cancel` at most 4 KB |
 | Address | A query string is refused, except the [filters](#find-own-jobs) of the job list |
 | Origin | Use an origin configured for the site. Same-origin requests may omit `Origin`. Send no cookies. An incorrect origin or unknown site returns 403 |
-| Unknown names | 401 without a token, 403 with one |
+| Unknown names | 401 without a token, 403 with one, as for missing access. In .NET's `Development` the `title` of the answer says that no operation or job has this name, or why pages cannot use it |
 | Answers | `Cache-Control: no-store`. A page can read `Retry-After` and `Content-Disposition` |
 
 ### Repeated requests

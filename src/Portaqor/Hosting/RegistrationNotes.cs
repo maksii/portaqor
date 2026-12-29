@@ -7,6 +7,7 @@ internal static class RegistrationNotes
 {
     public static IEnumerable<string> Of(PortaqorModel model)
     {
+        if (model.Registrations.Disabled is { Count: > 0 } disabled) yield return $"Portaqor:Disabled switches off: {string.Join(", ", disabled)}.";
         foreach (var call in model.Registrations.Calls.OrderBy(call => call.Label, StringComparer.Ordinal))
         {
             var data = call.Data;
@@ -21,6 +22,9 @@ internal static class RegistrationNotes
             if (IsOpen(data) is { } open) yield return open;
             if (Also(data) is { } also) yield return also;
         }
+
+        if (model.Registrations.ContactCards is { } cards)
+            yield return $"Every handler can read {string.Join(", ", cards.Columns.Order(StringComparer.Ordinal))} of every contact with Contacts.DescribeAsync. Each one decides what a caller may see.";
 
         // One line for all: most hosts want this, but whoever is responsible for personal data has to know it.
         if (model.Registrations.Operations.Values.Where(operation => operation.StoresResult).Select(operation => operation.Name).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } stored)

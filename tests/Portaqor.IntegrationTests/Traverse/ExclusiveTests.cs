@@ -95,6 +95,74 @@ public sealed class ExclusiveTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_job_whose_type_is_switched_off_keeps_nobody_back_and_takes_the_key_again_when_it_runs()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        var on = await lab.StartAsync();
+        var waits = await on.Call(Ada).Jobs.StartAsync("finish", new Note("B200 wait"), JobLab.Token);
+        await lab.WaitForAsync(waits, "waiting");
+        await on.StopAsync();
+        var before = lab.Add();
+        var queued = await before.Call(Ada).Jobs.StartAsync("finish", new Note("A100"), JobLab.Token);
+        var cancelled = await before.Call(Ada).Jobs.StartAsync("finish", new Note("C300"), JobLab.Token);
+        // Stored by an instance with the type, so it waits behind one that nobody runs.
+        var behind = await before.Call(Ada).Jobs.StartAsync("print", new Note("C300 quick"), JobLab.Token);
+        Assert.Equal(3, (await LocksAsync(lab)).Count);
+
+        var off = await lab.StartAsync(FinishIsOff());
+        await lab.WaitForAsync(behind, "succeeded");
+        await lab.WaitForAsync(await off.Call(Ada).Jobs.StartAsync("send", new Note("B200 quick"), JobLab.Token), "succeeded");
+        var holder = await off.Call(Ada).Jobs.StartAsync("send", new Note("A100"), JobLab.Token);
+        await lab.WaitForAsync(holder, "running");
+        Assert.Equal(["queued", "queued", "waiting"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE job_type = 'finish' ORDER BY 1"));
+
+        // Staff can still end one, and that touches the lock of nobody else.
+        var work = off.Units.Begin();
+        off.Services.GetRequiredService<IJobControl>().Cancel(work, cancelled, "staff:1");
+        await work.CommitAsync(JobLab.Token);
+        await lab.WaitForAsync(cancelled, "cancelled");
+        Assert.Equal([$"main order customers {holder}"], await LocksAsync(lab));
+
+        // The type is back: its jobs wait their turn and then run alone.
+        var back = await lab.StartAsync();
+        await back.Call(Ada).Jobs.SendInputAsync(waits, "go", new Note("go"), JobLab.Token);
+        await Eventually.PassesAsync(async () => Assert.Contains($"main order customers {waits}", await LocksAsync(lab)));
+        Assert.Equal(["queued"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE id = $1", queued));
+        await AssertBusyAsync(() => off.Call(Ada).Jobs.StartAsync("send", new Note("B200"), JobLab.Token));
+        End("B200 wait");
+        await lab.WaitForAsync(waits, "succeeded");
+        End("A100");
+        await lab.WaitForAsync(holder, "succeeded");
+        await lab.WaitForAsync(queued, "succeeded");
+        Assert.Empty(await LocksAsync(lab));
+    }
+
+    [Fact]
+    public async Task A_job_keeps_its_key_while_it_runs_or_another_instance_still_offers_its_type()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        var on = await lab.StartAsync();
+        var runs = await on.Call(Ada).Jobs.StartAsync("finish", new Note("A100"), JobLab.Token);
+        await lab.WaitForAsync(runs, "running");
+        var off = await lab.StartAsync(FinishIsOff());
+        await AssertBusyAsync(() => off.Call(Ada).Jobs.StartAsync("send", new Note("A100"), JobLab.Token));
+        End("A100");
+        await lab.WaitForAsync(runs, "succeeded");
+        await on.StopAsync();
+
+        // The lab writes no rows of instances. This one has the settings from before.
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, lock_types) VALUES (gen_random_uuid(), 'old', '1.1.2', '{Worker}', '{finish}')");
+        var queued = await lab.Add().Call(Ada).Jobs.StartAsync("finish", new Note("B200"), JobLab.Token);
+        await AssertBusyAsync(() => off.Call(Ada).Jobs.StartAsync("send", new Note("B200"), JobLab.Token));
+        Assert.Equal([$"main order customers {queued}"], await LocksAsync(lab));
+        await lab.ExecuteAsync("UPDATE portaqor.instance SET stopped_at = now()");
+        await lab.WaitForAsync(await off.Call(Ada).Jobs.StartAsync("send", new Note("B200 quick"), JobLab.Token), "succeeded");
+        Assert.Equal(["queued"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE id = $1", queued));
+    }
+
+    private static JobInstanceOptions FinishIsOff() => new() { Settings = new Dictionary<string, string?> { ["Portaqor:Disabled"] = "finish" } };
+
+    [Fact]
     public async Task Queued_jobs_run_one_after_the_other_and_keep_nobody_else_back()
     {
         await using var lab = await JobLab.CreateAsync(postgres, Register);

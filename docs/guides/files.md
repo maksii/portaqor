@@ -70,3 +70,48 @@ Portaqor checks extensions and, for common types, the first bytes. To scan every
 `IFileScanner` and set `Files:RequireScanner` to `true` so the host refuses to start without it. Portaqor
 does no malware scanning on its own. If your code opens ZIP or Office files, limit the unpacked size too.
 See [file limits and scan timeout](../contracts.md#workers-live-updates-and-files).
+
+The scanner sees the files of the whole host. To ask whether a file is the right one for a single operation, job or
+`Files` registration, add a check there:
+
+```csharp
+p.Job<OrderImport, None>("order.import")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Write)
+    .Allow(Rule.Baseline())
+    .StartableByPages()
+    .AcceptsFile(10, ".xml")
+    .ChecksFile<OrderXml>()
+    .Handle(async (context, input, cancel) =>
+    {
+        await using var content = await context.File.OpenReadAsync(cancel);
+        using var answer = (await context.Service("erp").PostAsync("orders", new StreamContent(content), cancel)).EnsureAccepted("Send order");
+        return None.Value;
+    });
+
+public sealed record OrderImport(Guid OrderId);
+
+public sealed class OrderXml : IFileCheck
+{
+    public async Task<string?> FindProblemAsync(IncomingFile file, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var content = await file.OpenReadAsync(cancellationToken);
+            using var reader = System.Xml.XmlReader.Create(content, new() { Async = true });
+            await reader.MoveToContentAsync();
+            return reader.LocalName == "order" ? null : "This file is not an order.";
+        }
+        catch (System.Xml.XmlException)
+        {
+            return "This file is not XML.";
+        }
+    }
+}
+```
+
+- The check runs after the scanner. The page gets the text with status 400 as the message of the field `file`, and no
+  job, note or stored result exists. Write a fixed text, because it is also logged.
+- It also applies when a handler starts the job with a file of its own call.
+- The file waits in temporary storage until it is checked, so [its limits](../contracts.md#workers-live-updates-and-files) apply to operations too.
+- An exception is `failed`, and more time than `Files:Scan` is `unavailable`. Nothing is accepted then.
+- The class gets its dependencies from the services of the call.

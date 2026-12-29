@@ -49,6 +49,8 @@ public sealed class PortaqorBuilder
 
     internal List<StampDefinition> Stamps { get; } = [];
 
+    internal List<(string[] Columns, TimeSpan MaxAge)> ContactColumns { get; } = [];
+
     internal List<Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>>> TokenSources { get; } = [];
 
     internal bool DiscardsResults { get; set; }
@@ -133,6 +135,26 @@ public sealed class PortaqorBuilder
     public PortaqorBuilder StampOriginator(string table, string? onCreate = null, string? onUpdate = null)
     {
         Stamps.Add(new StampDefinition(table, onCreate, onUpdate));
+        return this;
+    }
+
+    /// <summary>
+    /// Lets handlers turn IDs of contacts into names with <see cref="PortaqorContext.Contacts"/>. Portaqor reads these columns as the application,
+    /// <b>without any permission check</b>, and keeps them in memory for at most five minutes.
+    /// </summary>
+    /// <param name="columns">Columns of the table <c>contact</c>, such as <c>fullname</c>. Name only what people see.</param>
+    public PortaqorBuilder ContactCards(params string[] columns) => ContactCards(TimeSpan.FromMinutes(5), columns);
+
+    /// <inheritdoc cref="ContactCards(string[])"/>
+    /// <param name="maxAge">
+    /// How long a change in Dataverse can go unnoticed, from one second to one hour. A change that Portaqor makes or hears of, for example with a
+    /// Dataverse webhook, applies at once.
+    /// </param>
+    /// <param name="columns">Columns of the table <c>contact</c>, such as <c>fullname</c>. Name only what people see.</param>
+    public PortaqorBuilder ContactCards(TimeSpan maxAge, params string[] columns)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        ContactColumns.Add((columns, maxAge));
         return this;
     }
 

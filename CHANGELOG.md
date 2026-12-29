@@ -80,6 +80,18 @@
   the remembered names with `rememberedJobs()`. An empty name no longer asks for a token.
 - Choose which events make a mounted view read with [`shouldRead`](src/client/README.md#mount-a-page-or-component), also for shared state.
 - Use the browser client [in Node 24](src/client/README.md#use-it-in-node) without stand-ins for a page.
+- Refuse a file that is not the right one for an operation, a job or a files registration with [`ChecksFile<T>()`](docs/guides/files.md#check-uploads).
+  The page gets 400 before a job exists, and other uploads are not affected.
+- Keep a list with a limit in shared state with [`State.AppendAsync`](docs/guides/live-updates.md#show-the-last-changes), and change an entry
+  from its current value with `State.UpdateAsync`. Neither loses a change when several instances write at once.
+- Switch operations, jobs and files registrations off with the setting [`Disabled`](docs/guides/operations.md#switch-an-operation-or-job-off).
+  They then answer like unknown names, and stored jobs wait until their type is on again.
+- Find mistakes in the settings of a portal with [`check --public-url`](docs/guides/troubleshooting.md#check-the-settings-of-the-portal):
+  an implicit grant that is off, a client ID that is not registered and a content security policy that blocks the service.
+- Turn contact IDs into names with [`context.Contacts.DescribeAsync`](docs/contracts.md#names-of-contacts), for example for a list of viewers. Many
+  contacts take one request, nothing is stored, and an erased contact is gone on each instance.
+- Check a page against its host: the command [`contract --out contract.d.ts`](docs/contracts.md#types-for-typescript) writes the names and types of all
+  registrations for TypeScript. In `Development` a call with an unknown name says so in place of looking like missing access.
 - Allow only rows in a certain state with [`Rule.Where("statuscode = 1")`](docs/contracts.md#conditions-on-rows), without another request, and
   ask the same about a row that the input names with `Rule.WhereRow`.
 - Ask whether a contact [may create a row](docs/contracts.md#ask-whether-a-row-may-be-created) in another table with `Rule.MayCreate`, or with

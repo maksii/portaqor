@@ -18,7 +18,7 @@ public sealed class NoteSettingsTests
             p => p.Files("case.files", "smp_case").Allow(Rule.SignedIn()).Notes(Rule.SignedIn()).Can(FileActions.All).Accepts(25, ".pdf"),
             null, ("Portaqor:Site:Name", "main")).Require();
         var notices = new Notices(NullLogger<Notices>.Instance);
-        var settings = new NoteSettings(new SmallEnvironment(), new OldPortal(), model.Registrations, notices, TimeProvider.System);
+        var settings = new NoteSettings(new SmallEnvironment(), new SiteSettingReader(new SmallEnvironment(), new OldPortal()), model.Registrations, notices, TimeProvider.System);
         var site = model.Sites.Find("main")!;
         Assert.Equal(site.Name, site.Environment.Name);
 

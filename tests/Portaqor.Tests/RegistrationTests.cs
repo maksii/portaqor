@@ -36,6 +36,52 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_registration_that_is_switched_off_is_judged_and_then_left_out()
+    {
+        (string, string?)[] off = [("Portaqor:Disabled:0", "order.export"), ("Portaqor:Disabled:1", "files.delete"), ("Portaqor:Disabled:2", "both"), ("Portaqor:Services:erp:Url", "https://erp.example.com")];
+        var registrations = TestModel.Valid(Register, null, off);
+
+        Assert.Equal(["files.list", "order.read"], registrations.Operations.Keys.Order());
+        Assert.Equal(["order.close"], registrations.Jobs.Keys);
+        Assert.Equal(["both", "order.export"], registrations.DisabledJobs.Keys.Order());
+        Assert.Equal(["closing"], registrations.Schedules.Keys);
+        Assert.Equal(["erp"], registrations.Services.Keys);
+        Assert.Equal(["job both", "job order.export", "operation both", "operation files.delete", "schedule nightly"], registrations.Disabled.Order());
+        Assert.DoesNotContain(registrations.Calls, call => registrations.Disabled.Contains(call.Label));
+
+        // One text instead of a list, and a whole files registration.
+        Assert.Equal(["both", "order.read"], TestModel.Valid(Register, null, ("Portaqor:Disabled", "files"), off[^1]).Operations.Keys.Order());
+        Assert.Empty(TestModel.Valid(Register, null, off[^1]).Disabled);
+        // Its own mistakes are still found, so that nobody meets them when they switch it on.
+        Assert.StartsWith("operation bad: Allow is required", TestModel.OneProblem(p => p.Operation<None, None>("bad").WithoutRecord("reason").Handle(Nothing), null, ("Portaqor:Disabled:0", "bad")), StringComparison.Ordinal);
+
+        static void Register(PortaqorBuilder p)
+        {
+            p.Service("erp", ServiceSignIn.None());
+            p.Operation<None, None>("order.read").WithoutRecord("reason").Allow(Rule.SignedIn()).Handle(Nothing);
+            p.Operation<None, None>("both").WithoutRecord("reason").Allow(Rule.SignedIn()).Handle(Nothing);
+            foreach (var job in new[] { "both", "order.export", "order.close" }) p.Job<None, None>(job).WithoutRecord("reason").Allow(Rule.Systems()).Handle(Nothing);
+            p.Files("files", "smp_case").Can(FileActions.List | FileActions.Delete).Allow(Rule.Baseline()).Notes(Rule.Baseline());
+            p.Schedule("nightly", "0 1 * * *", "Europe/Kyiv").OnSites("customers").Starts("order.export", None.Value);
+            p.Schedule("closing", "0 1 * * *", "Europe/Kyiv").OnSites("customers").Starts("order.close", None.Value);
+        }
+    }
+
+    [Theory]
+    [InlineData("order.raed")]
+    [InlineData("Order.Read")]
+    [InlineData("erp")]
+    [InlineData("nightly")]
+    public void A_wrong_name_among_those_that_are_switched_off_stops_startup(string name) =>
+        Assert.Equal($"Portaqor:Disabled names '{name}', which is not a registered operation, job or files registration.", TestModel.OneProblem(p =>
+        {
+            p.Service("erp", ServiceSignIn.None());
+            p.Operation<None, None>("order.read").WithoutRecord("reason").Allow(Rule.SignedIn()).Handle(Nothing);
+            p.Job<None, None>("order.close").WithoutRecord("reason").Allow(Rule.Systems()).Handle(Nothing);
+            p.Schedule("nightly", "0 1 * * *", "Europe/Kyiv").OnSites("customers").Starts("order.close", None.Value);
+        }, null, ("Portaqor:Disabled:0", name), ("Portaqor:Disabled:1", "order.read"), ("Portaqor:Services:erp:Url", "https://erp.example.com")));
+
+    [Fact]
     public void An_unknown_right_stops_startup_even_next_to_a_known_right()
     {
         var problem = TestModel.OneProblem(p => p.Operation<CaseInput, None>("bad").OnRecord("smp_case", input => input.CaseId, Privilege.Read | (Privilege)64)
@@ -346,10 +392,26 @@ public sealed class RegistrationTests
             p => p.Operation<CaseInput, None>("a").OnCreate("contact").Allow(Rule.Baseline()).Under(column, "account", input => input.CaseId).Handle((_, _, _) => Task.FromResult(None.Value)),
             p => p.CatchUp("a", "contact").Reads(column).Every("0 3 * * *").Handle((_, _, _) => Task.CompletedTask),
             p => p.StampOriginator("contact", onUpdate: column),
+            p => p.ContactCards(column),
         })
         {
             Assert.Contains(TestModel.Create(register).Problems, problem => problem.Contains($"'{column}'", StringComparison.Ordinal));
         }
+    }
+
+    [Fact]
+    public void Contacts_are_described_with_registered_columns_only()
+    {
+        Assert.Null(TestModel.Create(_ => { }).Registrations!.ContactCards);
+        var cards = TestModel.Create(p => p.ContactCards("fullname", "emailaddress1")).Registrations!.ContactCards!;
+        Assert.Equal(["emailaddress1", "fullname"], cards.Columns.Order());
+        Assert.Equal(TimeSpan.FromMinutes(5), cards.MaxAge);
+
+        Assert.Contains("at least one column", TestModel.OneProblem(p => p.ContactCards()), StringComparison.Ordinal);
+        Assert.Contains("not the logical name", TestModel.OneProblem(p => p.ContactCards("Full Name")), StringComparison.Ordinal);
+        Assert.Contains("registered 2 times", TestModel.OneProblem(p => p.ContactCards("fullname").ContactCards("lastname")), StringComparison.Ordinal);
+        Assert.Contains("from one second to one hour", TestModel.OneProblem(p => p.ContactCards(TimeSpan.Zero, "fullname")), StringComparison.Ordinal);
+        Assert.Contains("from one second to one hour", TestModel.OneProblem(p => p.ContactCards(TimeSpan.FromHours(2), "fullname")), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -641,6 +703,20 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_check_of_files_needs_files()
+    {
+        Assert.Equal("operation test: ChecksFile needs AcceptsFile.", TestModel.OneProblem(
+            p => p.Operation<None, None>("test").WithoutRecord("test").Allow(Rule.SignedIn()).ChecksFile<AnyFile>().Handle((_, _, _) => Task.FromResult(None.Value))));
+        Assert.Equal("files case.files: ChecksFile needs Accepts.", TestModel.OneProblem(
+            p => p.Files("case.files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.List).ChecksFile<AnyFile>()));
+    }
+
+    private sealed class AnyFile : IFileCheck
+    {
+        public Task<string?> FindProblemAsync(IncomingFile file, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+    }
+
+    [Fact]
     public void Limits_of_a_service_in_code_replace_the_defaults_and_settings_replace_both()
     {
         const string Path = "Portaqor:Services:erp:";
@@ -813,6 +889,12 @@ public sealed class RegistrationTests
         var shown = Assert.Single(registered.Scopes["case"].ShownJobs);
         Assert.Equal(("export", "smp_case"), (shown.Shown!.Job, shown.Data.Table));
         Assert.Same(shown, Assert.Single(registered.Jobs["export"].ShownOn));
+        // What is switched off cannot be seen anywhere.
+        Assert.Empty(TestModel.Valid(p =>
+        {
+            p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
+            Job(p, job => job.ShownOn("case", Rule.Roles("Editor")));
+        }, null, ("Portaqor:Disabled:0", "export")).Scopes["case"].ShownJobs);
 
         Assert.Contains("no such scope", Problem(job => job.ShownOn("other", Rule.Baseline())), StringComparison.Ordinal);
         Assert.Contains("called twice", Problem(job => job.ShownOn("case", Rule.Baseline()).ShownOn("case", Rule.SignedIn())), StringComparison.Ordinal);

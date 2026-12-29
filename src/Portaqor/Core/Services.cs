@@ -120,6 +120,38 @@ public interface ISharedState
     /// </summary>
     Task ClearAsync(string name, ScopeKey key, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This implementation cannot clear shared state.");
+
+    /// <summary>
+    /// Adds a value to a list and removes the oldest additions beyond <paramref name="keep"/>, for example for the last changes by other people. No
+    /// addition is lost or replaces another one, however many come at once. This is part of the same transaction as <see cref="SetAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// Portaqor names the entry. In <see cref="GetAsync"/> the ordinal order of these names is the order of the additions, the oldest first. Entries that were set by
+    /// name do not count and are never removed. Each addition ends by itself after the time of the state.
+    /// </remarks>
+    /// <param name="name">Name of the state.</param>
+    /// <param name="key">Key of its scope.</param>
+    /// <param name="value">The new value.</param>
+    /// <param name="keep">How many additions stay, 1 to 100.</param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    Task AppendAsync<TValue>(string name, ScopeKey key, TValue value, int keep, CancellationToken cancellationToken) where TValue : class =>
+        throw new NotSupportedException("This implementation cannot append to shared state.");
+
+    /// <summary>
+    /// Changes an entry from its current value, whoever set it. When somebody else changes it at the same time, <paramref name="change"/> runs again with the newer
+    /// value, so no change is lost. Like <see cref="TrySetAsync"/> it takes effect at once, also when the handler fails later.
+    /// </summary>
+    /// <param name="name">Name of the state.</param>
+    /// <param name="key">Key of its scope.</param>
+    /// <param name="entry">Name of the entry.</param>
+    /// <param name="change">
+    /// Gets the current value, or null when there is no entry, and returns the next one, or null to remove the entry. It can run several times, so it must
+    /// only calculate.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    /// <returns>The value that is stored now.</returns>
+    Task<TValue?> UpdateAsync<TValue>(string name, ScopeKey key, string entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken) where TValue : class =>
+        throw new NotSupportedException("This implementation cannot update shared state.");
 }
 
 /// <summary>
@@ -135,6 +167,22 @@ public interface IAccessCache
     /// <param name="site">Name of the site.</param>
     /// <param name="cancellationToken">Ends with the call.</param>
     ValueTask ClearSiteAsync(string site, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Turns IDs of contacts into something that people can read, for example for a list of viewers. The values are read as the application and kept in
+/// the memory of each instance for a short time. They are never stored.
+/// </summary>
+public interface IContacts
+{
+    /// <summary>
+    /// Reads the registered columns of these contacts, with one request to Dataverse for up to 400 that are not in memory.
+    /// <b>No permission is checked</b>: ask only for contacts that the caller may know, and return only what the caller may see.
+    /// </summary>
+    /// <param name="ids">At most 5,000 contacts of the environment of the call. The same one can come several times.</param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    /// <returns>A row for each contact. One that does not exist is missing here. An inactive one is included.</returns>
+    Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken);
 }
 
 /// <summary>Outgoing webhooks.</summary>
@@ -173,6 +221,20 @@ public interface IFileScanner
 {
     /// <summary>True when the file is clean. An exception or a timeout refuses the file.</summary>
     Task<bool> IsCleanAsync(IncomingFile file, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Checks whether a file is what one operation, job or files registration needs, for example an order in XML. Add it there with <c>ChecksFile</c>. It
+/// runs after the <see cref="IFileScanner"/> of the host and before the handler or the job, so the page learns of a wrong file at once.
+/// </summary>
+public interface IFileCheck
+{
+    /// <summary>
+    /// Null when the file fits. Otherwise a short text that tells the user what is wrong. The page gets it as the message of the field <c>file</c>, with
+    /// status 400. It is also logged, so repeat nothing from the file. Catch what a parser throws for a file that it cannot read: an exception counts as
+    /// a failure of the service, and no answer within <c>Portaqor:Files:Scan</c> as an outage.
+    /// </summary>
+    Task<string?> FindProblemAsync(IncomingFile file, CancellationToken cancellationToken);
 }
 
 /// <summary>

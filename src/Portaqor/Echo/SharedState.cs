@@ -13,6 +13,9 @@ namespace Portaqor.Echo;
 /// </remarks>
 internal sealed class SharedState(CallState call, Registrations registrations, CallScopes scopes, IDatabase database, WorkUnits units) : ISharedState
 {
+    /// <summary>A page reads the whole list at once.</summary>
+    private const int MostKept = 100;
+
     private const string Read = """
         SELECT site, entry_key, value FROM portaqor.shared_state
          WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND scope_key = $4 AND expires_at > now()
@@ -35,7 +38,12 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         """;
 
     /// <summary>One row means that the entry is held now.</summary>
-    private const string TrySet = """
+    private const string TrySet = SetWhere + "t.owner = excluded.owner OR t.expires_at < clock_timestamp()" + AndSay;
+
+    /// <summary>One row means that there was no entry.</summary>
+    private const string AddOnly = SetWhere + "t.expires_at < clock_timestamp()" + AndSay;
+
+    private const string SetWhere = """
         WITH s AS (
             INSERT INTO portaqor.shared_state AS t (environment, site, name, scope_key, entry_key, contact_id, owner, value, expires_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp() + $9)
@@ -43,13 +51,72 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
                SET value = excluded.value, contact_id = excluded.contact_id, owner = excluded.owner, expires_at = clock_timestamp() + $9,
                    changed_at = CASE WHEN t.value IS DISTINCT FROM excluded.value OR t.owner IS DISTINCT FROM excluded.owner
                                        OR t.expires_at < clock_timestamp() THEN now() ELSE t.changed_at END
-             WHERE t.owner = excluded.owner OR t.expires_at < clock_timestamp()
+             WHERE 
+        """;
+
+    private const string AndSay = """
+
          RETURNING changed_at
         ), told AS (
             INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id)
             SELECT $1, $2, $10, 'state', $3, $6 FROM s WHERE changed_at = now()
         )
         SELECT 1 FROM s
+        """;
+
+    /// <summary>One row means that the entry still had the value that the change was calculated from.</summary>
+    private const string Replace = """
+        WITH s AS (
+            UPDATE portaqor.shared_state
+               SET value = $8, contact_id = $6, owner = $7, expires_at = clock_timestamp() + $9,
+                   changed_at = CASE WHEN value IS DISTINCT FROM $8 OR owner IS DISTINCT FROM $7 THEN now() ELSE changed_at END
+             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4 AND entry_key = $5 AND value = $11 AND expires_at >= clock_timestamp()
+         RETURNING changed_at
+        ), told AS (
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id)
+            SELECT $1, $2, $10, 'state', $3, $6 FROM s WHERE changed_at = now()
+        )
+        SELECT 1 FROM s
+        """;
+
+    private const string RemoveValue = """
+        WITH gone AS (
+            DELETE FROM portaqor.shared_state
+             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4 AND entry_key = $5 AND value = $7 AND expires_at >= clock_timestamp()
+         RETURNING 1
+        ), told AS (
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject) SELECT $1, $2, $6, 'state', $3 FROM gone
+        )
+        SELECT 1 FROM gone
+        """;
+
+    /// <summary>Additions to one list follow each other. Only a new statement sees what the previous one has stored.</summary>
+    private const string AppendLock = "SELECT pg_advisory_xact_lock(hashtextextended('state/' || $1::text || '/' || $2::text || '/' || $3::text, 0))";
+
+    /// <summary>
+    /// The name of an entry is a number that only grows, and the ID of the addition, so that a repeated statement finds what it has stored already. The number is the
+    /// time, or one more than the last number when a clock has gone back. All sites get the same name.
+    /// </summary>
+    private const string Append = """
+        WITH known AS (
+            SELECT site, entry_key, expires_at FROM portaqor.shared_state
+             WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND scope_key = $4 AND entry_key ~ '^[0-9]{16}-[0-9a-f]{32}$'
+        ), next AS (
+            SELECT lpad(greatest((extract(epoch FROM clock_timestamp()) * 1000000)::bigint, max(left(entry_key, 16)::bigint) + 1)::text, 16, '0') || '-' || $5 AS entry_key
+              FROM known HAVING count(*) FILTER (WHERE right(entry_key, 32) = $5) = 0
+        ), added AS (
+            INSERT INTO portaqor.shared_state (environment, site, name, scope_key, entry_key, contact_id, owner, value, expires_at)
+            SELECT $1, target.site, $3, $4, next.entry_key, $6, $7, $8, clock_timestamp() + $9 FROM next, unnest($2) AS target (site)
+         RETURNING site
+        ), told AS (
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id)
+            SELECT $1, target.site, target.topic, 'state', $3, $6 FROM added JOIN unnest($2, $10) AS target (site, topic) USING (site)
+        ), placed AS (
+            SELECT site, entry_key, row_number() OVER (PARTITION BY site ORDER BY expires_at > clock_timestamp() DESC, entry_key DESC) AS place FROM known
+        )
+        DELETE FROM portaqor.shared_state old USING placed, added
+         WHERE old.environment = $1 AND old.name = $3 AND old.scope_key = $4 AND old.site = placed.site AND old.entry_key = placed.entry_key
+           AND added.site = placed.site AND placed.place >= $11
         """;
 
     /// <summary>For a system that works for several sites: all of them or none.</summary>
@@ -217,6 +284,103 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         }, cancellationToken);
     }
 
+    public async Task AppendAsync<TValue>(string name, ScopeKey key, TValue value, int keep, CancellationToken cancellationToken) where TValue : class
+    {
+        call.Effects.ThrowIfReadOnly("change of shared state");
+        ArgumentOutOfRangeException.ThrowIfLessThan(keep, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(keep, MostKept);
+        ArgumentNullException.ThrowIfNull(value);
+        var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
+        var content = Limited(state, value);
+        var id = Guid.NewGuid().ToString("N");
+        SiteRuntime[] sites = [.. state.InLockOrder];
+        await call.SaveAsync("change of shared state", work =>
+        {
+            work.Add(WorkPhase.Limit, AppendLock, [Parameters.Text(state.Environment), Parameters.Text(name), Parameters.Text(state.Scope)]);
+            work.Add(WorkPhase.Write, Append,
+            [
+                Parameters.Text(state.Environment), Parameters.Texts([.. sites.Select(site => site.Name)]), Parameters.Text(name), Parameters.Text(state.Scope), Parameters.Text(id),
+                Parameters.Id(call.Originator.ContactId), Parameters.Text(OriginatorText.Of(call)), Parameters.Json(content), Parameters.Time(state.Definition.ExpiresAfter),
+                Parameters.Texts([.. sites.Select(state.TopicOf)]), Parameters.Number((long)keep),
+            ]);
+            work.Ring(Hints.Event);
+        }, cancellationToken);
+    }
+
+    public async Task<TValue?> UpdateAsync<TValue>(string name, ScopeKey key, string entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken) where TValue : class
+    {
+        call.Effects.ThrowIfReadOnly("change of shared state");
+        ArgumentNullException.ThrowIfNull(change);
+        var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
+        CheckEntry(entry);
+        // A system can work for several sites, whose entries differ. Each is changed from its own value.
+        var results = new List<(SiteRuntime Site, TValue? Value)>();
+        foreach (var site in state.InLockOrder) results.Add((site, await UpdateAsync(state, site, entry, change, cancellationToken)));
+        return results.Single(result => result.Site == state.Sites[0]).Value;
+    }
+
+    /// <summary>Whoever loses calculates again from the new value. Each round has a winner, so everybody comes to an end.</summary>
+    private async Task<TValue?> UpdateAsync<TValue>(OpenState state, SiteRuntime site, string entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken) where TValue : class
+    {
+        for (var round = 0; ; round++)
+        {
+            await call.Gate.PassAsync(cancellationToken);
+            var old = await FindAsync(state, site, entry, cancellationToken);
+            var next = change(old is null ? null : JsonSerializer.Deserialize<TValue>(old, PortaqorJson.Plain));
+            if (old is null && next is null) return null;
+            if (await ReplaceAsync(state, site, entry, old, next is null ? null : Limited(state, next), cancellationToken)) return next;
+            await Task.Delay(Random.Shared.Next(1, 10 << Math.Min(round, 4)), cancellationToken);
+        }
+    }
+
+    private async Task<byte[]?> FindAsync(OpenState state, SiteRuntime site, string entry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var measurement = call.Timings.Measure(CallPart.Database);
+            await using var connection = await database.OpenAsync(cancellationToken);
+            await using var command = new NpgsqlCommand(Read + " AND entry_key = $5", connection)
+            {
+                Parameters =
+                {
+                    Parameters.Text(state.Environment), Parameters.Texts([site.Name]), Parameters.Text(state.Definition.Name), Parameters.Text(state.Scope), Parameters.Text(entry),
+                },
+            };
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken) ? reader.GetFieldValue<byte[]>(2) : null;
+        }
+        catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
+        {
+            throw translated;
+        }
+    }
+
+    /// <summary>False when the entry has another value by now. A lost answer stays unknown: sent again, the change could count twice.</summary>
+    private async Task<bool> ReplaceAsync(OpenState state, SiteRuntime site, string entry, byte[]? old, byte[]? next, CancellationToken cancellationToken)
+    {
+        var isStored = false;
+        var work = units.Begin(call.Lease);
+        Func<System.Data.Common.DbDataReader, CancellationToken, Task> read = async (reader, token) => isStored = await reader.ReadAsync(token);
+        if (next is null)
+        {
+            work.Add(WorkPhase.Write, RemoveValue,
+            [
+                Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(state.Definition.Name), Parameters.Text(state.Scope), Parameters.Text(entry),
+                Parameters.Text(state.TopicOf(site)), Parameters.Json(old!),
+            ], read);
+        }
+        else if (old is null)
+        {
+            work.Add(WorkPhase.Write, AddOnly, Values(state, site, entry, next), read);
+            FinishWrite(work, state, entry);
+        }
+        else work.Add(WorkPhase.Write, Replace, [.. Values(state, site, entry, next), Parameters.Json(old)], read);
+
+        work.Ring(Hints.Event);
+        await call.CommitAsync(work, cancellationToken);
+        return isStored;
+    }
+
     /// <summary>Finds the registration and asks its rule.</summary>
     private async Task<OpenState> OpenAsync(string name, ScopeKey key, Type? type, CancellationToken cancellationToken)
     {
@@ -240,8 +404,10 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     {
         ArgumentNullException.ThrowIfNull(value);
         CheckEntry(entry);
-        return EventPublisher.Limited(state.Definition.Content.Write(value), state.Definition.Name);
+        return Limited(state, value);
     }
+
+    private static byte[] Limited(OpenState state, object value) => EventPublisher.Limited(state.Definition.Content.Write(value), state.Definition.Name);
 
     private static void CheckEntry(string entry)
     {

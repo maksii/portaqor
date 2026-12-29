@@ -47,4 +47,9 @@ internal static class Hints
     /// for permission checks changed.
     /// </summary>
     public const string Access = "access:";
+
+    /// <summary>
+    /// Followed by <c>{environment}/{id}</c>: a column of a contact changed that is only for people. Without the ID, any contact can have changed.
+    /// </summary>
+    public const string Card = "card:";
 }

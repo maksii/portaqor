@@ -163,6 +163,65 @@ the **Notice Publisher** role and read access to that case.
 [Upgrade the hosts and browser client](upgrade.md#check-compatibility) before enabling this mode.
 For another client, see the [notification protocol](../contracts.md#claim-and-acknowledge-notifications).
 
+## Show the last changes
+
+A form can show who changed something a moment ago. Add each change to a list in shared state. Portaqor keeps the
+newest ones, also when several instances add at the same moment:
+
+```csharp
+p.State<OrderChange>("changes", "order", expiresAfter: TimeSpan.FromHours(1));
+
+p.Operation<SetOrderStatus, None>("order.status")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Write)
+    .Allow(Rule.Baseline())
+    .Writes("smp_status")
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.Record.UpdateAsync(new { Smp_Status = input.Status }, cancel);
+        var change = new OrderChange(context.Originator.ContactId, "status", DateTimeOffset.UtcNow);
+        await context.State.AppendAsync("changes", input.OrderId, change, keep: 20, cancel);
+        return None.Value;
+    });
+
+p.Operation<OrderKey, OrderChange[]>("order.changes")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .ReadOnly()
+    .Handle(async (context, input, cancel) =>
+    {
+        var changes = await context.State.GetAsync<OrderChange>("changes", input.OrderId, cancel);
+        // The names of the entries sort from the oldest addition to the newest.
+        return [.. changes.OrderByDescending(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Value)];
+    });
+
+public sealed record SetOrderStatus(Guid OrderId, int Status);
+public sealed record OrderKey(Guid OrderId);
+public sealed record OrderChange(Guid? Contact, string Field, DateTimeOffset At);
+```
+
+- Each addition sends a `state` event, and the page then calls `order.changes` again.
+- The list belongs to the temporary state. An addition ends after `expiresAfter`, and erasing a contact removes what
+  they added. For a history that must last, write rows.
+- An entry that you set by name in the same state stays beside the list and does not count for `keep`.
+
+To change one entry from its current value, such as a counter, use `UpdateAsync`. The function can run several times,
+because it gets the newer value when somebody else was faster. So it must only calculate. The change takes
+effect at once, also when the handler fails later. When the answer of PostgreSQL is lost, Portaqor does not count twice: the
+page gets `outcome_unknown`, and a job runs its handler or step again.
+
+```csharp
+p.State<Votes>("votes", "order", expiresAfter: TimeSpan.FromHours(8));
+
+p.Operation<Vote, Votes>("order.vote")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .Handle(async (context, input, cancel) =>
+        (await context.State.UpdateAsync<Votes>("votes", input.OrderId, "all", old => new((old?.Count ?? 0) + 1), cancel))!);
+
+public sealed record Vote(Guid OrderId);
+public sealed record Votes(int Count);
+```
+
 ## Page visits and maintenance notices
 
 [Try these notices in two windows](try.md#notify-other-pages). The

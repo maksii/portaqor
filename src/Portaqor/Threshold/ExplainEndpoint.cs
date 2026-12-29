@@ -14,7 +14,7 @@ namespace Portaqor.Threshold;
 /// <c>POST /v1/{site}/explain/{operation}</c>: why the caller may or may not run an operation with this input. It exists only in the environment
 /// "Development", because the answer names permissions and steps that a page must not know.
 /// </summary>
-internal sealed class ExplainEndpoint(IPageEdge edge, IAccessControl access, Registrations registrations, IHostEnvironment environment) : IEndpointModule
+internal sealed class ExplainEndpoint(IPageEdge edge, IAccessControl access, Registrations registrations, UnknownNames unknown, IHostEnvironment environment) : IEndpointModule
 {
     public void Map(IEndpointRouteBuilder endpoints)
     {
@@ -23,7 +23,7 @@ internal sealed class ExplainEndpoint(IPageEdge edge, IAccessControl access, Reg
         {
             var definition = registrations.Operations.GetValueOrDefault(operation);
             var name = definition is null ? "explain" : $"explain {definition.Name}";
-            return edge.RunAsync(http, new PageRoute(CallKind.Operation, name, site => definition?.Sites.Contains(site) == true ? definition : null), async (caller, cancellationToken) =>
+            return edge.RunAsync(http, new PageRoute(CallKind.Operation, name, site => definition?.Sites.Contains(site) == true ? definition : null, Hint: unknown.OfOperation(operation)), async (caller, cancellationToken) =>
             {
                 var input = await caller.ReadAsync(definition!.Input, cancellationToken);
                 var request = AccessRequest.ForStart(caller.Call, definition, input);

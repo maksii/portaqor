@@ -24,6 +24,8 @@ internal sealed partial class RegistrationsBuilder
     private readonly Dictionary<Type, InputContract?> _inputs = [];
     private readonly Dictionary<Type, OutputContract?> _outputs = [];
     private readonly IServiceProvider _services;
+    private readonly HashSet<string> _disabled;
+    private readonly List<string> _disabledLabels = [];
 
     private RegistrationsBuilder(
         PortaqorBuilder registered, PortaqorSettings settings, SiteRegistry sites, IServiceProvider services, List<string> problems)
@@ -33,6 +35,7 @@ internal sealed partial class RegistrationsBuilder
         _sites = sites;
         _services = services;
         _problems = problems;
+        _disabled = settings.Disabled.ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>With new problems the result is incomplete and must not be used.</summary>
@@ -70,12 +73,13 @@ internal sealed partial class RegistrationsBuilder
             }
         }
 
-        foreach (var shown in jobs.Values.SelectMany(job => job.ShownOn).GroupBy(shown => shown.Shown!.Scope)) shown.Key.ShownJobs = [.. shown];
+        foreach (var shown in jobs.Values.Where(job => !_disabled.Contains(job.Name)).SelectMany(job => job.ShownOn).GroupBy(shown => shown.Shown!.Scope)) shown.Key.ShownJobs = [.. shown];
 
         // Repeated names are also found among registrations that have other problems.
         foreach (var twice in _registered.Calls.GroupBy(draft => (draft.Kind, draft.Name)).Where(group => group.Count() > 1))
             _problems.Add($"{twice.First().Label} is registered {twice.Count()} times.");
-        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null))
+        Disabled(operations, files);
+        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null && !_disabled.Contains(job.Name)))
         {
             if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
         }
@@ -98,11 +102,14 @@ internal sealed partial class RegistrationsBuilder
         var catchUps = Collect(_registered.CatchUps, catchUp => CatchUp(catchUp, schedules), catchUp => catchUp.Name, "catch-up");
         var information = Collect(_registered.InformationFields, field => Information(field.Name, field.MaxLength, field.Pattern, field.MayContainIds), field => field.Name, "additional information");
         AccessPaths();
+        var contactCards = ContactCards();
 
         return new Registrations
         {
             Operations = Freeze(operations),
-            Jobs = Freeze(jobs),
+            Jobs = jobs.Where(job => !_disabled.Contains(job.Key)).ToFrozenDictionary(StringComparer.Ordinal),
+            DisabledJobs = jobs.Where(job => _disabled.Contains(job.Key)).ToFrozenDictionary(StringComparer.Ordinal),
+            Disabled = _disabledLabels,
             Scopes = Freeze(scopes),
             Messages = Freeze(messages),
             MessagesByType = messages.Values.DistinctBy(message => message.Content.Type).ToFrozenDictionary(message => message.Content.Type),
@@ -116,8 +123,31 @@ internal sealed partial class RegistrationsBuilder
             AccessPaths = _settings.AccessPaths.ToFrozenDictionary(StringComparer.Ordinal),
             Information = Freeze(information),
             Stamps = Freeze(_stamps),
+            ContactCards = contactCards,
             GetDataverseToken = _registered.TokenSources.FirstOrDefault() ?? ((_, _) => throw new InvalidOperationException("DataverseToken was not called.")),
         };
+    }
+
+    /// <summary>
+    /// Takes out what is switched off, after all of it was judged: nobody should find its mistakes only when they switch it on. The jobs stay until the
+    /// schedules and events that start them are judged as well.
+    /// </summary>
+    private void Disabled(Dictionary<string, OperationDefinition> operations, Dictionary<string, FilesDefinition> files)
+    {
+        if (_disabled.Count == 0) return;
+        var known = _registered.Calls.Select(draft => draft.Name).Concat(operations.Keys).ToHashSet(StringComparer.Ordinal);
+        foreach (var name in _disabled.Where(name => !known.Contains(name)).Order(StringComparer.Ordinal))
+            _problems.Add($"Portaqor:Disabled names '{name}', which is not a registered operation, job or files registration.");
+        _disabledLabels.AddRange(_registered.Calls.Where(draft => _disabled.Contains(draft.Name)).Select(draft => draft.Label).Order(StringComparer.Ordinal));
+        foreach (var name in _disabled)
+        {
+            if (files.Remove(name, out var made))
+            {
+                foreach (var action in made.Notes.Keys) operations.Remove(FileOperationDefinitions.NameOf(made, action));
+            }
+
+            if (operations.Remove(name, out var operation) && !_disabledLabels.Contains(operation.Label)) _disabledLabels.Add(operation.Label);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------------
@@ -304,7 +334,7 @@ internal sealed partial class RegistrationsBuilder
                     _problems.Add($"{label}: the scope '{name}' does not exist on the site '{site.Name}'.");
             }
         }
-        var file = File(label, "Accepts", draft.File);
+        var file = File(label, "Accepts", draft);
         if ((draft.Actions & (FileActions.Upload | FileActions.Replace)) != 0 && draft.File is null) _problems.Add($"{label}: Accepts is required for upload and replace.");
         Limits(label, draft);
         var byPortal = draft.Notes is BaselineRule;
@@ -380,7 +410,7 @@ internal sealed partial class RegistrationsBuilder
         Also(label, draft.Also, target, draft.Rule);
         Columns(draft, target);
         var publicRule = Public(draft);
-        var file = File(label, "AcceptsFile", draft.File);
+        var file = File(label, "AcceptsFile", draft);
         Limits(label, draft);
         if (draft.Exclusive is { } exclusive)
         {
@@ -521,9 +551,14 @@ internal sealed partial class RegistrationsBuilder
         return new PublicRule(limits, draft.Reference!, draft.BotCheck);
     }
 
-    private FileRule? File(string label, string method, (int MaxMb, string[] Extensions)? file)
+    private FileRule? File(string label, string method, CallDraft draft)
     {
-        if (file is not var (maxMb, extensions)) return null;
+        if (draft.File is not var (maxMb, extensions))
+        {
+            if (draft.FileCheck is not null) _problems.Add($"{label}: ChecksFile needs {method}.");
+            return null;
+        }
+
         if (maxMb is < 1 or > 10_240) _problems.Add($"{label}: {method} needs a size from 1 to 10240 MB.");
         if (extensions is null || extensions.Length == 0) _problems.Add($"{label}: {method} needs the accepted types, such as \".pdf\".");
         var known = new HashSet<string>(StringComparer.Ordinal);
@@ -533,7 +568,7 @@ internal sealed partial class RegistrationsBuilder
             else known.Add(extension);
         }
 
-        return new FileRule(maxMb * 1024L * 1024L, known.ToFrozenSet(StringComparer.Ordinal));
+        return new FileRule(maxMb * 1024L * 1024L, known.ToFrozenSet(StringComparer.Ordinal), draft.FileCheck);
     }
 
     private void Limits(string label, CallDraft draft)
@@ -772,7 +807,10 @@ internal sealed partial class RegistrationsBuilder
             if (entry.Starts is { } start && SystemJob(eventLabel, start.Job, new Originator(OriginatorKind.System, Name: draft.Name), sites, jobs) is { } job
                 && job.Input.Type != start.Input)
                 _problems.Add($"{eventLabel}: '{job.Name}' expects input of type {job.Input.Type.Name}. Starts gives it {start.Input.Name}.");
-            if (Event(eventLabel, entry) is { } definition) Add(events, entry.Name, definition, eventLabel);
+            if (Event(eventLabel, entry) is not { } definition) continue;
+            // It answers like an event that does not exist. An accepted one that nobody works on would be lost.
+            if (entry.Starts is { } off && _disabled.Contains(off.Job)) _disabledLabels.Add(eventLabel);
+            else Add(events, entry.Name, definition, eventLabel);
         }
 
         return new CallerDefinition(draft.Name, draft.SignIn, settings, sites, Freeze(events));
@@ -916,6 +954,12 @@ internal sealed partial class RegistrationsBuilder
             _problems.Add($"{label}: the input does not fit the job '{job.Name}': {exception.Message}");
         }
 
+        if (_disabled.Contains(job.Name))
+        {
+            _disabledLabels.Add(label);
+            return null;
+        }
+
         return cron is null || zone is null || input is null ? null
             : new ScheduleDefinition(draft.Name, draft.Cron, cron, zone, job.Name, job.Version, job.MaxFailures, input, draft.Missed, sites)
             {
@@ -983,6 +1027,18 @@ internal sealed partial class RegistrationsBuilder
         if (stamp.OnCreate is null && stamp.OnUpdate is null) _problems.Add($"{label}: name at least one column.");
         foreach (var column in new[] { stamp.OnCreate, stamp.OnUpdate }.OfType<string>()) Column(label, stamp.Table, column);
         Add(_stamps, stamp.Table, stamp, label);
+    }
+
+    private ContactCardDefinition? ContactCards()
+    {
+        const string label = "ContactCards";
+        if (_registered.ContactColumns.Count == 0) return null;
+        if (_registered.ContactColumns.Count > 1) _problems.Add($"{label} is registered {_registered.ContactColumns.Count} times. Name all columns at once.");
+        var (columns, maxAge) = _registered.ContactColumns[0];
+        if (columns.Length == 0) _problems.Add($"{label}: name at least one column.");
+        foreach (var column in columns) Column(label, "contact", column);
+        if (maxAge < TimeSpan.FromSeconds(1) || maxAge > OneHour) _problems.Add($"{label}: the age must be from one second to one hour.");
+        return new ContactCardDefinition(Set(columns), maxAge);
     }
 
     private void AccessPaths()

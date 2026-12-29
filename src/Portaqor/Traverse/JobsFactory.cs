@@ -78,7 +78,11 @@ internal sealed class JobsFactory(
             call.Effects.ThrowIfReadOnly("start of a job");
             await call.Gate.PassAsync(cancellationToken);
             if (!modules.Registrations.Jobs.TryGetValue(name, out var job) || !job.Sites.Contains(call.Site))
-                throw new InvalidOperationException($"There is no job '{name}' on the site {call.Site.Name}.");
+            {
+                throw new InvalidOperationException(modules.Registrations.DisabledJobs.ContainsKey(name)
+                    ? $"The job '{name}' is switched off in Portaqor:Disabled." : $"There is no job '{name}' on the site {call.Site.Name}.");
+            }
+
             if (job.File is null != file is null)
                 throw new InvalidOperationException(job.File is null ? $"{job.Label} does not register AcceptsFile." : $"{job.Label} needs a file.");
             job.Input.Validate(input, call.Services);

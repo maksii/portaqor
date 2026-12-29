@@ -53,10 +53,8 @@ internal sealed class FactCache<TKey, T>(
             {
                 if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
                 Remember(entry, maxAge);
-                if (entry.Fact is { } known && maxAge > TimeSpan.Zero && entry.Stored > Cleared(entry)
-                    && time.GetElapsedTime(entry.AsOf) <= maxAge && !IsOver(known)) return new Known<T>(known.Value, entry.AsOf);
-                joined = maxAge > TimeSpan.Zero && entry.Loading is { } running && running.Started > Cleared(entry)
-                    && time.GetElapsedTime(running.AsOf) is var runs && runs <= maxAge && runs <= DataverseClient.JoinedFor;
+                if (IsFresh(entry, maxAge)) return new Known<T>(entry.Fact!.Value.Value, entry.AsOf);
+                joined = CanJoin(entry, maxAge);
                 loading = joined ? entry.Loading! : Start([key], purpose);
                 loading.Waiters++;
             }
@@ -64,7 +62,51 @@ internal sealed class FactCache<TKey, T>(
             var facts = await WaitAsync(loading, cancellationToken);
             // Whoever joined did not see the start, so a slow request can be too old for him when it ends.
             if (facts.TryGetValue(key, out var value) && (!joined || time.GetElapsedTime(loading.AsOf) <= maxAge)) return new Known<T>(value, loading.AsOf);
-            if (round == MostLoads) throw new PortaqorException(ErrorCode.Unavailable, "Facts for a permission check changed again and again while they were read.");
+            if (round == MostLoads) throw ChangedAgain();
+        }
+    }
+
+    /// <summary>Several facts, each at most <paramref name="maxAge"/> old. Those that are missing are read together.</summary>
+    /// <param name="keys">Each one once.</param>
+    /// <param name="most">Keys of one request.</param>
+    /// <param name="maxAge">Zero is not possible here.</param>
+    /// <param name="purpose">Whose share of the requests is used.</param>
+    /// <param name="cancellationToken">Ends the waiting.</param>
+    /// <exception cref="PortaqorException">What a request failed with.</exception>
+    public async Task<IReadOnlyDictionary<TKey, T>> GetManyAsync(
+        IReadOnlyCollection<TKey> keys, int most, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken)
+    {
+        var found = new Dictionary<TKey, T>(keys.Count);
+        for (var round = 1; ; round++)
+        {
+            var loadings = new Dictionary<Loading, bool>();
+            lock (_lock)
+            {
+                var missing = new List<TKey>();
+                foreach (var key in keys.Where(key => !found.ContainsKey(key)))
+                {
+                    if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
+                    Remember(entry, maxAge);
+                    if (IsFresh(entry, maxAge)) found.Add(key, entry.Fact!.Value.Value);
+                    else if (CanJoin(entry, maxAge)) loadings.TryAdd(entry.Loading!, true);
+                    else missing.Add(key);
+                }
+
+                foreach (var some in missing.Chunk(most)) loadings.Add(Start(some, purpose), false);
+                foreach (var loading in loadings.Keys) loading.Waiters++;
+            }
+
+            if (loadings.Count == 0) return found;
+            var answers = await Task.WhenAll(loadings.Select(async entry => (entry.Key, IsJoined: entry.Value, Facts: await WaitAsync(entry.Key, cancellationToken))));
+            foreach (var (loading, isJoined, facts) in answers)
+            {
+                if (isJoined && time.GetElapsedTime(loading.AsOf) > maxAge) continue;
+                foreach (var key in keys)
+                    if (facts.TryGetValue(key, out var value)) found[key] = value;
+            }
+
+            if (keys.All(found.ContainsKey)) return found;
+            if (round == MostLoads) throw ChangedAgain();
         }
     }
 
@@ -125,6 +167,40 @@ internal sealed class FactCache<TKey, T>(
         lock (_lock) _clearedAll = ++_sequence;
     }
 
+    /// <summary>As <see cref="Clear"/>, and the value also leaves the memory. For personal data. Nothing keeps such a fact fresh.</summary>
+    public void Forget(TKey key)
+    {
+        lock (_lock)
+        {
+            if (_entries.TryGetValue(key, out var entry)) Forget(key, entry);
+        }
+    }
+
+    public void ForgetAll()
+    {
+        lock (_lock)
+        {
+            foreach (var (key, entry) in _entries.ToList()) Forget(key, entry);
+        }
+    }
+
+    private void Forget(TKey key, Entry entry)
+    {
+        entry.Cleared = ++_sequence;
+        _weight -= entry.Fact is { } fact ? weigh(fact.Value) : 0;
+        entry.Fact = null;
+        // A request that runs has to find out that its answer is not used.
+        if (entry.Loading is null) _entries.Remove(key);
+    }
+
+    private static PortaqorException ChangedAgain() => new(ErrorCode.Unavailable, "Facts from Dataverse changed again and again while they were read.");
+
+    private bool IsFresh(Entry entry, TimeSpan maxAge) => entry.Fact is { } known && maxAge > TimeSpan.Zero && entry.Stored > Cleared(entry)
+        && time.GetElapsedTime(entry.AsOf) <= maxAge && !IsOver(known);
+
+    private bool CanJoin(Entry entry, TimeSpan maxAge) => maxAge > TimeSpan.Zero && entry.Loading is { } running && running.Started > Cleared(entry)
+        && time.GetElapsedTime(running.AsOf) is var runs && runs <= maxAge && runs <= DataverseClient.JoinedFor;
+
     private long Cleared(Entry entry) => Math.Max(_clearedAll, entry.Cleared);
 
     private bool IsOver(Fact<T> fact) => fact.NotAfter is { } end && time.GetUtcNow() >= end;
@@ -175,7 +251,7 @@ internal sealed class FactCache<TKey, T>(
         {
             lock (_lock) Forget(loading, keys);
             loading.Done.SetException(exception is OperationCanceledException && !loading.End.IsCancellationRequested
-                ? new PortaqorException(ErrorCode.Unavailable, "Dataverse did not answer a permission check in time.", exception)
+                ? new PortaqorException(ErrorCode.Unavailable, "Dataverse did not answer in time.", exception)
                 : exception);
             // Everybody may have left before the failure.
             _ = loading.Done.Task.Exception;

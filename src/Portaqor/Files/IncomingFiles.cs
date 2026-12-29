@@ -13,7 +13,7 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         CallState call, FileRule rule, string? name, string? contentType, Stream content, CancellationToken cancellationToken)
     {
         var (safeName, type) = Identify(rule, name);
-        if (Scanner(call) is null) return new PassedFile(safeName, type.ContentType, await CheckedStream.StartAsync(content, rule.MaxBytes, type, cancellationToken));
+        if (Scanner(call) is null && rule.Check is null) return new PassedFile(safeName, type.ContentType, await CheckedStream.StartAsync(content, rule.MaxBytes, type, cancellationToken));
 
         var stored = await StoreAsync(call, rule, safeName, type, content, cancellationToken);
         return new StoredCopy(temporary, stored, Open(call, stored, Gone));
@@ -68,17 +68,21 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         CallState call, FileRule rule, string name, FileType type, Stream content, CancellationToken cancellationToken)
     {
         var scanner = Scanner(call);
+        var isChecked = scanner is not null || rule.Check is not null;
         var maxBytes = Math.Min(rule.MaxBytes, settings.Files.MaxMb * 1024L * 1024L);
         // A file of the wrong type should not take a place first.
         await using var incoming = await CheckedStream.StartAsync(content, maxBytes, type, cancellationToken);
         var file = new NewFile(Guid.CreateVersion7(), name, type.ContentType);
-        var slot = await temporary.ReserveAsync(call, file, maxBytes, scanner is not null, cancellationToken);
+        var slot = await temporary.ReserveAsync(call, file, maxBytes, isChecked, cancellationToken);
         try
         {
             var hash = await SaveAsync(file.Id, incoming, cancellationToken);
             using (call.Timings.Measure(CallPart.Database)) await temporary.CompleteAsync(file.Id, slot, incoming.Size, hash, cancellationToken);
             var stored = new StoredContent(file.Id, name, type.ContentType, incoming.Size, hash, slot);
-            if (scanner is not null) await ScanAsync(scanner, Open(call, stored, Gone), stored.Id, cancellationToken);
+            // The scanner first: the check of the host's own code should not read a harmful file.
+            if (scanner is not null) await ScanAsync(scanner, Open(call, stored, Gone), cancellationToken);
+            if (rule.Check is { } check) await CheckAsync(call, check, Open(call, stored, Gone), cancellationToken);
+            if (isChecked) await temporary.MarkCleanAsync(stored.Id, cancellationToken);
             return stored;
         }
         catch (Exception)
@@ -106,7 +110,7 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         return content.Hash ?? throw new InvalidOperationException("The store for temporary files has not read a file to its end.");
     }
 
-    private async Task ScanAsync(IFileScanner scanner, IncomingFile file, Guid id, CancellationToken cancellationToken)
+    private async Task ScanAsync(IFileScanner scanner, IncomingFile file, CancellationToken cancellationToken)
     {
         using var end = new CancellationTokenSource(settings.Files.Scan, time);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, end.Token);
@@ -122,7 +126,29 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         }
 
         if (!isClean) throw new PortaqorException(ErrorCode.WrongType, "The file scanner refused the file.");
-        await temporary.MarkCleanAsync(id, cancellationToken);
+    }
+
+    /// <summary>What the registration itself wants of its file.</summary>
+    private async Task CheckAsync(CallState call, FileCheckRule check, IncomingFile file, CancellationToken cancellationToken)
+    {
+        using var end = new CancellationTokenSource(settings.Files.Scan, time);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, end.Token);
+        string? problem;
+        try
+        {
+            var token = limit.Token;
+            // On a thread of its own: a parser that blocks before its first await would otherwise hold the time limit too.
+            var running = Task.Run(() => check.Create(call.Services).FindProblemAsync(file, token), token);
+            _ = running.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            problem = await running.WaitAsync(token);
+        }
+        catch (Exception exception) when (end.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new PortaqorException(ErrorCode.Unavailable, $"The file check {check.Type.Name} took too long, so the file is refused.", exception);
+        }
+
+        if (problem is null) return;
+        throw PortaqorException.InvalidField("file", string.IsNullOrWhiteSpace(problem) ? "The file is not accepted here." : problem);
     }
 
     private StoredIncomingFile Open(CallState call, StoredContent stored, Func<Exception> lost) => new(stored.Name, stored.ContentType, async cancellationToken =>

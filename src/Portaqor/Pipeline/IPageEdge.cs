@@ -35,9 +35,10 @@ internal interface IPageEdge
 /// <param name="Query">
 /// Names that the query string may have. Every other name is refused, and without them the whole query string: a token in it would be in the logs of every proxy.
 /// </param>
+/// <param name="Hint">Why <paramref name="Definition"/> finds nothing, for the developer of the page. Null outside Development.</param>
 internal sealed record PageRoute(
     CallKind Kind, string Name, Func<SiteRuntime, CallDefinition?>? Definition = null, bool AllowVisitors = false, int BodyLimit = 65_536, int VisitorBodyLimit = 4096,
-    IReadOnlySet<string>? Query = null);
+    IReadOnlySet<string>? Query = null, Func<SiteRuntime, string>? Hint = null);
 
 /// <summary>Who is calling. Dies with the request.</summary>
 internal sealed record PageCaller

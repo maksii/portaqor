@@ -43,12 +43,33 @@ cannot warn you when the portal starts using a different certificate.
 If the browser reports `configuration`, the portal did not issue a token. Check Microsoft's error ID in the
 message and review the [portal settings](installation.md#2-the-portal).
 
+### Check the settings of the portal
+
+Some mistakes in the settings of a portal appear only in the browser, as `configuration`, `sign_in` or `network`. The service never sees
+such a call, so its log says nothing. Give the command `check` the address that you use as `url` in `createClient`:
+
+```bash
+dotnet ServiceDesk.dll check --public-url https://api.example.com
+```
+
+For each site it reports these faults with `error:`, in both data models:
+
+| Site setting | Fault |
+| --- | --- |
+| `Connector/ImplicitGrantFlowEnabled` | It is `False`, so the portal gives no token to a page |
+| `ImplicitGrantFlow/RegisteredClientId` | The client ID of the service is missing, or written with other capital letters |
+| `HTTP/Content-Security-Policy` | `connect-src`, or `default-src` without one, does not allow the address |
+
+A setting that cannot be judged gets a `warning:` that it was not checked. This happens when it takes its value from an environment
+variable, is inactive or exists several times, or when the [application user for pages](installation.md) may not read
+site settings. The command does not look at a policy that a proxy or a page adds, and does not call the address.
+
 ## A page gets network
 
 | Cause | What to do |
 | --- | --- |
 | Wrong address | Check `url` in `createClient`. It must be HTTPS |
-| Content security policy | Add the backend to `connect-src` |
+| Content security policy | Add the backend to `connect-src`. [`check --public-url`](#check-the-settings-of-the-portal) finds it |
 | Wrong origin | Set `Origin` of the site to the portal's address |
 
 ## A call fails

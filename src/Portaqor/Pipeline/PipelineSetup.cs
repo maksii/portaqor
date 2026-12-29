@@ -20,6 +20,7 @@ internal static class PipelineSetup
         services.AddSingleton<IRequestKeys, RequestKeys>();
         services.AddSingleton(provider => new AnswerRoom(AnswerRoom.ForThisProcess, provider.GetRequiredService<PortaqorSettings>().Limits.PublicCapacityPercent));
         services.AddSingleton<PageServices>();
+        services.AddSingleton<UnknownNames>();
         services.AddSingleton<IEndpointModule, PageRoutes>();
         services.AddSingleton<IStartupFilter, FirstMiddleware>();
         services.AddSingleton<IStartupCheck, ForwardedHeadersCheck>();

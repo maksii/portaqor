@@ -40,7 +40,8 @@ internal interface IIncomingFiles
 {
     /// <summary>
     /// Wraps the file part of a request whose operation passes it on. The size is counted, and name, extension and first bytes are
-    /// checked while it is read. When the host has registered an <see cref="IFileScanner"/>, it is stored temporarily and scanned first.
+    /// checked while it is read. When the host has registered an <see cref="IFileScanner"/> or the
+    /// rule has a check, it is stored temporarily and checked first.
     /// </summary>
     /// <remarks><c>content</c>: Read once and never disposed by this method.</remarks>
     /// <returns>Dispose it when the call is over; a temporary copy is then deleted.</returns>
@@ -48,8 +49,8 @@ internal interface IIncomingFiles
 
     /// <summary>
     /// Stores the file of a job completely, within the limits for contact, site and deployment, and scans it when an
-    /// <see cref="IFileScanner"/> is registered. <c>Portaqor:Files:RequireScanner</c> only makes a missing one a startup error. Everything
-    /// is checked when this returns. A failure leaves nothing behind.
+    /// <see cref="IFileScanner"/> is registered. <c>Portaqor:Files:RequireScanner</c> only makes a missing one a startup error. The check of
+    /// the rule follows. Everything is checked when this returns. A failure leaves nothing behind.
     /// </summary>
     /// <returns>For <c>JobStart.FileId</c>, with a hash for the request key.</returns>
     Task<StoredFile> StoreAsync(CallState call, FileRule rule, string? name, string? contentType, Stream content, CancellationToken cancellationToken);

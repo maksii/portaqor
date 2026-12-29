@@ -352,6 +352,93 @@ public sealed class FactCacheTests
         Assert.True(cache.Active().Count <= 100);
     }
 
+    [Fact]
+    public async Task Several_facts_are_read_together_and_only_those_that_are_missing()
+    {
+        var cache = Cache();
+        await GetAsync(cache, key: "b");
+        _loads.Clear();
+
+        Assert.Equal(["a", "b", "c", "d"], (await ManyAsync(cache, 2, "a", "b", "c", "d")).Keys.Order());
+        Assert.Equal(["a c", "d"], _loads.Select(keys => string.Join(' ', keys)).Order());
+        _loads.Clear();
+        await ManyAsync(cache, 2, "a", "b", "c", "d");
+        Assert.Empty(_loads);
+
+        _time.Advance(Minute + TimeSpan.FromTicks(1));
+        await ManyAsync(cache, 10, "a", "d");
+        Assert.Equal(["a", "d"], Assert.Single(_loads));
+    }
+
+    [Fact]
+    public async Task Several_facts_wait_for_a_request_that_runs_and_ask_for_the_others()
+    {
+        var answer = new TaskCompletionSource();
+        _source = async (keys, _) =>
+        {
+            await answer.Task;
+            return Truth(keys);
+        };
+        var cache = Cache();
+        var first = GetAsync(cache, key: "a");
+        var both = ManyAsync(cache, 10, "a", "b");
+        await Eventually.TrueAsync(() => Task.FromResult(_loads.Count == 2));
+        answer.SetResult();
+
+        Assert.Equal(1, await first);
+        Assert.Equal(2, (await both).Count);
+        Assert.Equal(["a", "b"], _loads.Select(Assert.Single).Order());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_was_read_before_a_fact_was_forgotten_is_not_used(bool all)
+    {
+        var cache = Cache();
+        await ManyAsync(cache, 10, "a", "b");
+        var started = new TaskCompletionSource();
+        var answer = new TaskCompletionSource();
+        _source = async (keys, _) =>
+        {
+            var facts = Truth(keys);
+            started.TrySetResult();
+            await answer.Task;
+            return facts;
+        };
+        _time.Advance(Minute + TimeSpan.FromTicks(1));
+        var reading = ManyAsync(cache, 10, "a", "b");
+        await started.Task;
+        _truth = 2;
+        if (all) cache.ForgetAll();
+        else cache.Forget("a");
+        answer.SetResult();
+
+        Assert.Equal([2, all ? 2 : 1], (await reading).OrderBy(fact => fact.Key).Select(fact => fact.Value));
+        cache.ForgetAll();
+        Assert.Empty(cache.Active());
+    }
+
+    [Fact]
+    public async Task Forgotten_facts_leave_room_for_others()
+    {
+        var cache = Cache(capacity: 10);
+        for (var i = 0; i < 100; i++)
+        {
+            await GetAsync(cache, key: $"{i}");
+            cache.Forget($"{i}");
+        }
+
+        string[] keys = [.. Enumerable.Range(200, 10).Select(i => $"{i}")];
+        await ManyAsync(cache, 10, keys);
+        _loads.Clear();
+        await ManyAsync(cache, 10, keys);
+        Assert.Empty(_loads);
+    }
+
+    private static Task<IReadOnlyDictionary<string, int>> ManyAsync(FactCache<string, int> cache, int most, params string[] keys) =>
+        cache.GetManyAsync(keys, most, Minute, DataversePurpose.Pages, Token);
+
     /// <summary>
     /// Threads read while the truth changes. Whoever starts after a change was announced must never see what was true before it.
     /// </summary>

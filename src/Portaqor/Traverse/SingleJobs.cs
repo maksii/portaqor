@@ -77,6 +77,22 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
     private const string HasUnlocked =
         "SELECT EXISTS (SELECT 1 FROM portaqor.job WHERE job_type = ANY ($1) AND environment = $2 AND finished_at IS NULL AND NOT lock_checked)";
 
+    /// <summary>
+    /// $1 types that <c>Portaqor:Disabled</c> switches off here. Nobody runs their jobs, so one that only waits must not keep others from working. It keeps its
+    /// hash and takes the lock again when somebody claims it. While another instance still offers the type, the job keeps its lock. The lock on the job
+    /// keeps a claim out until this has decided.
+    /// </summary>
+    private const string FreeDisabled = """
+        WITH idle AS (
+            SELECT j.id FROM portaqor.job j
+             WHERE j.id IN (SELECT job_id FROM portaqor.exclusive_lock) AND j.job_type = ANY ($1) AND j.state <> 'running' AND j.finished_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM portaqor.instance i
+                                WHERE j.job_type = ANY (i.lock_types) AND i.stopped_at IS NULL AND i.seen_at > now() - interval '1 minute')
+               FOR NO KEY UPDATE OF j SKIP LOCKED
+        )
+        DELETE FROM portaqor.exclusive_lock l USING idle WHERE l.job_id = idle.id RETURNING l.job_id
+        """;
+
     /// <summary>$1 job, $2 whether its type has <c>OneAtATime</c> and $3 <c>Exclusive</c>.</summary>
     private const string IsChecked = """
         SELECT (single_checked OR NOT $2) AND (lock_checked OR NOT $3)
@@ -89,13 +105,16 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
 
     private readonly JobDefinition[] _jobs = [.. registrations.Jobs.Values.Where(job => job.SingleKey is not null)];
 
-    private readonly JobDefinition[] _locked = [.. registrations.Jobs.Values.Where(job => job.Exclusive is not null)];
+    /// <summary>With the types that are switched off: an older instance can still run one of their jobs.</summary>
+    private readonly JobDefinition[] _locked = [.. registrations.StoredJobs.Where(job => job.Exclusive is not null)];
+
+    private readonly JobDefinition[] _disabled = [.. registrations.DisabledJobs.Values.Where(job => job.Exclusive is not null)];
 
     /// <summary>Of every site. For the sweep of a worker.</summary>
     /// <returns>How many jobs can go on now.</returns>
     public async Task<int> AdoptAllAsync(CancellationToken cancellationToken)
     {
-        var adopted = 0;
+        var adopted = await FreeDisabledAsync(_disabled, cancellationToken);
         // The locks first: the other look moves the time of a job that has to wait.
         foreach (var job in _locked) adopted += await AdoptLocksAsync(job, cancellationToken);
         foreach (var job in _jobs) adopted += await AdoptAsync(job, null, cancellationToken);
@@ -122,15 +141,19 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
         }
     }
 
-    /// <summary>Before other work takes a lock with this name: a job that an older instance runs can need it.</summary>
+    /// <summary>Before other work takes a lock with this name: a job that an older instance runs can need it, and one that is switched off does not.</summary>
     public async Task AdoptLocksAsync(SiteRuntime site, string name, CancellationToken cancellationToken)
     {
         var jobs = _locked.Where(job => job.Exclusive!.Name == name).ToArray();
         if (jobs.Length == 0) return;
+        await FreeDisabledAsync([.. _disabled.Where(job => job.Exclusive!.Name == name)], cancellationToken);
         if (await database.QueryAsync(
                 HasUnlocked, [DbValue.Of(jobs.Select(job => job.Name)), DbValue.Of(site.Environment.Name)], reader => reader.GetBoolean(0), cancellationToken) is not [true]) return;
         foreach (var job in jobs) await AdoptLocksAsync(job, cancellationToken);
     }
+
+    private async Task<int> FreeDisabledAsync(JobDefinition[] jobs, CancellationToken cancellationToken) =>
+        jobs.Length == 0 ? 0 : (await database.QueryAsync(FreeDisabled, [DbValue.Of(jobs.Select(job => job.Name))], reader => reader.GetGuid(0), cancellationToken)).Count;
 
     private async Task<int> AdoptLocksAsync(JobDefinition job, CancellationToken cancellationToken)
     {

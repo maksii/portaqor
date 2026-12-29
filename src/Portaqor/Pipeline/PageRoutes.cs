@@ -3,13 +3,14 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Portaqor.Calls;
+using Portaqor.Configuration;
 using Portaqor.Definitions;
 using Portaqor.Hosting;
 
 namespace Portaqor.Pipeline;
 
 /// <summary>The routes for operations and for starting jobs, and the answer for every other address under <c>/v1</c>.</summary>
-internal sealed class PageRoutes(IPageEdge edge, PageServices services, Registrations registrations) : IEndpointModule
+internal sealed class PageRoutes(IPageEdge edge, PageServices services, Registrations registrations, UnknownNames unknown) : IEndpointModule
 {
     /// <summary>Answers like a registration that does not exist: 401 without a token and 403 with one.</summary>
     private static readonly PageRoute Unknown = new(CallKind.Operation, "unknown", static _ => null);
@@ -39,14 +40,18 @@ internal sealed class PageRoutes(IPageEdge edge, PageServices services, Registra
     }
 
     private Task RunOperation(HttpContext http) => edge.RunAsync(
-        http, Find(_operations, http, Unknown), (caller, aborted) => new OperationRun(services, caller, (OperationDefinition)caller.Call.Definition!).RunAsync(aborted));
+        http, Find(_operations, http, Unknown, unknown.OfOperation), (caller, aborted) => new OperationRun(services, caller, (OperationDefinition)caller.Call.Definition!).RunAsync(aborted));
 
     private Task StartJob(HttpContext http) => edge.RunAsync(
-        http, Find(_jobs, http, UnknownJob), (caller, aborted) => new JobStartRun(services, caller, (JobDefinition)caller.Call.Definition!).RunAsync(aborted));
+        http, Find(_jobs, http, UnknownJob, unknown.OfJob), (caller, aborted) => new JobStartRun(services, caller, (JobDefinition)caller.Call.Definition!).RunAsync(aborted));
 
     private Task Refuse(HttpContext http) => edge.RunAsync(http, Unknown, static (_, _) => Task.CompletedTask);
 
     /// <summary>For an unknown name a route that finds nothing.</summary>
-    private static PageRoute Find(FrozenDictionary<string, PageRoute> routes, HttpContext http, PageRoute unknown) =>
-        http.Request.RouteValues["name"] is string name && routes.TryGetValue(name, out var route) ? route : unknown;
+    private static PageRoute Find(FrozenDictionary<string, PageRoute> routes, HttpContext http, PageRoute unknown, Func<string?, Func<SiteRuntime, string>?> hint)
+    {
+        var name = http.Request.RouteValues["name"] as string;
+        var route = name is not null && routes.TryGetValue(name, out var known) ? known : unknown;
+        return hint(name) is { } text ? route with { Hint = text } : route;
+    }
 }

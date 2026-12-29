@@ -193,8 +193,10 @@ internal enum ScopeAnswer
     Unknown,
 }
 
-/// <summary>Makes <see cref="PortaqorContext.Access"/> for a call. Singleton.</summary>
+/// <summary>Makes <see cref="PortaqorContext.Access"/> and <see cref="PortaqorContext.Contacts"/> for a call. Singleton.</summary>
 internal interface IAccessCacheFactory
 {
     IAccessCache Create(CallState call);
+
+    IContacts CreateContacts(CallState call);
 }

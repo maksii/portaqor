@@ -61,6 +61,7 @@ internal sealed class CallState
     private readonly Lazy<ILive> _live;
     private readonly Lazy<ISharedState> _state;
     private readonly Lazy<IAccessCache> _access;
+    private readonly Lazy<IContacts> _contacts;
     private readonly Lazy<IWebhooks> _webhooks;
     private readonly Lazy<IRecord> _record;
     private readonly Lazy<IRecordList> _list;
@@ -82,6 +83,7 @@ internal sealed class CallState
         _live = new(() => factory.Live.CreateLive(this));
         _state = new(() => factory.Live.CreateState(this));
         _access = new(() => factory.Access.Create(this));
+        _contacts = new(() => factory.Access.CreateContacts(this));
         _webhooks = new(() => factory.Outbound.CreateWebhooks(this));
         _record = new(() => factory.Dataverse.CreateRecord(this, Row ?? throw Missing("record")));
         _list = new(() => factory.Dataverse.CreateList(this));
@@ -212,6 +214,8 @@ internal sealed class CallState
     public ISharedState State => _state.Value;
 
     public IAccessCache Access => _access.Value;
+
+    public IContacts Contacts => _contacts.Value;
 
     public IWebhooks Webhooks => _webhooks.Value;
 

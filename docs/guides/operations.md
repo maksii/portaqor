@@ -204,6 +204,50 @@ During an [upgrade](upgrade.md), route staff traffic to updated hosts before usi
 open pages. Wait until all instances have been replaced before resubmitting jobs. After a rollback, check for
 replacements and active runs before allowing retries on older staff pages.
 
+## Switch an operation or job off
+
+To run one build where a part of it must not be offered yet, or to stop a part that causes trouble, name it in the
+settings and restart the instances:
+
+```json
+{
+  "Portaqor": {
+    "Disabled": ["order.export", "order.files"]
+  }
+}
+```
+
+- Use the names of operations, jobs and files registrations. `order.files` switches off all its actions, and
+  `order.files.delete` only that one. An operation and a job with the same name are both off.
+- A name that is switched off answers like one that does not exist, so a page cannot tell the difference.
+- A name that is not registered stops the start, so a typing mistake cannot leave something on.
+- Schedules, and events with `Starts`, are off together with the job that they start. The sender of such an event gets
+  the same refusal as for an unknown event.
+- Settings of services stay valid. A service that is registered still needs its settings.
+- The start does not look for the tables and columns in Dataverse. Everything that can be checked without Dataverse is still checked.
+- A handler that starts such a job gets an `InvalidOperationException`. Switch off the operation as well.
+- `check` and the log of the start list what is off.
+
+Jobs that are stored already are not lost:
+
+| Jobs of a type that is off | What happens |
+| --- | --- |
+| Queued | They wait and run when the type is on again. Pages cannot see or cancel them. The staff page can cancel them, and it reports that no worker supports them |
+| Running | They end on instances that still offer the type. When such an instance stops, they wait |
+| Waiting for input | Their deadline counts on, and nobody can answer |
+| Ended | Their data goes at the usual time, also with `DiscardData`. `OnEnded` still runs, so what a job began is cleaned up |
+
+Waiting jobs do not count for the limit of unfinished jobs of a contact or of the public. They keep their key of
+`OneAtATime`, so no second job with that key can start before them when the type is on again. If the type
+stays off for good, cancel them on the staff page. Until then they keep their input. Staff cannot
+cancel a job that called [`DisallowCancelAsync`](../contracts.md#when-it-is-too-late-to-cancel): switch its type on again to let it end.
+
+A lock of [`Exclusive`](../contracts.md#work-that-must-not-overlap) is shared with work that is still on, so a job of a type that is off gives it back
+unless it runs right now. It takes the lock again before it goes on. Other work can have changed the record in between, also when the job
+had begun. While a running instance still offers the type, the job keeps its lock.
+
+During a rolling restart, instances with the old settings still offer what is off on the new ones.
+
 ## Metrics and alerts
 
 Add an OpenTelemetry exporter for the source and meter `Portaqor`, as

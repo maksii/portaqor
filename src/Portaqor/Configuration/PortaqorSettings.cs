@@ -43,6 +43,9 @@ internal sealed record PortaqorSettings
     /// <summary>After a restore: no job, schedule or outgoing webhook runs until staff release it.</summary>
     public required bool Paused { get; init; }
 
+    /// <summary>Names of operations, jobs and files registrations that this deployment does not offer.</summary>
+    public IReadOnlyList<string> Disabled { get; init; } = [];
+
     /// <summary>Every configured secret, for the redactor.</summary>
     public required IReadOnlyList<Secret> Secrets { get; init; }
 

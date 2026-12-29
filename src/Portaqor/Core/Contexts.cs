@@ -74,6 +74,9 @@ public abstract class PortaqorContext
     /// <summary>Temporary state shared between pages.</summary>
     public virtual ISharedState State => Call.State;
 
+    /// <summary>Names of contacts, with the columns that <see cref="PortaqorBuilder.ContactCards(string[])"/> registers.</summary>
+    public virtual IContacts Contacts => Call.Contacts;
+
     /// <summary>Clears cached permissions early, for example when a webhook reports a changed role.</summary>
     public virtual IAccessCache Access => Call.Access;
 
