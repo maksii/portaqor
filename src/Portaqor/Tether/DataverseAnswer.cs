@@ -155,23 +155,33 @@ internal sealed class DataverseAnswer : IDisposable
         var answer = part[(start + "HTTP/1.1 ".Length)..];
         var end = answer.Span.IndexOf("\r\n\r\n"u8);
         if (end < 0 || end < 3 || !int.TryParse(answer.Span[..3], NumberStyles.None, CultureInfo.InvariantCulture, out var status)) return null;
-        var headers = Encoding.UTF8.GetString(answer.Span[..end]);
+        var (entityId, retryAfter, contentType) = Headers(answer.Span[..end]);
         var result = new DataverseAnswer((HttpStatusCode)status, answer[(end + 4)..].TrimEnd("\r\n"u8))
         {
-            EntityId = Header("OData-EntityId"),
-            RetryAfter = RetryConditionHeaderValue.TryParse(Header("Retry-After"), out var retry) ? Wait(retry, time) : null,
+            EntityId = entityId,
+            RetryAfter = RetryConditionHeaderValue.TryParse(retryAfter, out var retry) ? Wait(retry, time) : null,
         };
-        result.Parse(result._body.IsEmpty || Header("Content-Type") is not { } type || !MediaTypeHeaderValue.TryParse(type, out var parsed) ? null : parsed, time);
+        result.Parse(!result._body.IsEmpty && MediaTypeHeaderValue.TryParse(contentType, out var parsed) ? parsed : null, time);
         return result;
+    }
 
-        string? Header(string name)
+    /// <summary>Decode only the first value of each header we use. The first line is the HTTP status.</summary>
+    private static (string? EntityId, string? RetryAfter, string? ContentType) Headers(ReadOnlySpan<byte> headers)
+    {
+        string? entityId = null, retryAfter = null, contentType = null;
+        foreach (var range in headers.Split("\r\n"u8))
         {
-            foreach (var line in headers.Split("\r\n").Skip(1))
-            {
-                if (line.StartsWith(name, StringComparison.OrdinalIgnoreCase) && line.Length > name.Length && line[name.Length] == ':') return line[(name.Length + 1)..].Trim();
-            }
-
-            return null;
+            if (range.Start.Value == 0) continue;
+            var line = headers[range];
+            var end = line.IndexOf((byte)':');
+            if (end < 0) continue;
+            var name = line[..end];
+            var value = line[(end + 1)..];
+            if (Ascii.EqualsIgnoreCase(name, "OData-EntityId"u8)) entityId ??= Encoding.UTF8.GetString(value).Trim();
+            else if (Ascii.EqualsIgnoreCase(name, "Retry-After"u8)) retryAfter ??= Encoding.UTF8.GetString(value).Trim();
+            else if (Ascii.EqualsIgnoreCase(name, "Content-Type"u8)) contentType ??= Encoding.UTF8.GetString(value).Trim();
         }
+
+        return (entityId, retryAfter, contentType);
     }
 }

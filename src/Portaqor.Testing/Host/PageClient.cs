@@ -120,7 +120,11 @@ public sealed class PageClient
 
     /// <summary>An operation without a result answers with an empty body or an empty object.</summary>
     internal static TValue Read<TValue>(byte[] json) => json.Length == 0 && typeof(TValue) == typeof(None) ? (TValue)(object)None.Value
-        : JsonSerializer.Deserialize<TValue>(json, PortaqorJson.Plain) ?? throw new PortaqorTestException($"The answer is null and not {typeof(TValue).Name}.");
+        : JsonSerializer.Deserialize<TValue>(json, PortaqorJson.Plain) ?? throw NullAnswer<TValue>();
+
+    internal static TValue Read<TValue>(JsonElement json) => json.Deserialize<TValue>(PortaqorJson.Plain) ?? throw NullAnswer<TValue>();
+
+    private static PortaqorTestException NullAnswer<TValue>() => new($"The answer is null and not {typeof(TValue).Name}.");
 
     internal static string NewKey() => Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
 }

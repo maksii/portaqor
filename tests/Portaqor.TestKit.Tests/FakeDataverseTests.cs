@@ -305,6 +305,92 @@ public sealed class FakeDataverseTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("top='2'", "First")]
+    [InlineData("count='2' page='2'", "Order 0001")]
+    [InlineData("count='2' page='3' paging-cookie='&lt;cookie&gt;&lt;smp_title last=&quot;Order 0499&quot;/&gt;&lt;smp_caseid last=&quot;ffffffff-ffff-ffff-ffff-ffffffffffff&quot;/&gt;&lt;/cookie&gt;'", "Order 0500")]
+    public void A_small_fetch_page_does_not_render_every_matching_row(string paging, string first)
+    {
+        for (var i = 0; i < 1000; i++) _d.Add("smp_case", new { smp_title = $"Order {i:D4}", smp_priority = 1, smp_accountid = _north });
+        var principal = new Principal(_d, _d.SystemUserId, null);
+        var preferences = new Preferences("odata.include-annotations=\"*\"");
+        lock (_d.Store.Gate)
+        {
+            var query = new Testing.FetchXml(_d, principal, _d.Tables["smp_case"],
+                $"<fetch {paging} returntotalrecordcount='true'><entity name='smp_case'><order attribute='smp_title'/></entity></fetch>");
+            query.Run(preferences);
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var page = query.Run(preferences);
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Equal(1002, (int)page["@odata.count"]!);
+            Assert.Equal(2, page["value"]!.AsArray().Count);
+            Assert.Equal(first, (string?)page["value"]![0]!["smp_title"]);
+            Assert.True(bytes < 1024 * 1024, $"Fetching two rows allocated {bytes} bytes.");
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, int.MaxValue)]
+    public async Task A_large_page_number_cannot_wrap_back_to_the_start(bool distinct, int count)
+    {
+        _d.Limits.PageSize = int.MaxValue;
+        using var client = _d.Client();
+        var fetch = $"<fetch page='{int.MaxValue}' count='{count}' distinct='{(distinct ? 1 : 0)}' returntotalrecordcount='true'><entity name='smp_case'><attribute name='smp_title'/></entity></fetch>";
+        using var response = await client.GetAsync($"smp_cases?fetchXml={Uri.EscapeDataString(fetch)}");
+        var page = await ReadAsync(response);
+        Assert.Equal(2, (int)page["@odata.count"]!);
+        Assert.Empty(page["value"]!.AsArray());
+        Assert.Null(page["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"]);
+    }
+
+    [Fact]
+    public async Task A_descending_fetch_cookie_keeps_tied_rows_and_distinct_pages_count_projected_values()
+    {
+        _d.Add("smp_case", new { smp_title = "First" });
+        _d.Add("smp_case", new { smp_title = "Third" });
+        using var client = _d.Client();
+        var titles = new List<string>();
+        var ids = new HashSet<Guid>();
+        var paging = "";
+        for (var i = 0; i < 4; i++)
+        {
+            var page = await PageAsync(i == 0 ? paging : $"page='{int.MaxValue}' {paging}");
+            var row = Assert.Single(page["value"]!.AsArray())!;
+            Assert.True(ids.Add((Guid)row["smp_caseid"]!));
+            titles.Add((string)row["smp_title"]!);
+            var cookie = (string?)page["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"];
+            if (cookie is null) break;
+            var envelope = System.Xml.Linq.XElement.Parse(cookie);
+            Assert.Equal(i == 0 ? 2 : int.MaxValue, (int)envelope.Attribute("pagenumber")!);
+            var encoded = envelope.Attribute("pagingcookie")!.Value;
+            var inner = Uri.UnescapeDataString(Uri.UnescapeDataString(encoded));
+            paging = $"paging-cookie='{System.Security.SecurityElement.Escape(inner)}'";
+        }
+
+        Assert.Equal(["Third", "Second", "First", "First"], titles);
+        var projected = new List<string>();
+        for (var i = 1; i <= 3; i++)
+        {
+            // Distinct pages use offsets, even when a caller sends a cookie from a different query.
+            var distinct = await PageAsync($"distinct='true' page='{i}' {paging}");
+            Assert.Equal(3, (int)distinct["@odata.count"]!);
+            Assert.Null(distinct["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"]);
+            projected.Add((string)Assert.Single(distinct["value"]!.AsArray())!["smp_title"]!);
+        }
+
+        Assert.Equal(["Third", "Second", "First"], projected);
+
+        async Task<JsonNode> PageAsync(string options)
+        {
+            var fetch = $"<fetch count='1' returntotalrecordcount='true' {options}><entity name='smp_case'><attribute name='smp_title'/><order attribute='smp_title' descending='true'/></entity></fetch>";
+            using var response = await client.GetAsync($"smp_cases?fetchXml={Uri.EscapeDataString(fetch)}");
+            return await ReadAsync(response);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void One_table_definition_does_not_build_unrelated_metadata(bool byId)
