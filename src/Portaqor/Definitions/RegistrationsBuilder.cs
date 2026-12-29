@@ -662,7 +662,8 @@ internal sealed partial class RegistrationsBuilder
         {
             if (chat.Keep is < 1 or > 100) _problems.Add($"{label}: Conversations keeps 1 to 100 messages.");
             if (chat.Idle < TimeSpan.FromSeconds(1) || chat.Idle > TimeSpan.FromHours(24)) _problems.Add($"{label}: Conversations takes an idle time from one second to 24 hours.");
-            conversation = new ConversationDefinition(message, chat.Keep, chat.Idle);
+            if (chat.Options.Problem() is { } problem) _problems.Add($"{label}: Conversations: {problem}");
+            conversation = new ConversationDefinition(message, chat.Keep, chat.Idle, chat.Options, chat.Choose);
         }
 
         if (draft.MaxDecisionAge is { } age && (age < TimeSpan.Zero || age > OneHour)) _problems.Add($"{label}: MaxDecisionAge must be between zero and one hour.");

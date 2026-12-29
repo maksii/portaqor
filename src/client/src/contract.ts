@@ -1,5 +1,5 @@
 import type { Job } from './job.ts';
-import type { CallOptions, Conversation, JobOptions, JobStateName, Message, QueueOptions, ResumeOptions, Scope, WorkOptions } from './types.ts';
+import type { CallOptions, Conversation, ConversationOptions, JobOptions, JobStateName, Message, QueueOptions, ResumeOptions, Scope, WorkOptions } from './types.ts';
 
 // Types only. A page gives the contract file of its host to `createClient<Contract>()`. A name or a property that the host does not have then
 // fails the type check of the page. Without a contract every type below is the loose one.
@@ -51,14 +51,14 @@ export type JobOf<T> = Job<Member<T, 'result'>, T extends { inputs: infer I } ? 
 /** Names of the scopes. */
 export type ScopeName<TContract> = TContract extends { scopes: infer S } ? S & string : string;
 
-type Open<T> = (audience: 'all' | readonly string[], onChange?: (chat: T) => void) => T;
+type Open<T> = (audience: 'all' | readonly string[], onChange?: (chat: T) => void, options?: ConversationOptions) => T;
 
 /** A single mounted scope determines the conversation. Older contracts let callers name the type themselves. */
 export type OpenConversation<TContract, TScopes> = TContract extends { conversations: infer C }
   ? [TScopes] extends [readonly [Scope<infer S>]]
     ? [S] extends [Names<C>] ? Open<Conversation<Member<C[S], 'data'>, Member<C[S], 'input'>>> : never
     : never
-  : <T = unknown>(audience: 'all' | readonly string[], onChange?: (chat: Conversation<T>) => void) => Conversation<T>;
+  : <T = unknown>(audience: 'all' | readonly string[], onChange?: (chat: Conversation<T>) => void, options?: ConversationOptions) => Conversation<T>;
 
 /** Names of the job types. */
 export type JobName<TContract> = TContract extends { jobs: infer J } ? Names<J> : string;

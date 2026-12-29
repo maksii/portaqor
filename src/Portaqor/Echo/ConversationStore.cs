@@ -10,14 +10,27 @@ namespace Portaqor.Echo;
 /// One snapshot per read, one short transaction per change. An open reserves a server-issued ID, so a delayed send, mark or end cannot act on a
 /// replacement room. Selecting an audience always adds the caller's own reference before looking anything up.
 /// </summary>
-internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime site, Guid contact, ConversationRequest request, ConversationDefinition definition)
+internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime site, Guid contact, ConversationRequest request, ConversationDefinition definition, ConversationOptions options)
 {
     private sealed record Entry(long Sequence, Guid From, JsonElement Data);
 
-    private sealed record History(List<Entry> Entries, Dictionary<Guid, long> Marks)
+    // Joined stores the last sequence before this visit began. Only actual participants keep
+    // a SinceJoin conversation alive. Following the scope alone must never expose earlier text.
+    private sealed record History(List<Entry> Entries, Dictionary<Guid, long> Marks, Dictionary<Guid, long>? Joined = null)
     {
         public long Last => Entries.Count == 0 ? 0 : Entries[^1].Sequence;
+
+        public long Start(Guid me) => Joined is null ? 0 : Joined.GetValueOrDefault(me, Last);
     }
+
+    // Guid.Empty cannot be a viewer or arrive from the page. A different prefix separates
+    // incompatible policies, so an older reader cannot address a restricted room, even by ID.
+    private readonly Guid[] _prefix = options == ConversationOptions.Default ? [] :
+        new Guid[(options.History == ConversationHistory.SinceJoin ? 1 : 2) + (options.TrackUnread ? 0 : 2)];
+
+    private int PrivateLimit => options.Audience == ConversationAudience.EveryoneOnly ? 0 : options.MaxPrivateParticipants;
+
+    private Guid[] Address(Guid[] audience) => _prefix.Length == 0 ? audience : [.. _prefix, .. audience];
 
     private const string Here = "(environment, site, scope, scope_key) = ($1, $2, $3, $4)";
     private const string Room = Here + " AND audience = $5";
@@ -50,17 +63,19 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
         SELECT me, viewers, cardinality(wanted), id, revision, me = ANY(participants),
                CASE WHEN NOT (me = ANY(participants)) OR (revision = $7 AND me = $8) THEN NULL ELSE content END,
                (SELECT json_agg(audience) FROM (
-                    SELECT audience FROM portaqor.conversation
+                    SELECT participants AS audience FROM portaqor.conversation AS c
                      WHERE {Here} AND me = ANY(audience) AND expires_at > statement_timestamp()
-                     ORDER BY audience LIMIT 100) groups)
+                       AND cardinality(participants) <= $10 AND cardinality(audience) = cardinality(participants) + cardinality($9::uuid[])
+                     ORDER BY c.audience LIMIT 100) groups)
           FROM target LEFT JOIN portaqor.conversation
             ON me IS NOT NULL AND cardinality(viewers) <= 1000 AND {Here}
-           AND audience = wanted AND expires_at > statement_timestamp() AND participants && viewers
+           AND $11::boolean AND audience = ($9 || wanted) AND expires_at > statement_timestamp() AND participants && viewers
         """;
 
     public async Task<byte[]?> TryReadAsync(CancellationToken token)
     {
-        await using var command = AtKey(Read, Parameters.Id(contact), Ids(request.Viewers ?? []), Parameters.Id(request.Revision), Parameters.Id(request.SeenAs));
+        await using var command = AtKey(Read, Parameters.Id(contact), Ids(request.Viewers ?? []), Parameters.Id(request.Revision), Parameters.Id(request.SeenAs),
+            Ids(_prefix), Parameters.Number(PrivateLimit), new NpgsqlParameter<bool> { TypedValue = request.Viewers is not null || options.Audience != ConversationAudience.PrivateOnly });
         await using var reader = await command.ExecuteReaderAsync(token);
         await reader.ReadAsync(token);
         var viewers = reader.GetFieldValue<Guid[]>(1);
@@ -74,15 +89,23 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
         if (id is not null && reader.IsDBNull(6))
             return JsonSerializer.SerializeToUtf8Bytes(new { id, me, viewers, @private = rooms, revision, unchanged = true }, PortaqorJson.Plain);
 
-        var history = id is null ? new History([], []) : JsonSerializer.Deserialize<History>(reader.GetFieldValue<byte[]>(6), PortaqorJson.Plain)!;
+        var history = id is null ? new History([], []) : Load(reader.GetFieldValue<byte[]>(6));
         return Snapshot(id, me, viewers, rooms, revision, history);
     }
 
-    private static void CheckViewers(int count, Guid me, int audience)
+    private History Load(byte[] content)
     {
-        if (count > 1000) throw new PortaqorException(ErrorCode.Limited, "Too many viewers for a conversation.");
+        var history = JsonSerializer.Deserialize<History>(content, PortaqorJson.Plain)!;
+        if ((history.Joined is not null) != (options.History == ConversationHistory.SinceJoin))
+            throw new PortaqorException(ErrorCode.Conflict, "The conversation has changed.");
+        return history;
+    }
+
+    private void CheckViewers(int count, Guid me, int audience)
+    {
+        if (count > options.MaxViewers) throw new PortaqorException(ErrorCode.Limited, "Too many viewers for a conversation.");
         if (me == Guid.Empty) throw new PortaqorException(ErrorCode.Conflict, "Follow the scope before using a conversation.");
-        if (audience is 1 or > 20) throw PortaqorException.InvalidField("viewers", "Choose 1 to 19 other viewers.");
+        if (audience == 1 || audience > PrivateLimit) throw PortaqorException.InvalidField("viewers", $"Choose 1 to {PrivateLimit - 1} other viewers.");
     }
 
     public async Task<byte[]> ApplyAsync(byte[]? data, CancellationToken token)
@@ -98,8 +121,19 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
         var me = viewers.FirstOrDefault(pair => pair.Value == contact).Key;
         Guid[] audience = request.Viewers is null ? [] : [.. request.Viewers.Append(me).Distinct().Order()];
         CheckViewers(viewers.Count, me, audience.Length);
-        var (id, history, participants, revision) = await FindAsync(audience, viewers, token);
+        var address = Address(audience);
+        var (id, history, participants, revision, starter) = await FindAsync(address, viewers, token);
         if (request.Id is { } expected && expected != id) throw new PortaqorException(ErrorCode.Conflict, "The conversation has ended.");
+        if (request.Action == "end" && options.End == ConversationEnd.Starter && starter != contact)
+            throw new PortaqorException(ErrorCode.Denied, "Only the starter may end this conversation.");
+
+        // The row lock orders a first read with simultaneous sends from this or another instance.
+        if (id is not null && history.Joined is { } visits)
+        {
+            if (request.Action is "mark" or "end" && !visits.ContainsKey(me))
+                throw new PortaqorException(ErrorCode.Conflict, "Join the conversation first.");
+            visits.TryAdd(me, history.Last);
+        }
 
         var opened = request.Action == "open" && id is null;
         var sent = false;
@@ -109,10 +143,16 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
             if (audience.Any(person => !viewers.ContainsKey(person))) throw new PortaqorException(ErrorCode.Conflict, "A viewer has left.");
             if (audience.Length > 0) await CheckLimitAsync(token);
             id = Guid.NewGuid();
+            if (options.History == ConversationHistory.SinceJoin)
+            {
+                var joined = new Dictionary<Guid, long> { [me] = 0 };
+                foreach (var invited in audience) joined[invited] = 0;
+                history = new History([], [], joined);
+            }
         }
         else if (request.Action == "end")
         {
-            await DeleteAsync(audience, token);
+            await DeleteAsync(address, token);
             id = null;
             revision = null;
             history = new History([], []);
@@ -123,20 +163,26 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
             if (history.Entries.Count > definition.Keep) history.Entries.RemoveRange(0, history.Entries.Count - definition.Keep);
             sent = true;
         }
-        else if (request.Through is { } through && through > history.Marks.GetValueOrDefault(me))
+        else if (request.Through is { } through)
         {
-            if (through > history.Last) throw PortaqorException.InvalidField("through", "Cannot mark a future entry.");
-            history.Marks[me] = through;
-            marked = true;
+            var start = history.Start(me);
+            if (through > history.Last - start) throw PortaqorException.InvalidField("through", "Cannot mark a future entry.");
+            if (through + start > history.Marks.GetValueOrDefault(me))
+            {
+                history.Marks[me] = through + start;
+                marked = true;
+            }
         }
 
         // A later reader can join a conversation for everybody only while a previous participant still has a lease.
         if (id is { } current && (opened || marked || sent || (audience.Length == 0 && !participants.Contains(me))))
         {
-            Guid[] members = audience.Length == 0 ? [.. viewers.Keys] : audience;
+            if (history.Joined is { } joined)
+                foreach (var old in joined.Keys.Where(person => !viewers.ContainsKey(person))) joined.Remove(old);
+            Guid[] members = audience.Length == 0 ? [.. history.Joined?.Keys ?? viewers.Keys.AsEnumerable()] : audience;
             Guid[] contacts = [.. members.Where(viewers.ContainsKey).Select(person => viewers[person])];
             foreach (var old in history.Marks.Keys.Where(person => !viewers.ContainsKey(person))) history.Marks.Remove(old);
-            await using var save = AtKey(Save, Ids(audience), Parameters.Id(current), Parameters.Id(contact), Ids(members), Ids(contacts),
+            await using var save = AtKey(Save, Ids(address), Parameters.Id(current), Parameters.Id(contact), Ids(members), Ids(contacts),
                 new NpgsqlParameter<byte[]> { TypedValue = JsonSerializer.SerializeToUtf8Bytes(history, PortaqorJson.Plain) },
                 Parameters.Time(definition.Idle), new NpgsqlParameter<bool> { TypedValue = sent });
             revision = (Guid)(await save.ExecuteScalarAsync(token))!;
@@ -145,9 +191,14 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
         return Snapshot(id, me, viewers.Keys.Order(), await PrivateAsync(me, token), revision, history);
     }
 
-    private static byte[] Snapshot(Guid? id, Guid me, IEnumerable<Guid> viewers, object rooms, Guid? revision, History history)
+    private byte[] Snapshot(Guid? id, Guid me, IEnumerable<Guid> viewers, object rooms, Guid? revision, History history)
     {
         var mark = history.Marks.GetValueOrDefault(me);
+        // Only project after saving the shared history. No pre-join text, count or absolute sequence
+        // leaves this process, including replies to a send, a retry, an open or a mark.
+        var start = history.Start(me);
+        var entries = start == 0 ? history.Entries :
+            history.Entries.Where(entry => entry.Sequence > start).Select(entry => entry with { Sequence = entry.Sequence - start }).ToList();
         return JsonSerializer.SerializeToUtf8Bytes(new
         {
             id,
@@ -155,8 +206,8 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
             viewers,
             @private = rooms,
             revision,
-            history.Entries,
-            unread = history.Entries.Count(entry => entry.From != me && entry.Sequence > mark),
+            entries,
+            unread = options.TrackUnread ? entries.Count(entry => entry.From != me && entry.Sequence > mark - start) : 0,
         }, PortaqorJson.Plain);
     }
 
@@ -176,20 +227,20 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
         return viewers;
     }
 
-    private async Task<(Guid? Id, History History, Guid[] Participants, Guid? Revision)> FindAsync(Guid[] audience, Dictionary<Guid, Guid> viewers, CancellationToken token)
+    private async Task<(Guid? Id, History History, Guid[] Participants, Guid? Revision, Guid? Starter)> FindAsync(Guid[] audience, Dictionary<Guid, Guid> viewers, CancellationToken token)
     {
-        await using var command = AtKey($"SELECT id, content, participants, expires_at > clock_timestamp(), revision FROM portaqor.conversation WHERE {Room} FOR UPDATE", Ids(audience));
+        await using var command = AtKey($"SELECT id, content, participants, expires_at > clock_timestamp(), revision, contact_id FROM portaqor.conversation WHERE {Room} FOR UPDATE", Ids(audience));
         await using var reader = await command.ExecuteReaderAsync(token);
         if (await reader.ReadAsync(token))
         {
             var participants = reader.GetFieldValue<Guid[]>(2);
             if (reader.GetBoolean(3) && participants.Any(viewers.ContainsKey))
-                return (reader.GetGuid(0), JsonSerializer.Deserialize<History>(reader.GetFieldValue<byte[]>(1), PortaqorJson.Plain)!, participants, reader.IsDBNull(4) ? null : reader.GetGuid(4));
+                return (reader.GetGuid(0), Load(reader.GetFieldValue<byte[]>(1)), participants, reader.IsDBNull(4) ? null : reader.GetGuid(4), reader.GetGuid(5));
             await reader.CloseAsync();
             await DeleteAsync(audience, token);
         }
 
-        return (null, new History([], []), [], null);
+        return (null, new History([], []), [], null, null);
     }
 
     private async Task DeleteAsync(Guid[] audience, CancellationToken token)
@@ -212,14 +263,22 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
 
     private async Task CheckLimitAsync(CancellationToken token)
     {
-        await using var command = AtKey($"SELECT count(*) FROM portaqor.conversation WHERE {Here} AND contact_id = $5 AND cardinality(audience) > 0 AND expires_at > now()", Parameters.Id(contact));
-        if ((long)(await command.ExecuteScalarAsync(token))! >= 50) throw new PortaqorException(ErrorCode.Limited, "End a conversation before starting another.");
+        await using var command = AtKey($"""
+            SELECT count(*) FROM portaqor.conversation WHERE {Here} AND contact_id = $5
+               AND audience[cardinality(audience)] <> $6 AND expires_at > now()
+            """, Parameters.Id(contact), Parameters.Id(Guid.Empty));
+        if ((long)(await command.ExecuteScalarAsync(token))! >= options.MaxPrivateConversations) throw new PortaqorException(ErrorCode.Limited, "End a conversation before starting another.");
     }
 
     private async Task<List<Guid[]>> PrivateAsync(Guid me, CancellationToken token)
     {
         var rooms = new List<Guid[]>();
-        await using var command = AtKey($"SELECT audience FROM portaqor.conversation WHERE {Here} AND $5 = ANY(audience) AND expires_at > clock_timestamp() ORDER BY audience LIMIT 100", Parameters.Id(me));
+        if (PrivateLimit == 0) return rooms;
+        await using var command = AtKey($"""
+            SELECT participants FROM portaqor.conversation WHERE {Here} AND $5 = ANY(audience) AND expires_at > clock_timestamp()
+               AND cardinality(participants) <= $6 AND cardinality(audience) = cardinality(participants) + $7
+             ORDER BY audience LIMIT 100
+            """, Parameters.Id(me), Parameters.Number(PrivateLimit), Parameters.Number(_prefix.Length));
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token)) rooms.Add(reader.GetFieldValue<Guid[]>(0));
         return rooms;

@@ -292,6 +292,9 @@ const same = await client.resumeJob<'order.export'>('export');
 - For [conversations](../../docs/guides/presence.md#talk-on-a-record), mount a single named scope.
   In this example `client.mount({ scopes: [{ name: 'order', key: orderId }] }, {}).conversation('all')` accepts
   `send({ text: 'Ready' })`. Every received entry includes `data.pinned`. The `region` scope has no conversation.
+  The host decides whether newcomers see earlier entries. Use `await chat.join()` to join before the first send.
+  `view.conversation('all', show, { pollInterval: 15000 })` reads every 15 seconds while active. Set the interval
+  to 0 for manual `chat.read()` calls.
 - A saved job or an ID says nothing about its type, so name it: `resumeJob<'order.export'>(name)` and `job<'order.export'>(id)`.
 - In `onMessage`, compare `message.type` first. TypeScript then knows `message.data`. The message `job.ended` of
   [`NotifyStarter`](../../docs/guides/jobs.md#clean-up-after-the-end) is always known, and its data has the type `JobEnded`.

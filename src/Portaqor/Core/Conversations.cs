@@ -1,0 +1,78 @@
+namespace Portaqor;
+
+/// <summary>One site and record or application key. A host chooses the same rules for all viewers here.</summary>
+public sealed record ConversationAddress(string Environment, string Site, string Scope, string Key);
+
+/// <summary>Which entries a new participant can see.</summary>
+public enum ConversationHistory
+{
+    /// <summary>All retained entries.</summary>
+    Retained,
+
+    /// <summary>Only entries sent from the first conversation read, open or send of this visit. A private invitation joins at selection.</summary>
+    SinceJoin,
+}
+
+/// <summary>Who may talk together on this key.</summary>
+public enum ConversationAudience
+{
+    /// <summary>Allow both conversations for everybody and private groups.</summary>
+    Both,
+
+    /// <summary>Allow only the conversation for everybody.</summary>
+    EveryoneOnly,
+
+    /// <summary>Allow only chosen viewers. Reading the key still discovers viewers and invitations.</summary>
+    PrivateOnly,
+}
+
+/// <summary>Who may delete a conversation before its idle time or last departure.</summary>
+public enum ConversationEnd
+{
+    /// <summary>Any participant.</summary>
+    Participant,
+
+    /// <summary>Only the contact who started it.</summary>
+    Starter,
+
+    /// <summary>Nobody. The idle time, last departure and erasure still apply.</summary>
+    Automatic,
+}
+
+/// <summary>Server rules for conversations. Defaults preserve the behavior of the two-argument registration.</summary>
+public sealed record ConversationOptions
+{
+    /// <summary>What a new participant sees. Defaults to all retained entries.</summary>
+    public ConversationHistory History { get; init; }
+
+    /// <summary>Allow everybody, chosen viewers or both. Defaults to both.</summary>
+    public ConversationAudience Audience { get; init; }
+
+    /// <summary>Who may end a conversation early. Defaults to any participant.</summary>
+    public ConversationEnd End { get; init; }
+
+    /// <summary>Keep per-visit read marks and return unread counts. When off, unread stays zero and marking is refused.</summary>
+    public bool TrackUnread { get; init; } = true;
+
+    /// <summary>Maximum UTF-8 bytes per validated message, 1 to 4096.</summary>
+    public int MaxMessageBytes { get; init; } = 4096;
+
+    /// <summary>Refuse conversation requests when more than this many viewers follow the key, 1 to 1000.</summary>
+    public int MaxViewers { get; init; } = 1000;
+
+    /// <summary>Maximum members of a private conversation including its starter, 2 to 20.</summary>
+    public int MaxPrivateParticipants { get; init; } = 20;
+
+    /// <summary>Maximum simultaneous private groups started by one contact on this key, 1 to 50.</summary>
+    public int MaxPrivateConversations { get; init; } = 50;
+
+    internal static readonly ConversationOptions Default = new();
+
+    internal string? Problem() =>
+        !Enum.IsDefined(History) || !Enum.IsDefined(Audience) || !Enum.IsDefined(End) ? "Choose a known history, audience and end policy." :
+        MaxMessageBytes is < 1 or > 4096 ? "MaxMessageBytes must be 1 to 4096." :
+        MaxViewers is < 1 or > 1000 ? "MaxViewers must be 1 to 1000." :
+        MaxPrivateParticipants is < 2 or > 20 ? "MaxPrivateParticipants must be 2 to 20." :
+        MaxPrivateConversations is < 1 or > 50 ? "MaxPrivateConversations must be 1 to 50." :
+        null;
+}

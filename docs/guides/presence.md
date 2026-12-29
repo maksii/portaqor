@@ -214,6 +214,56 @@ This enables presence counts. It lets anyone following this key on this site see
 everybody, including the last 50 messages when joining. It also lets two or more viewers talk privately.
 Portaqor checks the scope and the contact on every call. It checks each message like operation input.
 
+### Choose who sees earlier messages
+
+Give `Conversations` a third argument to set the rules. Pass one `ConversationOptions` for the whole
+scope, or a function that chooses by environment, site, scope and key. For example, these two conversations
+share a scope. A newcomer to the handover sees the retained entries. A newcomer to the review sees
+only entries sent after joining.
+
+```csharp
+var handover = new ConversationOptions();
+var review = new ConversationOptions
+{
+    History = ConversationHistory.SinceJoin,
+    End = ConversationEnd.Starter,
+    MaxPrivateParticipants = 4,
+    MaxMessageBytes = 1024
+};
+p.Scope("team-room").WithoutRecord("The team has two shared rooms.").Allow(Rule.Roles("Team"))
+    .Conversations<Note>(keep: 25, idle: TimeSpan.FromMinutes(30), choose: room => room.Key switch
+    {
+        "handover" => handover,
+        "review" => review,
+        _ => null
+    });
+```
+
+The function runs on the host after the scope check, on every conversation request. Return null to
+deny the request. Use a fast, deterministic choice across all instances. A key comes from the page.
+Check access with the scope rule and choose the policy for the **exact** key the application allows.
+For a whole scope with the review settings, use `Conversations<Note>(25, TimeSpan.FromMinutes(30), review)`.
+
+- The default `ConversationHistory.Retained` gives new viewers up to `keep` entries.
+- With `SinceJoin`, reading, opening or sending in an existing public conversation joins it. Following
+  the record alone does not. The server orders this join with sends. It omits earlier messages and
+  their unread count, and numbers the first subsequent message 1 for that visit. The numbers can
+  therefore differ between viewers. A private group's members join when selected and can see its first message.
+- Tabs share the visit, including a reload within the leave delay. After all of a contact's leases
+  expire, that contact starts a fresh visit. A new reference cannot open the old private group.
+  Closing one conversation handle leaves the page's presence intact.
+- Use `await chat.join()` to reserve a conversation before anyone sends. A read of an empty key
+  reserves nothing. In a `SinceJoin` room a listener who wants the first entry must join before it
+  is sent. A send starts the conversation automatically when needed.
+
+See the [server options](../contracts.md#conversation-requests) for audience, read marks, end permissions
+and limits. Deploy the new server to every instance before enabling restrictions. Older hosts cannot
+address restricted histories, but they can still start separate conversations with their old rules.
+Changing history, tracking of read marks or switching between default and custom rules can select
+a different room. End old rooms or let them expire before switching back.
+
+### Follow the conversation on a page
+
 ```js
 const view = client.mount({ scopes: [{ name: 'order-chat', key: orderId }] }, { onError: showError });
 const chat = view.conversation('all', current => {
@@ -225,8 +275,10 @@ await chat.send({ text: 'Can we review the delivery date?' });
 
 - With a callback the client reads on opening and about every five seconds while the page is active.
   Each open callback uses about 12 requests per minute when active. Close handles you no longer display.
-  Without a callback, use `await chat.read()` when you need an update. A read leaves the unread count alone.
-  Once the person has seen the entries, call `await chat.markRead()`. Their other tabs see that mark on
+  Choose the interval in milliseconds with `view.conversation('all', showChat, { pollInterval: 15000 })`.
+  Use 1000 to 3600000, or 0 to refresh only on demand. Without a callback the handle is always manual.
+  Use `await chat.read()` for an update. A read leaves the unread count alone.
+  With marks enabled, once the person has seen the entries, call `await chat.markRead()`. Their other tabs see that mark on
   their next read. `unread` counts only retained messages from others.
 - Offer the references from `chat.viewers` except `chat.me`. Give the selected references to
   `view.conversation(selected, showPrivate)`. The sender joins automatically. Each participant can
@@ -235,7 +287,7 @@ await chat.send({ text: 'Can we review the delivery date?' });
 - A send gets its own request UUID. For a manual retry pass the same UUID as the second argument of
   `send` within the same conversation. A retry can never restore an entry that fell off the list.
 - `chat.close()` stops this handle and clears its copy. `view.close()` also releases the subscription.
-  Any participant can use `await chat.end()` to delete the current conversation for everybody. Clear
+  By default any participant can use `await chat.end()` to delete the current conversation for everybody. Clear
   your display too. Other pages can still have copies until they read again.
 - Conversations end after the last participant leaves or the chosen time passes without a send.
   Neither reads nor read marks extend the idle time. Even with the stream open, a hidden or idle page

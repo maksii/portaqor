@@ -15,8 +15,12 @@ internal sealed record ConversationRequest(
     string Scope, string Key, string Action, Guid[]? Viewers = null, Guid? Id = null, Guid? Request = null, UncheckedJson? Data = null, long? Through = null,
     Guid? Revision = null, Guid? SeenAs = null)
 {
-    public byte[]? Validate(ConversationDefinition definition, IServiceProvider services)
+    public byte[]? Validate(ConversationDefinition definition, ConversationOptions options, IServiceProvider services)
     {
+        if ((Viewers is not null && options.Audience == ConversationAudience.EveryoneOnly) ||
+            (Viewers is null && options.Audience == ConversationAudience.PrivateOnly && Action != "read") ||
+            (Action == "mark" && !options.TrackUnread) || (Action == "end" && options.End == ConversationEnd.Automatic))
+            throw new PortaqorException(ErrorCode.Denied, "This action is not available here.");
         if (Viewers is { } refs && (refs.Length is < 1 or > 20 || refs.Contains(Guid.Empty) || refs.Distinct().Count() != refs.Length))
             throw PortaqorException.InvalidField("viewers", "Give 1 to 20 distinct viewer references, or leave viewers out for everybody.");
         if (Id == Guid.Empty || Request == Guid.Empty || (Action, Id, Request, Data, Through) is not
@@ -26,7 +30,7 @@ internal sealed record ConversationRequest(
             throw PortaqorException.InvalidField("revision", "Only a read accepts revision and seenAs together.");
         if (Data is null) return null;
         var data = definition.Message.Write(definition.Message.Read(Data.Utf8, services));
-        if (data.Length > 4096) throw PortaqorException.InvalidField("data", "A message takes at most 4096 bytes.");
+        if (data.Length > options.MaxMessageBytes) throw PortaqorException.InvalidField("data", $"A message takes at most {options.MaxMessageBytes} bytes.");
         return data;
     }
 }
@@ -61,12 +65,17 @@ internal sealed class ConversationEndpoint(
         if (answers.Values.Any(a => a.Answer == ScopeAnswer.Refused)) throw new PortaqorException(ErrorCode.Denied, "The contact may not follow this scope.");
         if (answers.Count != 2 || answers.Values.Any(a => a.Answer != ScopeAnswer.Allowed))
             throw new PortaqorException(ErrorCode.Unavailable, "Access could not be checked.") { RetryAfter = TimeSpan.FromSeconds(5) };
-        var data = request.Validate(definition, call.Services);
+        var options = definition.Choose is { } choose
+            ? choose(new ConversationAddress(call.Site.Environment.Name, call.Site.Name, scope.Name, request.Key))
+            : definition.Options;
+        if (options is null || options.Problem() is not null)
+            throw new PortaqorException(ErrorCode.Denied, "No conversations here.");
+        var data = request.Validate(definition, options, call.Services);
         byte[] answer;
         try
         {
             await using var connection = await database.OpenAsync(cancellationToken);
-            var store = new ConversationStore(connection, call.Site, contact, request, definition);
+            var store = new ConversationStore(connection, call.Site, contact, request, definition, options);
             if (request.Action == "read" && await store.TryReadAsync(cancellationToken) is { } snapshot)
             {
                 answer = snapshot;

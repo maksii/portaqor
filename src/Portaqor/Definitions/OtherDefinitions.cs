@@ -5,7 +5,8 @@ using Portaqor.Configuration;
 
 namespace Portaqor.Definitions;
 
-internal sealed record ConversationDefinition(InputContract Message, int Keep, TimeSpan Idle);
+internal sealed record ConversationDefinition(
+    InputContract Message, int Keep, TimeSpan Idle, ConversationOptions Options, Func<ConversationAddress, ConversationOptions?>? Choose);
 
 internal enum PresenceMode { Off, Counts, Viewers }
 

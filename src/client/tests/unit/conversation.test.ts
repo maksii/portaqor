@@ -265,3 +265,41 @@ test('a change in just one private group wakes the callback, a malformed group c
   await assert.rejects(chat.read(), { code: 'failed' });
   assert.equal(chat.private, known);
 });
+
+test('the page controls automatic conversation reads without losing manual updates', async () => {
+  times.poll = 20;
+  const view = connect().mount({ scopes: [scope] }, {});
+  const reads: string[] = [];
+  fake.onConversation = ({ json }) => {
+    reads.push(json.action);
+    return { json: { me, id, viewers: [me], private: [], entries: [], unread: 0 } };
+  };
+  let updates = 0;
+  const chat = view.conversation('all', () => updates++, { pollInterval: 0 });
+  await until(() => fake.streams.length);
+  await wait(100);
+  assert.deepEqual(reads, []);
+  await chat.read();
+  assert.equal(updates, 1);
+  assert.deepEqual(reads, ['read']);
+  assert.throws(() => view.conversation('all', undefined, { pollInterval: 10 }));
+  assert.throws(() => view.conversation('all', undefined, { pollInterval: NaN }));
+  const slow = view.conversation('all', () => {}, { pollInterval: 30000 });
+  await until(() => reads.length === 2);
+  await wait(100);
+  assert.equal(reads.length, 2);
+  slow.close();
+});
+
+test('the first participant can join before anyone sends and the next send uses the same room', async () => {
+  const calls: string[] = [];
+  fake.onConversation = ({ json }) => {
+    calls.push(json.action);
+    if (json.action === 'send') assert.equal(json.id, id);
+    return { json: { me, id, viewers: [me], private: [], entries: [], unread: 0 } };
+  };
+  const chat = connect().mount({ scopes: [scope] }, {}).conversation('all');
+  await chat.join();
+  await chat.send({ text: 'first' });
+  assert.deepEqual(calls, ['open', 'send']);
+});

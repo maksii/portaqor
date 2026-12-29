@@ -212,6 +212,6 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
   if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted) close(); }, { signal });
   return {
     signal, refresh, once, latest, close, setPresence: value => subscription.setPresence(value),
-    conversation: (audience, changed) => conversation(client, scope, audience, changed, onError, signal, opened, () => suspended),
+    conversation: (audience, changed, options) => conversation(client, scope, audience, changed, onError, signal, opened, () => suspended, options),
   };
 }
