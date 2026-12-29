@@ -113,9 +113,11 @@ public static partial class Packages
               <packageSources><clear /><add key="built" value="{output}" /></packageSources>
             </configuration>
             """);
-        Repo.Run("dotnet", ["new", "tool-manifest"], folder).Success();
-        Repo.Run("dotnet", ["tool", "install", "Portaqor.Tool", "--version", version], folder).Success();
-        if (!Repo.Run("dotnet", ["portaqor", "dev", "--help"], folder).Success().Contains("--dataverse", StringComparison.Ordinal))
+        // The SDK remembers in the home of the user where a tool is. This one is deleted after the check, and the next check would look for it there.
+        var home = new Dictionary<string, string> { ["DOTNET_CLI_HOME"] = Path.Combine(work, "home"), ["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false" };
+        Repo.Run("dotnet", ["new", "tool-manifest"], folder, home).Success();
+        Repo.Run("dotnet", ["tool", "install", "Portaqor.Tool", "--version", version], folder, home).Success();
+        if (!Repo.Run("dotnet", ["portaqor", "dev", "--help"], folder, home).Success().Contains("--dataverse", StringComparison.Ordinal))
             report.Problems.Add("The installed tool does not answer 'dotnet portaqor dev --help'.");
         else report.Checked.Add($"A clean folder installed Portaqor.Tool {version} and ran 'dotnet portaqor dev --help'.");
     }
