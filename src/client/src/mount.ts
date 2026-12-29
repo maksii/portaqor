@@ -212,9 +212,10 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
   const close = () => stop();
   parent?.addEventListener('abort', () => stop(parent.reason), { signal, once: true });
   if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted || !restore) close(); }, { signal });
+  const chat = { client, scope, onError, parent: signal, opened, suspended: () => suspended };
   return {
     signal, refresh, once, latest, close, setPresence: value => subscription.setPresence(value),
-    unread: (changed, options) => unread(client, scope, changed, onError, signal, opened, () => suspended, options),
-    conversation: (audience, changed, options) => conversation(client, scope, audience, changed, onError, signal, opened, () => suspended, options),
+    unread: (changed, options) => unread(chat, changed, options),
+    conversation: (audience, changed, options) => conversation(chat, audience, changed, options),
   };
 }
