@@ -87,7 +87,8 @@ public sealed record ExportOrder(Guid OrderId);
 While the first export is unfinished, `startJob` gives the second person the same job, and `job.existing` is true.
 Here everybody who can read the order may watch the export. With the default `Watch` rule only the person who
 started it can, and others get `conflict`. The rule also covers handlers, schedules and staff.
-See [all cases](../contracts.md#one-job-at-a-time).
+See [all cases](../contracts.md#one-job-at-a-time). When jobs of other types or operations change the same record, use
+[`Exclusive`](../contracts.md#work-that-must-not-overlap).
 
 ```js
 const job = await portaqor.startJob('order.export', { orderId });
@@ -215,6 +216,31 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 
 See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays and failures.
 
+### A job that closes its record
+
+Access is checked again while a job runs. A rule for open cases would stop the job right after it has closed the case. Put such
+a condition into `AllowStart`, which is asked only when the job is started or submitted again:
+
+```csharp
+p.Job<FinishCase, None>("case.finish")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Write)
+    .Allow(Rule.Baseline())
+    .AllowStart(Rule.Where("statuscode = 1"))
+    .Writes("statuscode")
+    .StartableByPages()
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.StepAsync("close", (_, stop) => context.Record.UpdateAsync(new { StatusCode = 2 }, stop), cancel);
+        await context.Live.ChangedAsync("case", input.CaseId.ToString("D"), cancel);
+        return None.Value;
+    });
+
+public sealed record FinishCase(Guid CaseId);
+```
+
+A page that starts it for a closed case gets `denied` at once. `Allow` still holds during the whole job, so a contact who loses the
+web role is stopped. `AllowStart` can hold a condition without a rule about the caller, because `Allow` is asked as well.
+
 ## Work with systems that know no request keys
 
 A step that is interrupted runs again. That is safe when the other system recognizes `step.IdempotencyKey`. When it does not, use `StartOnceAsync`,
@@ -310,7 +336,9 @@ public sealed class ReleaseCopy : IJobEndHandler<CopyOrder>
 - A failed job that staff [start again](#retry-or-submit-again) ends once more, and the code runs again.
 
 `NotifyStarter` sends the message `job.ended` to the contact who started the job, also when no page follows it. It holds the job ID, type, state,
-code, reason and record, but no input or result. One active tab gets it; pass `LiveDelivery.AllTabs` for all of them. See
+code, reason and record, but no input or result. One active tab gets it; pass `LiveDelivery.AllTabs` for all of them. The page
+receives it with `follow({ notifications: ['job.ended'] }, { onMessage })`, and `message.data` is `{ jobId, type, state, code, reason, record }`, in which
+`code`, `reason` and `record` can be null and `record` is `{ table, id }`. See
 [messages to contacts](../contracts.md#live-updates).
 
 ## Waiting, files and visitors
@@ -324,6 +352,8 @@ code, reason and record, but no input or result. One active tab gets it; pass `L
 | To wait for days after the file was used | [`context.ReleaseFileAsync`](../contracts.md#release-the-file-of-a-job) |
 | Another attempt at a certain time | [`RetryAfter`](../contracts.md#how-an-attempt-ends) of the exception |
 | No second job for the same record | [`OneAtATime`](#run-one-job-at-a-time) |
+| No other job or operation on the same record meanwhile | [`Exclusive`](../contracts.md#work-that-must-not-overlap) |
+| No cancellation after a step that cannot be undone | [`context.DisallowCancelAsync`](../contracts.md#when-it-is-too-late-to-cancel). The page hides its button by `state.can.cancel` |
 | Let another user watch, cancel or answer | `Watch`, `Cancel` and `Input` with a rule |
 | Read older jobs after changing the input type | A higher version and [`FromVersion`](../contracts.md#versions-of-a-job) |
 

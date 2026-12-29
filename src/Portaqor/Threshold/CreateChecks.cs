@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using Portaqor.Calls;
 using Portaqor.Definitions;
 using Portaqor.Tether;
@@ -14,12 +15,66 @@ internal sealed class CreateChecks(
         var table = await write.TableAsync(call, data.Table, cancellationToken);
         // Mistakes of the handler first: they concern the whole call.
         var declared = rows.Select(row => WriteRules.Declared(call, data, table, row)).ToList();
-        var caller = await write.CallerAsync(call, cancellationToken);
+        return await CheckAsync(await write.CallerAsync(call, cancellationToken), data, table, declared, cancellationToken);
+    }
+
+    /// <summary>
+    /// Why the caller may not create this row by the table permissions, or null. The question of <c>Rule.MayCreate</c>: the same checks as for a
+    /// create, which nothing follows.
+    /// </summary>
+    public async Task<string?> RefusalAsync(Caller caller, string name, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken)
+    {
+        if (caller.Refusal is { } refusal) return refusal;
+        if (caller.ContactId is null) return "Only a signed-in contact has table permissions.";
+        var table = await write.TableAsync(caller.Call, name, cancellationToken);
+        var lookups = new List<LinkRule>();
+        var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (column, value) in values)
+        {
+            var target = value;
+            if (table.TryGetColumn(column, out var info) && info.Kind is ColumnKind.Lookup)
+            {
+                // An empty lookup is one that the new row does not have.
+                if (value is null) continue;
+                if (value is Guid id)
+                    target = info.Targets is [var only] ? new RowReference(only, id) : throw new InvalidOperationException($"MayCreate: '{column}' of '{name}' leads to several tables. Use a RowReference.");
+                if (target is RowReference { Id: var named } && named == Guid.Empty) return $"'{column}' names no row.";
+                if (target is RowReference parent) lookups.Add(new LinkRule(column, parent.Table, null, Rule.Baseline()));
+            }
+
+            row.Add(column, target);
+        }
+
+        var data = new DataRules
+        {
+            Label = $"MayCreate({name})",
+            Rule = Rule.Baseline(),
+            Target = TargetKind.Create,
+            Table = name,
+            Named = Privilege.Create,
+            Writes = row.Keys.Where(column => lookups.All(link => link.Name != column)).ToFrozenSet(StringComparer.Ordinal),
+            Lookups = lookups,
+            // Whether a write may change access is a question to the handler that writes. Nothing is written here.
+            ChangesAccess = row.Keys.ToFrozenSet(StringComparer.Ordinal),
+        };
+        var answers = await CheckAsync(caller with { AsApplication = true }, data, table, [WriteRules.Declared(caller.Call, data, table, row)], cancellationToken);
+        return answers[0].Refusal switch
+        {
+            null => null,
+            { Code: ErrorCode.Denied } denied => denied.Message,
+            var other => throw other,
+        };
+    }
+
+    private async Task<IReadOnlyList<CreateAnswer>> CheckAsync(
+        Caller caller, DataRules data, TableInfo table, List<Dictionary<string, object?>> declared, CancellationToken cancellationToken)
+    {
+        var call = caller.Call;
         await write.ThrowIfDecidesAsync(call, data, table, declared.SelectMany(row => row.Keys).Distinct(), caller, cancellationToken);
 
         var asker = await AskerAsync(caller, data, table, call.Input, WriteRules.InputOf(call), cancellationToken);
         var stamps = OriginatorStamp.For(write.Stamp(table.Name), table, call, creating: true).ToList();
-        var news = new List<NewRow>(rows.Count);
+        var news = new List<NewRow>(declared.Count);
         foreach (var values in declared)
         {
             var links = values.Where(entry => entry.Value is RowReference).Select(entry => ((string Name, RowReference Row))(entry.Key, (RowReference)entry.Value!)).ToList();

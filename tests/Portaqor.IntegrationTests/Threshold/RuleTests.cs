@@ -94,7 +94,7 @@ public sealed class RuleTests : IAsyncLifetime
 
     [Fact]
     public void There_is_no_negation_in_the_public_API() =>
-        Assert.Equal(["Advised", "All", "Any", "Baseline", "Callers", "Custom", "Owner", "Path", "Roles", "SignedIn", "Systems"],
+        Assert.Equal(["Advised", "All", "Any", "Baseline", "Callers", "Custom", "MayCreate", "MayCreate", "Owner", "Path", "Roles", "SignedIn", "Systems", "Where", "WhereRow"],
             typeof(Rule).GetMethods().Where(method => method.IsStatic).Select(method => method.Name).Order());
 
     [Fact]

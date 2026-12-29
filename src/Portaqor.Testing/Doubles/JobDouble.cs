@@ -31,6 +31,7 @@ public sealed class JobDouble
     private MemoryRun? _run;
     private Wait? _wait;
     private bool _cancelRequested;
+    private bool _isTooLateToCancel;
     private byte[]? _result;
 
     internal JobDouble(EngineDouble engine, JobDefinition definition, byte[] input, CallDouble call, JobDouble? ends = null)
@@ -121,6 +122,18 @@ public sealed class JobDouble
     /// <summary>True when it will not run again.</summary>
     public bool HasEnded => State >= JobState.Succeeded;
 
+    /// <summary>
+    /// What a page gets as <c>can.cancel</c>, for somebody whom the rule lets cancel. False after a cancellation, after <c>DisallowCancelAsync</c> and at
+    /// the end.
+    /// </summary>
+    public bool CanCancel
+    {
+        get
+        {
+            lock (_lock) return !HasEnded && !_cancelRequested && !_isTooLateToCancel;
+        }
+    }
+
     internal string? SingleKey { get; init; }
 
     internal bool HasFile { get; private set; }
@@ -164,13 +177,15 @@ public sealed class JobDouble
     /// <exception cref="PortaqorException">The job has ended, or the answer comes after the deadline.</exception>
     public void Answer(string input, object value, Originator? from = null) => Add(input, Check(input, value), from ?? Call.Originator);
 
-    /// <summary>Asks for the end of the job. It ends at once, or after the run that goes on now.</summary>
+    /// <summary>Asks for the end of the job. It ends at once, or after the run that goes on now. After the end it does nothing.</summary>
+    /// <exception cref="PortaqorException">The handler has called <c>DisallowCancelAsync</c>: a conflict with the reason <c>too_late</c>.</exception>
     public void Cancel()
     {
         MemoryRun? run;
         lock (_lock)
         {
             if (HasEnded) return;
+            ThrowIfTooLateToCancel();
             _cancelRequested = true;
             run = _run;
         }
@@ -224,6 +239,20 @@ public sealed class JobDouble
         Finish(run, handler);
         if (handler.IsCanceled || handler.IsFaulted) cancellationToken.ThrowIfCancellationRequested();
         return State;
+    }
+
+    internal void ThrowIfTooLateToCancel()
+    {
+        lock (_lock)
+        {
+            if (!HasEnded && _isTooLateToCancel) throw new PortaqorException(ErrorCode.Conflict, $"Job {Id} cannot be cancelled any more.") { Reason = JobControl.TooLate };
+        }
+    }
+
+    /// <returns>False when somebody has cancelled it before.</returns>
+    internal bool CloseCancel()
+    {
+        lock (_lock) return _isTooLateToCancel = !_cancelRequested;
     }
 
     /// <summary>The deadline of its wait, or the end of its delay, when the clock has moved.</summary>

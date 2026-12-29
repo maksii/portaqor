@@ -26,6 +26,7 @@ internal sealed record PageServices(
     IJobStarter Jobs,
     IJobAccess JobAccess,
     WorkUnits Units,
+    ExclusiveLocks Locks,
     IRedactor Redactor,
     TimeProvider Time,
     ILogger<PageServices> Logger);
@@ -89,11 +90,13 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
         return null;
     }
 
-    protected async Task<Decision> DecideAsync(object input, CancellationToken cancellationToken)
+    /// <remarks><c>isFresh</c>: Nothing that was known before counts.</remarks>
+    protected async Task<Decision> DecideAsync(object input, CancellationToken cancellationToken, bool isFresh = false)
     {
         try
         {
-            return await Services.Access.DecideAsync(AccessRequest.For(Call, definition, input), cancellationToken);
+            var request = AccessRequest.ForStart(Call, definition, input);
+            return await Services.Access.DecideAsync(isFresh ? request with { MaxAge = TimeSpan.Zero } : request, cancellationToken);
         }
         catch (Exception exception) when (definition.Public is not null && !cancellationToken.IsCancellationRequested && exception is not PortaqorException { Code: ErrorCode.Unavailable })
         {

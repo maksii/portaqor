@@ -18,7 +18,8 @@ export type ErrorCode =
   | 'configuration'
   | 'other_user'
   | 'idle'
-  | 'closed';
+  | 'closed'
+  | 'expired';
 
 /**
  * Whether the work of a failed call may have been done. `not_done` is certain. `unknown` means that nobody can tell from this error:
@@ -69,6 +70,7 @@ const actions = new Map<string, ErrorAction>([
   ['key_reused', 'none'],
   ['configuration', 'none'],
   ['closed', 'none'],
+  ['expired', 'none'],
 ]);
 const unknown = ['network', 'in_progress', 'outcome_unknown', 'already_done'];
 

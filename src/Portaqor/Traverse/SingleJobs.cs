@@ -7,6 +7,7 @@ namespace Portaqor.Traverse;
 /// <summary>
 /// Finds the key of jobs that an instance without <c>OneAtATime</c> has stored: one of an older version, or of an application that did not have the rule
 /// yet. After that the unique index protects them as every other job. A job whose key belongs to another unfinished one waits for its end.
+/// The same for the locks of <c>Exclusive</c>.
 /// </summary>
 internal sealed class SingleJobs(IDatabase database, IInstance instance, Registrations registrations, IServiceProvider services) : IDisposable
 {
@@ -51,18 +52,52 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
         RETURNING j.id, j.single_checked
         """;
 
-    private const string IsChecked = "SELECT single_checked FROM portaqor.job WHERE id = $1";
+    /// <summary>$1 type, $2 lowest and $3 highest version, $4 whether the last one that was looked at did not run and $5 its ID, $6 rows. The running ones first.</summary>
+    private const string FindUnlocked = """
+        SELECT id, job_version, input, state <> 'running' FROM portaqor.job
+         WHERE job_type = $1 AND finished_at IS NULL AND NOT lock_checked AND job_version BETWEEN $2 AND $3 AND (state <> 'running', id) > ($4, $5)
+         ORDER BY state <> 'running', id LIMIT $6
+        """;
+
+    /// <summary>
+    /// $1 jobs, $2 hashes of their locks or null, $3 name, $4 whether the type has <c>OneAtATime</c>, whose look comes afterwards and decides about the time.
+    /// A trigger gives a running job its lock if it is free. Any other one takes it with its claim.
+    /// </summary>
+    private const string AdoptLocks = """
+        UPDATE portaqor.job j
+           SET lock_checked = true, lock_hash = m.hash, lock_name = CASE WHEN m.hash IS NOT NULL THEN $3 END,
+               run_after = CASE WHEN j.attempt = 0 AND (j.single_checked OR NOT $4) AND j.run_after <= clock_timestamp() + interval '30 seconds'
+                                THEN least(j.run_after, j.created_at - interval '5 seconds') ELSE j.run_after END
+          FROM unnest($1::uuid[], $2::bytea[]) AS m (id, hash)
+         WHERE j.id = m.id AND j.finished_at IS NULL AND NOT j.lock_checked
+        RETURNING j.id
+        """;
+
+    /// <summary>$1 types, $2 environment.</summary>
+    private const string HasUnlocked =
+        "SELECT EXISTS (SELECT 1 FROM portaqor.job WHERE job_type = ANY ($1) AND environment = $2 AND finished_at IS NULL AND NOT lock_checked)";
+
+    /// <summary>$1 job, $2 whether its type has <c>OneAtATime</c> and $3 <c>Exclusive</c>.</summary>
+    private const string IsChecked = """
+        SELECT (single_checked OR NOT $2) AND (lock_checked OR NOT $3)
+               AND (lock_hash IS NULL OR EXISTS (SELECT 1 FROM portaqor.exclusive_lock l WHERE l.environment = j.environment AND l.key_hash = j.lock_hash AND l.job_id = j.id))
+          FROM portaqor.job j WHERE id = $1
+        """;
 
     /// <summary>An instance that starts can claim many such jobs at once. The first look is enough for most of them.</summary>
     private readonly SemaphoreSlim _claimed = new(1);
 
     private readonly JobDefinition[] _jobs = [.. registrations.Jobs.Values.Where(job => job.SingleKey is not null)];
 
+    private readonly JobDefinition[] _locked = [.. registrations.Jobs.Values.Where(job => job.Exclusive is not null)];
+
     /// <summary>Of every site. For the sweep of a worker.</summary>
     /// <returns>How many jobs can go on now.</returns>
     public async Task<int> AdoptAllAsync(CancellationToken cancellationToken)
     {
         var adopted = 0;
+        // The locks first: the other look moves the time of a job that has to wait.
+        foreach (var job in _locked) adopted += await AdoptLocksAsync(job, cancellationToken);
         foreach (var job in _jobs) adopted += await AdoptAsync(job, null, cancellationToken);
         return adopted;
     }
@@ -80,8 +115,39 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
                     DbValue.Of(job.Name), DbValue.Of(job.OldestVersion), DbValue.Of(job.Version), DbValue.Of(site?.Environment.Name), DbValue.Of(site?.Name),
                     DbValue.Of(waited), DbValue.Of(after), DbValue.Of(Rows),
                 ],
-                reader => (Id: reader.GetGuid(0), Key: KeyOf(job, reader.GetInt32(1), reader.IsDBNull(2) ? [] : reader.GetFieldValue<byte[]>(2)), Waits: reader.GetBoolean(3)), cancellationToken);
+                reader => (Id: reader.GetGuid(0), Key: KeyOf(job, reader.GetInt32(1), reader.IsDBNull(2) ? [] : reader.GetFieldValue<byte[]>(2), job.SingleKeyOf), Waits: reader.GetBoolean(3)), cancellationToken);
             if (found.Count > 0) adopted += (await SaveAsync(found.ConvertAll(row => (row.Id, row.Key)), cancellationToken)).Count(row => row.IsChecked);
+            if (found.Count < Rows) return adopted;
+            (after, _, waited) = found[^1];
+        }
+    }
+
+    /// <summary>Before other work takes a lock with this name: a job that an older instance runs can need it.</summary>
+    public async Task AdoptLocksAsync(SiteRuntime site, string name, CancellationToken cancellationToken)
+    {
+        var jobs = _locked.Where(job => job.Exclusive!.Name == name).ToArray();
+        if (jobs.Length == 0) return;
+        if (await database.QueryAsync(
+                HasUnlocked, [DbValue.Of(jobs.Select(job => job.Name)), DbValue.Of(site.Environment.Name)], reader => reader.GetBoolean(0), cancellationToken) is not [true]) return;
+        foreach (var job in jobs) await AdoptLocksAsync(job, cancellationToken);
+    }
+
+    private async Task<int> AdoptLocksAsync(JobDefinition job, CancellationToken cancellationToken)
+    {
+        var (adopted, waited, after) = (0, false, Guid.Empty);
+        while (true)
+        {
+            var found = await database.QueryAsync(
+                FindUnlocked, [DbValue.Of(job.Name), DbValue.Of(job.OldestVersion), DbValue.Of(job.Version), DbValue.Of(waited), DbValue.Of(after), DbValue.Of(Rows)],
+                reader => (Id: reader.GetGuid(0), Hash: KeyOf(job, reader.GetInt32(1), reader.IsDBNull(2) ? [] : reader.GetFieldValue<byte[]>(2), input => job.LockOf(input)?.Hash), Waits: reader.GetBoolean(3)),
+                cancellationToken);
+            if (found.Count > 0)
+            {
+                adopted += (await database.QueryAsync(
+                    AdoptLocks, [DbValue.Of(found.Select(row => row.Id)), DbValue.Bytes(found.Select(row => row.Hash)), DbValue.Of(job.Exclusive!.Name), DbValue.Of(job.SingleKey is not null)],
+                    reader => reader.GetGuid(0), cancellationToken)).Count;
+            }
+
             if (found.Count < Rows) return adopted;
             (after, _, waited) = found[^1];
         }
@@ -90,13 +156,14 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
     /// <summary>
     /// For a job that this instance has claimed. It looks at all of the site, because another one that nobody has looked at can run with the same key.
     /// </summary>
-    /// <returns>False: another unfinished job has its key, so it must not run now.</returns>
+    /// <returns>False: other work has its key, so it must not run now.</returns>
     public async Task<bool> TryAdoptAsync(JobDefinition job, SiteRuntime site, Guid claimed, CancellationToken cancellationToken)
     {
         await _claimed.WaitAsync(cancellationToken);
         try
         {
             if (await IsCheckedAsync()) return true;
+            if (job.Exclusive is not null) await AdoptLocksAsync(job, cancellationToken);
             await AdoptAsync(job, site, cancellationToken);
             return await IsCheckedAsync();
         }
@@ -106,7 +173,8 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
         }
 
         // A sweep or a start can have done it since the claim.
-        async Task<bool> IsCheckedAsync() => await database.QueryAsync(IsChecked, [DbValue.Of(claimed)], reader => reader.GetBoolean(0), cancellationToken) is [true];
+        async Task<bool> IsCheckedAsync() => await database.QueryAsync(
+            IsChecked, [DbValue.Of(claimed), DbValue.Of(job.SingleKey is not null), DbValue.Of(job.Exclusive is not null)], reader => reader.GetBoolean(0), cancellationToken) is [true];
     }
 
     public void Dispose() => _claimed.Dispose();
@@ -128,11 +196,11 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
     }
 
     /// <summary>An input that cannot be read has no key. The attempt says what is wrong with it.</summary>
-    private byte[]? KeyOf(JobDefinition job, int version, byte[] input)
+    private byte[]? KeyOf(JobDefinition job, int version, byte[] input, Func<object, byte[]?> key)
     {
         try
         {
-            return job.SingleKeyOf(job.ReadStored(version, input, services));
+            return key(job.ReadStored(version, input, services));
         }
         catch (Exception)
         {

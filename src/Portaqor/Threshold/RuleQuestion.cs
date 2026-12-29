@@ -104,10 +104,13 @@ internal enum BaselineAs
     Everything,
 }
 
-/// <summary>What the evaluators said within one check. Each one is asked once, and its answer is forgotten with the check.</summary>
+/// <summary>
+/// What the evaluators, and the rules that ask Dataverse for a yes or no, said within one check. Each one is asked once, and its answer is forgotten with
+/// the check.
+/// </summary>
 internal sealed class Evaluations
 {
-    private readonly Dictionary<CustomRule, RuleAnswer> _answers = [];
+    private readonly Dictionary<Rule, RuleAnswer> _answers = [];
 
     /// <summary>An oversized access path or unreadable record filter could leave a list incomplete.</summary>
     public string? Overflow { get; set; }
@@ -118,12 +121,12 @@ internal sealed class Evaluations
     /// </summary>
     public PortaqorException? Outage { get; set; }
 
-    public bool TryGet(CustomRule rule, out RuleAnswer answer) => _answers.TryGetValue(rule, out answer);
+    public bool TryGet(Rule rule, out RuleAnswer answer) => _answers.TryGetValue(rule, out answer);
 
-    public void Add(CustomRule rule, RuleAnswer answer) => _answers.Add(rule, answer);
+    public void Add(Rule rule, RuleAnswer answer) => _answers.Add(rule, answer);
 
     /// <summary>The same answers, but some evaluators are asked again.</summary>
-    public Evaluations Without(Func<CustomRule, bool> isAskedAgain)
+    public Evaluations Without(Func<Rule, bool> isAskedAgain)
     {
         var copy = new Evaluations { Outage = Outage, Overflow = Overflow };
         foreach (var (rule, answer) in _answers.Where(entry => !isAskedAgain(entry.Key))) copy.Add(rule, answer);

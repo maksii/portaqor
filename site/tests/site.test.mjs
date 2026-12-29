@@ -273,7 +273,8 @@ test('between releases the install and upgrade guides use the last documented re
   assert.ok(setup.includes('npm pack "portaqor@$version" --ignore-scripts --pack-destination release'));
   assert.ok(sync('docs/guides/browser-integration.md').includes('npm install portaqor@2.0.0-rc.2'));
   assert.ok(setup.includes('version=2.0.0-rc.2\ngh release download v$version'));
-  assert.ok(setup.includes('tar -xzf release/portaqor-client-2.0.0-rc.2.tgz package/dist/portaqor-client-2.0.0-rc.2.js'));
+  assert.ok(setup.includes('tar -xzf release/portaqor-client-2.0.0-rc.2.tgz package/dist/web\n'));
+  assert.ok(setup.includes('`package/dist/web/portaqor-client-2.0.0-rc.2.js`'));
   assert.ok(setup.includes("from '/portaqor-client-2.0.0-rc.2.js'"));
   const tutorial = sync('docs/guides/tutorial.md');
   assert.ok(tutorial.includes(`export VERSION=${version}.g$(git`));

@@ -285,10 +285,10 @@ internal sealed partial class JobEngine(
             return null;
         }
 
-        if (!job.IsSingleChecked && !isAdopted && type.Definition is { SingleKey: not null } single)
+        if (!isAdopted && type.Definition is { } definition && ((definition.SingleKey is not null && !job.IsSingleChecked) || (definition.Exclusive is not null && !job.IsLockChecked)))
         {
             lock (_lock) _adopting++;
-            Track(AdoptAndStartAsync(job, single, site, claimedAt));
+            Track(AdoptAndStartAsync(job, definition, site, claimedAt));
             return null;
         }
 
@@ -312,7 +312,7 @@ internal sealed partial class JobEngine(
         return null;
     }
 
-    /// <summary>A job of an instance without <c>OneAtATime</c> runs only when no other unfinished one has its key.</summary>
+    /// <summary>A job of an instance without <c>OneAtATime</c> or <c>Exclusive</c> runs only when no other work has its key.</summary>
     private async Task AdoptAndStartAsync(ClaimedJob job, Definitions.JobDefinition definition, SiteRuntime site, long claimedAt)
     {
         bool isFree;
@@ -490,6 +490,8 @@ internal sealed partial class JobEngine(
     {
         var ended = await services.Database.QueryAsync(sql, parameters, EndedJob.Read, cancellationToken);
         if (ended.Count == 0) return 0;
+        // Another job can wait for the lock of one of them.
+        signal.Ring(Hints.Job);
         signal.Ring(Hints.Event);
         foreach (var of in ended.GroupBy(job => (job.Environment, job.Site)))
             counter?.Add(of.Count(), new TagList { { "environment", of.Key.Environment }, { "site", of.Key.Site } });

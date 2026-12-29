@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Client, Subscription, Topics } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
-import { ada, bram, problem } from '../fake-server.ts';
+import { ada, bram, problem } from '../../testing/index.ts';
 import { connect, fake, setup, until, wait } from './page.ts';
 
 setup();

@@ -88,7 +88,10 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
     {
         call.Effects.ThrowIfReadOnly("cancellation of a job");
         await call.Gate.PassAsync(cancellationToken);
-        engine.Stage.Add(Find(jobId).Cancel);
+        var job = Find(jobId);
+        // Now, and not at the end of the handler, when everything else would fail with it.
+        job.ThrowIfTooLateToCancel();
+        engine.Stage.Add(job.Cancel);
     }
 
     private JobDouble Find(Guid id) => engine.Jobs.FirstOrDefault(job => job.Id == id) ?? throw new PortaqorException(ErrorCode.Denied, $"Job {id}: it does not exist.");

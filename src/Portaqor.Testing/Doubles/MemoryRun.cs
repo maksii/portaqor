@@ -151,6 +151,14 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
         }, cancellationToken);
     }
 
+    public async Task DisallowCancelAsync(CancellationToken cancellationToken)
+    {
+        await Call.Gate.PassAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        // At once, also in a step that fails later.
+        if (!job.CloseCancel()) throw new OperationCanceledException("The job was cancelled before.");
+    }
+
     public async Task ReleaseFileAsync(CancellationToken cancellationToken)
     {
         if (Call.Definition is not JobDefinition { File: not null }) throw new InvalidOperationException($"{Call.Name} does not register AcceptsFile.");

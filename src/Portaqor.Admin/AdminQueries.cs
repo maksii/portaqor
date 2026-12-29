@@ -150,7 +150,12 @@ internal sealed class AdminQueries(IDatabase database)
                        resubmitted_from, resubmitted_as, (context->>'publicStart')::boolean AS public_start,
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_from) AS source_kept,
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_as) AS child_kept,
-                       cancel_requested_at, cancel_requested_by, error_code, reference, trace_id, record_table, record_id, file_id, created_at, discarded_at,
+                       cancel_requested_at, cancel_requested_by, cancel_closed_at, error_code, reference, trace_id, record_table, record_id, file_id, created_at, discarded_at,
+                       ends, EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.ends) AS ended_kept,
+                       (SELECT e.id FROM portaqor.job e WHERE e.ends = j.id ORDER BY e.created_at DESC LIMIT 1) AS end_work,
+                       lock_name, (SELECT x.job_id FROM portaqor.exclusive_lock x WHERE x.environment = j.environment AND x.key_hash = j.lock_hash) AS lock_job,
+                       EXISTS (SELECT 1 FROM portaqor.exclusive_lock x WHERE x.environment = j.environment AND x.key_hash = j.lock_hash
+                                  AND (x.until IS NULL OR x.until >= now())) AS lock_taken,
                        run_after, started_at, finished_at, coalesce(lease_until < now(), false) AS lease_expired, octet_length(input::text) AS input_bytes, octet_length(result::text) AS result_bytes,
                        octet_length(progress::text) AS progress_bytes, jsonb_array_length(item_failures) AS failed_items,
                        jsonb_path_query_array(item_failures, '$[0 to 99]') AS first_failed_items

@@ -328,6 +328,39 @@ public sealed class StaffActionTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Staff_see_a_lock_the_work_after_an_end_a_reason_and_that_it_is_too_late_to_cancel()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var end = Guid.NewGuid();
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.exclusive_lock (environment, key_hash, name, site, job_id, originator_kind, reference) VALUES ('main', '\x01', 'order', 'customers', $1, 'contact', 'r');
+            """, StoredWorld.Running);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET lock_name = 'order', lock_hash = '\x01', lock_checked = true WHERE id IN ($1, $2)", StoredWorld.Running, StoredWorld.Queued);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET cancel_closed_at = now() WHERE id = $1", StoredWorld.Running);
+        await site.Source.ExecuteAsync("""
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, state, reference, ends, single_checked, lock_checked)
+            VALUES ($1, 'main', 'customers', 'ended:import', 1, 'system', 'ended', 'queued', 'r', $2, true, true)
+            """, end, StoredWorld.Failed);
+        await site.Source.ExecuteAsync("INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail) VALUES ($1, 'failed', 6, '{\"message\":\"No.\",\"failure\":{\"reason\":\"order_closed\",\"details\":{\"text\":\"secret-detail\"}}}')", StoredWorld.Failed);
+
+        var running = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Running}")).Text;
+        Assert.Contains("order, held by this job", running, StringComparison.Ordinal);
+        Assert.Contains("Not cancellable since", running, StringComparison.Ordinal);
+        Assert.DoesNotContain($"/admin/api/jobs/{StoredWorld.Running}/cancel", running, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Running}/cancel", new { state = "running", attempt = 1 })).Status);
+        Assert.Null(await site.Source.ScalarAsync<string>("SELECT cancel_requested_by FROM portaqor.job WHERE id = $1", StoredWorld.Running));
+        Assert.Contains($"order, waits for <a href=\"/admin/jobs/{StoredWorld.Running}\"", (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Queued}")).Text, StringComparison.Ordinal);
+
+        var failed = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Failed}")).Text;
+        Assert.Contains($"/admin/jobs/{end}", failed, StringComparison.Ordinal);
+        Assert.Contains("order_closed", failed, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-detail", failed, StringComparison.Ordinal);
+        Assert.Contains($"/admin/jobs/{StoredWorld.Failed}", (await browser.OpenAsync($"/admin/jobs/{end}")).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_revoked_contact_cannot_be_resubmitted_by_an_administrator()
     {
         await using var site = await StaffSite.StartAsync(postgres);

@@ -201,6 +201,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
 | `OnSites(sites)` | Only on these sites. Default: all |
 | `Limits(bodyKb, perMinute)` | Default: 1024 KB without a file, and 60 calls a minute for each contact on each instance |
+| `Exclusive(name, key, whenBusy)` | [Only one piece of work at a time](#work-that-must-not-overlap) for each key, together with everything else that uses the same name. Not with `ReadOnly` |
 | `TimeLimit(time)` | Default: 30 seconds, and 10 minutes for upload, replace and download of [files](#files) and for starting a job with a file. At most one day |
 | `MaxDecisionAge(time)` | How old cached roles and permissions can be. Default: 60 seconds. Zero always asks. At most one hour. For a job it also counts while it runs and when somebody reads, follows, cancels or answers it |
 | `RequireAudit()` | The audit entry is stored before the work, and if that fails nothing runs. Without this it is stored with the result |
@@ -343,6 +344,9 @@ the handler. **A caller rule alone leaves every row open to anyone who passes it
 | `Rule.Path(name)` | Rows | Rows that a configured [access path](#access-paths) reaches from the contact |
 | `Rule.Custom<T>(decidesBy)` | Rows or caller | What your own code allows |
 | `Rule.Advised<T>(rule, decidesBy)` | Rows or caller | Your decision after an [optional rule check](#optional-rule-checks) |
+| `Rule.Where(conditions)` | Rows | Rows that fit all [conditions](#conditions-on-rows). Says nothing about the caller |
+| `Rule.WhereRow<T>(table, id, conditions)` | Another row | A call whose input names a row that fits all conditions. Says nothing about the caller |
+| `Rule.MayCreate<T>(table, values)`, `Rule.MayCreate(table, lookup)` | Rows or caller | A contact who [may create this row](#ask-whether-a-row-may-be-created) by the table permissions |
 | `Rule.Roles(names)` | Caller | A contact with one of these web roles on this site |
 | `Rule.SignedIn()` | Caller | Every signed-in, active contact |
 | `Rule.Systems()` | Caller | Registered systems and schedules |
@@ -355,6 +359,68 @@ the handler. **A caller rule alone leaves every row open to anyone who passes it
 - Run [`check`](#commands-and-health) to find registrations that grant access to every row.
 - On an `Enhanced` site the contact's Dataverse user must be allowed too
   ([how](guides/permissions.md#the-permission-model)).
+
+### Conditions on rows
+
+`Rule.Where` allows only rows in a certain state. It works for operations, jobs, scopes, files and lists. The condition is
+part of the query that reads the row, so it needs no request of its own. Write it like a
+[condition of an access path](#access-paths).
+
+```csharp
+p.Operation<RenameCase, None>("case.rename")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Write)
+    .Allow(Rule.All(Rule.Baseline(), Rule.Where("statuscode in [1, 2]")))
+    .Writes("smp_title")
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.Record.UpdateAsync(new { Smp_Title = input.Title }, cancel);
+        return None.Value;
+    });
+
+p.Operation<AddComment, None>("comment.add")
+    .OnCreate("smp_comment")
+    .Under("smp_caseid", "smp_case", input => input.CaseId)
+    .Allow(Rule.All(Rule.Baseline(), Rule.WhereRow<AddComment>("smp_case", input => input.CaseId, "statuscode = 1")))
+    .Writes("smp_name")
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.NewRecords.CreateAsync(new { Smp_Name = input.Text }, cancel);
+        return None.Value;
+    });
+
+public sealed record RenameCase(Guid CaseId, [StringLength(200)] string Title);
+public sealed record AddComment(Guid CaseId, [StringLength(200)] string Text);
+```
+
+- Both say nothing about the caller. Startup fails unless a rule about the caller stands beside them in `Rule.All`.
+- `Rule.Where` judges the row as it is stored. So an operation for open cases can close one, and none can open a closed
+  case for itself.
+- `Rule.WhereRow` reads the other row as the application, once in each check. An empty ID and a missing row refuse.
+- A linked row that uses the rule of the registration needs a rule of its own, because the condition is about the first row.
+- Startup checks tables, columns and values. When Dataverse is not reachable, the page gets `unavailable`.
+
+### Ask whether a row may be created
+
+A handler that creates a row [as the application](guides/permissions.md#write-a-row-the-contact-cannot-access-in-power-pages)
+can first require that the contact could create it on the portal.
+
+```csharp
+p.Job<ExportCase, None>("case.export")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+    .Allow(Rule.All(Rule.Baseline(), Rule.MayCreate("smp_comment", "smp_caseid")))
+    .StartableByPages()
+    .Handle((_, _, _) => Task.FromResult(None.Value));
+
+public sealed record ExportCase(Guid CaseId);
+```
+
+- `Rule.MayCreate(table, lookup)` is about a new row whose lookup leads to the row of the registration. It also works for scopes and `Watch`.
+- `Rule.MayCreate<ExportCase>("smp_comment", input => new { smp_caseid = input.CaseId })` takes the columns from the input. Name
+  every column that a permission depends on. An ID is enough for a lookup to one table, otherwise use a `RowReference`.
+- In a custom rule call `question.MayCreateAsync(table, values, cancel)`.
+
+The answer is the one of a create by the contact, in both permission models: with parent permissions, Append and Append To, and
+every web role. It is always no for visitors, systems and schedules. The rule only answers. It creates nothing and gives the handler no right.
 
 ### Custom rules
 
@@ -865,6 +931,7 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `NotifyStarter(delivery)` | Send the message `job.ended` to the contact who started it. Default: one active tab |
 | `DiscardData(after, afterFailure)` | Remove the input, result and messages [soon after the job ends](guides/personal-data.md#data-of-jobs): after 10 minutes, or a day if it failed. `KeepData()` is the exception when the host calls `p.DiscardResults()` |
 | `OneAtATime(key)` | [One unfinished job for each key](#one-job-at-a-time) of its input, such as `input => input.OrderId` |
+| `Exclusive(name, key, whenBusy)` | [Never at the same time](#work-that-must-not-overlap) as other jobs and operations with this name and key |
 | `FromVersion(version, convert)` | Converts stored input of an older version. See [versions](#versions-of-a-job) |
 | `SharedWith(sites)` | The same contact can follow, cancel and answer it on these sites too |
 
@@ -898,6 +965,51 @@ A unique index in PostgreSQL decides, so two starts at the same moment on two in
   `conflict`. A step then runs again and finds the running job. An operation may have changed Dataverse by then,
   so prefer a start from the page or a step.
 
+### Work that must not overlap
+
+`OneAtATime` is about one type of job. When different jobs and operations change the same thing, give them one lock:
+
+```csharp
+p.Operation<OrderWork, None>("order.save").OnRecord("smp_order", input => input.OrderId, Privilege.Read).Allow(Rule.Baseline())
+    .Exclusive("order", input => input.OrderId)
+    .Handle((_, input, cancel) => WorkOnAsync(input, cancel));
+
+p.Job<OrderWork, None>("order.finish").OnRecord("smp_order", input => input.OrderId, Privilege.Read).Allow(Rule.Baseline())
+    .StartableByPages()
+    .Exclusive("order", input => input.OrderId)
+    .Handle((_, input, cancel) => WorkOnAsync(input, cancel));
+
+p.Job<OrderWork, None>("order.print").OnRecord("smp_order", input => input.OrderId, Privilege.Read).Allow(Rule.Baseline())
+    .StartableByPages()
+    .Exclusive("order", input => input.OrderId, WhenBusy.Queue)
+    .Handle((_, input, cancel) => WorkOnAsync(input, cancel));
+
+static Task<None> WorkOnAsync(OrderWork input, CancellationToken cancel) => Task.FromResult(None.Value); // Your code.
+
+public sealed record OrderWork(Guid OrderId);
+```
+
+PostgreSQL holds the lock, so it counts for all instances. What happens to work that finds it taken:
+
+| Work | `WhenBusy.Refuse`, the default | `WhenBusy.Queue` |
+| --- | --- | --- |
+| An operation | `conflict` with the reason `busy` | Waits for up to half of its time limit, then the same `conflict`. Its access is checked again after the wait |
+| A job started by a page or a handler | `conflict` with the reason `busy`, and no job is stored | Is stored and stays `queued` until the lock is free |
+| A job started by a schedule | The run is left out as `overlap`. **Run now** is a conflict | As above |
+| **Retry** by staff | The job waits in the queue | The same |
+| **Resubmit** by staff | A conflict | The new job waits in the queue |
+
+- A job holds the lock from its start until it has ended, also while it waits, between attempts and when its worker is lost.
+  With `Refuse` it has the lock from the moment it is stored. An operation holds it until it has answered.
+- When the process of an operation dies, its lock ends 15 seconds after its time limit.
+- The key is a text of at most 200 characters or a GUID. A null or empty text needs no lock. Portaqor stores only a hash.
+- The lock is for the whole environment, because all its sites change the same rows. For one lock on each site, put the site into the key.
+- An operation that starts a job with the same name and key hands its lock over. A job that starts another one with its own
+  key gets `busy`, or with `Queue` the new job runs after it.
+- A repeated call with the same idempotency key gets its stored answer and never a conflict with itself.
+- Jobs that wait for a lock keep nobody else from running. With `OneAtATime` as well, a start first looks for the running job.
+- Portaqor cannot protect what others change directly in Dataverse. Use [`ExpectsVersion`](#operations) for that.
+
 ### Steps, progress and results
 
 - **A handler can run several times**, after an error, a restart or a wait. `StepAsync` returns the saved result of a
@@ -917,6 +1029,8 @@ A unique index in PostgreSQL decides, so two starts at the same moment on two in
 - `PartlySucceeded(failures)` ends the job as `partly_succeeded`.
 - `context.File` is the job's file, deleted when the job ends. It is opened before every attempt, and a job whose file is gone fails.
 - A job that has finished with its file can [release it](#release-the-file-of-a-job).
+- `AllowStart(rule)` adds what must hold only when the job is started or submitted again. A job that
+  [closes its own record](guides/jobs.md#a-job-that-closes-its-record) needs it.
 - Access is checked before every attempt and every 30 seconds. A public job started by a contact or
   visitor checks its rule only at the start because a challenge answer may work just once.
   Incoming callers and schedules still undergo the regular checks for the same job.
@@ -1026,6 +1140,30 @@ public sealed record ApprovalNeeded(Guid CaseId);
   All waits together count. A job that is still waiting then ends as failed, also with `TryWaitForAsync` and `DelayAsync`.
   A job that has [released its file](#release-the-file-of-a-job) can wait as long as any other.
 
+### When it is too late to cancel
+
+Call `DisallowCancelAsync` directly before work that cannot be undone:
+
+```csharp
+p.Job<OrderWork, None>("order.deliver").OnRecord("smp_order", input => input.OrderId, Privilege.Read).Allow(Rule.Baseline())
+    .StartableByPages()
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.StepAsync("prepare", (_, stop) => WorkOnAsync(input, stop), cancel);
+        await context.DisallowCancelAsync(cancel);
+        await context.StepAsync("deliver", (_, stop) => WorkOnAsync(input, stop), cancel);
+        return None.Value;
+    });
+
+static Task<None> WorkOnAsync(OrderWork input, CancellationToken cancel) => Task.FromResult(None.Value); // Your code.
+```
+
+- From then on pages get `can.cancel: false`, and a cancellation by a page, a handler or staff is a `conflict` with the reason `too_late`.
+- The job goes on to its own end, also after a shutdown, a lost worker, a failed attempt or a retry by staff.
+- It counts at once, also inside a step. When somebody has cancelled before, it throws an `OperationCanceledException` and the job ends
+  as `cancelled` before the work.
+- The erasure of a contact waits five minutes for such a job and then cancels it. `work discard` after a restore also ends it.
+
 ### Release the file of a job
 
 Call `ReleaseFileAsync` at the end of the step that uses the file. Portaqor then deletes the content, and the job goes on
@@ -1105,7 +1243,8 @@ a new name when its result changes.
 | `waiting` for input | `queued` when the input arrives, `failed` or with `TryWaitForAsync` `queued` after the deadline, or `cancelled` |
 | `succeeded`, `partly_succeeded`, `failed`, `cancelled`, `denied` | Final. Staff can retry a `failed` job unless they have already submitted a replacement or its data is [discarded](guides/personal-data.md#data-of-jobs) |
 
-Cancellation prevents another attempt. A running handler can still finish after a cancellation request.
+Cancellation prevents another attempt. A running handler can still finish after a cancellation request, and can
+[close the job for cancellations](#when-it-is-too-late-to-cancel).
 Here is the state of an import with one rejected row. Empty members are omitted.
 
 ```json
@@ -1132,6 +1271,7 @@ Here is the state of an import with one rejected row. Empty members are omitted.
 | `message` | The text of `PermanentJobException` |
 | `fields` | The messages of `InvalidField` or `InvalidFields` by field, with the code `invalid` |
 | `reason`, `details` | What the handler named with `Reason` and `Details` of its exception. `detailsOmitted` is `true` when the details were larger than 4 KB. The reason is `file_gone` when the uploaded file of the job was lost |
+| `can` | `{ "cancel": true }` when the caller may cancel the job now. `false` without the right, after a cancellation, when it is too late, and after the end. Missing when Dataverse cannot be asked |
 | `discarded` | `true` when the data of the ended job was [removed](guides/personal-data.md#data-of-jobs). Then `step`, `data`, `result`, `failures`, `message`, `fields`, `reason` and `details` are missing |
 
 ### Schedules
@@ -2161,7 +2301,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | --- | --- | --- |
 | `ready` | `refused`, `present` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes. `present: true` says that the contact [counts](guides/presence.md) in a followed scope, so keep the stream open while the tab is hidden |
 | `reset` | `reason`: `position` or `delayed` | Events may be missing. Read the current state |
-| `job` | `id`, `state`, `version`, `percent`, `step`, `data`, `dataOmitted` | A job has changed. Ignore an older `version`. `data` is the last progress data. If its JSON is larger than 1 KB, the event has `dataOmitted: true` instead, and the [state of the job](#job-states) has the data. Without either there is no data |
+| `job` | `id`, `state`, `version`, `percent`, `step`, `data`, `dataOmitted`, `can` | A job has changed. `can` is there only when nobody can cancel any more. Ignore an older `version`. `data` is the last progress data. If its JSON is larger than 1 KB, the event has `dataOmitted: true` instead, and the [state of the job](#job-states) has the data. Without either there is no data |
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
 | `presence` | `scope`, `key` | A contact came to the key or left it, in a scope that [announces this](guides/presence.md#keep-the-count-current). Read the count |

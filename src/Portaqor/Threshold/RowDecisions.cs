@@ -184,7 +184,7 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
 
         var questions = new Dictionary<Guid, RuleQuestion>();
         PortaqorException? outage = null;
-        var asksEach = data.Rule.Contains<CustomRule>();
+        var asksEach = data.Rule.AsksEachRow;
         RuleAnswer? shared = null;
         var asked = new List<(Guid Id, RowPredicate Where)>();
         foreach (var id in ids)

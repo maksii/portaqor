@@ -16,6 +16,8 @@ internal static class ThresholdSetup
         services.AddSingleton<QueryPlanner>();
         services.AddSingleton<EvaluatorRunner>();
         services.AddSingleton<RuleReader>();
+        // A rule can ask whether a row may be created, and that question asks rules.
+        services.AddSingleton<Func<CreateChecks>>(provider => () => provider.GetRequiredService<CreateChecks>());
         services.AddSingleton<RowAccessMaker>();
         services.AddSingleton<AccessColumns>();
         services.AddSingleton<WriteRules>();

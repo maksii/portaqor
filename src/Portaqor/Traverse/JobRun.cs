@@ -34,6 +34,9 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
 
     public JobStop Stop => stop();
 
+    /// <summary>Tells the attempt that the database has a cancellation.</summary>
+    public required Action Cancelled { get; init; }
+
     /// <summary>Set once by the engine, because the call and its run need each other.</summary>
     public CallState Call
     {
@@ -124,6 +127,22 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
             lock (_lock) _used.Remove(fullName);
             throw;
         }
+    }
+
+    public async Task DisallowCancelAsync(CancellationToken cancellationToken)
+    {
+        await Call.Gate.PassAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var isClosed = false;
+        // At once, also in a step: what comes next in it cannot be undone.
+        var work = services.Units.Begin(Lease);
+        work.Add(WorkPhase.Write, JobSql.CloseCancel, [DbValue.Of(Lease.JobId)], async (reader, token) => isClosed = await reader.ReadAsync(token) && reader.GetBoolean(0));
+        work.VerifyWith(static (_, _) => Task.FromResult(false));
+        work.Ring(Hints.Event);
+        await Call.CommitFinalAsync(work);
+        if (isClosed) return;
+        Cancelled();
+        throw new OperationCanceledException("The job was cancelled before.");
     }
 
     public async Task ReleaseFileAsync(CancellationToken cancellationToken)

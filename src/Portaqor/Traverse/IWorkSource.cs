@@ -122,6 +122,9 @@ internal interface IJobRun
     Task<TValue> PollAsync<TValue>(
         string name, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> probe, Backoff every, TimeSpan deadline, TValue none, CancellationToken cancellationToken);
 
+    /// <summary>As <see cref="JobContext.DisallowCancelAsync"/> describes it.</summary>
+    Task DisallowCancelAsync(CancellationToken cancellationToken);
+
     /// <summary>As <see cref="JobContext.ReleaseFileAsync"/> describes it.</summary>
     Task ReleaseFileAsync(CancellationToken cancellationToken);
 
