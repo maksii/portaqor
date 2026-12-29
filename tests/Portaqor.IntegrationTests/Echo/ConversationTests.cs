@@ -20,6 +20,92 @@ public sealed class ConversationTests(PostgresFixture postgres)
     });
 
     [Fact]
+    public async Task Repeated_reads_avoid_transferring_the_backlog()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, oneSite: true, register: p =>
+            p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
+                .Conversations<Comment>(keep: 100, idle: TimeSpan.FromMinutes(5)));
+        var ada = Guid.NewGuid();
+        await using var a = await world.OpenAsync(ada, Order);
+        await a.UntilAsync("ready");
+        using var client = world.Client(ada);
+        var room = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+        for (var index = 0; index < 100; index++)
+            await RequestAsync(client, "send", id: room, request: Guid.NewGuid(), data: new { text = new string('x', 3900) });
+        var snapshot = await RequestAsync(client);
+        object request = snapshot.TryGetProperty("revision", out var revision)
+            ? new { scope = "order", key = "a", action = "read", revision, seenAs = snapshot.GetProperty("me") }
+            : new { scope = "order", key = "a", action = "read" };
+
+        async Task<int> PollAsync()
+        {
+            using var response = await client.PostAsJsonAsync("/v1/customers/conversation", request, Token);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadAsByteArrayAsync(Token)).Length;
+        }
+
+        for (var i = 0; i < 10; i++) await PollAsync();
+        const int Samples = 80;
+        var before = GC.GetTotalAllocatedBytes();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var bytes = 0;
+        for (var i = 0; i < Samples; i++) bytes += await PollAsync();
+        var message = $"Chat samples {Samples}, mean bytes {bytes / Samples}, ms {clock.Elapsed.TotalMilliseconds / Samples}, allocated bytes {(GC.GetTotalAllocatedBytes() - before) / Samples}";
+        TestContext.Current.TestOutputHelper!.WriteLine(message);
+        Assert.True(bytes < Samples * 512, message);
+    }
+
+    [Fact]
+    public async Task A_conditional_read_rechecks_access_and_returns_new_viewers_groups_and_marks()
+    {
+        await using var world = await StartAsync();
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var a = await world.OpenAsync(ada, Order);
+        await a.UntilAsync("ready");
+        using var first = world.Client(ada);
+        var original = await RequestAsync(first, "open");
+        var room = original.GetProperty("id").GetGuid();
+        var me = original.GetProperty("me").GetGuid();
+        var revision = original.GetProperty("revision").GetGuid();
+        Task<JsonElement> PollAsync(int expected = 200) => RequestAsync(first, expected: expected, revision: revision, seenAs: me);
+        Assert.True((await PollAsync()).GetProperty("unchanged").GetBoolean());
+        await RequestAsync(first, revision: revision, expected: 400);
+        await RequestAsync(first, seenAs: me, expected: 400);
+        await RequestAsync(first, "end", id: room, revision: revision, seenAs: me, expected: 400);
+        world.Rules.Refuse(ada, "order/a");
+        await PollAsync(expected: 403);
+        world.Rules.Allow(ada, "order/a");
+        await using var b = await world.OpenAsync(ben, Order);
+        await b.UntilAsync("ready");
+        var second = await world.AddInstanceAsync();
+        using var other = world.Client(ben, on: second);
+        var changed = await PollAsync();
+        Assert.True(changed.GetProperty("unchanged").GetBoolean());
+        Assert.Equal(2, changed.GetProperty("viewers").GetArrayLength());
+        await RequestAsync(other, "open", [me]);
+        Assert.Single((await PollAsync()).GetProperty("private").EnumerateArray());
+        var joined = await RequestAsync(other, revision: revision, seenAs: me);
+        Assert.Empty(joined.GetProperty("entries").EnumerateArray());
+        await RequestAsync(other, "send", id: room, request: Guid.NewGuid(), data: new { text = "a" });
+        var sent = await PollAsync();
+        Assert.Equal(1, sent.GetProperty("unread").GetInt32());
+        revision = sent.GetProperty("revision").GetGuid();
+        Assert.True((await PollAsync()).GetProperty("unchanged").GetBoolean());
+        using var tab = world.Client(ada, on: second);
+        await RequestAsync(tab, "mark", id: room, through: 1);
+        var marked = await PollAsync();
+        Assert.Equal(0, marked.GetProperty("unread").GetInt32());
+        revision = marked.GetProperty("revision").GetGuid();
+        await RequestAsync(other, "end", id: room);
+        var ended = await PollAsync();
+        Assert.Empty(ended.GetProperty("entries").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, ended.GetProperty("id").ValueKind);
+        var data = world.First.Services.GetRequiredService<ContactData>();
+        await data.EraseAsync(AuditEntry.ForCommand("main", null, "contact.erase"), ada, _ => { }, Token);
+        await PollAsync(expected: 409);
+    }
+
+    [Fact]
     public async Task Private_conversations_have_no_public_hint_or_contact_id_and_marks_and_end_reach_the_other_instance()
     {
         await using var world = await StartAsync();
@@ -46,6 +132,11 @@ public sealed class ConversationTests(PostgresFixture postgres)
         foreach (var contact in new[] { ada, ben, cam }) Assert.DoesNotContain(contact.ToString(), answer.GetRawText(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal("private", answer.GetProperty("entries")[0].GetProperty("data").GetProperty("text").GetString());
         Assert.Equal(1, answer.GetProperty("unread").GetInt32());
+        var revision = answer.GetProperty("revision").GetGuid();
+        Assert.True((await RequestAsync(tab, viewers: pair, revision: revision, seenAs: right)).GetProperty("unchanged").GetBoolean());
+        var stranger = await RequestAsync(third, viewers: pair, revision: revision, seenAs: right);
+        Assert.Empty(stranger.GetProperty("entries").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, stranger.GetProperty("id").ValueKind);
         Assert.Equal(1, (await RequestAsync(tab)).GetProperty("private").GetArrayLength());
         await RequestAsync(other, "mark", pair, room, through: 1);
         Assert.Equal(0, (await RequestAsync(tab, viewers: pair)).GetProperty("unread").GetInt32());
@@ -221,9 +312,9 @@ public sealed class ConversationTests(PostgresFixture postgres)
 
     private static async Task<JsonElement> RequestAsync(
         HttpClient client, string action = "read", Guid[]? viewers = null, Guid? id = null, Guid? request = null, object? data = null, long? through = null,
-        string scope = "order", string key = "a", int expected = 200, string site = "customers")
+        string scope = "order", string key = "a", int expected = 200, string site = "customers", Guid? revision = null, Guid? seenAs = null)
     {
-        using var response = await client.PostAsJsonAsync($"/v1/{site}/conversation", new { scope, key, action, viewers, id, request, data, through }, Token);
+        using var response = await client.PostAsJsonAsync($"/v1/{site}/conversation", new { scope, key, action, viewers, id, request, data, through, revision, seenAs }, Token);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(Token);
         Assert.True((int)response.StatusCode == expected, $"{response.StatusCode} for {action}, wanted {expected}: {body}");
         return body;

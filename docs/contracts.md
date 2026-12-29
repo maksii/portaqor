@@ -2467,15 +2467,22 @@ includes automatic reads. The server answers `429 limited` with `Retry-After` wh
 
 | Action | Other fields and effect |
 | --- | --- |
-| `read` | Read without creating a conversation |
+| `read` | Read without creating a conversation. Optionally send the previous `revision` and your previous `me` as `seenAs` together |
 | `open` | Get or reserve a conversation ID before sending. At creation every selected viewer must be present. Each viewer can start up to 50 simultaneous private conversations on this key |
 | `send` | `id`, a new UUID in `request` and the registered value in `data`. Reusing a request UUID for the same sender and conversation adds nothing |
 | `mark` | `id` and the last sequence seen in `through`. An earlier mark cannot undo a later one |
 | `end` | `id`. Delete messages, marks and request IDs for all participants |
 
 Every success returns the current `id` or null, your reference in `me`, the current `viewers`, up to
-100 private groups that include you in `private`, `unread` and `entries`. Each entry has `sequence`,
-`from` (the sender's viewer reference) and `data`. A stale conversation ID or missing presence lease
+100 private groups that include you in `private` and an opaque `revision` when available. A full
+answer also has `unread` and `entries`. Each entry has `sequence`, `from` (the sender's viewer
+reference) and `data`.
+
+A conditional read with a matching `revision` and `seenAs` can return `unchanged: true` in place
+of `entries` and `unread`. Reuse those two fields only for the same `me`, `id` and `revision`.
+Always refresh `viewers` and `private`. The client does this in memory and shares overlapping
+reads on the same handle until the next write. Every read checks access and presence.
+A stale conversation ID or missing presence lease
 gives `conflict`. A refused contact or scope gives `denied`. See [the browser example](guides/presence.md#talk-on-a-record).
 
 ### Details of presence

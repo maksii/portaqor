@@ -5,7 +5,15 @@ import { hasPage } from './page.ts';
 import { orAborted, sleep, times } from './time.ts';
 import type { Conversation, Scope } from './types.ts';
 
-type Snapshot<T> = Pick<Conversation<T>, 'entries' | 'unread' | 'me' | 'viewers' | 'private'> & { id: string | null };
+type Snapshot<T> = Pick<Conversation<T>, 'entries' | 'unread' | 'me' | 'viewers' | 'private'> & { id: string | null; revision?: string | null; unchanged?: boolean };
+
+function sameViewers(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((viewer, i) => viewer === b[i]);
+}
+
+function sameGroups(a: readonly (readonly string[])[], b: readonly (readonly string[])[]): boolean {
+  return a.length === b.length && a.every((group, i) => sameViewers(group, b[i]!));
+}
 
 /** @internal A handle belongs to its view. Opening a handle never creates server state. */
 export function conversation<T>(
@@ -21,11 +29,13 @@ export function conversation<T>(
   const signal = AbortSignal.any([parent, controller.signal]);
   let current: Snapshot<T> | undefined;
   let tail = opened;
+  let reading: Promise<void> | undefined;
   let sending: { id: string | null } | undefined;
   signal.addEventListener('abort', () => { current = undefined; }, { once: true });
 
   // One snapshot at a time, including replies to writes. A slow read can never undo a later end or mark.
   function run(work: () => Promise<void>): Promise<void> {
+    reading = undefined; // A write separates two reads, even while the first one is still waiting.
     const next = orAborted(tail, signal).then(() => {
       signal.throwIfAborted();
       if (suspended()) throw new PortaqorError('idle', 'The view is paused.');
@@ -40,23 +50,42 @@ export function conversation<T>(
     try {
       next = await client.conversation({ ...address, action, ...fields }, signal, automatic) as Snapshot<T>;
       signal.throwIfAborted();
+      if (next.unchanged) {
+        if (action !== 'read' || !current?.revision || !current.id || current.id !== next.id
+          || next.me !== current.me || next.revision !== current.revision) {
+          current = undefined;
+          throw new PortaqorError('failed', 'Invalid conversation revision.');
+        }
+        next = { ...next, entries: current.entries, unread: current.unread };
+      }
       if (typeof next.me !== 'string' || (next.id !== null && typeof next.id !== 'string') || (action === 'open' && !next.id)
-        || !Array.isArray(next.entries) || !Array.isArray(next.viewers) || !Array.isArray(next.private) || !Number.isSafeInteger(next.unread)) {
+        || !Array.isArray(next.entries) || !Array.isArray(next.viewers) || !Array.isArray(next.private)
+        || !next.private.every(Array.isArray) || !Number.isSafeInteger(next.unread)) {
         throw new PortaqorError('failed', 'Invalid conversation.');
       }
     } catch (error) {
+      // A rolling upgrade can route this read to an older host that rejects unknown fields.
+      if (action === 'read' && fields && codeOf(error) === 'invalid' && !signal.aborted) return ask('read', undefined, automatic);
       if (['denied', 'conflict', 'sign_in'].includes(codeOf(error) ?? '')) current = undefined;
       throw error;
     }
     // Entries are immutable. Compare sequence numbers instead of serializing all the message text on every read.
-    const tell = changed && (!current || current.id !== next.id || current.unread !== next.unread
+    const tell = changed && (!current || current.me !== next.me || current.id !== next.id || current.unread !== next.unread
       || current.entries.at(-1)?.sequence !== next.entries.at(-1)?.sequence || current.entries.length !== next.entries.length
-      || JSON.stringify(current.viewers) !== JSON.stringify(next.viewers) || JSON.stringify(current.private) !== JSON.stringify(next.private));
+      || !sameViewers(current.viewers, next.viewers) || !sameGroups(current.private, next.private));
     current = next;
     if (tell) {
       try { observe(changed(chat), onError, signal); }
       catch (error) { report(error); }
     }
+  }
+
+  function read(automatic = false): Promise<void> {
+    if (reading) return reading;
+    const pending = run(() => ask('read', current?.revision ? { revision: current.revision, seenAs: current.me } : undefined, automatic))
+      .finally(() => { if (reading === pending) reading = undefined; });
+    reading = pending;
+    return pending;
   }
 
   const chat: Conversation<T> = {
@@ -65,7 +94,7 @@ export function conversation<T>(
     get private() { return current?.private ?? []; },
     get entries() { return current?.entries ?? []; },
     get unread() { return current?.unread ?? 0; },
-    read: () => run(() => ask('read')),
+    read: () => read(),
     send(data, request = crypto.randomUUID()) {
       const target = { id: current?.id ?? null };
       sending = target;
@@ -97,7 +126,7 @@ export function conversation<T>(
   async function watch(): Promise<void> {
     while (!signal.aborted) {
       if (!suspended() && (!hasPage() || document.visibilityState === 'visible')) {
-        try { await run(() => ask('read', undefined, true)); }
+        try { await read(true); }
         catch (error) {
           if (signal.aborted) return;
           if (codeOf(error) !== 'idle') observe((onError ?? report)(error));
