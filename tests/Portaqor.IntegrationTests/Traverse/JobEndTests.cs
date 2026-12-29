@@ -212,6 +212,36 @@ public sealed class JobEndTests(PostgresFixture postgres)
         Assert.Null(await lab.StateAsync(id));
     }
 
+    [Theory]
+    [InlineData(FailureDisclosure.CodeOnly, true, "-", "job.ended failed failed export")]
+    [InlineData(FailureDisclosure.ReasonOnly, true, "old_reason", "job.ended failed failed old_reason export")]
+    [InlineData(FailureDisclosure.Full, false, "old_reason", "job.ended failed failed export")]
+    public async Task A_stricter_policy_also_covers_reasons_stored_by_an_older_worker(FailureDisclosure policy, bool includeReason, string reason, string notice)
+    {
+        await using var lab = await CreateAsync();
+        var id = await lab.Add().StartJobAsync("export", new Note("fails"), Ada);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET attempt = 1, state = 'failed', finished_at = now(), error_code = 'failed' WHERE id = $1", id);
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.job_timeline (job_id, attempt, kind, detail)
+            VALUES ($1, 1, 'failed', '{"failure":{"reason":"old_reason"}}')
+            """, id);
+        await lab.StartAsync(new JobInstanceOptions
+        {
+            Register = p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn())
+                .FailureDisclosure(policy)
+                .NotifyStarter(new JobNoticeOptions { IncludeReason = includeReason })
+                .OnEnded((context, _, _) =>
+                {
+                    _seen.Enqueue(context.Reason ?? "-");
+                    return Task.CompletedTask;
+                })
+                .Handle((_, _, _) => Task.FromResult(new Answer(""))),
+        });
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        Assert.Equal([notice], await NoticesAsync(lab));
+        Assert.Equal([reason], _seen);
+    }
+
     [Fact]
     public async Task A_retry_cannot_change_what_the_hook_or_the_notice_saw()
     {
