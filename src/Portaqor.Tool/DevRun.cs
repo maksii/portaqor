@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Portaqor.Testing;
 
@@ -118,7 +120,7 @@ internal static class DevRun
     private static async Task<string> BuildAsync(DevOptions options, CancellationToken cancellationToken)
     {
         // Without an explicit target, -getProperty only evaluates the project. Its output can be missing or stale.
-        var start = new ProcessStartInfo("dotnet", ["build", options.Project, "-c", options.Configuration, "--nologo", "-v", "q", "-target:Build", "-getProperty:TargetPath", "-getProperty:OutputType"])
+        var start = new ProcessStartInfo(Child.Command("dotnet"), ["build", options.Project, "-c", options.Configuration, "--nologo", "-v", "q", "-target:Build", "-getProperty:TargetPath", "-getProperty:OutputType"])
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, WorkingDirectory = Path.GetDirectoryName(options.Project)!,
         };
@@ -150,13 +152,25 @@ internal static class DevRun
             : throw new DevException($"{options.Project} is no application. Name it with --project.");
     }
 
+    internal static HttpClientHandler PortalHandler(bool verifyPortalTls)
+    {
+        var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
+        if (!verifyPortalTls) handler.ServerCertificateCustomValidationCallback = CheckPortal;
+        return handler;
+    }
+
+    // The local simulator may generate its own certificate. Only root trust may be missing.
+    private static bool CheckPortal(HttpRequestMessage request, X509Certificate2? certificate, X509Chain? chain, SslPolicyErrors errors) =>
+        request.RequestUri is { IsLoopback: true } && certificate is not null &&
+        (errors == SslPolicyErrors.None ||
+            errors == SslPolicyErrors.RemoteCertificateChainErrors &&
+            chain is { ChainElements.Count: 1, ChainStatus: [{ Status: X509ChainStatusFlags.UntrustedRoot }] } &&
+            certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData));
+
     /// <summary>Takes the public key from each portal as soon as it answers, and writes it where the application reads it.</summary>
     private static async Task<IReadOnlyList<string>> ReadKeysAsync(DevOptions options, string folder, Task<int> simulatorEnded, CancellationToken cancellationToken)
     {
-        // A certificate of the simulator is made on this computer, and Portals are only on this computer.
-        using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
-        if (!options.VerifyPortalTls) handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+        using var http = new HttpClient(PortalHandler(options.VerifyPortalTls)) { Timeout = TimeSpan.FromSeconds(10) };
         var files = new List<string>();
         foreach (var portal in options.Portals)
         {
@@ -217,7 +231,8 @@ internal static class DevRun
     private static async Task SimulatorGoneAsync(DevOptions options, CancellationToken cancellationToken)
     {
         if (options.SimulatorGrace == 0) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-        for (var refused = 0; refused < options.SimulatorGrace; await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken))
+        var refused = 0;
+        while (refused < options.SimulatorGrace)
         {
             try
             {
@@ -229,6 +244,7 @@ internal static class DevRun
             {
                 refused++;
             }
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
         }
     }
 

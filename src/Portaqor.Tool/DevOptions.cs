@@ -3,7 +3,7 @@ using System.Globalization;
 namespace Portaqor.Tool;
 
 /// <summary>Something that the developer can put right. The message says how.</summary>
-internal sealed class DevException(string message) : Exception(message);
+public sealed class DevException(string message) : Exception(message);
 
 /// <param name="Name">The name of the site or environment in the settings. Null: the short form with only one.</param>
 /// <param name="Url">Its address in the simulator.</param>
@@ -59,12 +59,13 @@ internal sealed record DevOptions
         string? project = null, port = null, postgres = null, configuration = null;
         var (timeout, grace, verify) = (120, 3, false);
         string[] simulator = [];
-        for (var i = 0; i < args.Length; i++)
+        var i = 0;
+        while (i < args.Length)
         {
-            var name = args[i];
+            var name = args[i++];
             if (name == "--")
             {
-                simulator = args[(i + 1)..];
+                simulator = args[i..];
                 if (simulator.Length == 0) throw new DevException("Name the command of the simulator after --.");
                 break;
             }
@@ -74,10 +75,8 @@ internal sealed record DevOptions
                 verify = true;
                 continue;
             }
-            if (name is not ("--project" or "--portal" or "--dataverse" or "--set" or "--port" or "--postgres" or "--configuration" or "--startup-timeout" or "--simulator-grace"))
-                throw new DevException($"'{name}' is no option. See dotnet portaqor dev --help.");
-            if (i + 1 == args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) throw new DevException($"{name} needs a value.");
-            var value = args[++i];
+            var value = Value(name, args, i);
+            i++;
             switch (name)
             {
                 case "--project": project = value; break;
@@ -88,16 +87,11 @@ internal sealed record DevOptions
                 case "--configuration": configuration = value; break;
                 case "--startup-timeout": timeout = Seconds(name, value, 1); break;
                 case "--simulator-grace": grace = Seconds(name, value, 0); break;
-                default:
-                    if (value.Split('=', 2) is not [{ Length: > 0 } key, var text]) throw new DevException($"--set needs <key>=<value>, not '{value}'.");
-                    settings[key] = text;
-                    break;
+                default: AddSetting(settings, value); break;
             }
         }
 
-        port ??= variable("PORT");
-        var number = 8100;
-        if (port is not null && (!int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out number) || number is 0 or > 65535)) throw new DevException($"'{port}' is no port.");
+        var number = PortNumber(port ?? variable("PORT"));
         var options = new DevOptions
         {
             Project = FindProject(project ?? "."),
@@ -116,6 +110,28 @@ internal sealed record DevOptions
         return options;
     }
 
+    private static string Value(string name, string[] args, int i)
+    {
+        if (name is not ("--project" or "--portal" or "--dataverse" or "--set" or "--port" or "--postgres" or "--configuration" or "--startup-timeout" or "--simulator-grace"))
+            throw new DevException($"'{name}' is no option. See dotnet portaqor dev --help.");
+        if (i == args.Length || args[i].StartsWith("--", StringComparison.Ordinal)) throw new DevException($"{name} needs a value.");
+        return args[i];
+    }
+
+    private static void AddSetting(Dictionary<string, string> settings, string value)
+    {
+        if (value.Split('=', 2) is not [{ Length: > 0 } key, var text]) throw new DevException("--set needs <key>=<value>.");
+        settings[key] = text;
+    }
+
+    private static int PortNumber(string? port)
+    {
+        if (port is null) return 8100;
+        if (!int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number is 0 or > 65535)
+            throw new DevException($"'{port}' is no port.");
+        return number;
+    }
+
     private static int Seconds(string name, string value, int minimum) =>
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds >= minimum && seconds <= uint.MaxValue / 1000
             ? seconds : throw new DevException($"{name} needs a whole number of seconds from {minimum} to {uint.MaxValue / 1000}.");
@@ -128,11 +144,7 @@ internal sealed record DevOptions
         if (values.Count == 0) values = known is null ? throw new DevException($"Name the address of the simulator with {option}.") : [known];
         var found = values.ConvertAll(value =>
         {
-            // An address can contain an equals sign, but a name comes before the first colon.
-            var end = value.IndexOf('=', StringComparison.Ordinal);
-            var (name, address) = end > 0 && !value.AsSpan(0, end).Contains(':') ? (value[..end], value[(end + 1)..])
-                : value.Contains("://", StringComparison.Ordinal) ? (null, value)
-                : (value, known ?? throw new DevException($"{option} {value} has no address. Write {option} {value}=http://127.0.0.1:8101, for example."));
+            var (name, address) = NamedAddress(option, value, known);
             if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") || url.AbsolutePath != "/" ||
                 url.UserInfo.Length != 0 || url.Query.Length != 0 || url.Fragment.Length != 0)
                 throw new DevException($"{option}: Use only an origin, for example http://127.0.0.1:8101.");
@@ -141,6 +153,15 @@ internal sealed record DevOptions
         });
         if (found.Count > 1 && found.Exists(entry => entry.Name is null)) throw new DevException($"With more than one {option}, each needs its name: {option} <name>=<url>.");
         return found.DistinctBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).Count() == found.Count ? found : throw new DevException($"{option} names one twice.");
+    }
+
+    private static (string? Name, string Address) NamedAddress(string option, string value, string? known)
+    {
+        // An address can contain an equals sign, but a name comes before the first colon.
+        var end = value.IndexOf('=', StringComparison.Ordinal);
+        if (end > 0 && !value.AsSpan(0, end).Contains(':')) return (value[..end], value[(end + 1)..]);
+        if (value.Contains("://", StringComparison.Ordinal)) return (null, value);
+        return (value, known ?? throw new DevException($"{option} {value} has no address. Write {option} {value}=http://127.0.0.1:8101, for example."));
     }
 
     private static string FindProject(string path)

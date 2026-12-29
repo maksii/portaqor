@@ -26,10 +26,25 @@ internal sealed class Child : IAsyncDisposable
     /// <summary>The exit code, when it has ended.</summary>
     public Task<int> Ended => field ??= WaitAsync();
 
+    /// <summary>Only search absolute PATH entries. A relative path must be given explicitly.</summary>
+    internal static string Command(string program)
+    {
+        if (Path.GetFileName(program) != program) return Path.GetFullPath(program);
+        var file = OperatingSystem.IsWindows() && !Path.HasExtension(program) ? program + ".exe" : program;
+        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+        {
+            if (!Path.IsPathFullyQualified(directory)) continue;
+            var path = Path.Combine(directory, file);
+            if (File.Exists(path)) return path;
+        }
+        throw new DevException($"'{program}' cannot be found in PATH.");
+    }
+
     /// <summary>Its output goes to the terminal of the developer.</summary>
     public static Child Start(string program, IEnumerable<string> arguments, string folder, IReadOnlyDictionary<string, string>? variables = null)
     {
-        var start = OperatingSystem.IsWindows() ? new ProcessStartInfo(program, arguments) : new ProcessStartInfo("sh", ["-c", Supervise, "sh", program, .. arguments]);
+        var command = Command(program);
+        var start = OperatingSystem.IsWindows() ? new ProcessStartInfo(command, arguments) : new ProcessStartInfo("/bin/sh", ["-c", Supervise, "sh", command, .. arguments]);
         start.WorkingDirectory = folder;
         start.RedirectStandardInput = true;
         foreach (var (name, value) in variables ?? new Dictionary<string, string>()) start.Environment[name] = value;
