@@ -194,7 +194,10 @@ public sealed class PresenceTests(PostgresFixture postgres)
             [Question.AboutContact] = new(ScopeAnswer.Allowed, "contact"),
             [Question.AboutScope(scope, "a")] = new(ScopeAnswer.Allowed, "scope"),
         };
-        await LiveStreams.WaitForPublicationAsync(streams.PollPresence(world.Call(viewer), granted, earlier, null), Token);
+        var ignored = streams.PollPresence(world.Call(viewer), granted, earlier, null);
+        Assert.NotNull(ignored);
+        Assert.True(ignored.IsCompletedSuccessfully);
+        await LiveStreams.WaitForPublicationAsync(ignored, Token);
         Assert.Equal(0, await presence.CountAsync("form", "a", Token));
     }
 

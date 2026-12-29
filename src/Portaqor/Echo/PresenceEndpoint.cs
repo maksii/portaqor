@@ -108,7 +108,7 @@ internal sealed class PresenceEndpoint(
 
     private static readonly PageRoute Route = new(CallKind.Stream, "presence");
 
-    public void Map(IEndpointRouteBuilder endpoints) => endpoints.MapPost("/v1/{site}/presence", RunAsync);
+    public void Map(IEndpointRouteBuilder endpoints) => endpoints.MapGroup("/v1/{site}").MapPost("/presence", RunAsync);
 
     // PageEdge resolves and validates the site from the request's route values.
     private Task RunAsync(HttpContext http) => edge.RunAsync(http, Route, AnswerAsync);
