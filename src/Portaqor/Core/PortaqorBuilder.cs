@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Azure.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Portaqor.Definitions;
@@ -72,22 +73,29 @@ public sealed class PortaqorBuilder
     /// Required, once. Supplies tokens for Dataverse, for example from a managed identity or a certificate. Portaqor caches
     /// each token until shortly before it expires.
     /// </summary>
-    /// <example>
-    /// With any <c>TokenCredential</c> of Azure:
-    /// <code>
-    /// p.DataverseToken(async (request, cancel) =>
-    /// {
-    ///     var token = await credential.GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
-    ///     return new(token.Token, token.ExpiresOn);
-    /// });
-    /// </code>
-    /// </example>
     public PortaqorBuilder DataverseToken(
         Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
     {
         ArgumentNullException.ThrowIfNull(getToken);
         TokenSources.Add(getToken);
         return this;
+    }
+
+    /// <summary>
+    /// Supplies Dataverse tokens from Azure credentials. Each request uses the scope of its environment.
+    /// Portaqor caches the token for each environment and purpose until shortly before expiry.
+    /// </summary>
+    /// <param name="pages">Credential for page requests and startup checks.</param>
+    /// <param name="jobs">Credential for jobs. Omit it to use the same credential for both purposes.</param>
+    public PortaqorBuilder DataverseToken(TokenCredential pages, TokenCredential? jobs = null)
+    {
+        ArgumentNullException.ThrowIfNull(pages);
+        return DataverseToken(async (request, cancel) =>
+        {
+            var credential = request.Purpose == DataversePurpose.Jobs ? jobs ?? pages : pages;
+            var token = await credential.GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
+            return new DataverseToken(token.Token, token.ExpiresOn);
+        });
     }
 
     /// <summary>
