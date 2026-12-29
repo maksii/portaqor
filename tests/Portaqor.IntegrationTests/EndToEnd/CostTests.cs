@@ -19,6 +19,7 @@ public sealed class CostTests(PostgresFixture postgres)
     public async Task Each_kind_of_work_needs_exactly_these_requests()
     {
         await using var world = await StartAsync(postgres);
+        await Product.WaitForChangeListenerAsync(world.First);
         using var spans = new Spans();
         world.Erp.On("GET", "/prices/SO-1001", _ => new JsonObject { ["amount"] = 1 });
         var tag = world.Dataverse.Add("smp_tag", new { smp_name = "Urgent" });

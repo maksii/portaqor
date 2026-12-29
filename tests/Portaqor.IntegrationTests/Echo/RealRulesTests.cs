@@ -104,6 +104,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
             p.Scope("fresh").WithoutRecord("test").Allow(Rule.SignedIn()).MaxDecisionAge(TimeSpan.Zero);
             p.Message<Visit>("visit", LiveDelivery.OneActiveTab, "normal", "fresh");
         }, new ProductOptions { Prepare = site => Prepare(site, TimeProvider.System) });
+        await Product.WaitForChangeListenerAsync(product);
         var live = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers").Live;
         await live.SendAsync("fresh", "a", new LiveAudience(roles: ["Agent"]), new Visit(_case), Token);
         var subscriptions = new[] { new { type = "visit", scope = "normal", key = "a" }, new { type = "visit", scope = "fresh", key = "a" } };
@@ -126,6 +127,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
             p.Scope("fresh").WithoutRecord("test").Allow(Rule.Custom<DuringScopeCheck>()).MaxDecisionAge(TimeSpan.Zero);
             p.State<Presence>("note", "fresh", TimeSpan.FromMinutes(5), durable);
         }, new ProductOptions { Prepare = site => Prepare(site, TimeProvider.System), Services = services => services.AddSingleton(rule) });
+        await Product.WaitForChangeListenerAsync(product);
         var system = EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
         await system.State.SetAsync("note", "a", "one", new Presence("private"), new LiveAudience(roles: ["Agent"]), Token);
         var state = EchoWorld.Call(product, new Originator(OriginatorKind.Contact, _ada), "customers").State;
@@ -242,6 +244,7 @@ public sealed class RealRulesTests(PostgresFixture postgres)
     public async Task While_Dataverse_is_away_events_wait_and_ten_tabs_ask_no_more_than_one()
     {
         await using var product = await StartAsync(_time);
+        await Product.WaitForChangeListenerAsync(product);
         var tabs = new List<PageStream>();
         for (var tab = 0; tab < 10; tab++) tabs.Add(await OpenAsync(product, _ada, _case));
         foreach (var tab in tabs) await tab.UntilAsync("ready");

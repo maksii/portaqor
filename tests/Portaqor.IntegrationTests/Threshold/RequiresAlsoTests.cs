@@ -1,5 +1,7 @@
 using System.Net;
+using Microsoft.Extensions.DependencyInjection;
 using Portaqor.IntegrationTests.PageCalls;
+using Portaqor.Storage;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Threshold;
@@ -54,22 +56,25 @@ public sealed class RequiresAlsoTests(PostgresFixture postgres)
         site.Website.Assign(Ben, reader);
     }
 
+    private static void RegisterTyping(PortaqorBuilder p, Func<int> next)
+    {
+        p.ServerState<Found>("typing", TimeSpan.FromMinutes(1));
+        p.Operation<CaseInput, Found>("case.typing").OnRecord("smp_case", input => input.CaseId, Privilege.Read | Privilege.Write)
+            .SharesRecordCheck().MaxDecisionAge(TimeSpan.FromMinutes(1)).Allow(Rule.Baseline()).Handle(async (context, _, token) =>
+            {
+                var value = new Found(next());
+                await context.State.SetAsync("typing", context.Record.Id.ToString("D"), "current", value, token);
+                return value;
+            });
+    }
+
     [Fact]
     public async Task Typing_changes_state_ten_times_with_one_record_check_and_keeps_request_keys()
     {
         var calls = 0;
-        await using var product = await Product.StartAsync(postgres, p =>
-        {
-            p.ServerState<Found>("typing", TimeSpan.FromMinutes(1));
-            p.Operation<CaseInput, Found>("case.typing").OnRecord("smp_case", input => input.CaseId, Privilege.Read | Privilege.Write)
-                .SharesRecordCheck().MaxDecisionAge(TimeSpan.FromMinutes(1)).Allow(Rule.Baseline()).Handle(async (context, _, token) =>
-                {
-                    var value = new Found(Interlocked.Increment(ref calls));
-                    await context.State.SetAsync("typing", context.Record.Id.ToString("D"), "current", value, token);
-                    return value;
-                });
-        }, new ProductOptions { Prepare = Prepare });
+        await using var product = await Product.StartAsync(postgres, p => RegisterTyping(p, () => Interlocked.Increment(ref calls)), new ProductOptions { Prepare = Prepare });
         await Echo.EchoWorld.IsReadingAsync(product);
+        await Product.WaitForChangeListenerAsync(product);
         product.Dataverse.Requests.Clear();
         var page = new PageCall(product.Url, product.Site.Name, product.Site.Portal.Url, product.Site.Portal.Token(Ada), "operations/case.typing", new CaseInput(OfAda));
         var repeat = page with { Key = PageCall.NewKey() };
@@ -85,6 +90,53 @@ public sealed class RequiresAlsoTests(PostgresFixture postgres)
         Assert.Single(product.Dataverse.Requests.For("smp_case"));
         var system = Echo.EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
         Assert.Equal(10, Assert.Single(await system.State.GetAsync<Found>("typing", OfAda.ToString("D"), Token)).Value.Count);
+    }
+
+    [Theory]
+    [InlineData("case.typing")]
+    [InlineData("case.options")]
+    public async Task Connecting_discards_a_pending_record_check_and_reconnecting_revokes_a_warm_grant(string operation)
+    {
+        var calls = 0;
+        await using var product = await Product.StartAsync(postgres, p =>
+        {
+            Register(p);
+            RegisterTyping(p, () => Interlocked.Increment(ref calls));
+        }, new ProductOptions { Prepare = Prepare, Without = [typeof(ChangeListener)] });
+        await Echo.EchoWorld.IsReadingAsync(product);
+        product.Dataverse.Requests.Clear();
+        var page = new PageCall(product.Url, product.Site.Name, product.Site.Portal.Url, product.Site.Portal.Token(Ada), $"operations/{operation}", new CaseInput(OfAda));
+        var signal = product.Services.GetRequiredService<ChangeSignal>();
+
+        // The listener may first connect while the record check is already in flight.
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        product.Dataverse.Faults.Add(Fault.Until(release.Task), request => request.Table == "smp_case" && sent.TrySetResult(), 1);
+        var pending = page.SendAsync();
+        try
+        {
+            await sent.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            signal.SetConnected(true);
+            await Product.WaitForChangeListenerAsync(product);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Assert.Equal(200, (await pending).Status);
+        Assert.Equal(2, product.Dataverse.Requests.For("smp_case").Count);
+        Assert.Equal(200, (await page.SendAsync()).Status);
+        Assert.Equal(2, product.Dataverse.Requests.For("smp_case").Count);
+
+        // A change during a disconnect has no hint. The next connection must revoke the earlier answer.
+        signal.SetConnected(false);
+        product.Dataverse.Update("smp_case", OfAda, new { smp_contactid = Ben });
+        signal.SetConnected(true);
+        await Product.WaitForChangeListenerAsync(product);
+        Assert.Equal("403 denied", (await page.SendAsync()).Outcome);
+        Assert.Equal(3, product.Dataverse.Requests.For("smp_case").Count);
+        if (operation == "case.typing") Assert.Equal(2, calls);
     }
 
     [Fact]

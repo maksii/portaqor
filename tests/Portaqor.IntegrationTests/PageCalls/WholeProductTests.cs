@@ -18,6 +18,7 @@ public sealed class WholeProductTests(PostgresFixture postgres)
     public async Task A_role_that_was_removed_stops_the_repetition_of_an_old_call()
     {
         await using var product = await _cases.StartAsync(postgres, new() { ["Portaqor:Decisions:MaxAge"] = "00:00:01" });
+        await Product.WaitForChangeListenerAsync(product);
         var key = PageWorld.NewKey();
         var input = new Note(Case, "done");
         Assert.Equal("200", (await RunAsync(product.Site, product.Url, input, key)).Outcome);
@@ -46,6 +47,7 @@ public sealed class WholeProductTests(PostgresFixture postgres)
         shop.Website.Unassign(Ada, _cases.Role);
         await using var product = await Product.StartAsync(
             postgres, Registrations.Add, new ProductOptions { Sites = [customers, shop], Settings = new Dictionary<string, string?> { ["Portaqor:Limits:PerMinute"] = "5", ["Portaqor:Decisions:MaxAge"] = "00:00:01" } });
+        await Product.WaitForChangeListenerAsync(product);
         var key = PageWorld.NewKey();
         var input = new Note(Case, "done");
 
