@@ -1,13 +1,12 @@
 // Run the SonarJS bridge locally with the same public plugin as the server.
 // No SonarQube account, project key or upload. Run from the repository root.
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { addedIssues, fileType, included, profileRules, projectContext } from './sonar-js/changes.mjs';
-import { tool, extractZip } from './sonar-js/tools.mjs';
+import { analyzerArchive, extractZip, tool } from './sonar-js/tools.mjs';
 
 const version = '14.0.0.46108';
 const digest = '7b22c36730ea1938557c01c1b64ded684808c896f6baba05b0d4725a75dfd1b7';
@@ -31,24 +30,14 @@ function changes(base, head) {
   return { before, after };
 }
 
-async function plugin() {
+function plugin(folder) {
   const name = `sonar-javascript-plugin-${version}.jar`;
-  const jar = join(cache, name);
-  let bytes;
-  if (existsSync(jar)) bytes = readFileSync(jar);
-  else {
-    const url = `https://repo.maven.apache.org/maven2/org/sonarsource/javascript/sonar-javascript-plugin/${version}/${name}`;
-    const download = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-    if (!download.ok) throw new Error('Cannot download SonarJS. HTTP ' + download.status);
-    bytes = new Uint8Array(await download.arrayBuffer());
-  }
-  if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('SonarJS checksum mismatch. Delete ' + jar);
-  if (!existsSync(jar)) writeFileSync(jar, bytes);
-  return jar;
+  const url = `https://repo.maven.apache.org/maven2/org/sonarsource/javascript/sonar-javascript-plugin/${version}/${name}`;
+  return analyzerArchive(folder, name, digest, url);
 }
 
-async function prepare(folder) {
-  const jar = await plugin();
+function prepare(folder) {
+  const jar = plugin(folder);
   const rules = 'org/sonar/l10n/javascript/rules/javascript';
   const proto = 'grpc/src/proto/analyze-project.proto';
   extractZip(jar, folder, 'sonarjs-1.0.0.tgz', proto, rules + '/*.json');
@@ -118,7 +107,7 @@ async function analyze(client, rules, files) {
 }
 
 async function scan(folder, { before, after }) {
-  const { grpc, AnalyzeProjectService, rules } = await prepare(folder);
+  const { grpc, AnalyzeProjectService, rules } = prepare(folder);
   const child = spawn(process.execPath, [join(folder, 'package/bin/server.cjs'), '0', '127.0.0.1'], {
     stdio: ['ignore', 'pipe', 'inherit'], timeout: 270_000,
   });

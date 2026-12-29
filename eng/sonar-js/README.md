@@ -4,9 +4,9 @@ From the repository root, install the client's locked dependencies with `npm ci 
 Run `node eng/sonar-js.mjs "$(git merge-base HEAD origin/main)"`. Supply a second commit to replay a different revision.
 The check reads source blobs from Git on both sides. TypeScript configuration and dependencies come from the current checkout.
 
-The launcher uses Node with its bundled npm, Git, and the system tar. Linux also needs unzip. The push check passes the absolute Git path
+The launcher uses Node with its bundled npm, Git, curl and the system tar. Linux also needs unzip. The push check passes the absolute Git path
 through `PORTAQOR_GIT` for installations outside the standard location. The first run downloads the public [SonarJS plugin](https://repo.maven.apache.org/maven2/org/sonarsource/javascript/sonar-javascript-plugin/).
-The launcher checks the cached jar's SHA-256 on every run. It installs the locked gRPC tools in a disposable directory with npm scripts disabled,
+The launcher checks the SHA-256 of a private copy before extraction on every run. Only a verified download can fill the cache. It installs the locked gRPC tools in a disposable directory with npm scripts disabled,
 then starts the plugin's own Node bridge on loopback. Nothing is submitted to SonarQube. The bridge and its protocol come from the same
 plugin version. When the version in the server job changes, update the version and checksum together and replay a known failing change.
 

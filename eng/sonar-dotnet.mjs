@@ -2,11 +2,10 @@
 // This is a local Roslyn check. The private server profile, coverage, hotspots
 // and duplication still require the hosted scanner.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractZip, tool } from './sonar-js/tools.mjs';
+import { analyzerArchive, extractZip, tool } from './sonar-js/tools.mjs';
 
 const version = '10.35.0.4138';
 const digest = '253e3678f5b33849f6727e7570c0c43bc8603e327df5b0e28967a19b1de3ed04';
@@ -20,19 +19,8 @@ function install(folder) {
     throw new Error('Update the local C# analyzer version, digest and Sonar Way configuration together with the scanner.');
   }
   const name = 'sonaranalyzer.csharp.' + version + '.nupkg';
-  const archive = join(output, name);
-  const cached = existsSync(archive);
-  const download = join(folder, name);
-  if (!cached) {
-    const url = 'https://api.nuget.org/v3-flatcontainer/sonaranalyzer.csharp/' + version + '/' + name;
-    execFileSync(tool('curl'), ['-fsSL', '--retry', '3', '--max-time', '90', '--output', download, url]);
-  }
-  const bytes = readFileSync(cached ? archive : download);
-  if (createHash('sha256').update(bytes).digest('hex') !== digest) {
-    throw new Error('Unexpected SonarAnalyzer.CSharp archive. Check the download and remove ' + archive);
-  }
-  if (!cached) writeFileSync(archive, bytes);
-  extractZip(archive, folder);
+  const url = 'https://api.nuget.org/v3-flatcontainer/sonaranalyzer.csharp/' + version + '/' + name;
+  extractZip(analyzerArchive(folder, name, digest, url), folder);
 }
 
 export function changes(diff) {
