@@ -568,6 +568,46 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_job_can_use_its_own_direct_notice_and_end_work_limits()
+    {
+        var model = TestModel.Valid(p =>
+        {
+            p.Job<None, None>("a").WithoutRecord("r").Allow(Rule.SignedIn()).NotifyStarter().Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Job<None, None>("b").WithoutRecord("r").Allow(Rule.SignedIn())
+                .NotifyStarter(new JobNoticeOptions { MessageName = "b.done", Delivery = LiveDelivery.AllTabs, IncludeRecord = false })
+                .EndLimits(TimeSpan.FromMinutes(2), runningPerSite: 1).Handle((_, _, _) => Task.FromResult(None.Value));
+        });
+        Assert.Equal(LiveDelivery.AllTabs, model.Messages["b.done"].Delivery);
+        Assert.Equal(LiveDelivery.OneActiveTab, model.Messages["job.ended"].Delivery);
+        var notice = model.Jobs["b"].NoticeFor(JobEnd.Denied);
+        Assert.Null(notice!.Create(Guid.NewGuid(), "b", "denied", null, null, new RowReference("smp_case", Guid.NewGuid())).Record);
+        Assert.Equal(TimeSpan.FromMinutes(2), model.Jobs["b"].EndTimeLimit);
+        Assert.Equal(1, model.Jobs["b"].EndAtMost);
+    }
+
+    [Fact]
+    public void Invalid_job_policies_cannot_start_a_worker()
+    {
+        static string Problem(Action<JobBuilder<JobContext, None, None>> configure) => TestModel.OneProblem(p =>
+        {
+            var job = p.Job<None, None>("a").WithoutRecord("r").Allow(Rule.SignedIn());
+            configure(job);
+            job.Handle((_, _, _) => Task.FromResult(None.Value));
+        });
+
+        Assert.Contains("RetryDelays", Problem(job => job.RetryDelays([])), StringComparison.Ordinal);
+        Assert.Contains("RetryDelays", Problem(job => job.RetryDelays([TimeSpan.Zero])), StringComparison.Ordinal);
+        Assert.Contains("RetryDelays", Problem(job => job.RetryDelays([TimeSpan.FromSeconds(1)], double.NaN)), StringComparison.Ordinal);
+        Assert.Contains("EndRetryDelays", Problem(job => job.EndRetryDelays([TimeSpan.FromMinutes(1)])), StringComparison.Ordinal);
+        Assert.Contains("EndAttempts", Problem(job => job.NotifyStarter().EndAttempts(0)), StringComparison.Ordinal);
+        Assert.Contains("EndLimits", Problem(job => job.NotifyStarter().EndLimits(TimeSpan.Zero)), StringComparison.Ordinal);
+        Assert.Contains("NotifyStarter", Problem(job => job.NotifyStarter(new JobNoticeOptions { Outcomes = [] })), StringComparison.Ordinal);
+        Assert.Contains("OnEnded", Problem(job => job.OnEnded([(JobEnd)999], (_, _, _) => Task.CompletedTask)), StringComparison.Ordinal);
+        Assert.Contains("direct", TestModel.OneProblem(p => p.Broadcast<JobEnded>("private").Job<None, None>("a").WithoutRecord("r").Allow(Rule.SignedIn())
+            .NotifyStarter(new JobNoticeOptions { MessageName = "private", Delivery = LiveDelivery.AllTabs }).Handle((_, _, _) => Task.FromResult(None.Value))), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_message_about_the_end_of_a_job_has_one_delivery()
     {
         static Task<None> Nothing(JobContext context, None input, CancellationToken cancellationToken) => Task.FromResult(None.Value);

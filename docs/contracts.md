@@ -954,10 +954,13 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `ShownOn(scope, rule)` | Show the unfinished jobs of a record to the [followers of its scope](guides/jobs.md#show-a-running-job-to-others) who pass this rule, without input or result. Once for each scope |
 | `Input<T>(name, rule)` | An input that the job can wait for. Default rule: `Rule.Owner()` |
 | `Attempts(count)` | Attempts before it fails. Default: 5 |
+| `RetryDelays(delays, jitter)` | Pauses after ordinary failures, each from 100 ms to one day. The last repeats. Jitter ranges from zero to less than one and defaults to 0.2 |
 | `TimeLimit(time)` | For each attempt. Default: one hour |
 | `AtMost(count)` | How many can run at once for one site, over all instances |
 | `OnEnded<THandler>()` or `OnEnded(handler)` | Code that runs [after every end](guides/jobs.md#clean-up-after-the-end) of the job, also when its worker is lost |
-| `NotifyStarter(delivery)` | Send the message `job.ended` to the contact who started it. Default: one active tab |
+| `OnEnded<THandler>(outcomes)` or `OnEnded(outcomes, handler)` | Run the handler only for the selected `JobEnd` values |
+| `NotifyStarter(delivery)` or `NotifyStarter(options)` | Tell the starting contact. Default `job.ended` to one active tab. [Choose outcomes, name, delivery and fields](guides/jobs.md#clean-up-after-the-end) with `JobNoticeOptions` |
+| `EndAttempts(count)`, `EndLimits(timeLimit, runningPerSite)`, `EndRetryDelays(delays, jitter)` | Limits for the notice and hook together. Defaults are ten attempts, ten minutes each, general site limits and the usual retry delays |
 | `DiscardData(after, afterFailure)` | Remove the input, result and messages [soon after the job ends](guides/personal-data.md#data-of-jobs): after 10 minutes, or a day if it failed. `KeepData()` is the exception when the host calls `p.DiscardResults()` |
 | `OneAtATime(key)` | [One unfinished job for each key](#one-job-at-a-time) of its input, such as `input => input.OrderId` |
 | `Exclusive(name, key, whenBusy)` | [Never at the same time](#work-that-must-not-overlap) as other jobs and operations with this name and key |
@@ -1240,7 +1243,7 @@ public sealed record ScanInput([StringLength(200)] string Title);
 | Cannot confirm the work of `StartOnceAsync` | `failed` at once with the code `outcome_unknown` |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once. The page sees the messages of `InvalidField` and `InvalidFields` |
 | Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
-| Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes, then `failed` |
+| Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes by default, then `failed` |
 
 Set `RetryAfter` when the handler knows when another attempt makes sense:
 

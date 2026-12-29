@@ -4,10 +4,12 @@ using Portaqor.Configuration;
 
 namespace Portaqor.Definitions;
 
-/// <summary>Runs consumer code. The input has the type of the registration.</summary>
 /// <summary>From <c>OnEnded</c>, with the input of the ended job.</summary>
 internal delegate Task EndHandler(EndedJobContext context, object input, CancellationToken cancellationToken);
 
+internal sealed record RetrySchedule(TimeSpan[] Delays, double Jitter);
+
+/// <summary>Runs consumer code. The input has the type of the registration.</summary>
 internal delegate Task<object?> CallHandler(PortaqorContext context, object input, CancellationToken cancellationToken);
 
 /// <summary>What operations and jobs have in common. Everything is precompiled; a call uses no reflection.</summary>
@@ -146,10 +148,26 @@ internal sealed class JobDefinition : CallDefinition
     public EndHandler? OnEnded { get; init; }
 
     /// <summary>Whether the trigger <c>job_end</c> queues work for this type.</summary>
-    public bool HasEndWork => OnEnded is not null || NotifiesStarter;
+    public bool HasEndWork => OnEnded is not null || Notice is not null;
 
     /// <summary>From <c>NotifyStarter</c>.</summary>
-    public bool NotifiesStarter { get; init; }
+    public JobNoticeOptions? Notice { get; init; }
+
+    public JobEnd[]? EndOutcomes { get; init; }
+
+    public RetrySchedule? Retry { get; init; }
+
+    public RetrySchedule? EndRetry { get; init; }
+
+    public int? EndAttempts { get; init; }
+
+    public TimeSpan EndTimeLimit { get; init; } = TimeSpan.FromMinutes(10);
+
+    public int? EndAtMost { get; init; }
+
+    public EndHandler? HandlerFor(JobEnd outcome) => EndOutcomes is null || EndOutcomes.Contains(outcome) ? OnEnded : null;
+
+    public JobNoticeOptions? NoticeFor(JobEnd outcome) => Notice?.Outcomes is null || Notice.Outcomes.Contains(outcome) ? Notice : null;
 
     /// <summary>From <c>ShownOn</c>: scopes whose followers see the job, each with <see cref="ScopeDefinition.Shown"/>.</summary>
     public IReadOnlyList<ScopeDefinition> ShownOn { get; init; } = [];

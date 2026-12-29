@@ -164,7 +164,19 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
     public List<(string Scope, Rule Rule)> ShownOn { get; } = [];
 
     /// <summary>From <c>NotifyStarter</c>.</summary>
-    public bool NotifiesStarter { get; set; }
+    public JobNoticeOptions? Notice { get; set; }
+
+    public JobEnd[]? EndOutcomes { get; set; }
+
+    public RetrySchedule? Retry { get; set; }
+
+    public RetrySchedule? EndRetry { get; set; }
+
+    public int? EndAttempts { get; set; }
+
+    public TimeSpan? EndTimeLimit { get; set; }
+
+    public int? EndAtMost { get; set; }
 
     // Files
     public Rule? Notes { get; private set; }

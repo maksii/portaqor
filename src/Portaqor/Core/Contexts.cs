@@ -159,6 +159,8 @@ public class CreateContext : OperationContext
 /// <summary>Context of work that runs as a job: jobs, incoming events and catch-up.</summary>
 public class WorkContext : PortaqorContext
 {
+    private static readonly Backoff ConfirmEvery = Backoff.From(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10));
+
     /// <summary>For Portaqor and for tests.</summary>
     protected internal WorkContext() { }
 
@@ -232,19 +234,33 @@ public class WorkContext : PortaqorContext
     /// <param name="cancellationToken">Ends with the attempt.</param>
     public virtual Task<TValue> StartOnceAsync<TValue>(
         string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm,
-        TimeSpan confirmFor, CancellationToken cancellationToken) where TValue : class
+        TimeSpan confirmFor, CancellationToken cancellationToken) where TValue : class =>
+        StartOnceAsync(name, start, confirm, ConfirmEvery, confirmFor, cancellationToken);
+
+    /// <summary>Starts work at most once and checks for its result with the given pauses if the outcome is uncertain.</summary>
+    public virtual Task<TValue> StartOnceAsync<TValue>(
+        string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm,
+        Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken) where TValue : class
     {
         ArgumentNullException.ThrowIfNull(confirm);
-        return Call.Run.StartOnceAsync(name, start, async (step, stop) => await confirm(step, stop) is { } found ? (true, found) : default, confirmFor, cancellationToken);
+        ArgumentNullException.ThrowIfNull(every);
+        return Call.Run.StartOnceAsync(name, start, async (step, stop) => await confirm(step, stop) is { } found ? (true, found) : default, every, confirmFor, cancellationToken);
     }
 
     /// <inheritdoc cref="StartOnceAsync{TValue}(string, Func{StepContext, CancellationToken, Task{TValue}}, Func{StepContext, CancellationToken, Task{TValue}}, TimeSpan, CancellationToken)"/>
     public virtual Task<TValue> StartOnceAsync<TValue>(
         string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm,
-        TimeSpan confirmFor, CancellationToken cancellationToken) where TValue : struct
+        TimeSpan confirmFor, CancellationToken cancellationToken) where TValue : struct =>
+        StartOnceAsync(name, start, confirm, ConfirmEvery, confirmFor, cancellationToken);
+
+    /// <summary>Starts work at most once and checks for its result with the given pauses if the outcome is uncertain.</summary>
+    public virtual Task<TValue> StartOnceAsync<TValue>(
+        string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm,
+        Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken) where TValue : struct
     {
         ArgumentNullException.ThrowIfNull(confirm);
-        return Call.Run.StartOnceAsync(name, start, async (step, stop) => await confirm(step, stop) is { } found ? (true, found) : default, confirmFor, cancellationToken);
+        ArgumentNullException.ThrowIfNull(every);
+        return Call.Run.StartOnceAsync(name, start, async (step, stop) => await confirm(step, stop) is { } found ? (true, found) : default, every, confirmFor, cancellationToken);
     }
 }
 

@@ -15,7 +15,7 @@ namespace Portaqor.Testing;
 public sealed class JobDouble
 {
     /// <summary>A job without its own number of attempts for the work after an end.</summary>
-    private const int EndAttempts = 10;
+    private const int DefaultEndAttempts = 10;
 
     private const int MostOpenInputs = 100;
 
@@ -118,7 +118,7 @@ public sealed class JobDouble
     }
 
     /// <summary>
-    /// The work after the end, with <c>OnEnded</c> or <c>NotifiesStarter</c>. It is a job of its own, so run it with <see cref="RunAsync"/>. Null while the
+    /// The work after the end, with <c>OnEnded</c> or <c>NotifyStarter</c>. It is a job of its own, so run it with <see cref="RunAsync"/>. Null while the
     /// job has not ended or when nothing is registered.
     /// </summary>
     public JobDouble? EndWork { get; private set; }
@@ -422,7 +422,8 @@ public sealed class JobDouble
 
     private async Task RunEndWorkAsync(CallState call, JobDouble ended, IServiceProvider services, CancellationToken cancellationToken)
     {
-        if (_definition.NotifiesStarter && ended.Call.Originator is { Kind: OriginatorKind.Contact, ContactId: { } starter })
+        var outcome = Enum.Parse<JobEnd>(ended.State.ToString());
+        if (_definition.NoticeFor(outcome) is { } notice && ended.Call.Originator is { Kind: OriginatorKind.Contact, ContactId: { } starter })
         {
             var state = JsonNamingPolicy.SnakeCaseLower.ConvertName(ended.State.ToString());
             var record = ended.Call.Record is { } row ? new RowReference(row.Table, row.Id) : (RowReference?)null;
@@ -430,16 +431,16 @@ public sealed class JobDouble
                 "portaqor/notice",
                 async (_, token) =>
                 {
-                    await call.Live.SendToContactAsync(starter, new JobEnded(ended.Id, Name, state, ended.Code, ended.Reason, record), token);
+                    await call.Live.SendToContactAsync(notice.MessageName, starter, notice.Create(ended.Id, Name, state, ended.Code, ended.Reason, record), token);
                     return None.Value;
                 },
                 cancellationToken);
         }
 
-        if (_definition.OnEnded is not { } handler) return;
+        if (_definition.HandlerFor(outcome) is not { } handler) return;
         Dictionary<string, byte[]?> steps;
         lock (ended._lock) steps = ended._steps.ToDictionary(step => step.Key, byte[]? (step) => step.Value.Json, StringComparer.Ordinal);
-        var info = new EndedJobInfo(ended.Id, Enum.Parse<JobEnd>(ended.State.ToString()), ended.Code, ended.Reason, ended.Call.Originator, steps);
+        var info = new EndedJobInfo(ended.Id, outcome, ended.Code, ended.Reason, ended.Call.Originator, steps);
         await handler(new EndedJobContext(call, info), _definition.ReadStored(_definition.Version, _input, services), cancellationToken);
     }
 
@@ -495,7 +496,7 @@ public sealed class JobDouble
     private void Fail(string code, string? reason, bool cancelFirst = false)
     {
         Failures++;
-        var isLast = Failures >= (IsEndWork ? EndAttempts : _definition.MaxFailures);
+        var isLast = Failures >= (IsEndWork ? _definition.EndAttempts ?? DefaultEndAttempts : _definition.MaxFailures);
         if (_cancelRequested && (cancelFirst || !isLast)) End(JobState.Cancelled, code, null);
         else if (isLast) End(JobState.Failed, code, reason);
         else (State, Code) = (JobState.Queued, code);

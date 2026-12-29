@@ -9,8 +9,6 @@ namespace Portaqor.Traverse;
 /// <summary>Work in other systems that starts at most once, and questions that are repeated until there is an answer.</summary>
 internal sealed partial class JobRun
 {
-    private static readonly Backoff ConfirmEvery = Backoff.From(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10));
-
     /// <summary>Marks that this attempt has stored. Those of the attempts before are among the finished steps.</summary>
     private readonly HashSet<string> _marks = new(StringComparer.Ordinal);
 
@@ -19,7 +17,7 @@ internal sealed partial class JobRun
 
     public async Task<TValue> StartOnceAsync<TValue>(
         string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
-        TimeSpan confirmFor, CancellationToken cancellationToken)
+        Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(start);
         ArgumentOutOfRangeException.ThrowIfLessThan(confirmFor, TimeSpan.Zero);
@@ -69,7 +67,7 @@ internal sealed partial class JobRun
 
             var context = new StepContext($"{Lease.JobId:D}/{fullName}");
             var (isFound, value) = await AskAsync(
-                mark, age, async token => (await confirm(context, token)) is { IsFound: true } found ? found : default, ConfirmEvery, confirmFor, passOutages: true, cancellationToken);
+                mark, age, async token => (await confirm(context, token)) is { IsFound: true } found ? found : default, every, confirmFor, passOutages: true, cancellationToken);
             if (!isFound)
             {
                 throw new PermanentJobException($"The step '{name}' was started, and it is not known whether the other system has done it.", failure) { Code = ErrorCodes.Text(ErrorCode.OutcomeUnknown) };
