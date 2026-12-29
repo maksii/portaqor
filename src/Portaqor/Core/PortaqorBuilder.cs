@@ -35,7 +35,7 @@ public sealed class PortaqorBuilder
 
     internal List<(string Name, Type Type, string[] Scopes, bool IsBroadcast, LiveDelivery Delivery)> Messages { get; } = [];
 
-    internal List<(string Name, Type Type, string Scope, TimeSpan ExpiresAfter)> States { get; } = [];
+    internal List<StateDraft> States { get; } = [];
 
     internal List<(string Name, ServiceSignIn SignIn, ServiceLimits? Limits)> OutsideServices { get; } = [];
 
@@ -258,7 +258,27 @@ public sealed class PortaqorBuilder
     /// </summary>
     public PortaqorBuilder State<TValue>(string name, string scope, TimeSpan expiresAfter) where TValue : class
     {
-        States.Add((name, typeof(TValue), scope, expiresAfter));
+        State<TValue>(name, scope, expiresAfter, durable: true);
+        return this;
+    }
+
+    /// <summary>Registers shared state with a maximum lifetime of one day.</summary>
+    public StateBuilder State<TValue>(string name, string scope, bool durable = true) where TValue : class =>
+        State<TValue>(name, scope, TimeSpan.FromDays(1), durable);
+
+    /// <summary>Registers shared state. With durable false the values live in an unlogged table and are lost after database failure.</summary>
+    public StateBuilder State<TValue>(string name, string scope, TimeSpan expiresAfter, bool durable) where TValue : class
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        var draft = new StateDraft(name, typeof(TValue), scope, expiresAfter, durable);
+        States.Add(draft);
+        return new StateBuilder(draft);
+    }
+
+    /// <summary>Site-local state for trusted handlers. No scope or stream events. The handler decides which keys and values a caller may use.</summary>
+    public PortaqorBuilder ServerState<TValue>(string name, TimeSpan expiresAfter, bool durable = true) where TValue : class
+    {
+        States.Add(new StateDraft(name, typeof(TValue), null, expiresAfter, durable));
         return this;
     }
 

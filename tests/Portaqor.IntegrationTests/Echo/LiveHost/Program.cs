@@ -8,6 +8,7 @@ builder.AddPortaqor(p =>
     p.DataverseToken((request, _) => Task.FromResult(new DataverseToken(settings[request.Purpose is DataversePurpose.Pages ? "PagesToken" : "JobsToken"]!, DateTimeOffset.UtcNow.AddHours(1))));
     p.Scope("room").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn());
     p.Scope("form").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true).Details<Typing>();
+    p.State<Note>("editing", "form").EndsWithPresence();
     p.Message<Numbered>("numbered", "room");
     p.State<Note>("presence", "room", TimeSpan.FromMinutes(5));
     p.State<Note>("brief", "room", TimeSpan.FromSeconds(3));

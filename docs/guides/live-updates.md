@@ -163,6 +163,48 @@ the **Notice Publisher** role and read access to that case.
 [Upgrade the hosts and browser client](upgrade.md#check-compatibility) before enabling this mode.
 For another client, see the [notification protocol](../contracts.md#claim-and-acknowledge-notifications).
 
+## Share a value with selected viewers
+
+To share a temporary note, let the page choose a [viewer reference](presence.md#show-who-does-what).
+The handler resolves it to a `LiveAudience` for this key. An expired reference or a reference from another
+key returns `conflict`. Use the same audience with `Live.SendAsync` to send a message.
+
+```csharp
+p.Scope("review").OnRecord("smp_order").Allow(Rule.Baseline())
+    .TrackPresence(includeContactIds: true).Details<ReviewActivity>();
+p.State<ReviewNote>("note", "review", TimeSpan.FromMinutes(10), durable: false).EndsWithPresence();
+
+p.Operation<ShareNote, None>("review.share")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .Handle(async (context, input, cancel) =>
+    {
+        var audience = await context.Live.Presence.AudienceAsync("review", input.OrderId, [input.Viewer], cancel);
+        var entry = context.Originator.ContactId!.Value.ToString("D");
+        await context.State.SetAsync("note", input.OrderId, entry, new ReviewNote(input.Text), audience, cancel);
+        return None.Value;
+    });
+
+public sealed record ReviewActivity(string Part);
+public sealed record ShareNote(Guid OrderId, Guid Viewer, string Text);
+public sealed record ReviewNote(string Text);
+```
+
+- With `EndsWithPresence`, the author and every addressed contact must be present. The entry ends when
+  any of them leaves the key on this site, or when the lifetime runs out. With no explicit lifetime the limit
+  is one day. A reload has five seconds by default, configurable with `LeaveAfter`. A lost host stops counting
+  within 30 seconds. Other tabs keep the visit alive. The handler still decides who may share what.
+- Without `EndsWithPresence`, an audience can include both contacts and web roles. Both options require
+  a scope without `SharedWith`. `GetAsync` returns unaddressed entries and those matching the caller.
+  System and schedule calls can read all. Only matching subscribers receive change hints, including on replay.
+  The author needs to be in the audience to see their own addressed entry.
+- `UpdateAsync` preserves the audience and checks it before calling your function. `SetAsync` replaces
+  the value and audience. Omitting the audience makes the replacement visible to everyone allowed on the key.
+  Choose entry names in the handler and authorize every replacement, removal and clear.
+- With `durable: false`, a database failure can empty the state. Check [what backups retain](personal-data.md#shared-state-and-backups).
+- For handlers that need no subscription, register `p.ServerState<ReviewNote>("draft", TimeSpan.FromMinutes(5), durable: false)`.
+  This creates no scope and emits no events. Authorize the key and any use of the value in your handler.
+
 ## Show the last changes
 
 A form can show who changed something a moment ago. Add each change to a list in shared state. Portaqor keeps the

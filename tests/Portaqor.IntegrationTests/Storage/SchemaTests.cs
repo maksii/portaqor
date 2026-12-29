@@ -13,6 +13,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
     [InlineData("audit_entry", "environment", "originator_kind")]
     [InlineData("request_problem", "environment", "originator_kind")]
     [InlineData("shared_state", "environment", "site", "owner")]
+    [InlineData("ephemeral_state", "environment", "site", "owner")]
     [InlineData("live_presence", "environment", "site", "contact_id", "instance_id", "scope", "scope_key", "since", "expires_at")]
     [InlineData("live_presence_detail", "environment", "site", "contact_id", "page_id", "scope", "scope_key", "details", "set_at", "expires_at")]
     [InlineData("notification", "id", "environment", "site", "originator_kind", "message_type", "roles", "contacts", "payload", "created_at")]

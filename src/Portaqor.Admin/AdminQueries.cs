@@ -326,7 +326,8 @@ internal sealed class AdminQueries(IDatabase database)
                           FROM portaqor.live_presence WHERE expires_at > now() GROUP BY 1, 2, 3, 4) v
                   FULL JOIN (SELECT environment, site, name AS scope, scope_key, count(*) AS entries, sum(pg_column_size(value))::bigint AS bytes, max(changed_at) AS changed_at,
                                     min(expires_at) AS next_expiry, max(expires_at) AS last_expiry
-                               FROM portaqor.shared_state WHERE expires_at > now() GROUP BY 1, 2, 3, 4) s USING (environment, site, scope, scope_key)
+                               FROM (SELECT * FROM portaqor.shared_state UNION ALL SELECT * FROM portaqor.ephemeral_state) entries
+                              WHERE expires_at > now() AND (viewers IS NULL OR portaqor.state_present(environment, site, scope_key, viewers)) GROUP BY 1, 2, 3, 4) s USING (environment, site, scope, scope_key)
                  ORDER BY coalesce(viewers, 0) DESC, coalesce(entries, 0) DESC, 1, 2, 3, 4 LIMIT 200
                 """),
         ],

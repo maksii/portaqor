@@ -48,15 +48,24 @@ internal sealed class StateSweep(IDatabase database, IChangeSignal signal, Regis
     // An entry that was renewed meanwhile stays: PostgreSQL looks at the condition again after it has waited for the row.
     private const string Statement = """
         WITH gone AS (
-            DELETE FROM portaqor.shared_state WHERE expires_at < now()
-         RETURNING environment, site, name, scope_key
+            DELETE FROM portaqor.shared_state WHERE expires_at <= now() OR
+                (viewers IS NOT NULL AND NOT portaqor.state_present(environment, site, scope_key, viewers))
+         RETURNING environment, site, name, scope_key, audience
+        ), temporary AS (
+            DELETE FROM portaqor.ephemeral_state WHERE expires_at <= now() OR
+                (viewers IS NOT NULL AND NOT portaqor.state_present(environment, site, scope_key, viewers))
+         RETURNING environment, site, name, scope_key, audience
         ), told AS (
-            SELECT environment, site, name, environment || CASE WHEN split_part(scope_key, '/', 1) = ANY ($1::text[]) THEN '/*' ELSE '/' || site END
-                   || '/scope/' || scope_key AS topic
-              FROM gone
+            SELECT environment, site, name, audience, environment ||
+                   CASE WHEN audience IS NOT NULL THEN '/' || site || '/audience/'
+                        WHEN split_part(scope_key, '/', 1) = ANY ($1::text[]) THEN '/*/scope/' ELSE '/' || site || '/scope/' END || scope_key AS topic
+              FROM (SELECT environment, site, name, ltrim(scope_key, '!') AS scope_key, audience FROM gone
+                    UNION ALL SELECT environment, site, name, ltrim(scope_key, '!'), audience FROM temporary) all_gone
+             WHERE left(scope_key, 1) <> '/'
         )
-        INSERT INTO portaqor.event (environment, site, topic, kind, subject)
-        SELECT environment, min(site), topic, 'state', name FROM told GROUP BY environment, topic, name
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject, state_audience)
+        SELECT environment, min(site), topic, CASE WHEN audience IS NULL THEN 'state' ELSE 'private-state' END, name, audience
+          FROM told GROUP BY environment, topic, name, audience
         """;
 
     private readonly string[] _shared = [.. registrations.Scopes.Values.Where(scope => scope.SharedWith.Count > 0).Select(scope => scope.Name)];

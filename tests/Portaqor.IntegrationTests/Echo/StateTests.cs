@@ -133,6 +133,16 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
     }
 
     [Fact]
+    public async Task A_named_entry_that_looks_like_an_addition_is_never_trimmed()
+    {
+        var state = World.Call(_contact).State;
+        const string Name = "1000000000000000-0123456789abcdef0123456789abcdef";
+        await state.SetAsync("presence", _key, Name, new Presence("named"), Token);
+        await state.AppendAsync("presence", _key, new Presence("appended"), 1, Token);
+        Assert.Equal("named", (await state.GetAsync<Presence>("presence", _key, Token))[Name].Status);
+    }
+
+    [Fact]
     public async Task Of_fifty_additions_at_once_the_newest_twenty_stay()
     {
         var states = Enumerable.Range(0, 10).Select(i => World.Call(Guid.CreateVersion7(), i % 2 == 0 ? null : fixture.Second).State).ToArray();

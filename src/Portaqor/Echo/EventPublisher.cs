@@ -53,6 +53,7 @@ internal static class EventKinds
     public const string Job = "job";
     public const string Changed = "changed";
     public const string State = "state";
+    public const string PrivateState = "private-state";
     public const string Message = "message";
     public const string Others = "others";
     public const string Self = "self";

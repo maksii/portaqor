@@ -77,15 +77,20 @@ internal sealed class FactCache<TKey, T>(
         IReadOnlyCollection<TKey> keys, int most, TimeSpan maxAge, DataversePurpose purpose, CancellationToken cancellationToken)
     {
         var found = new Dictionary<TKey, T>(keys.Count);
+        var observed = new Dictionary<TKey, (Entry Entry, long Sequence)>(keys.Count);
         for (var round = 1; ; round++)
         {
             var loadings = new Dictionary<Loading, bool>();
             lock (_lock)
             {
+                // A clear can also affect a cache hit or an earlier batch while the other answers are on the way.
+                foreach (var (key, read) in observed)
+                    if (Cleared(read.Entry) > read.Sequence) found.Remove(key);
                 var missing = new List<TKey>();
                 foreach (var key in keys.Where(key => !found.ContainsKey(key)))
                 {
                     if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
+                    observed[key] = (entry, _sequence);
                     Remember(entry, maxAge);
                     if (IsFresh(entry, maxAge)) found.Add(key, entry.Fact!.Value.Value);
                     else if (CanJoin(entry, maxAge)) loadings.TryAdd(entry.Loading!, true);
@@ -102,10 +107,14 @@ internal sealed class FactCache<TKey, T>(
             {
                 if (isJoined && time.GetElapsedTime(loading.AsOf) > maxAge) continue;
                 foreach (var key in keys)
-                    if (facts.TryGetValue(key, out var value)) found[key] = value;
+                    if (facts.TryGetValue(key, out var value)) found.TryAdd(key, value);
             }
 
-            if (keys.All(found.ContainsKey)) return found;
+            lock (_lock)
+            {
+                if (found.Count == keys.Count && observed.Values.All(read => Cleared(read.Entry) <= read.Sequence)) return found;
+            }
+
             if (round == MostLoads) throw ChangedAgain();
         }
     }

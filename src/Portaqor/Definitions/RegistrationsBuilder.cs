@@ -86,7 +86,7 @@ internal sealed partial class RegistrationsBuilder
 
         var messages = Collect(_registered.Messages, message => Message(message.Name, message.Type, message.Scopes, message.IsBroadcast, message.Delivery, scopes), message => message.Name, "message");
         Once(messages.Values, message => message.Content.Type, message => $"message {message.Name}");
-        var states = Collect(_registered.States, state => State(state.Name, state.Type, state.Scope, state.ExpiresAfter, scopes), state => state.Name, "state");
+        var states = Collect(_registered.States, state => State(state, scopes), state => state.Name, "state");
         var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn, service.Limits), service => service.Name, "service");
         Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
         foreach (var name in _registered.Questions.Select(question => question.Service).Except(_registered.OutsideServices.Select(service => service.Name)))
@@ -647,9 +647,10 @@ internal sealed partial class RegistrationsBuilder
         var details = draft.Details is null ? null : Input($"{label}, Details", draft.Details);
         if (draft.Details is not null && draft.Presence is not PresenceMode.Viewers) _problems.Add($"{label}: Details needs TrackPresence(includeContactIds: true), because it says something about each contact.");
         var announces = draft.AnnouncesPresence || draft.Details is not null;
+        var continuity = _registered.States.Any(state => state.Scope == draft.Name && state.EndsWithPresence);
         if (draft.LeaveAfter is { } leave)
         {
-            if (!announces) _problems.Add($"{label}: LeaveAfter needs TrackPresence(announceChanges: true) or Details. Without them a closed page is gone at once.");
+            if (!announces && !continuity) _problems.Add($"{label}: LeaveAfter needs TrackPresence(announceChanges: true) or Details. Without them a closed page is gone at once.");
             if (leave < TimeSpan.FromSeconds(1) || leave > TimeSpan.FromSeconds(30)) _problems.Add($"{label}: LeaveAfter takes 1 to 30 seconds.");
         }
 
@@ -660,8 +661,9 @@ internal sealed partial class RegistrationsBuilder
             Name = draft.Name,
             Presence = draft.Presence,
             AnnouncesPresence = announces,
+            NeedsContinuity = continuity,
             Details = details,
-            LeaveAfter = draft.LeaveAfter ?? (draft.Details is null ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),
+            LeaveAfter = draft.LeaveAfter ?? (draft.Details is null && !continuity ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),
             Data = new DataRules { Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, Named = draft.Table is null ? Privilege.None : Privilege.Read, Also = draft.Also ?? Privilege.None },
             Sites = sites,
             SharedWith = OtherSites(label, draft.SharedWith, sites),
@@ -676,14 +678,18 @@ internal sealed partial class RegistrationsBuilder
         return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast, delivery) : null;
     }
 
-    private StateDefinition? State(string name, Type type, string scope, TimeSpan expiresAfter, Dictionary<string, ScopeDefinition> known)
+    private StateDefinition? State(StateDraft draft, Dictionary<string, ScopeDefinition> known)
     {
+        var (name, type, scope, expiresAfter, durable) = draft;
         var label = $"state {name}";
         if (expiresAfter < TimeSpan.FromSeconds(1) || expiresAfter > TimeSpan.FromDays(1)) _problems.Add($"{label}: it must expire after one second to one day.");
         var content = Output(label, type);
-        if (known.TryGetValue(scope, out var definition)) return content is null ? null : new StateDefinition(name, content, definition, expiresAfter);
-        _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
-        return null;
+        ScopeDefinition? definition = null;
+        if (scope is not null && !known.TryGetValue(scope, out definition))
+            _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
+        else if (draft.EndsWithPresence && definition is not { Presence: not PresenceMode.Off, SharedWith.Count: 0 })
+            _problems.Add($"{label}: EndsWithPresence needs TrackPresence on a scope without SharedWith.");
+        return content is null ? null : new StateDefinition(name, content, definition, expiresAfter, durable, draft.EndsWithPresence);
     }
 
     private ServiceDefinition? Service(string name, ServiceSignIn signIn, ServiceLimits? limits)

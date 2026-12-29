@@ -65,12 +65,35 @@ person's job or results, or covers Dataverse, backups or telemetry.
 | Incoming events | The declared fields of the body |
 | Webhooks, shared state, page events | Your messages and values, contact IDs, targeted web roles. The event of a job holds its step text and up to 1.5 KB of progress data for `Retention:StreamEvents`, 10 minutes by default |
 | Notifications and receipts | Message, sender, site, scope and key, selected roles and contacts, exclusions and claim or acknowledgement details. Kept for 24 hours by default, including after acknowledgement |
-| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID, arrival and expiry, and the [details](presence.md#show-who-does-what) that you declare. A grant lasts at most 30 seconds, 32.5 if the scope announces changes without details, or 90 for a hidden tab that polls. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
+| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID, arrival and expiry, and the [details](presence.md#show-who-does-what) that you declare. A grant lasts at most 30 seconds, 32.5 if the scope announces changes without details, or 90 for a hidden tab that polls. Scopes with details or state tied to presence always cap leases at 30 seconds. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
 | Temporary files | The file, at most 24 hours |
 | Staff sessions | Name and Entra object ID of staff, and the time of the last action |
 
 After `Retention:Notifications` elapses, claims and acknowledgements stop immediately.
 Cleanup runs in batches every minute and deletes expired notifications with their receipts.
+
+### Shared state and backups
+
+Use [temporary shared state](live-updates.md#share-a-value-with-selected-viewers) for values that can disappear.
+The default is durable. Expiry and `ClearAsync` remove current rows. They cannot recall copies already made.
+
+| Where | Default (`durable: true`) | `durable: false` |
+| --- | --- | --- |
+| Primary | `portaqor.shared_state` | `portaqor.ephemeral_state`, an [unlogged table](https://www.postgresql.org/docs/16/sql-createtable.html) |
+| Write-ahead log (WAL) and archives | Can contain the values | No value changes or samples of the value column |
+| Physical backups with `pg_basebackup` | Can contain the values | Table definition only, no values |
+| Streaming standbys | Replicate the values | No replication of the values |
+| [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html) | Includes the values | Includes them on the primary unless you add `--no-unlogged-table-data`. A standby dump omits them |
+| After a crash or failover | Recovered up to the recovery point | Empty. A clean restart of the primary keeps the rows |
+
+In either mode the logged stream retains routing metadata, including the scope, key, state name, site,
+sender and any audience. The page gets only the scope, key and state name. Server-only state emits no events.
+Keep personal text out of keys. Disk snapshots and raw file copies can include unlogged data. Disable logging
+of database parameter values. Avoid copying values to job inputs, messages or [stored results](#results-of-operations).
+
+Contact export includes the author's values in either mode. A named recipient does not get another author's
+private value. Erasure deletes entries owned by the contact and those addressed solely to them. It removes
+their ID from other audiences and deletes entries that depend on their visit.
 
 ### Results of operations
 

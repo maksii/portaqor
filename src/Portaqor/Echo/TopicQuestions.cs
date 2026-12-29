@@ -25,7 +25,8 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
 {
     private readonly bool _broadcasts = registrations.Messages.Values.Any(message => message.IsBroadcast && message.Delivery is LiveDelivery.AllTabs);
     private readonly bool _audiences = registrations.Messages.Values.Any(message => message.Scopes.Count == 0 && (!message.IsBroadcast || message.Delivery is LiveDelivery.OneActiveTab));
-    private readonly HashSet<string> _audienceScopes = registrations.Messages.Values.SelectMany(message => message.Scopes).ToHashSet(StringComparer.Ordinal);
+    private readonly HashSet<string> _audienceScopes = registrations.Messages.Values.SelectMany(message => message.Scopes)
+        .Concat(registrations.States.Values.Where(state => state.Scope is not null).Select(state => state.Scope!.Name)).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>A scoped audience has its own hold position. A temporary contact lookup failure must not hold ordinary scope events.</summary>
     public IEnumerable<FollowedTopic> TopicsOf(IEnumerable<Question> questions)
@@ -41,7 +42,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
     private static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
 
     /// <summary>False for a contact that was deactivated, whatever it follows.</summary>
-    private static readonly DataRules SignedIn = new()
+    internal static readonly DataRules SignedIn = new()
     {
         Label = "events", Rule = Rule.SignedIn(), Target = TargetKind.None, Reason = "Messages to the contact itself.",
     };
