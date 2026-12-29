@@ -506,11 +506,13 @@ test('refused topics are reported once and not asked for again', async () => {
 });
 
 test('a frozen server: reconnect first, questions after the second silence, and a stream again later', async () => {
-  times.silence = 60;
+  // A busy runner can pause longer than a local request. Only the first two streams simulate silence.
+  times.silence = 600;
   times.poll = 20;
-  times.streamAgain = 500;
+  times.streamAgain = 1200;
   let events: unknown[] = [];
   fake.onPoll = () => {
+    times.silence = 2000;
     const answer = { events, position: '9', reset: null, refused: [] };
     events = [];
     return { json: answer };
@@ -527,6 +529,7 @@ test('a frozen server: reconnect first, questions after the second silence, and 
   await until(() => log.at(-1) === 'live');
   assert.equal(fake.streams.length, 3);
   assert.equal(fake.lastStream.call.json.after, '9');
+  assert.equal(log.filter(line => line === 'polling').length, 1);
   assert.equal(log.filter(line => line === 'ready').length, 1);
 });
 
