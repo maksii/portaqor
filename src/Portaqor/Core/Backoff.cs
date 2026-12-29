@@ -34,4 +34,15 @@ public sealed record Backoff
         for (var end = pause; end <= passed && pause < Longest; end += pause) pause = pause * 2 < Longest ? pause * 2 : Longest;
         return pause;
     }
+
+    /// <summary>
+    /// The pause before the next question, not longer than the time that is left. In whole milliseconds and rounded up, because a timer drops the
+    /// rest: a pause of less than one would be none, and the questions would follow each other without a break.
+    /// </summary>
+    internal TimeSpan After(TimeSpan passed, TimeSpan left)
+    {
+        var pause = After(passed);
+        if (pause > left) pause = left;
+        return pause > TimeSpan.Zero ? TimeSpan.FromMilliseconds(Math.Ceiling(pause.TotalMilliseconds)) : TimeSpan.Zero;
+    }
 }

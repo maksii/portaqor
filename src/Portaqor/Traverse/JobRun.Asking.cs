@@ -154,9 +154,7 @@ internal sealed partial class JobRun
 
             if (isLast) return default;
             var here = services.Time.GetElapsedTime(began);
-            var left = limit - before - here;
-            var pause = every.After(before + here);
-            if (pause > left) pause = left > TimeSpan.Zero ? left : TimeSpan.Zero;
+            var pause = every.After(before + here, limit - before - here);
             // Only a job can be queued for later. The work of an event or of the end of a job is short.
             if (Call.Kind is CallKind.Job && (pause >= services.Times.LongPause || here + pause > services.Times.PollInPlace) && pause > TimeSpan.Zero)
                 await PauseAsync(string.Create(CultureInfo.InvariantCulture, $"~{mark}/{Lease.Attempt}"), pause);
