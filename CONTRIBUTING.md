@@ -24,10 +24,18 @@ The PR title becomes the squash commit subject.
 
 The hooks check staged files for whitespace, private paths and syntax, then validate the commit
 message. Push the checked-out commit with a clean tracked tree. The push hook checks the outgoing
-diff, tests the hooks, builds the solution and client, checks CDN files and runs the client unit
-tests. It runs the workflow tests or the full .NET unit suite for .NET and database changes.
-Fix failed checks before pushing. Run `bash eng/lint-workflows.sh` with actionlint and ShellCheck
-on your path when editing workflows or hooks.
+diff, tests the hooks and requires [local validation](eng/README.md#before-a-push), including
+the database, browser and package tests. Run it before connecting to the remote to avoid keeping
+the connection open during a long test run.
+
+```bash
+git fetch origin main
+bash eng/verify-push.sh
+git push
+```
+
+The hook can reuse that success once within 15 minutes on the same commit and comparison base.
+If the checks fail, fix the problem and rerun them.
 
 From the repository root, build the solution and the browser client and run the client unit tests.
 

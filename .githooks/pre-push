@@ -2,10 +2,10 @@
 set -eu
 # One validation per push, even when pushing a version tag alongside a branch.
 check=false
-runtime=false
+head=$(git rev-parse HEAD)
 while read -r source revision target previous; do
   case "$source" in '(delete)') continue ;; esac
-  if [ "$(git rev-parse "$revision^{commit}")" != "$(git rev-parse HEAD)" ]; then
+  if [ "$(git rev-parse "$revision^{commit}")" != "$head" ]; then
     echo "Check out the commit for $target before pushing it." >&2
     exit 1
   fi
@@ -14,7 +14,6 @@ while read -r source revision target previous; do
     *) base=$previous ;;
   esac
   git diff --check "$base" HEAD
-  if ! git diff --quiet "$base" HEAD -- '*.cs' '*.csproj' '*.props' '*.targets' '*.sql' 'global.json' 'Portaqor.slnx'; then runtime=true; fi
   check=true
 done
 if [ "$check" = true ]; then
@@ -23,12 +22,9 @@ if [ "$check" = true ]; then
   variables=$(git rev-parse --local-env-vars)
   for variable in $variables; do unset "$variable"; done
   node --test eng/contribution.test.mjs
-  CI=true dotnet build Portaqor.slnx -c Release --nologo -m:8
-  (cd src/client && npm ci --ignore-scripts --prefer-offline && npm run build && node scripts/cdn.mjs --check && npm test)
-  runner=tests/Portaqor.Tests/bin/Release/net11.0/Portaqor.Tests
-  if [ "$runtime" = true ]; then
-    "$runner" -maxThreads 4
-  else
-    "$runner" -class Portaqor.Tests.ReleaseChecks.WorkflowTests
+  bash eng/verify-push.sh --hook "$1"
+  if [ "$head" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD; then
+    echo 'The checkout changed during validation. Check the outgoing commit again.' >&2
+    exit 1
   fi
 fi

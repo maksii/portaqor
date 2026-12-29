@@ -8,6 +8,20 @@ bash eng/check.sh build licences packages sign    # only the named steps
 
 Logs are in `artifacts/checks`, packages in `artifacts/packages` and `artifacts/signed`, image contents in `artifacts/sbom`.
 
+## Before a push
+
+Install the prerequisites below and put actionlint and ShellCheck on your path. Fetch the remote
+`main` branch. Run `bash eng/verify-push.sh` on a clean commit, passing the remote name if you use
+one other than `origin`. The command runs workflow lint, local analysis of JavaScript, TypeScript
+and C# changes since the merge base, then `bash eng/check.sh --release`. A missing required tool
+or a failed step stops the push. These checks build and test local artifacts without publishing them.
+
+The hook accepts one successful run in this worktree for the same commit and merge base for 15 minutes.
+Otherwise it runs the checks itself. A push of several refs at the same commit runs them once.
+Local analysis uses public analyzer packages and needs no server token. GitHub still runs Windows,
+Safari, dependency review, CodeQL and the configured SonarQube quality gate, including coverage and
+duplication. Review those results before merging.
+
 ## What you need
 
 Use Docker with Compose, Node.js 26.13.1 or later in the 26.x line, the .NET SDK of `global.json`, Git and OpenSSL.

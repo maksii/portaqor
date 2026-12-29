@@ -16,5 +16,5 @@ if [[ ${1:-} == --install ]]; then
   )
   export PATH="$tools:$PATH"
 fi
-shellcheck .githooks/* eng/install-hooks.sh eng/lint-workflows.sh eng/sonar-analyzers.sh
+shellcheck .githooks/* eng/install-hooks.sh eng/lint-workflows.sh eng/sonar-analyzers.sh eng/verify-push.sh
 actionlint -shellcheck "$(command -v shellcheck)"
