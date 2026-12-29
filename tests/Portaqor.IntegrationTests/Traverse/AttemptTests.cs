@@ -506,7 +506,7 @@ public sealed class AttemptTests(PostgresFixture postgres)
             .Handle((_, _, _) => Task.FromResult(new Answer("a private result"))));
         var instance = await lab.StartAsync(new JobInstanceOptions { Services = services => services.AddSingleton<ILogSwitches>(new Detailed()) });
         await lab.WaitForAsync(await instance.StartJobAsync("logs", new Answer("a private text", 4711), Ada), "succeeded");
-        Assert.Contains(lab.Logs, line => line.Contains("4711", StringComparison.Ordinal));
+        Assert.Contains(lab.Logs, line => line.Contains("Input {\"number\":4711}", StringComparison.Ordinal));
         Assert.DoesNotContain(lab.Logs, line => line.Contains("private", StringComparison.Ordinal));
     }
 

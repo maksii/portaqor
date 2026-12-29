@@ -209,7 +209,9 @@ public sealed class StaffSessionTests(PostgresFixture postgres)
             Assert.Contains("<bdi>main</bdi>", text, StringComparison.Ordinal);
             Assert.Contains("photo\uFFFDgnp.exe", text, StringComparison.Ordinal);
             Assert.DoesNotContain('\u202E', text);
-            Assert.DoesNotContain("202E", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain('\u202E', WebUtility.HtmlDecode(text));
+            Assert.DoesNotContain("&#x202E", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("\\u202E", text, StringComparison.OrdinalIgnoreCase);
         }
     }
 

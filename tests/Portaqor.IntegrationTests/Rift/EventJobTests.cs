@@ -13,6 +13,8 @@ namespace Portaqor.IntegrationTests.Rift;
 /// <summary>What the handler of an accepted event gets, and what happens when it fails.</summary>
 public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
 {
+    private const string PrivateNote = "private-order-note-4711";
+    private const string PrivateTotal = "4711.824631";
     private const string Key = "erp-key-0123456789-0123456789-0123456789";
 
     private readonly ConcurrentQueue<Run> _runs = new();
@@ -50,7 +52,7 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
         await world.WaitForJobsAsync("succeeded", 1);
         var run = Assert.Single(_runs);
         Assert.Equal(new Originator(OriginatorKind.System, Name: "erp"), run.Originator);
-        Assert.Equal(("e-1", 1, answer.Reference, "A-1"), (run.EventId, run.Attempt, run.Reference, run.Number));
+        Assert.Equal(("e-1", 1, answer.Reference, "A-1"), (run.EventId, run.Attempt, run.Reference, run.Order.Number));
         // Only the sites of the caller, so a handler cannot tell pages of another site.
         Assert.Equal(("partners", "partners"), (run.Site, run.Sites));
     }
@@ -148,6 +150,9 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
         await using var world = await StartAsync();
         await SendAsync(world, "e-1");
         await world.WaitForJobsAsync("succeeded", 1);
+        var order = Assert.Single(_runs).Order;
+        Assert.Equal(PrivateTotal, order.Total.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(PrivateNote, order.Note);
         Assert.DoesNotContain("starts with", world.Product.Logs.ToString(), StringComparison.Ordinal);
 
         var work = world.Product.Services.GetRequiredService<WorkUnits>().Begin();
@@ -159,8 +164,10 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
             Assert.Contains(world.Product.Logs.Entries, line => line.Contains("hook:erp:order.changed starts with {\"number\":\"A-1\"}", StringComparison.Ordinal));
         }, TimeSpan.FromSeconds(20));
 
-        // The number of lines is not among the chosen fields.
-        Assert.DoesNotContain("4711", world.Product.Logs.ToString(), StringComparison.Ordinal);
+        // Check the raw values too, even if a log entry omits the JSON keys and quotes.
+        var logs = world.Product.Logs.ToString();
+        Assert.DoesNotContain(PrivateNote, logs, StringComparison.Ordinal);
+        Assert.DoesNotContain(PrivateTotal, logs, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -219,7 +226,7 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
         Assert.Equal(("e-2", "customers", "customers"), (run.EventId, run.Site, run.Sites));
     }
 
-    private static Task<Answer> SendAsync(RiftWorld world, string id) => world.SendAsync("erp", "order.changed", $$"""{"number":"A-1","eventId":"{{id}}","lines":4711}""", ("X-Key", Key));
+    private static Task<Answer> SendAsync(RiftWorld world, string id) => world.SendAsync("erp", "order.changed", $$"""{"number":"A-1","eventId":"{{id}}","total":{{PrivateTotal}},"note":"{{PrivateNote}}"}""", ("X-Key", Key));
 
     private Task<RiftWorld> StartAsync(Dictionary<string, string?>? settings = null, string? database = null, string[]? sites = null)
     {
@@ -229,14 +236,15 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
         {
             var erp = p.Caller("erp", CallerSignIn.ApiKey("X-Key"));
             if (sites is not null) erp.OnSites(sites);
-            erp.Event<OrderChanged>("order.changed").EventId(order => order.EventId).Logs(order => new { order.Number }).Handle(async (context, order, _) =>
+            erp.Event<Delivery>("order.changed").EventId(order => order.EventId).Logs(order => new { order.Number }).Handle(async (context, order, _) =>
             {
-                _runs.Enqueue(new Run(context.Originator, context.EventId, context.Attempt, context.Reference, order.Number, context.Site.Name, string.Join(' ', context.Sites.Select(site => site.Name)), context.JobId));
+                _runs.Enqueue(new Run(context.Originator, context.EventId, context.Attempt, context.Reference, order, context.Site.Name, string.Join(' ', context.Sites.Select(site => site.Name)), context.JobId));
                 await _handler(context);
             });
             p.Webhook<CaseClosed>("case.closed");
         }, all, sites: _sites, database: database, runsJobs: true);
     }
 
-    private sealed record Run(Originator Originator, string EventId, int Attempt, string Reference, string Number, string Site, string Sites, Guid JobId);
+    private sealed record Delivery(string Number, string EventId, decimal Total, string Note);
+    private sealed record Run(Originator Originator, string EventId, int Attempt, string Reference, Delivery Order, string Site, string Sites, Guid JobId);
 }

@@ -152,14 +152,15 @@ public sealed class MirageTokenTests(PostgresFixture postgres, MirageFixture mir
             await environment.UseSigningKeyAsync("field", "b");
             await AnsweredAsync(3);
             // A token from before the change is still good for its 15 minutes.
-            Assert.DoesNotContain("401", await AskAsync(both, origin, signedByOld), StringComparison.Ordinal);
+            var expectedContact = $"{environment.Organizations["second"].Contacts[contact]:D}";
+            Assert.Equal(expectedContact, await AskAsync(both, origin, signedByOld));
             await using var renewed = await old.StartAnotherAsync(Options(environment, "field", b));
             Volatile.Write(ref current, renewed);
             await AnsweredAsync(3);
             await end.CancelAsync();
             await calling;
 
-            Assert.Equal([$"{environment.Organizations["second"].Contacts[contact]:D}"], answers.Distinct());
+            Assert.Equal([expectedContact], answers.Distinct());
             Assert.Equal("401 sign_in", await AskAsync(renewed, origin, signedByOld));
 
             // An instance that has only the old key refuses the new tokens, and staff learn why when it looks at the portal.
