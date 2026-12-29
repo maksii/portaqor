@@ -1278,3 +1278,36 @@ test('resource loads do not reinstall input listeners for every frame', t => {
   for (let i = 0; i < 50; i++) page.dispatchEvent(new Event('load'));
   assert.equal(add.mock.callCount(), initial);
 });
+
+test('removing a duplicate polling subscriber leaves the poll timer and remaining scopes alone', async () => {
+  const client = connect({ liveTransport: 'poll', pollInterval: 10 });
+  const first = record(client, { scopes });
+  const second = record(client, { scopes });
+  await until(() => first.log.includes('ready') && second.log.includes('ready'));
+  second.close();
+  await wait(times.gather * 4);
+  assert.equal(fake.callsTo('events').length, 1);
+  // A real change of topics still requests the new set without waiting for the timer.
+  const next = record(client, { scopes: [{ name: 'other', key: ada }] });
+  await until(() => next.log.includes('ready'));
+  assert.equal(fake.callsTo('events').length, 2);
+  first.close();
+  await until(() => fake.callsTo('events').length === 3);
+  assert.deepEqual(fake.callsTo('events').at(-1)?.json.scopes, [{ name: 'other', key: ada }]);
+});
+
+test('a hidden poll pauses at once when the server no longer grants a hidden lease', async () => {
+  const client = connect({ liveTransport: 'poll', hiddenAfter: 0, hiddenPollInterval: 60 });
+  let active = true;
+  fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [], present: active } });
+  const first = record(client, { scopes });
+  await until(() => first.log.includes('ready'));
+  show('hidden');
+  active = false;
+  const next = record(client, { scopes: [{ name: 'other', key: ada }] });
+  await until(() => fake.callsTo('events').length >= 2 && (first.log.includes('paused') || next.log.includes('ready')));
+  assert.equal(first.log.at(-1), 'paused');
+  assert.ok(!next.log.includes('ready'));
+  show('visible');
+  await until(() => first.log.at(-1) === 'reset' && next.log.includes('ready'));
+});
