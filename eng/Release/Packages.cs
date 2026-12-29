@@ -88,12 +88,22 @@ public static partial class Packages
             </Project>
             """);
         File.WriteAllText(Path.Combine(host, "Program.cs"), """
+            using Azure.Core;
             using Portaqor;
             using Portaqor.Admin;
             var builder = WebApplication.CreateBuilder(args);
-            builder.AddPortaqor(p => p.AddAdmin());
+            builder.AddPortaqor(p => p.DataverseToken(new Credential()).AddAdmin());
             await using var app = builder.Build();
             app.MapPortaqor();
+
+            sealed class Credential : TokenCredential
+            {
+                public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+                    throw new NotSupportedException();
+
+                public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+                    throw new NotSupportedException();
+            }
             """);
         Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], host).Success();
         Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();

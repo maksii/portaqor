@@ -87,7 +87,6 @@ The simulator supplies both tokens.
 
 <!-- example: file Program.cs -->
 ```csharp
-using Azure.Core;
 using Azure.Identity;
 using Portaqor;
 
@@ -98,12 +97,7 @@ var jobs = new ManagedIdentityCredential(ManagedIdentityId.FromUserAssignedClien
 
 builder.AddPortaqor(p =>
 {
-    p.DataverseToken(async (request, cancel) =>
-    {
-        var identity = request.Purpose is DataversePurpose.Jobs ? jobs : pages;
-        var token = await identity.GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
-        return new DataverseToken(token.Token, token.ExpiresOn);
-    });
+    p.DataverseToken(pages, jobs);
     p.Add<CaseModule>();
 });
 

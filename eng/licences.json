@@ -20,12 +20,6 @@
       "reason": "The package links to the MIT licence at https://github.com/microsoft/dotnet/blob/main/LICENSE. Build-time references for .NET Framework 4.6.2 only."
     },
     {
-      "package": "System.Security.Cryptography.ProtectedData",
-      "version": "4.5.0",
-      "project": "samples/Sample.Host",
-      "reason": "MIT: the package holds LICENSE.TXT of dotnet/corefx, which is the MIT licence, but no licence expression. It comes with Azure.Identity."
-    },
-    {
       "package": "Microsoft.PowerPlatform.Dataverse.Client",
       "version": "1.2.27",
       "project": "samples/Sample.ServiceClient",
