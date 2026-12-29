@@ -42,20 +42,27 @@ internal sealed record ConversationRequest(
 internal sealed class ConversationEndpoint(
     IPageEdge edge, TopicQuestions questions, Registrations registrations, IDatabase database, TimeProvider time) : IEndpointModule
 {
+    private sealed record UnreadRequest(string Scope, string Key);
+
     private static readonly InputContract Input = new(typeof(ConversationRequest));
+    private static readonly InputContract Unread = new(typeof(UnreadRequest));
 
     public void Map(IEndpointRouteBuilder endpoints)
     {
         var route = new PageRoute(CallKind.Stream, "conversation");
-        endpoints.MapPost("/v1/{site}/conversation", http => edge.RunAsync(http, route, AnswerAsync));
+        endpoints.MapPost("/v1/{site}/conversation", http => edge.RunAsync(http, route, (caller, token) => AnswerAsync(caller, false, token)));
+        // A separate allowance keeps checking badges from consuming the ability to send.
+        var unread = new PageRoute(CallKind.Stream, "conversation-unread");
+        endpoints.MapPost("/v1/{site}/conversation/unread", http => edge.RunAsync(http, unread, (caller, token) => AnswerAsync(caller, true, token)));
     }
 
-    private async Task AnswerAsync(PageCaller caller, CancellationToken cancellationToken)
+    private async Task AnswerAsync(PageCaller caller, bool summary, CancellationToken cancellationToken)
     {
         var call = caller.Call;
         if (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: { } contact })
             throw new PortaqorException(ErrorCode.Denied, "Only signed-in contacts can talk.");
-        var request = (ConversationRequest)await caller.ReadAsync(Input, cancellationToken);
+        var input = await caller.ReadAsync(summary ? Unread : Input, cancellationToken);
+        var request = input is UnreadRequest only ? new ConversationRequest(only.Scope, only.Key, "read") : (ConversationRequest)input;
         if (!registrations.Scopes.TryGetValue(request.Scope, out var scope) || scope.Conversation is not { } definition ||
             !scope.IsOn(call.Site) || !Names.IsScopeKey(request.Key) || !scope.Accepts(new ScopeKey(request.Key)))
             throw new PortaqorException(ErrorCode.Denied, "No conversations here.");
@@ -68,7 +75,7 @@ internal sealed class ConversationEndpoint(
         var options = definition.Choose is { } choose
             ? choose(new ConversationAddress(call.Site.Environment.Name, call.Site.Name, scope.Name, request.Key))
             : definition.Options;
-        if (options is null || options.Problem(definition.Keep, definition.Idle) is not null)
+        if (options is null || (summary && !options.TrackUnread) || options.Problem(definition.Keep, definition.Idle) is not null)
             throw new PortaqorException(ErrorCode.Denied, "No conversations here.");
         var data = request.Validate(definition, options, call.Services);
         byte[] answer;
@@ -76,7 +83,12 @@ internal sealed class ConversationEndpoint(
         {
             await using var connection = await database.OpenAsync(cancellationToken);
             var store = new ConversationStore(connection, call.Site, contact, request, definition, options);
-            if (request.Action == "read" && await store.TryReadAsync(cancellationToken) is { } snapshot)
+            if (summary)
+            {
+                answer = await store.ReadUnreadAsync(cancellationToken);
+                Keep();
+            }
+            else if (request.Action == "read" && await store.TryReadAsync(cancellationToken) is { } snapshot)
             {
                 answer = snapshot;
                 Keep();

@@ -341,3 +341,27 @@ await chat.send({ text: 'Can we review the delivery date?' });
 
 The [wire format](../contracts.md#conversation-requests) gives the limits and the fields for each action.
 Always display message text with `textContent`.
+
+### Check unread counts on one record
+
+For several collapsed panels, keep one summary handle on the view. With the default five-second
+interval, a common room and four private groups together use about 12 requests per active minute.
+These checks have a [separate allowance](../contracts.md#unread-conversations-on-one-key) so
+the person can still send. Close each conversation handle when its panel closes.
+
+```js
+const badges = view.unread(counts => {
+  roomBadge.textContent = String(counts.all);
+  for (const { viewers, unread } of counts.private) showBadge(viewers, unread);
+}, { pollInterval: 5000 });
+```
+
+Pass a group's `viewers` to `view.conversation(viewers, showPrivate)` when the user opens that
+panel. A summary never joins a conversation or marks messages read. An invitation that requires
+first access stays at zero until the recipient joins and others send new messages. The host can
+disable summaries with `TrackUnread = false`.
+
+Use `badges.read()` for an immediate update. Without a callback or with `pollInterval: 0` it only
+refreshes on request. Automatic reads pause while hidden or idle. `badges.close()` stops checking
+and clears the counts. Closing the view also closes the handle. Clear the displayed counts on
+refusal or close. Upgrade all API instances before enabling this helper.
