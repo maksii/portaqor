@@ -10,7 +10,7 @@ namespace Portaqor.Traverse;
 internal sealed partial class JobRun
 {
     /// <summary>Marks that this attempt has stored. Those of the attempts before are among the finished steps.</summary>
-    private readonly HashSet<string> _marks = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _marks = [];
 
     /// <summary>The name under which the start of a step is stored before it runs.</summary>
     public static string StartedMark(string name) => $"{name}/started";
@@ -34,38 +34,10 @@ internal sealed partial class JobRun
             {
                 // From here on the work may exist, whatever happens to this process.
                 await MarkAsync(mark, cancellationToken);
-                var watch = new EffectWatch();
-                try
-                {
-                    return await RunStepAsync(
-                        fullName,
-                        async (step, stop) =>
-                        {
-                            try
-                            {
-                                return await Call.Effects.WatchAsync(watch, () => start(step, stop));
-                            }
-                            catch (Exception exception)
-                            {
-                                failure = exception;
-                                throw;
-                            }
-                        },
-                        cancellationToken);
-                }
-                catch (Exception exception) when (ReferenceEquals(exception, failure))
-                {
-                    if (watch.ProvesNothingHappened(exception))
-                    {
-                        await UnmarkAsync(mark, cancellationToken);
-                        throw;
-                    }
-
-                    // The handler has decided what this answer means, or there is no time left to ask. The next attempt then only confirms.
-                    if (cancellationToken.IsCancellationRequested || Call.Gate.IsClosed || exception is PermanentJobException or PortaqorException { Code: ErrorCode.Denied or ErrorCode.Invalid }) throw;
-                    var reason = services.Redactor.Describe(exception);
-                    LogStartUnclear(services.Logger, fullName, Lease.JobId, reason);
-                }
+                var attempt = await TryStartAsync(Call, start, run => RunStepAsync(fullName, run, cancellationToken), () => UnmarkAsync(mark, cancellationToken), cancellationToken);
+                if (attempt.Failure is null) return attempt.Result;
+                failure = attempt.Failure;
+                LogStartUnclear(services.Logger, fullName, Lease.JobId, services.Redactor.Describe(failure));
             }
 
             // Losing a worker before the first probe costs no confirmation time. Once this mark commits
@@ -81,6 +53,47 @@ internal sealed partial class JobRun
 
             return await RunStepAsync(fullName, (_, _) => Task.FromResult(value), cancellationToken);
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Only a failure of the start callback can lead directly to confirmation. Errors storing its result
+    /// belong to the step and must still reach the worker. The in-memory run uses the same distinction.
+    /// </summary>
+    internal static async Task<(TValue Result, Exception? Failure)> TryStartAsync<TValue>(
+        CallState call, Func<StepContext, CancellationToken, Task<TValue>> start, Func<Func<StepContext, CancellationToken, Task<TValue>>, Task<TValue>> runStep,
+        Func<Task> unmark, CancellationToken cancellationToken)
+    {
+        var watch = new EffectWatch();
+        Exception? failure = null;
+        try
+        {
+            return (await runStep(WatchAsync), null);
+        }
+        catch (Exception exception) when (ReferenceEquals(exception, failure))
+        {
+            if (watch.ProvesNothingHappened(exception))
+            {
+                await unmark();
+                throw;
+            }
+
+            // The handler has decided what this answer means, or there is no time left to ask. The next attempt then only confirms.
+            if (cancellationToken.IsCancellationRequested || call.Gate.IsClosed || exception is PermanentJobException or PortaqorException { Code: ErrorCode.Denied or ErrorCode.Invalid }) throw;
+            return (default!, exception);
+        }
+
+        async Task<TValue> WatchAsync(StepContext step, CancellationToken token)
+        {
+            try
+            {
+                return await call.Effects.WatchAsync(watch, () => start(step, token));
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+                throw;
+            }
+        }
     }
 
     public async Task<TValue> PollAsync<TValue>(

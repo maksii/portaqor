@@ -89,46 +89,17 @@ internal sealed partial class StaffActions(
     public async Task<StaffAnswer> RunAsync(HttpContext http, StaffSession staff, StaffAction action)
     {
         var cancellationToken = http.RequestAborted;
-        StaffChange? change = null;
-        string? wrong = null;
-        string? field = null;
-        string? reason = null;
-        try
-        {
-            var body = await BodyAsync(http.Request, cancellationToken);
-            reason = Field(body, "reason");
-            if (reason is null && body.TryGetProperty("reason", out var given) && given.ValueKind is JsonValueKind.String && !string.IsNullOrWhiteSpace(given.GetString()))
-                throw Wrong("reason", "Use at most 200 characters.");
-            change = await action.FindAsync(http, body, cancellationToken);
-            if (reason is null && settings.Admin!.RequireReason) throw Wrong("reason", "Enter a reason or a ticket number.");
-        }
-        catch (PortaqorException exception) when (exception.Code is ErrorCode.Invalid)
-        {
-            field = exception.Fields?.Keys.FirstOrDefault();
-            wrong = exception.Fields?.Values.First()[0] ?? "The request is not valid.";
-        }
-
-        // The role first: a viewer learns nothing from the other answers.
-        if (staff.IsRevoked)
-            return await RefuseAsync(StatusCodes.Status403Forbidden, "Your Portaqor role was removed. Nothing was changed.", AuditOutcome.Denied);
-        if (staff.Role is not StaffRole.Admin)
-            return await RefuseAsync(StatusCodes.Status403Forbidden, "Only a Portaqor administrator can make changes.", AuditOutcome.Denied);
-        if (!settings.Admin!.IsEnabled(action.Name) || (action.Name == "log.detail" && settings.Diagnostics.MaxDetailHours == 0))
-            return await RefuseAsync(StatusCodes.Status403Forbidden, "This action is disabled. Nothing was changed.", AuditOutcome.Denied);
-        if (!staff.IsConfirmed && !action.IsStop)
-            return await RefuseAsync(
-                StatusCodes.Status503ServiceUnavailable,
-                "Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed."
-                + (settings.Admin.DisabledActions.Count == 0 ? " You can still cancel jobs, pause receivers, and end sessions or detailed logging." : ""),
-                AuditOutcome.Denied);
-        if (wrong is not null) return await RefuseAsync(StatusCodes.Status400BadRequest, wrong, AuditOutcome.Failed, field);
+        var (change, reason, wrong) = await PrepareAsync(http, action, cancellationToken);
+        // Keep the subject for the audit, but never disclose validation or lookup results to a viewer.
+        if (Denial(staff, action) is { } denied) return await RefuseAsync(denied.Status, denied.Message, AuditOutcome.Denied);
+        if (wrong is not null) return await RefuseAsync(wrong.Status, wrong.Message, AuditOutcome.Failed, wrong.Field);
         if (change is null) return await RefuseAsync(StatusCodes.Status404NotFound, "Nothing was changed. This item no longer exists.", AuditOutcome.Failed);
 
         try
         {
             var unit = units.Begin();
             var result = await change.RunAsync(unit, staff.By, cancellationToken);
-            var entry = Entry(result);
+            var entry = Entry(staff, action, change, result);
             audit.AddComplete(unit, entry, AuditOutcome.Succeeded, Notes());
             unit.VerifyWith((connection, token) => StaffAudit.IsStoredAsync(connection, entry.Id, token));
             await unit.CommitAsync(cancellationToken);
@@ -164,7 +135,7 @@ internal sealed partial class StaffActions(
         async Task<StaffAnswer> RefuseAsync(int status, string message, string outcome, string? invalidField = null)
         {
             var unit = units.Begin();
-            var entry = Entry(null);
+            var entry = Entry(staff, action, change, null);
             audit.AddComplete(unit, entry, outcome, Notes(message));
             // An entry too many does no harm, so an unknown commit is simply sent again.
             unit.VerifyWith((connection, token) => StaffAudit.IsStoredAsync(connection, entry.Id, token));
@@ -173,27 +144,66 @@ internal sealed partial class StaffActions(
             return new StaffAnswer(status, message, Field: invalidField);
         }
 
-        string[] Notes(string? message = null) => [.. new[] { change?.Note, reason is null ? null : $"Reason: {reason}", message, OldRole() }.OfType<string>()];
-
-        // Whoever reads the audit must see that this was not checked at that moment.
-        string? OldRole() => staff is { IsConfirmed: false, IsRevoked: false, Role: StaffRole.Admin } && action.IsStop
-            ? $"Dataverse was unavailable. It confirmed the role {Parts.Duration(TimeSpan.FromMinutes(Math.Ceiling(staff.RoleAge.TotalMinutes)))} before."
-            : null;
-
-        AuditEntry Entry(StaffResult? result) => new()
-        {
-            Id = Guid.CreateVersion7(),
-            Environment = (change?.Environment ?? sites.Primary).Name,
-            Site = change?.Site,
-            OriginatorKind = "staff",
-            OriginatorName = staff.ObjectId.ToString("D"),
-            Work = $"staff {action.Name}",
-            Roles = staff.IsRevoked ? [] : [StaffAudit.RoleName(staff.Role)],
-            Record = change?.Contact is { } contact ? new RowReference("contact", contact) : change?.Record is { } record ? new RowReference("record", record) : null,
-            Reference = result?.Delivery?.Reference ?? change?.Reference ?? Reference.New(),
-            JobId = result?.Delivery?.JobId ?? result?.JobId ?? change?.JobId,
-        };
+        string[] Notes(string? message = null) => [.. new[] { change?.Note, reason is null ? null : $"Reason: {reason}", message, OldRole(staff, action) }.OfType<string>()];
     }
+
+    private async Task<(StaffChange? Change, string? Reason, StaffAnswer? Error)> PrepareAsync(HttpContext http, StaffAction action, CancellationToken cancellationToken)
+    {
+        StaffChange? change = null;
+        string? reason = null;
+        try
+        {
+            var body = await BodyAsync(http.Request, cancellationToken);
+            reason = Field(body, "reason");
+            if (reason is null && body.TryGetProperty("reason", out var given) && given.ValueKind is JsonValueKind.String && !string.IsNullOrWhiteSpace(given.GetString()))
+                throw Wrong("reason", "Use at most 200 characters.");
+            change = await action.FindAsync(http, body, cancellationToken);
+            if (reason is null && settings.Admin!.RequireReason) throw Wrong("reason", "Enter a reason or a ticket number.");
+            return (change, reason, null);
+        }
+        catch (PortaqorException exception) when (exception.Code is ErrorCode.Invalid)
+        {
+            var field = exception.Fields?.Keys.FirstOrDefault();
+            var wrong = exception.Fields?.Values.First()[0] ?? "The request is not valid.";
+            return (change, reason, new StaffAnswer(StatusCodes.Status400BadRequest, wrong, Field: field));
+        }
+    }
+
+    private StaffAnswer? Denial(StaffSession staff, StaffAction action)
+    {
+        // The role first: a viewer learns nothing from the other answers.
+        if (staff.IsRevoked)
+            return new StaffAnswer(StatusCodes.Status403Forbidden, "Your Portaqor role was removed. Nothing was changed.");
+        if (staff.Role is not StaffRole.Admin)
+            return new StaffAnswer(StatusCodes.Status403Forbidden, "Only a Portaqor administrator can make changes.");
+        if (!settings.Admin!.IsEnabled(action.Name) || (action.Name == "log.detail" && settings.Diagnostics.MaxDetailHours == 0))
+            return new StaffAnswer(StatusCodes.Status403Forbidden, "This action is disabled. Nothing was changed.");
+        if (!staff.IsConfirmed && !action.IsStop)
+            return new StaffAnswer(
+                StatusCodes.Status503ServiceUnavailable,
+                "Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed."
+                + (settings.Admin.DisabledActions.Count == 0 ? " You can still cancel jobs, pause receivers, and end sessions or detailed logging." : ""));
+        return null;
+    }
+
+    // Whoever reads the audit must see that this was not checked at that moment.
+    private static string? OldRole(StaffSession staff, StaffAction action) => staff is { IsConfirmed: false, IsRevoked: false, Role: StaffRole.Admin } && action.IsStop
+        ? $"Dataverse was unavailable. It confirmed the role {Parts.Duration(TimeSpan.FromMinutes(Math.Ceiling(staff.RoleAge.TotalMinutes)))} before."
+        : null;
+
+    private AuditEntry Entry(StaffSession staff, StaffAction action, StaffChange? change, StaffResult? result) => new()
+    {
+        Id = Guid.CreateVersion7(),
+        Environment = (change?.Environment ?? sites.Primary).Name,
+        Site = change?.Site,
+        OriginatorKind = "staff",
+        OriginatorName = staff.ObjectId.ToString("D"),
+        Work = $"staff {action.Name}",
+        Roles = staff.IsRevoked ? [] : [StaffAudit.RoleName(staff.Role)],
+        Record = change?.Contact is { } contact ? new RowReference("contact", contact) : change?.Record is { } record ? new RowReference("record", record) : null,
+        Reference = result?.Delivery?.Reference ?? change?.Reference ?? Reference.New(),
+        JobId = result?.Delivery?.JobId ?? result?.JobId ?? change?.JobId,
+    };
 
     /// <summary>The newest rows of a list with the filters of its page. That somebody took them away is in the audit.</summary>
     private Task<StaffChange?> FindExportAsync(HttpContext http, Func<StaffData, DataList> choose)
@@ -354,6 +364,26 @@ internal sealed partial class StaffActions(
 
     private async Task<StaffChange?> FindNewSwitchAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken)
     {
+        var (kind, value, id) = await SwitchTargetAsync(body, cancellationToken);
+        EnvironmentRuntime? environment = null;
+        if (Field(body, "environment") is { } name && (environment = sites.FindEnvironment(name)) is null) throw Wrong("environment", "There is no environment with this name.");
+        var maximum = settings.Diagnostics.MaxDetailHours;
+        if (!int.TryParse(Field(body, "hours"), out var hours) || hours < 1 || hours > maximum) throw Wrong("hours", $"Choose 1 to {maximum} hours.");
+        return new StaffChange
+        {
+            Environment = environment ?? sites.Primary,
+            Contact = kind is LogSwitchKind.Contact ? id : null,
+            Note = $"{kind} {(kind is LogSwitchKind.Contact ? "" : value + " ")}in {environment?.Name ?? "all environments"} for {hours} h",
+            RunAsync = (unit, by, _) =>
+            {
+                switches.Add(unit, new LogSwitch(Guid.CreateVersion7(), kind, value, environment, by, TimeSpan.FromHours(hours)));
+                return Task.FromResult(new StaffResult($"Detailed logging is on for {hours} {(hours == 1 ? "hour" : "hours")}."));
+            },
+        };
+    }
+
+    private async Task<(LogSwitchKind Kind, string Value, Guid Id)> SwitchTargetAsync(JsonElement body, CancellationToken cancellationToken)
+    {
         if (!Enum.TryParse<LogSwitchKind>(Field(body, "kind"), ignoreCase: true, out var kind) || !Enum.IsDefined(kind)) throw Wrong("kind", "Choose a contact, an operation or a job.");
         var value = Field(body, "value") ?? "";
         var isId = Guid.TryParse(value, out var id);
@@ -373,22 +403,7 @@ internal sealed partial class StaffActions(
                 _ => "There is no job with this ID and no job type with this name.",
             });
         }
-
-        EnvironmentRuntime? environment = null;
-        if (Field(body, "environment") is { } name && (environment = sites.FindEnvironment(name)) is null) throw Wrong("environment", "There is no environment with this name.");
-        var maximum = settings.Diagnostics.MaxDetailHours;
-        if (!int.TryParse(Field(body, "hours"), out var hours) || hours < 1 || hours > maximum) throw Wrong("hours", $"Choose 1 to {maximum} hours.");
-        return new StaffChange
-        {
-            Environment = environment ?? sites.Primary,
-            Contact = kind is LogSwitchKind.Contact ? id : null,
-            Note = $"{kind} {(kind is LogSwitchKind.Contact ? "" : value + " ")}in {environment?.Name ?? "all environments"} for {hours} h",
-            RunAsync = (unit, by, _) =>
-            {
-                switches.Add(unit, new LogSwitch(Guid.CreateVersion7(), kind, value, environment, by, TimeSpan.FromHours(hours)));
-                return Task.FromResult(new StaffResult($"Detailed logging is on for {hours} {(hours == 1 ? "hour" : "hours")}."));
-            },
-        };
+        return (kind, value, id);
     }
 
     private async Task<StaffChange?> FindOldSwitchAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken)

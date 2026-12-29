@@ -80,7 +80,7 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
     public static JsonArray ToJson(IEnumerable<AdminRow> rows, IReadOnlyList<(string Name, Func<AdminRow, object?> Value)> fields)
     {
         var columns = JsonColumns(fields);
-        return new([.. rows.Select(row => (JsonNode)ToJson(row, columns))]);
+        return [.. rows.Select(row => (JsonNode)ToJson(row, columns))];
     }
 
     /// <summary>Write a whole export without keeping a second tree of up to 10,000 rows. Use the same names and redaction as the data API.</summary>

@@ -19,7 +19,7 @@ internal sealed class TemporaryPage(AdminQueries queries, SiteRegistry sites, Re
             {Parts.Table("Temporary files, the oldest first", results[0], "There are no temporary files.",
                 new("Type", row => Parts.Text(row.Text("content_type"))),
                 new("Size", row => Html.Of($"{Parts.Size(row.Number("size_bytes") ?? row.Number("reserved_bytes")!.Value)}"), "number"),
-                new("State", row => row.Is("due") ? Html.Of($"""<span class="state quiet">Due for deletion</span>""") : row.Time("completed_at") is null ? Html.Of($"""<span class="state busy">Uploading</span>""") : Html.Of($"""<span class="state good">Complete</span>""")),
+                new("State", FileState),
                 new("Scan", row => Parts.Text(row.Text("scan") is "none" ? null : Parts.Words(row.Text("scan")!))),
                 new("Created", row => Parts.Time(row.Time("created_at"))),
                 new("Job", row => row.Id("job_id") is null ? Parts.None : Parts.Job(row.Id("job_id"), Html.Of($"Open job"))),
@@ -48,6 +48,11 @@ internal sealed class TemporaryPage(AdminQueries queries, SiteRegistry sites, Re
             </section>
             """));
     }
+
+    private static Html FileState(AdminRow row) =>
+        row.Is("due") ? Html.Of($"""<span class="state quiet">Due for deletion</span>""")
+        : row.Time("completed_at") is null ? Html.Of($"""<span class="state busy">Uploading</span>""")
+        : Html.Of($"""<span class="state good">Complete</span>""");
 
     /// <summary>The key of a scope about a table is a row, which has jobs and problems of its own.</summary>
     private Html Key(AdminRow row)

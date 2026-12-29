@@ -205,7 +205,7 @@ document.addEventListener('click', event => {
     reason.value = '';
     dialog.showModal();
   } else {
-    send(button.dataset.post, {});
+    void send(button.dataset.post, {});
   }
 });
 dialog?.addEventListener('click', event => {
@@ -216,14 +216,14 @@ dialog?.addEventListener('click', event => {
   if (event.target.value === 'yes') {
     const { post, state, attempt, revision, schedule, environment } = asked.dataset;
     const content = revision === undefined ? { schedule, environment } : { state, attempt: Number(attempt), revision: Number(revision) };
-    send(post, { ...content, reason: reason.value });
+    void send(post, { ...content, reason: reason.value });
   }
 });
 document.addEventListener('submit', event => {
   const address = event.target.dataset.post;
   if (address === undefined) return;
   event.preventDefault();
-  send(address, Object.fromEntries(new FormData(event.target)), event.target);
+  void send(address, Object.fromEntries(new FormData(event.target)), event.target);
 });
 for (const control of controls) control.disabled = false;
 window.addEventListener('pageshow', event => {

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Portaqor.Scry;
 
 namespace Portaqor.Tests.Scry;
@@ -5,6 +6,19 @@ namespace Portaqor.Tests.Scry;
 public sealed class EnteredValuesTests
 {
     private sealed record Order(string Name, decimal Amount, string[] Notes, string Section = "section", string? City = null, bool Express = true);
+
+    private sealed class SlowInput(string value)
+    {
+        public string Name => throw new RegexMatchTimeoutException(value, "pattern", TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public void A_timeout_while_redacting_leaves_only_field_names()
+    {
+        var error = PortaqorException.InvalidField("name", "Ada Example is not recognised.");
+
+        Assert.Equal("Refused fields: name.", EnteredValues.Explain(error, new SlowInput("Ada Example")));
+    }
 
     [Theory]
     [InlineData("Too high.", "Too high.")]

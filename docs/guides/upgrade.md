@@ -209,6 +209,28 @@ Keep sending `{}` to the sample `account.list` operation while mixing hosts. Ver
 the first 100 accounts and rejects the `search` and `page` fields. Enable [account search and paging](../contracts.md#editing-and-deleting-a-case)
 in the case and order forms after updating every host.
 
+### Page behaviour changes
+
+- **Hidden tabs.** Since 1.1.2 a hidden tab keeps following scopes that count it as present by
+  default. Allow for those connections and viewer counts. Set `keepPresenceWhenHidden: false`
+  to pause them after `hiddenAfter` seconds (30 by default), as in 1.1.1. With the new client,
+  `hiddenAfter: 0` pauses immediately unless you explicitly keep counted visits with
+  `keepPresenceWhenHidden: true`. Browser suspension can still interrupt a visit.
+- **Discarded results.** When a job uses `DiscardData` or the host calls `DiscardResults()`, check
+  `JobState.discarded` before using `state.result`. If `state.discarded === true`, the result
+  is absent even on success. Read the updated record through an authorized operation.
+- **Before leaving a form.** For synchronous `tabStore.update` or `client.queue` writes in
+  `submit` or `pagehide`, let the client confirm the signed-in user first. For example, await
+  `draft.get()` on the page’s tab store during setup. Otherwise `update` returns `false` and
+  `queue` may still be waiting when the browser leaves. See
+  [saving before navigation](browser-integration.md#save-before-navigation).
+- **Call timing.** `timeout` now limits the whole call in seconds, including retries. Set
+  `attemptTimeout` in seconds to limit each attempt separately. To show a waiting message,
+  supply `onSlow` and optionally set `slowAfter` (5 seconds by default).
+- **Tab privacy.** Rename `shareUserId` to `tabSyncUserId` (default `true`). Saved job names now stay hidden
+  until sign-in by default. Remove `hideJobNamesUntilSignIn`. Set `revealJobNamesBeforeSignIn: true`
+  only if the page should expose those names earlier.
+
 ### Incoming events
 
 New [incoming event](../contracts.md#incoming-calls) jobs record the kind of registration in the job

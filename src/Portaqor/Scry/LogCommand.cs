@@ -45,11 +45,7 @@ internal sealed class LogCommand(
             _ => throw new CommandUsageException("Choose contact, operation or job."),
         };
         if (!known) throw new CommandUsageException(kind is LogSwitchKind.Contact ? "The ID of the contact is not a GUID." : $"There is no {what} with the name '{value}'.");
-        var maximum = settings.Diagnostics.MaxDetailHours;
-        if (maximum == 0) throw new CommandUsageException("Detailed logging is disabled.");
-        var hours = 1;
-        if (read[Hours] is { } text && (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out hours) || hours < 1 || hours > maximum))
-            throw new CommandUsageException($"{Hours} is a number from 1 to {maximum}.");
+        var hours = Duration(read);
         var environment = read[CommandArguments.Environment] is null ? null : sites.FindEnvironment(read.RequireEnvironment(sites));
         var entry = new LogSwitch(Guid.CreateVersion7(), kind, kind is LogSwitchKind.Contact ? guid.ToString("D") : value, environment, "command", TimeSpan.FromHours(hours));
         // The ID of a contact stands only in its own column, where an erasure finds it.
@@ -57,6 +53,16 @@ internal sealed class LogCommand(
         await StoreAsync("log.detail", (environment ?? sites.Primary).Name, kind is LogSwitchKind.Contact ? guid : null, note, unit => switches.Add(unit, entry), cancellationToken);
         await output.WriteLineAsync($"Detailed logging is on for {hours} h. To end it early: log detail end {entry.Id:D}", cancellationToken);
         return 0;
+    }
+
+    private int Duration(CommandArguments read)
+    {
+        var maximum = settings.Diagnostics.MaxDetailHours;
+        if (maximum == 0) throw new CommandUsageException("Detailed logging is disabled.");
+        var hours = 1;
+        if (read[Hours] is { } text && (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out hours) || hours < 1 || hours > maximum))
+            throw new CommandUsageException($"{Hours} is a number from 1 to {maximum}.");
+        return hours;
     }
 
     /// <summary>The change and its audit entry together.</summary>
