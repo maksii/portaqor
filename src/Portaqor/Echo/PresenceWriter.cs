@@ -399,6 +399,7 @@ internal sealed partial class PresenceWriter(
 
     /// <summary>When the leases of closed tabs run out. The sweep then tells it at once, so the short wait can be as long as possible.</summary>
     private readonly Queue<long> _closings = [];
+    private readonly ConversationDepartures _departures = new(registrations, database, time);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -446,6 +447,7 @@ internal sealed partial class PresenceWriter(
         foreach (var group in pages.Chunk(1000)) await ExtendAsync(group, cancellationToken);
         if (announced) signal.Ring(Hints.Event);
         if (IsClosingOver()) await sweep.RunBatchAsync(cancellationToken);
+        await _departures.ExpireAsync(cancellationToken);
         return announced;
     }
 
@@ -471,7 +473,8 @@ internal sealed partial class PresenceWriter(
     private async Task WaitAsync(CancellationToken cancellationToken)
     {
         var changes = streams.WaitForPresenceAsync(cancellationToken);
-        if (!_closings.TryPeek(out var at))
+        var at = _closings.TryPeek(out var closing) ? Math.Min(closing, _departures.Next) : _departures.Next;
+        if (at == long.MaxValue)
         {
             await changes;
             return;
@@ -522,7 +525,9 @@ internal sealed partial class PresenceWriter(
             command.Parameters.Add(Parameters.Texts(_announcing));
         }
         batch.BatchCommands.Add(command);
+        if (isAnnounced) _departures.AddImmediate(batch, group, now);
         await batch.ExecuteNonQueryAsync(cancellationToken);
+        if (isAnnounced) _departures.Schedule(group, now);
         var closing = isAnnounced ? group.Where(row => !row.Value.IsOpen && row.Value.Until > now && time.GetElapsedTime(now, row.Value.Until) <= LiveStreams.Closing).Select(row => row.Value.Until).DefaultIfEmpty().Max() : 0;
         // PostgreSQL has counted from a moment before this one, so then every one of these leases is over.
         if (closing > 0) _closings.Enqueue(time.GetTimestamp() + closing - now);

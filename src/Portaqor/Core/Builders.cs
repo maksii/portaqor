@@ -1076,11 +1076,12 @@ public sealed class ScopeBuilder
 
     /// <summary>
     /// Lets signed-in viewers exchange temporary messages on this site and key, with everybody or chosen viewers.
+    /// By default viewers see entries sent since joining. Invited viewers join at selection.
     /// Tracks presence and gives pages opaque references to the viewers. Any participant can end a conversation for everybody in it.
     /// All data is lost on a database crash and deleted when the last participant leaves.
     /// </summary>
     /// <typeparam name="TMessage">Validated like operation input. Each message takes at most 4 KiB.</typeparam>
-    /// <param name="keep">How many of the latest messages to show, from 1 to 100.</param>
+    /// <param name="keep">Maximum retained messages, from 1 to 100.</param>
     /// <param name="idle">End the conversation this long after the last send, from one second to 24 hours.</param>
     public ScopeBuilder Conversations<TMessage>(int keep, TimeSpan idle) where TMessage : class =>
         Conversations<TMessage>(keep, idle, ConversationOptions.Default);

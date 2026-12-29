@@ -17,10 +17,10 @@ public enum ConversationHistory
 public enum ConversationInvitation
 {
     /// <summary>Join when the starter selects the viewer. The first message is visible.</summary>
-    AtSelection,
+    JoinWhenInvited,
 
     /// <summary>Join only on the first private read, open or send. Discovering the invitation leaves earlier entries hidden.</summary>
-    OnFirstAccess,
+    JoinOnFirstUse,
 }
 
 /// <summary>Who may talk together on this key.</summary>
@@ -52,17 +52,17 @@ public enum ConversationEnd
 /// <summary>Server rules for conversations. Defaults preserve the behavior of the two-argument registration.</summary>
 public sealed record ConversationOptions
 {
-    /// <summary>What a new participant sees. Defaults to all retained entries.</summary>
-    public ConversationHistory History { get; init; }
+    /// <summary>What a new participant sees. Defaults to entries sent since joining.</summary>
+    public ConversationHistory History { get; init; } = ConversationHistory.SinceJoin;
 
     /// <summary>When a private invitation joins the conversation. Defaults to selection.</summary>
     public ConversationInvitation Invitation { get; init; }
 
-    /// <summary>Override the registration's entry limit with a value between one and that limit.</summary>
-    public int? Keep { get; init; }
+    /// <summary>Optional lower limit for this key, from one message to the registered maximum.</summary>
+    public int? KeepAtMost { get; init; }
 
-    /// <summary>Override the registration's idle time with a duration between one second and that time.</summary>
-    public TimeSpan? Idle { get; init; }
+    /// <summary>Optional shorter idle time for this key, from one second to the registered maximum.</summary>
+    public TimeSpan? IdleAtMost { get; init; }
 
     /// <summary>Allow everybody, chosen viewers or both. Defaults to both.</summary>
     public ConversationAudience Audience { get; init; }
@@ -123,16 +123,16 @@ public sealed record ConversationOptions
             return "ChangeRetention must be between one second and one day.";
         if (RememberEndFor is { } remember && (remember < TimeSpan.Zero || remember > TimeSpan.FromDays(1) || CanOpen is null))
             return "RememberEndFor needs CanOpen and a duration between zero and one day.";
-        if (Keep is { } keep && (keep < 1 || keep > maxKeep)) return "Keep must be between one and the registered limit.";
-        if (Idle is { } idle && (idle < TimeSpan.FromSeconds(1) || idle > maxIdle))
-            return "Idle must be between one second and the registered idle time.";
+        if (KeepAtMost is { } keep && (keep < 1 || keep > maxKeep)) return "KeepAtMost must be between one and the registered limit.";
+        if (IdleAtMost is { } idle && (idle < TimeSpan.FromSeconds(1) || idle > maxIdle))
+            return "IdleAtMost must be between one second and the registered idle time.";
         return null;
     }
 
     private string? ParticipationProblem()
     {
-        if (!Enum.IsDefined(Invitation) || (Invitation == ConversationInvitation.OnFirstAccess && History != ConversationHistory.SinceJoin))
-            return "Choose AtSelection or combine OnFirstAccess with SinceJoin.";
+        if (!Enum.IsDefined(Invitation) || (Invitation == ConversationInvitation.JoinOnFirstUse && History != ConversationHistory.SinceJoin))
+            return "Choose JoinWhenInvited or combine JoinOnFirstUse with SinceJoin.";
         if (!Enum.IsDefined(History) || !Enum.IsDefined(Audience) || !Enum.IsDefined(End))
             return "Choose a known history, audience and end policy.";
         if (MinParticipants < 1 || MinParticipants > MaxViewers || (Audience == ConversationAudience.PrivateOnly && MinParticipants > MaxPrivateParticipants))

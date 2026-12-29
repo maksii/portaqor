@@ -18,7 +18,7 @@ public sealed class ConversationUnreadTests(PostgresFixture postgres)
     [Fact]
     public async Task One_summary_covers_the_room_and_four_private_chats_without_text_or_unrelated_groups()
     {
-        await using var world = await StartAsync();
+        await using var world = await StartAsync(new ConversationOptions { History = ConversationHistory.Retained });
         var second = await world.AddInstanceAsync();
         var (ada, ben, cam, dan) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         await using var a = await world.OpenAsync(ada, Order);
@@ -88,7 +88,7 @@ public sealed class ConversationUnreadTests(PostgresFixture postgres)
     [Fact]
     public async Task A_summary_cannot_join_a_room_or_see_pre_join_counts()
     {
-        await using var world = await StartAsync(new ConversationOptions { History = ConversationHistory.SinceJoin, Invitation = ConversationInvitation.OnFirstAccess });
+        await using var world = await StartAsync(new ConversationOptions { History = ConversationHistory.SinceJoin, Invitation = ConversationInvitation.JoinOnFirstUse });
         var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
         await using var a = await world.OpenAsync(ada, Order);
         await using var b = await world.OpenAsync(ben, Order);
@@ -117,7 +117,7 @@ public sealed class ConversationUnreadTests(PostgresFixture postgres)
     [Fact]
     public async Task A_new_policy_can_hide_one_kind_of_conversation_or_disable_the_key()
     {
-        ConversationOptions? rules = new();
+        ConversationOptions? rules = new() { History = ConversationHistory.Retained };
         await using var world = await EchoWorld.StartAsync(postgres, register: p =>
             p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
                 .Conversations<Comment>(2, TimeSpan.FromMinutes(1), _ => rules));
@@ -132,11 +132,11 @@ public sealed class ConversationUnreadTests(PostgresFixture postgres)
         var invited = (await RequestAsync(first, "open", [right])).GetProperty("id").GetGuid();
         await RequestAsync(first, "send", null, room);
         await RequestAsync(first, "send", [right], invited);
-        rules = new ConversationOptions { Audience = ConversationAudience.PrivateOnly };
+        rules = new ConversationOptions { History = ConversationHistory.Retained, Audience = ConversationAudience.PrivateOnly };
         var chosen = await UnreadAsync(other);
         Assert.Equal(0, chosen.GetProperty("all").GetInt32());
         Assert.Equal(1, Assert.Single(chosen.GetProperty("private").EnumerateArray()).GetProperty("unread").GetInt32());
-        rules = new ConversationOptions { Audience = ConversationAudience.EveryoneOnly };
+        rules = new ConversationOptions { History = ConversationHistory.Retained, Audience = ConversationAudience.EveryoneOnly };
         var common = await UnreadAsync(other);
         Assert.Equal(1, common.GetProperty("all").GetInt32());
         Assert.Empty(common.GetProperty("private").EnumerateArray());

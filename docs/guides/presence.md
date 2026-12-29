@@ -263,8 +263,9 @@ p.Scope("order-chat").OnRecord("smp_order").Allow(Rule.Baseline())
 public sealed record Note([property: System.ComponentModel.DataAnnotations.MaxLength(500)] string Text);
 ```
 
-This enables presence counts. It lets anyone following this key on this site see the conversation for
-everybody, including the last 50 messages when joining. It also lets two or more viewers talk privately.
+This enables presence counts and lets viewers on this site talk to everybody on the key or to a
+private group. Each viewer sees up to 50 entries sent since joining the conversation. To share
+earlier messages too, explicitly select `History = ConversationHistory.Retained`.
 Portaqor checks the scope and the contact on every call. It checks each message like operation input.
 
 ### Choose who sees earlier messages
@@ -275,13 +276,13 @@ share a scope. A newcomer to the handover sees the retained entries. A newcomer 
 only entries sent after joining.
 
 ```csharp
-var handover = new ConversationOptions();
+var handover = new ConversationOptions { History = ConversationHistory.Retained };
 var review = new ConversationOptions
 {
     History = ConversationHistory.SinceJoin,
-    Invitation = ConversationInvitation.OnFirstAccess,
-    Keep = 10,
-    Idle = TimeSpan.FromMinutes(5),
+    Invitation = ConversationInvitation.JoinOnFirstUse,
+    KeepAtMost = 10,
+    IdleAtMost = TimeSpan.FromMinutes(5),
     End = ConversationEnd.Starter,
     MinParticipants = 2,
     RequireAllRecipients = true,
@@ -302,13 +303,13 @@ deny the request. Use a fast, deterministic choice across all instances. A key c
 Check access with the scope rule and choose the policy for the **exact** key the application allows.
 For a whole scope with the review settings, use `Conversations<Note>(25, TimeSpan.FromMinutes(30), review)`.
 
-- The default `ConversationHistory.Retained` gives new viewers up to `keep` entries.
-- With `SinceJoin`, reading, opening or sending in an existing public conversation joins it. Following
+- The handover uses `ConversationHistory.Retained` to give new viewers up to `keep` entries.
+- With the default `SinceJoin`, reading, opening or sending in an existing public conversation joins it. Following
   the record alone does not. The server orders this join with sends. It omits earlier messages and
   their unread count, and numbers the first subsequent message 1 for that visit. The numbers can
   therefore differ between viewers.
-- By default a private invitation joins at selection and gives access to the first message.
-  With `ConversationInvitation.OnFirstAccess`, an invitee can discover the group without joining.
+- By default `ConversationInvitation.JoinWhenInvited` includes the first message for selected viewers.
+  With `ConversationInvitation.JoinOnFirstUse`, an invitee can discover the group without joining.
   The first private read, open or send joins that visit. Earlier entries are hidden, and an unopened
   invitation alone cannot keep the group alive. Reserve the group with `join()` and let the others
   join before sending if everyone needs to see the first entry.
@@ -316,8 +317,13 @@ For a whole scope with the review settings, use `Conversations<Note>(25, TimeSpa
   The handover uses the registration's 25 messages and 30 minutes. A selector may shorten either limit.
 - This review requires two participants. Reserve it and wait until another person joins before the
   first send. Once it contains a message, the server stops returning the history as soon as fewer than
-  two participants remain. A newcomer cannot bring it back. A sweep deletes the room and its messages
-  within a few seconds. Set `MinParticipants = 1` (the default) to let one person keep it open.
+  two participants remain. A newcomer cannot bring it back. Set `MinParticipants = 1` (the default)
+  to let one person keep it open.
+- To delete messages when a participant disconnects, set `MinParticipants = 2` and
+  `.LeaveAfter(TimeSpan.Zero)`. The server checks the minimum and deletes the room in the same
+  transaction that removes the last stream lease. With a leave delay it checks again as the delay
+  ends. A second tab or a return within the delay keeps the visit. The regular sweep handles
+  polling leases, crashed instances and busy rows about every two seconds after expiry.
 - In a public `Retained` room, participants include the viewers present when the room was opened,
   updated or joined. `SinceJoin` counts joined visits. In a private group the invitation rule decides
   when somebody joins. Multiple tabs count once. A visit stays present through the configured leave delay.
