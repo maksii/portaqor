@@ -136,6 +136,9 @@ public sealed class JobDouble
 
     internal string? SingleKey { get; init; }
 
+    /// <summary>From <c>Exclusive</c>. It has the lock from its start or from its first run until it has ended.</summary>
+    internal string? LockKey { get; init; }
+
     internal bool HasFile { get; private set; }
 
     internal EngineDouble Engine => _engine;
@@ -196,7 +199,7 @@ public sealed class JobDouble
 
     /// <summary>Runs the handler once, until it ends, waits or fails.</summary>
     /// <returns>The state after this run. <see cref="Error"/> has the exception of the handler, which is not thrown here.</returns>
-    /// <exception cref="PortaqorTestException">The job has ended, runs already, or waits for something that has not happened.</exception>
+    /// <exception cref="PortaqorTestException">The job has ended, runs already, or waits for something that has not happened: a time, an answer or a lock.</exception>
     public async Task<JobState> RunAsync(CancellationToken cancellationToken = default)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -211,6 +214,10 @@ public sealed class JobDouble
                     ? $"The job {Name} goes on at {wait.Until:O}. Move the clock with Advance."
                     : $"The job {Name} waits for the input '{wait.Input}' until {wait.Until:O}. Send it with Answer, or move the clock with Advance.");
             }
+
+            // As in the queue of the engine: no attempt, and its state stays.
+            if (LockKey is { } key && !_engine.Locks.TryTake(key, Id))
+                throw new PortaqorTestException($"The job {Name} waits for the lock '{_definition.Exclusive!.Name}' of Exclusive, held by {_engine.DescribeHolder(key)}. It can run when that has ended.");
 
             Attempt++;
             State = JobState.Running;
@@ -470,6 +477,7 @@ public sealed class JobDouble
         {
             if (HasEnded) return;
             (State, Code, Reason, _wait, HasFile) = (state, code, reason, null, false);
+            if (LockKey is { } key) _engine.Locks.Free(key, Id);
             if (IsEndWork || !_definition.HasEndWork) return;
             EndWork = new JobDouble(_engine, _definition, _input, Call, ends: this);
         }

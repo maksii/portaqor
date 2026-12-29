@@ -10,6 +10,7 @@ using Portaqor.Echo;
 using Portaqor.Hosting;
 using Portaqor.Storage;
 using Portaqor.Threshold;
+using Portaqor.Traverse;
 
 namespace Portaqor.Testing;
 
@@ -117,6 +118,8 @@ public sealed class EngineDouble : IAsyncDisposable
 
     internal MemoryStage Stage { get; } = new();
 
+    internal MemoryLocks Locks { get; } = new();
+
     internal CallFactory Calls { get; }
 
     internal Registrations Registrations => _model.Registrations;
@@ -138,6 +141,10 @@ public sealed class EngineDouble : IAsyncDisposable
     /// <summary>
     /// Calls the handler of an operation. What it stores is visible when it has succeeded. An exception of the handler arrives as it is.
     /// </summary>
+    /// <remarks>
+    /// When other work holds its lock from <c>Exclusive</c>, it throws the conflict with the reason <c>busy</c>. With <c>WhenBusy.Queue</c> the clock moves by half of
+    /// the time limit before that, and the operation runs when the lock is free by then.
+    /// </remarks>
     /// <param name="operation">Registered name.</param>
     /// <param name="input">Any object whose JSON is the input, as a page sends it.</param>
     /// <param name="call">Who calls. Default: a new contact.</param>
@@ -151,11 +158,37 @@ public sealed class EngineDouble : IAsyncDisposable
         await using var scope = Scopes.CreateAsyncScope();
         var state = Begin(definition, setup, scope.ServiceProvider, null, CallKind.Operation, definition.Input.Read(Json(input), scope.ServiceProvider));
         if (setup.File is { } file) state.SetFile(new MemoryFile(file));
+        var held = MemoryLocks.KeyOf(definition, state.Input!);
+        if (held is not null)
+        {
+            var id = Guid.CreateVersion7();
+            if (!Locks.TryTake(held, id))
+            {
+                if (definition.Exclusive!.WhenBusy is WhenBusy.Queue) Advance(definition.TimeLimit / 2);
+                Locks.Take(definition, held, id);
+            }
+
+            state.LockId = id;
+        }
+
+        try
+        {
+            return await RunAsync<TOutput>(definition, setup, state, cancellationToken);
+        }
+        finally
+        {
+            // A job that goes on with the lock keeps it.
+            if (held is not null) Locks.Free(held, state.LockId!.Value);
+        }
+    }
+
+    private async Task<TOutput?> RunAsync<TOutput>(OperationDefinition definition, CallDouble setup, CallState state, CancellationToken cancellationToken)
+    {
         if (definition.ExpectsVersion?.Invoke(state.Input!) is { Length: > 0 } version && setup.Record is { } record && version != record.Version)
             throw new PortaqorException(ErrorCode.Conflict, "The row has another version than the page has seen.");
 
-        var changes = new List<Action>();
-        var result = await Stage.CollectAsync(changes, () => definition.Handler(ContextFactory.Create(state), state.Input!, cancellationToken));
+        var work = new MemoryWork();
+        var result = await Stage.CollectAsync(work, () => definition.Handler(ContextFactory.Create(state), state.Input!, cancellationToken));
         if (definition.ReturnsFile) return Finish((TOutput?)result);
         var json = definition.Result.Write(result);
         return Finish(JsonSerializer.Deserialize<TOutput>(json, PortaqorJson.Plain));
@@ -163,7 +196,7 @@ public sealed class EngineDouble : IAsyncDisposable
         TOutput? Finish(TOutput? output)
         {
             state.Gate.Close(new InvalidOperationException($"{definition.Label} has ended."));
-            MemoryStage.Apply(changes);
+            work.Apply();
             return output;
         }
     }
@@ -172,6 +205,7 @@ public sealed class EngineDouble : IAsyncDisposable
     /// <param name="job">Registered name.</param>
     /// <param name="input">Any object whose JSON is the input, as a page sends it.</param>
     /// <param name="call">Who starts it, and what its handler gets. Default: a new contact.</param>
+    /// <exception cref="PortaqorException">Other work holds its lock from <c>Exclusive</c>: a conflict with the reason <c>busy</c>.</exception>
     public JobDouble StartJob(string job, object? input = null, CallDouble? call = null)
     {
         var definition = Registrations.Jobs.GetValueOrDefault(job) ?? throw new InvalidOperationException($"The job '{job}' is not registered.");
@@ -181,7 +215,9 @@ public sealed class EngineDouble : IAsyncDisposable
         var value = definition.Input.Read(Json(input), scope.ServiceProvider);
         var key = definition.SingleKeyOf(value) is { } single ? $"{definition.Name}/{Convert.ToHexStringLower(single)}" : null;
         if (key is not null && Jobs.FirstOrDefault(other => other.SingleKey == key && !other.HasEnded) is { } existing) return existing;
-        var started = new JobDouble(this, definition, definition.Input.Write(value), setup) { SingleKey = key };
+        var held = MemoryLocks.KeyOf(definition, value);
+        var started = new JobDouble(this, definition, definition.Input.Write(value), setup) { SingleKey = key, LockKey = held };
+        if (held is not null && definition.Exclusive!.WhenBusy is WhenBusy.Refuse) Locks.Take(definition, held, started.Id);
         Add(started);
         return started;
     }
@@ -306,6 +342,10 @@ public sealed class EngineDouble : IAsyncDisposable
                 .Select(entry => new ActiveScope(entry.Key.Key, entry.Value.Length))];
         }
     }
+
+    /// <summary>For the message of a job that waits for a lock.</summary>
+    internal string DescribeHolder(string key) => Locks.HolderOf(key) is not { } holder ? "other work"
+        : Jobs.FirstOrDefault(job => job.Id == holder) is { } job ? $"the job {job.Name}, which is {job.State}" : "an operation that still runs";
 
     internal void Add(JobDouble job)
     {

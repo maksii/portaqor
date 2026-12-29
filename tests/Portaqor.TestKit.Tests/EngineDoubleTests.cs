@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -365,6 +366,253 @@ public sealed class EngineDoubleTests
         Assert.Equal("O-2", order["smp_name"]);
         var missing = await Assert.ThrowsAsync<PortaqorTestException>(() => engine.CallAsync<Copied>("read", new CopyOrder(order.Id), call with { Record = null }, Cancel));
         Assert.Contains("CallDouble.Record", missing.Message, StringComparison.Ordinal);
+    }
+
+    private static void RegisterOrders(PortaqorBuilder p)
+    {
+        p.Operation<CopyOrder, Copied>("save").WithoutRecord("test").Allow(Rule.SignedIn()).Exclusive("order", input => input.OrderId)
+            .Handle(async (context, input, cancel) =>
+            {
+                await context.Jobs.StartAsync("finish", input, cancel);
+                return new Copied("saved");
+            });
+        p.Operation<CopyOrder, Copied>("fail").WithoutRecord("test").Allow(Rule.SignedIn()).Exclusive("order", input => input.OrderId)
+            .Handle(async (context, input, cancel) =>
+            {
+                await context.Jobs.StartAsync("finish", input, cancel);
+                throw new IOException("The other system says no.");
+            });
+        p.Operation<CopyOrder, Copied>("wait").WithoutRecord("test").Allow(Rule.SignedIn()).Exclusive("order", input => input.OrderId, WhenBusy.Queue)
+            .Handle((_, _, _) => Task.FromResult(new Copied("waited")));
+        p.Operation<CopyOrder, Copied>("twice").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Handle(async (context, input, cancel) =>
+            {
+                await context.Jobs.StartAsync("finish", input, cancel);
+                var refusal = await Assert.ThrowsAsync<PortaqorException>(() => context.Jobs.StartAsync("finish", input, cancel));
+                return new Copied(refusal.Reason!);
+            });
+        p.Job<CopyOrder, Copied>("finish").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Input<Approval>("approval").Exclusive("order", input => input.OrderId)
+            .Handle(async (context, _, cancel) =>
+            {
+                var approval = await context.WaitForAsync<Approval>("approval", TimeSpan.FromMinutes(1), cancel);
+                return new Copied(approval.Value.Text);
+            });
+        p.Job<CopyOrder, Copied>("print").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Exclusive("order", input => input.OrderId, WhenBusy.Queue)
+            .Handle((_, _, _) => Task.FromResult(new Copied("printed")));
+    }
+
+    private static async Task BusyAsync(Func<Task> work)
+    {
+        var refusal = await Assert.ThrowsAsync<PortaqorException>(work);
+        Assert.Equal((ErrorCode.Conflict, "busy"), (refusal.Code, refusal.Reason));
+    }
+
+    [Fact]
+    public async Task A_lock_refuses_or_queues_other_work_until_its_job_has_ended()
+    {
+        await using var engine = new EngineDouble(RegisterOrders);
+        var order = new CopyOrder(Guid.NewGuid());
+        var finish = engine.StartJob("finish", order);
+        // From its start, also before it runs.
+        await BusyAsync(() => engine.CallAsync<Copied>("save", order, cancellationToken: Cancel));
+        await BusyAsync(() => engine.CallAsync<Copied>("twice", order, cancellationToken: Cancel));
+        await BusyAsync(() => Task.FromResult(engine.StartJob("finish", order)));
+        Assert.Single(engine.Jobs);
+        var print = engine.StartJob("print", order);
+        await finish.RunAsync(Cancel);
+        var waits = await Assert.ThrowsAsync<PortaqorTestException>(() => print.RunAsync(Cancel));
+        Assert.Contains("The job print waits for the lock 'order' of Exclusive, held by the job finish, which is Waiting.", waits.Message, StringComparison.Ordinal);
+        Assert.Equal((JobState.Queued, 0), (print.State, print.Attempt));
+        // Another order is free.
+        Assert.Equal(JobState.Succeeded, await engine.StartJob("print", new CopyOrder(Guid.NewGuid())).RunAsync(Cancel));
+
+        finish.Answer("approval", new Approval("fine"));
+        await finish.RunAsync(Cancel);
+        Assert.Equal(JobState.Succeeded, await print.RunAsync(Cancel));
+        Assert.Equal("saved", (await engine.CallAsync<Copied>("save", order, cancellationToken: Cancel))!.Name);
+
+        // Every end frees it.
+        engine.Jobs[^1].Cancel();
+        Assert.Equal("busy", (await engine.CallAsync<Copied>("twice", order, cancellationToken: Cancel))!.Name);
+        Assert.Equal("finish", engine.Jobs[^1].Name);
+    }
+
+    [Fact]
+    public async Task An_operation_hands_its_lock_over_or_frees_it()
+    {
+        await using var engine = new EngineDouble(RegisterOrders);
+        var order = new CopyOrder(Guid.NewGuid());
+        await Assert.ThrowsAsync<IOException>(() => engine.CallAsync<Copied>("fail", order, cancellationToken: Cancel));
+        Assert.Empty(engine.Jobs);
+        await engine.CallAsync<Copied>("save", order, cancellationToken: Cancel);
+        await BusyAsync(() => engine.CallAsync<Copied>("save", order, cancellationToken: Cancel));
+
+        // It waits for half of its time limit. The job is still waiting for its answer then.
+        var before = engine.Now;
+        await BusyAsync(() => engine.CallAsync<Copied>("wait", order, cancellationToken: Cancel));
+        Assert.True(engine.Now > before);
+        await engine.Jobs[0].RunAsync(Cancel);
+        engine.Advance(engine.Jobs[0].WaitsUntil!.Value - engine.Now - TimeSpan.FromSeconds(1));
+        // Now the deadline of the job passes in that time.
+        Assert.Equal("waited", (await engine.CallAsync<Copied>("wait", order, cancellationToken: Cancel))!.Name);
+        Assert.Equal("input_deadline", engine.Jobs[0].Code);
+    }
+
+    [Fact]
+    public async Task Work_that_loses_its_lock_to_other_work_stores_nothing()
+    {
+        var first = new CopyOrder(Guid.NewGuid());
+        EngineDouble? other = null;
+        await using var engine = new EngineDouble(p =>
+        {
+            RegisterOrders(p);
+            p.Operation<CopyOrder, None>("late").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
+            {
+                await context.Jobs.StartAsync("finish", first, cancel);
+                await context.Jobs.StartAsync("finish", input, cancel);
+                other!.StartJob("finish", input);
+                return None.Value;
+            });
+        });
+        other = engine;
+        await BusyAsync(() => engine.CallAsync<None>("late", new CopyOrder(Guid.NewGuid()), cancellationToken: Cancel));
+        Assert.Single(engine.Jobs);
+        // The other lock of the same work is free again.
+        engine.StartJob("finish", first);
+    }
+
+    [Fact]
+    public async Task After_the_cancel_point_nobody_can_cancel()
+    {
+        JobDouble? running = null;
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            Assert.True(running!.CanCancel);
+            await Assert.ThrowsAsync<IOException>(() => context.StepAsync<int>("send", async (_, token) =>
+            {
+                await context.DisallowCancelAsync(token);
+                throw new IOException();
+            }, cancel));
+            if (context.Attempt == 1) throw new IOException();
+            await context.DisallowCancelAsync(cancel);
+            return new Copied("sent");
+        }, p => p.Operation<CopyOrder, None>("stop").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
+        {
+            await context.Jobs.CancelAsync(input.OrderId, cancel);
+            return None.Value;
+        }));
+        running = engine.StartJob("copy");
+        Assert.True(running.CanCancel);
+        await running.RunAsync(Cancel);
+
+        // Between two attempts as well.
+        Assert.Equal((JobState.Queued, false), (running.State, running.CanCancel));
+        var refusal = Assert.Throws<PortaqorException>(running.Cancel);
+        Assert.Equal((ErrorCode.Conflict, "too_late"), (refusal.Code, refusal.Reason));
+        refusal = await Assert.ThrowsAsync<PortaqorException>(() => engine.CallAsync<None>("stop", new CopyOrder(running.Id), cancellationToken: Cancel));
+        Assert.Equal((ErrorCode.Conflict, "too_late"), (refusal.Code, refusal.Reason));
+    }
+
+    [Fact]
+    public async Task A_cancellation_before_the_cancel_point_wins()
+    {
+        JobDouble? running = null;
+        var isSent = false;
+        await using var engine = Copying(async (context, _) =>
+        {
+            running!.Cancel();
+            Assert.False(running.CanCancel);
+            await context.DisallowCancelAsync(CancellationToken.None);
+            isSent = true;
+            return new Copied("never");
+        });
+        running = engine.StartJob("copy");
+        Assert.Equal(JobState.Cancelled, await running.RunAsync(Cancel));
+        Assert.False(isSent);
+        // A job that has ended is no error.
+        running.Cancel();
+        Assert.False(running.CanCancel);
+    }
+
+    /// <summary>The same calls to both, and what a page would see of each.</summary>
+    [Fact]
+    public async Task The_double_refuses_what_the_engine_refuses()
+    {
+        var order = new CopyOrder(Guid.NewGuid());
+        await using var env = await PortaqorTestHost.StartAsync(Register, null, Cancel);
+        var page = env.PageClient(env.Dataverse.Contact("Ada"));
+        var real = new List<string>();
+        var sent = await page.StartJobAsync("send", order, Cancel);
+        real.Add($"can {await sent.CanCancelAsync(Cancel)}");
+        await sent.WaitAsync(JobState.Waiting, Cancel);
+        real.Add($"can {await sent.CanCancelAsync(Cancel)}");
+        real.Add(await SeenAsync(() => sent.CancelAsync(Cancel)));
+        real.Add(await SeenAsync(() => page.StartJobAsync("finish", order, Cancel)));
+        real.Add(await SeenAsync(() => page.CallAsync<Copied>("save", order, Cancel)));
+        var printed = await page.StartJobAsync("print", order, Cancel);
+        real.Add((await printed.ReadAsync(Cancel)).GetProperty("state").GetString()!);
+        await sent.SendAsync("approval", new Approval("fine"), Cancel);
+        real.Add((await sent.ResultAsync<Copied>(Cancel)).Name);
+        real.Add((await printed.ResultAsync<Copied>(Cancel)).Name);
+        real.Add($"can {await sent.CanCancelAsync(Cancel)}");
+        real.Add(await SeenAsync(() => page.CallAsync<Copied>("save", order, Cancel)));
+        real.Add(await SeenAsync(() => page.CallAsync<Copied>("save", order, Cancel)));
+
+        await using var engine = new EngineDouble(Register);
+        var imitated = new List<string>();
+        var job = engine.StartJob("send", order);
+        imitated.Add($"can {job.CanCancel}");
+        await job.RunAsync(Cancel);
+        engine.Advance(TimeSpan.FromSeconds(1));
+        await job.RunAsync(Cancel);
+        imitated.Add($"can {job.CanCancel}");
+        imitated.Add(await SeenAsync(() => Task.Run(job.Cancel)));
+        imitated.Add(await SeenAsync(() => Task.Run(() => engine.StartJob("finish", order))));
+        imitated.Add(await SeenAsync(() => engine.CallAsync<Copied>("save", order, cancellationToken: Cancel)));
+        var print = engine.StartJob("print", order);
+        await Assert.ThrowsAsync<PortaqorTestException>(() => print.RunAsync(Cancel));
+        imitated.Add(JsonNamingPolicy.SnakeCaseLower.ConvertName($"{print.State}"));
+        job.Answer("approval", new Approval("fine"));
+        await job.RunAsync(Cancel);
+        imitated.Add(job.Result<Copied>()!.Name);
+        await print.RunAsync(Cancel);
+        imitated.Add(print.Result<Copied>()!.Name);
+        imitated.Add($"can {job.CanCancel}");
+        imitated.Add(await SeenAsync(() => engine.CallAsync<Copied>("save", order, cancellationToken: Cancel)));
+        imitated.Add(await SeenAsync(() => engine.CallAsync<Copied>("save", order, cancellationToken: Cancel)));
+
+        Assert.Equal(real, imitated);
+        Assert.Equal(["can True", "can False", "conflict too_late", "conflict busy", "conflict busy", "queued", "fine", "printed", "can False", "done", "conflict busy"], real);
+
+        static void Register(PortaqorBuilder p)
+        {
+            RegisterOrders(p);
+            // The page asks for the first time while it still can be cancelled.
+            p.Job<CopyOrder, Copied>("send").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Input<Approval>("approval").Exclusive("order", input => input.OrderId)
+                .Handle(async (context, _, cancel) =>
+                {
+                    await context.DelayAsync(TimeSpan.FromSeconds(1), cancel);
+                    await context.DisallowCancelAsync(cancel);
+                    return new Copied((await context.WaitForAsync<Approval>("approval", TimeSpan.FromHours(1), cancel)).Value.Text);
+                });
+        }
+
+        static async Task<string> SeenAsync(Func<Task> call)
+        {
+            try
+            {
+                await call();
+                return "done";
+            }
+            catch (PageException exception)
+            {
+                return $"{exception.Code} {exception.Problem.GetProperty("reason").GetString()}";
+            }
+            catch (PortaqorException exception)
+            {
+                return $"{JsonNamingPolicy.SnakeCaseLower.ConvertName($"{exception.Code}")} {exception.Reason}";
+            }
+        }
     }
 
     /// <summary>One handler with everything that the double imitates, in both. A difference is a fault of the double.</summary>

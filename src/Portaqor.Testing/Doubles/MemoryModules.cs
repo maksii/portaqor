@@ -64,7 +64,10 @@ internal sealed class MemoryCallServices(IServiceProvider services, CallDouble s
 internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
 {
     /// <summary>The latest start for each key of <c>OneAtATime</c> in work that is not stored yet.</summary>
-    private readonly Dictionary<string, (List<Action> Work, JobDouble Job)> _single = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (MemoryWork Work, JobDouble Job)> _single = new(StringComparer.Ordinal);
+
+    /// <summary>The locks of jobs in work that is not stored yet. Two jobs of one unit of work cannot both have the same one.</summary>
+    private readonly HashSet<(MemoryWork Work, string Key)> _locks = [];
 
     public Task<Guid> StartAsync<TInput>(string job, TInput input, CancellationToken cancellationToken) where TInput : class => StartAsync(job, input, null, cancellationToken);
 
@@ -91,7 +94,7 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
         var job = Find(jobId);
         // Now, and not at the end of the handler, when everything else would fail with it.
         job.ThrowIfTooLateToCancel();
-        engine.Stage.Add(job.Cancel);
+        engine.Stage.Add(job.Cancel, job.ThrowIfTooLateToCancel);
     }
 
     private JobDouble Find(Guid id) => engine.Jobs.FirstOrDefault(job => job.Id == id) ?? throw new PortaqorException(ErrorCode.Denied, $"Job {id}: it does not exist.");
@@ -119,18 +122,45 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
             if (engine.Jobs.FirstOrDefault(other => other.SingleKey == key && !other.HasEnded) is { } existing) return existing.Id;
         }
 
+        var isRefused = definition.Exclusive?.WhenBusy is WhenBusy.Refuse;
+        var held = MemoryLocks.KeyOf(definition, input);
+        // Now, before the handler changes something in another system.
+        if (isRefused && held is not null && engine.Locks.HolderOf(held) is { } holder && holder != call.LockId) throw ExclusiveLocks.IsBusy(definition);
         var setup = new CallDouble
         {
             Originator = call.Originator, Roles = call.Authorization.Roles, Information = call.Information,
             File = file is null ? null : await CopyAsync(file, cancellationToken),
         };
-        var job = new JobDouble(engine, definition, definition.Input.Write(input), setup) { SingleKey = key };
+        var job = new JobDouble(engine, definition, definition.Input.Write(input), setup) { SingleKey = key, LockKey = held };
         if (key is not null && engine.Stage.Current is { } current)
         {
             lock (_single) _single[key] = (current, job);
         }
 
-        engine.Stage.Add(() => engine.Add(job));
+        if (!isRefused || held is null)
+        {
+            engine.Stage.Add(() => engine.Add(job));
+            return job.Id;
+        }
+
+        if (engine.Stage.Current is { } together)
+        {
+            lock (_locks)
+            {
+                if (!_locks.Add((together, held))) throw ExclusiveLocks.IsBusy(definition);
+            }
+        }
+
+        Guid? before = null;
+        engine.Stage.Add(
+            () => engine.Add(job),
+            () =>
+            {
+                // An operation that has the lock hands it over.
+                before = engine.Locks.HolderOf(held);
+                engine.Locks.Take(definition, held, job.Id, call.LockId);
+            },
+            () => engine.Locks.GiveBack(held, job.Id, before));
         return job.Id;
     }
 

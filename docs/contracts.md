@@ -2445,8 +2445,9 @@ shared state, live messages and jobs. Access rules, declared columns, time limit
 
 | Member of the job | Meaning |
 | --- | --- |
-| `RunAsync()` | One run from the top, until it ends, waits or fails. Returns the state, and throws only when the job can't run now |
+| `RunAsync()` | One run from the top, until it ends, waits or fails. Returns the state, and throws only when the job can't run now, also when other work has its lock |
 | `Answer(input, value, from)`, `Cancel()` | As from a page |
+| `CanCancel` | `can.cancel` for somebody whom the rule lets cancel |
 | `LoseWorkerAfter(step)` | Ends the run right after the step is stored, once. It counts as a failure |
 | `State`, `Attempt`, `Failures`, `WaitsFor`, `WaitsUntil` | Where it is |
 | `Result<T>()`, `Code`, `Reason`, `Error`, `ItemFailures`, `Progress`, `Steps`, `StepResult<T>(name)` | What came out |
@@ -2455,6 +2456,8 @@ shared state, live messages and jobs. Access rules, declared columns, time limit
 `CallDouble` has the originator, web roles, information and file of a call, and the `Record`, `List`, `NewRecords` and `Application` that
 its handler uses. `RecordDouble` is a row in memory. `EngineDoubleOptions` has `Services`, `Settings` and `Service`, which answers the
 requests to a named service.
+
+An operation that waits for a lock with `WhenBusy.Queue` moves the clock by half of its time limit, and then tries once more.
 
 A step returns what its stored JSON says already in the run that makes it. In the engine only later runs do that.
 

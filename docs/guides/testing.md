@@ -186,6 +186,10 @@ public static class OrderCopyTests
 
 - The clock stands still. `engine.Advance(time)` ends delays, deadlines and shared state.
 - `engine.Messages`, `Jobs`, `Webhooks` and `State<T>(name, key)` show what the handlers stored.
+- [`Exclusive`](../contracts.md#work-that-must-not-overlap) works as in the engine: other work gets `busy`, and a queued job can't run until the lock is
+  free. The exception of `RunAsync` names who has it.
+- After [`DisallowCancelAsync`](../contracts.md#when-it-is-too-late-to-cancel), `job.CanCancel` is false and `job.Cancel()` is refused with `too_late`. With
+  the test host, ask `CanCancelAsync` of the job.
 - `RunAsync` doesn't throw what the handler threw. Look at `job.Error`, or call `job.Result<T>()`, which throws with it.
 - No rule is asked and no declared column is checked. Test those with the test host.
 

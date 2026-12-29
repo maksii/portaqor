@@ -83,7 +83,7 @@
 - Take a job away from its worker in a test with [`LoseWorkerAsync` and `LoseWorkerAfter`](docs/guides/testing.md#lose-a-worker) of the test
   host. Another instance, from `StartAnotherAsync`, goes on at once. The page client also sends and gets files.
 - [Unit-test a handler](docs/guides/testing.md#unit-test-a-handler) in memory with `EngineDouble`, which follows the rules of the engine for steps,
-  waits, shared state, live messages, jobs and lost workers.
+  waits, shared state, live messages, jobs, locks, the cancel point and lost workers.
 - Start your application, a temporary PostgreSQL and the settings for a simulated portal with
   [`dotnet portaqor dev`](docs/guides/paqvilo.md#start-everything-with-one-command) from the new package `Portaqor.Tool`. Everything ends together.
 - Allow only rows in a certain state with [`Rule.Where("statuscode = 1")`](docs/contracts.md#conditions-on-rows), without another request, and

@@ -278,8 +278,8 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
 
     private async Task<TValue> RunStepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken)
     {
-        var changes = new List<Action>();
-        var value = await job.Engine.Stage.CollectAsync(changes, () =>
+        var work = new MemoryWork();
+        var value = await job.Engine.Stage.CollectAsync(work, () =>
         {
             _inStep.Value = true;
             return run(new StepContext($"{Lease.JobId:D}/{name}"), cancellationToken);
@@ -287,7 +287,7 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
         Call.Gate.ThrowIfClosed();
         var (json, copy) = Copy(name, value);
         if (json.Length > LargestResult) throw new InvalidOperationException($"The result of the step '{name}' has {json.Length} bytes. At most {LargestResult} are stored: return IDs and counts.");
-        MemoryStage.Apply(changes);
+        work.Apply();
         job.Store(name, json);
         if (job.IsLostAfter(name))
         {
