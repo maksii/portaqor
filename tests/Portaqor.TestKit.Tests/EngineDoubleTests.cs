@@ -20,6 +20,162 @@ public sealed class EngineDoubleTests
             more?.Invoke(p);
         }, options);
 
+    [Theory]
+    [InlineData("read", "end")]
+    [InlineData("end", "read")]
+    [InlineData("both", "off")]
+    [InlineData("both", "invalid")]
+    [InlineData("both", "missing")]
+    public async Task Conversation_controls_follow_the_current_options_of_each_key(string action, string key)
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Note>(1, TimeSpan.FromMinutes(1), address => address.Key switch
+            {
+                "end" => new ConversationOptions { AllowServerEnd = true },
+                "read" => new ConversationOptions { ResolveAuthors = true },
+                "invalid" => new ConversationOptions { AllowServerEnd = true, ResolveAuthors = true, Keep = 2 },
+                "missing" => null,
+                _ => new ConversationOptions(),
+            });
+            p.Operation<None, None>("control").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, _, token) =>
+            {
+                var control = context.Live.Conversations;
+                if (action is "read" or "both")
+                    Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => control.AuthorsAsync("order", key, Guid.NewGuid(), token))).Code);
+                if (action is "end" or "both")
+                    Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => control.EndAsync("order", key, null, token))).Code);
+                Assert.Empty(await control.AuthorsAsync("order", "read", Guid.NewGuid(), token));
+                await control.EndAsync("order", "end", null, token);
+                return None.Value;
+            });
+        });
+        await engine.CallAsync<None>("control", cancellationToken: Cancel);
+        var request = Assert.Single(engine.ConversationEnds);
+        Assert.Equal("end", request.Address.Key);
+        Assert.Null(request.Id);
+    }
+
+    [Fact]
+    public async Task Conversation_ends_only_affect_the_target_rooms_on_the_call_site()
+    {
+        var (viewer, contact, id, other) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var authors = new Dictionary<Guid, Guid> { [viewer] = contact };
+        var policy = new ConversationOptions { AllowServerEnd = true, ResolveAuthors = true };
+        const string Partner = "Portaqor:Sites:partners";
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Scope("limited").WithoutRecord("test").OnSites("customers").Allow(Rule.SignedIn()).Conversations<Note>(1, TimeSpan.FromMinutes(1), policy);
+            foreach (var name in new[] { "order", "invoice" })
+                p.Scope(name).WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Note>(1, TimeSpan.FromMinutes(1), policy);
+            foreach (var site in new[] { "customers", "partners" })
+                p.Operation<None, None>(site).WithoutRecord("test").OnSites(site).Allow(Rule.SignedIn()).ReadOnly().Handle(async (context, _, token) =>
+                {
+                    var rooms = context.Live.Conversations;
+                    if (site == "customers")
+                    {
+                        Assert.Empty(await rooms.AuthorsAsync("order", "a", id, token));
+                        Assert.Empty(await rooms.AuthorsAsync("order", "a", other, token));
+                    }
+                    else
+                    {
+                        Assert.Equal(contact, (await rooms.AuthorsAsync("order", "a", id, token))[viewer]);
+                        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => rooms.AuthorsAsync("limited", "a", id, token))).Code);
+                    }
+                    Assert.Equal(contact, (await rooms.AuthorsAsync("order", "b", id, token))[viewer]);
+                    Assert.Equal(contact, (await rooms.AuthorsAsync("invoice", "a", id, token))[viewer]);
+                    return None.Value;
+                });
+            p.Operation<None, None>("end").WithoutRecord("test").OnSites("customers").Allow(Rule.SignedIn()).Handle(async (context, _, token) =>
+            {
+                var rooms = context.Live.Conversations;
+                await rooms.EndAsync("order", "a", id, token);
+                Assert.Equal(contact, (await rooms.AuthorsAsync("order", "a", id, token))[viewer]);
+                return None.Value;
+            });
+            p.Operation<None, None>("all").WithoutRecord("test").OnSites("customers").Allow(Rule.SignedIn()).Handle(async (context, _, token) =>
+            {
+                var rooms = context.Live.Conversations;
+                Assert.Empty(await rooms.AuthorsAsync("order", "a", id, token));
+                Assert.Equal(contact, (await rooms.AuthorsAsync("order", "a", other, token))[viewer]);
+                await rooms.EndAsync("order", "a", null, token);
+                return None.Value;
+            });
+        }, new EngineDoubleOptions
+        {
+            Settings = new Dictionary<string, string?>
+            {
+                [$"{Partner}:Environment"] = "main",
+                [$"{Partner}:WebsiteId"] = Guid.NewGuid().ToString("D"),
+                [$"{Partner}:PermissionModel"] = "Standard",
+                [$"{Partner}:Issuer"] = "partners.example.com",
+                [$"{Partner}:Origin"] = "https://partners.example.com",
+                [$"{Partner}:ClientId"] = "pages",
+                [$"{Partner}:PublicKeys:0"] = "partners.pem",
+            },
+        });
+        foreach (var site in new[] { "customers", "partners" })
+        {
+            engine.SetConversationAuthors("order", "a", id, authors, site);
+            engine.SetConversationAuthors("order", "b", id, authors, site);
+            engine.SetConversationAuthors("invoice", "a", id, authors, site);
+        }
+
+        engine.SetConversationAuthors("order", "a", other, authors);
+        authors.Clear();
+        await engine.CallAsync<None>("end", cancellationToken: Cancel);
+        await engine.CallAsync<None>("all", cancellationToken: Cancel);
+        foreach (var site in new[] { "customers", "partners" }) await engine.CallAsync<None>(site, cancellationToken: Cancel);
+        var address = new ConversationAddress("main", "customers", "order", "a");
+        Assert.Equal([(address, (Guid?)id), (address, null)], engine.ConversationEnds);
+    }
+
+    [Fact]
+    public async Task Conversation_ends_only_commit_with_successful_work()
+    {
+        var id = Guid.NewGuid();
+        var policy = new ConversationOptions { AllowServerEnd = true, ResolveAuthors = true };
+        await using var engine = Copying(async (context, token) =>
+        {
+            var rooms = context.Live.Conversations;
+            await Assert.ThrowsAsync<IOException>(() => context.StepAsync<int>("discard", async (_, cancel) =>
+            {
+                await rooms.EndAsync("order", "a", id, cancel);
+                throw new IOException();
+            }, token));
+            Assert.Single(await rooms.AuthorsAsync("order", "a", id, token));
+            await context.StepAsync("commit", (_, cancel) => rooms.EndAsync("order", "a", id, cancel), token);
+            Assert.Empty(await rooms.AuthorsAsync("order", "a", id, token));
+            return new Copied("done");
+        }, p =>
+        {
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Note>(1, TimeSpan.FromMinutes(1), policy);
+            p.Scope("row").OnRecord("smp_order").Allow(Rule.SignedIn()).Conversations<Note>(1, TimeSpan.FromMinutes(1), policy);
+            p.Operation<None, None>("read").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle(async (context, _, token) =>
+            {
+                var rooms = context.Live.Conversations;
+                await Assert.ThrowsAsync<InvalidOperationException>(() => rooms.EndAsync("order", "a", id, token));
+                Assert.Equal(ErrorCode.Invalid, (await Assert.ThrowsAsync<PortaqorException>(() => rooms.EndAsync("row", "a", id, token))).Code);
+                return None.Value;
+            });
+            p.Operation<None, None>("fail").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, _, token) =>
+            {
+                var rooms = context.Live.Conversations;
+                var cancelled = new CancellationToken(canceled: true);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rooms.EndAsync("order", "a", null, cancelled));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rooms.AuthorsAsync("order", "a", id, cancelled));
+                await rooms.EndAsync("order", "a", null, token);
+                throw new IOException();
+            });
+        });
+        engine.SetConversationAuthors("order", "a", id, new Dictionary<Guid, Guid> { [Guid.NewGuid()] = Guid.NewGuid() });
+        await engine.CallAsync<None>("read", cancellationToken: Cancel);
+        await Assert.ThrowsAsync<IOException>(() => engine.CallAsync<None>("fail", cancellationToken: Cancel));
+        Assert.Empty(engine.ConversationEnds);
+        Assert.Equal(JobState.Succeeded, await engine.StartJob("copy").RunAsync(Cancel));
+        Assert.Equal(id, Assert.Single(engine.ConversationEnds).Id);
+    }
+
     [Fact]
     public async Task One_at_a_time_reuses_only_active_jobs_and_preserves_start_order()
     {

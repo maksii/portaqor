@@ -229,6 +229,11 @@ public static class OrderCopyTests
   the test host, ask `CanCancelAsync` of the job.
 - `RunAsync` doesn't throw what the handler threw. Look at `job.Error`, or call `job.Result<T>()`, which throws with it.
 - `engine.SetViewers` and `engine.SetContact` say who has a scope open and what the contacts are called.
+- `engine.SetConversationAuthors("order", "a", id, authors)` supplies an active room's viewer references mapped to
+  contact IDs. Pass `site` for a site other than `customers`. Enable `ResolveAuthors` to read them with
+  `context.Live.Conversations.AuthorsAsync`. Enable `AllowServerEnd` separately to call `EndAsync`.
+  Each committed call appears in `engine.ConversationEnds` and clears the matching map. A null ID clears all
+  rooms on that site, scope and key. Use the test host for opening, expiry, presence changes and lifecycle callbacks.
 - To test an evaluator directly, check `AccessAnswer.Kind`, `RecordIds` and `Reason`. For code that takes a row,
   use `Row.Create(table, id, values)`. Include every column the code reads, with `null` for an empty column.
 - No rule is asked and no declared column is checked. Test those with the test host.
