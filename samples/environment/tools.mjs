@@ -293,7 +293,9 @@ export async function writeKeys(folder) {
     ...Object.entries(portal.publicKeys ?? {}).map(([key, pem]) => [`${name}-${key}`, pem]),
   ]).map(async ([name, pem]) => {
     const file = path.resolve(folder, `${name}.pem`);
-    fs.writeFileSync(file, await pem);
+    // A host can start and read the file at this moment, so the new one takes its place as a whole.
+    fs.writeFileSync(`${file}.new`, await pem);
+    fs.renameSync(`${file}.new`, file);
     return file;
   }));
   return files;

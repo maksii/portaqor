@@ -1777,9 +1777,11 @@ A condition compares one column of the table:
 | `TelemetryUrl` | None | Link to your telemetry, with `{trace}` or `{reference}`. Leave credentials out of the URL |
 | `IdleTimeout` | `01:00:00` | A staff session ends this long after the last action, from 5 minutes to 8 hours. No session lasts longer than 8 hours |
 | `RequireReason` | `false` | Every change needs a reason, such as a ticket number |
-| `RecordLinks:<table>` | None | Address of a row in another system, for example `https://desk.example.com/orders/{id}`. `{id}` is required, `{environment}` is optional |
+| `RecordLinks:<table>` | None | Address of a row of this table in another system. `{id}` is required, `{environment}` is optional |
 | `DataAudience` | None | Opens the [read-only data](#staff-data) below `/admin/data` for tokens with this audience |
 | `AdminRoleId`, `ViewerRoleId` | Roles of Portaqor's solution | IDs of the Dataverse roles for staff, from the [solution](../deploy/dataverse-solution/README.md) |
+
+For example, `Portaqor:Admin:RecordLinks:smp_order` can be `https://desk.example.com/orders/{id}`.
 
 #### Staff data
 
