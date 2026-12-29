@@ -74,7 +74,15 @@ internal static class ConnectPolicy
     private static bool PathFits(string source, string path)
     {
         if (source is "" or "/") return true;
-        var (wanted, asked) = (Uri.UnescapeDataString(source), Uri.UnescapeDataString(path));
-        return wanted.EndsWith('/') ? asked.StartsWith(wanted, StringComparison.Ordinal) : asked == wanted;
+        // CSP compares decoded segments. A literal %2F inside a segment is never a directory separator.
+        var (wanted, asked) = (source.Split('/'), path.Split('/'));
+        var folder = source.EndsWith('/');
+        if (wanted.Length > asked.Length || (!folder && wanted.Length != asked.Length)) return false;
+        for (var index = 0; index < wanted.Length - (folder ? 1 : 0); index++)
+        {
+            if (Uri.UnescapeDataString(wanted[index]) != Uri.UnescapeDataString(asked[index])) return false;
+        }
+
+        return true;
     }
 }

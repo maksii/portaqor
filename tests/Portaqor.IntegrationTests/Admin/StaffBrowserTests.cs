@@ -141,6 +141,7 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
         var publicUrl = new Uri($"https://staff.example.test:{port}/");
         await using var site = await StaffSite.StartAsync(
             postgres,
+            settings: check == "time" ? new Dictionary<string, string?> { ["Portaqor:Retention:Audit"] = "3650.00:00:00" } : null,
             publicUrl: publicUrl,
             startProvider: () => FakeIdentityProvider.StartAsync(certificate, address, "login.example.test"),
             services: services =>

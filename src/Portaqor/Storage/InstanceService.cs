@@ -151,6 +151,8 @@ internal sealed partial class InstanceService(
         await reader.ReadAsync(cancellationToken);
         instance.LivingSlots = reader.GetInt32(0);
         instance.SilentScopes = reader.GetFieldValue<string[]>(1);
+        // The last row can arrive before PostgreSQL commits the batch. Consume the completion before unblocking jobs and routing.
+        await reader.NextResultAsync(cancellationToken);
         _isWritten = true;
         instance.SetAnnounced();
     }

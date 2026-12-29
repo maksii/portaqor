@@ -10,12 +10,15 @@ For an outage, check [dependencies](#health) and [what still works](#when-someth
 | --- | --- |
 | `/health/live` | Restart a process that stops responding |
 | `/health/started` | Let a proxy or another container start. It returns 200 when the startup checks are done, or after 90 seconds although Dataverse does not answer |
-| `/health/ready` | Route traffic when it returns 200. This follows the startup checks. If one of several Dataverse environments does not respond, the host becomes ready for the others after 90 seconds |
+| `/health/ready` | Route traffic when it returns 200. An API instance waits for its first live event position as well as startup checks. If one of several Dataverse environments does not respond, the host becomes ready for the others after 90 seconds |
 | `/health/dependencies` | Monitor Dataverse, PostgreSQL and the staff sign-in certificate. Never use this check to trigger restarts |
 
 While startup checks are open, `/health/dependencies` shows `checks` as `waiting`, with the name of the environment if
 there are several. If they are still open 90 seconds after the start, it answers 503. Calls to that environment get
 `unavailable` until then. The host repeats the checks and logs the open reasons each time a round does not finish.
+
+An API instance with `OnEnded` or `NotifyStarter` also waits until PostgreSQL knows which job types need work after
+they end. The first request can then cancel a job without losing that work.
 
 An instance that has not checked any environment cannot serve a call, so its `/health/ready` stays at 503. During a rollout, for
 example with a wrong certificate, the balancer therefore keeps the old instances. The container is healthy all the same, and
@@ -73,6 +76,10 @@ every five minutes while pages are opened. If Dataverse is down, staff can still
 | Temporary data | Temporary files, events for pages, and how many viewers and shared entries each live scope has. Viewers are signed-in contacts on pages that use [presence](presence.md) |
 | Detailed logging | Switch it on and off |
 | Staff sessions | Who is signed in. An Admin can end the sessions of a person |
+
+On **Problems** and **Audit**, a bare name such as `case.archive` finds operations, jobs and staff actions with that
+name, including work that is no longer registered. To narrow the list, use a full label such as `job case.archive`.
+The same applies to **Except operations**.
 
 After startup, check **Notices** on **Overview** for each instance. If work is paused, follow the
 [recovery steps](backup-and-restore.md#after-a-restore) before releasing any group of jobs.

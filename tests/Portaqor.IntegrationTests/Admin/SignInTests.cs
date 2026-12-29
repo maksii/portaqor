@@ -318,6 +318,7 @@ public sealed class SignInTests(PostgresFixture postgres)
             site.Provider.ClientCertificate = certificate;
             using var client = site.Product.Client();
 
+            await Echo.EchoWorld.IsReadingAsync(site.Product);
             using (var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token)) Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
             using (var health = await client.GetAsync(new Uri("/health/dependencies", UriKind.Relative), Token))
                 Assert.Contains("\"staff-sign-in\":\"unavailable\"", await health.Content.ReadAsStringAsync(Token), StringComparison.Ordinal);

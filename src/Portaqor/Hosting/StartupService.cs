@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Portaqor.Configuration;
+using Portaqor.Echo;
 using Portaqor.Scry;
+using Portaqor.Storage;
 
 namespace Portaqor.Hosting;
 
@@ -11,6 +13,8 @@ namespace Portaqor.Hosting;
 internal sealed partial class StartupService(
     PortaqorModel model,
     StartupState state,
+    LiveStreams streams,
+    IInstance instance,
     Notices notices,
     IEnumerable<IStartupCheck> checks,
     IEnumerable<IEnvironmentCheck> environmentChecks,
@@ -26,6 +30,8 @@ internal sealed partial class StartupService(
     /// </summary>
     private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(90);
 
+    // A cancellation can be the first call. PostgreSQL needs the announced job type to queue work after its end.
+    private readonly bool _needsAnnouncement = model.Registrations.StoredJobs.Any(job => job.HasEndWork);
     private readonly CancellationTokenSource _stop = new();
     private Task _repeating = Task.CompletedTask;
     private long _startedAt;
@@ -34,9 +40,11 @@ internal sealed partial class StartupService(
     /// Whether a balancer should send calls here, which <c>/health/ready</c> answers. The start has finished, and every environment is checked:
     /// an instance that only could answer 503 must not take the place of one that serves. An environment that stays unchecked holds this back for
     /// <see cref="LongestWait"/> only, because an outage of one must not keep the instance out of service for the others. Without any checked
-    /// environment there is nothing to serve, however long that lasts.
+    /// environment there is nothing to serve, however long that lasts. An API instance also needs its first event position.
+    /// The reader waits for the checks, so only routing waits for the reader.
     /// </summary>
     public bool TakesCalls => state.IsReady
+        && (!model.Settings.Workers.Api || (streams.State is not null && (!_needsAnnouncement || instance.Announced.IsCompletedSuccessfully)))
         && (state.IsAllChecked || (IsLate && model.Sites.Environments.Any(state.IsChecked)));
 
     /// <summary>

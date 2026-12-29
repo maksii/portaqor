@@ -46,10 +46,10 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
     /// <summary>Operations, jobs and actions of staff in one field. A bare name finds each kind of work that has it.</summary>
     public ListRequest Work(IReadOnlyCollection<string> known, bool withExcept = true)
     {
-        Filter = Filter with { Work = Input(name, "Operation", known) is { } text ? Labels(text, known) : null };
+        Filter = Filter with { Work = Input(name, "Operation", known) is { } text ? Labels(text) : null };
         if (!withExcept) return this;
         var without = Items(Input("not_" + name, "Except operations", [], hint: "Separate names with commas."));
-        Filter = Filter with { NotWork = without.Length == 0 ? null : [.. without.SelectMany(text => Labels(text, known)).Distinct(StringComparer.Ordinal)] };
+        Filter = Filter with { NotWork = without.Length == 0 ? null : [.. without.SelectMany(Labels).Distinct(StringComparer.Ordinal)] };
         return this;
     }
 
@@ -115,12 +115,9 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
 
     private static string[] Items(string? text) => text?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
 
-    /// <summary>What the lists store is "operation orders.read". When nothing has the name now, it can still be that of former work.</summary>
-    internal static string[] Labels(string text, IReadOnlyCollection<string> known)
-    {
-        string[] all = [text, $"operation {text}", $"job {text}", $"staff {text}"];
-        return all.Where(known.Contains).ToArray() is { Length: > 0 } found ? found : text.Contains(' ', StringComparison.Ordinal) ? [text] : all;
-    }
+    /// <summary>Current registrations suggest names. Older rows can also match, even under a different kind of work.</summary>
+    private static string[] Labels(string text) =>
+        text.Contains(' ', StringComparison.Ordinal) ? [text] : [text, $"operation {text}", $"job {text}", $"staff {text}"];
 
     public ListRequest Contact()
     {

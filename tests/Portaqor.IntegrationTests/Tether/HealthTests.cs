@@ -159,6 +159,7 @@ public sealed class HealthTests(PostgresFixture postgres)
         await using var product = await Product.StartAsync(postgres, _ => { });
         using var client = product.Client();
         var environment = product.Services.GetRequiredService<SiteRegistry>().Environments[0];
+        await Echo.EchoWorld.IsReadingAsync(product);
         var fault = Fault.Error(status, "0x80040217", "Refused.");
         if (oneTableOnly) product.Dataverse.Faults.On("contact", fault);
         else product.Dataverse.Faults.Add(fault, _ => true);

@@ -62,7 +62,8 @@ For each site it reports these faults with `error:`, in both data models:
 
 A setting that cannot be judged gets a `warning:` that it was not checked. This happens when it takes its value from an environment
 variable, is inactive or exists several times, or when the [application user for pages](installation.md) may not read
-site settings. The command does not look at a policy that a proxy or a page adds, and does not call the address.
+site settings. For a policy with paths, the check uses the site's event stream address under the supplied URL.
+An encoded slash (`%2F`) inside a path segment stays inside that segment. The command does not look at a policy that a proxy or a page adds, and does not call the address.
 
 ## A page gets network
 

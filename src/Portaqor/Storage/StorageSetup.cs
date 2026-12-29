@@ -9,7 +9,7 @@ namespace Portaqor.Storage;
 /// <summary>Registers the module Storage.</summary>
 internal static class StorageSetup
 {
-    public static void Add(IServiceCollection services)
+    public static void Add(IServiceCollection services, PortaqorBuilder registered)
     {
         services.AddSingleton<WorkUnits>();
         services.AddSingleton<PostgresDatabase>();
@@ -29,6 +29,12 @@ internal static class StorageSetup
         {
             services.AddSingleton<IRetentionTask>(provider =>
                 new TableRetention(provider.GetRequiredService<IDatabase>(), provider.GetRequiredService<PortaqorSettings>().Retention, table));
+        }
+
+        foreach (var task in registered.RetentionTasks)
+        {
+            services.AddSingleton<IRetentionTask>(provider => new HostRetention(
+                task.Name, task.Every, task.Run, provider.GetRequiredService<IServiceScopeFactory>(), provider.GetRequiredService<PostgresDatabase>()));
         }
 
         // The name separates these keys from those of other applications and must be the same in every instance, wherever its files are.
