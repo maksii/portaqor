@@ -117,8 +117,7 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         bool isClean;
         try
         {
-            // Without WaitAsync a scanner that ignores its token would hold the call.
-            isClean = await scanner.IsCleanAsync(file, limit.Token).WaitAsync(limit.Token);
+            isClean = await WithinLimitAsync(token => scanner.IsCleanAsync(file, token), limit.Token);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -136,11 +135,7 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         string? problem;
         try
         {
-            var token = limit.Token;
-            // On a thread of its own: a parser that blocks before its first await would otherwise hold the time limit too.
-            var running = Task.Run(() => check.Create(call.Services).FindProblemAsync(file, token), token);
-            _ = running.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-            problem = await running.WaitAsync(token);
+            problem = await WithinLimitAsync(token => check.Create(call.Services).FindProblemAsync(file, token), limit.Token);
         }
         catch (Exception exception) when (end.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -149,6 +144,16 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
 
         if (problem is null) return;
         throw PortaqorException.InvalidField("file", string.IsNullOrWhiteSpace(problem) ? "The file is not accepted here." : problem);
+    }
+
+    // A scanner or parser can block before its first await, or ignore cancellation and fail after the timeout.
+    private static async Task<T> WithinLimitAsync<T>(Func<CancellationToken, Task<T>> check, CancellationToken token)
+    {
+        var running = Task.Run(() => check(token), token);
+        _ = running.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        var result = await running.WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        return result;
     }
 
     private StoredIncomingFile Open(CallState call, StoredContent stored, Func<Exception> lost) => new(stored.Name, stored.ContentType, async cancellationToken =>

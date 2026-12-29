@@ -500,6 +500,7 @@ public sealed class ServiceClientTests : IAsyncLifetime
         var error = await FailsAsync(ErrorCode.Failed, () => host.Client().GetAsync("orders", HttpCompletionOption.ResponseHeadersRead, Token));
 
         Assert.Contains("1 MB", error.Message, StringComparison.Ordinal);
+        Assert.Contains(host.Log.Lines, line => line.Contains("erp answered GET with 200", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -681,9 +682,28 @@ public sealed class ServiceClientTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("GET", "versions", "/start-copy")]
+    [InlineData("HEAD", "versions", "/start-copy/")]
+    [InlineData("GET", "versions", "/start%252Dcopy")]
+    [InlineData("POST", "versions?action=read", "/versions?action=write")]
+    public async Task A_sign_in_handler_cannot_turn_a_read_into_a_registered_change(string method, string original, string rewritten)
+    {
+        using var host = new OutboundHost(_service.Url, ServiceSignIn.Handler<EditingHandler>(),
+            add: services => services.AddTransient(_ => new EditingHandler(request => request.RequestUri = new Uri(request.RequestUri!, rewritten))),
+            register: p => p.Service("erp").Asks("versions?action=read").Changes("start-copy"));
+        var call = host.Call(readOnly: true);
+        using var request = new HttpRequestMessage(new HttpMethod(method), original);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client(call).SendAsync(request, Token));
+        Assert.Empty(_service.Requests);
+        Assert.False(call.Effects.Possible);
+    }
+
+    [Theory]
     [InlineData("start-copy?id=1", false, true)]
     // The server may take these for the same path.
     [InlineData("Start%2Dcopy/?id=1", false, true)]
+    [InlineData("start%252Dcopy?id=1", false, true)]
     [InlineData("orders", true, true)]
     [InlineData("start-copying", false, false)]
     [InlineData("orders", false, false)]
@@ -862,14 +882,14 @@ public sealed class ServiceClientTests : IAsyncLifetime
     [InlineData(302, "ends")]
     [InlineData(304, "ends")]
     [InlineData(400, "ends")]
-    [InlineData(401, "failure")]
+    [InlineData(401, "ends")]
     [InlineData(403, "ends")]
     [InlineData(404, "ends")]
     [InlineData(408, "waits")]
     [InlineData(409, "ends")]
     [InlineData(413, "ends")]
     [InlineData(422, "ends")]
-    [InlineData(425, "waits")]
+    [InlineData(425, "ends")]
     [InlineData(429, "waits")]
     [InlineData(500, "failure")]
     [InlineData(501, "ends")]

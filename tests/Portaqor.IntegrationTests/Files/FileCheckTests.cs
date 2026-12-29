@@ -53,6 +53,21 @@ public sealed class FileCheckTests(PostgresFixture postgres)
         await NothingIsLeftAsync(world);
     }
 
+    [Theory]
+    [InlineData("blocked scanner", 503)]
+    [InlineData("scanner refusal", 415)]
+    public async Task A_scanner_must_finish_and_allow_the_file_before_its_own_check(string content, int status)
+    {
+        await using var world = await StartAsync(isScanned: true, ("Files:Scan", "00:00:01"));
+
+        var refused = await SendAsync(world, "jobs/order.import", content);
+
+        Assert.Equal(status, refused.Status);
+        Assert.Equal(["scan"], Steps());
+        Assert.Equal(0L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.job"));
+        await NothingIsLeftAsync(world);
+    }
+
     [Fact]
     public async Task A_job_that_a_handler_starts_has_its_own_check()
     {
@@ -93,9 +108,14 @@ public sealed class FileCheckTests(PostgresFixture postgres)
         postgres,
         scanner: isScanned ? new TestScanner(async (file, _) =>
         {
-            await TestContent.ReadAsync(file);
             _steps.Enqueue("scan");
-            return true;
+            if (file.Name == "blocked.txt")
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(3));
+                return true;
+            }
+
+            return Encoding.UTF8.GetString(await TestContent.ReadAsync(file)) != "scanner refusal";
         }) : null,
         services: services => services.AddSingleton(_steps),
         register: p =>
@@ -129,7 +149,7 @@ public sealed class FileCheckTests(PostgresFixture postgres)
     private static async Task<PageAnswer> SendAsync(NoteWorld world, string path, string content)
     {
         using var body = new ByteArrayContent(Encoding.UTF8.GetBytes(content));
-        using var form = NoteWorld.Form(new { recordId = world.Case }, "order.txt", body);
+        using var form = NoteWorld.Form(new { recordId = world.Case }, content == "blocked scanner" ? "blocked.txt" : "order.txt", body);
         return await PageAnswer.ReadAsync(await world.PostAsync(path, world.Ada, form));
     }
 

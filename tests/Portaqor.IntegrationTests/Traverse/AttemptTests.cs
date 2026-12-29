@@ -254,6 +254,45 @@ public sealed class AttemptTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Only_a_watcher_gets_failure_details_after_a_reload_and_only_up_to_four_KB()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("copy").WithoutRecord("test").Allow(Rule.SignedIn()).Watch(Rule.Owner())
+            .Handle((context, input, _) =>
+            {
+                if (input.Text == "partial")
+                {
+                    context.PartlySucceeded([new ItemFailure(3, "closed") { Key = "line_A" }]);
+                    return Task.FromResult(new Answer("done"));
+                }
+
+                // Two more bytes for the quotes in JSON.
+                throw new PermanentJobException("Closed.") { Reason = "closed", Details = new string('x', input.Text == "fits" ? 4094 : 4095) };
+            }));
+        var instance = await lab.StartAsync();
+        var fits = await instance.StartJobAsync("copy", new Note("fits"), Ada);
+        var large = await instance.StartJobAsync("copy", new Note("large"), Ada);
+        var partial = await instance.StartJobAsync("copy", new Note("partial"), Ada);
+        await lab.WaitForAsync(fits, "failed");
+        await lab.WaitForAsync(large, "failed");
+        await lab.WaitForAsync(partial, "partly_succeeded");
+
+        var reader = lab.Add();
+        var access = Get<IJobAccess>(reader);
+        foreach (var id in new[] { fits, large, partial })
+        {
+            var denied = await Assert.ThrowsAsync<PortaqorException>(() => access.FindAsync(reader.Call(Guid.NewGuid()), id, JobAction.Watch, null, TimeSpan.Zero, JobLab.Token));
+            Assert.Equal(ErrorCode.Denied, denied.Code);
+        }
+
+        Assert.Equal(4094, (await WireAsync(reader, fits)).GetProperty("details").GetString()!.Length);
+        var omitted = await WireAsync(reader, large);
+        Assert.Equal("closed", omitted.GetProperty("reason").GetString());
+        Assert.True(omitted.GetProperty("detailsOmitted").GetBoolean());
+        Assert.False(omitted.TryGetProperty("details", out _));
+        Assert.Equal("line_A", (await WireAsync(reader, partial)).GetProperty("failures")[0].GetProperty("key").GetString());
+    }
+
+    [Fact]
     public async Task Staff_do_not_read_what_somebody_answered_to_a_waiting_job()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("import").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("account").Handle(async (context, _, stop) =>

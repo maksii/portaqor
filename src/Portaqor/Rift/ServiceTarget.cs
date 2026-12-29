@@ -45,7 +45,13 @@ internal sealed class ServiceTarget(string service, Uri registered, FrozenSet<st
         ServiceRequests.IsMarked(request) || (changes is { Count: > 0 } && request.RequestUri is { IsAbsoluteUri: true } address && changes.Contains(Change(address.AbsolutePath)));
 
     /// <summary>One form for all spellings of a path.</summary>
-    public static string Change(string path) => Uri.UnescapeDataString(path).TrimEnd('/').ToUpperInvariant();
+    public static string Change(string path)
+    {
+        // Use the same two decoding rounds as IsInside, in case a proxy decodes once before forwarding.
+        var decoded = Uri.UnescapeDataString(path);
+        if (decoded.Contains('%', StringComparison.Ordinal)) decoded = Uri.UnescapeDataString(decoded);
+        return decoded.TrimEnd('/').ToUpperInvariant();
+    }
 
     private bool IsInside(Uri address)
     {

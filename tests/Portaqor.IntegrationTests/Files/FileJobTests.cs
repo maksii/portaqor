@@ -232,6 +232,7 @@ public sealed class FileJobTests(PostgresFixture postgres)
     private static async Task AsksAgainAsync(NoteWorld world, Guid job)
     {
         await WaitAsync(world, job, "failed");
+        Assert.Equal("file_gone", (await JobAsync(world, job)).GetProperty("reason").GetString());
         Assert.Equal("The file is no longer available. Please upload the file again.", (await JobAsync(world, job)).GetProperty("message").GetString());
     }
 

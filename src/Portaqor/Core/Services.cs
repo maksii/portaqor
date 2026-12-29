@@ -356,7 +356,7 @@ public sealed class PortaqorException : Exception
 
     /// <summary>
     /// Why the call failed, for the script of the page: a name of your choice such as <c>lines_closed</c>, with at most 100 letters, digits, <c>_</c>,
-    /// <c>-</c> and dots. The page gets it beside the code, so it never has to read a text.
+    /// <c>-</c> and dots. The page gets it beside the code in 4xx responses and in the state of a failed job.
     /// </summary>
     public string? Reason
     {
@@ -365,7 +365,7 @@ public sealed class PortaqorException : Exception
     }
 
     /// <summary>
-    /// Data for the page that belongs to <see cref="Reason"/>, such as the IDs of the closed lines. It is written as JSON at once. Above 4 KB the page
+    /// Data for the page in 4xx responses and job state, such as the IDs of closed lines. It is written as JSON at once. Above 4 KB the page
     /// gets <c>detailsOmitted</c> in its place. Everybody who may see the job sees it, so it holds nothing secret.
     /// </summary>
     public object? Details

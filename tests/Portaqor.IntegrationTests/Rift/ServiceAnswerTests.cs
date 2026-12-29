@@ -12,7 +12,9 @@ public sealed class ServiceAnswerTests(PostgresFixture postgres)
     [Theory]
     [InlineData(400, "failed 1 0", 1)]
     [InlineData(302, "failed 1 0", 1)]
-    [InlineData(401, "failed 2 2", 2)]
+    [InlineData(401, "failed 1 0", 1)]
+    [InlineData(413, "failed 1 0", 1)]
+    [InlineData(425, "failed 1 0", 1)]
     [InlineData(500, "failed 2 2", 2)]
     [InlineData(408, "queued 1 0", 1)]
     public async Task A_refusal_ends_the_job_at_once_and_an_error_after_its_attempts(int status, string expected, int requests)
