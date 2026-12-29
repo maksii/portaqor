@@ -1461,7 +1461,7 @@ public sealed record Editing(Guid? Contact);
 | `KeptFor(lifetime)` | After `Message` or `Broadcast`, set a [shorter retention](guides/live-updates.md#send-and-withdraw-a-named-message) for this name |
 | `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
 | `RequiresAlso(privileges)` | A follower also needs these rights on the row, for example Write in a scope for editors |
-| `MaxDecisionAge(time)` | Age of facts for a scope check, zero to one hour. Zero always asks. Streams default to `Decisions:MaxAge` capped at 30 seconds. Handlers use the shorter of their own age and the scope's explicit age |
+| `MaxDecisionAge(time)` | Age of facts for a scope check, zero to one hour. Zero always asks. Streams default to `Decisions:MaxAge` capped at 30 seconds. An explicit `Live:MaxDecisionAge` replaces that cap and also limits this setting. Handlers use the shorter of their own age and the scope's explicit age |
 | `MaxRecordAge(time)` | Caps the age of a successful record check for this scope. Zero disables reuse. The host and handler limits still apply |
 | `RecheckEvery(time)` | How often to run this scope's rule on an open stream, one second to one hour. The default is about 30 seconds. Longer intervals [delay revocation](guides/live-updates.md#choose-how-often-to-check-a-scope) |
 | `TrackPresence(includeContactIds: false, announceChanges: false)` | Opt a scope into distinct contact counts and discovery. Set the first flag only if handlers need to list identities. Set the second to [tell pages](guides/presence.md#keep-the-count-current) when a contact comes or leaves |
@@ -2061,7 +2061,7 @@ Setting `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` prevents startup.
 | `Workers:UnfinishedPerContact` | 20 | Unfinished jobs of one contact. The next start is `limited` |
 | `Workers:UnfinishedPublicPerSite` | 100 | Unfinished jobs of visitors of one site |
 | `Live:StreamDuration` | `00:03:20` | A stream ends after this time and the client opens the next one |
-| `Live:MaxDecisionAge` | unset | Optional ceiling on cached facts for streams and polls, including explicit scope ages. Zero to 30 seconds. Without it, contact and job checks use at most 30 seconds and a scope can choose its own age |
+| `Live:MaxDecisionAge` | unset | Optional ceiling on cached facts for live checks, zero to one hour. It also caps explicit scope ages. Contact and job checks use the shorter of this value (30 seconds when unset) and `Decisions:MaxAge`. The [shortest followed scope age](guides/live-updates.md#choose-how-often-to-check-a-scope) can further shorten the contact check |
 | `Live:RecheckEvery` | `00:00:28` | Stream check interval, 1 to 28 seconds. Presence may need checks sooner. Each scope can set its own schedule. Delivery waits if the check takes more than two seconds past its due time |
 | `Live:StreamsPerContact` | 10 | Open streams of one contact on each instance |
 | `Live:StreamsPerInstance` | 5000 | Open streams on this instance. With several sites, one site gets at most 75% of them |

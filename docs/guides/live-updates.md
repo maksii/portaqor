@@ -442,6 +442,32 @@ for it to finish. An outage holds events until the check succeeds. Other scopes 
 the contact and jobs still get their own checks. Opening a stream, polling and claiming a notification
 always run the rule.
 
+To reduce Dataverse reads on idle pages, a host that accepts older contact, role and site
+information can raise both limits. For example, the following settings let live checks reuse
+facts for up to 30 minutes. `Decisions:MaxAge` also changes the default for operations and jobs.
+Keep shorter limits on sensitive registrations.
+
+```json
+{
+  "Portaqor": {
+    "Decisions": { "MaxAge": "00:30:00" },
+    "Live": { "MaxDecisionAge": "00:30:00" }
+  }
+}
+```
+
+The contact check takes the shortest age of these two settings and all followed scopes,
+including scopes whose next rule check is still some time away. The instance checks open
+tabs of the same contact on a site together. A stricter tab or another caller using the same
+facts can therefore cause earlier refreshes. Health checks can still call `WhoAmI`.
+
+The server keeps checking access on its normal schedule. An expired token still ends the
+stream. A contact or site clear, or a relevant table change reported to Portaqor, makes
+the next stream check run the affected scope rule even before its own interval expires.
+A dropped notification or a change outside Portaqor can still leave old access in effect
+for the fact age plus the rule interval and two seconds. Set both limits to suit the
+longest delay you can accept.
+
 For an inbox with stricter access requirements, set `Live:MaxDecisionAge` to `00:00:00` and
 `Live:RecheckEvery` to `00:00:05`. Streams then ask for fresh facts and check the contact, jobs
 and scopes without a separate interval every five seconds. They hold delivery seven seconds
