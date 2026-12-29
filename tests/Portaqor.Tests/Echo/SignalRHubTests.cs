@@ -107,7 +107,7 @@ public sealed class SignalRHubTests
     {
         var buffer = new byte[4096];
         using var pending = new MemoryStream();
-        while (true)
+        while (socket.State == WebSocketState.Open)
         {
             var frame = await socket.ReceiveAsync(buffer, token);
             Assert.Equal(WebSocketMessageType.Text, frame.MessageType);
