@@ -103,7 +103,8 @@ internal sealed class Principal(FakeDataverse dataverse, Guid id, Principal? thr
     /// <summary>No role gives it unless it names it, also not the one of a System Administrator, who was seen to be refused without it.</summary>
     private const string PortalApplication = "prvPortalApplication";
 
-    private readonly Dictionary<string, Func<DataverseRow, bool>> _reach = new(StringComparer.OrdinalIgnoreCase);
+    // Activity tables share a privilege name, but the same filter is compiled differently for each table.
+    private readonly Dictionary<(TableModel, Rights), Func<DataverseRow, bool>> _reach = [];
     private HashSet<string>? _privileges;
     private bool _everything;
 
@@ -145,12 +146,9 @@ internal sealed class Principal(FakeDataverse dataverse, Guid id, Principal? thr
     /// <summary>A role gives its rights for the whole organization. Those of a portal's user reach only the rows of their record filters.</summary>
     public bool May(Rights right, DataverseRow row)
     {
-        if (!Has(right, row.Table)) return false;
         if (row.Table.IsIntersect) return true;
-        Load();
-        if (_portal is null) return true;
-        var name = PrivilegeName(right, row.Table);
-        if (!_reach.TryGetValue(name, out var reaches)) _reach[name] = reaches = Reach(name, row.Table);
+        var key = (row.Table, right);
+        if (!_reach.TryGetValue(key, out var reaches)) _reach[key] = reaches = Reach(right, row.Table);
         return reaches(row);
     }
 
@@ -181,9 +179,12 @@ internal sealed class Principal(FakeDataverse dataverse, Guid id, Principal? thr
     public DataverseRow Row(Reference reference) =>
         dataverse.Store.Find(reference.Table, reference.Id) ?? throw DataverseError.NotFound(reference.Table, reference.Id);
 
-    private Func<DataverseRow, bool> Reach(string privilege, TableModel table)
+    private Func<DataverseRow, bool> Reach(Rights right, TableModel table)
     {
-        var entries = _portal![privilege].ToList();
+        var privilege = PrivilegeName(right, table);
+        if (!Has(privilege)) return static _ => false;
+        if (_portal is null) return static _ => true;
+        var entries = _portal[privilege].ToList();
         if (entries.Exists(entry => entry.Depth == "Global")) return _ => true;
         var queries = entries.Where(entry => entry.Depth == "RecordFilter" && entry.RecordFilter is { } filter && dataverse.Store.Find("recordfilter", filter) is not null)
             .Select(entry => (string)dataverse.Store.Find("recordfilter", entry.RecordFilter!.Value)!["fetchxml"]!)

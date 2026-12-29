@@ -201,7 +201,7 @@ public sealed partial class PowerPagesSite
                 ["adx_parententitypermission"] = parent, ["statecode"] = state.statecode, ["statuscode"] = state.statuscode,
             };
             if (relationship is not null) values[$"adx_{RelationshipField(scope)}"] = relationship;
-            foreach (var (right, field) in RightFields) values["adx_" + field] = rights.HasFlag(right);
+            foreach (var (right, field) in StandardRightFields) values[field] = rights.HasFlag(right);
             _d.Add("adx_entitypermission", key, values);
             foreach (var role in assigned) _d.Link("adx_entitypermission_webrole", key, role);
             return key;
@@ -227,7 +227,7 @@ public sealed partial class PowerPagesSite
     {
         if (Model == DataModel.Standard)
         {
-            _d.Update("adx_entitypermission", permission, RightFields.ToDictionary(f => "adx_" + f.Field, f => (object?)rights.HasFlag(f.Right)));
+            _d.Update("adx_entitypermission", permission, StandardRightFields.ToDictionary(f => f.Field, f => (object?)rights.HasFlag(f.Right)));
             return;
         }
         var content = JsonNode.Parse((string)_d.Find("powerpagecomponent", permission)!["content"]!)!.AsObject();
@@ -246,6 +246,8 @@ public sealed partial class PowerPagesSite
     [
         (Rights.Read, "read"), (Rights.Create, "create"), (Rights.Write, "write"), (Rights.Delete, "delete"), (Rights.Append, "append"), (Rights.AppendTo, "appendto"),
     ];
+
+    private static readonly (Rights Right, string Field)[] StandardRightFields = [.. RightFields.Select(f => (f.Right, "adx_" + f.Field))];
 
     private static string RelationshipField(Scope scope) => $"{scope.ToString().ToLowerInvariant()}relationship";
 
@@ -293,8 +295,29 @@ public sealed partial class PowerPagesSite
     }
 
     /// <summary>IDs of all rows of a table for which <see cref="Allows"/> is true.</summary>
-    internal IReadOnlySet<Guid> Allowed(Guid contact, Rights right, string table) =>
-        _d.Rows(table).Select(row => row.Id).Where(id => Allows(contact, right, table, id)).ToHashSet();
+    internal IReadOnlySet<Guid> Allowed(Guid contact, Rights right, string table)
+    {
+        lock (_d.Store.Gate)
+        {
+            var rows = _d.Store.All(table);
+            if (rows.Count == 0 || _d.Store.Find("contact", contact)?["statecode"] is not 0) return new HashSet<Guid>();
+            var chains = Chains(contact, right, table).ToList();
+            if (chains.Count == 0) return new HashSet<Guid>();
+            if (chains[0][0].Scope == (int)Scope.Global) return rows.Select(row => row.Id).ToHashSet();
+
+            // Compile custom filters on first use, in grant order, and never keep them across scans.
+            var queries = new Dictionary<Guid, FetchXml>();
+            var result = new HashSet<Guid>();
+            foreach (var row in rows)
+                foreach (var chain in chains)
+                    if (Reaches(chain, 0, row, contact, queries))
+                    {
+                        result.Add(row.Id);
+                        break;
+                    }
+            return result;
+        }
+    }
 
     /// <summary>Whether a permission with Global access gives the contact the right on the table, by the rules of <see cref="Allows"/>.</summary>
     internal bool HoldsGlobal(Guid contact, Rights right, string table)
@@ -312,6 +335,11 @@ public sealed partial class PowerPagesSite
         foreach (var link in _d.Store.Where(_d.Tables[LinkName], second, contact))
             if (link[first] is Guid role && roles.TryGetValue(role, out var facts) && facts is { Active: true, Anonymous: false }) mine.Add(role);
 
+        return UsableChains(permissions, mine, right, table);
+    }
+
+    private static IEnumerable<List<Rule>> UsableChains(List<Rule> permissions, HashSet<Guid> mine, Rights right, string table)
+    {
         foreach (var leaf in permissions.Where(p => p.Table == table && p.Rights.HasFlag(right)))
         {
             var chain = new List<Rule>();
@@ -328,7 +356,7 @@ public sealed partial class PowerPagesSite
         }
     }
 
-    private bool Reaches(List<Rule> chain, int level, DataverseRow row, Guid contact)
+    private bool Reaches(List<Rule> chain, int level, DataverseRow row, Guid contact, Dictionary<Guid, FetchXml>? queries = null)
     {
         var permission = chain[level];
         switch ((Scope)permission.Scope)
@@ -343,11 +371,14 @@ public sealed partial class PowerPagesSite
                 return _d.Store.Find("contact", contact)?["parentcustomerid"] is Reference { Table: "account" } account
                     && Related(row, permission.Relationship, "account").Any(r => r.Id == account.Id);
             case Scope.Parent:
-                return Related(row, permission.Relationship, chain[level + 1].Table!).Any(r => Reaches(chain, level + 1, r, contact));
+                return Related(row, permission.Relationship, chain[level + 1].Table!).Any(r => Reaches(chain, level + 1, r, contact, queries));
             case Scope.Custom:
                 // Only Dataverse itself evaluates such a query, so it needs enhanced authorization.
-                return permission.Query is { } query && _d.Store.Find("powerpagesite", WebsiteId)?["enhancedauthorization"] is 3
-                    && new FetchXml(_d, new Principal(_d, _d.SystemUserId, null), row.Table, query).Matches(row);
+                if (queries?.TryGetValue(permission.Id, out var known) == true) return known.Matches(row);
+                if (permission.Query is not { } query || _d.Store.Find("powerpagesite", WebsiteId)?["enhancedauthorization"] is not 3) return false;
+                var filter = new FetchXml(_d, new Principal(_d, _d.SystemUserId, null), row.Table, query);
+                if (queries is not null) queries[permission.Id] = filter;
+                return filter.Matches(row);
             default:
                 return false;
         }
@@ -362,10 +393,15 @@ public sealed partial class PowerPagesSite
             return link.Referenced == row.Table.Name && link.Referencing == other
                 ? _d.Store.Where(_d.Tables[other], link.Column, row.Id).Where(r => r[link.Column] is Reference back && back.Table == row.Table.Name) : [];
         }
+        return ManyRelated(row, relationship, other);
+    }
+
+    private IEnumerable<DataverseRow> ManyRelated(DataverseRow row, string? relationship, string other)
+    {
         if (_d.ManyToManyList.Find(r => r.SchemaName == relationship) is not { } many || many.First == many.Second) return [];
+        if (!(many.First == row.Table.Name && many.Second == other || many.Second == row.Table.Name && many.First == other)) return [];
         var (own, far) = many.First == row.Table.Name ? (many.FirstColumn, many.SecondColumn) : (many.SecondColumn, many.FirstColumn);
-        return new[] { many.First, many.Second }.Order().SequenceEqual(new[] { row.Table.Name, other }.Order())
-            ? _d.Store.Where(_d.Tables[many.Intersect], own, row.Id).Select(r => _d.Store.Find(other, (Guid)r[far]!)).OfType<DataverseRow>() : [];
+        return _d.Store.Where(_d.Tables[many.Intersect], own, row.Id).Select(r => _d.Store.Find(other, (Guid)r[far]!)).OfType<DataverseRow>();
     }
 
     private (long, List<Rule>, Dictionary<Guid, (bool Active, bool Everyone, bool Anonymous)>) Load()
@@ -373,40 +409,38 @@ public sealed partial class PowerPagesSite
         if (_model is { } known && known.Version == _d.Store.Version) return known;
         var roles = new Dictionary<Guid, (bool, bool, bool)>();
         var permissions = new List<Rule>();
-        if (Model == DataModel.Standard)
-        {
-            foreach (var row in _d.Store.Where(_d.Tables["adx_webrole"], "adx_websiteid", WebsiteId))
-                roles[row.Id] = (row["statecode"] is 0, row["adx_authenticatedusersrole"] is true, row["adx_anonymoususersrole"] is true);
-            foreach (var row in _d.Store.Where(_d.Tables["adx_entitypermission"], "adx_websiteid", WebsiteId))
-            {
-                var scope = row["adx_scope"] as int? ?? 0;
-                permissions.Add(new Rule(row.Id, row["statecode"] is 0, row["adx_entitylogicalname"] as string,
-                    RightFields.Aggregate(Rights.None, (all, f) => row["adx_" + f.Field] is true ? all | f.Right : all), scope,
-                    row[$"adx_{RelationshipField((Scope)scope)}"] as string, row.LookupId("adx_parententitypermission"),
-                    [.. _d.Store.Where(_d.Tables["adx_entitypermission_webrole"], "adx_entitypermissionid", row.Id).Select(r => (Guid)r["adx_webroleid"]!)], null));
-            }
-        }
-        else
-            foreach (var row in _d.Store.Where(_d.Tables["powerpagecomponent"], "powerpagesiteid", WebsiteId))
-            {
-                if (row["powerpagecomponenttype"] is not (WebRole or TablePermission) || Parse(row["content"] as string) is not { } content) continue;
-                if (row["powerpagecomponenttype"] is WebRole)
-                {
-                    roles[row.Id] = (row["statecode"] is 0, Flag(content["authenticatedusersrole"]), Flag(content["anonymoususersrole"]));
-                    continue;
-                }
-                var scope = content["scope"] is JsonValue number && number.TryGetValue<int>(out var value) ? value : 0;
-                permissions.Add(new Rule(row.Id, row["statecode"] is 0, Text(content["entitylogicalname"]),
-                    RightFields.Aggregate(Rights.None, (all, f) => Flag(content[f.Field]) ? all | f.Right : all), scope,
-                    Text(content[RelationshipField((Scope)scope)]), Guid.TryParse(Text(content["parententitypermission"]), out var parent) ? parent : null,
-                    content["adx_entitypermission_webrole"] is JsonArray list ? [.. list.Select(r => Guid.TryParse(Text(r), out var id) ? id : Guid.Empty)] : [],
-                    Text(content["permissionfetchxml"])));
-            }
+        if (Model == DataModel.Standard) LoadStandard(permissions, roles);
+        else LoadEnhanced(permissions, roles);
         _model = (_d.Store.Version, permissions, roles);
         return _model.Value;
+    }
 
-        static bool Flag(JsonNode? node) => node is JsonValue value && value.GetValueKind() == JsonValueKind.True;
-        static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+    private void LoadStandard(List<Rule> permissions, Dictionary<Guid, (bool, bool, bool)> roles)
+    {
+        foreach (var row in _d.Store.Where(_d.Tables["adx_webrole"], "adx_websiteid", WebsiteId))
+            roles[row.Id] = (row["statecode"] is 0, row["adx_authenticatedusersrole"] is true, row["adx_anonymoususersrole"] is true);
+        foreach (var row in _d.Store.Where(_d.Tables["adx_entitypermission"], "adx_websiteid", WebsiteId))
+        {
+            var scope = row["adx_scope"] as int? ?? 0;
+            var rights = Rights.None;
+            foreach (var (right, field) in StandardRightFields)
+                if (row[field] is true) rights |= right;
+            permissions.Add(new Rule(row.Id, row["statecode"] is 0, row["adx_entitylogicalname"] as string, rights, scope,
+                row[$"adx_{RelationshipField((Scope)scope)}"] as string, row.LookupId("adx_parententitypermission"),
+                [.. _d.Store.Where(_d.Tables["adx_entitypermission_webrole"], "adx_entitypermissionid", row.Id).Select(r => (Guid)r["adx_webroleid"]!)], null));
+        }
+    }
+
+    private void LoadEnhanced(List<Rule> permissions, Dictionary<Guid, (bool, bool, bool)> roles)
+    {
+        foreach (var row in _d.Store.Where(_d.Tables["powerpagecomponent"], "powerpagesiteid", WebsiteId))
+        {
+            if (row["powerpagecomponenttype"] is not (WebRole or TablePermission) || Parse(row["content"] as string) is not { } content) continue;
+            if (row["powerpagecomponenttype"] is WebRole)
+                roles[row.Id] = (row["statecode"] is 0, Flag(content["authenticatedusersrole"]), Flag(content["anonymoususersrole"]));
+            else permissions.Add(EnhancedPermission(row, content));
+        }
+
         static JsonObject? Parse(string? text)
         {
             try
@@ -419,6 +453,22 @@ public sealed partial class PowerPagesSite
             }
         }
     }
+
+    private static Rule EnhancedPermission(DataverseRow row, JsonObject content)
+    {
+        var scope = content["scope"] is JsonValue number && number.TryGetValue<int>(out var value) ? value : 0;
+        var rights = Rights.None;
+        foreach (var (right, field) in RightFields)
+            if (Flag(content[field])) rights |= right;
+        return new Rule(row.Id, row["statecode"] is 0, Text(content["entitylogicalname"]), rights, scope,
+            Text(content[RelationshipField((Scope)scope)]), Guid.TryParse(Text(content["parententitypermission"]), out var parent) ? parent : null,
+            content["adx_entitypermission_webrole"] is JsonArray list ? [.. list.Select(r => Guid.TryParse(Text(r), out var id) ? id : Guid.Empty)] : [],
+            Text(content["permissionfetchxml"]));
+
+        static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+    }
+
+    private static bool Flag(JsonNode? node) => node is JsonValue value && value.GetValueKind() == JsonValueKind.True;
 
     // ------------------------------------------------------------------------------------------------ tables
 
