@@ -13,12 +13,14 @@ const licence = await readFile(`${root}LICENSE`, 'utf8');
 const banner = `/*! ${name} ${version} | ${/^Copyright .+$/m.exec(licence)[0]} | MIT License: https://github.com/maksii/portaqor/blob/main/LICENSE */`;
 const base = `portaqor-client-${version}`;
 
-// Publish the module namespace directly, without a CommonJS wrapper or a second list of exports.
+// Publish a plain object of the exports, without a CommonJS wrapper. The names come from the module that was built before, because
+// the namespace object of esbuild needs a getter for each of them and a helper.
 // Skip initialization on a repeat load. Check the property first so a page-owned getter is never invoked.
-function classic(entry, global) {
+function classic(entry, global, names) {
+  const list = names.join(', ');
   return {
     stdin: {
-      contents: `import * as api from './src/${entry}.ts'; globalThis.${global} = api;`,
+      contents: `import { ${list} } from './src/${entry}.ts'; globalThis.${global} = { ${list} };`,
       resolveDir: root,
       sourcefile: entry === 'index' ? 'classic.js' : 'browser.classic.js',
     },
@@ -26,6 +28,15 @@ function classic(entry, global) {
     footer: { js: '})();' },
   };
 }
+
+// Longer names of members that only the client itself uses. They are shortened in the bundles. The check below refuses a name
+// that the types show to a page. Never add a name of the browser or of the server's JSON.
+const internal = [
+  'jobKey', 'sending', 'uncertain', 'defer', 'validateKey', 'recovered', 'mayRenew', 'known', 'compare', 'check', 'discard',
+  'prepare', 'accepted', 'unused', 'readJob', 'interrupt', 'wake', 'busy', 'steady', 'wall', 'requested', 'lifetime', 'touched',
+  'retryAt', 'belongsTo', 'rememberedAs', 'announce', 'subscribe', 'tasks', 'resolved', 'starting', 'explicit', 'pending',
+  'handlers', 'ended', 'returned', 'expired', 'lost', 'rest', 'names', 'full', 'ends', 'again', 'due', 'forget',
+];
 
 // Tests shorten the delays. In both bundles they are private constants, so let esbuild
 // inline them at each use. Keep the clock helpers and their source maps from time.ts.
@@ -50,14 +61,15 @@ function check(condition, message) {
 
 await rm(`${root}dist`, { recursive: true, force: true });
 
-async function bundle(entry, global, format, name, budget) {
+async function bundle(entry, global, format, name, budget, names) {
   const { metafile } = await build({
-    ...(format === 'iife' ? classic(entry, global) : { entryPoints: [`${root}src/${entry}.ts`], banner: { js: banner } }),
+    ...(format === 'iife' ? classic(entry, global, names) : { entryPoints: [`${root}src/${entry}.ts`], banner: { js: banner } }),
     outfile: `${root}dist/${name}`,
     bundle: true,
     metafile: true,
     plugins: [timings],
     minify: true,
+    ...(entry === 'index' && { mangleProps: new RegExp(`^(${internal.join('|')})$`) }),
     format,
     platform: 'browser',
     // Browsers of the last two years.
@@ -73,7 +85,7 @@ async function bundle(entry, global, format, name, budget) {
   check(!/\beval\(|new Function|innerHTML|outerHTML|insertAdjacentHTML|document\.write|localStorage|sessionStorage|indexedDB|document\.cookie/.test(text),
     `${name} uses something that is not allowed in a portal page.`);
   console.log(`${name}: ${text.length} bytes, ${size} after gzip`);
-  return Object.keys(metafile.inputs);
+  return { files: Object.keys(metafile.inputs), names: Object.values(metafile.outputs).flatMap(output => output.exports) };
 }
 
 check(exports['.'].default === `./dist/${base}.js`, 'package.json does not point to the client.');
@@ -81,12 +93,23 @@ check(exports['./browser'].default === `./dist/${base}.browser.js`, 'package.jso
 check(jsdelivr === `./dist/${base}.classic.js`, 'The CDN default must be the classic client.');
 check(dependencies === undefined, 'The client must not have dependencies.');
 
+let api = {};
 for (const format of ['esm', 'iife']) {
   const suffix = format === 'esm' ? '.js' : '.classic.js';
-  const core = await bundle('index', 'Portaqor', format, base + suffix, 15 * 1024);
-  const helpers = await bundle('browser', 'PortaqorBrowser', format, base + '.browser' + suffix, 3 * 1024);
+  const core = await bundle('index', 'Portaqor', format, base + suffix, 15 * 1024, api.core);
+  const helpers = await bundle('browser', 'PortaqorBrowser', format, base + '.browser' + suffix, 3 * 1024, api.helpers);
+  api = { core: core.names, helpers: helpers.names };
   // The helpers receive the page's client. They must never ship another copy, even in a worker.
-  for (const file of helpers) check(!core.includes(file), `The browser helpers and client both include ${file}.`);
+  for (const file of helpers.files) check(!core.files.includes(file), `The browser helpers and client both include ${file}.`);
 }
 
 execFileSync(process.execPath, [`${root}node_modules/typescript/bin/tsc`, '-p', `${root}tsconfig.types.json`], { stdio: 'inherit' });
+
+const shown = await readFile(`${root}src/index.ts`, 'utf8');
+for (const [, file] of shown.matchAll(/ from '\.\/(\w+)\.ts'/g)) {
+  const types = await readFile(`${root}dist/types/${file}.d.ts`, 'utf8');
+  for (const name of internal) {
+    // The transport is internal, and pages get only a function of it.
+    check(file === 'transport' || !new RegExp(`^ +(?:readonly )?${name}\\??[:(<]`, 'm').test(types), `${file}.ts shows ${name} to pages, but the bundles shorten it.`);
+  }
+}
