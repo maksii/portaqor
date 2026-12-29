@@ -4,6 +4,8 @@ import type { CallLimits, Read, Request } from './transport.ts';
 import { encodeInput, isJobKey, readRecord } from './transport.ts';
 import type { CallOptions, FollowHandlers, JobState, JobStateName, WorkOptions } from './types.ts';
 
+type Owner = Pick<PortaqorClient, 'follow'> & Partial<Pick<PortaqorClient, 'forgetJob'>>;
+
 /** How a job sends its calls. */
 export type JobCall = <T>(request: Request, limits: CallLimits, read: Read<T>) => Promise<T>;
 
@@ -34,12 +36,12 @@ export class Job<TResult = unknown, TInputs = Record<string, unknown>, TData = u
   readonly key: string | undefined;
   /** True when `startJob` started nothing, because this job was running already. */
   readonly existing: boolean;
-  readonly #client: PortaqorClient;
+  readonly #client: Owner;
   readonly #call: JobCall;
   #slot: string | undefined;
 
   /** @internal */
-  constructor(client: PortaqorClient, call: JobCall, id: string, key: string | undefined, existing = false) {
+  constructor(client: Owner, call: JobCall, id: string, key: string | undefined, existing = false) {
     if (typeof id !== 'string' || !jobId.test(id)) {
       throw invalid('Invalid job ID.');
     }
@@ -54,7 +56,7 @@ export class Job<TResult = unknown, TInputs = Record<string, unknown>, TData = u
   }
 
   /** @internal A visitor's key must never be forwarded to another client's backend. */
-  belongsTo(client: PortaqorClient): boolean {
+  belongsTo(client: Owner): boolean {
     return this.#client === client;
   }
 
@@ -65,7 +67,7 @@ export class Job<TResult = unknown, TInputs = Record<string, unknown>, TData = u
   }
 
   #refused(): void {
-    if (this.#slot !== undefined) this.#client.forgetJob(this.#slot, this);
+    if (this.#slot !== undefined) this.#client.forgetJob?.(this.#slot, this);
   }
 
   /** Reads the current state. */

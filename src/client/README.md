@@ -2,7 +2,7 @@
 
 Use the [Portaqor browser client](https://www.npmjs.com/package/portaqor) on Microsoft Power Pages
 to call backend operations, follow jobs, transfer files and receive live updates. The client keeps the
-portal token in memory and renews it when needed. The core has no runtime dependencies.
+portal token in memory and renews it when needed. Neither client has runtime dependencies.
 
 The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optionally
 [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). See the [setup guide](../../docs/guides/installation.md#6-your-host).
@@ -10,7 +10,8 @@ The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optio
 ## Add it to a portal
 
 For a bundled app, run `npm install portaqor` and import `createClient` from `portaqor`.
-Only load `portaqor/browser` on pages or workers that use its notification helpers.
+For a smaller page, [choose the core client](#choose-a-client) and import from `portaqor/core`.
+Load `portaqor/browser` only on pages or workers that use its notification helpers.
 For a plain page, choose [self-hosted files or jsDelivr](../../docs/guides/browser-integration.md#cdn-or-self-hosting).
 The following steps use self-hosted files.
 
@@ -29,14 +30,38 @@ The following steps use self-hosted files.
 | --- | --- |
 | `portaqor-client-1.1.2.js` | ES module: `import { createClient } from '/portaqor-client-1.1.2.js'` |
 | `portaqor-client-1.1.2.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
+| `portaqor-client-1.1.2.core.js` | Core module with `createClient` |
+| `portaqor-client-1.1.2.core.classic.js` | Core classic script with `PortaqorCore.createClient` |
 | `portaqor-client-1.1.2.browser.js` | Optional module for [browser notifications](#browser-notifications) |
 | `portaqor-client-1.1.2.browser.classic.js` | Optional classic script with the same functions on `PortaqorBrowser` |
-| `web/` | The four scripts above for a portal, without the reference to a source map, and `integrity.json` with their hashes |
+| `web/` | The six scripts above for a portal, without the reference to a source map, and `integrity.json` with their hashes |
 | `types/` | TypeScript declarations |
 | `testing/` | [A fake Portaqor](#test-a-page) for the tests of your page, in Node only |
 
 The files of `web/` have the same bytes and hashes as the [CDN files](../../cdn/README.md) of this version. The files beside `web/` are for a bundler or a
 server that also has the `.map` files.
+
+### Choose a client
+
+Load one client per page. Both support portal sign-in, operations, files, jobs, presence, ordinary messages
+and live subscriptions with `follow`. Both check the same account and use the same transport and retry rules.
+
+- **Core** has a 15 KiB gzip limit for each format. It suits pages that keep their own view lifecycle and job
+  handles. Call `subscription.close()` on teardown. The core never reads or replays queued writes or saved jobs.
+- **Full** is the default `portaqor` import and `Portaqor` classic script. Use it for `mount`, conversations,
+  `OneActiveTab` notifications, named job recovery, tab storage or queued writes. Use the same full client for
+  browser notification subscriptions. Features in these examples that rely on `mount` need the full client.
+
+```ts
+import { createClient } from 'portaqor/core';
+
+const client = createClient({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+const subscription = client.follow({ messages: true }, { onMessage: message => console.log(message.type) });
+```
+
+The two imports have distinct types. Using a full-client option such as `remember` for job recovery on the
+core client fails before the request. To add such features, change the import and use the full client throughout
+the page. Existing full-client imports and web file names stay the same.
 
 ### Keep the web file in source control
 
@@ -48,7 +73,7 @@ npm install --save-dev portaqor
 npx portaqor-web-file --site ./site client.classic browser.classic
 ```
 
-- Without names it writes `client`, the module. The others are `client.classic`, `browser` and `browser.classic`.
+- Without names it writes `client`, the module. The others are `client.classic`, `core`, `core.classic`, `browser` and `browser.classic`.
 - The new `web-files/<file>.webfile.yml` has the same fields, parent page and publishing state as a web file that the site has already:
   `bootstrap.min.css` or `theme.css`, or the one that you name with `--like`.
 - A second run writes only the script and leaves its record as it is. Review the change, commit it and upload the site with `pac pages upload`.
@@ -130,7 +155,7 @@ function save({ title, description }, version) {
   recovers without a new event. `onError` gets each failure. A refusal such as `denied` is not repeated.
 - `minInterval: 3` leaves at least 3 seconds between the starts of two reads. Events meanwhile share one read at the end, so the view always
   shows the last state. For a varying interval, a callback receives the number of matching events since the previous read
-  (zero on the first read) and returns **milliseconds**. For example, `minInterval: n => n > 10 ? 3000 : 500` slows down
+  (zero on the first read) and returns **seconds**, just like the constant. For example, `minInterval: n => n > 10 ? 3 : 0.5` slows down
   during bursts. A reconnect keeps the delay, including any `Retry-After`. An explicit `view.refresh()` does not wait.
 - The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
   automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.
@@ -1052,7 +1077,7 @@ fake.publish('changed', { scope: 'order', key: orderId });
 
 ```bash
 npm ci
-npm run build           # type check, modules, classic scripts, declarations. Prints the sizes and a notice above the aim of 15 KiB (core) and 3 KiB (helper) after gzip
+npm run build           # Type check and build both formats. After gzip, fail above 15 KiB for core, report above 22 KiB for full and 3 KiB for helpers.
 npm test                # Node, against the fake of testing/index.ts
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript

@@ -320,9 +320,10 @@ export class Live {
     this.#gathering = undefined;
     // The next attempt can be minutes away.
     if (this.#outage && this.#mode === 'connecting') this.#setMode('connecting', this.#outage);
-    const carried = this.#carried;
     const followers = [...this.#followers];
     const waiting = followers.filter(follower => !follower.ready);
+    // Between polls a closed duplicate view leaves the accepted topics unchanged. New views still require a fresh check.
+    const carried = this.#carried ?? (!waiting.length && this.#mode === 'polling' ? this.#reached : undefined);
     const released = carried && [...carried].some(id => !this.#byTopic.has(id));
     if (carried && !released && this.#notices === followers.some(f => f.notifications.length) &&
         waiting.every(follower => this.#carries(follower))) {
@@ -630,6 +631,11 @@ export class Live {
         // A refusal handler may have replaced the entire subscription.
         this.#round.signal.throwIfAborted();
       }
+    }
+    // A changed scope set may no longer keep a hidden tab present. Pause before starting reads or sending details.
+    if (this.#away()) {
+      this.interrupt();
+      this.#round.signal.throwIfAborted();
     }
     this.#open = true;
     this.#host.accepted();

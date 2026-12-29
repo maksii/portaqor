@@ -18,9 +18,9 @@ test('CDN files are the exact files for a portal, refuse local map links and det
   const run = (action: string) => spawnSync(process.execPath, [script, action], { cwd: root, encoding: 'utf8' });
   const version = '2.0.0-test';
   writeFileSync(join(client, 'package.json'), JSON.stringify({ version }));
-  const variants = ['client', 'client.classic', 'browser', 'browser.classic'];
+  const variants = ['client', 'client.classic', 'core', 'core.classic', 'browser', 'browser.classic'];
   const bundle = (variant: string) =>
-    join(client, 'dist/web', `portaqor-client-${version}${variant.replace(/^client/, '').replace(/^browser/, '.browser')}.js`);
+    join(client, 'dist/web', `portaqor-client-${version}${variant.replace(/^client/, '').replace(/^(browser|core)/, '.$1')}.js`);
   for (const variant of variants) writeFileSync(bundle(variant), `/*! License */\n"${variant}";\n`);
   writeFileSync(bundle('client'), '"client";\n//# sourceMappingURL=client.js.map\n');
   assert.equal(run('--write').status, 1);

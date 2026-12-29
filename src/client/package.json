@@ -21,6 +21,10 @@
       "types": "./dist/types/index.d.ts",
       "default": "./dist/portaqor-client-1.1.2.js"
     },
+    "./core": {
+      "types": "./dist/types/core.d.ts",
+      "default": "./dist/portaqor-client-1.1.2.core.js"
+    },
     "./browser": {
       "types": "./dist/types/browser.d.ts",
       "default": "./dist/portaqor-client-1.1.2.browser.js"

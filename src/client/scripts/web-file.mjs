@@ -7,12 +7,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const usage = `Usage: portaqor-web-file --site <folder> [--like <web file>] [client | client.classic | browser | browser.classic]...
+const usage = `Usage: portaqor-web-file --site <folder> [--like <web file>] [client | client.classic | core | core.classic | browser | browser.classic]...
 
   --site  Folder of the site that "pac pages download" has written. It contains web-files.
   --like  A web file of the site. The new one gets its parent page and publishing state. Default: bootstrap.min.css or theme.css`;
 
-const variants = { client: '', 'client.classic': '.classic', browser: '.browser', 'browser.classic': '.browser.classic' };
+const variants = { client: '', 'client.classic': '.classic', core: '.core', 'core.classic': '.core.classic', browser: '.browser', 'browser.classic': '.browser.classic' };
 const defaults = ['bootstrap.min.css', 'theme.css'];
 
 /** The fields of one record. These files hold one "name: value" in each line. */

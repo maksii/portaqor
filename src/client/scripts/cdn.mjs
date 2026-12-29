@@ -1,4 +1,4 @@
-// The CDN serves a Git commit. Keep these four public files reproducible from the same
+// The CDN serves a Git commit. Keep these six public files reproducible from the same
 // sources as the package, without distributing source maps or requiring npm publication.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -14,6 +14,8 @@ const files = {
   'browser.classic.js': '.browser.classic.js',
   'client.js': '.js',
   'browser.js': '.browser.js',
+  'core.classic.js': '.core.classic.js',
+  'core.js': '.core.js',
 };
 const git = (...args) => execFileSync('git', args, { cwd: root });
 const integrity = bytes => 'sha384-' + createHash('sha384').update(bytes).digest('base64');
@@ -58,7 +60,9 @@ function snippets() {
   console.log('<!-- Classic scripts. The second is optional. -->');
   console.log(tags.slice(0, 2).join('\n'));
   console.log('<!-- Or preload the modules you import using these same URLs. -->');
-  console.log(tags.slice(2).join('\n'));
+  console.log(tags.slice(2, 4).join('\n'));
+  console.log('<!-- Alternatively use just the core client. Choose classic or module. -->');
+  console.log(tags.slice(4).join('\n'));
 }
 
 switch (process.argv[2]) {

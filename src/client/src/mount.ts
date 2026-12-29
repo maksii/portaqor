@@ -62,7 +62,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
           }
           // Whatever has changed until now is part of this read.
           dirty = false;
-          const interval = typeof minInterval === 'function' ? minInterval(changes) : (minInterval ?? 0) * 1000;
+          const interval = (typeof minInterval === 'function' ? minInterval(changes) : minInterval ?? 0) * 1000;
           changes = 0;
           nextRead = performance.now() + interval;
           const value = await orAborted(read(request), request);

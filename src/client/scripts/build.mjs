@@ -1,4 +1,4 @@
-// Builds the client and the optional browser helpers as modules and classic scripts.
+// Builds the full and core clients and the optional browser helpers as modules and classic scripts.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -23,7 +23,7 @@ function classic(entry, global, names) {
     stdin: {
       contents: `import { ${list} } from './src/${entry}.ts'; globalThis.${global} = { ${list} };`,
       resolveDir: root,
-      sourcefile: entry === 'index' ? 'classic.js' : 'browser.classic.js',
+      sourcefile: entry === 'index' ? 'classic.js' : entry + '.classic.js',
     },
     banner: { js: `${banner}\n;(()=>{"use strict";if("${global}" in globalThis||typeof ${global}!=="undefined")return;` },
     footer: { js: '})();' },
@@ -71,7 +71,7 @@ async function bundle(entry, global, format, name, aim, names) {
     metafile: true,
     plugins: [timings],
     minify: true,
-    ...(entry === 'index' && { mangleProps: new RegExp(`^(${internal.join('|')})$`) }),
+    ...(entry !== 'browser' && { mangleProps: new RegExp(`^(${internal.join('|')})$`) }),
     format,
     platform: 'browser',
     // Browsers of the last two years.
@@ -82,15 +82,17 @@ async function bundle(entry, global, format, name, aim, names) {
   });
   const text = await readFile(`${root}dist/${name}`, 'utf8');
   const size = gzipSync(text, { level: 9 }).length;
-  if (entry === 'index') check(text.includes(`"${version}"`), 'src/version.ts and package.json name different versions.');
+  if (entry !== 'browser') check(text.includes(`"${version}"`), 'src/version.ts and package.json name different versions.');
   check(!/\beval\(|new Function|innerHTML|outerHTML|insertAdjacentHTML|document\.write|localStorage|sessionStorage|indexedDB|document\.cookie/.test(text),
     `${name} uses something that is not allowed in a portal page.`);
-  console.log(`${name}: ${text.length} bytes, ${size} after gzip`);
+  console.log(`${entry === 'index' ? 'full' : entry} ${name}: ${text.length} bytes, ${size} after gzip`);
+  if (entry === 'core') check(size <= aim, `${name} exceeds the ${aim} byte core gzip budget by ${size - aim}.`);
   if (size > aim) console.warn(`NOTICE: ${name} is ${size - aim} bytes over its aim of ${aim} after gzip. The build goes on.`);
   return { files: Object.keys(metafile.inputs), names: Object.values(metafile.outputs).flatMap(output => output.exports) };
 }
 
 check(exports['.'].default === `./dist/${base}.js`, 'package.json does not point to the client.');
+check(exports['./core'].default === `./dist/${base}.core.js`, 'package.json does not point to the core client.');
 check(exports['./browser'].default === `./dist/${base}.browser.js`, 'package.json does not point to the browser helpers.');
 check(jsdelivr === `./dist/${base}.classic.js`, 'The CDN default must be the classic client.');
 check(dependencies === undefined, 'The client must not have dependencies.');
@@ -98,17 +100,20 @@ check(dependencies === undefined, 'The client must not have dependencies.');
 let api = {};
 for (const format of ['esm', 'iife']) {
   const suffix = format === 'esm' ? '.js' : '.classic.js';
-  const core = await bundle('index', 'Portaqor', format, base + suffix, 15 * 1024, api.core);
+  const full = await bundle('index', 'Portaqor', format, base + suffix, 22 * 1024, api.full);
+  const core = await bundle('core', 'PortaqorCore', format, base + '.core' + suffix, 15 * 1024, api.core);
   const helpers = await bundle('browser', 'PortaqorBrowser', format, base + '.browser' + suffix, 3 * 1024, api.helpers);
-  api = { core: core.names, helpers: helpers.names };
+  api = { full: full.names, core: core.names, helpers: helpers.names };
+  for (const file of core.files) check(!/\/(client|mount|conversation|notifications|queue|saved|store)\.ts$/.test(file),
+    `Core unexpectedly includes ${file}.`);
   // The helpers receive the page's client. They must never ship another copy, even in a worker.
-  for (const file of helpers.files) check(!core.files.includes(file), `The browser helpers and client both include ${file}.`);
+  for (const file of helpers.files) check(!core.files.includes(file) && !full.files.includes(file), `The browser helpers and client both include ${file}.`);
 }
 
 // A portal does not have the source maps, so the files for it end without the reference. Everything else is the same, and the CDN has these bytes too.
 await mkdir(`${root}dist/web`);
 const hashes = {};
-for (const name of ['.classic.js', '.browser.classic.js', '.js', '.browser.js'].map(suffix => base + suffix)) {
+for (const name of ['.classic.js', '.core.classic.js', '.browser.classic.js', '.js', '.core.js', '.browser.js'].map(suffix => base + suffix)) {
   const text = await readFile(`${root}dist/${name}`, 'utf8');
   const reference = `//# sourceMappingURL=${name}.map\n`;
   check(text.endsWith(reference), `Unexpected source map in ${name}.`);
@@ -132,7 +137,7 @@ for (const config of ['types', 'testing']) {
 // Whoever writes a browser test need not have the types of Node.
 check(!/node:|\bBuffer\b|reference types/.test(await readFile(`${root}dist/testing/index.d.ts`, 'utf8')), 'The types of portaqor/testing need the types of Node.');
 
-const shown = await readFile(`${root}src/index.ts`, 'utf8');
+const shown = await readFile(`${root}src/index.ts`, 'utf8') + await readFile(`${root}src/core.ts`, 'utf8');
 for (const [, file] of shown.matchAll(/ from '\.\/(\w+)\.ts'/g)) {
   const types = await readFile(`${root}dist/types/${file}.d.ts`, 'utf8');
   for (const name of internal) {
