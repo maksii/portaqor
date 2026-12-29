@@ -27,6 +27,8 @@ internal sealed record WorkType
     /// <summary>Sets <see cref="CallState.Definition"/>. Only for a consumer's job.</summary>
     public Definitions.JobDefinition? Definition { get; init; }
 
+    public Definitions.OutageSchedule Outage { get; init; } = Definitions.OutageSchedule.Default;
+
     /// <summary>Override the trigger's default only on the first claim of work after an end.</summary>
     public int? EndAttempts { get; init; }
 

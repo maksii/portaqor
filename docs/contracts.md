@@ -949,6 +949,7 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `Input<T>(name, rule)` | An input that the job can wait for. Default rule: `Rule.Owner()` |
 | `Attempts(count)` | Attempts before it fails. Default: 5 |
 | `RetryDelays(delays, jitter)` | Pauses after ordinary failures, each from 100 ms to one day. The last repeats. Jitter ranges from zero to less than one and defaults to 0.2 |
+| `OutageDelays(every, jitter)` | Backoff during outages, for the job and its end work. Default five seconds doubling to 45 seconds with up to 20% extra time |
 | `TimeLimit(time)` | For each attempt. Default: one hour |
 | `AtMost(count)` | How many can run at once for one site, over all instances |
 | `OnEnded<THandler>()` or `OnEnded(handler)` | Code that runs [after every end](guides/jobs.md#clean-up-after-the-end) of the job, also when its worker is lost |
@@ -1236,7 +1237,7 @@ public sealed record ScanInput([StringLength(200)] string Title);
 | Throws `PermanentJobException` | `failed` at once. The page sees the message, `Reason` and `Details` |
 | Cannot confirm the work of `StartOnceAsync` | `failed` at once with the code `outcome_unknown` |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once. The page sees the messages of `InvalidField` and `InvalidFields` |
-| Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
+| Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds by default |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes by default, then `failed` |
 
 Set `RetryAfter` when the handler knows when another attempt makes sense:
@@ -1254,7 +1255,7 @@ p.Job<None, None>("archive.close-month")
     });
 ```
 
-The job does not run before that time. It can start up to a fifth later, so that many jobs do not come back at once.
+The job does not run before that time. By default it can start up to a fifth later, so that many jobs do not come back at once. Set the extra fraction with the jitter of `OutageDelays` for `Unavailable` and of `RetryDelays` or `EndRetryDelays` for failures.
 `RetryAfter` works for `Unavailable` and for every code that counts as a failure, such as `Conflict`. It does not change
 the number of attempts. More than one day counts as one day, and zero or less as not set. In an operation the page
 gets it as `Retry-After`, but with `Unavailable` only when nothing can have happened yet.

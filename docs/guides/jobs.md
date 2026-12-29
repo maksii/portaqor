@@ -217,8 +217,9 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 Set the number of attempts with `.Attempts(3)` and the pauses with
 `.RetryDelays([TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2)], jitter: 0.1)`.
 The last pause repeats if there are more retries. The worker varies these times by up to 10% either way.
-Use zero for fixed pauses. A handler's explicit `RetryAfter` takes precedence. Outages and lost leases
-have [their own rules](../contracts.md#how-an-attempt-ends).
+Use zero for fixed pauses. When the service is down, `.OutageDelays(Backoff.Every(TimeSpan.FromMinutes(1)), jitter: 0)`
+lets the job and its end work check every minute without counting a failure. An explicit `RetryAfter` takes
+precedence and jitter can only extend that wait. See [how an attempt ends](../contracts.md#how-an-attempt-ends).
 
 ### A job that closes its record
 

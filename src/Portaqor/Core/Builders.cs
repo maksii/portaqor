@@ -497,6 +497,21 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         return this;
     }
 
+    /// <summary>
+    /// Pauses when a dependency is unavailable, for both the job and its end work. An explicit RetryAfter still takes precedence.
+    /// These waits do not count as failures.
+    /// </summary>
+    /// <param name="every">At most one day. Default five seconds, doubling up to 45 seconds.</param>
+    /// <param name="jitter">Random extra time as a fraction of each pause, from zero up to but excluding one. Default 0.2.</param>
+    public JobBuilder<TContext, TInput, TResult> OutageDelays(Backoff every, double jitter = 0.2)
+    {
+        ArgumentNullException.ThrowIfNull(every);
+        Draft.Once(nameof(OutageDelays)).Outage = new OutageSchedule(every, jitter);
+        if (every.Longest > TimeSpan.FromDays(1)) Draft.Problems.Add("OutageDelays needs pauses of at most one day.");
+        CheckJitter(nameof(OutageDelays), jitter);
+        return this;
+    }
+
     /// <summary>Attempts for the end handler and starter notice together. The first worker to claim the work sets this limit. Default ten.</summary>
     public JobBuilder<TContext, TInput, TResult> EndAttempts(int count)
     {
@@ -525,8 +540,13 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         var copy = delays.ToArray();
         if (copy.Length == 0 || copy.Any(delay => delay < TimeSpan.FromMilliseconds(100) || delay > TimeSpan.FromDays(1)))
             Draft.Problems.Add($"{setting} needs one or more delays between 100 milliseconds and one day.");
-        if (!(jitter >= 0 && jitter < 1)) Draft.Problems.Add($"{setting} needs jitter from zero up to but excluding one.");
+        CheckJitter(setting, jitter);
         return new RetrySchedule(copy, jitter);
+    }
+
+    private void CheckJitter(string setting, double jitter)
+    {
+        if (!(jitter >= 0 && jitter < 1)) Draft.Problems.Add($"{setting} needs jitter from zero up to but excluding one.");
     }
 
     /// <summary>

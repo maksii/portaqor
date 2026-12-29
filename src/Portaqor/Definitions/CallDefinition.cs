@@ -9,6 +9,23 @@ internal delegate Task EndHandler(EndedJobContext context, object input, Cancell
 
 internal sealed record RetrySchedule(TimeSpan[] Delays, double Jitter);
 
+internal sealed record OutageSchedule(Backoff Every, double Jitter)
+{
+    public static OutageSchedule Default { get; } = new(Backoff.From(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(45)), 0.2);
+
+    public TimeSpan After(int deferrals, TimeSpan? asked)
+    {
+        var pause = asked ?? Every.First;
+        if (asked is null)
+        {
+            for (var i = 0; i < deferrals && pause < Every.Longest; i++)
+                pause = TimeSpan.FromTicks(Math.Min(Every.Longest.Ticks, pause.Ticks * 2));
+        }
+
+        return pause * (1 + Jitter * Random.Shared.NextDouble());
+    }
+}
+
 /// <summary>Runs consumer code. The input has the type of the registration.</summary>
 internal delegate Task<object?> CallHandler(PortaqorContext context, object input, CancellationToken cancellationToken);
 
@@ -152,6 +169,8 @@ internal sealed class JobDefinition : CallDefinition
     public JobEnd[]? EndOutcomes { get; init; }
 
     public RetrySchedule? Retry { get; init; }
+
+    public OutageSchedule Outage { get; init; } = OutageSchedule.Default;
 
     public RetrySchedule? EndRetry { get; init; }
 
