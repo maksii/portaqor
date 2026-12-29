@@ -379,18 +379,20 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     /// <summary>Whoever loses calculates again from the new value. Each round has a winner, so everybody comes to an end.</summary>
     private async Task<TValue?> UpdateAsync<TValue>(OpenState state, SiteRuntime site, string entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken) where TValue : class
     {
-        for (var round = 0; ; round++)
+        var backoff = 10;
+        while (true)
         {
             await call.Gate.PassAsync(cancellationToken);
             var old = await FindAsync(state, site, entry, cancellationToken);
-            var next = change(old is null ? null : JsonSerializer.Deserialize<TValue>(old.Content, PortaqorJson.Plain));
+            var next = change(old is null ? null : JsonSerializer.Deserialize<TValue>(old.Payload, PortaqorJson.Plain));
             if (old is null && next is null) return null;
             if (await ReplaceAsync(state, site, entry, old, next is null ? null : Limited(state, next), cancellationToken)) return next;
-            await Task.Delay(Random.Shared.Next(1, 10 << Math.Min(round, 4)), cancellationToken);
+            await Task.Delay(Random.Shared.Next(1, backoff), cancellationToken);
+            backoff = Math.Min(160, backoff * 2);
         }
     }
 
-    private sealed record Previous(byte[] Content, string Version);
+    private sealed record Previous(byte[] Payload, string Version);
 
     private async Task<Previous?> FindAsync(OpenState state, SiteRuntime site, string entry, CancellationToken cancellationToken)
     {

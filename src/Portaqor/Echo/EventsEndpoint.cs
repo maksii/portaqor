@@ -48,11 +48,12 @@ internal sealed class EventsEndpoint(
 
     private static readonly InputContract Input = new(typeof(FollowRequest));
 
-    public void Map(IEndpointRouteBuilder endpoints)
-    {
-        var route = new PageRoute(CallKind.Stream, Name, AllowVisitors: true);
-        endpoints.MapPost("/v1/{site}/events", http => edge.RunAsync(http, route, AnswerAsync));
-    }
+    private static readonly PageRoute Route = new(CallKind.Stream, Name, AllowVisitors: true);
+
+    public void Map(IEndpointRouteBuilder endpoints) => endpoints.MapPost("/v1/{site}/events", RunAsync);
+
+    // PageEdge resolves and validates the site from the request's route values.
+    private Task RunAsync(HttpContext http) => edge.RunAsync(http, Route, AnswerAsync);
 
     private async Task AnswerAsync(PageCaller caller, CancellationToken cancellationToken)
     {
@@ -101,83 +102,77 @@ internal sealed class EventsEndpoint(
 
             var opening = streams.Begin(stream, answers, request.After, refused);
             call.IsEventStream = true;
-            await stream.RunAsync(opening, CatchUpAsync, cancellationToken);
+            await stream.RunAsync(opening, (target, missed) => CatchUpAsync(caller, target, missed, cancellationToken), cancellationToken);
         }
         finally
         {
             streams.Remove(stream);
         }
+    }
 
-        async Task CatchUpAsync(LiveStream target, CatchUp missed)
+    private async Task CatchUpAsync(PageCaller caller, LiveStream target, CatchUp missed, CancellationToken cancellationToken)
+    {
+        var isLost = await ReplayAsync(caller, target, missed, cancellationToken);
+        // What is lost can also be the end of a job that the page still shows.
+        string[] lists = isLost ? [.. missed.Lists.Union(missed.Topics.Where(Topics.IsShown))] : missed.Lists;
+        if (lists.Length == 0) return;
+        try
         {
-            var isLost = await ReplayAsync(target, missed);
-            // What is lost can also be the end of a job that the page still shows.
-            string[] lists = isLost ? [.. missed.Lists.Union(missed.Topics.Where(Topics.IsShown))] : missed.Lists;
-            if (lists.Length == 0) return;
-            try
-            {
-                target.Write(Frame.Lists(lists, await shownJobs.ListAsync(lists, cancellationToken)));
-            }
-            catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
-            {
-                target.TryAbort();
-            }
+            target.Write(Frame.Lists(lists, await shownJobs.ListAsync(lists, cancellationToken)));
         }
-
-        // True when the page misses events for good.
-        async Task<bool> ReplayAsync(LiveStream target, CatchUp missed)
+        catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
         {
-            // Without a position of the page there is nothing to catch up. After a change of the history a reset follows in the queue.
-            if (missed.Topics.Length == 0 || missed.From == missed.To || missed.Mark != streams.State!.Mark) return false;
-            IReadOnlyList<StoredEvent>? events;
-            try
-            {
-                events = await store.ReadMissedAsync(missed.Topics, missed.Starts, missed.From, missed.To, call.Originator.ContactId, missed.Roles, target.Notices, cancellationToken);
-                events = await store.ForDeliveryAsync(events, cancellationToken);
-            }
-            catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
-            {
-                // The page keeps its position and comes again. Its reader has logged the outage for all streams.
-                target.TryAbort();
-                return false;
-            }
+            target.TryAbort();
+        }
+    }
 
-            var bytes = SizeOf(events);
-            var body = http.Features.Get<AnswerBody>();
-            // A caller whose other answers wait already gets no more of what it missed, and reads its state again.
-            if (events is null || body?.TryKeep(bytes) == false)
-            {
-                target.Write(Frame.Lost(missed.Mark, missed.To));
-                return true;
-            }
-
-            foreach (var stored in events)
-            {
-                if (Frame.Of(stored, missed.Mark, logger, redactor) is { } frame) target.Write(frame);
-            }
-
-            // The room is held until the page has it.
-            if (bytes > AnswerBody.Small && !await target.FlushAsync()) return false;
-            body?.TryKeep(0);
-
-            // The page has everything up to here. Without this a page whose topics are quiet would keep a position that grows too old.
-            if (missed is { IsFirst: true, Safe: null } && missed.To > missed.From) target.Write(Frame.Ready(missed.Mark, missed.To, []));
+    // True when the page misses events for good.
+    private async Task<bool> ReplayAsync(PageCaller caller, LiveStream target, CatchUp missed, CancellationToken cancellationToken)
+    {
+        // Without a position of the page there is nothing to catch up. After a change of the history a reset follows in the queue.
+        if (missed.Topics.Length == 0 || missed.From == missed.To || missed.Mark != streams.State!.Mark) return false;
+        IReadOnlyList<StoredEvent>? events;
+        try
+        {
+            events = await store.ReadMissedAsync(missed.Topics, missed.Starts, missed.From, missed.To, caller.Call.Originator.ContactId, missed.Roles, target.Notices, cancellationToken);
+            events = await store.ForDeliveryAsync(events, cancellationToken);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
+        {
+            // The page keeps its position and comes again. Its reader has logged the outage for all streams.
+            target.TryAbort();
             return false;
         }
+
+        var bytes = SizeOf(events);
+        var body = caller.Http.Features.Get<AnswerBody>();
+        // A caller whose other answers wait already gets no more of what it missed, and reads its state again.
+        if (events is null || body?.TryKeep(bytes) == false)
+        {
+            target.Write(Frame.Lost(missed.Mark, missed.To));
+            return true;
+        }
+
+        foreach (var stored in events)
+        {
+            if (Frame.Of(stored, missed.Mark, logger, redactor) is { } frame) target.Write(frame);
+        }
+
+        // The room is held until the page has it.
+        if (bytes > AnswerBody.Small && !await target.FlushAsync()) return false;
+        body?.TryKeep(0);
+
+        // The page has everything up to here. Without this a page whose topics are quiet would keep a position that grows too old.
+        if (missed is { IsFirst: true, Safe: null } && missed.To > missed.From) target.Write(Frame.Ready(missed.Mark, missed.To, []));
+        return false;
     }
 
     private async Task AnswerOnceAsync(PageCaller caller, Question?[] asked, FollowRequest request, CancellationToken cancellationToken)
     {
-        var (http, call, after) = (caller.Http, caller.Call, request.After);
+        var (http, call) = (caller.Http, caller.Call);
         var askedAt = time.GetTimestamp();
         var answers = await questions.AskAsync(call, [.. QuestionsOf(call, asked)], AskLimit, cancellationToken);
-        // An ordinary one-off read is never a heartbeat. Older hosts ignore these optional media type parameters.
-        var type = http.Request.GetTypedHeaders().Accept is [var only] ? only : null;
-        var mark = Parameter("presence");
-        // The first answer names the page, and its next questions repeat the name.
-        Guid? page = mark is "1" or "2" && answers.Any(answer => answer is { Key.Scope: { Details: not null } scope, Value.Answer: ScopeAnswer.Allowed }
-            && (mark == "2" ? scope.HiddenPollLifetime : scope.PollLifetime) > TimeSpan.Zero)
-            ? Guid.TryParseExact(Parameter("page"), "D", out var known) && known != Guid.Empty ? known : Guid.NewGuid() : null;
+        var (mark, page) = ReadPoll(http.Request, answers);
         if (mark is "1" or "2")
             await LiveStreams.WaitForPublicationAsync(streams.PollPresence(call, answers, askedAt, caller.ExpiresAt, isHidden: mark is "2", page), cancellationToken);
         var refused = Refused(asked, answers);
@@ -187,38 +182,78 @@ internal sealed class EventsEndpoint(
         if (state is null || answers.Values.Any(answer => answer.Answer is ScopeAnswer.Unknown))
             throw new PortaqorException(ErrorCode.Unavailable, "Not every rule could be checked.") { RetryAfter = TimeSpan.FromSeconds(5) };
 
-        var position = state.Position;
-        IReadOnlyList<StoredEvent>? events = [];
-        if (after is not null)
-        {
-            var contact = answers.GetValueOrDefault(Question.AboutContact);
-            // The list below has the newest state of the shown jobs, so their events are not needed.
-            string[] topics = [.. questions.TopicsOf(answers.Keys.Where(question => question.Scope?.Shown is null)).Select(topic => topic.Grant(call.Site, answers[topic.Question], contact))
-                .Where(answer => answer.Answer is ScopeAnswer.Allowed).SelectMany(answer => answer.Addresses)];
-            events = EventPosition.TryRead(after, state.Mark, out var from)
-                ? await store.ReadMissedAsync(topics, [], from.Value, position, call.Originator.ContactId, contact.Roles ?? [], request.Notices, cancellationToken)
-                : null;
-            // Another instance can be some moments ahead.
-            if (events is not null && from > position) position = from.Value;
-        }
-
+        var (position, events) = await PollEventsAsync(call, request, answers, state, cancellationToken);
         string[] shown = [.. answers.Where(answer => answer is { Key.Scope.Shown: not null, Value.Answer: ScopeAnswer.Allowed }).SelectMany(answer => answer.Value.Addresses)];
         var lists = shown.Length > 0 ? await shownJobs.ListAsync(shown, cancellationToken) : null;
         events = await store.ForDeliveryAsync(events, cancellationToken);
-        // Waiting for replay capacity and reading the events can outlast the grant. Leave the position unchanged for a fresh poll.
-        if (caller.ExpiresAt is { } expiry && time.GetUtcNow() >= expiry)
-            throw new PortaqorException(ErrorCode.SignIn, "The sign-in expired during the poll.");
-        if (time.GetElapsedTime(askedAt) >= LiveStreams.MostAge)
-            throw new PortaqorException(ErrorCode.Unavailable, "The access check expired during the poll.") { RetryAfter = TimeSpan.FromSeconds(1) };
+        CheckPollAge(caller, askedAt);
         if (http.Features.Get<AnswerBody>()?.TryKeep(SizeOf(events)) == false) events = null;
 
         http.Response.ContentType = "application/json";
         await using var json = new Utf8JsonWriter(http.Response.BodyWriter);
         json.WriteStartObject();
+        WriteEvents(json, events, state.Mark);
+        json.WriteString("position", position.ToText(state.Mark));
+        var reset = state.IsDelayed ? "delayed" : null;
+        json.WriteString("reset", events is null ? "position" : reset);
+        json.WriteStartArray("refused");
+        foreach (var place in refused) json.WriteNumberValue(place);
+        json.WriteEndArray();
+        if (call.Originator.ContactId is not null) WritePresence(json, answers, mark == "2", page);
+        if (lists is not null)
+        {
+            json.WritePropertyName("shown");
+            Frame.WriteLists(json, shown, lists);
+        }
+
+        json.WriteEndObject();
+    }
+
+    /// <summary>One-off reads never renew a lease. The first poll names the page, and its next requests repeat the name.</summary>
+    private static (string? Mark, Guid? Page) ReadPoll(HttpRequest request, IReadOnlyDictionary<Question, TopicAnswer> answers)
+    {
+        if (request.GetTypedHeaders().Accept is not [var type]) return default;
+        var mark = Parameter("presence");
+        if (mark is not ("1" or "2")) return default;
+        var hasDetails = answers.Any(answer => answer is { Key.Scope: { Details: not null } scope, Value.Answer: ScopeAnswer.Allowed }
+            && (mark == "2" ? scope.HiddenPollLifetime : scope.PollLifetime) > TimeSpan.Zero);
+        if (!hasDetails) return (mark, null);
+        var page = Guid.TryParseExact(Parameter("page"), "D", out var known) && known != Guid.Empty ? known : Guid.NewGuid();
+        return (mark, page);
+
+        string? Parameter(string name) => type.Parameters.FirstOrDefault(parameter => parameter.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Value;
+    }
+
+    private async ValueTask<(EventPosition Position, IReadOnlyList<StoredEvent>? Events)> PollEventsAsync(
+        CallState call, FollowRequest request, IReadOnlyDictionary<Question, TopicAnswer> answers, EventState state, CancellationToken cancellationToken)
+    {
+        if (request.After is null) return (state.Position, []);
+        if (!EventPosition.TryRead(request.After, state.Mark, out var from)) return (state.Position, null);
+        var contact = answers.GetValueOrDefault(Question.AboutContact);
+        // The list below has the newest state of the shown jobs, so their events are not needed.
+        string[] topics = [.. questions.TopicsOf(answers.Keys.Where(question => question.Scope?.Shown is null)).Select(topic => topic.Grant(call.Site, answers[topic.Question], contact))
+            .Where(answer => answer.Answer is ScopeAnswer.Allowed).SelectMany(answer => answer.Addresses)];
+        var events = await store.ReadMissedAsync(topics, [], from.Value, state.Position, call.Originator.ContactId, contact.Roles ?? [], request.Notices, cancellationToken);
+        // Another instance can be some moments ahead.
+        var position = events is not null && from > state.Position ? from.Value : state.Position;
+        return (position, events);
+    }
+
+    /// <summary>Waiting for replay capacity and reading the events can outlast the grant. Leave the position unchanged for a fresh poll.</summary>
+    private void CheckPollAge(PageCaller caller, long askedAt)
+    {
+        if (caller.ExpiresAt is { } expiry && time.GetUtcNow() >= expiry)
+            throw new PortaqorException(ErrorCode.SignIn, "The sign-in expired during the poll.");
+        if (time.GetElapsedTime(askedAt) >= LiveStreams.MostAge)
+            throw new PortaqorException(ErrorCode.Unavailable, "The access check expired during the poll.") { RetryAfter = TimeSpan.FromSeconds(1) };
+    }
+
+    private void WriteEvents(Utf8JsonWriter json, IReadOnlyList<StoredEvent>? events, string mark)
+    {
         json.WriteStartArray("events");
         foreach (var stored in events ?? [])
         {
-            if (Frame.Of(stored, state.Mark, logger, redactor) is not { } frame) continue;
+            if (Frame.Of(stored, mark, logger, redactor) is not { } frame) continue;
             json.WriteStartObject();
             json.WriteString("id", frame.Id);
             json.WriteString("event", frame.Name);
@@ -228,30 +263,18 @@ internal sealed class EventsEndpoint(
         }
 
         json.WriteEndArray();
-        json.WriteString("position", position.ToText(state.Mark));
-        json.WriteString("reset", events is null ? "position" : state.IsDelayed ? "delayed" : null);
-        json.WriteStartArray("refused");
-        foreach (var place in refused) json.WriteNumberValue(place);
-        json.WriteEndArray();
-        // The polling client stays awake while hidden only when it can renew a lease in that state.
-        if (call.Originator.ContactId is not null && answers.Any(answer => answer is
-            { Key.Scope: { Presence: not Definitions.PresenceMode.Off } scope, Value.Answer: ScopeAnswer.Allowed }
+    }
+
+    /// <summary>The polling client stays awake while hidden only when it can renew a lease in that state.</summary>
+    private static void WritePresence(Utf8JsonWriter json, IReadOnlyDictionary<Question, TopicAnswer> answers, bool hidden, Guid? page)
+    {
+        if (answers.Any(answer => answer is { Key.Scope: { Presence: not Definitions.PresenceMode.Off } scope, Value.Answer: ScopeAnswer.Allowed }
             && scope.HiddenPollLifetime > TimeSpan.Zero))
             json.WriteBoolean("present", true);
-        if (mark == "2" && call.Originator.ContactId is not null &&
-            (page is not null || answers.Any(answer => answer is { Key.Scope: { } scope, Value.Answer: ScopeAnswer.Allowed }
-                && scope.HiddenPollLifetime > TimeSpan.Zero && (scope.NeedsContinuity || scope.HiddenPollLifetime < TimeSpan.FromSeconds(90)))))
+        if (hidden && (page is not null || answers.Any(answer => answer is { Key.Scope: { } scope, Value.Answer: ScopeAnswer.Allowed }
+            && scope.HiddenPollLifetime > TimeSpan.Zero && (scope.NeedsContinuity || scope.HiddenPollLifetime < TimeSpan.FromSeconds(90)))))
             json.WriteBoolean("shortLease", true);
-        if (page is not null && call.Originator.ContactId is not null) json.WriteString("page", page.Value);
-        if (lists is not null)
-        {
-            json.WritePropertyName("shown");
-            Frame.WriteLists(json, shown, lists);
-        }
-
-        json.WriteEndObject();
-
-        string? Parameter(string name) => type?.Parameters.FirstOrDefault(parameter => parameter.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Value;
+        if (page is not null) json.WriteString("page", page.Value);
     }
 
     /// <summary>About what the events hold in memory: their content and the few other fields of each.</summary>

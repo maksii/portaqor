@@ -318,7 +318,7 @@ public sealed class PresenceInstanceTests(PostgresFixture postgres) : PresenceCh
         await watcher.UntilAsync("ready");
         await SettleAsync();
         // A lease ends 32.5 seconds after the last check, and the sweep adds one or two: 35 seconds are enough.
-        Assert.Equal(true, await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '32.5 seconds') FROM portaqor.live_presence"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '32.5 seconds') FROM portaqor.live_presence")));
         var before = Told(watcher);
         await world.ExecuteAsync("""
             INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, expires_at)

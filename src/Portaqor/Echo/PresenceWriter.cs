@@ -95,57 +95,88 @@ internal sealed partial class LiveStreams
             var expiry = until;
             if (expiresAt is { } end) until = Math.Min(until, now + Ticks(end - time.GetUtcNow()));
             if (until <= now) return null;
-            var active = answers.GetValueOrDefault(Question.AboutContact).Answer == ScopeAnswer.Allowed;
-            var owner = (site, contact);
-            if (!_polls.TryGetValue(owner, out var polls))
-            {
-                if (_polls.Count >= Limits.StreamsPerInstance || !answers.Keys.Any(key => key.Scope is { Presence: not PresenceMode.Off })) return null;
-                _polls.Add(owner, polls = new Polls());
-            }
-
-            Dictionary<Viewer, Lease>? changed = null;
-            var stale = polls.RefusedAt >= askedAt;
-            if (!active && !stale) polls.RefusedAt = askedAt;
-            foreach (var row in polls.Grants)
-            {
-                if (row.Value.Until <= now) polls.Grants.Remove(row.Key);
-                else if (!active && row.Value.CheckedAt <= askedAt)
-                {
-                    polls.Grants.Remove(row.Key);
-                    (changed ??= [])[row.Key] = default;
-                }
-            }
-
-            foreach (var (question, answer) in answers)
-            {
-                if (question.Scope is not { Presence: not PresenceMode.Off } scope) continue;
-                polls.LastExpiry = Math.Max(polls.LastExpiry, expiry);
-                if (!active) continue;
-                var lifetime = isHidden ? scope.HiddenPollLifetime : scope.PollLifetime;
-                var leaseUntil = Math.Min(until, askedAt + Ticks(lifetime));
-                if (scope.Details is not null || scope.NeedsContinuity) leaseUntil = Math.Min(leaseUntil, askedAt + Ticks(MostAge));
-                var viewer = new Viewer(site.Environment.Name, site.Name, scope.Name, question.Key.Value, contact);
-                if (polls.Grants.TryGetValue(viewer, out var previous) && previous.CheckedAt > askedAt) continue;
-                if (answer.Answer == ScopeAnswer.Allowed)
-                {
-                    if (leaseUntil <= now || stale || (polls.Grants.Count >= Limits.TopicsPerContact && !polls.Grants.ContainsKey(viewer))) continue;
-                    polls.Grants[viewer] = (askedAt, Math.Max(previous.Until, leaseUntil));
-                }
-                else
-                {
-                    if (!stale) polls.RefusedAt = askedAt;
-                    if (!polls.Grants.Remove(viewer)) continue;
-                }
-
-                (changed ??= [])[viewer] = default;
-                if (page is { } id && scope.Details is not null) QueuePage(viewer, id, answer.Answer == ScopeAnswer.Allowed ? leaseUntil : 0);
-            }
-
+            var polls = PollsFor((site, contact), answers);
+            if (polls is null) return null;
+            var window = new PollWindow(askedAt, now, until, expiry, isHidden);
+            var changed = UpdatePolls(site, contact, polls, answers, window, page);
             if (changed is null) return null;
             var receiver = _receivers.GetValueOrDefault((site, OriginatorText.Of(call))) ?? new Receiver(site, call.Originator, null);
             PresenceChanged(receiver, current: changed);
             return _saved.Task;
         }
+    }
+
+    private Polls? PollsFor((SiteRuntime Site, Guid Contact) owner, IReadOnlyDictionary<Question, TopicAnswer> answers)
+    {
+        if (_polls.TryGetValue(owner, out var polls)) return polls;
+        if (_polls.Count >= Limits.StreamsPerInstance || !answers.Keys.Any(key => key.Scope is { Presence: not PresenceMode.Off })) return null;
+        _polls.Add(owner, polls = new Polls());
+        return polls;
+    }
+
+    /// <summary>Until is capped by the token. Expiry keeps the refusal marker until older polls cannot come back.</summary>
+    private readonly record struct PollWindow(long AskedAt, long Now, long Until, long Expiry, bool IsHidden);
+
+    private Dictionary<Viewer, Lease>? UpdatePolls(SiteRuntime site, Guid contact, Polls polls,
+        IReadOnlyDictionary<Question, TopicAnswer> answers, PollWindow window, Guid? page)
+    {
+        var active = answers.GetValueOrDefault(Question.AboutContact).Answer == ScopeAnswer.Allowed;
+        var stale = polls.RefusedAt >= window.AskedAt;
+        if (!active && !stale) polls.RefusedAt = window.AskedAt;
+        var changed = RemoveOldGrants(polls, window, active);
+        foreach (var (question, answer) in answers)
+        {
+            if (question.Scope is not { Presence: not PresenceMode.Off } scope) continue;
+            polls.LastExpiry = Math.Max(polls.LastExpiry, window.Expiry);
+            if (!active) continue;
+            var viewer = new Viewer(site.Environment.Name, site.Name, scope.Name, question.Key.Value, contact);
+            var allowed = answer.Answer == ScopeAnswer.Allowed;
+            var until = PollDeadline(scope, window);
+            if (!ChangeGrant(polls, viewer, window, until, allowed, stale)) continue;
+            (changed ??= [])[viewer] = default;
+            if (page is { } id && scope.Details is not null) QueuePage(viewer, id, allowed ? until : 0);
+        }
+
+        return changed;
+    }
+
+    private static Dictionary<Viewer, Lease>? RemoveOldGrants(Polls polls, PollWindow window, bool active)
+    {
+        Dictionary<Viewer, Lease>? changed = null;
+        foreach (var row in polls.Grants)
+        {
+            if (row.Value.Until <= window.Now) polls.Grants.Remove(row.Key);
+            else if (!active && row.Value.CheckedAt <= window.AskedAt)
+            {
+                polls.Grants.Remove(row.Key);
+                (changed ??= [])[row.Key] = default;
+            }
+        }
+
+        return changed;
+    }
+
+    private long PollDeadline(ScopeDefinition scope, PollWindow window)
+    {
+        var lifetime = window.IsHidden ? scope.HiddenPollLifetime : scope.PollLifetime;
+        var until = Math.Min(window.Until, window.AskedAt + Ticks(lifetime));
+        if (scope.Details is not null || scope.NeedsContinuity) until = Math.Min(until, window.AskedAt + Ticks(MostAge));
+        return until;
+    }
+
+    private bool ChangeGrant(Polls polls, Viewer viewer, PollWindow window, long until, bool allowed, bool stale)
+    {
+        var known = polls.Grants.TryGetValue(viewer, out var previous);
+        if (known && previous.CheckedAt > window.AskedAt) return false;
+        if (!allowed)
+        {
+            if (!stale) polls.RefusedAt = window.AskedAt;
+            return polls.Grants.Remove(viewer);
+        }
+
+        if (until <= window.Now || stale || (!known && polls.Grants.Count >= Limits.TopicsPerContact)) return false;
+        polls.Grants[viewer] = (window.AskedAt, Math.Max(previous.Until, until));
+        return true;
     }
 
     private void ExpirePolls(long now)
@@ -174,9 +205,9 @@ internal sealed partial class LiveStreams
     private void PresenceChanged(Receiver receiver, LiveStream? removed = null, Dictionary<Viewer, Lease>? current = null)
     {
         if (receiver.Originator.ContactId is not { } contact) return;
-        if (removed is not null) Include(removed);
+        if (removed is not null) IncludeStream(removed, contact, true, current ??= []);
         foreach (var stream in receiver.Streams)
-            if (stream.PresenceReady is not null) Include(stream);
+            if (stream.PresenceReady is not null) IncludeStream(stream, contact, false, current ??= []);
 
         if (current is null) return;
         var polls = _polls.GetValueOrDefault((receiver.Site, contact));
@@ -187,40 +218,44 @@ internal sealed partial class LiveStreams
         }
 
         _wake.TrySetResult();
+    }
 
-        void Include(LiveStream stream)
+    private void IncludeStream(LiveStream stream, Guid contact, bool removed, Dictionary<Viewer, Lease> current)
+    {
+        var site = stream.Receiver.Site;
+        var isKnown = stream.Topics.Any(topic => topic.Question == Question.AboutContact && topic is { HeldFrom: null, IsRefused: false });
+        foreach (var topic in stream.Topics)
         {
-            var site = receiver.Site;
-            var isKnown = stream.Topics.Any(topic => topic.Question == Question.AboutContact && topic is { HeldFrom: null, IsRefused: false });
-            current ??= [];
-            foreach (var topic in stream.Topics)
-            {
-                if (!IsTracked(topic)) continue;
-                var viewer = new Viewer(site.Environment.Name, site.Name, topic.Question.Scope!.Name, topic.Question.Key.Value, contact);
-                var lease = isKnown && topic is { HeldFrom: null, IsRefused: false } ? LeaseOf(stream, stream == removed, topic.Question.Scope) : default;
-                // A long wait for a conversation never keeps the page's details beyond the normal crash bound.
-                if (stream.PageId is { } page && HasDetails(topic))
-                    QueuePage(viewer, page, lease.IsOpen ? lease.Until : Math.Min(lease.Until, time.GetTimestamp() + Ticks(MostAge)));
-                current[viewer] = lease.With(current.GetValueOrDefault(viewer));
-            }
+            if (!IsTracked(topic)) continue;
+            var scope = topic.Question.Scope!;
+            var viewer = new Viewer(site.Environment.Name, site.Name, scope.Name, topic.Question.Key.Value, contact);
+            var lease = isKnown && topic is { HeldFrom: null, IsRefused: false } ? LeaseOf(stream, removed, scope) : default;
+            // A long wait for a conversation never keeps the page's details beyond the normal crash bound.
+            if (stream.PageId is { } page && HasDetails(topic))
+                QueuePage(viewer, page, lease.IsOpen ? lease.Until : Math.Min(lease.Until, time.GetTimestamp() + Ticks(MostAge)));
+            current[viewer] = lease.With(current.GetValueOrDefault(viewer));
         }
     }
 
     private Lease LeaseOf(LiveStream stream, bool isRemoved, ScopeDefinition scope)
     {
         var isOpen = !isRemoved && !stream.HasEnded;
-        if (!scope.AnnouncesPresence && !scope.NeedsContinuity) return isOpen ? new(Math.Min(stream.EndsAt, Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(_grantLifetime))), IsOpen: true) : default;
-        if (isOpen)
-        {
-            var lifetime = scope.Details is null && !scope.NeedsContinuity ? _grantLifetime + Answering : _grantLifetime;
-            return new(Math.Min(stream.EndsAt + Ticks(AtLeast(Renewing)), Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(lifetime))), IsOpen: true);
-        }
-        var wait = stream.EndedBy == Frame.EndOfTime ? AtLeast(Renewing) : stream.EndedBy == Frame.EndForRestart || stream.EndedBy == Frame.EndOfPermission ? AtLeast(Moving) : scope.LeaveAfter;
-        // An extended navigation window is only for a page that disconnects, never a server-initiated end.
-        if (stream.EndedBy is not null && wait > MostAge) wait = MostAge;
-        return new(time.GetTimestamp() + Ticks(wait), IsOpen: false, Extended: wait > MostAge);
+        if (!scope.AnnouncesPresence && !scope.NeedsContinuity)
+            return isOpen ? new(Math.Min(stream.EndsAt, Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(_grantLifetime))), IsOpen: true) : default;
+        if (!isOpen) return ClosedLease(stream.EndedBy, scope.LeaveAfter);
 
-        TimeSpan AtLeast(TimeSpan needed) => scope.LeaveAfter > needed ? scope.LeaveAfter : needed;
+        var lifetime = scope.Details is null && !scope.NeedsContinuity ? _grantLifetime + Answering : _grantLifetime;
+        var renew = scope.LeaveAfter > Renewing ? scope.LeaveAfter : Renewing;
+        return new(Math.Min(stream.EndsAt + Ticks(renew), Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(lifetime))), IsOpen: true);
+    }
+
+    private Lease ClosedLease(Frame? endedBy, TimeSpan wait)
+    {
+        if (endedBy == Frame.EndOfTime && wait < Renewing) wait = Renewing;
+        if ((endedBy == Frame.EndForRestart || endedBy == Frame.EndOfPermission) && wait < Moving) wait = Moving;
+        // An extended navigation window is only for a page that disconnects, never a server-initiated end.
+        if (endedBy is not null && wait > MostAge) wait = MostAge;
+        return new(time.GetTimestamp() + Ticks(wait), IsOpen: false, Extended: wait > MostAge);
     }
 
     // A long outage must not accumulate unbounded keys from disconnected pages. Dropped grants refresh on the next check.
@@ -376,17 +411,13 @@ internal sealed partial class PresenceWriter(
             while (true)
             {
                 await WaitAsync(stoppingToken);
-                await Task.Delay(failed ? TimeSpan.FromSeconds(1) : announced ? PauseAfterEvent : TimeSpan.FromMilliseconds(20), time, stoppingToken);
+                var pause = announced ? PauseAfterEvent : TimeSpan.FromMilliseconds(20);
+                await Task.Delay(failed ? TimeSpan.FromSeconds(1) : pause, time, stoppingToken);
                 var (rows, pages, saved) = streams.TakePresence();
                 try
                 {
                     touched = true;
-                    announced = false;
-                    foreach (var kind in rows.GroupBy(row => _continuous.Contains(row.Key.Scope)))
-                        foreach (var group in kind.Chunk(1000)) announced |= await WriteAsync(group, kind.Key, stoppingToken);
-                    foreach (var group in pages.Chunk(1000)) await ExtendAsync(group, stoppingToken);
-                    if (announced) signal.Ring(Hints.Event);
-                    if (IsClosingOver()) await sweep.RunBatchAsync(stoppingToken);
+                    announced = await PublishAsync(rows, pages, stoppingToken);
                     failed = false;
                 }
                 catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
@@ -403,23 +434,36 @@ internal sealed partial class PresenceWriter(
         }
         finally
         {
-            if (touched)
+            if (touched) await LeaveAsync();
+        }
+    }
+
+    private async Task<bool> PublishAsync(Dictionary<Viewer, Lease> rows, Dictionary<ViewerPage, long> pages, CancellationToken cancellationToken)
+    {
+        var announced = false;
+        foreach (var kind in rows.GroupBy(row => _continuous.Contains(row.Key.Scope)))
+            foreach (var group in kind.Chunk(1000)) announced |= await WriteAsync(group, kind.Key, cancellationToken);
+        foreach (var group in pages.Chunk(1000)) await ExtendAsync(group, cancellationToken);
+        if (announced) signal.Ring(Hints.Event);
+        if (IsClosingOver()) await sweep.RunBatchAsync(cancellationToken);
+        return announced;
+    }
+
+    private async Task LeaveAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await using var connection = await database.OpenAsync(limit.Token);
+            await using var command = new NpgsqlCommand(Leave, connection)
             {
-                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                try
-                {
-                    await using var connection = await database.OpenAsync(limit.Token);
-                    await using var command = new NpgsqlCommand(Leave, connection)
-                    {
-                        Parameters = { Parameters.Id(instance.Id), Parameters.Texts(_continuous), Parameters.Time(LiveStreams.Moving) },
-                    };
-                    await command.ExecuteNonQueryAsync(limit.Token);
-                }
-                catch (Exception exception)
-                {
-                    LogFailure(logger, redactor.Describe(exception));
-                }
-            }
+                Parameters = { Parameters.Id(instance.Id), Parameters.Texts(_continuous), Parameters.Time(LiveStreams.Moving) },
+            };
+            await command.ExecuteNonQueryAsync(limit.Token);
+        }
+        catch (Exception exception)
+        {
+            LogFailure(logger, redactor.Describe(exception));
         }
     }
 

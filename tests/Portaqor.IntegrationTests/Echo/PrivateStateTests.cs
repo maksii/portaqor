@@ -195,7 +195,7 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => state.AppendAsync("buffer", "a", note, 3, Token));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => state.SetAsync("private", "a", "one", note, new StateWriteOptions(TimeSpan.FromMinutes(2), toBen), Token));
         await state.SetAsync("private", "a", "one", note, new StateWriteOptions(TimeSpan.FromSeconds(7), toBen), Token);
-        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '7 seconds' FROM portaqor.ephemeral_state WHERE name = 'private'"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT expires_at <= now() + interval '7 seconds' FROM portaqor.ephemeral_state WHERE name = 'private'")));
         Assert.Single(await state.GetAsync<Presence>("private", "a", Token));
         Assert.Single(await world.Call(ben).State.GetAsync<Presence>("private", "a", Token));
         Assert.Empty(await world.Call(Guid.NewGuid()).State.GetAsync<Presence>("private", "a", Token));
@@ -303,7 +303,7 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         var (secret, control) = (Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"));
         await state.SetAsync("note", "a", "one", new Presence(secret), Token);
         await state.SetAsync("stored", "a", "one", new Presence(control), Token);
-        Assert.Equal(true, await world.ScalarAsync("SELECT relpersistence = 'u' FROM pg_class WHERE oid = 'portaqor.ephemeral_state'::regclass"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT relpersistence = 'u' FROM pg_class WHERE oid = 'portaqor.ephemeral_state'::regclass")));
         await world.ExecuteAsync("ANALYZE portaqor.ephemeral_state");
         await server.RunAsync("pg_basebackup", "-U", "postgres", "-D", "/tmp/backup", "-X", "stream", "--checkpoint=fast", "--no-sync");
         var name = new NpgsqlConnectionStringBuilder(database).Database!;

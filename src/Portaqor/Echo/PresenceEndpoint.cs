@@ -4,7 +4,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using NpgsqlTypes;
 using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
@@ -107,11 +106,12 @@ internal sealed class PresenceEndpoint(
         SELECT scope, scope_key FROM asked
         """;
 
-    public void Map(IEndpointRouteBuilder endpoints)
-    {
-        var route = new PageRoute(CallKind.Stream, "presence");
-        endpoints.MapPost("/v1/{site}/presence", http => edge.RunAsync(http, route, AnswerAsync));
-    }
+    private static readonly PageRoute Route = new(CallKind.Stream, "presence");
+
+    public void Map(IEndpointRouteBuilder endpoints) => endpoints.MapPost("/v1/{site}/presence", RunAsync);
+
+    // PageEdge resolves and validates the site from the request's route values.
+    private Task RunAsync(HttpContext http) => edge.RunAsync(http, Route, AnswerAsync);
 
     private async Task AnswerAsync(PageCaller caller, CancellationToken cancellationToken)
     {
@@ -190,7 +190,7 @@ internal sealed class PresenceEndpoint(
                 {
                     Parameters.Text(site.Environment.Name), Parameters.Text(site.Name), Parameters.Id(contact), Parameters.Id(page),
                     Parameters.Texts([.. asked.Keys.Select(question => question.Scope!.Name)]), Parameters.Texts([.. asked.Keys.Select(question => question.Key.Value)]),
-                    new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb, Value = asked.Values.Select(value => value.Json).ToArray() },
+                    new NpgsqlParameter<string?[]> { TypedValue = [.. asked.Values.Select(value => value.Json)] },
                     new NpgsqlParameter<TimeSpan[]> { TypedValue = [.. asked.Values.Select(value => value.Age)] }, Parameters.Number(settings.Live.StreamsPerContact), Parameters.Texts(_announcing),
                 },
             };

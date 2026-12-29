@@ -33,18 +33,18 @@ public sealed class ConversationReturnTests(PostgresFixture postgres)
         var room = (await RequestAsync(first, new { scope = "order", key = "a", action = "open", viewers = new[] { viewer } })).GetProperty("id").GetGuid();
         await RequestAsync(first, new { scope = "order", key = "a", action = "send", viewers = new[] { viewer }, id = room, request = Guid.NewGuid(), data = new { text = "earlier" } });
 
-        Assert.Equal(true, await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '30 seconds') FROM portaqor.live_presence"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '30 seconds') FROM portaqor.live_presence")));
         // Closing one tab cannot turn the other tab's current grant into a five-minute lease.
         var tab = await world.OpenAsync(ben, order);
         await tab.UntilAsync("ready");
         var version = await world.ScalarAsync("SELECT xmin::text FROM portaqor.live_presence_detail WHERE page_id = $1", Parameters.Id(page));
         await b.DisposeAsync();
         await Eventually.TrueAsync(async () => !Equals(version, await world.ScalarAsync("SELECT xmin::text FROM portaqor.live_presence_detail WHERE page_id = $1", Parameters.Id(page))));
-        Assert.Equal(true, await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '30 seconds') FROM portaqor.live_presence"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '30 seconds') FROM portaqor.live_presence")));
 
         await tab.DisposeAsync();
-        await Eventually.PassesAsync(async () => Assert.Equal(true, await world.ScalarAsync(
-            "SELECT expires_at BETWEEN now() + interval '4 minutes' AND now() + interval '5 minutes' FROM portaqor.live_presence WHERE contact_id = $1", Parameters.Id(ben))));
+        await Eventually.PassesAsync(async () => Assert.True(Assert.IsType<bool>(await world.ScalarAsync(
+            "SELECT expires_at BETWEEN now() + interval '4 minutes' AND now() + interval '5 minutes' FROM portaqor.live_presence WHERE contact_id = $1", Parameters.Id(ben)))));
         Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.live_presence_detail WHERE expires_at > now() + interval '30 seconds'"));
 
         // Simulate three minutes passing on the closed lease and idle deadline.
