@@ -84,7 +84,7 @@ public sealed class ArchiveCheck(IConfiguration settings) : IStartCheck
 | --- | --- | --- |
 | `Error` | The host does not start | `error:` and exit code 1 |
 | `Warning` | Logged | `warning:` |
-| `Waiting` | The process runs but serves no calls and `/health/ready` stays at 503. The check runs again every five seconds until it no longer waits | `error:` and exit code 1 |
+| `Waiting` | The process runs but is not ready and serves no calls. The check runs again every five seconds until it no longer waits | `error:` and exit code 1 |
 
 - Each text starts with the name of the class. Put no secrets into it.
 - The check gets its dependencies from a scope of its own. It can run several times and must not change anything.
@@ -1011,9 +1011,9 @@ static Task<None> WorkOnAsync(OrderWork input, CancellationToken cancel) => Task
 public sealed record OrderWork(Guid OrderId);
 ```
 
-PostgreSQL holds the lock, so it counts for all instances. What happens to work that finds it taken:
+PostgreSQL holds the lock, so it counts for all instances. `WhenBusy` says what happens to work that finds it taken:
 
-| Work | `WhenBusy.Refuse`, the default | `WhenBusy.Queue` |
+| Work | `Refuse`, the default | `Queue` |
 | --- | --- | --- |
 | An operation | `conflict` with the reason `busy` | Waits for up to half of its time limit, then the same `conflict`. Its access is checked again after the wait |
 | A job started by a page or a handler | `conflict` with the reason `busy`, and no job is stored | Is stored and stays `queued` until the lock is free |
