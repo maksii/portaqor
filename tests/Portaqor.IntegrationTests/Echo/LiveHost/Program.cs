@@ -9,6 +9,7 @@ builder.AddPortaqor(p =>
     p.Scope("room").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn());
     p.Scope("form").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true).Details<Typing>();
     p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn()).Conversations<Note>(50, TimeSpan.FromHours(1));
+    p.State<Note>("editing", "form").EndsWithPresence();
     p.Message<Numbered>("numbered", "room");
     p.State<Note>("presence", "room", TimeSpan.FromMinutes(5));
     p.State<Note>("brief", "room", TimeSpan.FromSeconds(3));

@@ -29,6 +29,15 @@ internal sealed class CallScopes(CallState call, Registrations registrations, IA
     public ScopeDefinition Find(string name) =>
         registrations.Scopes.GetValueOrDefault(name) ?? throw new InvalidOperationException($"The scope '{name}' is not registered.");
 
+    /// <summary>The same contact and role check as for a scoped audience on a stream.</summary>
+    public async Task<IReadOnlyList<string>> RolesAsync(CancellationToken cancellationToken)
+    {
+        if (call.Originator.Kind != OriginatorKind.Contact) return [];
+        var answer = await access.DecideAsync(new AccessRequest { Call = call, Rules = TopicQuestions.SignedIn, MaxAge = maxAge }, cancellationToken);
+        if (!answer.IsAllowed) throw new PortaqorException(ErrorCode.Denied, "This contact cannot receive shared state.");
+        return answer.Authorization.Roles;
+    }
+
     /// <summary>Sites of the call on which the scope exists.</summary>
     public IReadOnlyList<SiteRuntime> Sites(ScopeDefinition scope)
     {

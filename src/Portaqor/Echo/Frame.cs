@@ -141,7 +141,12 @@ internal sealed class Frame : StreamItem
                 json.WriteEndObject();
             }
 
-            var name = stored.Kind is EventKinds.Others or EventKinds.Self or EventKinds.Audience ? EventKinds.Message : stored.Kind;
+            var name = stored.Kind switch
+            {
+                EventKinds.PrivateState => EventKinds.State,
+                EventKinds.Others or EventKinds.Self or EventKinds.Audience => EventKinds.Message,
+                _ => stored.Kind,
+            };
             return new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position) { Recipients = stored.Audience?.Recipients, Check = stored.Check };
         }
         catch (Exception exception)
@@ -203,6 +208,9 @@ internal sealed class Frame : StreamItem
             case EventKinds.Presence:
                 WriteScope(json, topic, fields);
                 return true;
+            case EventKinds.PrivateState:
+                if (stored.Audience is null || fields.Length != 5 || !topic[fields[2]].SequenceEqual("audience")) return false;
+                goto case EventKinds.State;
             case EventKinds.State:
                 json.WriteString("name", stored.Subject);
                 WriteScope(json, topic, fields);

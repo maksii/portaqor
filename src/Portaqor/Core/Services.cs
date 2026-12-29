@@ -137,7 +137,11 @@ public interface ISharedState
     /// <summary>Entries that have not expired, by entry name.</summary>
     Task<IReadOnlyDictionary<string, TValue>> GetAsync<TValue>(string name, ScopeKey key, CancellationToken cancellationToken) where TValue : class;
 
-    /// <summary>Sets or renews an entry, whoever set it before.</summary>
+    /// <summary>Sets or renews an entry and restricts its reads and change hints to the selected audience on this site.</summary>
+    Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience audience, CancellationToken cancellationToken) where TValue : class =>
+        throw new NotSupportedException("This implementation cannot target a state audience.");
+
+    /// <summary>Sets or renews an entry, whoever set it before. The new value has no audience restriction.</summary>
     Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class;
 
     /// <summary>
@@ -158,7 +162,7 @@ public interface ISharedState
 
     /// <summary>
     /// Adds a value to a list and removes the oldest additions beyond <paramref name="keep"/>, for example for the last changes by other people. No
-    /// addition is lost or replaces another one, however many come at once. This is part of the same transaction as <see cref="SetAsync"/>.
+    /// addition is lost or replaces another one, however many come at once. This is part of the same transaction as <see cref="SetAsync{TValue}(string, ScopeKey, string, TValue, CancellationToken)"/>.
     /// </summary>
     /// <remarks>
     /// Portaqor names the entry. In <see cref="GetAsync"/> the ordinal order of these names is the order of the additions, the oldest first. Entries that were set by

@@ -120,6 +120,10 @@ use the browser filename from that checkout's `src/client/dist`.
 - Migrations 0039 and 0040 are for [`ShownOn`](jobs.md#show-a-running-job-to-others): two columns and a trigger on the job table, and an index that is built concurrently.
   The end and progress of a shown job arrive also when an older host runs it. A job that an older host stores is not shown, and a page that is connected
   to an older host sees no such jobs until it has moved. Use the filters of `client.jobs` after all hosts are replaced, because older ones refuse them.
+- Migrations 0041 and 0051 add a concurrent index for shared state, viewer references, [audience restrictions](live-updates.md#share-a-value-with-selected-viewers)
+  and an unlogged table. Enable these features after upgrading every instance. Older hosts cannot read addressed entries
+  or deliver their hints. They can still reject a write that reuses the same entry name. Before rollback, clear affected
+  entries or let them expire. Use a fresh registration name when changing durability to avoid reusing earlier values.
 - Migrations 0026 and 0027 add the table `created_row` with an index. It holds the
   [IDs that jobs chose for new rows](../contracts.md#choose-the-id-of-a-new-row). Older hosts do not use it.
 - If you copied the health check of the [container image](../../deploy/README.md), let it ask `/health/started`. With `/health/ready` the

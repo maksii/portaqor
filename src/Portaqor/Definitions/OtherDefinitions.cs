@@ -23,6 +23,9 @@ internal sealed class ScopeDefinition
     /// <summary>Followers are told when a contact joins or leaves a key. Never without <see cref="Presence"/>.</summary>
     public bool AnnouncesPresence { get; init; }
 
+    /// <summary>Keep the same viewer on reload, also when the scope does not announce changes.</summary>
+    public bool NeedsContinuity { get; init; }
+
     /// <summary>What a page may say about its contact. Never without <see cref="AnnouncesPresence"/> and <see cref="PresenceMode.Viewers"/>.</summary>
     public InputContract? Details { get; init; }
 
@@ -76,7 +79,7 @@ internal sealed record JobShown(string Job, ScopeDefinition Scope)
 internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast, LiveDelivery Delivery, TimeSpan? Lifetime);
 
 /// <summary>Temporary shared state.</summary>
-internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition Scope, TimeSpan ExpiresAfter);
+internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition? Scope, TimeSpan ExpiresAfter, bool Durable, bool EndsWithPresence);
 
 /// <summary>A calling system.</summary>
 /// <remarks><c>Sites</c>: In the order of the registration, all of one environment. Its jobs belong to the first.</remarks>

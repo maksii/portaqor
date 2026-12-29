@@ -28,6 +28,7 @@ namespace Portaqor.Tests
                 p.Scope("area").WithoutRecord("For a test.").Allow(Rule.SignedIn());
                 p.Message<Approval>("order.approved", "order");
                 p.State<Order>("editing", "order", TimeSpan.FromMinutes(1));
+                p.ServerState<Order>("internal", TimeSpan.FromMinutes(5));
             });
 
             Assert.Equal(

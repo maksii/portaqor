@@ -419,6 +419,33 @@ public sealed class FactCacheTests
         Assert.Empty(cache.Active());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_cached_contact_erased_while_another_is_loading_does_not_return_in_the_batch(bool all)
+    {
+        var cache = Cache();
+        await GetAsync(cache, key: "a");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _source = async (keys, _) =>
+        {
+            var facts = Truth(keys);
+            started.TrySetResult();
+            await answer.Task;
+            return facts;
+        };
+
+        var reading = ManyAsync(cache, 10, "a", "b");
+        await started.Task;
+        _truth = 2;
+        if (all) cache.ForgetAll();
+        else cache.Forget("a");
+        answer.SetResult();
+
+        Assert.Equal([2, all ? 2 : 1], (await reading).OrderBy(fact => fact.Key).Select(fact => fact.Value));
+    }
+
     [Fact]
     public async Task Forgotten_facts_leave_room_for_others()
     {

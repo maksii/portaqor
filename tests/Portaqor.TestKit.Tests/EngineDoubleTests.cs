@@ -833,6 +833,36 @@ public sealed class EngineDoubleTests
         }
     }
 
+    [Fact]
+    public async Task Private_state_in_the_double_is_visible_only_to_named_viewers_and_ends_on_departure()
+    {
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        var author = new CallDouble { Originator = new Originator(OriginatorKind.Contact, ada) };
+        var recipient = new CallDouble { Originator = new Originator(OriginatorKind.Contact, ben) };
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true).Details<Note>();
+            p.State<Note>("phone", "order", durable: false).EndsWithPresence();
+            p.Operation<None, None>("write").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, _, cancel) =>
+            {
+                var viewers = await context.Live.Presence.ViewersAsync<Note>("order", "a", new(), cancel);
+                var other = viewers.Items.Single(item => item.ContactId == ben);
+                var audience = await context.Live.Presence.AudienceAsync("order", "a", [other.Ref], cancel);
+                await context.State.SetAsync("phone", "a", "one", new Note("here"), audience, cancel);
+                return None.Value;
+            });
+            p.Operation<None, Copied>("read").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle(async (context, _, cancel) =>
+                new Copied((await context.State.GetAsync<Note>("phone", "a", cancel)).Values.SingleOrDefault()?.Text ?? "none"));
+        });
+        engine.SetViewers("order", "a", ada, ben);
+        await engine.CallAsync<None>("write", null, author, Cancel);
+        Assert.Equal("none", (await engine.CallAsync<Copied>("read", null, author, Cancel))!.Name);
+        Assert.Equal("here", (await engine.CallAsync<Copied>("read", null, recipient, Cancel))!.Name);
+        engine.SetViewers("order", "a", ben);
+        engine.SetViewers("order", "a", ada, ben);
+        Assert.Empty(engine.State<Note>("phone", "a"));
+    }
+
     private sealed class Circle
     {
         public Circle Self => this;

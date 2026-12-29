@@ -28,7 +28,7 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     // Custom scope keys can embed the contact ID with or without dashes. Keep other separators in the key significant.
     private const string EventMatch = """
         contact_id = $2 OR message_sender = 'contact:' || $2::uuid::text OR strpos(topic, $2::uuid::text) > 0
-        OR (kind IN ('audience', 'notice') AND ((payload->'contacts') ? $2::uuid::text OR strpos(lower(topic), $2::uuid::text) > 0
+        OR (kind IN ('audience', 'notice', 'private-state') AND ((state_audience->'contacts') ? $2::uuid::text OR (payload->'contacts') ? $2::uuid::text OR strpos(lower(topic), $2::uuid::text) > 0
             OR strpos(lower(split_part(topic, '/', 5)), replace($2::uuid::text, '-', '')) > 0))
         """;
 
@@ -40,9 +40,9 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     // A named recipient may never have had permission to follow the scope. Notice wake-ups carry routing data only.
     internal const string EventExport = $"""
         SELECT site, CASE WHEN kind = 'message' AND split_part(topic, '/', 3) = 'contact' AND contact_id IS DISTINCT FROM $2 THEN NULL
-                          WHEN kind NOT IN ('audience', 'notice') OR contact_id = $2 THEN topic END AS topic, kind,
-               CASE WHEN kind NOT IN ('audience', 'notice') OR contact_id = $2 THEN subject END AS subject,
-               CASE WHEN kind NOT IN ('audience', 'notice') THEN payload WHEN kind = 'audience' AND contact_id = $2 THEN payload->'data' END AS payload, created_at
+                          WHEN kind NOT IN ('audience', 'notice', 'private-state') OR contact_id = $2 THEN topic END AS topic, kind,
+               CASE WHEN kind NOT IN ('audience', 'notice', 'private-state') OR contact_id = $2 THEN subject END AS subject,
+               CASE WHEN kind NOT IN ('audience', 'notice', 'private-state') THEN payload WHEN kind = 'audience' AND contact_id = $2 THEN payload->'data' END AS payload, created_at
           FROM portaqor.event WHERE environment = $1 AND ({EventMatch}) ORDER BY tx, seq
         """;
 
@@ -101,9 +101,10 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
              WHERE environment = $1 AND contact_id = $2 ORDER BY 1, 2, 3, 5
             """),
         ("sharedState", """
-            SELECT site, name, scope_key, entry_key, value, changed_at, expires_at FROM portaqor.shared_state
+            SELECT site, name, ltrim(scope_key, '!') AS scope_key, entry_key, CASE WHEN audience IS NULL OR contact_id = $2 THEN value END AS value, changed_at, expires_at
+              FROM (SELECT * FROM portaqor.shared_state UNION ALL SELECT * FROM portaqor.ephemeral_state) entries
              WHERE environment = $1 AND (contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR entry_key = $2::uuid::text
-                                         OR strpos(scope_key, $2::uuid::text) > 0) ORDER BY 1, 2, 3, 4
+                                         OR strpos(scope_key, $2::uuid::text) > 0 OR (audience->'contacts') ? $2::uuid::text) ORDER BY 1, 2, 3, 4
             """),
         ("incomingEvents", """
             SELECT site, caller, event, event_id, job_id, reference, received_at
@@ -172,11 +173,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         // Those of the contact's own jobs went with the jobs.
         "DELETE FROM portaqor.created_row WHERE environment = $1 AND row_table = 'contact' AND row_id = $2",
         "DELETE FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2",
-        """
-        DELETE FROM portaqor.shared_state
-         WHERE environment = $1 AND (contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR entry_key = $2::uuid::text
-                                     OR strpos(scope_key, $2::uuid::text) > 0)
-        """,
+        .. EraseState("portaqor.shared_state"),
+        .. EraseState("portaqor.ephemeral_state"),
         "DELETE FROM portaqor.webhook_delivery WHERE environment = $1 AND contact_id = $2",
         // Those of jobs went with the jobs. One of an operation stays until its end, because it keeps other work away.
         "UPDATE portaqor.exclusive_lock SET contact_id = NULL, originator_kind = 'erased' WHERE environment = $1 AND contact_id = $2",
@@ -195,6 +193,21 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         """
         UPDATE portaqor.audit_entry SET record_id = NULL, detail = NULL, erased_at = now()
          WHERE $1::text IS NOT NULL AND record_id = $2 AND operation IN ('staff audit.export', 'staff problem.export')
+        """,
+    ];
+
+    // A visit ending invalidates the whole entry. Otherwise keep other recipients without widening the audience.
+    private static string[] EraseState(string table) =>
+    [
+        $"""
+        UPDATE {table} SET audience = jsonb_set(audience, ARRAY['contacts'], (audience->'contacts') - $2::uuid::text)
+         WHERE environment = $1 AND viewers IS NULL AND (audience->'contacts') ? $2::uuid::text
+           AND (jsonb_array_length(audience->'contacts') > 1 OR jsonb_array_length(audience->'roles') > 0)
+        """,
+        $"""
+        DELETE FROM {table}
+         WHERE environment = $1 AND (contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR entry_key = $2::uuid::text
+                                     OR strpos(scope_key, $2::uuid::text) > 0 OR (audience->'contacts') ? $2::uuid::text)
         """,
     ];
 

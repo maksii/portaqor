@@ -1396,7 +1396,9 @@ public sealed record Editing(Guid? Contact);
 | `LeaveAfter(time)` | How long a contact still counts after the last page was closed, 1 to 30 seconds, in a scope that announces changes or has conversations. Default 1.2 seconds, or 5 with `Details` or `Conversations` |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
 | `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |
-| `State<T>(name, scope, expiresAfter)` | Shared values that end by themselves after 1 second to 1 day |
+| `State<T>(name, scope, expiresAfter, durable)` | Shared values that end after 1 second to 1 day. Omit both options for one day. Defaults to durable [storage](guides/personal-data.md#shared-state-and-backups) |
+| `State<T>(name, scope).EndsWithPresence()` | Also ends when the author or an addressed contact leaves the key. Requires site-local presence |
+| `ServerState<T>(name, expiresAfter, durable)` | Site-local state without a scope or events. Your handler must authorize access |
 
 | In a handler | Effect with the default `LiveDelivery.AllTabs` |
 | --- | --- |
@@ -1414,8 +1416,10 @@ public sealed record Editing(Guid? Contact);
 | `Live.Presence.ActiveAsync(scope, page)` | Lists active keys visible to the caller with a contact count for each |
 | `Live.Presence.ViewersAsync(scope, key, page)` | Lists contact IDs for an authorized key when identity tracking is explicitly enabled |
 | `Live.Presence.ViewersAsync<T>(scope, key, page)` | The same as `PresentContact<T>` with `ContactId`, `Since` and the `Details` of its page, in a scope with `Details<T>()` |
+| `Live.Presence.AudienceAsync(scope, key, references)` | Resolves the `Ref` of each current viewer to a `LiveAudience` for use in a handler |
+| `State.SetAsync(name, key, entry, value, audience)` | Limits reads and hints to [selected recipients](guides/live-updates.md#share-a-value-with-selected-viewers) |
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
-| `State.ClearAsync` | Removes every entry of a key at once and sends one `state` event. An empty state sends none |
+| `State.ClearAsync` | Removes every entry of a key at once and sends one `state` event per distinct audience. An empty state sends none |
 | `State.TrySetAsync` | Sets an entry unless somebody else holds it. It informs people and does not protect data |
 | `State.AppendAsync(name, key, value, keep)` | Adds a value to a list and removes the oldest beyond `keep`, up to 100. See [a list of the last changes](guides/live-updates.md#show-the-last-changes) |
 | `State.UpdateAsync(name, key, entry, old => next)` | Changes an entry from its current value, so that no change of others is lost. Return null to remove it |

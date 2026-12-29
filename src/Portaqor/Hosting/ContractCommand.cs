@@ -44,7 +44,7 @@ internal sealed class ContractCommand(Registrations registrations) : IPortaqorCo
         var operations = Sorted(registrations.Operations);
         var jobs = Sorted(registrations.Jobs);
         var messages = Sorted(registrations.Messages);
-        var states = Sorted(registrations.States);
+        var states = Sorted(registrations.States).Where(state => state.Scope is not null).ToList();
         foreach (var call in operations.Concat<CallDefinition>(jobs))
         {
             if (call is not JobDefinition { StartableByPages: false }) types.Add(call.Input.Type, isInput: true);

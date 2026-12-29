@@ -13,9 +13,14 @@ internal sealed record StoredEvent(EventPosition Position, string Topic, string 
     public Guid? ContactId { get; init; }
 
     /// <summary>A notice keeps its recipient filter in the subject. Its kind stays unknown to servers without support for notifications.</summary>
-    public string? RecipientFilter => Kind == EventKinds.Notice ? Subject : Kind;
+    public string? RecipientFilter => Kind switch
+    {
+        EventKinds.Notice => Subject,
+        EventKinds.PrivateState => EventKinds.Audience,
+        _ => Kind,
+    };
 
-    public AudienceMessage? Audience { get; } = (Kind == EventKinds.Notice ? Subject : Kind) == EventKinds.Audience && Payload is not null
+    public AudienceMessage? Audience { get; } = (Kind == EventKinds.Notice ? Subject : Kind) is EventKinds.Audience or EventKinds.PrivateState && Payload is not null
         ? AudienceMessage.Read(Topic, Payload) : null;
 
     /// <summary>From the commit to the moment it was read, by the clock of the database.</summary>
@@ -83,7 +88,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
 
     // Only rows below every running transaction: nothing can appear behind them later, in whatever order the transactions end.
     private const string Next = """
-        SELECT tx, seq, topic, kind, subject, revision, payload, clock_timestamp() - created_at, contact_id, message_id
+        SELECT tx, seq, topic, kind, subject, revision, CASE WHEN kind = 'private-state' THEN state_audience ELSE payload END, clock_timestamp() - created_at, contact_id, message_id
           FROM portaqor.event
          WHERE (tx, seq) > ($1, $2) AND tx < (SELECT pg_snapshot_xmin(pg_current_snapshot()))
            AND (expires_at IS NULL OR expires_at > statement_timestamp())
@@ -95,8 +100,8 @@ internal sealed class EventStore(IDatabase database) : IDisposable
     private const string Missed = """
         SELECT tx, seq, topic, kind, subject, revision, CASE WHEN total <= $7 THEN payload END, age, contact_id, total <= $7
           FROM (
-            SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, e.payload, e.contact_id, clock_timestamp() - e.created_at AS age,
-                   sum(coalesce(octet_length(e.payload::text), 0)) OVER (ORDER BY e.tx, e.seq) AS total
+            SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, CASE WHEN e.kind = 'private-state' THEN e.state_audience ELSE e.payload END AS payload, e.contact_id, clock_timestamp() - e.created_at AS age,
+                   sum(coalesce(octet_length(e.payload::text), octet_length(e.state_audience::text), 0)) OVER (ORDER BY e.tx, e.seq) AS total
               FROM unnest($1::text[], $10::xid8[], $11::bigint[]) AS t (topic, tx, seq)
              CROSS JOIN LATERAL (
                 SELECT x.* FROM portaqor.event x
@@ -106,6 +111,8 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                    AND ($12::boolean OR x.kind <> 'notice')
                    AND (route.kind <> 'others' OR x.contact_id <> $8)
                    AND (route.kind <> 'self' OR x.contact_id = $8)
+                   AND (route.kind <> 'private-state' OR ($8 IS NOT NULL AND
+                        ((x.state_audience->'contacts') ? $8::text OR (x.state_audience->'roles') ?| $9)))
                    AND (route.kind <> 'audience' OR ($8 IS NOT NULL AND
                         ((x.payload->'contacts') ? $8::text OR (x.payload->'roles') ?| $9)))
                  ORDER BY x.tx, x.seq LIMIT $6 + 1) e

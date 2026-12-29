@@ -1,7 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -35,7 +34,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
     private readonly List<JobDouble> _jobs = [];
     private readonly List<(SentMessage Message, MessageStamp? Stamp, DateTimeOffset? Expires)> _messages = [];
     private readonly List<object> _webhooks = [];
-    private readonly Dictionary<(string Name, string Key, string Entry), (byte[] Json, string Owner, DateTimeOffset ExpiresAt)> _state = [];
+    private readonly Dictionary<(string Name, string Key, string Entry), MemoryEntry> _state = [];
     private readonly Dictionary<(string Scope, string Key), MemoryViewer[]> _viewers = [];
     private readonly Dictionary<Guid, Row> _contacts = [];
 
@@ -229,12 +228,15 @@ public sealed partial class EngineDouble : IAsyncDisposable
     }
 
     /// <summary>The entries of a shared state that are stored now, by name.</summary>
-    public IReadOnlyDictionary<string, TValue> State<TValue>(string name, ScopeKey key) where TValue : class
+    public IReadOnlyDictionary<string, TValue> State<TValue>(string name, ScopeKey key) where TValue : class =>
+        State<TValue>(name, key, null);
+
+    internal IReadOnlyDictionary<string, TValue> State<TValue>(string name, ScopeKey key, CallState? call) where TValue : class
     {
         var definition = StateOf(name, typeof(TValue));
         lock (_lock)
         {
-            return _state.Where(entry => entry.Key.Name == definition.Name && entry.Key.Key == key.Value && entry.Value.ExpiresAt > Now)
+            return _state.Where(entry => entry.Key.Name == definition.Name && entry.Key.Key == key.Value && entry.Value.ExpiresAt > Now && entry.Value.Includes(call))
                 .ToDictionary(entry => entry.Key.Entry, entry => JsonSerializer.Deserialize<TValue>(entry.Value.Json, PortaqorJson.Plain)!, StringComparer.Ordinal);
         }
     }
@@ -247,7 +249,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
     /// <param name="owner">Who holds it. <c>TrySetAsync</c> of somebody else fails until it expires. Default: a new contact.</param>
     public void SetState<TValue>(string name, ScopeKey key, string entry, TValue value, Originator? owner = null) where TValue : class
     {
-        CallScopes.CheckKey(StateOf(name).Scope, key);
+        if (StateOf(name).Scope is { } scope) CallScopes.CheckKey(scope, key);
         Store(name, key, entry, ContentOf(name, entry, value), OriginatorText.Of(owner ?? new Originator(OriginatorKind.Contact, Guid.NewGuid())));
     }
 
@@ -346,13 +348,26 @@ public sealed partial class EngineDouble : IAsyncDisposable
     }
 
     /// <returns>False when somebody else holds the entry and only a free one was wanted.</returns>
-    internal bool Store(string name, ScopeKey key, string entry, byte[] json, string owner, bool onlyWhenFree = false)
+    internal bool Store(string name, ScopeKey key, string entry, byte[] json, string owner, bool onlyWhenFree = false, LiveAudience? audience = null, bool appended = false)
     {
         var place = (name, key.Value, entry);
         lock (_lock)
         {
-            if (onlyWhenFree && _state.TryGetValue(place, out var held) && held.Owner != owner && held.ExpiresAt > Now) return false;
-            _state[place] = (json, owner, Now + StateOf(name).ExpiresAfter);
+            if (onlyWhenFree && _state.TryGetValue(place, out var held) && (held.Owner != owner || held.Audience is not null) && held.ExpiresAt > Now) return false;
+            var state = StateOf(name);
+            HashSet<Guid>? visits = null;
+            if (state.EndsWithPresence)
+            {
+                visits = [.. audience?.Contacts ?? []];
+                if (owner.StartsWith("contact:", StringComparison.Ordinal)) visits.Add(Guid.Parse(owner[8..]));
+                if (visits.Count == 0 || !visits.IsSubsetOf(ViewersOf(state.Scope!.Name, key.Value).Select(viewer => viewer.Contact)))
+                {
+                    if (onlyWhenFree) return false;
+                    throw new PortaqorException(ErrorCode.Conflict, "A viewer is missing.");
+                }
+            }
+
+            _state[place] = new MemoryEntry(json, owner, Now + state.ExpiresAfter, audience, visits, appended);
             return true;
         }
     }
@@ -366,20 +381,25 @@ public sealed partial class EngineDouble : IAsyncDisposable
     }
 
     /// <summary>What is stored now, or null.</summary>
-    internal byte[]? Find(string name, ScopeKey key, string entry)
+    internal MemoryEntry? Find(string name, ScopeKey key, string entry, CallState? call = null)
     {
-        lock (_lock) return _state.TryGetValue((name, key.Value, entry), out var held) && held.ExpiresAt > Now ? held.Json : null;
+        lock (_lock)
+        {
+            if (!_state.TryGetValue((name, key.Value, entry), out var held) || held.ExpiresAt <= Now) return null;
+            return held.Includes(call) ? held : throw new PortaqorException(ErrorCode.Denied, "This contact cannot update the entry.");
+        }
     }
 
     /// <returns>False when the entry has another value than <paramref name="old"/> by now.</returns>
-    internal bool Replace(string name, ScopeKey key, string entry, byte[]? old, byte[]? next, string owner)
+    internal bool Replace(string name, ScopeKey key, string entry, MemoryEntry? old, byte[]? next, string owner)
     {
         lock (_lock)
         {
             var current = Find(name, key, entry);
-            if (current is null ? old is not null : old is null || !current.AsSpan().SequenceEqual(old)) return false;
+            if (!ReferenceEquals(current, old)) return false;
             if (next is null) Remove(name, key, entry);
-            else Store(name, key, entry, next, owner);
+            else if (old is null) Store(name, key, entry, next, owner);
+            else _state[(name, key.Value, entry)] = old with { Json = next, Owner = owner, ExpiresAt = Now + StateOf(name).ExpiresAfter };
             return true;
         }
     }
@@ -389,11 +409,11 @@ public sealed partial class EngineDouble : IAsyncDisposable
     {
         lock (_lock)
         {
-            var known = _state.Where(entry => entry.Key.Name == name && entry.Key.Key == key.Value && Appended().IsMatch(entry.Key.Entry))
+            var known = _state.Where(entry => entry.Key.Name == name && entry.Key.Key == key.Value && entry.Value.Appended)
                 .OrderByDescending(entry => entry.Value.ExpiresAt > Now).ThenByDescending(entry => entry.Key.Entry, StringComparer.Ordinal).Select(entry => entry.Key).ToList();
             var number = known.Select(place => long.Parse(place.Entry.AsSpan(0, 16), CultureInfo.InvariantCulture) + 1).Append((Now - DateTimeOffset.UnixEpoch).Ticks / TimeSpan.TicksPerMicrosecond).Max();
+            Store(name, key, $"{number.ToString("D16", CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}", json, owner, appended: true);
             foreach (var place in known.Skip(keep - 1)) _state.Remove(place);
-            Store(name, key, $"{number.ToString("D16", CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}", json, owner);
         }
     }
 
@@ -444,11 +464,17 @@ public sealed partial class EngineDouble : IAsyncDisposable
 
     private void SetViewers(ScopeDefinition scope, ScopeKey key, IEnumerable<MemoryViewer> viewers)
     {
-        lock (_lock) _viewers[(scope.Name, key.Value)] = [.. viewers.OrderBy(viewer => viewer.Contact)];
+        lock (_lock)
+        {
+            var known = ViewersOf(scope.Name, key.Value).ToDictionary(viewer => viewer.Contact);
+            var active = viewers.OrderBy(viewer => viewer.Contact).Select(viewer => known.TryGetValue(viewer.Contact, out var old)
+                ? viewer with { Ref = old.Ref } : viewer).ToArray();
+            _viewers[(scope.Name, key.Value)] = active;
+            foreach (var (place, entry) in _state)
+                if (place.Key == key.Value && entry.Visits is { } visits && StateOf(place.Name).Scope == scope && !visits.IsSubsetOf(active.Select(viewer => viewer.Contact)))
+                    _state.Remove(place);
+        }
     }
-
-    [GeneratedRegex("^[0-9]{16}-[0-9a-f]{32}\\z")]
-    private static partial Regex Appended();
 
     private static byte[] Json(object? input) => input is null ? "{}"u8.ToArray() : JsonSerializer.SerializeToUtf8Bytes(input, input.GetType(), PortaqorJson.Plain);
 
@@ -463,4 +489,13 @@ public sealed partial class EngineDouble : IAsyncDisposable
 /// <param name="Contact">Who.</param>
 /// <param name="Since">When the contact came.</param>
 /// <param name="Details">As a page has set them.</param>
-internal sealed record MemoryViewer(Guid Contact, DateTimeOffset Since, byte[]? Details);
+internal sealed record MemoryViewer(Guid Contact, DateTimeOffset Since, byte[]? Details)
+{
+    public Guid Ref { get; init; } = Guid.NewGuid();
+}
+
+internal sealed record MemoryEntry(byte[] Json, string Owner, DateTimeOffset ExpiresAt, LiveAudience? Audience, HashSet<Guid>? Visits, bool Appended)
+{
+    public bool Includes(CallState? call) => call is null || Audience is null || call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule
+        || call.Originator.ContactId is { } id && (Audience.Contacts.Contains(id) || Audience.Roles.Intersect(call.Authorization.Roles, StringComparer.Ordinal).Any());
+}

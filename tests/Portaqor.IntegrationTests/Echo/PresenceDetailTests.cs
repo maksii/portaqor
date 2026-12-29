@@ -199,6 +199,16 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Hidden_polling_cannot_extend_details_beyond_thirty_seconds()
+    {
+        await using var world = await StartAsync();
+        var ada = Guid.NewGuid();
+        var page = (await world.AskAsync(ada, Order, isHidden: true)).Body.GetProperty("page").GetGuid();
+        Assert.Equal(204, (await SetAsync(world, ada, page, new { part = "address" })).Status);
+        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '30 seconds' FROM portaqor.live_presence_detail"));
+    }
+
+    [Fact]
     public async Task A_page_that_polls_gets_a_name_and_keeps_its_details_with_it()
     {
         await using var world = await StartAsync();
@@ -276,11 +286,17 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
         await page.CallAsync("setPresence", new { part = "address" });
         await ShowsAsync(TimeSpan.FromSeconds(10), (ada, "address"), (ben, null));
 
+        var write = await cluster.DoAsync(first.Url, ada, "state.set", new { name = "editing", room = "a", entry = "one", status = "here" });
+        Assert.Equal(200, write.Status);
+        Assert.Equal(1L, await cluster.ScalarAsync<long>("SELECT count(*) FROM portaqor.shared_state WHERE name = 'editing'"));
+
         // The page finds nobody.
         toFirst.Target = new Uri("http://127.0.0.1:9");
         await first.KillAsync();
         await ShowsAsync(TimeSpan.FromSeconds(31), (ben, null));
         Assert.Equal(0L, await cluster.ScalarAsync<long>("SELECT count(*) FROM portaqor.live_presence_detail WHERE expires_at > now()"));
+
+        await Eventually.PassesAsync(async () => Assert.Equal(0L, await cluster.ScalarAsync<long>("SELECT count(*) FROM portaqor.shared_state WHERE name = 'editing'")), TimeSpan.FromSeconds(15));
 
         // It sends its details again by itself on the next connection.
         toFirst.Target = second.Url;

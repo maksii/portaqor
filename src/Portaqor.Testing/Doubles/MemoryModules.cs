@@ -263,8 +263,17 @@ internal sealed class MemoryPresence(EngineDouble engine, CallState call) : ILiv
         return Task.FromResult(PageOf<PresentContact<TDetails>>(
         [
             .. engine.ViewersOf(scope, key.Value).Select(viewer => new PresentContact<TDetails>(
-                viewer.Contact, viewer.Since, viewer.Details is { } json ? (TDetails)contract.Read(json, call.Services) : null)),
+                viewer.Contact, viewer.Since, viewer.Details is { } json ? (TDetails)contract.Read(json, call.Services) : null) { Ref = viewer.Ref }),
         ], page));
+    }
+
+    public Task<LiveAudience> AudienceAsync(string scope, ScopeKey key, IReadOnlyCollection<Guid> references, CancellationToken cancellationToken)
+    {
+        var definition = Find(scope);
+        if (definition.Presence != PresenceMode.Viewers) throw new InvalidOperationException($"The scope '{scope}' does not expose viewer IDs.");
+        CallScopes.CheckKey(definition, key);
+        var ids = LivePresence.CheckReferences(references);
+        return Task.FromResult(LivePresence.AudienceOf(ids, [.. engine.ViewersOf(scope, key.Value).Where(viewer => ids.Contains(viewer.Ref)).Select(viewer => viewer.Contact)]));
     }
 
     public Task<Page<ActiveScope>> ActiveAsync(string scope, PageRequest page, CancellationToken cancellationToken)
@@ -296,7 +305,7 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
     {
         await OpenAsync(name, key, cancellationToken);
         // Only what is stored: the changes of this operation or step come with its success.
-        return engine.State<TValue>(name, key);
+        return engine.State<TValue>(name, key, call);
     }
 
     public async Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class
@@ -304,6 +313,15 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
         await OpenAsync(name, key, cancellationToken, isChange: true);
         var json = engine.ContentOf(name, entry, value);
         engine.Stage.Add(() => engine.Store(name, key, entry, json, OriginatorText.Of(call)));
+    }
+
+    public async Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience audience, CancellationToken cancellationToken) where TValue : class
+    {
+        ArgumentNullException.ThrowIfNull(audience);
+        await OpenAsync(name, key, cancellationToken, isChange: true);
+        SharedState.Recipients(call, engine.StateOf(name), audience);
+        var json = engine.ContentOf(name, entry, value);
+        engine.Stage.Add(() => engine.Store(name, key, entry, json, OriginatorText.Of(call), audience: audience));
     }
 
     public async Task<bool> TrySetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class
@@ -343,8 +361,8 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
         // At once, as TrySetAsync. A test can run two handlers at the same time, and then the change is calculated again.
         while (true)
         {
-            var old = engine.Find(name, key, entry);
-            var next = change(old is null ? null : JsonSerializer.Deserialize<TValue>(old, PortaqorJson.Plain));
+            var old = engine.Find(name, key, entry, call);
+            var next = change(old is null ? null : JsonSerializer.Deserialize<TValue>(old.Json, PortaqorJson.Plain));
             if (engine.Replace(name, key, entry, old, next is null ? null : engine.ContentOf(name, entry, next), OriginatorText.Of(call))) return next;
             await call.Gate.PassAsync(cancellationToken);
         }
@@ -354,8 +372,12 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
     {
         if (isChange) call.Effects.ThrowIfReadOnly("change of shared state");
         var definition = engine.StateOf(name);
-        CallScopes.CheckKey(definition.Scope, key);
-        engine.ScopesOf(call).Sites(definition.Scope);
+        if (definition.Scope is { } scope)
+        {
+            CallScopes.CheckKey(scope, key);
+            engine.ScopesOf(call).Sites(scope);
+        }
+
         await call.Gate.PassAsync(cancellationToken);
     }
 }

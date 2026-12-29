@@ -17,77 +17,76 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     private const int MostKept = 100;
 
     private const string Read = """
-        SELECT site, entry_key, value FROM portaqor.shared_state
-         WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND scope_key = $4 AND expires_at > now()
+        SELECT site, entry_key, CASE WHEN audience IS NULL OR $5 OR ($6::uuid IS NOT NULL AND
+                ((audience->'contacts') ? $6::uuid::text OR (audience->'roles') ?| $7)) THEN value END, xmin::text
+          FROM portaqor.shared_state
+         WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND expires_at > now()
+           AND (viewers IS NULL OR portaqor.state_present(environment, site, scope_key, viewers))
         """;
 
-    /// <summary>Announces only a changed value or owner. A heartbeat that extends the time is silent and changes no index.</summary>
-    // The proposed INSERT time can precede a row lock wait. Compute the expiry again on each conflict.
-    private const string Set = """
+    /// <summary>A heartbeat with the same value, owner and audience is silent. Recompute the expiry after a row lock wait.</summary>
+    private const string Upsert = """
         WITH s AS (
-            INSERT INTO portaqor.shared_state AS t (environment, site, name, scope_key, entry_key, contact_id, owner, value, expires_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp() + $9)
-            ON CONFLICT (environment, site, name, scope_key, entry_key) DO UPDATE
-               SET value = excluded.value, contact_id = excluded.contact_id, owner = excluded.owner, expires_at = clock_timestamp() + $9,
-                   changed_at = CASE WHEN t.value IS DISTINCT FROM excluded.value OR t.owner IS DISTINCT FROM excluded.owner
-                                       OR t.expires_at < clock_timestamp() THEN now() ELSE t.changed_at END
-         RETURNING changed_at
-        )
-        INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id)
-        SELECT $1, $2, $10, 'state', $3, $6 FROM s WHERE changed_at = now()
+            INSERT INTO portaqor.shared_state AS t (environment, site, name, scope_key, entry_key, contact_id, owner, value, expires_at, audience, viewers, appended)
+            VALUES ($1, $2, $3, CASE WHEN $11::jsonb IS NOT NULL OR $12 THEN '!' || $4 ELSE $4 END, $5, $6, $7, $8, clock_timestamp() + $9, $11,
+                    CASE WHEN $12 THEN portaqor.state_viewers($1, $2, $4, $6, $11) END, false)
+            ON CONFLICT (environment, site, name, ltrim(scope_key, '!'), entry_key) DO UPDATE
+               SET scope_key = excluded.scope_key, value = excluded.value, contact_id = excluded.contact_id, owner = excluded.owner, expires_at = clock_timestamp() + $9,
+                   audience = excluded.audience, viewers = excluded.viewers, appended = false,
+                   changed_at = CASE WHEN (t.value, t.owner, t.audience, t.viewers) IS DISTINCT FROM
+                                          (excluded.value, excluded.owner, excluded.audience, excluded.viewers)
+                                       OR t.expires_at <= clock_timestamp() THEN now() ELSE t.changed_at END
         """;
 
-    /// <summary>One row means that the entry is held now.</summary>
-    private const string TrySet = SetWhere + "t.owner = excluded.owner OR t.expires_at < clock_timestamp()" + AndSay;
-
-    /// <summary>One row means that there was no entry.</summary>
-    private const string AddOnly = SetWhere + "t.expires_at < clock_timestamp()" + AndSay;
-
-    private const string SetWhere = """
-        WITH s AS (
-            INSERT INTO portaqor.shared_state AS t (environment, site, name, scope_key, entry_key, contact_id, owner, value, expires_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp() + $9)
-            ON CONFLICT (environment, site, name, scope_key, entry_key) DO UPDATE
-               SET value = excluded.value, contact_id = excluded.contact_id, owner = excluded.owner, expires_at = clock_timestamp() + $9,
-                   changed_at = CASE WHEN t.value IS DISTINCT FROM excluded.value OR t.owner IS DISTINCT FROM excluded.owner
-                                       OR t.expires_at < clock_timestamp() THEN now() ELSE t.changed_at END
-             WHERE 
+    private const string Expired = """
+        t.expires_at <= clock_timestamp() OR (t.viewers IS NOT NULL AND NOT portaqor.state_present(t.environment, t.site, t.scope_key, t.viewers))
         """;
 
-    private const string AndSay = """
+    private const string AnnounceWrite = """
 
-         RETURNING changed_at
+         RETURNING changed_at, audience
         ), told AS (
-            INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id)
-            SELECT $1, $2, $10, 'state', $3, $6 FROM s WHERE changed_at = now()
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id, state_audience)
+            SELECT $1, $2, CASE WHEN audience IS NULL THEN $10 ELSE $1 || '/' || $2 || '/audience/' || $4 END,
+                   CASE WHEN audience IS NULL THEN 'state' ELSE 'private-state' END, $3, $6, audience
+              FROM s WHERE changed_at = now() AND $10 IS NOT NULL
         )
         SELECT 1 FROM s
         """;
 
-    /// <summary>One row means that the entry still had the value that the change was calculated from.</summary>
+    private const string Set = Upsert + AnnounceWrite;
+    private const string TrySet = Upsert + " WHERE (t.owner = excluded.owner AND t.audience IS NULL) OR " + Expired + AnnounceWrite;
+    private const string AddOnly = Upsert + " WHERE " + Expired + AnnounceWrite;
+
+    /// <summary>Compare the row version. A change of audience or visit must force a fresh permission check.</summary>
     private const string Replace = """
         WITH s AS (
             UPDATE portaqor.shared_state
                SET value = $8, contact_id = $6, owner = $7, expires_at = clock_timestamp() + $9,
                    changed_at = CASE WHEN value IS DISTINCT FROM $8 OR owner IS DISTINCT FROM $7 THEN now() ELSE changed_at END
-             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4 AND entry_key = $5 AND value = $11 AND expires_at >= clock_timestamp()
-         RETURNING changed_at
-        ), told AS (
-            INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id)
-            SELECT $1, $2, $10, 'state', $3, $6 FROM s WHERE changed_at = now()
-        )
-        SELECT 1 FROM s
-        """;
+             WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $5 AND xmin::text = $11 AND expires_at > clock_timestamp()
+               AND (viewers IS NULL OR portaqor.state_present(environment, site, scope_key, viewers))
+        """ + AnnounceWrite;
 
     private const string RemoveValue = """
         WITH gone AS (
             DELETE FROM portaqor.shared_state
-             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4 AND entry_key = $5 AND value = $7 AND expires_at >= clock_timestamp()
-         RETURNING 1
+             WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $6 AND xmin::text = $7 AND expires_at > clock_timestamp()
+               AND (viewers IS NULL OR portaqor.state_present(environment, site, scope_key, viewers))
+         RETURNING audience
         ), told AS (
-            INSERT INTO portaqor.event (environment, site, topic, kind, subject) SELECT $1, $2, $6, 'state', $3 FROM gone
+        """ + AnnounceRemoval + """
         )
         SELECT 1 FROM gone
+        """;
+
+    /// <summary>One hint per distinct audience. A server-only registration has no topic.</summary>
+    private const string AnnounceRemoval = """
+
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject, state_audience)
+        SELECT DISTINCT $1, $2, CASE WHEN audience IS NULL THEN $5 ELSE $1 || '/' || $2 || '/audience/' || $4 END,
+               CASE WHEN audience IS NULL THEN 'state' ELSE 'private-state' END, $3, audience FROM gone WHERE $5 IS NOT NULL
+
         """;
 
     /// <summary>Additions to one list follow each other. Only a new statement sees what the previous one has stored.</summary>
@@ -100,78 +99,79 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     private const string Append = """
         WITH known AS (
             SELECT site, entry_key, expires_at FROM portaqor.shared_state
-             WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND scope_key = $4 AND entry_key ~ '^[0-9]{16}-[0-9a-f]{32}$'
+             WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND coalesce(appended, entry_key ~ '^[0-9]{16}-[0-9a-f]{32}$')
         ), next AS (
             SELECT lpad(greatest((extract(epoch FROM clock_timestamp()) * 1000000)::bigint, max(left(entry_key, 16)::bigint) + 1)::text, 16, '0') || '-' || $5 AS entry_key
               FROM known HAVING count(*) FILTER (WHERE right(entry_key, 32) = $5) = 0
         ), added AS (
-            INSERT INTO portaqor.shared_state (environment, site, name, scope_key, entry_key, contact_id, owner, value, expires_at)
-            SELECT $1, target.site, $3, $4, next.entry_key, $6, $7, $8, clock_timestamp() + $9 FROM next, unnest($2) AS target (site)
+            INSERT INTO portaqor.shared_state (environment, site, name, scope_key, entry_key, contact_id, owner, value, expires_at, appended, viewers)
+            SELECT $1, target.site, $3, CASE WHEN $12 THEN '!' || $4 ELSE $4 END, next.entry_key, $6, $7, $8, clock_timestamp() + $9, true,
+                   CASE WHEN $12 THEN portaqor.state_viewers($1, target.site, $4, $6, NULL) END FROM next, unnest($2::text[]) AS target (site)
          RETURNING site
         ), told AS (
             INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id)
-            SELECT $1, target.site, target.topic, 'state', $3, $6 FROM added JOIN unnest($2, $10) AS target (site, topic) USING (site)
+            SELECT $1, target.site, target.topic, 'state', $3, $6 FROM added JOIN unnest($2::text[], $10::text[]) AS target (site, topic) USING (site) WHERE target.topic <> ''
         ), placed AS (
             SELECT site, entry_key, row_number() OVER (PARTITION BY site ORDER BY expires_at > clock_timestamp() DESC, entry_key DESC) AS place FROM known
         )
         DELETE FROM portaqor.shared_state old USING placed, added
-         WHERE old.environment = $1 AND old.name = $3 AND old.scope_key = $4 AND old.site = placed.site AND old.entry_key = placed.entry_key
-           AND added.site = placed.site AND placed.place >= $11
+         WHERE old.environment = $1 AND old.name = $3 AND ltrim(old.scope_key, '!') = $4 AND old.site = placed.site AND old.entry_key = placed.entry_key
+           AND added.site = placed.site AND placed.place >= $11 AND coalesce(old.appended, true)
         """;
 
     /// <summary>For a system that works for several sites: all of them or none.</summary>
     private const string HoldsAll = """
         SELECT portaqor.require((
             SELECT count(*) FROM portaqor.shared_state
-             WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND scope_key = $4 AND entry_key = $5 AND owner = $6) = $7, 'PQ004')
+             WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $5 AND owner = $6 AND audience IS NULL) = $7, 'PQ004')
         """;
 
     // A conflicting DELETE can leave INSERT with a timestamp calculated before the wait. An earlier site may
     // also have waited on a later one. Repair those leases in the same batch, without rewriting normal heartbeats.
     private const string RenewAfterWait = """
         UPDATE portaqor.shared_state SET expires_at = clock_timestamp() + $7
-         WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND scope_key = $4 AND entry_key = $5 AND owner = $6
+         WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $5 AND owner = $6 AND audience IS NOT DISTINCT FROM $8
            AND expires_at < clock_timestamp() + $7 - interval '10 milliseconds'
         """;
 
     private const string Remove = """
         WITH gone AS (
             DELETE FROM portaqor.shared_state
-             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4 AND entry_key = $5
-         RETURNING 1
+             WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $6
+         RETURNING audience
         )
-        INSERT INTO portaqor.event (environment, site, topic, kind, subject) SELECT $1, $2, $6, 'state', $3 FROM gone
-        """;
+        """ + AnnounceRemoval;
 
     /// <summary>One event for all entries, and none without an entry. Locked in one order, so two of them cannot wait for each other.</summary>
     private const string Clear = """
         WITH entries AS (
             SELECT entry_key FROM portaqor.shared_state
-             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4
+             WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4
              ORDER BY entry_key FOR UPDATE
         ), gone AS (
             DELETE FROM portaqor.shared_state
-             WHERE environment = $1 AND site = $2 AND name = $3 AND scope_key = $4 AND entry_key IN (SELECT entry_key FROM entries)
-         RETURNING 1
+             WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key IN (SELECT entry_key FROM entries)
+         RETURNING audience
         )
-        INSERT INTO portaqor.event (environment, site, topic, kind, subject) SELECT $1, $2, $5, 'state', $3 WHERE EXISTS (SELECT 1 FROM gone)
-        """;
+        """ + AnnounceRemoval;
 
     public async Task<IReadOnlyDictionary<string, TValue>> GetAsync<TValue>(string name, ScopeKey key, CancellationToken cancellationToken) where TValue : class
     {
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
         var found = new List<(string Site, string Entry, TValue Value)>();
+        var audience = await ReadAccessAsync(cancellationToken);
         try
         {
             using var measurement = call.Timings.Measure(CallPart.Database);
             await using var connection = await database.OpenAsync(cancellationToken);
-            await using var command = new NpgsqlCommand(Read, connection)
+            await using var command = new NpgsqlCommand(state.Sql(Read), connection)
             {
                 Parameters = { Parameters.Text(state.Environment), Parameters.Texts([.. state.Sites.Select(site => site.Name)]), Parameters.Text(name), Parameters.Text(state.Scope) },
             };
+            command.Parameters.AddRange(audience);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
-                found.Add((reader.GetString(0), reader.GetString(1), JsonSerializer.Deserialize<TValue>(reader.GetFieldValue<byte[]>(2), PortaqorJson.Plain)!));
+                if (!reader.IsDBNull(2)) found.Add((reader.GetString(0), reader.GetString(1), JsonSerializer.Deserialize<TValue>(reader.GetFieldValue<byte[]>(2), PortaqorJson.Plain)!));
         }
         catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
         {
@@ -188,15 +188,28 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         return entries;
     }
 
-    public async Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class
+    private async Task<NpgsqlParameter[]> ReadAccessAsync(CancellationToken cancellationToken) =>
+    [
+        new NpgsqlParameter<bool> { TypedValue = call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule },
+        Parameters.Id(call.Originator.ContactId), Parameters.Texts([.. await scopes.RolesAsync(cancellationToken)]),
+    ];
+
+    public Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class =>
+        StoreAsync(name, key, entry, value, null, cancellationToken);
+
+    public Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience audience, CancellationToken cancellationToken) where TValue : class =>
+        StoreAsync(name, key, entry, value, audience ?? throw new ArgumentNullException(nameof(audience)), cancellationToken);
+
+    private async Task StoreAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience? audience, CancellationToken cancellationToken) where TValue : class
     {
         call.Effects.ThrowIfReadOnly("change of shared state");
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
         var content = Content(state, entry, value);
+        var recipients = Recipients(call, state.Definition, audience);
         await call.SaveAsync("change of shared state", work =>
         {
-            foreach (var site in state.InLockOrder) work.Add(WorkPhase.Write, Set, Values(state, site, entry, content));
-            FinishWrite(work, state, entry);
+            foreach (var site in state.InLockOrder) work.Add(WorkPhase.Write, state.Sql(Set), Values(state, site, entry, content, recipients));
+            FinishWrite(work, state, entry, recipients);
             work.Ring(Hints.Event);
         }, cancellationToken);
     }
@@ -212,10 +225,10 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         // The same owner can set it twice.
         work.VerifyWith(static (_, _) => Task.FromResult(false));
         foreach (var site in state.InLockOrder)
-            work.Add(WorkPhase.Write, TrySet, Values(state, site, entry, content), async (reader, token) => isHeld = await reader.ReadAsync(token));
+            work.Add(WorkPhase.Write, state.Sql(TrySet), Values(state, site, entry, content), async (reader, token) => isHeld = await reader.ReadAsync(token));
         if (state.Sites.Count > 1)
         {
-            work.Add(WorkPhase.Write, HoldsAll,
+            work.Add(WorkPhase.Write, state.Sql(HoldsAll),
             [
                 Parameters.Text(state.Environment), Parameters.Texts([.. state.Sites.Select(site => site.Name)]), Parameters.Text(name), Parameters.Text(state.Scope),
                 Parameters.Text(entry), Parameters.Text(OriginatorText.Of(call)), Parameters.Number((long)state.Sites.Count),
@@ -239,11 +252,11 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         }
     }
 
-    private void FinishWrite(UnitOfWork work, OpenState state, string entry) =>
-        work.Add(WorkPhase.Write, RenewAfterWait,
+    private void FinishWrite(UnitOfWork work, OpenState state, string entry, byte[]? audience = null) =>
+        work.Add(WorkPhase.Write, state.Sql(RenewAfterWait),
         [
             Parameters.Text(state.Environment), Parameters.Texts([.. state.Sites.Select(site => site.Name)]), Parameters.Text(state.Definition.Name),
-            Parameters.Text(state.Scope), Parameters.Text(entry), Parameters.Text(OriginatorText.Of(call)), Parameters.Time(state.Definition.ExpiresAfter),
+            Parameters.Text(state.Scope), Parameters.Text(entry), Parameters.Text(OriginatorText.Of(call)), Parameters.Time(state.Definition.ExpiresAfter), Parameters.Json(audience),
         ]);
 
     public async Task RemoveAsync(string name, ScopeKey key, string entry, CancellationToken cancellationToken)
@@ -255,10 +268,10 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         {
             foreach (var site in state.InLockOrder)
             {
-                work.Add(WorkPhase.Write, Remove,
+                work.Add(WorkPhase.Write, state.Sql(Remove),
                 [
-                    Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(name), Parameters.Text(state.Scope), Parameters.Text(entry),
-                    Parameters.Text(state.TopicOf(site)),
+                    Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(name), Parameters.Text(state.Scope), Parameters.Text(state.TopicOf(site)),
+                    Parameters.Text(entry),
                 ]);
             }
 
@@ -274,7 +287,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         {
             foreach (var site in state.InLockOrder)
             {
-                work.Add(WorkPhase.Write, Clear,
+                work.Add(WorkPhase.Write, state.Sql(Clear),
                 [
                     Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(name), Parameters.Text(state.Scope), Parameters.Text(state.TopicOf(site)),
                 ]);
@@ -296,11 +309,11 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         await call.SaveAsync("change of shared state", work =>
         {
             work.Add(WorkPhase.Limit, AppendLock, [Parameters.Text(state.Environment), Parameters.Text(name), Parameters.Text(state.Scope)]);
-            work.Add(WorkPhase.Write, Append,
+            work.Add(WorkPhase.Write, state.Sql(Append),
             [
                 Parameters.Text(state.Environment), Parameters.Texts([.. sites.Select(site => site.Name)]), Parameters.Text(name), Parameters.Text(state.Scope), Parameters.Text(id),
                 Parameters.Id(call.Originator.ContactId), Parameters.Text(OriginatorText.Of(call)), Parameters.Json(content), Parameters.Time(state.Definition.ExpiresAfter),
-                Parameters.Texts([.. sites.Select(state.TopicOf)]), Parameters.Number((long)keep),
+                Parameters.Texts([.. sites.Select(site => state.TopicOf(site) ?? "")]), Parameters.Number((long)keep), new NpgsqlParameter<bool> { TypedValue = state.Definition.EndsWithPresence },
             ]);
             work.Ring(Hints.Event);
         }, cancellationToken);
@@ -325,28 +338,35 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         {
             await call.Gate.PassAsync(cancellationToken);
             var old = await FindAsync(state, site, entry, cancellationToken);
-            var next = change(old is null ? null : JsonSerializer.Deserialize<TValue>(old, PortaqorJson.Plain));
+            var next = change(old is null ? null : JsonSerializer.Deserialize<TValue>(old.Content, PortaqorJson.Plain));
             if (old is null && next is null) return null;
             if (await ReplaceAsync(state, site, entry, old, next is null ? null : Limited(state, next), cancellationToken)) return next;
             await Task.Delay(Random.Shared.Next(1, 10 << Math.Min(round, 4)), cancellationToken);
         }
     }
 
-    private async Task<byte[]?> FindAsync(OpenState state, SiteRuntime site, string entry, CancellationToken cancellationToken)
+    private sealed record Previous(byte[] Content, string Version);
+
+    private async Task<Previous?> FindAsync(OpenState state, SiteRuntime site, string entry, CancellationToken cancellationToken)
     {
+        var audience = await ReadAccessAsync(cancellationToken);
         try
         {
             using var measurement = call.Timings.Measure(CallPart.Database);
             await using var connection = await database.OpenAsync(cancellationToken);
-            await using var command = new NpgsqlCommand(Read + " AND entry_key = $5", connection)
+            await using var command = new NpgsqlCommand(state.Sql(Read + " AND entry_key = $8"), connection)
             {
                 Parameters =
                 {
-                    Parameters.Text(state.Environment), Parameters.Texts([site.Name]), Parameters.Text(state.Definition.Name), Parameters.Text(state.Scope), Parameters.Text(entry),
+                    Parameters.Text(state.Environment), Parameters.Texts([site.Name]), Parameters.Text(state.Definition.Name), Parameters.Text(state.Scope),
                 },
             };
+            command.Parameters.AddRange(audience);
+            command.Parameters.Add(Parameters.Text(entry));
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            return await reader.ReadAsync(cancellationToken) ? reader.GetFieldValue<byte[]>(2) : null;
+            if (!await reader.ReadAsync(cancellationToken)) return null;
+            if (reader.IsDBNull(2)) throw new PortaqorException(ErrorCode.Denied, "This contact cannot update the entry.");
+            return new Previous(reader.GetFieldValue<byte[]>(2), reader.GetString(3));
         }
         catch (Exception exception) when (DatabaseErrors.TryTranslate(exception, out var translated))
         {
@@ -355,25 +375,25 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     }
 
     /// <summary>False when the entry has another value by now. A lost answer stays unknown: sent again, the change could count twice.</summary>
-    private async Task<bool> ReplaceAsync(OpenState state, SiteRuntime site, string entry, byte[]? old, byte[]? next, CancellationToken cancellationToken)
+    private async Task<bool> ReplaceAsync(OpenState state, SiteRuntime site, string entry, Previous? old, byte[]? next, CancellationToken cancellationToken)
     {
         var isStored = false;
         var work = units.Begin(call.Lease);
         Func<System.Data.Common.DbDataReader, CancellationToken, Task> read = async (reader, token) => isStored = await reader.ReadAsync(token);
         if (next is null)
         {
-            work.Add(WorkPhase.Write, RemoveValue,
+            work.Add(WorkPhase.Write, state.Sql(RemoveValue),
             [
-                Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(state.Definition.Name), Parameters.Text(state.Scope), Parameters.Text(entry),
-                Parameters.Text(state.TopicOf(site)), Parameters.Json(old!),
+                Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(state.Definition.Name), Parameters.Text(state.Scope), Parameters.Text(state.TopicOf(site)),
+                Parameters.Text(entry), Parameters.Text(old!.Version),
             ], read);
         }
         else if (old is null)
         {
-            work.Add(WorkPhase.Write, AddOnly, Values(state, site, entry, next), read);
+            work.Add(WorkPhase.Write, state.Sql(AddOnly), Values(state, site, entry, next), read);
             FinishWrite(work, state, entry);
         }
-        else work.Add(WorkPhase.Write, Replace, [.. Values(state, site, entry, next), Parameters.Json(old)], read);
+        else work.Add(WorkPhase.Write, state.Sql(Replace), [.. BasicValues(state, site, entry, next), Parameters.Text(old.Version)], read);
 
         work.Ring(Hints.Event);
         await call.CommitAsync(work, cancellationToken);
@@ -386,13 +406,33 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         var definition = registrations.States.GetValueOrDefault(name) ?? throw new InvalidOperationException($"The state '{name}' is not registered.");
         if (type is not null && type != definition.Content.Type)
             throw new InvalidOperationException($"The state '{name}' is registered with {definition.Content.Type.Name}, not {type.Name}.");
+        if (definition.Scope is null)
+        {
+            await call.Gate.PassAsync(cancellationToken);
+            return new OpenState(definition, key, call.Sites);
+        }
+
         CallScopes.CheckKey(definition.Scope, key);
         var sites = scopes.Sites(definition.Scope);
         await scopes.AllowAsync(definition.Scope, key, cancellationToken);
         return new OpenState(definition, key, definition.Scope.SharedWith.Count > 0 ? [HomeOf(definition.Scope, sites[0].Environment)] : sites);
     }
 
-    private List<NpgsqlParameter> Values(OpenState state, SiteRuntime site, string entry, byte[] content) =>
+    internal static byte[]? Recipients(CallState call, StateDefinition definition, LiveAudience? audience)
+    {
+        if (audience is null) return null;
+        if (call.IsPublic) throw new PortaqorException(ErrorCode.Denied, "Visitors cannot target an audience.");
+        if (definition.Scope is { SharedWith.Count: > 0 }) throw new InvalidOperationException("A state audience needs a site-local scope.");
+        if (definition.EndsWithPresence && audience.Roles.Count != 0) throw new InvalidOperationException("EndsWithPresence needs individually named contacts.");
+        return EventPublisher.Limited(AudienceMessage.Write(audience, "{}"u8.ToArray()), definition.Name);
+    }
+
+    private List<NpgsqlParameter> Values(OpenState state, SiteRuntime site, string entry, byte[] content, byte[]? audience = null) =>
+    [
+        .. BasicValues(state, site, entry, content), Parameters.Json(audience), new NpgsqlParameter<bool> { TypedValue = state.Definition.EndsWithPresence },
+    ];
+
+    private List<NpgsqlParameter> BasicValues(OpenState state, SiteRuntime site, string entry, byte[] content) =>
     [
         Parameters.Text(state.Environment), Parameters.Text(site.Name), Parameters.Text(state.Definition.Name), Parameters.Text(state.Scope), Parameters.Text(entry),
         Parameters.Id(call.Originator.ContactId), Parameters.Text(OriginatorText.Of(call)), Parameters.Json(content), Parameters.Time(state.Definition.ExpiresAfter),
@@ -433,8 +473,10 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         public IEnumerable<SiteRuntime> InLockOrder => Sites.OrderBy(site => site.Name, StringComparer.Ordinal);
 
         /// <summary>The scope and its key as they are stored.</summary>
-        public string Scope => $"{Definition.Scope.Name}/{Key.Value}";
+        public string Scope => $"{Definition.Scope?.Name}/{Key.Value}";
 
-        public string TopicOf(SiteRuntime site) => Topics.Scope(site, Definition.Scope.SharedWith.Count > 0, Definition.Scope.Name, Key);
+        public string? TopicOf(SiteRuntime site) => Definition.Scope is { } scope ? Topics.Scope(site, scope.SharedWith.Count > 0, scope.Name, Key) : null;
+
+        public string Sql(string statement) => Definition.Durable ? statement : statement.Replace("portaqor.shared_state", "portaqor.ephemeral_state", StringComparison.Ordinal);
     }
 }

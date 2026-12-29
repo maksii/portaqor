@@ -293,3 +293,8 @@ internal sealed class CatchUpDraft(PortaqorBuilder owner, string name, string ta
 
     public CallHandler? Handler { get; set; }
 }
+
+internal sealed record StateDraft(string Name, Type Type, string? Scope, TimeSpan ExpiresAfter, bool Durable)
+{
+    public bool EndsWithPresence { get; set; }
+}

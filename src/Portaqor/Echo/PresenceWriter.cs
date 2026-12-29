@@ -115,12 +115,13 @@ internal sealed partial class LiveStreams
                 if (question.Scope is not { Presence: not PresenceMode.Off } scope) continue;
                 polls.LastExpiry = Math.Max(polls.LastExpiry, expiry);
                 if (!active) continue;
+                var leaseUntil = scope.Details is not null || scope.NeedsContinuity ? Math.Min(until, askedAt + Ticks(MostAge)) : until;
                 var viewer = new Viewer(site.Environment.Name, site.Name, scope.Name, question.Key.Value, contact);
                 if (polls.Grants.TryGetValue(viewer, out var previous) && previous.CheckedAt > askedAt) continue;
                 if (answer.Answer == ScopeAnswer.Allowed)
                 {
                     if (stale || (polls.Grants.Count >= Limits.TopicsPerContact && !polls.Grants.ContainsKey(viewer))) continue;
-                    polls.Grants[viewer] = (askedAt, Math.Max(previous.Until, until));
+                    polls.Grants[viewer] = (askedAt, Math.Max(previous.Until, leaseUntil));
                 }
                 else
                 {
@@ -129,7 +130,7 @@ internal sealed partial class LiveStreams
                 }
 
                 (changed ??= [])[viewer] = default;
-                if (page is { } id && scope.Details is not null) QueuePage(viewer, id, answer.Answer == ScopeAnswer.Allowed ? until : 0);
+                if (page is { } id && scope.Details is not null) QueuePage(viewer, id, answer.Answer == ScopeAnswer.Allowed ? leaseUntil : 0);
             }
 
             if (changed is null) return null;
@@ -153,7 +154,7 @@ internal sealed partial class LiveStreams
     {
         if (!stream.Topics.Any(IsTracked)) return;
         stream.PresenceReady = _saved.Task;
-        stream.AnnouncesPresence = stream.Topics.Any(topic => IsTracked(topic) && topic.Question.Scope!.AnnouncesPresence);
+        stream.AnnouncesPresence = stream.Topics.Any(topic => IsTracked(topic) && topic.Question.Scope is { AnnouncesPresence: true } or { NeedsContinuity: true });
         if (stream.Receiver.Originator.ContactId is not null && stream.Topics.Any(HasDetails)) stream.PageId = Guid.NewGuid();
         PresenceChanged(stream.Receiver);
     }
@@ -198,8 +199,8 @@ internal sealed partial class LiveStreams
     private Lease LeaseOf(LiveStream stream, bool isRemoved, ScopeDefinition scope)
     {
         var isOpen = !isRemoved && !stream.HasEnded;
-        if (!scope.AnnouncesPresence) return isOpen ? new(Math.Min(stream.EndsAt, Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(MostAge))), IsOpen: true) : default;
-        if (isOpen) return new(Math.Min(stream.EndsAt + Ticks(AtLeast(Renewing)), Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(scope.Details is null ? MostAge + Answering : MostAge))), IsOpen: true);
+        if (!scope.AnnouncesPresence && !scope.NeedsContinuity) return isOpen ? new(Math.Min(stream.EndsAt, Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(MostAge))), IsOpen: true) : default;
+        if (isOpen) return new(Math.Min(stream.EndsAt + Ticks(AtLeast(Renewing)), Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(scope.Details is null && !scope.NeedsContinuity ? MostAge + Answering : MostAge))), IsOpen: true);
         var wait = stream.EndedBy == Frame.EndOfTime ? AtLeast(Renewing) : stream.EndedBy == Frame.EndForRestart || stream.EndedBy == Frame.EndOfPermission ? AtLeast(Moving) : scope.LeaveAfter;
         return new(time.GetTimestamp() + Ticks(wait), IsOpen: false);
 
@@ -283,16 +284,17 @@ internal sealed partial class PresenceWriter(
                AND (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (c.environment, c.site, c.scope, c.scope_key, c.contact_id)
          RETURNING p.environment, p.site, p.scope, p.scope_key, p.contact_id
         ), saved AS (
-            INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, since, expires_at)
-            SELECT environment, site, scope, scope_key, contact_id, $1, coalesce((
-                       SELECT min(p.since) FROM portaqor.live_presence p
-                        WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (c.environment, c.site, c.scope, c.scope_key, c.contact_id)
-                          AND p.expires_at > now()), now()), now() + remaining FROM changes c
+            INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, since, viewer_id, expires_at)
+            SELECT environment, site, scope, scope_key, contact_id, $1, coalesce(old.since, now()), coalesce(old.viewer_id, gen_random_uuid()), now() + remaining
+              FROM changes c LEFT JOIN LATERAL (
+                SELECT p.since, p.viewer_id FROM portaqor.live_presence p
+                 WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (c.environment, c.site, c.scope, c.scope_key, c.contact_id)
+                   AND p.expires_at > now() ORDER BY p.since, p.viewer_id LIMIT 1) old ON true
              WHERE remaining > interval '0' AND (is_open OR EXISTS (
                 SELECT 1 FROM portaqor.live_presence p
                  WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id, p.instance_id) = (c.environment, c.site, c.scope, c.scope_key, c.contact_id, $1)
                    AND p.expires_at > now()))
-            ON CONFLICT (environment, site, scope, scope_key, contact_id, instance_id) DO UPDATE SET expires_at = excluded.expires_at, since = excluded.since
+            ON CONFLICT (environment, site, scope, scope_key, contact_id, instance_id) DO UPDATE SET expires_at = excluded.expires_at, since = excluded.since, viewer_id = excluded.viewer_id
             RETURNING environment, site, scope, scope_key, contact_id
         ), changed AS (
             SELECT s.environment, s.site, s.scope, s.scope_key FROM saved s
@@ -308,7 +310,7 @@ internal sealed partial class PresenceWriter(
                    AND p.instance_id <> $1 AND p.expires_at > now())
         )
         INSERT INTO portaqor.event (environment, site, topic, kind, subject)
-        SELECT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope FROM changed
+        SELECT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope FROM changed WHERE scope = ANY ($9)
         """;
 
     /// <summary>
@@ -342,6 +344,8 @@ internal sealed partial class PresenceWriter(
 
     private readonly string[] _announcing = PresenceSweep.Announcing(registrations);
 
+    private readonly string[] _continuous = [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesPresence || scope.NeedsContinuity).Select(scope => scope.Name)];
+
     /// <summary>When the leases of closed tabs run out. The sweep then tells it at once, so the short wait can be as long as possible.</summary>
     private readonly Queue<long> _closings = [];
 
@@ -362,7 +366,7 @@ internal sealed partial class PresenceWriter(
                 {
                     touched = true;
                     announced = false;
-                    foreach (var kind in rows.GroupBy(row => _announcing.Contains(row.Key.Scope)))
+                    foreach (var kind in rows.GroupBy(row => _continuous.Contains(row.Key.Scope)))
                         foreach (var group in kind.Chunk(1000)) announced |= await WriteAsync(group, kind.Key, stoppingToken);
                     foreach (var group in pages.Chunk(1000)) await ExtendAsync(group, stoppingToken);
                     if (announced) signal.Ring(Hints.Event);
@@ -391,7 +395,7 @@ internal sealed partial class PresenceWriter(
                     await using var connection = await database.OpenAsync(limit.Token);
                     await using var command = new NpgsqlCommand(Leave, connection)
                     {
-                        Parameters = { Parameters.Id(instance.Id), Parameters.Texts(_announcing), Parameters.Time(LiveStreams.Moving) },
+                        Parameters = { Parameters.Id(instance.Id), Parameters.Texts(_continuous), Parameters.Time(LiveStreams.Moving) },
                     };
                     await command.ExecuteNonQueryAsync(limit.Token);
                 }
@@ -452,7 +456,11 @@ internal sealed partial class PresenceWriter(
                 new NpgsqlParameter<TimeSpan[]> { TypedValue = [.. group.Select(row => row.Value.Until > now ? time.GetElapsedTime(now, row.Value.Until) : TimeSpan.Zero)] },
             },
         };
-        if (isAnnounced) command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [.. group.Select(row => row.Value.IsOpen)] });
+        if (isAnnounced)
+        {
+            command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [.. group.Select(row => row.Value.IsOpen)] });
+            command.Parameters.Add(Parameters.Texts(_announcing));
+        }
         batch.BatchCommands.Add(command);
         await batch.ExecuteNonQueryAsync(cancellationToken);
         var closing = isAnnounced ? group.Where(row => !row.Value.IsOpen && row.Value.Until > now && time.GetElapsedTime(now, row.Value.Until) <= LiveStreams.Closing).Select(row => row.Value.Until).DefaultIfEmpty().Max() : 0;

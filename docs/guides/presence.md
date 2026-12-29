@@ -47,14 +47,13 @@ hosts also tell who comes and goes on the older ones.
 p.Scope("case-editors").OnRecord("smp_case").Allow(Rule.Baseline()).TrackPresence(announceChanges: true);
 ```
 
-Add an operation `case.editors` that counts this scope, as `case.viewers` does above. Handle `onPresence` and read
-the count again. The event holds only the scope and key, so your operation still decides who sees a number or a name.
+Add an operation `case.editors` that counts this scope, as `case.viewers` does above. The mounted view rereads
+the count automatically. The event holds only the scope and key, so your operation still decides who sees a number or a name.
 
 ```js
 const editors = client.mount({ scopes: [{ name: 'case-editors', key: caseId }] }, {
   read: signal => client.run('case.editors', { caseId }, { signal }),
-  onData({ count }) { viewers.textContent = String(count); },
-  onPresence: () => editors.refresh()
+  onData({ count }) { viewers.textContent = String(count); }
 });
 ```
 
@@ -100,16 +99,17 @@ public sealed record OrderVisitor(DateTimeOffset Since, string? Part, bool IsTyp
 public sealed record OrderVisitors(IReadOnlyList<OrderVisitor> Items);
 ```
 
-Each `PresentContact` has a `ContactId`, `Since` and `Details`. Portaqor knows no names. If your page shows them, read them in
-the operation and decide there what this caller may see of the others.
+Each `PresentContact` has a `ContactId`, `Since`, `Details` and a random `Ref`. Share just the reference with the page
+to let it [choose a recipient](live-updates.md#share-a-value-with-selected-viewers). All tabs and hosts use the same
+reference for that contact, site, key and visit. A new visit gets a fresh reference. If your page shows
+[names](../contracts.md#names-of-contacts), decide in the operation what this caller may see.
 
 In the page, call `setPresence` when something changes. No timer is needed.
 
 ```js
 const visitors = client.mount({ scopes: [{ name: 'order-form', key: orderId }] }, {
   read: signal => client.run('order.visitors', { orderId }, { signal }),
-  onData: ({ items }) => showVisitors(items),
-  onPresence: () => visitors.refresh()
+  onData: ({ items }) => showVisitors(items)
 });
 
 form.addEventListener('focusin', event => visitors.setPresence({ part: event.target.name }));
@@ -182,12 +182,13 @@ public sealed record DeskViewers(string[] Names);
   `Accept: application/json; presence=1` on `POST /v1/{site}/events`. An ordinary JSON request
   doesn't count. Each authorized poll renews a lease for up to 15 seconds. Closing the page,
   signing out or freezing the tab stops renewals. A tab in the background asks every 30 to 60 seconds with
-  `presence=2`, which renews the lease for up to 90 seconds. A polling lease may remain until it expires.
+  `presence=2`, which renews the lease for up to 90 seconds. Scopes with details or `EndsWithPresence` cap this
+  at 30 seconds. A background tab that polls less often can therefore appear to leave. A polling lease may remain until it expires.
   Overlapping polls and streams still count once. Older clients that poll without the signal are omitted.
   Each instance tracks polling for up to `Live.StreamsPerInstance` site and contact pairs, with
   up to `Live.TopicsPerContact` keys each. Extra keys can still receive events while absent from counts.
 - A lease ends no later than token expiry or 30 seconds from its authorization check. If the scope announces changes,
-  it lasts up to 2.5 seconds longer, so a slow check is not taken for a departure. With details it does not. If a host
+  it lasts up to 2.5 seconds longer, so a slow check is not taken for a departure. With details or state tied to presence it does not. If a host
   crashes, reads ignore expired rows immediately. Database failover can temporarily clear presence.
   [Personal data](personal-data.md) describes retention, export and erasure.
 

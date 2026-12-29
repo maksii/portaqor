@@ -61,10 +61,10 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
             SELECT v.contact_id, v.since, (
                 SELECT d.details FROM portaqor.live_presence_detail d
                  WHERE (d.environment, d.site, d.scope, d.scope_key, d.contact_id) = ($1, $2, $3, $4, v.contact_id) AND d.expires_at > now()
-                 ORDER BY d.set_at DESC, d.page_id DESC LIMIT 1)
-              FROM (SELECT contact_id, min(since) AS since {Filter} AND scope_key = $4 AND (contact_id > $5 OR $5 IS NULL) GROUP BY contact_id ORDER BY contact_id LIMIT $6) v
+                 ORDER BY d.set_at DESC, d.page_id DESC LIMIT 1), v.viewer_id
+              FROM (SELECT DISTINCT ON (contact_id) contact_id, since, viewer_id {Filter} AND scope_key = $4 AND (contact_id > $5 OR $5 IS NULL) ORDER BY contact_id, since, viewer_id LIMIT $6) v
              ORDER BY v.contact_id
-            """, reader => new PresentContact<TDetails>(reader.GetGuid(0), reader.GetFieldValue<DateTimeOffset>(1), reader.IsDBNull(2) ? null : Read(reader.GetFieldValue<byte[]>(2))),
+            """, reader => new PresentContact<TDetails>(reader.GetGuid(0), reader.GetFieldValue<DateTimeOffset>(1), reader.IsDBNull(2) ? null : Read(reader.GetFieldValue<byte[]>(2))) { Ref = reader.GetGuid(3) },
             cancellationToken, Parameters.Text(key.Value), Parameters.Id(after), Parameters.Number(page.Size + 1));
         string? next = null;
         if (viewers.Count > page.Size)
@@ -82,6 +82,28 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
             catch (PortaqorException) { return null; }
         }
     }
+
+    public async Task<LiveAudience> AudienceAsync(string scope, ScopeKey key, IReadOnlyCollection<Guid> references, CancellationToken cancellationToken)
+    {
+        var definition = Find(scope);
+        if (definition.Presence != PresenceMode.Viewers) throw new InvalidOperationException($"The scope '{scope}' does not expose viewer IDs.");
+        CallScopes.CheckKey(definition, key);
+        await scopes.AllowAsync(definition, key, cancellationToken);
+        var ids = CheckReferences(references);
+        var contacts = await ReadAsync(scope, $"SELECT DISTINCT contact_id {Filter} AND scope_key = $4 AND viewer_id = ANY ($5)",
+            reader => reader.GetGuid(0), cancellationToken, Parameters.Text(key.Value), new NpgsqlParameter<Guid[]> { TypedValue = ids });
+        return AudienceOf(ids, contacts);
+    }
+
+    public static Guid[] CheckReferences(IReadOnlyCollection<Guid> references)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+        if (references.Count is < 1 or > 256) throw new PortaqorException(ErrorCode.Invalid, "Supply 1 to 256 viewer references.");
+        return [.. references.Distinct()];
+    }
+
+    public static LiveAudience AudienceOf(Guid[] references, IReadOnlyCollection<Guid> contacts) => references.Length == contacts.Count
+        ? new LiveAudience(contacts: contacts) : throw new PortaqorException(ErrorCode.Conflict, "A viewer is missing.");
 
     /// <summary>The declaration of the details, when it has this type.</summary>
     public static InputContract DetailsOf<TDetails>(ScopeDefinition scope)
