@@ -65,3 +65,13 @@ test('Git runs the tracked hooks on the staged content and the proposed message'
   ok('add', '-f', '.env.local');
   assert.match(git('commit', '-m', 'test: reject private files').stderr, /private file/);
 });
+
+test('the index checker requires an absolute Git executable', () => {
+  for (const command of [undefined, 'git', './git', resolve('unrelated')]) {
+    const args = [checker, 'staged'];
+    if (command) args.push(command);
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /absolute path to Git/);
+  }
+});
