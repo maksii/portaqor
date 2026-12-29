@@ -22,7 +22,11 @@ ALTER TABLE portaqor.conversation ADD COLUMN min_participants integer NOT NULL D
 -- Participants are distinct visits, not tabs. A newly arrived viewer cannot revive an expired group.
 CREATE FUNCTION portaqor.conversation_active(members uuid[], viewers uuid[], minimum integer) RETURNS boolean
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
-    SELECT CASE WHEN minimum = 1 THEN members && viewers ELSE
-        (SELECT count(*) FROM (SELECT unnest(members) INTERSECT SELECT unnest(viewers)) present) >= minimum
+    SELECT CASE
+        WHEN minimum = 1 THEN members && viewers
+        -- A private group has at most twenty members. Avoid rebuilding a set of every viewer for each invitation.
+        WHEN cardinality(members) <= 20 THEN
+            (SELECT count(DISTINCT member) FROM unnest(members) member WHERE member = ANY(viewers)) >= minimum
+        ELSE (SELECT count(*) FROM (SELECT unnest(members) INTERSECT SELECT unnest(viewers)) present) >= minimum
     END
 $$;
