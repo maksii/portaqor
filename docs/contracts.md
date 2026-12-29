@@ -982,6 +982,8 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `DiscardData(after, afterFailure)` | Remove the input, result and messages [soon after the job ends](guides/personal-data.md#data-of-jobs): after 10 minutes, or a day if it failed. `KeepData()` is the exception when the host calls `p.DiscardResults()` |
 | `OneAtATime(key)` | [One unfinished job for each key](#one-job-at-a-time) of its input, such as `input => input.OrderId` |
 | `Exclusive(name, key, whenBusy)` | [Never at the same time](#work-that-must-not-overlap) as other jobs and operations with this name and key |
+| `ReleaseLockWhileWaiting(inputs)` | Give up the key while waiting for the named inputs, or for all inputs when called without names. Reacquire it before resuming |
+| `ReleaseLockBeforeEndHandler()` | Allow later work to run alongside `OnEnded`. By default cleanup keeps the key |
 | `FromVersion(version, convert)` | Converts stored input of an older version. See [versions](#versions-of-a-job) |
 | `SharedWith(sites)` | The same contact can follow, cancel and answer it on these sites too |
 
@@ -1049,8 +1051,23 @@ PostgreSQL holds the lock, so it counts for all instances. `WhenBusy` says what 
 | **Retry** by staff | The job waits in the queue | The same |
 | **Resubmit** by staff | A conflict | The new job waits in the queue |
 
-- A job holds the lock from its start until it has ended, also while it waits, between attempts and when its worker is lost.
-  With `Refuse` it has the lock from the moment it is stored. An operation holds it until it has answered.
+**By default `Exclusive` holds the lock throughout `WaitForAsync` and `TryWaitForAsync`, even for days.**
+To let another upload validate while a user chooses rows, call `.ReleaseLockWhileWaiting("selection")`.
+Only an actual wait for that input releases the key. An answer already present at the wait keeps it.
+The job waits in the queue until it can acquire the same key again, even with `Refuse`.
+Recheck the record after the wait because another job may have changed it.
+
+- With `Refuse` a job takes the lock when it is stored. A queued job takes it on its first claim. Delays, polls,
+  retries and worker loss keep it. An operation holds it until it has answered.
+- A matching `OnEnded` inherits the key in the transaction that finishes the job. Queued work and operations must wait
+  or accept a `busy` conflict, including between cleanup attempts. Success, permanent failure, exhaustion of attempts or
+  cancellation of the cleanup job releases the key. A failed cleanup may leave business changes for staff to resolve.
+  A job cancelled without the key queues its cleanup behind the current holder. A notice alone needs no key.
+- Choose `.ReleaseLockBeforeEndHandler()` only for handlers that can safely overlap other work.
+  During a rolling upgrade the stricter registration wins. An older instance that announces end work without
+  its lock policy can keep the key even for a notice. Older workers also keep keys during input waits.
+  Complete the upgrade before relying on either opt-out. Cleanup already queued before the schema change keeps
+  its old behavior.
 - A job whose type [is switched off](guides/operations.md#switch-an-operation-or-job-off) holds no lock while it waits.
 - When the process of an operation dies, its lock ends 15 seconds after its time limit.
 - The key is a text of at most 200 characters or a GUID. A null or empty text needs no lock. Portaqor stores only a hash.
@@ -1092,6 +1109,9 @@ PostgreSQL holds the lock, so it counts for all instances. `WhenBusy` says what 
   must still exist. A changed registration or input conversion cannot redirect the job to another row.
 
 ### Waiting for input
+
+**A job with `Exclusive` keeps its key while waiting for input.** For long user decisions,
+[release it for selected waits](#work-that-must-not-overlap) only when other work can safely proceed.
 
 This example adds a `case.close` job. It assumes your table has an `smp_closereason` column.
 The [sample job](guides/jobs.md) uses `case.checklist`.

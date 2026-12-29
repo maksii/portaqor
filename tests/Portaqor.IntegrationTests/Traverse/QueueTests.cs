@@ -269,7 +269,7 @@ public sealed class QueueTests(PostgresFixture postgres)
             workers[$"end as {final}"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Finish, [DbValue.Of(id), DbValue.Of(final), DbValue.Json(null), DbValue.Of((string?)null), DbValue.Json(null), DbValue.Of(1), DbValue.Json(null)]);
         workers["fail"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Failed, [DbValue.Of(id), DbValue.Of("failed"), DbValue.Json(null), DbValue.Of(TimeSpan.Zero), DbValue.Of(1)]);
         workers["give back"] = (work, id) => work.Add(WorkPhase.Write, JobSql.GiveBack, [DbValue.Of(id), DbValue.Of(TimeSpan.Zero), DbValue.Of("test"), DbValue.Of(1)]);
-        workers["wait"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Wait, [DbValue.Of(id), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1), DbValue.Of(false)]);
+        workers["wait"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Wait, [DbValue.Of(id), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1), DbValue.Of(false), DbValue.Of(false)]);
         workers["delay"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Delay, [DbValue.Of(id), DbValue.Of("#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1)]);
 
         var moves = new List<string>();

@@ -581,6 +581,44 @@ public sealed class EngineDoubleTests
         Assert.Equal((ErrorCode.Conflict, "busy"), (refusal.Code, refusal.Reason));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_lock_can_be_released_for_selected_inputs_and_kept_by_cleanup(bool releaseBeforeEnd)
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            RegisterOrders(p);
+            var job = p.Job<CopyOrder, Copied>("upload").WithoutRecord("test").Allow(Rule.SignedIn())
+                .Exclusive("order", input => input.OrderId, WhenBusy.Queue).Input<Approval>("select").Input<Approval>("go")
+                .ReleaseLockWhileWaiting("select").OnEnded((context, _, _) => context.Attempt == 1 ? throw new IOException("Retry.") : Task.CompletedTask);
+            if (releaseBeforeEnd) job.ReleaseLockBeforeEndHandler();
+            job.Handle(async (context, _, token) =>
+            {
+                await context.WaitForAsync<Approval>("select", TimeSpan.FromHours(20), token);
+                return new Copied((await context.WaitForAsync<Approval>("go", TimeSpan.FromHours(1), token)).Value.Text);
+            });
+        });
+        var order = new CopyOrder(Guid.NewGuid());
+        var upload = engine.StartJob("upload", order);
+        Assert.Equal(JobState.Waiting, await upload.RunAsync(Cancel));
+        var other = engine.StartJob("finish", order);
+        upload.Answer("select", new Approval("one"));
+        await Assert.ThrowsAsync<PortaqorTestException>(() => upload.RunAsync(Cancel));
+        other.Cancel();
+        Assert.Equal(JobState.Waiting, await upload.RunAsync(Cancel));
+        await BusyAsync(() => Task.FromResult(engine.StartJob("finish", order)));
+        upload.Answer("go", new Approval("yes"));
+        Assert.Equal(JobState.Succeeded, await upload.RunAsync(Cancel));
+        var print = engine.StartJob("print", order);
+        if (!releaseBeforeEnd) await Assert.ThrowsAsync<PortaqorTestException>(() => print.RunAsync(Cancel));
+        Assert.Equal(JobState.Queued, await upload.EndWork!.RunAsync(Cancel));
+        if (!releaseBeforeEnd) await Assert.ThrowsAsync<PortaqorTestException>(() => print.RunAsync(Cancel));
+        else Assert.Equal(JobState.Succeeded, await print.RunAsync(Cancel));
+        Assert.Equal(JobState.Succeeded, await upload.EndWork.RunAsync(Cancel));
+        if (!releaseBeforeEnd) Assert.Equal(JobState.Succeeded, await print.RunAsync(Cancel));
+    }
+
     [Fact]
     public async Task A_lock_refuses_or_queues_other_work_until_its_job_has_ended()
     {

@@ -171,6 +171,14 @@ internal sealed class JobDefinition : CallDefinition
     /// <summary>From <c>NotifyStarter</c>.</summary>
     public JobNoticeOptions? Notice { get; init; }
 
+    public string[]? UnlockedWaits { get; init; }
+
+    public bool UnlockBeforeEnd { get; init; }
+
+    public bool ReleasesLockFor(string input) => UnlockedWaits is { } names && (names.Length == 0 || names.Contains(input, StringComparer.Ordinal));
+
+    public bool LocksCleanup(JobEnd outcome) => !UnlockBeforeEnd && HandlerFor(outcome) is not null;
+
     public JobEnd[]? EndOutcomes { get; init; }
 
     public RetrySchedule? Retry { get; init; }

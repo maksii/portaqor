@@ -576,7 +576,7 @@ internal sealed partial class JobAttempt : IDisposable
         if (end is not AttemptEnd.Waits)
         {
             // Another job can wait for the lock of this one.
-            if (_type.Definition?.Exclusive is not null) work.Ring(Hints.Job);
+            if (_type.Definition?.Exclusive is not null || _type.Kind == CallKind.Ended) work.Ring(Hints.Job);
             work.Ring(Hints.Event);
             work.VerifyWith((connection, token) => OwnedJob.IsReleasedAsync(connection, Lease, token));
         }

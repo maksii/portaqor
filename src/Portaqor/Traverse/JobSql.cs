@@ -158,12 +158,12 @@ internal static class JobSql
     /// $1 job, $2 input name, $3 wait, $4 time allowed, $5 duration in ms, $6 whether the job goes on without an answer at the deadline. Then
     /// <c>wait_continue_at</c> has the time, because an instance of an older version fails every job whose <c>wait_deadline</c> has passed. Releases the job only when there is still no input. The page that sends one locks
     /// the same row first, so no wake-up is lost. Without its file the job could not go on, so it waits no longer than the file is kept. A job whose
-    /// cancellation was requested does not wait: it ends here. Returns the job when it was released.
+    /// cancellation was requested does not wait: it ends here. $7 frees the exclusive key only for an actual input wait. Returns the job when it was released.
     /// </summary>
     public const string Wait = WaitStart + WaitEnd;
 
-    /// <summary>As <see cref="Wait"/>, with $7 percent, $8 step, $9 data. Only release of the attempt flushes progress.</summary>
-    public const string WaitWithProgress = WaitStart + "percent = $7, step = $8, progress = $9,\n" + WaitEnd;
+    /// <summary>As <see cref="Wait"/>, with $8 percent, $9 step, $10 data. Only release of the attempt flushes progress.</summary>
+    public const string WaitWithProgress = WaitStart + "percent = $8, step = $9, progress = $10,\n" + WaitEnd;
 
     private const string WaitStart = "WITH j AS (\n    UPDATE portaqor.job SET\n";
 
@@ -180,6 +180,8 @@ internal static class JobSql
              WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $3)
          RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
                    state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt, wait_name
+        ), unlocked AS (
+            DELETE FROM portaqor.exclusive_lock WHERE $7::boolean AND job_id = (SELECT id FROM j WHERE state = 'waiting')
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
             SELECT id, state, attempt, $5, CASE WHEN wait_name IS NOT NULL THEN jsonb_build_object('input', wait_name) END FROM j

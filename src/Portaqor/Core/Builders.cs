@@ -260,8 +260,8 @@ public abstract class CallBuilder<TSelf, TInput> : RuleBuilder<TSelf> where TSel
 
     /// <summary>
     /// Works alone: of all operations and jobs with the same <paramref name="name"/> only one at a time has a key, over all instances and all sites of the
-    /// environment. <c>.Exclusive("order", input => input.OrderId)</c> on each of them keeps them apart. A job keeps the key until it has ended, also
-    /// while it waits or tries again. Refused work gets <see cref="ErrorCode.Conflict"/> with the reason <c>busy</c>.
+    /// environment. <c>.Exclusive("order", input => input.OrderId)</c> on each of them keeps them apart. By default a job keeps the key through
+    /// input waits, retries and cleanup with <c>OnEnded</c>. See <c>ReleaseLockWhileWaiting</c> and <c>ReleaseLockBeforeEndHandler</c>. Refused work gets <see cref="ErrorCode.Conflict"/> with the reason <c>busy</c>.
     /// </summary>
     /// <param name="name">What the key belongs to, such as <c>order</c>.</param>
     /// <param name="key">
@@ -523,6 +523,28 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     public JobBuilder<TContext, TInput, TResult> Progress<TData>()
     {
         Draft.Once(nameof(Progress)).Progress = typeof(TData);
+        return this;
+    }
+
+    /// <summary>
+    /// Give up the key of <c>Exclusive</c> during a wait for user input. The job must take it again before it resumes.
+    /// Use only when other work can safely change the same data while the job waits. Delays, polls and retries keep the key.
+    /// </summary>
+    /// <param name="inputs">Names registered by <c>Input</c>. No names means every input.</param>
+    public JobBuilder<TContext, TInput, TResult> ReleaseLockWhileWaiting(params string[] inputs)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        Draft.Once(nameof(ReleaseLockWhileWaiting)).UnlockedWaits = [.. inputs];
+        return this;
+    }
+
+    /// <summary>
+    /// Release the key of <c>Exclusive</c> when this job ends, before <c>OnEnded</c> runs. Use only if the handler can overlap later work.
+    /// By default the handler keeps the key until it ends, including between its attempts.
+    /// </summary>
+    public JobBuilder<TContext, TInput, TResult> ReleaseLockBeforeEndHandler()
+    {
+        Draft.Once(nameof(ReleaseLockBeforeEndHandler)).UnlockBeforeEnd = true;
         return this;
     }
 

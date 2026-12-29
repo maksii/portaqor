@@ -59,6 +59,114 @@ public sealed class ExclusiveTests(PostgresFixture postgres)
 
     private static Task<List<string>> LocksAsync(JobLab lab) => lab.ListAsync("SELECT environment, name, site, job_id FROM portaqor.exclusive_lock ORDER BY job_id");
 
+    [Theory]
+    [InlineData(WhenBusy.Queue, false)]
+    [InlineData(WhenBusy.Refuse, true)]
+    public async Task Two_jobs_can_wait_for_selection_but_only_one_imports_at_a_time(WhenBusy whenBusy, bool optional)
+    {
+        var uploads = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("upload").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Input<Note>("selection").Input<Note>("review").Exclusive("order", _ => "A100", whenBusy).ReleaseLockWhileWaiting("selection")
+            .Handle(async (context, input, token) =>
+            {
+                await context.StepAsync("validate", (_, _) => Task.FromResult(Interlocked.Increment(ref uploads)), token);
+                await context.ReportAsync(new JobProgress(30), token);
+                if (optional) await context.TryWaitForAsync<Note>("selection", TimeSpan.FromHours(20), token);
+                else await context.WaitForAsync<Note>("selection", TimeSpan.FromHours(20), token);
+                if (input.Text == "first") await context.WaitForAsync<Note>("review", TimeSpan.FromHours(1), token);
+                return await RunAsync(context, input, token);
+            }));
+        var first = await lab.StartAsync();
+        var second = await lab.StartAsync();
+        var a = await first.Call(Ada).Jobs.StartAsync("upload", new Note("first"), JobLab.Token);
+        await lab.WaitForAsync(a, "waiting");
+        Assert.Empty(await LocksAsync(lab));
+        var b = await second.Call(Ada).Jobs.StartAsync("upload", new Note("second"), JobLab.Token);
+        await lab.WaitForAsync(b, "waiting");
+        Assert.Equal(2, uploads);
+        Assert.Empty(await LocksAsync(lab));
+        await first.Call(Ada).Jobs.SendInputAsync(a, "selection", new Note("one"), JobLab.Token);
+        await Eventually.PassesAsync(async () => Assert.Equal(["review"], await lab.ListAsync("SELECT wait_name FROM portaqor.job WHERE id = $1", a)));
+        Assert.Equal([$"main order customers {a}"], await LocksAsync(lab));
+        if (optional) await lab.ExecuteAsync("UPDATE portaqor.job SET wait_continue_at = now() - interval '1 minute' WHERE id = $1", b);
+        else await second.Call(Ada).Jobs.SendInputAsync(b, "selection", new Note("two"), JobLab.Token);
+        await lab.WaitForAsync(b, "queued");
+        await first.Call(Ada).Jobs.SendInputAsync(a, "review", new Note("yes"), JobLab.Token);
+        await lab.WaitForAsync(a, "running");
+        Assert.Equal("queued", await lab.StateAsync(b));
+        End("first");
+        await lab.WaitForAsync(a, "succeeded");
+        await lab.WaitForAsync(b, "running");
+        Assert.Equal([$"main order customers {b}"], await LocksAsync(lab));
+        End("second");
+        await lab.WaitForAsync(b, "succeeded");
+        Assert.Equal((2, 1), (uploads, _most));
+        Assert.Empty(await LocksAsync(lab));
+    }
+
+    [Fact]
+    public async Task Cancelling_a_released_wait_never_steals_the_lock_but_cleanup_still_requires_it()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Register(p);
+            p.Job<Note, Answer>("select").WithoutRecord("test").Allow(Rule.SignedIn()).Exclusive("order", _ => "A100")
+                .Input<Note>("go").ReleaseLockWhileWaiting().OnEnded((_, _, token) => EndOf("cleanup").Task.WaitAsync(token)).Handle(RunAsync);
+        });
+        // An older instance only announces that there is end work. It has no list of protected outcomes.
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'old', '1', '{Worker}', '{select}')");
+        var api = await lab.StartAsync();
+        var a = await api.Call(Ada).Jobs.StartAsync("select", new Note("A100 wait"), JobLab.Token);
+        await lab.WaitForAsync(a, "waiting");
+        var b = await api.Call(Ada).Jobs.StartAsync("finish", new Note("A100"), JobLab.Token);
+        await lab.WaitForAsync(b, "running");
+        await api.Call(Ada).Jobs.CancelAsync(a, JobLab.Token);
+        await lab.WaitForAsync(a, "cancelled");
+        var hook = await lab.ScalarAsync<Guid>("SELECT id FROM portaqor.job WHERE ends = $1", a);
+        Assert.Equal("queued", await lab.StateAsync(hook));
+        Assert.Equal([$"main order customers {b}"], await LocksAsync(lab));
+        End("A100");
+        await lab.WaitForAsync(hook, "running");
+        Assert.Equal([$"main order customers {hook}"], await LocksAsync(lab));
+        End("cleanup");
+        await lab.WaitForAsync(hook, "succeeded");
+        Assert.Empty(await LocksAsync(lab));
+    }
+
+    [Fact]
+    public async Task Lost_workers_and_a_cleanup_retry_keep_the_same_key()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Register(p);
+            p.Job<Note, Answer>("reserve").WithoutRecord("test").Allow(Rule.SignedIn()).Exclusive("order", _ => "A100")
+                .Attempts(1).EndAttempts(3).EndRetryDelays([TimeSpan.FromMinutes(5)])
+                .OnEnded((context, _, _) => context.Attempt == 2 ? throw new IOException("Retry.") : Task.CompletedTask).Handle(RunAsync);
+        });
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'old', '1', '{Worker}', '{reserve}')");
+        var api = lab.Add();
+        var id = await api.Call(Ada).Jobs.StartAsync("reserve", new Note("first"), JobLab.Token);
+        var next = await api.Call(Ada).Jobs.StartAsync("print", new Note("A100 quick"), JobLab.Token);
+        var hook = Guid.Empty;
+        foreach (var lost in new[] { "reserve", "ended:reserve" })
+        {
+            await lab.ExecuteAsync("UPDATE portaqor.job SET state = 'running', attempt = 1, worker_id = gen_random_uuid(), lease_until = now() - interval '1 minute' WHERE job_type = $1", lost);
+            await lab.ExecuteAsync(EngineSql.SweepLeases, false);
+            hook = await lab.ScalarAsync<Guid>("SELECT id FROM portaqor.job WHERE ends = $1", id);
+            Assert.Equal([$"main order customers {hook}"], await LocksAsync(lab));
+            await AssertBusyAsync(() => api.Call(Ada).Jobs.StartAsync("finish", new Note("A100"), JobLab.Token));
+        }
+
+        await lab.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(["queued 2"], await lab.ListAsync("SELECT state, failures FROM portaqor.job WHERE id = $1", hook)));
+        Assert.Equal("queued", await lab.StateAsync(next));
+        Assert.Equal([$"main order customers {hook}"], await LocksAsync(lab));
+        await lab.ExecuteAsync("UPDATE portaqor.job SET run_after = now() WHERE id = $1", hook);
+        await lab.WaitForAsync(hook, "succeeded");
+        await lab.WaitForAsync(next, "succeeded");
+        Assert.Empty(await LocksAsync(lab));
+    }
+
     [Fact]
     public async Task A_claim_does_not_look_up_the_same_locks_for_every_waiting_job()
     {

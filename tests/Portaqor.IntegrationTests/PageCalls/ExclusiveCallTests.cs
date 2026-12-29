@@ -64,6 +64,80 @@ public sealed class ExclusiveCallTests(PostgresFixture postgres)
 
     private static string OutcomeOf(PageAnswer answer) => answer.Status < 300 ? "done" : $"{answer.Outcome} {(answer.Json.TryGetProperty("reason", out var reason) ? reason.GetString() : null)}".Trim();
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cleanup_keeps_the_key_from_queued_jobs_and_operations_on_other_instances(bool fails)
+    {
+        await using var world = await PageWorld.StartAsync(postgres, p =>
+        {
+            Register(p);
+            p.Job<Input, None>("reserve").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages()
+                .Exclusive("order", input => input.Order, WhenBusy.Queue)
+                .OnEnded([JobEnd.Failed], async (_, _, token) =>
+                {
+                    EndOf("cleanup").TrySetResult();
+                    await EndOf("released").Task.WaitAsync(token);
+                    if (fails) throw new PermanentJobException("Could not undo.");
+                })
+                .Handle(async (_, _, token) =>
+                {
+                    EndOf("first").TrySetResult();
+                    await EndOf("fail first").Task.WaitAsync(token);
+                    throw new PermanentJobException("Undo this.");
+                });
+        }, instances: 2);
+        Assert.Equal(202, (await world.StartJobAsync(Ada, "reserve", new Input("A100"))).Status);
+        await EndOf("first").Task.WaitAsync(TimeSpan.FromSeconds(15), Token);
+        Assert.Equal(202, (await world.StartJobAsync(Ben, "print", new Input("A100", "second"), on: world.Second)).Status);
+        EndOf("fail first").SetResult();
+        await EndOf("cleanup").Task.WaitAsync(TimeSpan.FromSeconds(15), Token);
+        try
+        {
+            Assert.Equal(1L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.exclusive_lock l JOIN portaqor.job j ON j.id = l.job_id WHERE j.job_type = 'ended:reserve' AND j.lock_checked"));
+            Assert.Equal("409 conflict busy", OutcomeOf(await world.RunAsync(Ben, "save", new Input("A100"), on: world.Second)));
+            Assert.Equal(0, _runs);
+            Assert.Equal("queued", await world.QueryAsync<string>("SELECT state FROM portaqor.job WHERE job_type = 'print'"));
+        }
+        finally
+        {
+            EndOf("released").TrySetResult();
+            EndOf("second").TrySetResult();
+        }
+
+        await Eventually.PassesAsync(async () => Assert.Equal("succeeded", await world.QueryAsync<string>("SELECT state FROM portaqor.job WHERE job_type = 'print'")));
+        Assert.Equal(fails ? "failed" : "succeeded", await world.QueryAsync<string>("SELECT state FROM portaqor.job WHERE job_type = 'ended:reserve'"));
+        Assert.Equal(0L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.exclusive_lock"));
+        Assert.Equal(200, (await world.RunAsync(Ada, "save", new Input("A100"))).Status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cleanup_can_opt_out_and_a_notice_alone_takes_no_key(bool release)
+    {
+        await using var world = await PageWorld.StartAsync(postgres, p =>
+        {
+            Register(p);
+            var job = p.Job<Input, None>("report").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages()
+                .Exclusive("order", input => input.Order).NotifyStarter();
+            if (release) job.OnEnded((_, _, token) => EndOf("release").Task.WaitAsync(token)).ReleaseLockBeforeEndHandler();
+            else job.OnEnded([JobEnd.Failed], (_, _, _) => throw new InvalidOperationException("Only a failure."));
+            job.Handle((_, _, _) => Task.FromResult(None.Value));
+        });
+        try
+        {
+            Assert.Equal(202, (await world.StartJobAsync(Ada, "report", new Input("A100"))).Status);
+            await Eventually.PassesAsync(async () => Assert.Equal(1L, await world.QueryAsync<long>(
+                "SELECT count(*) FROM portaqor.job WHERE job_type = 'ended:report' AND lock_hash IS NULL AND attempt > 0")));
+            Assert.Equal(200, (await world.RunAsync(Ada, "save", new Input("A100"))).Status);
+        }
+        finally
+        {
+            EndOf("release").TrySetResult();
+        }
+    }
+
     [Fact]
     public async Task Of_two_job_types_and_an_operation_on_two_instances_one_runs()
     {

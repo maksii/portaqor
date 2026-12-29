@@ -651,6 +651,9 @@ public sealed class RegistrationTests
         Assert.Contains("EndRetryDelays", Problem(job => job.EndRetryDelays([TimeSpan.FromMinutes(1)])), StringComparison.Ordinal);
         Assert.Contains("OutageDelays", Problem(job => job.OutageDelays(Backoff.Every(TimeSpan.FromDays(2)))), StringComparison.Ordinal);
         Assert.Contains("OutageDelays", Problem(job => job.OutageDelays(Backoff.Every(TimeSpan.FromSeconds(1)), 1)), StringComparison.Ordinal);
+        Assert.Contains("ReleaseLockWhileWaiting", Problem(job => job.Input<None>("answer").ReleaseLockWhileWaiting()), StringComparison.Ordinal);
+        Assert.Contains("ReleaseLockWhileWaiting", Problem(job => job.Exclusive("order", _ => "key").Input<None>("answer").ReleaseLockWhileWaiting("unknown")), StringComparison.Ordinal);
+        Assert.Contains("ReleaseLockBeforeEndHandler", Problem(job => job.Exclusive("order", _ => "key").NotifyStarter().ReleaseLockBeforeEndHandler()), StringComparison.Ordinal);
         Assert.Contains("EndAttempts", Problem(job => job.NotifyStarter().EndAttempts(0)), StringComparison.Ordinal);
         Assert.Contains("EndLimits", Problem(job => job.NotifyStarter().EndLimits(TimeSpan.Zero)), StringComparison.Ordinal);
         Assert.Contains("NotifyStarter", Problem(job => job.NotifyStarter(new JobNoticeOptions { Outcomes = [] })), StringComparison.Ordinal);

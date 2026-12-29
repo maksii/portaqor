@@ -44,6 +44,21 @@ internal sealed record StoredJob
 
     public const string ForAccess = $"SELECT {AccessColumns} FROM portaqor.job {OfIds}";
 
+    /// <summary>
+    /// $2 environment, $3 site, $4 type and $5 key. A repeat start needs only the watch decision.
+    /// A null ID means there are unchecked jobs from older instances and no known match.
+    /// </summary>
+    public const string Single = $"""
+        SELECT {AccessColumns}
+          FROM (
+            SELECT id FROM portaqor.job WHERE environment = $2 AND site = $3 AND job_type = $4 AND single_key = $5 AND finished_at IS NULL
+            UNION ALL
+            SELECT NULL WHERE EXISTS (
+                SELECT 1 FROM portaqor.job WHERE environment = $2 AND site = $3 AND job_type = $4 AND finished_at IS NULL AND NOT single_checked)
+             ORDER BY id NULLS LAST LIMIT 1
+          ) found LEFT JOIN portaqor.job USING (id)
+        """;
+
     /// <summary>$5 type, $6 table and $7 ID of the record. Null does not limit the list.</summary>
     private const string Filter = "($5::text IS NULL OR job_type = $5) AND ($6::text IS NULL OR (record_table = $6 AND record_id = $7::uuid))";
 

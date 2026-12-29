@@ -340,6 +340,7 @@ public sealed class JobDouble
             if (input is null) _inputs.Add(new StoredInput("", "null"u8.ToArray(), null) { UsedBy = name });
             if (_cancelRequested) return;
             _wait = new Wait(input, name, _engine.Now + time, goesOn);
+            if (input is not null && LockKey is { } key && _definition.ReleasesLockFor(input)) _engine.Locks.Free(key, Id);
         }
     }
 
@@ -508,9 +509,17 @@ public sealed class JobDouble
         {
             if (HasEnded) return;
             (State, Code, Reason, _wait, HasFile) = (state, code, reason, null, false);
-            if (LockKey is { } key) _engine.Locks.Free(key, Id);
-            if (IsEndWork || !_definition.HasEndWork) return;
-            EndWork = new JobDouble(_engine, _definition, _input, Call, ends: this);
+            if (IsEndWork || !_definition.HasEndWork)
+            {
+                if (LockKey is { } held) _engine.Locks.Free(held, Id);
+                return;
+            }
+
+            var protect = LockKey is not null && _definition.LocksCleanup(Enum.Parse<JobEnd>(state.ToString()));
+            EndWork = new JobDouble(_engine, _definition, _input, Call, ends: this) { LockKey = protect ? LockKey : null };
+            // Transfer without a gap. If somebody else took it during a released wait, cleanup must queue behind that work.
+            if (EndWork.LockKey is { } key) _engine.Locks.TryTake(key, EndWork.Id, Id);
+            else if (LockKey is { } release) _engine.Locks.Free(release, Id);
         }
 
         _engine.Add(EndWork);

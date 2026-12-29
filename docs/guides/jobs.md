@@ -96,6 +96,41 @@ if (job.existing) progress.textContent = 'This export is already running.';
 await job.finished(state => { progress.textContent = state.step ?? state.state; });
 ```
 
+### Let other uploads run during a decision
+
+**By default `Exclusive` keeps the key throughout `WaitForAsync` and `TryWaitForAsync`.** One person taking
+a day to choose rows could block all other imports for the same language for a day. To let the next file reach
+validation, use `WhenBusy.Queue` and release the key for that decision. Each upload needs its own job, so give each
+one its own request key and leave out `OneAtATime`.
+
+```csharp
+p.Job<ImportFile, None>("report.import")
+    .WithoutRecord("Staged import")
+    .Allow(Rule.SignedIn())
+    .StartableByPages()
+    .Input<Selection>("selection")
+    .Exclusive("language", input => input.LanguageId, WhenBusy.Queue)
+    .ReleaseLockWhileWaiting("selection")
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.StepAsync("validate", (_, stop) => ValidateAsync(input.BatchId, stop), cancel);
+        var answer = await context.WaitForAsync<Selection>("selection", TimeSpan.FromHours(20), cancel);
+        await context.StepAsync("apply", (step, stop) => ApplyAsync(input.BatchId, answer.Value, step.IdempotencyKey, stop), cancel);
+        return None.Value;
+    });
+
+static Task ValidateAsync(Guid batchId, CancellationToken token) => Task.CompletedTask;
+static Task ApplyAsync(Guid batchId, Selection chosen, string key, CancellationToken token) => Task.CompletedTask;
+
+public sealed record ImportFile(Guid LanguageId, Guid BatchId);
+public sealed record Selection(int[] Rows);
+```
+
+The example assumes the file is staged already. With a temporary file, [release it](../contracts.md#release-the-file-of-a-job)
+after validation if the wait could outlast it. The job reacquires the key before resuming. Check for changes to
+the rows in `ApplyAsync` before writing. Call `.ReleaseLockWhileWaiting()` without names to release for every
+input. An immediate answer, delay, retry or poll keeps the lock.
+
 ## Schedule a job
 
 Queue a report at 08:00 on weekdays in Berlin. Use the scheduled time to choose the reporting date so a
@@ -307,6 +342,13 @@ counts as no answer yet. A cancellation ends the wait at once. The timeline grou
 `delayed` entry for that poll, with the number of pauses and the last wake-up time. Polls use no input rows.
 
 ## Clean up after the end
+
+An `Exclusive` job hands its key to a matching `OnEnded` in the same transaction. Another job or operation
+cannot start work on the key until cleanup ends. A retry or worker loss during cleanup keeps it. A permanent
+failure or the last failed attempt releases it, so arrange for staff to check failed cleanup. If the job ended
+during a released wait, cleanup must first acquire the key. A notice on its own does not keep it.
+Use `.ReleaseLockBeforeEndHandler()` only when cleanup can safely overlap later work.
+See [upgrade behavior and lock rules](../contracts.md#work-that-must-not-overlap).
 
 A job can end while none of its code runs: its worker is lost for good, somebody cancels it while it waits, its input comes too late, or the
 contact loses access. `OnEnded` runs after each of these ends, and after success.

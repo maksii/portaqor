@@ -6,8 +6,8 @@ using Portaqor.Storage;
 namespace Portaqor.Traverse;
 
 /// <summary>
-/// Locks from <c>Exclusive</c> for operations and new jobs. A queued job gets its lock with its claim, and every job loses it with its end: triggers in the
-/// database do both.
+/// Locks from <c>Exclusive</c> for operations and new jobs. A queued job gets its lock with its claim. At its end, a trigger hands the key to any
+/// protected cleanup or releases it.
 /// </summary>
 internal sealed class ExclusiveLocks(IDatabase database, WorkUnits units, SingleJobs singles, TimeProvider time)
 {
