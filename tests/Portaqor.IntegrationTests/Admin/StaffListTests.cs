@@ -121,6 +121,34 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_job_that_goes_on_without_an_answer_says_so()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var job = Guid.CreateVersion7();
+        await site.Source.ExecuteAsync(
+            """
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, state, wait_name, wait_deadline, wait_continue, reference)
+            VALUES ($1, 'main', 'customers', 'order', 1, 'visitor', 'waiting', 'approval', now() + interval '1 day', 'approval#2', 'WA1T-0N01')
+            """,
+            job);
+        await site.Source.ExecuteAsync(
+            "INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) VALUES ($1, 'approval', 'null', 'deadline', 'approval#1'), ($1, '', 'null', 'deadline', '#1')", job);
+        await site.Source.ExecuteAsync("INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail) VALUES ($1, 'delayed', 1, '{\"until\": \"2030-01-01T00:00:00Z\"}'), ($1, 'no_input', 2, '{\"input\": \"approval\"}')", job);
+        var browser = await site.SignInAsync(StaffSite.Vik);
+
+        var text = await TextAsync(browser, $"/admin/jobs/{job}");
+        Assert.Contains(", then goes on without it", text, StringComparison.Ordinal);
+        Assert.Contains(">Nobody before the deadline<", text, StringComparison.Ordinal);
+        Assert.Contains(">approval#1<", text, StringComparison.Ordinal);
+        // A delay is no input.
+        Assert.DoesNotContain(">#1<", text, StringComparison.Ordinal);
+        Assert.Contains(">Delayed<", text, StringComparison.Ordinal);
+        Assert.Contains(">No input<", text, StringComparison.Ordinal);
+        Assert.Contains("Waiting for approval until", await TextAsync(browser, "/admin/jobs?state=waiting"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_table_that_is_cut_says_so_and_keeps_the_newest()
     {
         await using var site = await StaffSite.StartAsync(postgres);

@@ -424,6 +424,7 @@ internal sealed partial class JobEngine(
                 else
                 {
                     await TryAsync("put back jobs of lost workers", token => SweepAsync(EngineSql.SweepLeases, [DbValue.Of(_isPaused)], Swept, token));
+                    await TryAsync("continue after waits", ContinueWaitsAsync);
                     await TryAsync("end waits", token => SweepAsync(EngineSql.SweepWaits, [DbValue.Of(_isPaused)], null, token));
                     if (lookedAt is null || _time.GetElapsedTime(lookedAt.Value) >= TimeSpan.FromMinutes(1))
                     {
@@ -450,6 +451,15 @@ internal sealed partial class JobEngine(
             counter?.Add(of.Count(), new TagList { { "environment", of.Key.Environment }, { "site", of.Key.Site } });
         services.EndedJobs.Write(ended);
         return ended.Count;
+    }
+
+    private async Task<int> ContinueWaitsAsync(CancellationToken cancellationToken)
+    {
+        var continued = await services.Database.QueryAsync(EngineSql.ContinueWaits, [DbValue.Of(_isPaused)], reader => reader.GetGuid(0), cancellationToken);
+        if (continued.Count == 0) return 0;
+        signal.Ring(Hints.Job);
+        signal.Ring(Hints.Event);
+        return continued.Count;
     }
 
     /// <summary>During an upgrade such jobs are normal for a short time. Later somebody has to start the version that knows them.</summary>

@@ -21,6 +21,8 @@
 - Run [one job at a time](docs/guides/jobs.md#run-one-job-at-a-time) for each record or other key with
   `.OneAtATime(input => input.OrderId)`, on all instances and for every way a job starts. A second start gets the running job when its
   caller may watch it, and `job.existing` tells the page.
+- Let a job [go on without an answer](docs/contracts.md#waiting-for-input) with `TryWaitForAsync`, which returns null at the
+  deadline, or continue later with `DelayAsync`. Neither holds a worker or repeats finished steps.
 - Test access evaluators and row mappings [without a host](docs/contracts.md#test-an-evaluator).
   `AccessAnswer` shows its `Kind`, `RecordIds` and `Reason`, and `Row.Create` builds a row. Tests can also create
   a `PortalIdentity` and read the recipients of a `LiveAudience`.
@@ -76,6 +78,7 @@
 - Staff changes need an answer of Dataverse at that moment. While Dataverse is down nobody can change anything.
 - Update every host before you register a scope with `announceChanges`. Older browser clients ignore the new event.
 - Update every host before you rely on `OneAtATime`. Jobs that an older host stores are not limited.
+- Update every host before a job uses `TryWaitForAsync`. An older host ends such a job as failed when its deadline passes.
 - The core of the browser client grew to just under 16 KiB gzipped. It was under 15 KiB.
 
 ## [1.1.1]

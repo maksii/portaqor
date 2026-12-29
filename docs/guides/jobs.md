@@ -215,6 +215,8 @@ See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays 
 | You need | Use |
 | --- | --- |
 | An approval or another answer | [`context.WaitForAsync`](../contracts.md#waiting-for-input), outside steps. The page calls `job.sendInput` |
+| To go on when nobody answers | [`context.TryWaitForAsync`](../contracts.md#waiting-for-input), which returns null after the deadline |
+| To look again later | [`context.DelayAsync`](../contracts.md#waiting-for-input), without holding a worker |
 | An uploaded file | `AcceptsFile`, see [Files](files.md#files-for-jobs) |
 | No second job for the same record | [`OneAtATime`](#run-one-job-at-a-time) |
 | Let another user watch, cancel or answer | `Watch`, `Cancel` and `Input` with a rule |

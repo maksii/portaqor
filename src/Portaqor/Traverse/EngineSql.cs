@@ -282,11 +282,37 @@ internal static class EngineSql
         SELECT {EndedJob.Columns} FROM j WHERE state <> 'queued'
         """;
 
-    /// <summary>Jobs whose input did not come in time. $1 paused. Returns them.</summary>
+    /// <summary>
+    /// Jobs that go on without the input that did not come in time. $1 paused. Returns them. The stored answer "nobody" makes every later attempt take
+    /// the same way. A job keeps its place at the front of the queue, as with an input.
+    /// </summary>
+    public const string ContinueWaits = $"""
+        WITH late AS (
+            SELECT id, wait_name AS waited, wait_continue AS wait FROM portaqor.job
+             WHERE state = 'waiting' AND wait_deadline < statement_timestamp() AND wait_continue IS NOT NULL AND (NOT $1::boolean OR released)
+             ORDER BY wait_deadline LIMIT 200
+               FOR NO KEY UPDATE SKIP LOCKED
+        ), j AS (
+            UPDATE portaqor.job t
+               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, revision = revision + 1
+              FROM late
+             WHERE t.id = late.id
+         RETURNING t.id, environment, site, contact_id, state, percent, step, progress, revision, attempt, waited, wait
+        ), nobody AS (
+            INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT id, waited, 'null', 'deadline', wait FROM j
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail) SELECT id, 'no_input', attempt, jsonb_build_object('input', waited) FROM j
+        ), told AS (
+            {JobSql.Event}
+        )
+        SELECT id FROM j
+        """;
+
+    /// <summary>Jobs that fail because their input did not come in time. $1 paused. Returns them.</summary>
     public const string SweepWaits = $"""
         WITH late AS (
             SELECT id FROM portaqor.job
-             WHERE state = 'waiting' AND wait_deadline < statement_timestamp() AND (NOT $1::boolean OR released)
+             WHERE state = 'waiting' AND wait_deadline < statement_timestamp() AND wait_continue IS NULL AND (NOT $1::boolean OR released)
              ORDER BY wait_deadline LIMIT 200
                FOR NO KEY UPDATE SKIP LOCKED
         ), j AS (

@@ -235,6 +235,37 @@ public class JobContext : WorkContext
         string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => Call.Run.WaitForAsync<TValue>(input, deadline, cancellationToken);
 
     /// <summary>
+    /// As <see cref="WaitForAsync"/>, but the job goes on after the deadline: the handler starts again from the top, and this returns null. It
+    /// stays null in every later attempt.
+    /// </summary>
+    /// <remarks>
+    /// Input that comes after the deadline is kept for the next wait for the same name, so a loop can send a reminder and wait again.
+    /// </remarks>
+    /// <param name="input">Name of the input.</param>
+    /// <param name="deadline">
+    /// Time from the first wait. A job with a file cannot wait longer than the file is kept, 24 hours by default.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    /// <returns>The input, or null when none came in time.</returns>
+    public virtual Task<JobInput<TValue>?> TryWaitForAsync<TValue>(
+        string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class => Call.Run.TryWaitForAsync<TValue>(input, deadline, cancellationToken);
+
+    /// <summary>
+    /// Goes on later. The worker is released, so nothing after this line runs now: the job is queued, and the handler starts again from the top
+    /// when the time is over. Work before it belongs in steps.
+    /// </summary>
+    /// <remarks>
+    /// Delays are told apart by their order, so call them in the same order in every attempt. Portaqor stops the handler with an exception.
+    /// Code that catches it changes nothing, because its result is ignored.
+    /// </remarks>
+    /// <param name="delay">
+    /// Time from the first attempt that comes here. The job continues when a worker is free then. A job with a file cannot wait longer than the
+    /// file is kept, 24 hours by default.
+    /// </param>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    public virtual Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => Call.Run.DelayAsync(delay, cancellationToken);
+
+    /// <summary>
     /// Ends the job as <c>partly_succeeded</c> when the handler returns. The page sees the failures beside the result. An empty
     /// list changes nothing.
     /// </summary>

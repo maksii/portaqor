@@ -134,6 +134,9 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         await SampleRows.InsertAsync(test, "main", anna, "marker-\"anna\"-main");
         await SampleRows.InsertAsync(test, "other", anna, "marker-anna-other");
         await SampleRows.InsertAsync(test, "main", boris, "marker-boris-main");
+        // A wait that ended without an answer has no data of anybody.
+        await test.ExecuteAsync(
+            "INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT job_id, 'approval', 'null', 'deadline', 'approval#9' FROM portaqor.job_input");
         await using var output = new StringWriter();
 
         await Create(test).ExportAsync("main", anna, output, Token);

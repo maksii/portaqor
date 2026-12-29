@@ -77,7 +77,7 @@ slots on Overview. A deferral delays the next attempt without consuming a failur
 
 | Symptom | Cause | What to do |
 | --- | --- | --- |
-| Future next attempt | A delay or retry is pending | Check the timeline and wait until the indicated time |
+| Future next attempt | A `DelayAsync` or retry is pending | Check the timeline and wait until the indicated time |
 | Expired worker lease | The worker has not renewed it | Check Instances and refresh the job to see whether a worker took over |
 | `waiting` | The job needs input | Check the input name and deadline. Send the answer from the application |
 | Long `queued` | Workers are busy or a [limit](../contracts.md#workers-live-updates-and-files) was reached | Check `Workers:Roles` and worker capacity |

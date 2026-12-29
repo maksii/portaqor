@@ -65,7 +65,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ("Attempts", Html.Of($"{job.Number("attempt")!.Value}")),
                 ("Failures", Html.Of($"{job.Number("failures")!.Value} of {job.Number("max_failures")!.Value}")),
                 ("Error", job.Text("error_code") is null ? null : Parts.Code(job.Text("error_code"))),
-                ("Waits for", job.Text("wait_name") is null ? null : Html.Of($"{job.Text("wait_name")}, until {Parts.Time(job.Time("wait_deadline"))}")),
+                ("Waits for", job.Text("wait_name") is null ? null : Html.Of($"{job.Text("wait_name")}, until {Parts.Time(job.Time("wait_deadline"))}{(job.Text("wait_continue") is null ? "" : ", then goes on without it")}")),
                 ("Cancellation requested by", job.Text("cancel_requested_by") is not { } by ? null : Html.Of($"{Parts.By(by)}, {Parts.Time(job.Time("cancel_requested_at"))}")),
                 ("Runs on", running ? Html.Of($"""{job.Text("worker_name")} <span class="code id">{job.Id("worker_id")!.Value}</span>""") : null),
                 ("Worker lease until", running ? Parts.Time(job.Time("lease_until")) : null),
@@ -111,7 +111,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 {Parts.Table("What people and systems sent to this job", inputs, "",
                     new("Input", row => Parts.Text(row.Text("name"))),
                     new("Received", row => Parts.Time(row.Time("received_at"))),
-                    new("From", row => Parts.Originator(row, "/admin/jobs")),
+                    new("From", row => row.Text("originator_kind") == "deadline" ? Html.Of($"Nobody before the deadline") : Parts.Originator(row, "/admin/jobs")),
                     new("Used for", row => Parts.Text(row.Text("used_by"))),
                     new("Content", row => Parts.Hidden(row.Number("value_bytes")) ?? Parts.None))}
                 </section>

@@ -144,7 +144,7 @@ internal sealed class AdminQueries(IDatabase database)
         [
             new("""
                 SELECT id, environment, site, job_type, job_version, state, originator_kind, contact_id, originator_name, is_public, released,
-                       attempt, worker_id, lease_until, failures, max_failures, deferrals, percent, step, wait_name, wait_deadline, revision,
+                       attempt, worker_id, lease_until, failures, max_failures, deferrals, percent, step, wait_name, wait_deadline, wait_continue, revision,
                        (SELECT name FROM portaqor.instance WHERE id = j.worker_id) AS worker_name, now() AS observed_at,
                        resubmitted_from, resubmitted_as, (context->>'publicStart')::boolean AS public_start,
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_from) AS source_kept,
@@ -168,9 +168,10 @@ internal sealed class AdminQueries(IDatabase database)
                 """) { Parameters = { Id(id) } },
             new("""
                 SELECT * FROM (
-                    SELECT seq, name, originator_kind, contact_id, originator_name, received_at, used_by, octet_length(value::text) AS value_bytes,
-                           (SELECT count(*) FROM portaqor.job_input WHERE job_id = $1) AS total
-                      FROM portaqor.job_input WHERE job_id = $1 ORDER BY seq DESC LIMIT 1000) i
+                    SELECT seq, name, originator_kind, contact_id, originator_name, received_at, used_by,
+                           CASE WHEN originator_kind <> 'deadline' THEN octet_length(value::text) END AS value_bytes,
+                           (SELECT count(*) FROM portaqor.job_input WHERE job_id = $1 AND name <> '') AS total
+                      FROM portaqor.job_input WHERE job_id = $1 AND name <> '' ORDER BY seq DESC LIMIT 1000) i
                  ORDER BY seq
                 """) { Parameters = { Id(id) } },
             new("""

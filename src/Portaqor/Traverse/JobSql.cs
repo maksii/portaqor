@@ -138,14 +138,14 @@ internal static class JobSql
         """;
 
     /// <summary>
-    /// $1 job, $2 input name, $3 wait, $4 time allowed, $5 duration in ms. Releases the job only when there is still no input. The page that sends one locks
+    /// $1 job, $2 input name, $3 wait, $4 time allowed, $5 duration in ms, $6 whether the job goes on without an answer at the deadline. Releases the job only when there is still no input. The page that sends one locks
     /// the same row first, so no wake-up is lost. Without its file the job could not go on, so it waits no longer than the file is kept. A job whose
     /// cancellation was requested does not wait: it ends here. Returns the job when it was released.
     /// </summary>
     public const string Wait = WaitStart + WaitEnd;
 
-    /// <summary>As <see cref="Wait"/>, with $6 percent, $7 step, $8 data. Only release of the attempt flushes progress.</summary>
-    public const string WaitWithProgress = WaitStart + "percent = $6, step = $7, progress = $8,\n" + WaitEnd;
+    /// <summary>As <see cref="Wait"/>, with $7 percent, $8 step, $9 data. Only release of the attempt flushes progress.</summary>
+    public const string WaitWithProgress = WaitStart + "percent = $7, step = $8, progress = $9,\n" + WaitEnd;
 
     private const string WaitStart = "WITH j AS (\n    UPDATE portaqor.job SET\n";
 
@@ -155,6 +155,7 @@ internal static class JobSql
                    wait_name = CASE WHEN cancel_requested_at IS NULL THEN $2 END,
                    wait_deadline = CASE WHEN cancel_requested_at IS NULL
                        THEN LEAST(clock_timestamp() + $4, (SELECT f.delete_after FROM portaqor.temporary_file f WHERE f.id = file_id)) END,
+                   wait_continue = CASE WHEN cancel_requested_at IS NULL AND $6 THEN $3 END,
                    lease_until = NULL, revision = revision + 1
              WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $3)
          RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
@@ -174,13 +175,48 @@ internal static class JobSql
         SELECT {EndedJob.Columns} FROM j
         """;
 
+    /// <summary>
+    /// $1 job, $2 wait, such as <c>#2</c> for the second delay, $3 time, $4 duration in ms. Releases the job unless this delay was stored before: a worker
+    /// can only have claimed it again after <c>run_after</c>. The queue does the rest, so nothing has to end the delay. As <see cref="Wait"/> for files
+    /// and a requested cancellation.
+    /// </summary>
+    public const string Delay = WaitStart + DelayEnd;
+
+    /// <summary>As <see cref="Delay"/>, with $5 percent, $6 step, $7 data.</summary>
+    public const string DelayWithProgress = WaitStart + "percent = $5, step = $6, progress = $7,\n" + DelayEnd;
+
+    private const string DelayEnd = $"""
+                   state = CASE WHEN cancel_requested_at IS NULL THEN 'queued' ELSE 'cancelled' END,
+                   finished_at = CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE clock_timestamp() END,
+                   run_after = LEAST(clock_timestamp() + $3, (SELECT f.delete_after FROM portaqor.temporary_file f WHERE f.id = file_id)),
+                   lease_until = NULL, revision = revision + 1
+             WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $2)
+         RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
+                   state, percent, step, progress, revision, attempt, run_after
+        ), passed AS (
+            INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT id, '', 'null', 'deadline', $2 FROM j
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
+            SELECT id, CASE state WHEN 'queued' THEN 'delayed' ELSE state END, attempt, $4,
+                   CASE state WHEN 'queued' THEN jsonb_build_object('until', run_after) END FROM j
+        ), file AS (
+            UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE job_id = (SELECT id FROM j WHERE state = 'cancelled')
+        ), told AS (
+            {Event}
+        )
+        SELECT {EndedJob.Columns} FROM j
+        """;
+
     /// <summary>$1 job. It must not have ended. The guard takes the lock too, so the statement after it sees the newest state.</summary>
     public const string UnfinishedGuard =
         "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND finished_at IS NULL FOR NO KEY UPDATE), 'PQ004')";
 
-    /// <summary>$1 job. After taking the row lock, check the deadline even if the worker has not swept expired waits yet.</summary>
+    /// <summary>
+    /// $1 job. After taking the row lock, check the deadline even if the worker has not swept expired waits yet. A job that goes on after the deadline
+    /// keeps a late input for its next wait.
+    /// </summary>
     public const string InputLimit = """
-        SELECT portaqor.require(wait_deadline IS NULL OR wait_deadline >= clock_timestamp(), 'PQ004'),
+        SELECT portaqor.require(wait_deadline IS NULL OR wait_continue IS NOT NULL OR wait_deadline >= clock_timestamp(), 'PQ004'),
                portaqor.require((SELECT count(*) < 100 FROM portaqor.job_input WHERE job_id = $1 AND used_by IS NULL), 'PQ002')
           FROM portaqor.job WHERE id = $1
         """;
@@ -194,12 +230,12 @@ internal static class JobSql
         ON CONFLICT (id) DO NOTHING
         """;
 
-    /// <summary>$1 job, $2 input name. Changes nothing when the job does not wait for it yet.</summary>
+    /// <summary>$1 job, $2 input name. Changes nothing when the job does not wait for it yet, or goes on without it because the deadline has passed.</summary>
     public const string InputWake = $"""
         WITH j AS (
             UPDATE portaqor.job
                SET state = 'queued', wait_name = NULL, wait_deadline = NULL, revision = revision + 1
-             WHERE id = $1 AND state = 'waiting' AND wait_name = $2
+             WHERE id = $1 AND state = 'waiting' AND wait_name = $2 AND (wait_continue IS NULL OR wait_deadline >= clock_timestamp())
          RETURNING id, environment, site, contact_id, state, percent, step, progress, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt) SELECT id, 'input', attempt FROM j

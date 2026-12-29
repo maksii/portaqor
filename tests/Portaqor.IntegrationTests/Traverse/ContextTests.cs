@@ -158,7 +158,7 @@ public sealed class ContextTests(PostgresFixture postgres)
         {
             await using var transaction = await connection.BeginTransactionAsync(JobLab.Token);
             await ExecuteAsync(connection, "SELECT 1 FROM portaqor.job WHERE id = $1 FOR NO KEY UPDATE", DbValue.Of(job));
-            await ExecuteAsync(connection, JobSql.Wait, DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1));
+            await ExecuteAsync(connection, JobSql.Wait, DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1), DbValue.Of(false));
             var sending = CommitAsync(null, work => JobControl.AddInput(work, job, "go", "{}"u8.ToArray(), from));
             await Task.Delay(300, JobLab.Token);
             Assert.False(sending.IsCompleted);
@@ -179,7 +179,7 @@ public sealed class ContextTests(PostgresFixture postgres)
             var waiting = CommitAsync(new JobLease(job, 1, worker), work =>
             {
                 work.Add(WorkPhase.Write, JobSql.WaitTake, [DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1")]);
-                work.Add(WorkPhase.Write, JobSql.Wait, [DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1)]);
+                work.Add(WorkPhase.Write, JobSql.Wait, [DbValue.Of(job), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1), DbValue.Of(false)]);
             });
             await Task.Delay(300, JobLab.Token);
             Assert.False(waiting.IsCompleted);

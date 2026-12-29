@@ -41,7 +41,7 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
 
     public ProgressReports Reports => _reports!;
 
-    /// <summary>Ends when the job waits for input. The attempt is then over, whatever the handler does.</summary>
+    /// <summary>Ends when the job waits. The attempt is then over, whatever the handler does.</summary>
     public Task Suspended => _suspended.Task;
 
     /// <summary>Waits already sent to PostgreSQL can still explain a missing lease.</summary>
@@ -110,30 +110,62 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         Reports.Report(progress);
     }
 
-    public async Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class
+    public async Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class =>
+        // Null only when an older version of the handler went on without an answer here.
+        await WaitForAsync<TValue>(input, deadline, goesOn: false, cancellationToken) ?? throw new PermanentJobException($"The deadline of the input '{input}' has passed.");
+
+    public Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class =>
+        WaitForAsync<TValue>(input, deadline, goesOn: true, cancellationToken);
+
+    private async Task<JobInput<TValue>?> WaitForAsync<TValue>(string input, TimeSpan deadline, bool goesOn, CancellationToken cancellationToken) where TValue : class
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(deadline, TimeSpan.Zero);
         if (Call.Definition is not JobDefinition definition || !definition.Inputs.TryGetValue(input, out var registered))
             throw new InvalidOperationException($"{Call.Name} registers no input '{input}'.");
         if (registered.Input.Type != typeof(TValue)) throw new InvalidOperationException($"The input '{input}' of {Call.Name} is registered as {registered.Input.Type.Name}.");
-        // The step would be forgotten, and everything in it would run again after the wait.
-        if (_inStep.Value) throw new InvalidOperationException("Wait for an input outside a step.");
-        if (definition.File is not null && deadline > services.Settings.Retention.TemporaryFiles)
-            throw new InvalidOperationException($"{Call.Name} has a file, which is kept for {services.Settings.Retention.TemporaryFiles}. It cannot wait for {deadline}.");
-        await Call.Gate.PassAsync(cancellationToken);
-        string wait;
-        lock (_lock) wait = $"{input}#{_waits[input] = _waits.GetValueOrDefault(input) + 1}";
+        var wait = await BeginWaitAsync(input, deadline, cancellationToken);
 
-        string? released = null;
-        (byte[] Value, Originator From)? received = null;
+        (byte[] Value, Originator? From)? received = null;
         var work = services.Units.Begin(Lease);
-        var progress = Reports.ForWait();
         work.Add(WorkPhase.Write, JobSql.WaitTake, [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait)]);
         work.Add(WorkPhase.Write, JobSql.WaitRead, [DbValue.Of(Lease.JobId), DbValue.Of(wait)], async (reader, token) =>
             received = await reader.ReadAsync(token) ? (reader.GetFieldValue<byte[]>(0), ReadSender((NpgsqlDataReader)reader)) : null);
+        await ReleaseAsync(
+            work, JobSql.Wait, JobSql.WaitWithProgress,
+            [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds), DbValue.Of(goesOn)]);
+
+        var (value, from) = received ?? throw new InvalidOperationException("PostgreSQL gave neither an input nor a wait.");
+        return from is null ? null : new JobInput<TValue>((TValue)registered.Input.ReadLenient(value, Call.Services), from);
+    }
+
+    public async Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(delay, TimeSpan.Zero);
+        // No input has an empty name.
+        var wait = await BeginWaitAsync("", delay, cancellationToken);
+        await ReleaseAsync(
+            services.Units.Begin(Lease), JobSql.Delay, JobSql.DelayWithProgress,
+            [DbValue.Of(Lease.JobId), DbValue.Of(wait), DbValue.Of(delay), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds)]);
+    }
+
+    /// <summary>Returns the name of the wait, such as <c>approval#2</c>. It is the same in every attempt.</summary>
+    private async Task<string> BeginWaitAsync(string input, TimeSpan time, CancellationToken cancellationToken)
+    {
+        // The step would be forgotten, and everything in it would run again after the wait.
+        if (_inStep.Value) throw new InvalidOperationException("Wait outside a step.");
+        if (Call.Definition is JobDefinition { File: not null } && time > services.Settings.Retention.TemporaryFiles)
+            throw new InvalidOperationException($"{Call.Name} has a file, which is kept for {services.Settings.Retention.TemporaryFiles}. It cannot wait for {time}.");
+        await Call.Gate.PassAsync(cancellationToken);
+        lock (_lock) return $"{input}#{_waits[input] = _waits.GetValueOrDefault(input) + 1}";
+    }
+
+    /// <summary>Adds the statement that releases the job, unless the wait is over, and stops the handler when it did.</summary>
+    private async Task ReleaseAsync(UnitOfWork work, string sql, string sqlWithProgress, NpgsqlParameter[] parameters)
+    {
+        string? released = null;
+        var progress = Reports.ForWait();
         work.Add(
-            WorkPhase.Write, progress.Length == 0 ? JobSql.Wait : JobSql.WaitWithProgress,
-            [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds), .. progress],
+            WorkPhase.Write, progress.Length == 0 ? sql : sqlWithProgress, [.. parameters, .. progress],
             async (reader, token) => released = await reader.ReadAsync(token) ? reader.GetString(1) : null);
         work.VerifyWith(async (connection, token) =>
         {
@@ -165,9 +197,6 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
                 }
             }
         }
-
-        var (value, from) = received ?? throw new InvalidOperationException("PostgreSQL gave neither an input nor a wait.");
-        return new JobInput<TValue>((TValue)registered.Input.ReadLenient(value, Call.Services), from);
     }
 
     private async Task<string?> ReadWaitAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
@@ -176,7 +205,7 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         await using var command = new NpgsqlCommand(
             """
             SELECT kind FROM portaqor.job_timeline
-             WHERE job_id = $1 AND attempt = $2 AND kind IN ('waiting', 'cancelled') AND duration_ms IS NOT NULL
+             WHERE job_id = $1 AND attempt = $2 AND kind IN ('waiting', 'delayed', 'cancelled') AND duration_ms IS NOT NULL
                AND EXISTS (SELECT 1 FROM portaqor.job_timeline
                             WHERE job_id = $1 AND attempt = $2 AND kind = 'started' AND detail->>'worker' = $3::uuid::text)
              ORDER BY seq LIMIT 1
@@ -194,9 +223,14 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
         lock (_lock) _failures.AddRange(failures);
     }
 
-    private static Originator ReadSender(NpgsqlDataReader reader) =>
+    /// <summary>Null when nobody sent anything before the deadline.</summary>
+    private static Originator? ReadSender(NpgsqlDataReader reader) => reader.GetString(1) switch
+    {
+        "deadline" => null,
         // The data of the contact who sent it was erased meanwhile. It was a contact, and nobody knows which one.
-        reader.GetString(1) == "erased" ? new Originator(OriginatorKind.Contact) : StoredJob.ReadOriginator(reader, 1);
+        "erased" => new Originator(OriginatorKind.Contact),
+        _ => StoredJob.ReadOriginator(reader, 1),
+    };
 
     private async Task<TValue> RunStepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken)
     {

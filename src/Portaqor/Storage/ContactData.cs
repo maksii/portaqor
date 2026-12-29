@@ -58,7 +58,7 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         ("jobInputs", """
             SELECT i.job_id, i.name, i.value, i.originator_kind, i.contact_id, i.received_at
               FROM portaqor.job_input i JOIN portaqor.job j ON j.id = i.job_id
-             WHERE j.environment = $1 AND (i.contact_id = $2 OR i.job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))))
+             WHERE j.environment = $1 AND i.originator_kind <> 'deadline' AND (i.contact_id = $2 OR i.job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))))
              ORDER BY i.job_id, i.seq
             """),
         ("jobTimeline", """

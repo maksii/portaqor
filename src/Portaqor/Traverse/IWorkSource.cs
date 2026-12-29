@@ -123,8 +123,14 @@ internal interface IJobRun
     /// </summary>
     Task<JobInput<TValue>> WaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class;
 
+    /// <summary>As <see cref="WaitForAsync"/>. Null when the deadline of this wait has passed.</summary>
+    Task<JobInput<TValue>?> TryWaitForAsync<TValue>(string input, TimeSpan deadline, CancellationToken cancellationToken) where TValue : class;
+
+    /// <summary>Returns when this delay is over. Otherwise it queues the job for later and throws as <see cref="WaitForAsync"/> does.</summary>
+    Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken);
+
     void PartlySucceeded(IReadOnlyCollection<ItemFailure> failures);
 }
 
 /// <summary>Ends the attempt because the job waits. Whatever the handler does afterwards is ignored.</summary>
-internal sealed class JobSuspendedException() : Exception("The job waits for input. Let this exception pass.");
+internal sealed class JobSuspendedException() : Exception("The job waits. Let this exception pass.");

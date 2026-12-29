@@ -269,7 +269,8 @@ public sealed class QueueTests(PostgresFixture postgres)
             workers[$"end as {final}"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Finish, [DbValue.Of(id), DbValue.Of(final), DbValue.Json(null), DbValue.Of((string?)null), DbValue.Json(null), DbValue.Of(1), DbValue.Json(null)]);
         workers["fail"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Failed, [DbValue.Of(id), DbValue.Of("failed"), DbValue.Json(null), DbValue.Of(TimeSpan.Zero), DbValue.Of(1)]);
         workers["give back"] = (work, id) => work.Add(WorkPhase.Write, JobSql.GiveBack, [DbValue.Of(id), DbValue.Of(TimeSpan.Zero), DbValue.Of("test"), DbValue.Of(1)]);
-        workers["wait"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Wait, [DbValue.Of(id), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1)]);
+        workers["wait"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Wait, [DbValue.Of(id), DbValue.Of("go"), DbValue.Of("go#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1), DbValue.Of(false)]);
+        workers["delay"] = (work, id) => work.Add(WorkPhase.Write, JobSql.Delay, [DbValue.Of(id), DbValue.Of("#1"), DbValue.Of(TimeSpan.FromMinutes(1)), DbValue.Of(1)]);
 
         var moves = new List<string>();
         foreach (var state in states)
@@ -283,7 +284,14 @@ public sealed class QueueTests(PostgresFixture postgres)
                 await lab.ExecuteAsync("UPDATE portaqor.job SET lease_until = now() - interval '1 second' WHERE id = $1 AND state = 'running'", id);
                 await lab.ExecuteAsync("UPDATE portaqor.job SET wait_deadline = now() - interval '1 second' WHERE id = $1 AND state = 'waiting'", id);
                 await instance.Database.QueryAsync(EngineSql.SweepLeases, [DbValue.Of(false)], reader => 0, JobLab.Token);
+                await instance.Database.QueryAsync(EngineSql.ContinueWaits, [DbValue.Of(false)], reader => 0, JobLab.Token);
                 await instance.Database.QueryAsync(EngineSql.SweepWaits, [DbValue.Of(false)], reader => 0, JobLab.Token);
+            });
+            await MoveAsync(state, "sweep without an answer", async id =>
+            {
+                await lab.ExecuteAsync("UPDATE portaqor.job SET wait_deadline = now() - interval '1 second', wait_continue = 'go#1' WHERE id = $1 AND state = 'waiting'", id);
+                await instance.Database.QueryAsync(EngineSql.SweepWaits, [DbValue.Of(false)], reader => 0, JobLab.Token);
+                await instance.Database.QueryAsync(EngineSql.ContinueWaits, [DbValue.Of(false)], reader => 0, JobLab.Token);
             });
         }
 
@@ -293,8 +301,8 @@ public sealed class QueueTests(PostgresFixture postgres)
                 "queued: cancel -> cancelled",
                 "running: answer -> running", "running: cancel -> running", "running: end as cancelled -> cancelled", "running: end as denied -> denied", "running: end as failed -> failed",
                 "running: end as partly_succeeded -> partly_succeeded", "running: end as succeeded -> succeeded", "running: fail -> queued", "running: give back -> queued", "running: sweep -> queued",
-                "running: wait -> waiting",
-                "waiting: answer -> queued", "waiting: cancel -> cancelled", "waiting: sweep -> failed",
+                "running: wait -> waiting", "running: delay -> queued",
+                "waiting: answer -> queued", "waiting: cancel -> cancelled", "waiting: sweep -> failed", "waiting: sweep without an answer -> queued",
                 "queued: answer -> queued", "failed: start again -> queued",
             ];
         Assert.Equal(documented.Order(), moves.Order());

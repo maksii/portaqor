@@ -853,7 +853,69 @@ public sealed record Approval(bool Accepted);
 Call `WaitForAsync` outside a step. If no answer is available, it ends the attempt and frees the worker.
 When the answer arrives, the handler starts from the top. The wait returns the answer in `Value` and the
 sender in `From`. Portaqor keeps early answers. Each wait consumes one answer, so a second wait for the
-same name requires a second answer. If the deadline passes, the job fails.
+same name requires a second answer. If the deadline passes, the job fails with `input_deadline`.
+
+To go on without an answer, use `TryWaitForAsync`. It returns null after the deadline. To do something again
+later, use `DelayAsync`. Both free the worker, and finished steps are not repeated.
+
+```csharp
+p.Message<ApprovalNeeded>("case.approval-needed");
+p.Job<RemindManager, None>("case.remind-manager")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .Input<Approval>("approval", Rule.All(Rule.Roles("Case manager"), Rule.Baseline()))
+    .StartableByPages()
+    .Handle(async (context, input, cancel) =>
+    {
+        for (var day = 1; day <= 3; day++)
+        {
+            await context.StepAsync($"remind {day}", (_, stop) => context.Live.SendAsync(
+                new LiveAudience(roles: ["Case manager"]), new ApprovalNeeded(input.CaseId), stop), cancel);
+            if (await context.TryWaitForAsync<Approval>("approval", TimeSpan.FromDays(1), cancel) is not null) return None.Value;
+        }
+
+        throw new PermanentJobException("No manager has answered.");
+    });
+
+// Asks another system every 10 minutes whether a report is ready, for a day at most.
+p.Job<None, None>("report.collect")
+    .WithoutRecord("One report for the whole site.")
+    .Allow(Rule.Systems())
+    .Handle(async (context, _, cancel) =>
+    {
+        for (var round = 1; round <= 144; round++)
+        {
+            if (await context.StepAsync($"look {round}", (_, stop) => IsReadyAsync(context, stop), cancel)) return None.Value;
+            await context.DelayAsync(TimeSpan.FromMinutes(10), cancel);
+        }
+
+        throw new PermanentJobException("The report did not become ready.");
+    });
+
+static async Task<bool> IsReadyAsync(JobContext context, CancellationToken cancel)
+{
+    using var answer = await context.Service("reports").GetAsync(new Uri("daily", UriKind.Relative), cancel);
+    return answer.IsSuccessStatusCode;
+}
+
+public sealed record RemindManager(Guid CaseId);
+public sealed record ApprovalNeeded(Guid CaseId);
+```
+
+| | `WaitForAsync` | `TryWaitForAsync` | `DelayAsync` |
+| --- | --- | --- | --- |
+| State meanwhile | `waiting` | `waiting` | `queued` |
+| An answer in time | Continues at once | Continues at once | Is kept for a later wait |
+| When the time is over | `failed` | Continues, and returns null in this and every later attempt | Continues |
+| An answer after the deadline | `conflict` | Is kept for the next wait for this name | |
+
+- A waiting or delayed job uses no worker and does not count as running. It still counts as an unfinished job of its contact.
+- The time runs from the first attempt that comes to the wait. Restarts and failed attempts do not extend it. The job can
+  continue some seconds later, or when a worker is free. Cancelling ends it at once.
+- Waits for the same name, and delays, are told apart by their order. Call them in the same order in every attempt,
+  and decide with values from steps.
+- Each round runs the handler from the top and adds to the timeline. For something that repeats all the time use a [schedule](#schedules).
+- A job with a file cannot wait longer than the file is kept.
 
 ### How an attempt ends
 
@@ -875,8 +937,8 @@ a new name when its result changes.
 | State | Next |
 | --- | --- |
 | `queued` | `running`, `cancelled` |
-| `running` | `waiting`, `queued` for another attempt, or a final state |
-| `waiting` for input | `queued` when the input arrives, `failed` after the deadline, or `cancelled` |
+| `running` | `waiting`, `queued` for another attempt or after `DelayAsync`, or a final state |
+| `waiting` for input | `queued` when the input arrives, `failed` or with `TryWaitForAsync` `queued` after the deadline, or `cancelled` |
 | `succeeded`, `partly_succeeded`, `failed`, `cancelled`, `denied` | Final. Staff can retry a `failed` job unless they have already submitted a replacement |
 
 Cancellation prevents another attempt. A running handler can still finish after a cancellation request.
