@@ -239,7 +239,12 @@ Jobs that are stored already are not lost:
 
 Waiting jobs do not count for the limit of unfinished jobs of a contact or of the public. They keep their key of
 `OneAtATime`, so no second job with that key can start before them when the type is on again. If the type
-stays off for good, cancel them on the staff page. Until then they keep their input.
+stays off for good, cancel them on the staff page. Until then they keep their input. Staff cannot
+cancel a job that called [`DisallowCancelAsync`](../contracts.md#when-it-is-too-late-to-cancel): switch its type on again to let it end.
+
+A lock of [`Exclusive`](../contracts.md#work-that-must-not-overlap) is shared with work that is still on, so a job of a type that is off gives it back
+unless it runs right now. It takes the lock again before it goes on. Other work can have changed the record in between, also when the job
+had begun. While a running instance still offers the type, the job keeps its lock.
 
 During a rolling restart, instances with the old settings still offer what is off on the new ones.
 

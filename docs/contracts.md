@@ -1021,6 +1021,7 @@ PostgreSQL holds the lock, so it counts for all instances. What happens to work 
 
 - A job holds the lock from its start until it has ended, also while it waits, between attempts and when its worker is lost.
   With `Refuse` it has the lock from the moment it is stored. An operation holds it until it has answered.
+- A job whose type [is switched off](guides/operations.md#switch-an-operation-or-job-off) holds no lock while it waits.
 - When the process of an operation dies, its lock ends 15 seconds after its time limit.
 - The key is a text of at most 200 characters or a GUID. A null or empty text needs no lock. Portaqor stores only a hash.
 - The lock is for the whole environment, because all its sites change the same rows. For one lock on each site, put the site into the key.
