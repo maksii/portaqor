@@ -68,7 +68,7 @@ internal sealed class ConversationEndpoint(
         var options = definition.Choose is { } choose
             ? choose(new ConversationAddress(call.Site.Environment.Name, call.Site.Name, scope.Name, request.Key))
             : definition.Options;
-        if (options is null || options.Problem() is not null)
+        if (options is null || options.Problem(definition.Keep, definition.Idle) is not null)
             throw new PortaqorException(ErrorCode.Denied, "No conversations here.");
         var data = request.Validate(definition, options, call.Services);
         byte[] answer;
