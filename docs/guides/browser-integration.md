@@ -229,7 +229,31 @@ with a delay. The browser never resubmits the start on reload. See
 
 Dialogs of Power Pages are often frames. Input in a frame of the same origin counts as input of the page, also when the frame opens or
 navigates later, so typing in a long form keeps the calls and live updates of the page working. The client cannot see input in a frame of another
-origin. When somebody works only there for 30 minutes, the page gets [`idle`](../../src/client/README.md#sign-out) and continues with the next input.
+origin. Use `frameInput: false` to count only activity in the main window and `idleAfter` to set the idle
+period in seconds. By default, after 30 minutes without recognized input, the page gets [`idle`](../../src/client/README.md#sign-out) and continues with the next input.
+
+## Choose privacy and delivery settings
+
+For example, a shared workstation can keep job handles in memory, disable queued writes, and leave counted
+scopes as soon as the user switches tabs. Pass these options to `createClient`.
+
+```js
+const options = {
+  shareUserId: false,
+  queueStorage: false,
+  hiddenAfter: 0,
+  keepPresenceWhenHidden: false,
+  presenceDetails: false,
+  idleAfter: 300,
+  jobKeepsActive: false,
+};
+```
+
+Other tabs receive an anonymous hint and verify their own sessions. A counted scope still records the visit
+while open. To keep other views' presence details, move `presenceDetails: false` to the sensitive view's topics.
+Pass `restore: false` in that view's mount options to close it even in the browser's back-forward cache, and clear
+sensitive content on abort. See the [client options](../../src/client/README.md#call-an-operation) and
+[live transport settings](../../src/client/README.md#live-updates).
 
 ## Multiple tabs and devices
 

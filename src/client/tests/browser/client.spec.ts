@@ -381,3 +381,19 @@ test('input without a key press in a nested dialog also counts as activity', asy
   expect(await page.evaluate(() => portaqor.run('read'))).toBe(true);
   expect(portal.problems).toEqual([]);
 });
+
+test('a page may ignore same-origin frame input and set its own idle threshold', async ({ page, portal }) => {
+  portal.fake.pages['/editor'] = { headers: { 'Content-Type': 'text/html' }, text: '<!doctype html><input>' };
+  portal.fake.operations['read'] = () => ({ json: true });
+  await page.clock.install();
+  await portal.open(`<iframe src="/editor"></iframe>${clientPage("clientId: 'portaqor', frameInput: false, idleAfter: 6")}`);
+  const field = page.frameLocator('iframe').locator('input');
+  await field.focus();
+  await page.clock.fastForward(4_000);
+  await field.dispatchEvent('input', { bubbles: true });
+  await page.clock.fastForward(4_000);
+  expect(await page.evaluate(() => portaqor.run('read').catch(error => error.code))).toBe('idle');
+  await page.locator('main').dispatchEvent('input', { bubbles: true });
+  expect(await page.evaluate(() => portaqor.run('read'))).toBe(true);
+  expect(portal.problems).toEqual([]);
+});

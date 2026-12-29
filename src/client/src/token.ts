@@ -69,12 +69,17 @@ export class TokenSource {
     this.#recheck();
   }
 
+  get signedIn(): boolean {
+    return this.#signedIn;
+  }
+
   /** Whether live updates must pause while this tab confirms a change reported by another one. */
   compare(user: string | null): boolean {
-    if (user === this.#user || user === this.#hint || (!this.#signedIn && !this.#request)) return false;
+    // Two anonymous hints can refer to different accounts. The latest one invalidates a check already in flight.
+    if (user === this.#user || (user !== null && user === this.#hint) || (!this.#signedIn && !this.#request)) return false;
     this.#hint = user;
     // Simultaneously opened tabs usually see the same user. Compare the first answer before asking twice.
-    if (user !== null && this.#user === undefined) return false;
+    if (this.#user === undefined) return false;
     this.#recheck();
     return true;
   }
@@ -113,7 +118,7 @@ export class TokenSource {
           this.#forceRefresh = true;
           throw new PortaqorError('network', 'Token request expired.');
         }
-        if (this.#user === undefined && this.#hint && this.#hint !== token.user) {
+        if (this.#user === undefined && this.#hint !== undefined && this.#hint !== token.user) {
           // Pin the account the call started under, but confirm it before sending any work.
           this.#user = token.user;
           continue;

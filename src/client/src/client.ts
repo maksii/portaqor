@@ -2,7 +2,7 @@ import type { ContractShape, Download, OpenJob, QueueWrite, ResumeJob, Run, Star
 import { codeOf, invalid, isPassing, PortaqorError } from './errors.ts';
 import { readFile } from './files.ts';
 import { isJobState, Job } from './job.ts';
-import { Live } from './live.ts';
+import { Live, type LivePolicy } from './live.ts';
 import { mount } from './mount.ts';
 import { Notifications } from './notifications.ts';
 import { Pace } from './pace.ts';
@@ -39,7 +39,7 @@ export interface ClientEvents {
   signedout: Event;
   /** Somebody else has signed in. The page shows data of the previous user: reload it. */
   otheruser: Event;
-  /** No input for 30 minutes. Live updates pause so that the portal session can end. */
+  /** No input for the configured interval (30 minutes by default). Live updates pause so that the portal session can end. */
   idle: Event;
   /** Input after `idle`. Live updates continue. */
   active: Event;
@@ -70,7 +70,7 @@ export interface Client<TContract = {}> extends EventTarget {
   readonly run: Run<TContract>;
 
   /**
-   * Runs an operation that must not be lost when the page is left. The write is kept in `jobStorage` for the signed-in user, sent now and,
+   * Runs an operation that must not be lost when the page is left. The write is kept in `queueStorage` (by default `jobStorage`) for the signed-in user, sent now and,
    * if this page does not get an answer, by the next page of the same user in this tab. The work is done once.
    *
    * The promise resolves when the write is kept, which is before it is done. `onQueueResult` tells the end. Do not queue a write whose
@@ -91,7 +91,7 @@ export interface Client<TContract = {}> extends EventTarget {
   readonly startJob: StartJob<TContract>;
 
   /**
-   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated. Sends nothing when the
+   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated. By default sends nothing when the
    * name has no job. Returns undefined then, and after `onPending` when the start is still unresolved. With `wait` it asks again
    * until the start is confirmed.
    */
@@ -99,7 +99,7 @@ export interface Client<TContract = {}> extends EventTarget {
 
   /**
    * Names of the jobs that this tab remembers, also of starts that are not confirmed. Sends nothing, so before the first call the
-   * names can be those of an earlier user of the tab. `resumeJob` gives nobody a job of somebody else.
+   * names can be those of an earlier user of the tab unless `hideJobNamesUntilSignIn` is set. `resumeJob` gives nobody a job of somebody else.
    */
   rememberedJobs(): string[];
 
@@ -142,6 +142,10 @@ export class PortaqorClient extends EventTarget {
   readonly #saved: SavedJobs;
   readonly #data: TabData | undefined;
   readonly #storage: ClientOptions['jobStorage'];
+  readonly #queueStorage: ClientOptions['jobStorage'];
+  readonly #hideNames: boolean;
+  readonly #jobKeepsActive: boolean;
+  readonly #policy: LivePolicy;
   readonly #tokens: TokenSource | undefined;
   readonly #transport: Transport;
   readonly #page: PageWatch;
@@ -159,7 +163,21 @@ export class PortaqorClient extends EventTarget {
   /** @internal */
   constructor(options: ClientOptions) {
     super();
-    const { clientId, tokenProvider, sessionScope } = options;
+    const { clientId, tokenProvider, sessionScope, shareUserId = true, liveTransport, queueStorage = options.jobStorage } = options;
+    if ([options.frameInput, options.presenceDetails, options.keepPresenceWhenHidden, options.jobKeepsActive, options.retry, options.hideJobNamesUntilSignIn,
+      shareUserId].some(value => value !== undefined && typeof value !== 'boolean') ||
+      (queueStorage !== undefined && queueStorage !== false && typeof queueStorage !== 'function') ||
+      (liveTransport !== undefined && !['auto', 'poll', 'stream'].includes(liveTransport))) throw invalid('Invalid client options.');
+    seconds(options.idleAfter, 0.001);
+    seconds(options.hiddenAfter, 0);
+    this.#policy = {
+      liveTransport, presenceDetails: options.presenceDetails,
+      pollInterval: seconds(options.pollInterval, 3, 10),
+      hiddenPollInterval: seconds(options.hiddenPollInterval, options.pollInterval ?? 5, 60),
+    };
+    this.#hideNames = options.hideJobNamesUntilSignIn ?? false;
+    this.#jobKeepsActive = options.jobKeepsActive ?? true;
+    this.#queueStorage = queueStorage || undefined;
     if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
       throw invalid('Invalid client ID.');
     }
@@ -180,7 +198,7 @@ export class PortaqorClient extends EventTarget {
         await this.#tokens!.get(times.tokenForCall);
         if (this.#ended) throw this.#ended;
         return this.#saved.owner!;
-      });
+      }, this.#storage);
       this.#tokens = new TokenSource(clientId, {
         mayRenew: () => this.#mayRenew(),
         turn: signal => this.#pace.turn('token', signal),
@@ -188,9 +206,9 @@ export class PortaqorClient extends EventTarget {
         known: async user => {
           if (!this.#ended) {
             this.#saved.owner = user;
-            this.#tabs?.announce(user);
+            this.#tabs?.announce(shareUserId ? user : null);
             // A page can queue and leave synchronously as soon as the first call returns.
-            if (this.#storage) await this.#data!.prepare(user).catch(() => undefined);
+            if (this.#storage || this.#queueStorage) await this.#data!.prepare(user).catch(() => undefined);
           }
         },
         lost: (error, notify) => this.#lose(error, false, notify),
@@ -199,7 +217,7 @@ export class PortaqorClient extends EventTarget {
         if (this.#tokens?.compare(user)) this.#lives.get('')?.wake(true);
       });
     }
-    this.#transport = new Transport(base, information, this.#tokens);
+    this.#transport = new Transport(base, information, this.#tokens, options.retry);
     this.#page = new PageWatch({
       active: () => {
         if (this.#idle) {
@@ -216,21 +234,21 @@ export class PortaqorClient extends EventTarget {
         this.#lives.forEach(live => live.wake(stale));
         this.#wakeQueue();
       },
-    });
-    if (this.#data && this.#storage) {
+    }, options);
+    if (this.#data && this.#queueStorage) {
       this.#queue = new Queue({
         send: ({ name, input }, key, checkExpiry) => this.#call(
           { path: `/operations/${checkName(name)}`, json: encodeInput(input), key, checkExpiry }, {}, readResult),
         rest: (milliseconds, signal) => this.#transport.rest(milliseconds, signal),
         hidden: () => this.#page.hidden > 0,
-      }, this.#data.store(queueName, this.#storage), options.onQueueResult);
+      }, this.#data.store(queueName, this.#queueStorage), options.onQueueResult);
       // The page can still add its listeners before anything is sent.
       queueMicrotask(() => this.#wakeQueue());
     }
   }
 
   #wakeQueue(): void {
-    if (!this.#ended && this.#queue && this.#data!.has(queueName, this.#storage!)) this.#queue.wake();
+    if (!this.#ended && this.#queue && this.#data!.has(queueName, this.#queueStorage!)) this.#queue.wake();
   }
 
   async run<TResult = unknown>(name: string, input?: unknown, options: WorkOptions = {}): Promise<TResult | undefined> {
@@ -243,7 +261,7 @@ export class PortaqorClient extends EventTarget {
     checkName(name);
     // What the page changes later is not part of the write.
     const copy = JSON.parse(encodeInput(input ?? {}));
-    if (!this.#queue) throw invalid('Queue without jobStorage or client ID.');
+    if (!this.#queue) throw invalid('Queue without storage or client ID.');
     return this.#queue.add(name, copy, expiresIn);
   }
 
@@ -291,7 +309,7 @@ export class PortaqorClient extends EventTarget {
     for (let delay = times.resume; ; delay = Math.min(delay * 2, times.resumeMost)) {
       if (this.#ended) throw this.#ended;
       signal?.throwIfAborted();
-      if (!this.#saved.names().includes(name)) return undefined;
+      if (!this.#privateNames() && !this.#saved.names().includes(name)) return undefined;
       let pause = delay;
       try {
         const token = this.#tokens?.get(times.tokenForCall);
@@ -328,8 +346,12 @@ export class PortaqorClient extends EventTarget {
     }
   }
 
+  #privateNames(): boolean {
+    return this.#hideNames && !!this.#tokens && !this.#tokens.signedIn;
+  }
+
   rememberedJobs(): string[] {
-    return this.#ended ? [] : this.#saved.names();
+    return this.#ended || this.#privateNames() ? [] : this.#saved.names();
   }
 
   forgetJob(name: string, job?: Job<any, any, any>): void {
@@ -387,7 +409,9 @@ export class PortaqorClient extends EventTarget {
     if ((key !== undefined || this.#visitor) && (key === undefined || jobs.length > 1 || scopes.length > 0 || messages)) {
       throw invalid('Visitors follow one job with its key.');
     }
-    return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages, notifications);
+    const { presenceDetails = true } = topics;
+    if (typeof presenceDetails !== 'boolean') throw invalid('Invalid presence setting.');
+    return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages, notifications, presenceDetails);
   }
 
   mount<T = unknown>(topics: Topics, options: MountOptions<T>): View {
@@ -448,7 +472,7 @@ export class PortaqorClient extends EventTarget {
         hidden: () => this.#page.hidden,
         turnPresence: signal => this.#pace.turn('presence', signal),
         sendPresence: (json, signal) => this.#transport.call({ path: '/presence', json }, { signal }, readResult),
-      });
+      }, this.#policy);
       this.#lives.set(name, live);
     }
     return live;
@@ -472,7 +496,7 @@ export class PortaqorClient extends EventTarget {
   }
 
   #mayRenew(): boolean {
-    if (!this.#page.idle || [...this.#lives.values()].some(live => live.busy)) {
+    if (!this.#page.idle || (this.#jobKeepsActive && [...this.#lives.values()].some(live => live.busy))) {
       return true;
     }
     if (!this.#idle) {
@@ -531,6 +555,12 @@ export class PortaqorClient extends EventTarget {
 export function createClient<TContract extends ContractShape = {}>(options: ClientOptions): Client<TContract> {
   const client: Client = new PortaqorClient(options);
   return client as unknown as Client<TContract>;
+}
+
+function seconds(value: number | undefined, min: number, max = 2_147_483): number | undefined {
+  if (value === undefined) return;
+  if (!Number.isFinite(value) || value < min || value > max) throw invalid('Invalid interval.');
+  return value * 1000;
 }
 
 function baseAddress({ url, site }: ClientOptions): string {
