@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using Portaqor.Definitions;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.Pipeline;
 using Portaqor.Storage;
@@ -31,6 +32,51 @@ public sealed class OperationTests(PostgresFixture postgres)
     private static Task<long> EffectsAsync(PageWorld world) => world.QueryAsync<long>("SELECT count(*) FROM public.effect");
 
     private static Task<string> KeyStateAsync(PageWorld world) => world.QueryAsync<string>("SELECT coalesce(string_agg(state, ','), 'none') FROM portaqor.request_key");
+
+    [Fact]
+    public async Task The_request_key_protects_both_digests()
+    {
+        await using var world = await StartAsync(instances: 2);
+        var input = new Question("yes");
+        var key = NewKey();
+        var file = ("a.txt", "short"u8.ToArray());
+        Assert.Equal("200", (await world.RunAsync(Ada, "upload", input, key, file: file)).Outcome);
+        Assert.Equal("200", (await world.RunAsync(Ada, "upload", input, key, on: world.Second, file: file)).Outcome);
+        Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "upload", new Question("no"), key, file: file)).Outcome);
+        Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "upload", input, key, file: ("a.txt", "other"u8.ToArray()))).Outcome);
+        Assert.Equal("200", (await world.RunAsync(Ada, "upload", input, NewKey(), file: file)).Outcome);
+        Assert.Equal(2, _cases.Runs);
+        Assert.Equal(2L, await world.QueryAsync<long>("SELECT count(DISTINCT content_hash) FROM portaqor.request_key"));
+        Assert.Equal(2L, await world.QueryAsync<long>("SELECT count(DISTINCT file_hash) FROM portaqor.request_key"));
+    }
+
+    [Fact]
+    public async Task An_older_instance_can_still_finish_its_claim()
+    {
+        await using var world = await StartAsync(instances: 2);
+        var input = new Save(Case, "yes");
+        var key = NewKey();
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _cases.Work = async (_, value, _) => { await go.Task; return value.Text; };
+        var first = world.RunAsync(Ada, "case.save", input, key);
+        try
+        {
+            await Eventually.TrueAsync(() => _cases.Runs == 1);
+            // Put the pre-upgrade digest on the still running claim.
+            var old = KeyHash.Of("operation case.save"u8.ToArray(), new InputContract(typeof(Save)).Hash(input));
+            await world.QueryAsync<Guid>($"UPDATE portaqor.request_key SET content_hash = decode('{Convert.ToHexString(old)}', 'hex') RETURNING owner");
+            Assert.Equal("409 in_progress", (await world.RunAsync(Ada, "case.save", input, key, on: world.Second)).Outcome);
+            Assert.Equal("422 key_reused", (await world.RunAsync(Ada, "case.save", input with { Text = "no" }, key, on: world.Second)).Outcome);
+        }
+        finally
+        {
+            go.SetResult();
+        }
+
+        Assert.Equal("200", (await first).Outcome);
+        Assert.Equal("200", (await world.RunAsync(Ada, "case.save", input, key, on: world.Second)).Outcome);
+        Assert.Equal(1, _cases.Runs);
+    }
 
     [Fact]
     public async Task A_double_click_on_two_instances_does_the_work_once()

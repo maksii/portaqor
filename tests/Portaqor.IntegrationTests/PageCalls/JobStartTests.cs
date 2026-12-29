@@ -85,6 +85,22 @@ public sealed class JobStartTests(PostgresFixture postgres)
 
     private static Task<long> CountAsync(PageWorld world, string table) => world.QueryAsync<long>($"SELECT count(*) FROM portaqor.{table}");
 
+    [Theory]
+    [InlineData("report")]
+    [InlineData("import")]
+    public async Task Equal_inputs_under_different_keys_have_distinct_digests(string job)
+    {
+        await using var world = await StartAsync(instances: 2);
+        var key = NewKey();
+        (string, byte[])? file = job == "import" ? ("a.txt", "hello"u8.ToArray()) : null;
+        var first = await world.StartJobAsync(Ada, job, new Input("yes"), key, file: file);
+        Assert.Equal(202, first.Status);
+        Assert.Equal(first.Text, (await world.StartJobAsync(Ada, job, new Input("yes"), key, on: world.Second, file: file)).Text);
+        Assert.Equal("422 key_reused", (await world.StartJobAsync(Ada, job, new Input("no"), key, file: file)).Outcome);
+        Assert.Equal(202, (await world.StartJobAsync(Ada, job, new Input("yes"), NewKey(), file: file)).Status);
+        Assert.Equal(2L, await world.QueryAsync<long>("SELECT count(DISTINCT content_hash) FROM portaqor.request_key"));
+    }
+
     [Fact]
     public async Task A_job_starts_once_for_each_key()
     {

@@ -167,6 +167,7 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
         var results = new PortaqorException?[rows.Count];
         if (rows.Count == 0) return results;
         var info = await FindTableAsync(sender.Environment, table, cancellationToken);
+        if (rows.Count == 1) return await WriteBatchAsync(sender, info, [rows[0]], bulk, cancellationToken);
         PortaqorException? outage = null;
         await Parallel.ForEachAsync(
             Enumerable.Range(0, rows.Count).Chunk(RowsInMessage),
@@ -225,6 +226,12 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
 
         try
         {
+            if (parts.Length == 1)
+            {
+                using var single = await client.SendAsync(sender, parts[0], cancellationToken);
+                return [null];
+            }
+
             using var answer = await client.SendAsync(sender, DataverseRequest.Batch(parts, continueOnError: true), cancellationToken);
             return [.. answer.Parts.Select((part, i) => part.Problem is { } problem ? problem.ToException(parts[i], !problem.NothingDone) : null)];
         }

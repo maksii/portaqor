@@ -752,7 +752,8 @@ public sealed record Tracked(Guid Id);
 
 `context.StepId(name)` makes the ID from the job and the name. You can also choose any other ID. For many rows, pass a
 list of `RowCreate(id, values)` to `CreateManyAsync` and use one name for each row, such as `row-7`.
-`context.AsApplication(reason)` has the same overloads.
+`context.AsApplication(reason)` has the same overloads. A single row goes directly to its Dataverse entity set,
+including the last row of a larger write when it is the only one left to send.
 
 | Dataverse has a row with this ID | Result |
 | --- | --- |
@@ -2261,7 +2262,10 @@ registered with `Public` compare the file bytes. Renaming a file alone can retur
 Other jobs also compare the stored file name and reject a different one with `key_reused`.
 
 Portaqor tracks a key per site, contact and operation for [24 hours by default](#database-limits-and-retention).
-For public visitors the random key itself distinguishes requests.
+For public visitors the random key itself distinguishes requests. Use a fresh cryptographically random key
+for each change, including signed-in calls. Keep it out of logs. Portaqor uses the key to authenticate the
+input and upload digests in the request table with HMAC-SHA256. A predictable key defeats that protection.
+Stored results, job inputs and temporary files have [separate retention rules](guides/personal-data.md).
 
 #### What a retry returns
 

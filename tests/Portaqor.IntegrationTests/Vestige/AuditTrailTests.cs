@@ -71,7 +71,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres) : IAsyncLifetime
     [Fact]
     public async Task Only_the_call_that_owns_the_key_leaves_an_intention()
     {
-        var key = new RequestKey(new byte[32], new byte[32], Guid.CreateVersion7());
+        var key = new RequestKey(new byte[32], new byte[32], Guid.CreateVersion7(), new byte[32]);
         await _database.ExecuteAsync(
             """
             INSERT INTO portaqor.request_key (key_hash, environment, site, operation, content_hash, owner, reference, deadline_at)

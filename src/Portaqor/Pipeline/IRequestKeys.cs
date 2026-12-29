@@ -60,9 +60,23 @@ internal interface IRequestKeys
 
 /// <summary>A key of one originator, site and registration.</summary>
 /// <param name="Hash">Over environment, site, originator, registration and the header, so no other caller can meet it.</param>
-/// <param name="Content">SHA-256.</param>
+/// <param name="Content">The original digest. Only used in memory, including comparison with pre-upgrade rows.</param>
 /// <param name="Owner">Names this call among several with the same key.</param>
-internal sealed record RequestKey(byte[] Hash, byte[] Content, Guid Owner);
+/// <param name="ProofKey">Derived from the original header and scoped to this caller and registration. Never stored.</param>
+internal sealed record RequestKey(byte[] Hash, byte[] Content, Guid Owner, byte[] ProofKey)
+{
+    // One byte distinguishes these digests from the unkeyed SHA-256 values written by earlier instances.
+    public byte[] Protect(byte[] digest)
+    {
+        var proof = new byte[1 + SHA256.HashSizeInBytes];
+        proof[0] = 1;
+        HMACSHA256.HashData(ProofKey, digest, proof.AsSpan(1));
+        return proof;
+    }
+
+    public bool Matches(byte[] stored, byte[] digest) =>
+        CryptographicOperations.FixedTimeEquals(stored, stored.Length == SHA256.HashSizeInBytes ? digest : Protect(digest));
+}
 
 /// <summary>What the page gets, now and after a repetition.</summary>
 /// <param name="Status">HTTP status of a success.</param>
@@ -70,8 +84,8 @@ internal sealed record RequestKey(byte[] Hash, byte[] Content, Guid Owner);
 /// <param name="JobId">Of a started job.</param>
 /// <param name="RecordDeleted">From <see cref="CallState.RecordDeleted"/>: a repetition cannot pass the check any more.</param>
 /// <param name="FileHash">
-/// <see cref="Files.IReceivedFile.Hash"/> of the file that the operation passed on. Whoever gets a stored answer with it reads the new file to its
-/// end and compares before the answer leaves; another content is <see cref="ErrorCode.KeyReused"/>.
+/// <see cref="Files.IReceivedFile.Hash"/> before storage, or its protected value after loading. A retry reads the new file
+/// to the end and checks it with <see cref="RequestKey.Matches"/> before returning the answer.
 /// </param>
 internal sealed record StoredAnswer(int Status, byte[]? Result, Guid? JobId = null, bool RecordDeleted = false, byte[]? FileHash = null);
 

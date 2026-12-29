@@ -124,6 +124,10 @@ use the browser filename from that checkout's `src/client/dist`.
   [IDs that jobs chose for new rows](../contracts.md#choose-the-id-of-a-new-row). Older hosts do not use it.
 - If you copied the health check of the [container image](../../deploy/README.md), let it ask `/health/started`. With `/health/ready` the
   container is unhealthy for as long as Dataverse does not answer.
+- Updated API hosts recognize both old and new [request keys](../contracts.md#repeated-requests).
+  They can replay work started before the upgrade. Route retries of new writes to updated hosts
+  until their keys expire. Hosts before 1.1.2 cannot verify a new keyed digest and return
+  `key_reused` without executing the write. Keep the original key on every retry.
 - Audit entries for the start of a job that older hosts wrote still read **Succeeded**. New ones read **Start accepted**.
 - Keep existing registrations on `AllTabs` during rollout. Upgrade API hosts, workers and staff tools,
   then deploy a client that supports [`OneActiveTab`](live-updates.md#notify-one-active-tab). Register

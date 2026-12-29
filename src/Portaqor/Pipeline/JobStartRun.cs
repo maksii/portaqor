@@ -32,7 +32,7 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
                 if (known.FileHash is { } first)
                 {
                     await Caller.UploadAsync(async () => file = await StoreAsync(either.Token));
-                    if (!first.AsSpan().SequenceEqual(file!.Hash)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
+                    if (!Key.Matches(first, file!.Hash)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
                 }
 
                 await WriteAsync(known);

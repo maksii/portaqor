@@ -129,6 +129,10 @@
 
 ### Fixed
 
+- A [request key](docs/contracts.md#repeated-requests) now protects the input and file digests stored with it.
+  Previously, identical short inputs left the same digest under different keys.
+- Single-row Dataverse writes with a [chosen ID](docs/contracts.md#choose-the-id-of-a-new-row) go directly to the entity set, with no multipart batch.
+
 - A custom rule that runs out of time no longer counts as a refusal. The page gets 503 instead of 403, an open scope waits
   for the next check, and a job attempt is repeated.
 - A [bot check](docs/contracts.md#public-operations) that gets no answer from its provider no longer counts as failed. The visitor gets 503 `unavailable`

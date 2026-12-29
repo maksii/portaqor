@@ -144,6 +144,22 @@ public sealed class ChosenIdTests(PostgresFixture postgres)
         return await command.ExecuteScalarAsync(Token);
     }
 
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public async Task A_single_chosen_row_goes_directly_to_its_entity_set(string site, bool asApplication, bool many)
+    {
+        await using var world = await StartAsync(site);
+        _ids = _ => [Guid.NewGuid()];
+        var (ids, failures, _) = await world.EndAsync(await world.StartJobAsync(asApplication, many));
+        Assert.Empty(failures);
+        Assert.Single(ids);
+        var request = Assert.Single(world.Dataverse.Requests.All, IsCreate);
+        Assert.Empty(request.Parts);
+        Assert.Equal("smp_case", request.Table);
+        Assert.Contains("smp_cases?", request.DecodedAddress, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(site == "PortalUser" && !asApplication, request.Headers.Keys.Contains("MSCRMCallerID", StringComparer.OrdinalIgnoreCase));
+    }
+
     /// <summary>The worker is lost: its lease is over, and what it stores from now on is refused.</summary>
     private async Task LoseWorkerAsync(Guid job)
     {

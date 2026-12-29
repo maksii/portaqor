@@ -225,7 +225,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
                 await using var content = await _file!.File.OpenReadAsync(cancellationToken);
                 await content.CopyToAsync(Stream.Null, cancellationToken);
             });
-            if (!hash.AsSpan().SequenceEqual(_file!.Hash)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
+            if (_file!.Hash is not { } digest || !Key!.Matches(hash, digest)) throw new PortaqorException(ErrorCode.KeyReused, "The request key was used with another file.");
         }
 
         _stage = Stage.Done;
