@@ -49,6 +49,7 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
     {
         await using var world = await StartAsync(withCases: true);
         var second = await world.AddInstanceAsync();
+        await Product.WaitForChangeListenerAsync(world.Product, second);
         var contact = _dataverse.Add("contact", new { lastname = "Agent" });
         var row = _dataverse.Add("smp_case", new { smp_title = "open" });
         using var remote = second.Client(contact);
