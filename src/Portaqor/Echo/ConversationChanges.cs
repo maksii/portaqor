@@ -9,14 +9,23 @@ namespace Portaqor.Echo;
 internal sealed class ConversationChanges(IDatabase database, Registrations registrations, IServiceScopeFactory scopes) : IRetentionTask
 {
     private const int Batch = 64;
-    private const string Sweep = """
+
+    // Private groups have at most 20 members. Indexed probes avoid reading
+    // every viewer on a popular key for each group. Large rooms benefit from a single set comparison.
+    internal const string Sweep = """
         WITH changed AS (
-            SELECT w.*, missing.refs FROM portaqor.conversation_control w
+            SELECT w.environment,w.site,w.id,missing.refs FROM portaqor.conversation_control w
               CROSS JOIN LATERAL (
-                SELECT ARRAY(SELECT unnest(w.remaining) EXCEPT
+                SELECT CASE WHEN cardinality(w.remaining) <= 20 THEN ARRAY(
+                    SELECT DISTINCT v FROM unnest(w.remaining) v
+                     WHERE (SELECT 1 FROM portaqor.live_presence p
+                             WHERE p.viewer_id = v AND p.expires_at > now()
+                               AND (p.environment,p.site,p.scope,p.scope_key) = (w.environment,w.site,w.scope,w.scope_key)
+                             LIMIT 1) IS NULL)
+                ELSE ARRAY(SELECT unnest(w.remaining) EXCEPT
                     SELECT p.viewer_id FROM portaqor.live_presence p
                      WHERE (p.environment,p.site,p.scope,p.scope_key) = (w.environment,w.site,w.scope,w.scope_key)
-                       AND p.expires_at > now()) refs
+                       AND p.expires_at > now()) END AS refs
               ) missing
              WHERE w.observe AND w.ended_at IS NULL AND cardinality(w.remaining) > 0 AND cardinality(missing.refs) > 0
              LIMIT 1000 FOR UPDATE OF w SKIP LOCKED
@@ -29,15 +38,18 @@ internal sealed class ConversationChanges(IDatabase database, Registrations regi
         SELECT environment,site,scope,scope_key,id,'Left',unnest(refs),clock_timestamp() + retention FROM removed
         """;
 
-    private const string Claim = """
+    // Check delivery order only for a matching target. Otherwise a generic plan can look up
+    // earlier events for every queued change belonging to unrelated sites before filtering them.
+    internal const string Claim = """
         UPDATE portaqor.conversation_change SET available = now() + interval '30 seconds'
          WHERE number = (
             SELECT e.number FROM portaqor.conversation_change e
              WHERE available <= now() AND expires_at > now()
-               AND (e.environment, e.site, e.scope) IN (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))
-               AND NOT EXISTS (
-                 SELECT 1 FROM portaqor.conversation_change prior
-                  WHERE (prior.environment,prior.site,prior.id) = (e.environment,e.site,e.id) AND prior.number < e.number)
+               AND CASE WHEN (e.environment, e.site, e.scope) IN (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))
+                    THEN NOT EXISTS (
+                        SELECT 1 FROM portaqor.conversation_change prior
+                         WHERE (prior.environment,prior.site,prior.id) = (e.environment,e.site,e.id) AND prior.number < e.number)
+                    ELSE false END
              ORDER BY number LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING number, environment, site, scope, scope_key, id, kind, at, viewer
         """;
