@@ -88,28 +88,53 @@ public static partial class Packages
             </Project>
             """);
         File.WriteAllText(Path.Combine(host, "Program.cs"), """
-            using Azure.Core;
             using Portaqor;
             using Portaqor.Admin;
             var builder = WebApplication.CreateBuilder(args);
-            builder.AddPortaqor(p => p.DataverseToken(new Credential()).AddAdmin());
+            builder.AddPortaqor(p => p.AddAdmin());
             await using var app = builder.Build();
             app.MapPortaqor();
-
-            sealed class Credential : TokenCredential
-            {
-                public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
-                    throw new NotSupportedException();
-
-                public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
-                    throw new NotSupportedException();
-            }
             """);
         Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], host).Success();
         Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();
         report.Checked.Add($"A clean ASP.NET Core host installed Portaqor.Admin {version} and registered both packages.");
+        CheckAzureCredentials(source, output, feed, work, version, report);
         CheckTests(source, output, feed, work, version, report);
         CheckTool(output, work, version, report);
+    }
+
+    /// <summary>The default host needs no Azure packages. A second host opts in using only its own SDK and the local package feed.</summary>
+    private static void CheckAzureCredentials(string source, string output, string feed, string work, string version, Report report)
+    {
+        var host = Directory.CreateDirectory(Path.Combine(work, "consumer-azure")).FullName;
+        File.Copy(Path.Combine(source, "global.json"), Path.Combine(host, "global.json"));
+        var identity = LockFile.Read(Path.Combine(source, "samples", "Sample.Host", "packages.lock.json")).Single(package => package.Name == "Azure.Identity");
+        File.WriteAllText(Path.Combine(host, "Consumer.csproj"), $"""
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+                <PortaqorAzureCredentials>true</PortaqorAzureCredentials>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Portaqor" Version="[{version}]" />
+                <PackageReference Include="Azure.Identity" Version="[{identity.Version}]" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(host, "Program.cs"), """
+            using Azure.Identity;
+            using Microsoft.AspNetCore.Builder;
+            using Portaqor;
+            var builder = WebApplication.CreateBuilder(args);
+            var identity = new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned);
+            builder.AddPortaqor(p => p.DataverseToken(identity));
+            await using var app = builder.Build();
+            app.MapPortaqor();
+            """);
+        Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache-azure")], host).Success();
+        Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();
+        report.Checked.Add("A clean ASP.NET Core host enabled the credential adapter with its own Azure.Identity reference.");
     }
 
     /// <summary>The tool, installed as a developer does it, starts under its short name.</summary>

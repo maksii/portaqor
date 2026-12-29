@@ -82,6 +82,9 @@ dotnet add package Portaqor --version $VERSION
 dotnet add package Azure.Identity
 ```
 
+In `ServiceDesk.csproj`, add `<PortaqorAzureCredentials>true</PortaqorAzureCredentials>` inside
+`PropertyGroup`. This compiles the optional adapter for Azure credentials into the host.
+
 Replace `ServiceDesk/Program.cs`. The backend uses different identities for page requests and jobs.
 The simulator supplies both tokens.
 

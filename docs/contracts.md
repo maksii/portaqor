@@ -19,7 +19,10 @@ module's `Register` method and declare the supporting types outside it.
 
 This `Program.cs` uses separate managed identities for pages and jobs. Configure the client IDs in
 `Identities:Pages` and `Identities:Jobs`, then supply the [site and database settings](#configuration).
-The [installation guide](guides/installation.md) covers the rest of the deployment.
+For the credential overloads, reference `Azure.Identity` and add
+`<PortaqorAzureCredentials>true</PortaqorAzureCredentials>` to the host project's `PropertyGroup`.
+This compiles the adapter into your host. A host that supplies its own token provider needs neither setting
+nor Azure package. The [installation guide](guides/installation.md) covers the rest of the deployment.
 
 ```csharp
 using Azure.Identity;
@@ -44,7 +47,7 @@ return await app.RunPortaqorAsync(args);
 | Call | Meaning |
 | --- | --- |
 | `AddPortaqor` | Call once. Register handlers here or in modules |
-| `DataverseToken` | Required once. Pass one Azure `TokenCredential` for both purposes or separate credentials for pages and jobs. Portaqor requests the scope of each environment and caches each token until shortly before expiry. A custom token provider can use `request.Scope` |
+| `DataverseToken` | Required once. With `PortaqorAzureCredentials` enabled, pass one Azure `TokenCredential` for both purposes, separate credentials for pages and jobs or a function that selects one by `DataversePurpose`. Portaqor requests the scope of each environment and caches each token until shortly before expiry. A custom token provider can use `request.Scope` |
 | `Add<TModule>()` | Calls `Register` on an `IPortaqorModule` with a parameterless constructor |
 | `Services` | The services of the host, for your own classes |
 | `StartCheck<T>()` | Runs your own [check at the start](#check-your-own-settings) and in the command `check` |

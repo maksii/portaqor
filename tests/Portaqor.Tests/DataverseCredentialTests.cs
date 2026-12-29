@@ -35,6 +35,25 @@ public sealed class DataverseCredentialTests
         }
     }
 
+    [Fact]
+    public async Task The_selector_can_defer_loading_a_certificate_until_the_first_token_request()
+    {
+        var builder = new PortaqorBuilder(new ServiceCollection());
+        var calls = new List<DataversePurpose>();
+        builder.DataverseToken(purpose =>
+        {
+            calls.Add(purpose);
+            return new Credential("chosen");
+        });
+        Assert.Empty(calls);
+
+        var request = new DataverseTokenRequest("main", new Uri("https://main.example.com"), DataversePurpose.Jobs);
+        var token = await Assert.Single(builder.TokenSources)(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal("chosen", token.Value);
+        Assert.Equal([DataversePurpose.Jobs], calls);
+    }
+
     private sealed class Credential(string value) : TokenCredential
     {
         public string Value => value;
