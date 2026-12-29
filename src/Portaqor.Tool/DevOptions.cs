@@ -24,6 +24,9 @@ internal sealed record DevOptions
           --port <number>             Port of the application. Default: PORT, or 8100.
           --postgres <source>         A folder with the programs of PostgreSQL, or a Docker image. Default: installed programs, then Docker.
           --configuration <name>      Default: Debug.
+          --startup-timeout <seconds> Time to wait for each portal key and for application readiness. Default: 120.
+          --simulator-grace <seconds> Stop after this many seconds without the first portal. Default: 3. Use 0 to skip this check.
+          --verify-portal-tls         Require HTTPS portals and verify their certificates.
 
         A name without an address, such as --portal customers, takes the default address. The command after -- starts the simulator, and ends with the application.
         Everything ends when the simulator, the application or this program ends.
@@ -43,6 +46,10 @@ internal sealed record DevOptions
 
     public string Configuration { get; init; } = "Debug";
 
+    public required TimeSpan StartupTimeout { get; init; }
+    public required int SimulatorGrace { get; init; }
+    public bool VerifyPortalTls { get; init; }
+
     /// <summary>Program and arguments. Empty: the simulator runs already.</summary>
     public required IReadOnlyList<string> Simulator { get; init; }
 
@@ -50,6 +57,7 @@ internal sealed record DevOptions
     {
         var (portals, dataverses, settings) = (new List<string>(), new List<string>(), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
         string? project = null, port = null, postgres = null, configuration = null;
+        var (timeout, grace, verify) = (120, 3, false);
         string[] simulator = [];
         for (var i = 0; i < args.Length; i++)
         {
@@ -61,7 +69,12 @@ internal sealed record DevOptions
                 break;
             }
 
-            if (name is not ("--project" or "--portal" or "--dataverse" or "--set" or "--port" or "--postgres" or "--configuration"))
+            if (name == "--verify-portal-tls")
+            {
+                verify = true;
+                continue;
+            }
+            if (name is not ("--project" or "--portal" or "--dataverse" or "--set" or "--port" or "--postgres" or "--configuration" or "--startup-timeout" or "--simulator-grace"))
                 throw new DevException($"'{name}' is no option. See dotnet portaqor dev --help.");
             if (i + 1 == args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) throw new DevException($"{name} needs a value.");
             var value = args[++i];
@@ -73,6 +86,8 @@ internal sealed record DevOptions
                 case "--port": port = value; break;
                 case "--postgres": postgres = value; break;
                 case "--configuration": configuration = value; break;
+                case "--startup-timeout": timeout = Seconds(name, value, 1); break;
+                case "--simulator-grace": grace = Seconds(name, value, 0); break;
                 default:
                     if (value.Split('=', 2) is not [{ Length: > 0 } key, var text]) throw new DevException($"--set needs <key>=<value>, not '{value}'.");
                     settings[key] = text;
@@ -83,7 +98,7 @@ internal sealed record DevOptions
         port ??= variable("PORT");
         var number = 8100;
         if (port is not null && (!int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out number) || number is 0 or > 65535)) throw new DevException($"'{port}' is no port.");
-        return new DevOptions
+        var options = new DevOptions
         {
             Project = FindProject(project ?? "."),
             Portals = Read("--portal", portals, Known(variable("MIRAGE_PORTAL_ORIGIN"))),
@@ -92,9 +107,18 @@ internal sealed record DevOptions
             Port = number,
             Postgres = postgres,
             Configuration = configuration ?? "Debug",
+            StartupTimeout = TimeSpan.FromSeconds(timeout),
+            SimulatorGrace = grace,
+            VerifyPortalTls = verify,
             Simulator = simulator,
         };
+        if (verify && options.Portals.Any(portal => portal.Url.Scheme != "https")) throw new DevException("--verify-portal-tls needs HTTPS for every portal.");
+        return options;
     }
+
+    private static int Seconds(string name, string value, int minimum) =>
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds >= minimum && seconds <= uint.MaxValue / 1000
+            ? seconds : throw new DevException($"{name} needs a whole number of seconds from {minimum} to {uint.MaxValue / 1000}.");
 
     /// <summary>The simulator leaves an address empty that it does not serve.</summary>
     private static string? Known(string? address) => string.IsNullOrEmpty(address) ? null : address;

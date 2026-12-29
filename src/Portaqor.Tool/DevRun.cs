@@ -10,8 +10,6 @@ namespace Portaqor.Tool;
 /// <summary>Starts everything in its order, and ends it together.</summary>
 internal static class DevRun
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(2);
-
     /// <summary>Without these, servers of the build go on for minutes after it, and can hold the output that this program reads to its end.</summary>
     private static readonly Dictionary<string, string> NoBuildServers = new()
     {
@@ -156,25 +154,17 @@ internal static class DevRun
     private static async Task<IReadOnlyList<string>> ReadKeysAsync(DevOptions options, string folder, Task<int> simulatorEnded, CancellationToken cancellationToken)
     {
         // A certificate of the simulator is made on this computer, and Portals are only on this computer.
-        using var handler = new HttpClientHandler { ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator, UseProxy = false, AllowAutoRedirect = false };
+        using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
+        if (!options.VerifyPortalTls) handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
         var files = new List<string>();
         foreach (var portal in options.Portals)
         {
             var address = new Uri(portal.Url, "/_services/auth/publickey");
-            for (var watch = Stopwatch.StartNew(); ; await Task.Delay(200, cancellationToken))
-            {
-                if (await AskAsync(http, address, cancellationToken) is { } key && key.Contains("-----BEGIN PUBLIC KEY-----", StringComparison.Ordinal))
-                {
-                    var file = Path.Combine(folder, $"portal-{files.Count}.pem");
-                    await File.WriteAllTextAsync(file, key, cancellationToken);
-                    files.Add(file);
-                    break;
-                }
-
-                if (simulatorEnded.IsCompleted) throw new DevException($"The simulator ended with {await simulatorEnded} before its portal gave a key.");
-                if (watch.Elapsed > Patience) throw new DevException($"The portal gives no public key at {address}. Is the simulator running?");
-            }
+            var key = await WaitForAnswerAsync(http, address, options.StartupTimeout, simulatorEnded, cancellationToken);
+            var file = Path.Combine(folder, $"portal-{files.Count}.pem");
+            await File.WriteAllTextAsync(file, key, cancellationToken);
+            files.Add(file);
         }
 
         return files;
@@ -184,9 +174,28 @@ internal static class DevRun
     {
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
         var address = new Uri($"http://127.0.0.1:{options.Port}/health/ready");
-        for (var watch = Stopwatch.StartNew(); await AskAsync(http, address, cancellationToken) is null; await Task.Delay(200, cancellationToken))
+        await WaitForAnswerAsync(http, address, options.StartupTimeout, null, cancellationToken);
+    }
+
+    private static async Task<string> WaitForAnswerAsync(HttpClient http, Uri address, TimeSpan timeout, Task<int>? simulatorEnded, CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout);
+        try
         {
-            if (watch.Elapsed > Patience) throw new DevException($"The application is not ready after {Patience.TotalMinutes:0} minutes. Look at {address}.");
+            while (true)
+            {
+                if (await AskAsync(http, address, limit.Token) is { } answer && (simulatorEnded is null || answer.Contains("-----BEGIN PUBLIC KEY-----", StringComparison.Ordinal)))
+                    return answer;
+                if (simulatorEnded?.IsCompleted == true) throw new DevException($"The simulator ended with {await simulatorEnded} before its portal gave a key.");
+                await Task.Delay(200, limit.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new DevException(simulatorEnded is null
+                ? $"The application is not ready after {timeout.TotalSeconds} seconds. Look at {address}."
+                : $"The portal gives no public key at {address}. Is the simulator running?");
         }
     }
 
@@ -204,10 +213,11 @@ internal static class DevRun
         }
     }
 
-    /// <summary>Completes when nothing listens at the first portal for three seconds. A simulator that restarts takes less.</summary>
+    /// <summary>Completes when the first portal stays down for the configured grace period.</summary>
     private static async Task SimulatorGoneAsync(DevOptions options, CancellationToken cancellationToken)
     {
-        for (var refused = 0; refused < 3; await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken))
+        if (options.SimulatorGrace == 0) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        for (var refused = 0; refused < options.SimulatorGrace; await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken))
         {
             try
             {

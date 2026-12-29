@@ -133,7 +133,34 @@ Prepare = (dataverse, site) =>
 }
 ```
 
-A change of roles, permissions or people counts at once in the test host. In production it can take up to a minute.
+A change of roles, permissions or people counts at once in the test host by default. Set
+`PortaqorTestOptions.ClearAccessOnChange` to `false` to test with production cache expiry.
+Set `UseDatabaseTemplate` to `false` to run migrations from scratch. Both modes use a private database
+that is removed with the host. `StartAnotherAsync` shares that database.
+
+## Choose what the fakes keep
+
+The fakes retain requests for inspection. Keep only the ones you need, especially when testing private payloads.
+For example, these host options keep at most 20 reads of orders, no portal requests and no host logs.
+
+<!-- example: none -->
+```csharp
+var options = new PortaqorTestOptions
+{
+    DataverseRequests = new() { Limit = 20, Include = request => request.Method == "GET" && request.Table == "smp_order" },
+    PortalRequests = new() { Limit = 0 },
+    MinimumLogLevel = Microsoft.Extensions.Logging.LogLevel.None,
+};
+```
+
+Set `Capture` on `env.Dataverse.Requests`, `FakePortal` or `FakeService` to change retention while running.
+Lowering the limit also trims the log. A new filter applies to future requests. To forget older requests,
+call `env.Dataverse.Requests.Clear()` or `ClearRequests()` on the portal or service. A batch includes its
+entire body, so exclude the whole batch when any part is private.
+
+Filtering affects only the request log. The fake still processes the request, runs scripted faults and
+counts arrivals in `CountDuringAsync`. The number in the log can therefore have gaps. Service token
+requests are always excluded. To limit host logs separately, set `LogLimit` to the number of recent entries to keep per instance.
 
 ## Lose a worker
 

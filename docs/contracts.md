@@ -2588,6 +2588,11 @@ The package `Portaqor.Testing` runs your registrations in the real host, in the 
 | `Prepare` | Adds tables, permissions and people before the start |
 | `Settings`, `Services`, `Map` | Added after those of the test host, so they win |
 | `Postgres` | Connection string, folder with programs or image. The default is `PORTAQOR_TESTING_POSTGRES`, then installed programs, then Docker |
+| `UseDatabaseTemplate` | Copy the migrated template by default. Set to `false` to run every migration in each new test database |
+| `ClearAccessOnChange` | Clear permissions on each change by default. Set to `false` to test production cache expiry |
+| `DataverseRequests`, `PortalRequests` | `Include` selects requests to retain. `Limit` keeps the most recent matches. Defaults keep all, zero keeps none |
+| `MinimumLogLevel`, `LogLimit` | Keep all host logs from `Information` by default. Set `None` or a zero limit to disable them |
+| `StartupTimeout`, `EventTimeout` | Wait for application startup and for each live event, respectively. Both default to 30 seconds |
 | `DataModel` | `Standard` or `Enhanced` |
 
 | Member of the page | Meaning |
@@ -2599,7 +2604,7 @@ The package `Portaqor.Testing` runs your registrations in the real host, in the 
 
 Each request has a new token and counts against the [limits](#configuration), except `WaitAsync`, which reads the database. A refusal
 throws `PageException` with `Status`, `Code` and the whole `Problem`. A job that ends in another state than the expected one, and an event
-that doesn't come within 30 seconds, throw `PortaqorTestException`.
+that doesn't come within `EventTimeout`, throw `PortaqorTestException`.
 
 ### Engine double
 

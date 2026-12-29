@@ -92,7 +92,7 @@ public sealed class PageClient
     }
 
     internal async Task<LiveUpdates> OpenAsync(object request, string? jobKey, CancellationToken cancellationToken, Func<Guid, object?, CancellationToken, Task>? setPresence = null) =>
-        await LiveUpdates.OpenAsync(await SendAsync(HttpMethod.Post, "events", request, null, jobKey, true, cancellationToken), setPresence, cancellationToken);
+        await LiveUpdates.OpenAsync(await SendAsync(HttpMethod.Post, "events", request, null, jobKey, true, cancellationToken), setPresence, Host.EventTimeout, cancellationToken);
 
     internal async Task<HttpResponseMessage> SendAsync(
         HttpMethod method, string path, object? body, string? idempotencyKey, string? jobKey, bool isStream, CancellationToken cancellationToken, PageFile? file = null)

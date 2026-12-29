@@ -174,7 +174,22 @@ public sealed class FaultScript
 internal sealed class HttpFixture : IAsyncDisposable
 {
     private readonly WebApplication _app;
-    private readonly List<ReceivedRequest> _requests = [];
+    private readonly Queue<ReceivedRequest> _requests = [];
+    private int _number;
+
+    public RequestCapture<ReceivedRequest> Capture
+    {
+        get;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            lock (_requests)
+            {
+                field = value;
+                while (_requests.Count > value.Limit) _requests.Dequeue();
+            }
+        }
+    } = new();
 
     public FaultScript Script { get; } = new();
     public Uri Url { get; private set; } = null!;
@@ -192,10 +207,14 @@ internal sealed class HttpFixture : IAsyncDisposable
 
     public void Clear()
     {
-        lock (_requests) _requests.Clear();
+        lock (_requests)
+        {
+            _requests.Clear();
+            _number = 0;
+        }
     }
 
-    private HttpFixture(Func<HttpContext, ReceivedRequest, Task> handle)
+    private HttpFixture(Func<HttpContext, ReceivedRequest, Task> handle, Func<ReceivedRequest, bool>? exclude)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -213,9 +232,9 @@ internal sealed class HttpFixture : IAsyncDisposable
             ReceivedRequest request;
             lock (_requests)
             {
-                request = new ReceivedRequest(_requests.Count + 1, context.Request.Method, context.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget,
+                request = new ReceivedRequest(++_number, context.Request.Method, context.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget,
                     context.Request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase), body.ToArray());
-                _requests.Add(request);
+                if (exclude?.Invoke(request) != true) Capture.Remember(_requests, request);
             }
             try
             {
@@ -230,9 +249,9 @@ internal sealed class HttpFixture : IAsyncDisposable
         });
     }
 
-    public static async Task<HttpFixture> StartAsync(Func<HttpContext, ReceivedRequest, Task> handle)
+    public static async Task<HttpFixture> StartAsync(Func<HttpContext, ReceivedRequest, Task> handle, Func<ReceivedRequest, bool>? exclude = null)
     {
-        var server = new HttpFixture(handle);
+        var server = new HttpFixture(handle, exclude);
         await server._app.StartAsync();
         server.Url = new Uri(server._app.Urls.Single());
         return server;

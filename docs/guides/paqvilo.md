@@ -119,7 +119,13 @@ and fragments. The tool does not follow redirects when fetching the key or check
 | `--port` | Port of your application. Default: `PORT`, or 8100 |
 | `--postgres` | A PostgreSQL program folder, relative to the current directory or absolute, or a Docker image such as `postgres:18-alpine` |
 | `--configuration` | Build configuration. Default: `Debug` |
+| `--startup-timeout` | Seconds to wait for each portal key and separately for application readiness. Defaults to 120. Build and database setup take their own time |
+| `--simulator-grace` | Seconds the first portal can stay down before shutdown. Defaults to 3. Use 0 to let a separately managed simulator restart at any time |
+| `--verify-portal-tls` | Require HTTPS and a trusted certificate on every portal when fetching keys. By default the tool accepts self-signed loopback portal certificates |
 | `--` | The command that starts the simulator. Without it, the simulator runs already |
+
+With `--simulator-grace 0` the tool skips the portal connection check. A simulator launched after `--`
+still ends the run when its process exits. Ctrl+C and application exit still remove the database.
 
 With `Portaqor:Sites` and `Portaqor:Environments`, repeat `--portal` and `--dataverse` with the names:
 `--portal customers=http://127.0.0.1:8101 --portal partners=http://127.0.0.1:8102`.

@@ -371,6 +371,25 @@ public sealed class FakeDataverseTests : IAsyncLifetime
     // ------------------------------------------------------------------------------------------------ log and faults
 
     [Fact]
+    public async Task Keeping_only_selected_requests_does_not_change_their_execution_or_total()
+    {
+        using var client = _d.Client();
+        _d.Requests.Capture = new() { Limit = 1, Include = request => request.Table == "WhoAmI" };
+        var total = await _d.Requests.CountDuringAsync(async () =>
+        {
+            using var first = await client.GetAsync("WhoAmI");
+            using var second = await client.GetAsync("WhoAmI");
+            Assert.Equal(["C-1", "C-2"], await NumbersAsync(client));
+        });
+        Assert.Equal(3, total);
+        Assert.Equal(2, Assert.Single(_d.Requests.All).Number);
+        _d.Requests.Capture = new() { Limit = 0 };
+        using var last = await client.GetAsync("WhoAmI");
+        Assert.Equal(HttpStatusCode.OK, last.StatusCode);
+        Assert.Empty(_d.Requests.Take());
+    }
+
+    [Fact]
     public async Task Custom_set_names_added_after_start_reach_the_right_table_and_log()
     {
         using var client = _d.Client();

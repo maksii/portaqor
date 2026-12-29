@@ -47,6 +47,23 @@ public sealed class HttpTests
     }
 
     [Fact]
+    public async Task A_service_can_process_private_requests_without_keeping_them()
+    {
+        await using var service = await FakeService.StartAsync();
+        service.Capture = new() { Include = request => request.Method == "GET", Limit = 1 };
+        using var client = Client();
+        using var first = await client.GetAsync(new Uri(service.Url, "first"));
+        using var second = await client.GetAsync(new Uri(service.Url, "second"));
+        using var response = await client.PostAsync(service.Url, new StringContent("private"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, service.Effects);
+        Assert.Equal("/second", Assert.Single(service.Requests).Address);
+        service.ClearRequests();
+        Assert.Empty(service.Requests);
+        Assert.Throws<ArgumentOutOfRangeException>(() => service.Capture = new() { Limit = -1 });
+    }
+
+    [Fact]
     public async Task A_service_checks_credentials()
     {
         await using var service = await FakeService.StartAsync();

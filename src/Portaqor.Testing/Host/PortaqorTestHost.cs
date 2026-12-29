@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -23,7 +22,7 @@ namespace Portaqor.Testing;
 /// tokens. Every host has a database of its own, so tests can run at the same time.
 /// </summary>
 /// <remarks>
-/// A change of roles, permissions or people counts at once here. In production it takes up to a minute until every instance knows it.
+/// A change of roles, permissions or people counts at once by default. See <see cref="PortaqorTestOptions.ClearAccessOnChange"/>.
 /// </remarks>
 public sealed class PortaqorTestHost : IAsyncDisposable
 {
@@ -39,7 +38,7 @@ public sealed class PortaqorTestHost : IAsyncDisposable
     {
         (_app, _shared, _logs) = (app, shared, logs);
         Database = NpgsqlDataSource.Create(shared.Connection);
-        Dataverse.Store.Changed += ForgetAccess;
+        if (shared.Options.ClearAccessOnChange) Dataverse.Store.Changed += ForgetAccess;
     }
 
     /// <summary>The Dataverse organization that the host works with.</summary>
@@ -60,10 +59,12 @@ public sealed class PortaqorTestHost : IAsyncDisposable
     /// <summary>The database of the host. It is removed with the host.</summary>
     public string ConnectionString => _shared.Connection;
 
-    /// <summary>What the host has logged, from level Information.</summary>
+    /// <summary>Retained host logs. By default, everything from level Information.</summary>
     public IReadOnlyCollection<string> Logs => _logs.Lines;
 
     internal NpgsqlDataSource Database { get; }
+
+    internal TimeSpan EventTimeout => _shared.Options.EventTimeout;
 
     internal JobEngine Engine => Services.GetServices<IHostedService>().OfType<JobEngine>().Single();
 
@@ -76,11 +77,14 @@ public sealed class PortaqorTestHost : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(register);
         options ??= new PortaqorTestOptions();
+        options.Validate();
         var databases = TestDatabases.For(options.Postgres);
-        var connection = await databases.CreateAsync(cancellationToken);
+        var connection = await databases.CreateAsync(options.UseDatabaseTemplate, cancellationToken);
         var dataverse = new FakeDataverse("main");
+        dataverse.Requests.Capture = options.DataverseRequests;
         var shared = new TestEnvironment(
-            register, options, dataverse, dataverse.Site(SiteName, options.DataModel), new FakePortal(), databases, connection, Directory.CreateTempSubdirectory("portaqor-testing-").FullName);
+            register, options, dataverse, dataverse.Site(SiteName, options.DataModel), new FakePortal { Capture = options.PortalRequests },
+            databases, connection, Directory.CreateTempSubdirectory("portaqor-testing-").FullName);
         try
         {
             await dataverse.StartAsync();
@@ -109,11 +113,10 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         PortaqorTestHost? host = null;
         try
         {
-            var logs = new TestLogs();
+            var logs = new TestLogs(shared.Options.LogLimit);
             host = new PortaqorTestHost(Build(shared, logs), shared, logs);
             shared.Owner ??= host;
             AddMissingRoles(host.Services, shared.Site);
-            await host._app.StartAsync(cancellationToken);
             await host.WaitUntilReadyAsync(cancellationToken);
             lock (shared.Instances) shared.Instances.Add(host);
             return host;
@@ -228,16 +231,22 @@ public sealed class PortaqorTestHost : IAsyncDisposable
     /// </summary>
     private async Task WaitUntilReadyAsync(CancellationToken cancellationToken)
     {
-        var (startup, streams, since) = (Services.GetRequiredService<StartupService>(), Services.GetRequiredService<LiveStreams>(), Stopwatch.StartNew());
-        var hasApi = Services.GetRequiredService<PortaqorModel>().Settings.Workers.Api;
-        while (hasApi && (!startup.TakesCalls || streams.State is null))
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(_shared.Options.StartupTimeout);
+        try
         {
-            if (since.Elapsed > TimeSpan.FromSeconds(30)) throw new PortaqorTestException($"The host was not ready after 30 seconds. It logged:\n{string.Join('\n', Logs.TakeLast(20))}");
-            await Task.Delay(TimeSpan.FromMilliseconds(5), cancellationToken);
+            await _app.StartAsync(limit.Token);
+            var startup = Services.GetRequiredService<StartupService>();
+            var streams = Services.GetRequiredService<LiveStreams>();
+            var hasApi = Services.GetRequiredService<PortaqorModel>().Settings.Workers.Api;
+            while (hasApi && (!startup.TakesCalls || streams.State is null)) await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
+            // Only now it takes jobs.
+            await Services.GetRequiredService<IInstance>().Announced.WaitAsync(limit.Token);
         }
-
-        // Only now it takes jobs.
-        await Services.GetRequiredService<IInstance>().Announced.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new PortaqorTestException($"The host was not ready after {_shared.Options.StartupTimeout.TotalSeconds} seconds. It logged:\n{string.Join('\n', Logs.TakeLast(20))}");
+        }
     }
 
     private static WebApplication Build(TestEnvironment shared, TestLogs logs)
@@ -265,7 +274,7 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         builder.Configuration.AddInMemoryCollection(settings);
         builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
         builder.Services.AddRouting();
-        builder.Logging.SetMinimumLevel(LogLevel.Information).AddProvider(logs);
+        builder.Logging.SetMinimumLevel(options.MinimumLogLevel).AddProvider(logs);
         builder.Services.AddSingleton(shared.Times());
         builder.AddPortaqor(p =>
         {
