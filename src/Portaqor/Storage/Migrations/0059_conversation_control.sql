@@ -18,10 +18,6 @@ CREATE UNLOGGED TABLE portaqor.conversation_control (
     forget_at timestamptz,
     PRIMARY KEY (environment, site, id)
 );
-CREATE INDEX conversation_previous ON portaqor.conversation_control
-    (environment, site, scope, scope_key, recipients, ended_at DESC) WHERE ended_at IS NOT NULL;
-CREATE INDEX conversation_forget ON portaqor.conversation_control (forget_at) WHERE forget_at IS NOT NULL;
-CREATE INDEX conversation_observe ON portaqor.conversation_control (environment, site, id) WHERE observe AND ended_at IS NULL;
 ALTER TABLE portaqor.conversation_control
     ALTER COLUMN id SET STATISTICS 0, ALTER COLUMN scope_key SET STATISTICS 0,
     ALTER COLUMN recipients SET STATISTICS 0, ALTER COLUMN remaining SET STATISTICS 0,
@@ -52,9 +48,6 @@ CREATE UNLOGGED TABLE portaqor.conversation_change (
     available timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL
 );
-CREATE INDEX conversation_order ON portaqor.conversation_change (environment, site, id, number);
-CREATE INDEX conversation_deadline ON portaqor.conversation_change (expires_at);
-CREATE INDEX conversation_available ON portaqor.conversation_change (available);
 ALTER TABLE portaqor.conversation_change
     ALTER COLUMN id SET STATISTICS 0, ALTER COLUMN scope_key SET STATISTICS 0, ALTER COLUMN viewer SET STATISTICS 0;
 

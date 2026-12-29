@@ -14,21 +14,7 @@ internal sealed partial class ConversationStore
         Guid[] recipients = options.CanOpen is not null ? [.. audience.Select(person => viewers[person]).Order()] : [];
         if (options.CanOpen is { } allow)
         {
-            ConversationClosure? previous = null;
-            if (remember > TimeSpan.Zero)
-            {
-                await using var find = AtKey($"""
-                    SELECT id, reason, ended_at, ended_by, contact_id FROM portaqor.conversation_control
-                     WHERE {Here} AND recipients = $5 AND ended_at IS NOT NULL AND forget_at > statement_timestamp()
-                       AND ended_at + $6 > statement_timestamp()
-                     ORDER BY ended_at DESC LIMIT 1
-                    """, Ids(recipients), Parameters.Time(remember));
-                await using var row = await find.ExecuteReaderAsync(token);
-                if (await row.ReadAsync(token))
-                    previous = new ConversationClosure(row.GetGuid(0), Enum.Parse<ConversationChangeKind>(row.GetString(1)),
-                        row.GetFieldValue<DateTimeOffset>(2), row.IsDBNull(3) ? null : row.GetGuid(3), row.IsDBNull(4) ? null : row.GetGuid(4));
-            }
-
+            var previous = remember > TimeSpan.Zero ? await PreviousAsync(recipients, remember, token) : null;
             var address = new ConversationAddress(site.Environment.Name, site.Name, request.Scope, request.Key);
             if (!allow(new ConversationOpening(address, contact, me, Array.AsReadOnly(recipients), previous)))
                 throw new PortaqorException(ErrorCode.Denied, "This conversation cannot be opened.");
@@ -50,6 +36,20 @@ internal sealed partial class ConversationStore
             new NpgsqlParameter<bool> { TypedValue = options.OnChange is not null },
             new NpgsqlParameter<bool> { TypedValue = options.ResolveAuthors }, Parameters.Time(remember), Parameters.Id(me), Parameters.Time(options.ChangeRetention));
         await add.ExecuteNonQueryAsync(token);
+    }
+
+    private async Task<ConversationClosure?> PreviousAsync(Guid[] recipients, TimeSpan remember, CancellationToken token)
+    {
+        await using var find = AtKey($"""
+            SELECT id, reason, ended_at, ended_by, contact_id FROM portaqor.conversation_control
+             WHERE {Here} AND recipients = $5 AND ended_at IS NOT NULL AND forget_at > statement_timestamp()
+               AND ended_at + $6 > statement_timestamp()
+             ORDER BY ended_at DESC LIMIT 1
+            """, Ids(recipients), Parameters.Time(remember));
+        await using var row = await find.ExecuteReaderAsync(token);
+        if (!await row.ReadAsync(token)) return null;
+        return new ConversationClosure(row.GetGuid(0), Enum.Parse<ConversationChangeKind>(row.GetString(1)),
+            row.GetFieldValue<DateTimeOffset>(2), row.IsDBNull(3) ? null : row.GetGuid(3), row.IsDBNull(4) ? null : row.GetGuid(4));
     }
 
     private async Task EndingAsync(Guid id, Guid me, CancellationToken token)
