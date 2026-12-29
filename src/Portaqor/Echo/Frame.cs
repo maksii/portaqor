@@ -72,9 +72,54 @@ internal sealed class Frame : StreamItem
     /// <param name="refused">Places in the request of the page.</param>
     /// <param name="isPresent">Others see that this page follows a scope, so it should stay connected while its tab is hidden.</param>
     /// <param name="page">The name of the page when it sets details of its contact.</param>
-    public static Frame Ready(string mark, EventPosition position, IReadOnlyList<int> refused, bool isPresent = false, Guid? page = null) =>
+    /// <param name="hasShownJobs">The lists of the jobs that its scopes show follow. Without this mark the page forgets those that it has.</param>
+    public static Frame Ready(string mark, EventPosition position, IReadOnlyList<int> refused, bool isPresent = false, Guid? page = null, bool hasShownJobs = false) =>
         new(position.ToText(mark), "ready",
-            Encoding.UTF8.GetBytes($$"""{"refused":[{{string.Join(',', refused)}}]{{(isPresent ? ",\"present\":true" : "")}}{{(page is { } id ? $",\"page\":\"{id:D}\"" : "")}}}"""), position);
+            Encoding.UTF8.GetBytes($$"""{"refused":[{{string.Join(',', refused)}}]{{(isPresent ? ",\"present\":true" : "")}}{{(page is { } id ? $",\"page\":\"{id:D}\"" : "")}}{{(hasShownJobs ? ",\"shown\":true" : "")}}}"""), position);
+
+    /// <summary>
+    /// All unfinished jobs that the page may see on these topics, one entry for each topic, also for one without jobs. It has no position: what happened before the page
+    /// followed the topics is in it, and every later change is an event.
+    /// </summary>
+    public static Frame Lists(IReadOnlyCollection<string> topics, ILookup<string, Traverse.ShownJob> jobs)
+    {
+        var data = new ArrayBufferWriter<byte>(256);
+        using (var json = new Utf8JsonWriter(data))
+        {
+            json.WriteStartObject();
+            json.WritePropertyName("lists");
+            WriteLists(json, topics, jobs);
+            json.WriteEndObject();
+        }
+
+        return new Frame(null, EventKinds.Shown, data.WrittenSpan, null);
+    }
+
+    public static void WriteLists(Utf8JsonWriter json, IReadOnlyCollection<string> topics, ILookup<string, Traverse.ShownJob> jobs)
+    {
+        Span<Range> ranges = stackalloc Range[6];
+        json.WriteStartArray();
+        foreach (var topic in topics)
+        {
+            var fields = ranges[..topic.AsSpan().Split(ranges, '/')];
+            json.WriteStartObject();
+            WriteScope(json, topic, fields);
+            json.WriteString("type", topic.AsSpan(fields[5]));
+            json.WriteStartArray("jobs");
+            foreach (var job in jobs[topic])
+            {
+                json.WriteStartObject();
+                WriteShown(json, job.Id, job.State, job.Revision, job.Percent, IsWithStarter(topic, fields) ? job.StartedBy : null);
+                json.WriteEndObject();
+            }
+
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+
+        json.WriteEndArray();
+    }
+
 
     /// <summary>The page missed something that it cannot get any more. It reads its state again and goes on from here.</summary>
     public static Frame Lost(string mark, EventPosition position) => new(position.ToText(mark), "reset", """{"reason":"position"}"""u8, position);
@@ -138,6 +183,20 @@ internal sealed class Frame : StreamItem
                 }
 
                 return true;
+            case EventKinds.Shown:
+                if (fields.Length != 6) return false;
+                WriteScope(json, topic, fields);
+                json.WriteString("type", topic[fields[5]]);
+                json.WriteStartObject("job");
+                using (var payload = JsonDocument.Parse(stored.Payload, Payload))
+                {
+                    var percent = payload.RootElement.TryGetProperty("percent", out var value) && value.ValueKind is JsonValueKind.Number ? value.GetInt16() : (short?)null;
+                    WriteShown(json, Guid.Parse(stored.Subject!), payload.RootElement.GetProperty("state").GetString()!, stored.Revision!.Value, percent,
+                        IsWithStarter(topic, fields) ? stored.ContactId : null);
+                }
+
+                json.WriteEndObject();
+                return true;
             case EventKinds.Changed:
             case EventKinds.Presence:
                 WriteScope(json, topic, fields);
@@ -170,6 +229,17 @@ internal sealed class Frame : StreamItem
     {
         json.WriteString("scope", topic[fields[3]]);
         json.WriteString("key", topic[fields[4]]);
+    }
+
+    private static bool IsWithStarter(ReadOnlySpan<char> topic, ReadOnlySpan<Range> fields) => topic[fields[2]].SequenceEqual(Topics.ShownWithStarter);
+
+    private static void WriteShown(Utf8JsonWriter json, Guid id, string state, long revision, short? percent, Guid? startedBy)
+    {
+        json.WriteString("id", id);
+        json.WriteString("state", state);
+        json.WriteNumber("version", revision);
+        if (percent is { } done) json.WriteNumber("percent", done);
+        if (startedBy is { } contact) json.WriteString("startedBy", contact);
     }
 
     /// <summary>The progress data, or a mark that the job has more than an event takes. Without both there is none, and the page forgets what it had.</summary>
@@ -224,8 +294,11 @@ internal sealed class CatchUp : StreamItem
     /// <summary>Of the history in which the positions count.</summary>
     public required string Mark { get; init; }
 
-    /// <summary>Empty when only <see cref="Safe"/> changes.</summary>
+    /// <summary>Empty when only <see cref="Safe"/> changes or only <see cref="Lists"/> are read.</summary>
     public required string[] Topics { get; init; }
+
+    /// <summary>Topics of shown jobs whose list the page needs, after the events that it missed.</summary>
+    public string[] Lists { get; init; } = [];
 
     /// <summary>One position per address for holds that began at different times. Empty if all start at From.</summary>
     public EventPosition[] Starts { get; init; } = [];

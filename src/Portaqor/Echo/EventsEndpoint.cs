@@ -11,6 +11,7 @@ using Portaqor.Hosting;
 using Portaqor.Pipeline;
 using Portaqor.Scry;
 using Portaqor.Threshold;
+using Portaqor.Traverse;
 
 namespace Portaqor.Echo;
 
@@ -29,7 +30,8 @@ internal sealed record FollowedScope(string Name, string Key);
 /// holds streams back.
 /// </summary>
 internal sealed class EventsEndpoint(
-    IPageEdge edge, LiveStreams streams, TopicQuestions questions, EventStore store, Registrations registrations, PortaqorSettings settings, IRedactor redactor,
+    IPageEdge edge, LiveStreams streams, TopicQuestions questions, EventStore store, ShownJobs shownJobs, Registrations registrations, PortaqorSettings settings,
+    IRedactor redactor,
     ILogger<EventsEndpoint> logger, TimeProvider time) : IEndpointModule
 {
     /// <summary>Name of the call in logs and for staff.</summary>
@@ -108,8 +110,25 @@ internal sealed class EventsEndpoint(
 
         async Task CatchUpAsync(LiveStream target, CatchUp missed)
         {
+            var isLost = await ReplayAsync(target, missed);
+            // What is lost can also be the end of a job that the page still shows.
+            string[] lists = isLost ? [.. missed.Lists.Union(missed.Topics.Where(Topics.IsShown))] : missed.Lists;
+            if (lists.Length == 0) return;
+            try
+            {
+                target.Write(Frame.Lists(lists, await shownJobs.ListAsync(lists, cancellationToken)));
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
+            {
+                target.TryAbort();
+            }
+        }
+
+        // True when the page misses events for good.
+        async Task<bool> ReplayAsync(LiveStream target, CatchUp missed)
+        {
             // Without a position of the page there is nothing to catch up. After a change of the history a reset follows in the queue.
-            if (missed.Topics.Length == 0 || missed.From == missed.To || missed.Mark != streams.State!.Mark) return;
+            if (missed.Topics.Length == 0 || missed.From == missed.To || missed.Mark != streams.State!.Mark) return false;
             IReadOnlyList<StoredEvent>? events;
             try
             {
@@ -119,7 +138,7 @@ internal sealed class EventsEndpoint(
             {
                 // The page keeps its position and comes again. Its reader has logged the outage for all streams.
                 target.TryAbort();
-                return;
+                return false;
             }
 
             var bytes = SizeOf(events);
@@ -128,7 +147,7 @@ internal sealed class EventsEndpoint(
             if (events is null || body?.TryKeep(bytes) == false)
             {
                 target.Write(Frame.Lost(missed.Mark, missed.To));
-                return;
+                return true;
             }
 
             foreach (var stored in events)
@@ -137,11 +156,12 @@ internal sealed class EventsEndpoint(
             }
 
             // The room is held until the page has it.
-            if (bytes > AnswerBody.Small && !await target.FlushAsync()) return;
+            if (bytes > AnswerBody.Small && !await target.FlushAsync()) return false;
             body?.TryKeep(0);
 
             // The page has everything up to here. Without this a page whose topics are quiet would keep a position that grows too old.
             if (missed is { IsFirst: true, Safe: null } && missed.To > missed.From) target.Write(Frame.Ready(missed.Mark, missed.To, []));
+            return false;
         }
     }
 
@@ -170,7 +190,8 @@ internal sealed class EventsEndpoint(
         if (after is not null)
         {
             var contact = answers.GetValueOrDefault(Question.AboutContact);
-            string[] topics = [.. questions.TopicsOf(answers.Keys).Select(topic => topic.Grant(call.Site, answers[topic.Question], contact))
+            // The list below has the newest state of the shown jobs, so their events are not needed.
+            string[] topics = [.. questions.TopicsOf(answers.Keys.Where(question => question.Scope?.Shown is null)).Select(topic => topic.Grant(call.Site, answers[topic.Question], contact))
                 .Where(answer => answer.Answer is ScopeAnswer.Allowed).SelectMany(answer => answer.Addresses)];
             events = EventPosition.TryRead(after, state.Mark, out var from)
                 ? await store.ReadMissedAsync(topics, [], from.Value, position, call.Originator.ContactId, contact.Roles ?? [], request.Notices, cancellationToken)
@@ -179,6 +200,8 @@ internal sealed class EventsEndpoint(
             if (events is not null && from > position) position = from.Value;
         }
 
+        string[] shown = [.. answers.Where(answer => answer is { Key.Scope.Shown: not null, Value.Answer: ScopeAnswer.Allowed }).SelectMany(answer => answer.Value.Addresses)];
+        var lists = shown.Length > 0 ? await shownJobs.ListAsync(shown, cancellationToken) : null;
         // Waiting for replay capacity and reading the events can outlast the grant. Leave the position unchanged for a fresh poll.
         if (caller.ExpiresAt is { } expiry && time.GetUtcNow() >= expiry)
             throw new PortaqorException(ErrorCode.SignIn, "The sign-in expired during the poll.");
@@ -209,6 +232,12 @@ internal sealed class EventsEndpoint(
         json.WriteEndArray();
         if (call.Originator.ContactId is not null && answers.Any(answer => answer is { Key.Scope.Presence: not Definitions.PresenceMode.Off, Value.Answer: ScopeAnswer.Allowed })) json.WriteBoolean("present", true);
         if (page is not null && call.Originator.ContactId is not null) json.WriteString("page", page.Value);
+        if (lists is not null)
+        {
+            json.WritePropertyName("shown");
+            Frame.WriteLists(json, shown, lists);
+        }
+
         json.WriteEndObject();
 
         string? Parameter(string name) => type?.Parameters.FirstOrDefault(parameter => parameter.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Value;
@@ -221,7 +250,7 @@ internal sealed class EventsEndpoint(
     private static IEnumerable<Question> QuestionsOf(CallState call, Question?[] asked)
     {
         var questions = asked.OfType<Question>();
-        return (call.Originator.Kind is OriginatorKind.Contact ? questions.Append(Question.AboutContact) : questions).Distinct();
+        return (call.Originator.Kind is OriginatorKind.Contact ? questions.Append(Question.AboutContact) : questions).SelectMany(question => question.WithShownJobs()).Distinct();
     }
 
     /// <summary>The refused places. Missing and forbidden look the same. A contact that was deactivated is refused as a whole.</summary>

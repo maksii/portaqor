@@ -59,6 +59,9 @@ internal static class EventKinds
     public const string Audience = "audience";
     public const string Notice = "notice";
 
+    /// <summary>Written only by the trigger <c>job_shown</c>.</summary>
+    public const string Shown = "shown";
+
     /// <summary>Written only by the statements that change the leases of a scope that announces them.</summary>
     public const string Presence = "presence";
 }

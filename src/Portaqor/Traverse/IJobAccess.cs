@@ -5,6 +5,9 @@ using Portaqor.Storage;
 
 namespace Portaqor.Traverse;
 
+/// <summary>Which of the own jobs a contact asks for. Null and false do not limit the list.</summary>
+internal readonly record struct JobFilter(string? Type, RowReference? Record, bool IsUnfinished);
+
 internal enum JobAction
 {
     Watch,
@@ -44,7 +47,7 @@ internal interface IJobAccess
 }
 
 /// <summary>A job as it is stored.</summary>
-/// <remarks>Only a page read or list includes <c>Wire</c> with <c>id, type, state, version, percent, step, data, result,
+/// <remarks>Only a page read or list includes <c>Wire</c> with <c>id, type, record, state, version, percent, step, data, result,
 /// failures, waitingFor, deadline, code, message, reference</c>.</remarks>
 internal sealed record JobView(Guid Id, string Type, string State, SiteRuntime Site, Originator Originator, bool IsFinished, JsonElement Wire)
 {

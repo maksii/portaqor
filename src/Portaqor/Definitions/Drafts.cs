@@ -131,6 +131,9 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public EndHandler? OnEnded { get; set; }
 
+    /// <summary>From <c>ShownOn</c>.</summary>
+    public List<(string Scope, Rule Rule)> ShownOn { get; } = [];
+
     /// <summary>From <c>NotifyStarter</c>.</summary>
     public bool NotifiesStarter { get; set; }
 

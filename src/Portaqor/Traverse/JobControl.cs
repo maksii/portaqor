@@ -87,8 +87,16 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         work.Add(WorkPhase.Write, ScheduleSql.Lock, name);
         work.Add(WorkPhase.Write, ScheduleSql.ManualGuard, [.. name, DbValue.Bytes(ScheduleRunner.Hash(definition)), DbValue.Of(snapshot)]);
         work.Add(WorkPhase.Write, ScheduleSql.Manual, [.. name, DbValue.Of(id), .. JobOf(definition, new ScheduleRun(null, 0))]);
+        Show(work, definition, id);
         work.Ring(Hints.Job);
         return id;
+    }
+
+    /// <summary>After the statement that starts the job of a schedule, for <c>ShownOn</c>.</summary>
+    public void Show(UnitOfWork work, ScheduleDefinition schedule, Guid id)
+    {
+        if (registrations.Jobs.GetValueOrDefault(schedule.JobType) is { ShownOn.Count: > 0, RecordId: { } record } job && schedule.Input is { } json)
+            ShownJobs.Add(work, job, schedule.Sites[0], id, new RowReference(job.Data.Table!, record(job.Input.ReadLenient(json, services))));
     }
 
     /// <summary>Type, version, failures, reference, context, input, row and key of the job that a schedule starts, and whether it has a key at all.</summary>

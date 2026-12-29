@@ -63,6 +63,22 @@ internal static class Topics
     /// </summary>
     public static string Presence(SiteRuntime site, string scope, ScopeKey key) => Scope(site, isShared: false, scope, key);
 
+    /// <summary>
+    /// For the jobs of one type that a scope shows. An address of its own, because not every follower of the scope sees them, and another one where pages learn who
+    /// started a job: after a change of that setting nobody gets the old events.
+    /// </summary>
+    /// <param name="site">Of the job or of the follower.</param>
+    /// <param name="scope">With <see cref="Definitions.ScopeDefinition.Shown"/>.</param>
+    /// <param name="key">ID of the row.</param>
+    public static string Shown(SiteRuntime site, Definitions.ScopeDefinition scope, ScopeKey key) =>
+        $"{(scope.SharedWith.Count > 0 ? $"{site.Environment.Name}/*" : Of(site))}/{(scope.Shown!.WithStarter ? ShownWithStarter : ShownJobs)}/{scope.Name}/{key.Value}/{scope.Shown.Job}";
+
+    public static bool IsShown(string topic) => topic.Split('/') is [_, _, ShownJobs or ShownWithStarter, ..];
+
+    public const string ShownJobs = "shown";
+
+    public const string ShownWithStarter = "shown-by";
+
     private static string Of(SiteRuntime site) => $"{site.Environment.Name}/{site.Name}";
 }
 

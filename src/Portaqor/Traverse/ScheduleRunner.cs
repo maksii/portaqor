@@ -130,6 +130,7 @@ internal sealed partial class ScheduleRunner(
                 outcome = await reader.ReadAsync(token) ? reader.GetString(0) : null;
                 skipped = outcome is null ? 0 : reader.GetInt32(1);
             });
+        control.Show(work, schedule, job);
         // Sent again after a lost answer it changes nothing, because the due time that was read does not stand any more.
         work.VerifyWith(static (_, _) => Task.FromResult(false));
         work.Ring(Hints.Job);

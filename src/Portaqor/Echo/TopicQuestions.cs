@@ -33,7 +33,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
         foreach (var question in questions)
         {
             yield return new FollowedTopic(question);
-            if (question.Scope is { } scope && _audienceScopes.Contains(scope.Name)) yield return new FollowedTopic(question) { IsAudience = true };
+            if (question.Scope is { Shown: null } scope && _audienceScopes.Contains(scope.Name)) yield return new FollowedTopic(question) { IsAudience = true };
         }
     }
 
@@ -51,7 +51,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
     /// takes longer than <paramref name="limit"/> are <see cref="ScopeAnswer.Unknown"/>.
     /// </summary>
     /// <param name="call">Of the receiver, on its own site.</param>
-    /// <param name="questions">Without repetitions.</param>
+    /// <param name="questions">Without repetitions. Jobs that a scope shows only together with the scope.</param>
     /// <param name="limit">For all of them together.</param>
     /// <param name="cancellationToken">Nobody needs the answer any more.</param>
     /// <param name="withReasons">Also say why a scope is refused.</param>
@@ -68,7 +68,14 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
             AskAsync(scopes, token => AskScopesAsync(call, scopes, withReasons, token), end.Token),
             AskAsync(contact, token => AskContactAsync(call, token), end.Token));
         cancellationToken.ThrowIfCancellationRequested();
-        return answers.SelectMany(part => part).ToDictionary();
+        var all = answers.SelectMany(part => part).ToDictionary();
+        // The rule of a job is asked in addition to the one of the scope.
+        foreach (var question in scopes)
+        {
+            if (question.Scope!.Shown is { } shown && all[Question.AboutScope(shown.Scope, question.Key)] is { Answer: not ScopeAnswer.Allowed } answer) all[question] = answer;
+        }
+
+        return all;
     }
 
     private async Task<IEnumerable<KeyValuePair<Question, TopicAnswer>>> AskAsync(
@@ -115,6 +122,6 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
     private static string? PresenceOf(SiteRuntime site, Question question) =>
         question.Scope is { AnnouncesPresence: true, SharedWith.Count: > 0 } scope ? Topics.Presence(site, scope.Name, question.Key) : null;
 
-    private static string AddressOf(SiteRuntime site, Question question) =>
+    private static string AddressOf(SiteRuntime site, Question question) => question.Scope!.Shown is not null ? Topics.Shown(site, question.Scope, question.Key) :
         Topics.Scope(site, question.Scope!.SharedWith.Count > 0, question.Scope.Name, question.Key);
 }

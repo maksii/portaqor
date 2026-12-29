@@ -26,6 +26,8 @@ internal static class TraverseSetup
         services.AddSingleton<AttemptAccess>();
         services.AddSingleton<EngineServices>();
         services.AddSingleton<Storage.IRetentionTask, JobDataSweep>();
+        services.AddSingleton<ShownJobs>();
+        services.AddSingleton<Storage.IRetentionTask>(provider => provider.GetRequiredService<ShownJobs>());
         services.AddHostedService<JobEngine>();
         services.AddHostedService<ScheduleRunner>();
         services.AddSingleton<IEndpointModule, JobEndpoints>();

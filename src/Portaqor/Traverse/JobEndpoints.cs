@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -25,9 +26,11 @@ internal sealed class JobEndpoints(
     private static readonly InputContract InputBody = new(typeof(JobInputBody));
     private static readonly StoredAnswer Accepted = new(StatusCodes.Status202Accepted, "{}"u8.ToArray());
 
+    private static readonly FrozenSet<string> ListQuery = FrozenSet.Create(StringComparer.Ordinal, "type", "record", "unfinished");
+
     public void Map(IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/v1/{site}/jobs", (HttpContext http) => edge.RunAsync(http, new PageRoute(CallKind.JobRequest, "jobs"), Bounded(ListAsync)));
+        endpoints.MapGet("/v1/{site}/jobs", (HttpContext http) => edge.RunAsync(http, new PageRoute(CallKind.JobRequest, "jobs", Query: ListQuery), Bounded(ListAsync)));
         endpoints.MapGet("/v1/{site}/jobs/{id}", (HttpContext http) => edge.RunAsync(http, Route("job.read"), Bounded(ReadAsync)));
         endpoints.MapPost("/v1/{site}/job-starts/{type}", (HttpContext http) => edge.RunAsync(http, Route("job.recover"), Bounded(RecoverAsync)));
         endpoints.MapPost("/v1/{site}/jobs/{id}/cancel", (HttpContext http) => edge.RunAsync(http, Route("job.cancel"), Bounded(CancelAsync)));
@@ -77,7 +80,7 @@ internal sealed class JobEndpoints(
 
     private async Task ListAsync(PageCaller caller, CancellationToken cancellationToken)
     {
-        var jobs = await access.ListAsync(caller.Call, settings.MaxDecisionAge, cancellationToken);
+        var jobs = await access.ListAsync(caller.Call, ReadFilter(caller.Http.Request.Query), settings.MaxDecisionAge, cancellationToken);
         using var body = new MemoryStream();
         await using (var writer = new Utf8JsonWriter(body))
         {
@@ -89,6 +92,21 @@ internal sealed class JobEndpoints(
         }
 
         await WriteAsync(caller, StatusCodes.Status200OK, body.ToArray(), cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>?type=export&amp;record=smp_order:{id}&amp;unfinished=true</c>. A name that nobody registered finds nothing, like one that the contact never used. None of
+    /// the values is a secret.
+    /// </summary>
+    private static JobFilter ReadFilter(IQueryCollection query)
+    {
+        string? type = query["type"], record = query["record"], unfinished = query["unfinished"];
+        if (type is not null && !Names.IsRegistration(type)) throw PortaqorException.InvalidField("type", "This is no name of a job.");
+        if (unfinished is not (null or "true" or "false")) throw PortaqorException.InvalidField("unfinished", "Use true or false.");
+        if (record is null) return new JobFilter(type, null, unfinished == "true");
+        return record.Split(':') is [var table, var text] && Names.IsColumn(table) && Guid.TryParseExact(text, "D", out var id)
+            ? new JobFilter(type, new RowReference(table, id), unfinished == "true")
+            : throw PortaqorException.InvalidField("record", "Use the form table:id.");
     }
 
     private async Task ReadAsync(PageCaller caller, CancellationToken cancellationToken)

@@ -39,10 +39,28 @@ internal sealed class ScopeDefinition
     /// <summary>Other sites of the same environment that also get the events. Each one checks its own receivers.</summary>
     public required FrozenSet<SiteRuntime> SharedWith { get; init; }
 
+    /// <summary>
+    /// Null for what pages follow. Otherwise the jobs of one type with <c>ShownOn</c> in a scope: the same name, table and sites, and the
+    /// rule of the job.
+    /// </summary>
+    public JobShown? Shown { get; init; }
+
+    /// <summary>One for each job type with <c>ShownOn</c> for this scope. Set once, while the registrations are built.</summary>
+    public IReadOnlyList<ScopeDefinition> ShownJobs { get; set; } = [];
+
     public bool IsOn(SiteRuntime site) => Sites.Contains(site) || SharedWith.Contains(site);
 
     /// <summary>True when the key has the form that this scope needs.</summary>
     public bool Accepts(ScopeKey key) => Data.Table is null || (Guid.TryParseExact(key.Value, "D", out var id) && id.ToString("D") == key.Value);
+}
+
+/// <summary>Jobs of one type that the followers of a scope see.</summary>
+/// <param name="Job">Type of the jobs.</param>
+/// <param name="Scope">What pages follow. Without its permission nobody sees the jobs either.</param>
+internal sealed record JobShown(string Job, ScopeDefinition Scope)
+{
+    /// <summary>Whether pages learn which contact has started a job. Only where the scope lets handlers read the IDs of its viewers.</summary>
+    public bool WithStarter => Scope.Presence is PresenceMode.Viewers;
 }
 
 /// <summary>A message for pages.</summary>

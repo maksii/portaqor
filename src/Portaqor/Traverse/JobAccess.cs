@@ -122,11 +122,11 @@ internal sealed partial class JobAccess(
     }
 
     /// <summary>The own jobs of a contact on the site of the call that the contact may still see, newest first.</summary>
-    public async Task<IReadOnlyList<JobView>> ListAsync(CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<JobView>> ListAsync(CallState call, JobFilter filter, TimeSpan maxAge, CancellationToken cancellationToken)
     {
         if (call.Originator.ContactId is not { } contact) throw new PortaqorException(ErrorCode.Denied, "Only a contact has a list of jobs.");
         var question = new Question(this, call, maxAge, cancellationToken);
-        var views = await Task.WhenAll((await ReadAsync(call, StoredJob.OfContact, contact, cancellationToken)).Select(async stored =>
+        var views = await Task.WhenAll((await ReadAsync(call, contact, filter, cancellationToken)).Select(async stored =>
             Find(call, stored) is var (job, site, definition) && await question.AllowsAsync(job, site, definition, definition.Watch)
                 ? View(job, site, definition.Watch)
                 : null));
@@ -144,9 +144,13 @@ internal sealed partial class JobAccess(
     private Task<List<StoredJob>> ReadAsync(CallState call, string sql, IReadOnlyList<Guid> ids, CancellationToken cancellationToken) =>
         ReadAsync(call, sql, [DbValue.Of(settings.Retention.VisitorJobKeys), DbValue.Of(ids), DbValue.Of(call.Site.Environment.Name)], cancellationToken);
 
-    private Task<List<StoredJob>> ReadAsync(CallState call, string sql, Guid contact, CancellationToken cancellationToken) =>
-        ReadAsync(call, sql,
-            [DbValue.Of(settings.Retention.VisitorJobKeys), DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name), DbValue.Of(contact)], cancellationToken);
+    private Task<List<StoredJob>> ReadAsync(CallState call, Guid contact, JobFilter filter, CancellationToken cancellationToken) =>
+        ReadAsync(call, StoredJob.OfContact,
+            [
+                DbValue.Of(settings.Retention.VisitorJobKeys), DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name), DbValue.Of(contact),
+                DbValue.Of(filter.Type), DbValue.Of(filter.Record?.Table), DbValue.Of(filter.Record?.Id), DbValue.Of(filter.IsUnfinished),
+            ],
+            cancellationToken);
 
     private async Task<List<StoredJob>> ReadAsync(CallState call, string sql, Npgsql.NpgsqlParameter[] parameters, CancellationToken cancellationToken)
     {

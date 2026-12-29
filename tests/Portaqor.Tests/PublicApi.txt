@@ -308,6 +308,7 @@ sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBui
     JobBuilder<TContext, TInput, TResult?> OneAtATime(Func<TInput, String?> key)
     JobBuilder<TContext, TInput, TResult?> Resubmittable()
     JobBuilder<TContext, TInput, TResult?> SharedWith(String[] sites)
+    JobBuilder<TContext, TInput, TResult?> ShownOn(String scope, Rule rule)
     JobBuilder<TContext, TInput, TResult?> StartableByPages()
     JobBuilder<TContext, TInput, TResult?> Watch(Rule rule)
     Void Handle(Func<TContext, TInput, CancellationToken, Task<TResult?>> handler)

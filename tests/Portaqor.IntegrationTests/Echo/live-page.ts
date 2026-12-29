@@ -46,6 +46,7 @@ const follow = (topics: Topics) =>
     onChanged: ({ key }) => (print('changed', key), show()),
     onMessage: ({ type, data }) => print('message', type, data),
     onState: ({ name }) => print('state', name),
+    onShownJobs: ({ jobs }) => print('shown', jobs),
     onRefused: topics => print('refused', topics),
     onEnd: error => print('end', error.code),
   }));

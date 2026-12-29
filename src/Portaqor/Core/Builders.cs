@@ -512,6 +512,23 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     }
 
     /// <summary>
+    /// Shows the unfinished jobs of a record to the followers of its scope, whoever started them: <c>.ShownOn("order", Rule.Roles("Editor"))</c>. They see the type,
+    /// state and percentage, and in a scope with <c>TrackPresence(includeContactIds: true)</c> the contact who started the job, never its input, result, messages or
+    /// progress data. The start, the progress and the end of a job reach their pages without code of yours.
+    /// </summary>
+    /// <param name="scope">A scope on the same table as this job, which needs <c>OnRecord</c>. Can be called once for each scope.</param>
+    /// <param name="rule">
+    /// Which followers see these jobs. It is checked on the row with Read, in addition to the rule of the scope, and again while a page is open.
+    /// <see cref="Rule.Owner"/> does not fit, because contacts follow their own jobs by ID.
+    /// </param>
+    public JobBuilder<TContext, TInput, TResult> ShownOn(string scope, Rule rule)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        Draft.ShownOn.Add((scope, Draft.Owner.Use(rule)));
+        return this;
+    }
+
+    /// <summary>
     /// Converts the stored input of an older version to the current one, for jobs accepted before an upgrade. Results of saved
     /// steps are not converted: give a step a new name when its result changes.
     /// </summary>

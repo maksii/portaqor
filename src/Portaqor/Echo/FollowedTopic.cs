@@ -15,6 +15,13 @@ internal readonly record struct Question(Guid Job, ScopeDefinition? Scope, Scope
     public static Question AboutJob(Guid id) => new(id, null, default);
 
     public static Question AboutScope(ScopeDefinition scope, ScopeKey key) => new(Guid.Empty, scope, key);
+
+    /// <summary>What a page follows, and the jobs that it sees with it.</summary>
+    public IEnumerable<Question> WithShownJobs()
+    {
+        yield return this;
+        foreach (var shown in Scope?.ShownJobs ?? []) yield return AboutScope(shown, Key);
+    }
 }
 
 /// <summary>One topic of one stream.</summary>
@@ -24,6 +31,9 @@ internal sealed class FollowedTopic(Question question)
 
     /// <summary>Scoped audience messages require both the scope and the contact permission.</summary>
     public bool IsAudience { get; init; }
+
+    /// <summary>Jobs that a followed scope shows, whose list the page has not got yet. Their events alone say nothing about a job that runs already.</summary>
+    public bool NeedsList { get; set; } = question.Scope?.Shown is not null;
 
     /// <summary>Addresses from the grant, including site broadcasts where applicable. Empty until the first permission.</summary>
     public string[] Addresses { get; set; } = [];

@@ -119,7 +119,7 @@ internal sealed class LiveStream
                 if (item is CatchUp missed)
                 {
                     // What was there before must not wait for the database.
-                    if (missed.Topics.Length > 0 && !await FlushAsync()) return;
+                    if (missed.Topics.Length + missed.Lists.Length > 0 && !await FlushAsync()) return;
                     _safe = missed.Safe;
                     await catchUp(this, missed);
                 }

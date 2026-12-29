@@ -18,6 +18,7 @@ import type {
   FollowHandlers,
   Following,
   JobOptions,
+  JobsOptions,
   JobState,
   MountOptions,
   ResumeOptions,
@@ -258,8 +259,12 @@ export class Client extends EventTarget {
   }
 
   /** The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. */
-  async jobs(options: CallOptions = {}): Promise<JobState[]> {
-    const { items } = await this.#call({ path: '/jobs' }, options, readRecord);
+  async jobs({ type, record, unfinished, ...options }: JobsOptions = {}): Promise<JobState[]> {
+    const query = new URLSearchParams();
+    if (type !== undefined) query.set('type', checkName(type));
+    if (record) query.set('record', `${record.table}:${String(record.id).toLowerCase()}`);
+    if (unfinished) query.set('unfinished', 'true');
+    const { items } = await this.#call({ path: `/jobs${query.size ? `?${query}` : ''}` }, options, readRecord);
     if (!Array.isArray(items) || !items.every(isJobState)) {
       throw new PortaqorError('failed', 'Unexpected jobs.');
     }

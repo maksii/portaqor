@@ -120,7 +120,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             // The first tab usually fits even before excluding the contact and repeated questions.
             if ((receiver.Streams.Count > 0 || topics.Count > Limits.TopicsPerContact)
                 && receiver.Streams.SelectMany(stream => stream.Topics).Concat(topics).Select(topic => topic.Question)
-                    .Where(question => question != Question.AboutContact).Distinct().Count() > Limits.TopicsPerContact)
+                    .Where(question => question != Question.AboutContact && question.Scope?.Shown is null).Distinct().Count() > Limits.TopicsPerContact)
                 throw Refuse(ErrorCode.Limited, "The caller follows too many topics.");
 
             var now = time.GetTimestamp();
@@ -182,7 +182,8 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             // or ask again at once if an opening rule could not answer.
             var next = IsOpen(answers) ? time.GetTimestamp() : stream.CheckedAt + Ticks(EveryOf(stream.Receiver));
             stream.Receiver.CheckAt = Math.Min(stream.Receiver.CheckAt, next);
-            var ready = Frame.Ready(mark, from, refused, stream.PresenceReady is not null && stream.Receiver.Originator.ContactId is not null, stream.PageId);
+            var ready = Frame.Ready(mark, from, refused, stream.PresenceReady is not null && stream.Receiver.Originator.ContactId is not null, stream.PageId,
+                stream.Topics.Any(topic => topic is { Question.Scope.Shown: not null, HeldFrom: null }));
             return isLost ? [ready, Frame.Lost(mark, from)] : [ready];
         }
     }
@@ -234,6 +235,14 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         }
 
         await SendAsync(receivers, Frame.Lost(mark, position), cancellationToken);
+        lock (_lock)
+        {
+            foreach (var stream in receivers)
+            {
+                foreach (var topic in stream.Topics) topic.NeedsList = topic.Question.Scope?.Shown is not null;
+                if (ListsOf(stream.Topics.Where(topic => topic.HeldFrom is null)) is { Length: > 0 } lists) Send(stream, CatchUpOf(stream, [], position, lists: lists));
+            }
+        }
     }
 
     /// <summary>Sends events to the streams that follow their topics, in their order.</summary>
@@ -441,6 +450,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             }
         }
 
+        var lists = ListsOf(allowed ?? []);
         if (allowed is null)
         {
             if (isHeldNow || isFirst) Send(stream, CatchUpOf(stream, [], _state!.Position));
@@ -455,7 +465,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         foreach (var topic in allowed) Follow(stream, topic);
         // A fresh page has no history to fetch. The queue still needs the safe position.
         string[] addresses = isFirst && from == _state!.Position ? [] : [.. allowed.SelectMany(topic => topic.Addresses)];
-        Send(stream, CatchUpOf(stream, addresses, from, isFirst, starts));
+        Send(stream, CatchUpOf(stream, addresses, from, isFirst, starts, lists));
         // The details of the page went with its lease. It sends them again after each ready.
         if (!isFirst && allowed.Any(HasDetails)) Send(stream, Frame.Ready(_state!.Mark, _state.Position, []));
     }
@@ -478,8 +488,23 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         return true;
     }
 
-    private CatchUp CatchUpOf(LiveStream stream, string[] topics, EventPosition from, bool isFirst = false, EventPosition[]? starts = null) => new()
+    /// <summary>Addresses of shown jobs for which the page needs the list now. Each is handed out once.</summary>
+    private static string[] ListsOf(IEnumerable<FollowedTopic> topics)
     {
+        List<string>? lists = null;
+        foreach (var topic in topics)
+        {
+            if (!topic.NeedsList) continue;
+            topic.NeedsList = false;
+            (lists ??= []).AddRange(topic.Addresses);
+        }
+
+        return lists is null ? [] : [.. lists];
+    }
+
+    private CatchUp CatchUpOf(LiveStream stream, string[] topics, EventPosition from, bool isFirst = false, EventPosition[]? starts = null, string[]? lists = null) => new()
+    {
+        Lists = lists ?? [],
         Mark = _state!.Mark,
         Topics = topics,
         Starts = starts ?? [],

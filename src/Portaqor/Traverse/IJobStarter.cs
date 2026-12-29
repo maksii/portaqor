@@ -80,6 +80,9 @@ internal sealed record JobStart
     /// <summary>The job has <c>OneAtATime</c>, so <see cref="SingleKey"/> is decided, also when it is null.</summary>
     public bool IsSingleChecked { get; init; }
 
+    /// <summary>For <c>ShownOn</c>. Null for the work of Portaqor itself.</summary>
+    public Definitions.JobDefinition? Job { get; init; }
+
     /// <summary>Takes the lock and counts the unfinished jobs of the originator in the same transaction.</summary>
     public bool CheckLimit { get; init; }
 
@@ -88,6 +91,7 @@ internal sealed record JobStart
     {
         Id = Guid.CreateVersion7(),
         Type = job.Name,
+        Job = job,
         Version = job.Version,
         MaxFailures = job.MaxFailures,
         Sites = call.Sites.Count == 1 ? call.Sites : [.. call.Sites.Where(job.Sites.Contains)],

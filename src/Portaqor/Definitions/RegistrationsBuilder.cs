@@ -61,7 +61,7 @@ internal sealed partial class RegistrationsBuilder
                 case DraftKind.Operation when Operation(draft) is { } operation && _problems.Count == before:
                     Add(operations, operation.Name, operation, operation.Label);
                     break;
-                case DraftKind.Job when Job(draft) is { } job && _problems.Count == before:
+                case DraftKind.Job when Job(draft, scopes) is { } job && _problems.Count == before:
                     Add(jobs, job.Name, job, job.Label);
                     break;
                 case DraftKind.Files when Files(draft, operations, scopes) is { } notes && _problems.Count == before:
@@ -69,6 +69,8 @@ internal sealed partial class RegistrationsBuilder
                     break;
             }
         }
+
+        foreach (var shown in jobs.Values.SelectMany(job => job.ShownOn).GroupBy(shown => shown.Shown!.Scope)) shown.Key.ShownJobs = [.. shown];
 
         // Repeated names are also found among registrations that have other problems.
         foreach (var twice in _registered.Calls.GroupBy(draft => (draft.Kind, draft.Name)).Where(group => group.Count() > 1))
@@ -157,7 +159,7 @@ internal sealed partial class RegistrationsBuilder
 
     private bool Discards(CallDraft draft, Type result) => draft.DiscardsResult ?? (_registered.DiscardsResults && result != typeof(None));
 
-    private JobDefinition? Job(CallDraft draft)
+    private JobDefinition? Job(CallDraft draft, Dictionary<string, ScopeDefinition> scopes)
     {
         if (!Common(draft, out var parts)) return null;
         var label = draft.Label;
@@ -217,7 +219,39 @@ internal sealed partial class RegistrationsBuilder
             Discards = DataAge(label, draft),
             OnEnded = draft.OnEnded,
             NotifiesStarter = draft.NotifiesStarter,
+            ShownOn = [.. draft.ShownOn.Select(shown => Shown(draft, parts.Sites, shown.Scope, shown.Rule, scopes)).OfType<ScopeDefinition>()],
             SharedWith = OtherSites(label, draft.SharedWith, parts.Sites),
+        };
+    }
+
+    /// <summary>The scope once more with the rule of the job, so that a page is asked about it as about any other scope.</summary>
+    private ScopeDefinition? Shown(CallDraft draft, FrozenSet<SiteRuntime> sites, string name, Rule rule, Dictionary<string, ScopeDefinition> scopes)
+    {
+        var label = $"{draft.Label}, ShownOn {name}";
+        if (draft.ShownOn.Count(shown => shown.Scope == name) > 1)
+        {
+            // Once is enough.
+            if (!_problems.Contains($"{label}: is called twice for this scope.")) _problems.Add($"{label}: is called twice for this scope.");
+            return null;
+        }
+
+        if (!scopes.TryGetValue(name, out var scope))
+        {
+            _problems.Add($"{label}: there is no such scope, or it has a problem of its own.");
+            return null;
+        }
+
+        if (draft.Target is not (TargetKind.Record or TargetKind.FoundRecord)) _problems.Add($"{label}: the job is about no record. Use OnRecord.");
+        else if (scope.Data.Table != draft.Table) _problems.Add($"{label}: the job is about a row of '{draft.Table}', and the scope {(scope.Data.Table is null ? "has no table" : $"about one of '{scope.Data.Table}'")}.");
+        if (!sites.Any(scope.IsOn)) _problems.Add($"{label}: the scope is on none of the sites of the job.");
+        RuleFits(label, rule, TargetKind.Record, scope.Data.Table);
+        return new ScopeDefinition
+        {
+            Name = scope.Name,
+            Data = new DataRules { Label = label, Rule = rule, Target = scope.Data.Target, Table = scope.Data.Table, Named = scope.Data.Named },
+            Sites = scope.Sites,
+            SharedWith = scope.SharedWith,
+            Shown = new JobShown(draft.Name, scope),
         };
     }
 

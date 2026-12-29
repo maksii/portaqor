@@ -62,6 +62,24 @@ export interface CallOptions {
   timeout?: number | undefined;
 }
 
+/** Row of a table in Dataverse. */
+export interface RecordReference {
+  /** Logical name of the table. */
+  table: string;
+  /** ID of the row. */
+  id: string;
+}
+
+/** Options of {@link Client.jobs}. Without a filter the list has all jobs that it can have. */
+export interface JobsOptions extends CallOptions {
+  /** Only jobs of this registered type. */
+  type?: string | undefined;
+  /** Only jobs about this row. */
+  record?: RecordReference | undefined;
+  /** Only jobs that have not ended. */
+  unfinished?: boolean | undefined;
+}
+
 /** Options of a call that can change something. */
 export interface WorkOptions extends CallOptions {
   /** One file to send with the input. */
@@ -90,6 +108,8 @@ export interface JobState<TResult = unknown, TData = unknown> {
   id: string;
   /** Registered name of the job type. */
   type?: string;
+  /** The row that the job is about. Missing in a live update, and for a job that is about none. */
+  record?: RecordReference;
   /** Current state. */
   state: JobStateName;
   /** Rises with every change. */
@@ -159,6 +179,26 @@ export interface Change {
   key: string;
 }
 
+/** What the followers of a scope see of a job, whoever started it. */
+export interface ShownJob {
+  /** ID of the job. Only who may watch the job can use it. */
+  id: string;
+  /** Registered name of the job type. */
+  type: string;
+  /** A job that has ended is not in the list any more. */
+  state: 'queued' | 'running' | 'waiting';
+  /** Progress from 0 to 100, when the job has reported one. */
+  percent?: number;
+  /** ID of the contact who started it. Missing when a system did, and in scopes that do not tell who is there. */
+  startedBy?: string;
+}
+
+/** The unfinished jobs that a scope shows at the moment. */
+export interface ShownJobs extends Change {
+  /** Oldest first. Empty when the last one has ended. */
+  jobs: ShownJob[];
+}
+
 /** A change of temporary shared state, for example who is typing. Read the state with an operation. */
 export interface StateChange extends Change {
   /** Registered name of the state. */
@@ -205,6 +245,11 @@ export interface FollowHandlers {
    * operation. Several changes within about a second can arrive as one.
    */
   onPresence?: (change: Change) => void;
+  /**
+   * The unfinished jobs that a scope shows have changed: one was started, has gone on or has ended. Also called soon after the start when there are
+   * any already. Only for job types that the server registers with `ShownOn` for this scope. Each call has the complete list, so show it instead of the last one.
+   */
+  onShownJobs?: (shown: ShownJobs) => void;
   /** Return a promise for asynchronous handling. Only successful OneActiveTab deliveries are acknowledged. */
   onMessage?: (message: Message) => void;
   /**

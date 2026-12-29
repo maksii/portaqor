@@ -42,19 +42,22 @@ internal sealed record StoredJob
 
     public const string ForAccess = $"SELECT {AccessColumns} FROM portaqor.job {OfIds}";
 
+    /// <summary>$5 type, $6 table and $7 ID of the record. Null does not limit the list.</summary>
+    private const string Filter = "($5::text IS NULL OR job_type = $5) AND ($6::text IS NULL OR (record_table = $6 AND record_id = $7::uuid))";
+
     /// <summary>
-    /// $2 environment, $3 site, $4 contact. Unfinished jobs and those of the last day, newest first. It reads at most 50 finished ones, however
+    /// $2 environment, $3 site, $4 contact, for $5 to $7 see <see cref="Filter"/>, $8 only unfinished ones. Unfinished jobs and those of the last day, newest first. It reads at most 50 finished ones, however
     /// many the contact has.
     /// </summary>
     public const string OfContact = $"""
         SELECT {Columns}
           FROM (
             (SELECT * FROM portaqor.job
-              WHERE environment = $2 AND site = $3 AND contact_id = $4 AND finished_at IS NULL
+              WHERE environment = $2 AND site = $3 AND contact_id = $4 AND finished_at IS NULL AND {Filter}
               ORDER BY id DESC LIMIT 50)
             UNION ALL
             (SELECT * FROM portaqor.job
-              WHERE environment = $2 AND site = $3 AND contact_id = $4 AND finished_at > now() - interval '24 hours'
+              WHERE environment = $2 AND site = $3 AND contact_id = $4 AND finished_at > now() - interval '24 hours' AND NOT $8 AND {Filter}
               ORDER BY finished_at DESC LIMIT 50)) job
           {Ended}
          ORDER BY id DESC
@@ -130,6 +133,14 @@ internal sealed record StoredJob
             writer.WriteStartObject();
             writer.WriteString("id", reader.GetGuid(0));
             writer.WriteString("type", reader.GetString(2));
+            if (reader.Get<string>(8) is { } table)
+            {
+                writer.WriteStartObject("record");
+                writer.WriteString("table", table);
+                writer.WriteString("id", reader.GetGuid(9));
+                writer.WriteEndObject();
+            }
+
             writer.WriteString("state", state);
             writer.WriteNumber("version", reader.GetInt32(AccessColumnCount));
             if (!reader.IsDBNull(AccessColumnCount + 1)) writer.WriteNumber("percent", reader.GetInt16(AccessColumnCount + 1));

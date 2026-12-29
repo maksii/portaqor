@@ -124,6 +124,9 @@ internal sealed class JobDefinition : CallDefinition
     /// <summary>From <c>NotifyStarter</c>.</summary>
     public bool NotifiesStarter { get; init; }
 
+    /// <summary>From <c>ShownOn</c>: scopes whose followers see the job, each with <see cref="ScopeDefinition.Shown"/>.</summary>
+    public IReadOnlyList<ScopeDefinition> ShownOn { get; init; } = [];
+
     /// <summary>Other sites on which the owner can follow, cancel and answer the job.</summary>
     public required FrozenSet<SiteRuntime> SharedWith { get; init; }
 

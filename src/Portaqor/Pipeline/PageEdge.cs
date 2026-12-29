@@ -95,9 +95,11 @@ internal sealed partial class PageEdge(
             if (isPreflight) PageHeaders.AllowCalls(headers);
         }
 
-        // A token in the address would be in the logs of every proxy on the way.
-        if (request.QueryString.HasValue) return new(RefusalReason.QueryString, PageError.Invalid("$", "Send nothing in the query string."));
+        // It has no data. The call after it is judged, and the page can then read why it was refused.
         if (isPreflight) return null;
+        // A token in the address would be in the logs of every proxy on the way.
+        if (request.QueryString.HasValue && !(visit.Route.Query is { } names && request.Query.All(value => names.Contains(value.Key) && value.Value.Count == 1)))
+            return new(RefusalReason.QueryString, PageError.Invalid("$", visit.Route.Query is null ? "Send nothing in the query string." : $"The query string takes each of {string.Join(", ", visit.Route.Query.Order(StringComparer.Ordinal))} once."));
         if (site is null) return new(RefusalReason.UnknownSite, new(ErrorCode.Denied));
         return allowed ? null : new(RefusalReason.Origin, new(ErrorCode.Denied));
     }

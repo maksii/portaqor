@@ -96,7 +96,7 @@ check(dependencies === undefined, 'The client must not have dependencies.');
 let api = {};
 for (const format of ['esm', 'iife']) {
   const suffix = format === 'esm' ? '.js' : '.classic.js';
-  const core = await bundle('index', 'Portaqor', format, base + suffix, 16 * 1024, api.core);
+  const core = await bundle('index', 'Portaqor', format, base + suffix, 17 * 1024, api.core);
   const helpers = await bundle('browser', 'PortaqorBrowser', format, base + '.browser' + suffix, 3 * 1024, api.helpers);
   api = { core: core.names, helpers: helpers.names };
   // The helpers receive the page's client. They must never ship another copy, even in a worker.

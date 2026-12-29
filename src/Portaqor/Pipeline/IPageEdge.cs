@@ -32,8 +32,12 @@ internal interface IPageEdge
 /// <param name="VisitorBodyLimit">
 /// The same for a visitor, never more than <paramref name="BodyLimit"/>. Small, unless the route looks at the job key before it reads the body.
 /// </param>
+/// <param name="Query">
+/// Names that the query string may have. Every other name is refused, and without them the whole query string: a token in it would be in the logs of every proxy.
+/// </param>
 internal sealed record PageRoute(
-    CallKind Kind, string Name, Func<SiteRuntime, CallDefinition?>? Definition = null, bool AllowVisitors = false, int BodyLimit = 65_536, int VisitorBodyLimit = 4096);
+    CallKind Kind, string Name, Func<SiteRuntime, CallDefinition?>? Definition = null, bool AllowVisitors = false, int BodyLimit = 65_536, int VisitorBodyLimit = 4096,
+    IReadOnlySet<string>? Query = null);
 
 /// <summary>Who is calling. Dies with the request.</summary>
 internal sealed record PageCaller

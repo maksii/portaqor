@@ -61,6 +61,7 @@ internal sealed class JobStarter(IDatabase database, PortaqorSettings settings) 
         ];
         if (start.EventKeyHash is { } key) parameters.Add(DbValue.Bytes(key));
         work.Add(WorkPhase.Write, start.EventKeyHash is null ? Insert : InsertForEvent, parameters);
+        ShownJobs.Add(work, start.Job, site, start.Id, start.Record);
         work.Ring(Hints.Job);
     }
 
