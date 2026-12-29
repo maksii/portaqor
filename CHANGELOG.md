@@ -2,6 +2,8 @@
 
 ## [1.1.2]
 
+[Pull request and check status](https://github.com/maksii/portaqor/pull/6) · [Live measurements](docs/performance.md#short-checks-for-112)
+
 ### New
 
 - [Use SignalR for live updates](docs/guides/signalr.md) with a self-hosted hub or Azure SignalR Service.

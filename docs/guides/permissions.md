@@ -345,6 +345,13 @@ membership, an order line points to the order, and a delivery points to the line
    restricted table and privilege. A matching parent role alone cannot grant a child row when the
    corresponding privilege is missing. Repeat the checks after the portal applies permission changes.
 
+In the [1.1.2 checks](https://github.com/maksii/portaqor/pull/6), the standard site returned the
+expected branch through eight levels in Portaqor. The native Web API reported a nesting error at
+level four. Liquid also failed on the full chain, so we compared the deepest results with the
+rows created for the test. On the enhanced site, Power Pages granted Read through level three.
+Both the portal and Portaqor denied the next table. This describes the grants in that test.
+Check the privileges on your site before drawing conclusions about depth.
+
 ## Table permission rights
 
 For `Rule.Baseline()`, grant the rights in the row and linked row columns. On enhanced sites, add the rights in the last column.
