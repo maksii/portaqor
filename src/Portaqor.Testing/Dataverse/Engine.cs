@@ -50,7 +50,7 @@ internal sealed partial class Engine(FakeDataverse d)
         if (key is null && segments.Count == 1 && request.Method == "POST" && d.Actions.TryGetValue(name, out var action))
             return action(request.Json(name)) is { } answer ? ApiResponse.Json(answer) : new ApiResponse(204);
 
-        var table = d.Tables.Values.FirstOrDefault(t => t.SetName == name) ?? throw DataverseError.NoSegment(name);
+        var table = d.TableForSet(name) ?? throw DataverseError.NoSegment(name);
         if (key is null)
             return (request.Method, segments.Count) switch
             {
@@ -126,7 +126,7 @@ internal sealed partial class Engine(FakeDataverse d)
         var at = text.IndexOf("/api/data/v", StringComparison.Ordinal);
         if (at >= 0) text = text[(text.IndexOf('/', at + 11) + 1)..];
         var (name, key) = Segment(text.TrimStart('/'));
-        var table = d.Tables.Values.FirstOrDefault(t => t.SetName == name);
+        var table = d.TableForSet(name);
         if (table is null || key is null)
             throw DataverseError.Syntax($"URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment '{name}' provided in the URL.");
         return Resolve(table, key);

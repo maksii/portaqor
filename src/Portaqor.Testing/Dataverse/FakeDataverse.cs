@@ -14,6 +14,8 @@ namespace Portaqor.Testing;
 public sealed partial class FakeDataverse : IAsyncDisposable
 {
     private readonly Dictionary<string, TableModel> _tables = new(StringComparer.Ordinal);
+    // The request log resolves the set before taking the store lock, even while a test adds tables.
+    private readonly ConcurrentDictionary<string, TableModel> _sets = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SecurityRole> _roles = [];
     private readonly List<DataverseApplication> _applications = [];
     private readonly List<PowerPagesSite> _sites = [];
@@ -87,6 +89,8 @@ public sealed partial class FakeDataverse : IAsyncDisposable
 
     // ------------------------------------------------------------------------------------------------ tables
 
+    internal TableModel? TableForSet(string name) => _sets.GetValueOrDefault(name);
+
     /// <summary>Adds a table with the columns that every Dataverse table has.</summary>
     /// <param name="schemaName">Schema name, such as <c>smp_Case</c>. The logical name is the same in lower case.</param>
     /// <param name="configure">Adds the columns.</param>
@@ -103,6 +107,7 @@ public sealed partial class FakeDataverse : IAsyncDisposable
             var table = new TableModel(this, schemaName) { UserOwned = !organizationOwned };
             _tables.Add(table.Name, table);
             if (set is not null) table.SetName = set;
+            _sets.TryAdd(table.SetName, table);
             if (id is not null) table.Id = id.ToLowerInvariant();
             table.With(id ?? schemaName + "Id", ColumnType.Guid);
             if (name is not null)
@@ -132,6 +137,7 @@ public sealed partial class FakeDataverse : IAsyncDisposable
             var table = new TableModel(this, name) { IsIntersect = true, SetName = set ?? name + "set" };
             table.With(name + "Id", ColumnType.Guid).Guid(firstColumn).Guid(secondColumn).BigInt("VersionNumber");
             _tables.Add(name, table);
+            _sets.TryAdd(table.SetName, table);
             var relationship = new ManyToMany(schemaName, first, second, name, firstColumn, secondColumn);
             ManyToManyList.Add(relationship);
             return relationship;

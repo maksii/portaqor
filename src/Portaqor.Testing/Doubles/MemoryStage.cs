@@ -13,9 +13,12 @@ internal sealed class MemoryStage
     /// <param name="giveBack">Undoes it when another one fails.</param>
     public void Add(Action change, Action? take = null, Action? giveBack = null)
     {
-        var work = _current.Value ?? new MemoryWork();
-        work.Add(change, take, giveBack);
-        if (_current.Value is null) work.Apply();
+        if (_current.Value is { } work) work.Add(change, take, giveBack);
+        else
+        {
+            take?.Invoke();
+            change();
+        }
     }
 
     /// <summary>Nothing is stored yet when this returns: the caller applies the work, or forgets it.</summary>
@@ -62,6 +65,7 @@ internal sealed class MemoryWork
         lock (_lock)
         {
             if (_jobs.Count == 0) ApplyChanges();
+            else if (_jobs.Count == 1) WithLocks([_jobs.Keys.First()]);
             else WithLocks([.. _jobs.Keys.OrderBy(job => job.Id)]);
         }
     }

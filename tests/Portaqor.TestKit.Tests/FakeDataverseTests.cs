@@ -371,6 +371,21 @@ public sealed class FakeDataverseTests : IAsyncLifetime
     // ------------------------------------------------------------------------------------------------ log and faults
 
     [Fact]
+    public async Task Custom_set_names_added_after_start_reach_the_right_table_and_log()
+    {
+        using var client = _d.Client();
+        using var missing = await client.GetAsync("smp_people");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        _d.Table("smp_Person", _ => { }, set: "smp_people");
+        _d.ManyToMany("smp_Case_Person", "smp_case", "smp_person", set: "smp_links");
+        using var people = await client.GetAsync("smp_people");
+        using var links = await client.GetAsync("smp_links");
+        Assert.Equal(HttpStatusCode.OK, people.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, links.StatusCode);
+        Assert.Equal(["smp_people", "smp_person", "smp_case_person"], _d.Requests.Operations.Select(request => request.Table));
+    }
+
+    [Fact]
     public async Task Requests_are_counted_and_kept_without_the_token()
     {
         using var client = _d.Client();
@@ -382,8 +397,15 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         Assert.Equal(["smp_case", "smp_case", "account"], _d.Requests.Operations.Select(r => r.Table));
         Assert.Equal(2, _d.Requests.For("smp_case").Count);
         Assert.DoesNotContain(_d.Requests.Writes, r => r.Table != "$batch");
+        Assert.Empty(_d.Requests.Writes);
         Assert.All(_d.Requests.All, r => Assert.DoesNotContain("Authorization", r.Headers.Keys, StringComparer.OrdinalIgnoreCase));
         Assert.All(_d.Requests.All, r => Assert.Equal(("app", 200), (r.Caller, r.Status)));
+        var operations = _d.Requests.Operations;
+        var taken = _d.Requests.Take();
+        await Task.WhenAll(taken.Select(request => request.Finished)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.All(operations, operation => Assert.True(operation.Finished.IsCompletedSuccessfully));
+        Assert.Empty(_d.Requests.Operations);
+        Assert.Equal([taken[0], .. taken[1].Parts], operations);
     }
 
     [Fact]
@@ -454,6 +476,7 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         request.Content.Headers.ContentType = new("multipart/mixed") { Parameters = { new("boundary", "b") } };
         using var response = await client.SendAsync(request);
         Assert.Equal(412, (int)response.StatusCode);
+        Assert.Equal("smp_case", Assert.Single(_d.Requests.Writes).Table);
         Assert.DoesNotContain(_d.Rows("account"), r => Equals(r["name"], "Left over"));
     }
 
@@ -465,12 +488,20 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         _d.Faults.Next(Fault.Until(gate.Task)).Next(Fault.Delay(TimeSpan.FromSeconds(30)));
         var waiting = client.GetAsync("WhoAmI");
         await Eventually.TrueAsync(() => _d.Requests.Count == 1);
+        var running = Assert.Single(_d.Requests.All);
+        var finished = running.Finished;
+        Assert.False(finished.IsCompleted);
         Assert.False(waiting.IsCompleted);
         gate.SetResult();
         Assert.Equal(HttpStatusCode.OK, (await waiting).StatusCode);
+        await finished.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Same(finished, running.Finished);
 
-        using var limit = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetAsync("WhoAmI", limit.Token));
+        using var limit = new CancellationTokenSource();
+        var delayed = client.GetAsync("WhoAmI", limit.Token);
+        await Eventually.TrueAsync(() => _d.Requests.Count == 2);
+        await limit.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delayed);
         await _d.Requests.All[1].Finished.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(_d.Requests.All[1].Aborted);
     }

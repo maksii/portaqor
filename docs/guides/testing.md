@@ -160,6 +160,9 @@ public static class LostWorkerTests
 attempt, as in production. To test successive losses, call `LoseWorkerAfter` for several different steps before
 starting the job. Allow enough attempts for each loss and a final run.
 
+Instances started with the same portal key share its public certificate. If you call `env.Portal.Rotate()`,
+new instances use the new certificate. The files used by running instances stay unchanged.
+
 ## Unit-test a handler
 
 `EngineDouble` runs your registered handlers in memory, without a host, PostgreSQL or Dataverse. It follows the rules of
@@ -206,7 +209,9 @@ public static class OrderCopyTests
 ## Test failures
 
 - `env.Dataverse.Faults` makes Dataverse slow, throttled or silent for the next requests, or for those of one table.
-- `env.Dataverse.Requests` has the requests that your code sent.
+- `env.Dataverse.Requests` has the requests that your code sent. `Operations`, `Writes` and `For(table)` list individual
+  operations in order, including the parts of a batch. Await `request.Finished` before checking the final status.
+  `Take()` returns the HTTP requests and clears the log in one call.
 - `FakeService` stands in for another system. Put its `Url` into `PortaqorTestOptions.Settings` as the address of your named
   service.
 - `env.Portal.HostileTokens(...)` gives tokens that the host must refuse.

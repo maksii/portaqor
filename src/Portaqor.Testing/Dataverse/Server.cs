@@ -79,9 +79,15 @@ internal sealed class Server(FakeDataverse d)
             return;
         }
 
-        using var reader = new StreamReader(context.Request.Body, Encoding.UTF8);
-        var body = await reader.ReadToEndAsync(context.RequestAborted);
+        var body = "";
+        if (context.Features.GetRequiredFeature<IHttpRequestBodyDetectionFeature>().CanHaveBody)
+        {
+            using var reader = new StreamReader(context.Request.Body, Encoding.UTF8);
+            body = await reader.ReadToEndAsync(context.RequestAborted);
+        }
+
         var headers = context.Request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase);
+        var bearer = headers.GetValueOrDefault("Authorization");
         var request = new DataverseRequest(context.Request.Method, Relative(target), headers, body);
         Batch? batch = null;
         DataverseError? invalid = null;
@@ -89,16 +95,20 @@ internal sealed class Server(FakeDataverse d)
             try
             {
                 batch = new Batch(context.Request.ContentType ?? "", body);
-                request.PartList.AddRange(batch.Parts);
+                request.PartList = [.. batch.Parts];
             }
             catch (DataverseError error)
             {
                 invalid = error;
             }
-        foreach (var part in request.PartList.Prepend(request)) part.Table = TableOf(Relative(part.Address));
-        var bearer = headers.GetValueOrDefault("Authorization");
         var application = bearer?.StartsWith("Bearer ", StringComparison.Ordinal) == true ? d.ApplicationOf(bearer["Bearer ".Length..]) : null;
-        foreach (var part in request.PartList.Prepend(request)) part.Caller = application?.Name ?? "";
+        request.Table = TableOf(request.Address);
+        request.Caller = application?.Name ?? "";
+        foreach (var part in request.PartList)
+        {
+            part.Table = TableOf(Relative(part.Address));
+            part.Caller = request.Caller;
+        }
         d.Requests.Add(request);
         try
         {
@@ -279,7 +289,7 @@ internal sealed class Server(FakeDataverse d)
     private string TableOf(string address)
     {
         var name = Uri.UnescapeDataString(address[..(address.IndexOfAny(['?', '(', '/']) is >= 0 and var end ? end : address.Length)]);
-        return d.Tables.Values.FirstOrDefault(t => t.SetName == name)?.Name ?? name;
+        return d.TableForSet(name)?.Name ?? name;
     }
 
     private static async Task SendAsync(HttpContext context, ApiResponse response)

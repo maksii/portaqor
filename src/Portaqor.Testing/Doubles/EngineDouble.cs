@@ -31,7 +31,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly PortaqorModel _model;
     private readonly ManualTime _time = new();
-    private readonly List<JobDouble> _jobs = [];
+    private readonly OrderedDictionary<Guid, JobDouble> _jobs = [];
     private readonly List<(SentMessage Message, MessageStamp? Stamp, DateTimeOffset? Expires)> _messages = [];
     private readonly List<object> _webhooks = [];
     private readonly Dictionary<(string Name, string Key, string Entry), MemoryEntry> _state = [];
@@ -94,7 +94,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
     {
         get
         {
-            lock (_lock) return [.. _jobs];
+            lock (_lock) return [.. _jobs.Values];
         }
     }
 
@@ -219,7 +219,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
         using var scope = Scopes.CreateScope();
         var value = definition.Input.Read(Json(input), scope.ServiceProvider);
         var key = definition.SingleKeyOf(value) is { } single ? $"{definition.Name}/{Convert.ToHexStringLower(single)}" : null;
-        if (key is not null && Jobs.FirstOrDefault(other => other.SingleKey == key && !other.HasEnded) is { } existing) return existing;
+        if (key is not null && ActiveJob(key) is { } existing) return existing;
         var held = MemoryLocks.KeyOf(definition, value);
         var started = new JobDouble(this, definition, definition.Input.Write(value), setup) { SingleKey = key, LockKey = held };
         if (held is not null && definition.Exclusive!.WhenBusy is WhenBusy.Refuse) Locks.Take(definition, held, started.Id);
@@ -463,11 +463,26 @@ public sealed partial class EngineDouble : IAsyncDisposable
 
     /// <summary>For the message of a job that waits for a lock.</summary>
     internal string DescribeHolder(string key) => Locks.HolderOf(key) is not { } holder ? "other work"
-        : Jobs.FirstOrDefault(job => job.Id == holder) is { } job ? $"the job {job.Name}, which is {job.State}" : "an operation that still runs";
+        : FindJob(holder) is { } job ? $"the job {job.Name}, which is {job.State}" : "an operation that still runs";
+
+    internal JobDouble? FindJob(Guid id)
+    {
+        lock (_lock) return _jobs.GetValueOrDefault(id);
+    }
+
+    internal JobDouble? ActiveJob(string key)
+    {
+        lock (_lock)
+        {
+            foreach (var job in _jobs.Values)
+                if (job.SingleKey == key && !job.HasEnded) return job;
+            return null;
+        }
+    }
 
     internal void Add(JobDouble job)
     {
-        lock (_lock) _jobs.Add(job);
+        lock (_lock) _jobs.Add(job.Id, job);
     }
 
     internal void Add(SentMessage message, MessageStamp? stamp)

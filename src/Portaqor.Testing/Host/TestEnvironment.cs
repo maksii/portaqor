@@ -8,6 +8,22 @@ namespace Portaqor.Testing;
 internal sealed record TestEnvironment(
     Action<PortaqorBuilder> Register, PortaqorTestOptions Options, FakeDataverse Dataverse, PowerPagesSite Site, FakePortal Portal, TestDatabases Databases, string Connection, string Folder)
 {
+    private readonly Dictionary<PortalKey, string> _certificates = [];
+
+    /// <summary>Instances starting together share the file for their key. A rotation leaves earlier files alone.</summary>
+    public string CertificatePath()
+    {
+        lock (_certificates)
+        {
+            var key = Portal.Key;
+            if (_certificates.TryGetValue(key, out var existing)) return existing;
+            var path = Path.Combine(Folder, $"portal-{_certificates.Count}.pem");
+            File.WriteAllText(path, key.CertificatePem());
+            _certificates.Add(key, path);
+            return path;
+        }
+    }
+
     /// <summary>The first instance.</summary>
     public PortaqorTestHost? Owner { get; set; }
 
