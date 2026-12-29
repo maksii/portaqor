@@ -32,6 +32,7 @@ export interface Request {
 export type Read<T> = (response: Response, key: string | undefined) => Promise<T>;
 
 export interface CallLimits {
+  retry?: boolean;
   signal?: AbortSignal | undefined;
   /** Seconds without an answer after which the call counts as lost. */
   timeout?: number | undefined;
@@ -51,6 +52,7 @@ interface OpenCall {
 /** Sends calls to Portaqor: headers, token, one key for each piece of work, and safe repeats. */
 export class Transport {
   readonly #base: string;
+  readonly #retry: boolean;
   readonly #information: string | undefined;
   readonly #tokens: TokenSource | undefined;
   #stop = new AbortController();
@@ -58,7 +60,8 @@ export class Transport {
   /** Calls with a file that have not ended. */
   uploads = 0;
 
-  constructor(base: string, information: string | undefined, tokens: TokenSource | undefined) {
+  constructor(base: string, information: string | undefined, tokens: TokenSource | undefined, retry = true) {
+    this.#retry = retry;
     this.#base = base;
     this.#information = information;
     this.#tokens = tokens;
@@ -80,6 +83,7 @@ export class Transport {
   /** Runs a call to its end, with safe repeats. */
   async call<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
     limits.signal?.throwIfAborted();
+    if (limits.retry !== undefined && typeof limits.retry !== 'boolean') throw invalid('Invalid retry option.');
     this.validateKey(request.key, request.jobKey);
     const open = request.json !== undefined ? this.#takeKey(request) : undefined;
     if (request.file) {
@@ -193,7 +197,7 @@ export class Transport {
         previous = error;
         checkTime();
         // The queue owns retries so that a server delay and the expiry also survive navigation.
-        const wait = request.checkExpiry ? undefined : retryDelay(error, failures);
+        const wait = request.checkExpiry || !(limits.retry ?? this.#retry) ? undefined : retryDelay(error, failures);
         if (wait === undefined) {
           throw error;
         }

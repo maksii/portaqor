@@ -12,7 +12,9 @@ export class TabData {
   #session = 0;
 
   /** The function confirms the current session with each call and rejects when nobody is signed in. */
-  constructor(key: string, user: () => Promise<string>) {
+  constructor(key: string, user: () => Promise<string>, storage?: () => TabStorage) {
+    // A previous page may have saved drafts or queued writes even if this one never opens them.
+    if (storage) this.#stores.add(storage);
     this.#key = key;
     this.#user = user;
   }

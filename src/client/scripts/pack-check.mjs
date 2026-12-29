@@ -54,11 +54,14 @@ const portaqor = createClient({ url: 'https://api.example.com', site: 'customers
 const app = createClient({
   url: 'https://api.example.com', site: 'customers', clientId: 'portaqor', sessionScope: 'account-editor',
   tokenProvider: ({ clientId, signal, forceRefresh }) => tokenForPortal({ clientId, signal, forceRefresh }),
-  jobStorage: () => compatible,
+  jobStorage: () => compatible, queueStorage: false, hideJobNamesUntilSignIn: true, shareUserId: false,
+  frameInput: false, idleAfter: 600, jobKeepsActive: false, hiddenAfter: 0, keepPresenceWhenHidden: false,
+  liveTransport: 'poll', pollInterval: 5, hiddenPollInterval: 20, presenceDetails: false, retry: false,
 });
+app.mount({ messages: true, presenceDetails: false }, { restore: false, messageKeyLimit: 10 }).close();
 app.endSession();
 portaqor.addEventListener('signedout', event => event.preventDefault());
-const result = await portaqor.run<{ title: string }>('case.update', { id: 1 }, { file: new Blob([]) });
+const result = await portaqor.run<{ title: string }>('case.update', { id: 1 }, { file: new Blob([]), retry: false });
 const title: string | undefined = result?.title;
 const job: Job<{ rows: number }> = await portaqor.startJob<{ rows: number }>('case.import', {}, { remember: 'import' });
 const resumed = await portaqor.resumeJob<{ rows: number }>('import');

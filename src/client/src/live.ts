@@ -4,7 +4,7 @@ import { pause } from './pace.ts';
 import { EventParser } from './sse.ts';
 import { now, onAbort, orAborted, since, sleep, sleepUntil, times, touch, type Moment } from './time.ts';
 import { encodeInput } from './transport.ts';
-import type { FollowHandlers, Following, JobState, LiveMode, RefusedTopic, Scope, ShownJob } from './types.ts';
+import type { ClientOptions, FollowHandlers, Following, JobState, LiveMode, RefusedTopic, Scope, ShownJob } from './types.ts';
 
 /** What the live connection needs from the client. */
 export interface LiveHost {
@@ -85,9 +85,17 @@ type ShownList = Map<string, { version: number; job?: ShownJob }>;
 const topicsOf = ({ jobs, scopes }: Pick<Follower, 'jobs' | 'scopes'>) => [...jobs.keys(), ...scopes.keys()];
 const scopeId = (scope: Scope) => `${scope.name}\n${scope.key}`;
 
+export interface LivePolicy {
+  presenceDetails?: boolean | undefined;
+  liveTransport?: ClientOptions['liveTransport'];
+  pollInterval?: number | undefined;
+  hiddenPollInterval?: number | undefined;
+}
+
 /** One connection that carries everything a page follows: a stream, or repeated questions where streams do not get through. */
 export class Live {
   readonly #host: LiveHost;
+  readonly #policy: LivePolicy;
   readonly #followers = new Set<Follower>();
   /** One topic can have many component subscribers. A visitor's job and key have their own Live. */
   readonly #byTopic = new Map<string, Set<Follower>>();
@@ -124,8 +132,9 @@ export class Live {
   /** The next lists are those of a new connection, and what they do not name is not shown any more. */
   #renewing = false;
 
-  constructor(host: LiveHost) {
+  constructor(host: LiveHost, policy: LivePolicy = {}) {
     this.#host = host;
+    this.#policy = policy;
   }
 
   /** True while a followed job runs. A state that is not known yet counts as running. */
@@ -136,7 +145,8 @@ export class Live {
     return false;
   }
 
-  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean, notifications: readonly string[] = []): Following {
+  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean,
+    notifications: readonly string[] = [], presenceDetails = true): Following {
     const follower: Follower = {
       handlers,
       messages,
@@ -162,6 +172,7 @@ export class Live {
     return {
       close: () => this.#remove(follower),
       setPresence: value => {
+        if (!presenceDetails || this.#policy.presenceDetails === false) return;
         const json = encodeInput(value ?? null);
         if (follower.closed.signal.aborted) return;
         // Two editors may update the same scope in the same clock tick.
@@ -255,6 +266,8 @@ export class Live {
 
   #pause(): void {
     this.#open = false;
+    // Polls normally keep the accepted scopes between replies. A paused visit may no longer post details.
+    this.#reached = undefined;
     this.#refreshDue = true;
     this.#host.pause?.();
     this.#pauseReads();
@@ -330,6 +343,7 @@ export class Live {
   async #run(): Promise<void> {
     this.#running = true;
     this.#position = null;
+    const { liveTransport, pollInterval, hiddenPollInterval } = this.#policy;
     let lost = 0;
     let silent = 0;
     let pollingSince: Moment | undefined;
@@ -348,7 +362,8 @@ export class Live {
         if (this.#away()) {
           await this.#rest(signal);
         }
-        if (pollingSince && since(pollingSince) >= times.streamAgain) {
+        if (liveTransport === 'poll') pollingSince ??= now();
+        else if (pollingSince && since(pollingSince) >= times.streamAgain) {
           pollingSince = undefined;
           silent = 0;
         }
@@ -357,7 +372,9 @@ export class Live {
         if (pollingSince) {
           const short = await this.#poll(signal);
           lost = 0;
-          delay = !this.#host.hidden() ? times.poll : short ? Math.max(times.poll, times.hiddenRenew - since(opened)) : times.hidden;
+          const visible = pollInterval ?? times.poll;
+          const hidden = hiddenPollInterval ?? times.hidden;
+          delay = !this.#host.hidden() ? visible : short ? Math.max(visible, Math.min(hidden, times.hiddenRenew) - since(opened)) : hidden;
           broken = false;
         } else {
           const reason = await this.#stream(signal);
@@ -372,7 +389,7 @@ export class Live {
         }
         if (error instanceof Lost) {
           silent = error.reason === 'closed' ? 0 : silent + 1;
-          if (error.reason === 'held' || silent >= 2) {
+          if (liveTransport !== 'stream' && (error.reason === 'held' || silent >= 2)) {
             pollingSince = now();
             continue;
           }
@@ -387,11 +404,11 @@ export class Live {
         } else if (isPassing(error)) {
           cause = error;
           if (error.retryAfter) this.#host.defer(error.retryAfter);
-          if (opened && error.code === 'limited') {
+          if (liveTransport !== 'stream' && opened && error.code === 'limited') {
             // Too many streams of this user. Questions do not need one, so for a new page this is no outage yet.
             switching = !pollingSince;
             pollingSince ??= now();
-            delay = times.poll;
+            delay = pollInterval ?? times.poll;
           } else {
             // When not even a question is answered, no proxy holds streams back. Try one again.
             pollingSince = undefined;

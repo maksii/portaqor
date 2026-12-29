@@ -1,3 +1,4 @@
+import type { ClientOptions } from './types.ts';
 import { now, since, times, touch, type Moment } from './time.ts';
 
 export interface PageHooks {
@@ -21,15 +22,21 @@ export class PageWatch {
   readonly #hooks: PageHooks;
   readonly #listening = new AbortController();
   readonly #input = now();
+  readonly #idleAfter: number | undefined;
+  readonly #hiddenAfter: number | undefined;
+  readonly #hiddenLevel: number;
   #background: Moment | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #cached = false;
   #frozen = false;
-  /** 1 after a long absence. 2 when the browser has suspended the page, so no connection can live on. */
+  /** 1 keeps counted scopes connected while hidden. 2 pauses even counted scopes, including on browser suspension. */
   hidden = 0;
 
-  constructor(hooks: PageHooks) {
+  constructor(hooks: PageHooks, { idleAfter, hiddenAfter, frameInput = true, keepPresenceWhenHidden = true }: ClientOptions) {
     this.#hooks = hooks;
+    this.#idleAfter = idleAfter && idleAfter * 1000;
+    this.#hiddenAfter = hiddenAfter && hiddenAfter * 1000;
+    this.#hiddenLevel = keepPresenceWhenHidden ? 1 : 2;
     if (!hasPage()) return;
     const { signal } = this.#listening;
     const active = () => this.#touch();
@@ -39,6 +46,7 @@ export class PageWatch {
     const watch = (view: Window) => {
       try {
         for (const name of inputs) view.addEventListener(name, active, options);
+        if (!frameInput) return;
         view.document.addEventListener('load', loaded, options);
         for (let i = 0; i < view.length; i++) watch(view[i]!);
       } catch {
@@ -52,7 +60,7 @@ export class PageWatch {
     };
     const watchAll = () => watch(globalThis as unknown as Window);
     watchAll();
-    addEventListener('blur', watchAll, { signal });
+    if (frameInput) addEventListener('blur', watchAll, { signal });
     addEventListener('focus', active, { signal });
     addEventListener('online', () => { if (!this.hidden && !this.#background) this.#hooks.returned(false); }, { signal });
     addEventListener('pagehide', () => {
@@ -78,12 +86,12 @@ export class PageWatch {
     // Opened in the background, restored with the window or prerendered: nobody has seen this page yet.
     if (document.visibilityState === 'hidden') {
       this.#background = now();
-      this.hidden = 1;
+      this.hidden = this.#hiddenLevel;
     }
   }
 
   get idle(): boolean {
-    return hasPage() && since(this.#input) >= times.idle;
+    return hasPage() && since(this.#input) >= (this.#idleAfter ?? times.idle);
   }
 
   close(): void {
@@ -94,7 +102,7 @@ export class PageWatch {
   #touch(returning = false, stale = false): void {
     if (this.hidden || this.#background) return;
     const elapsed = touch(this.#input);
-    const idle = elapsed >= times.idle;
+    const idle = elapsed >= (this.#idleAfter ?? times.idle);
     // Some devices sleep without ever hiding the tab. Check the session before an active handler can make calls.
     if (returning || idle || elapsed >= times.silence) this.#hooks.returned(stale || idle);
     if (idle) this.#hooks.active();
@@ -112,13 +120,15 @@ export class PageWatch {
     if (document.visibilityState === 'hidden') {
       if (!this.#background) {
         this.#background = now();
-        if (!this.hidden) this.#timer = setTimeout(() => this.#pause(1), times.hidden);
+        const delay = this.#hiddenAfter ?? times.hidden;
+        if (!delay) this.#pause(this.#hiddenLevel);
+        else if (!this.hidden) this.#timer = setTimeout(() => this.#pause(this.#hiddenLevel), delay);
       }
       return;
     }
     clearTimeout(this.#timer);
     // A throttled or frozen tab can return before its hidden timer runs.
-    const stale = restored || !!this.hidden || (this.#background !== undefined && since(this.#background) >= times.hidden);
+    const stale = restored || !!this.hidden || (this.#background !== undefined && since(this.#background) >= (this.#hiddenAfter ?? times.hidden));
     this.#background = undefined;
     this.hidden = 0;
     this.#touch(true, stale);

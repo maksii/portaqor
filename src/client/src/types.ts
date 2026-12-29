@@ -24,10 +24,36 @@ export interface ClientOptions {
   tokenProvider?: ((request: TokenRequest) => Promise<string | null>) | undefined;
   /** Isolate sign-in checks and saved jobs for apps sharing one API, site and client ID. Use a stable, non-secret app name. */
   sessionScope?: string | undefined;
+  /** False sends anonymous session-change hints. Other tabs still recheck with their own provider. */
+  shareUserId?: boolean;
+  /** Withhold saved job names until this client has confirmed the signed-in user. */
+  hideJobNamesUntilSignIn?: boolean;
+  /** False ignores input in same-origin frames when determining activity. */
+  frameInput?: boolean;
+  /** Seconds of inactivity before stopping token renewal. Defaults to 1800. */
+  idleAfter?: number;
+  /** False lets an idle page pause even while it follows a running job. */
+  jobKeepsActive?: boolean;
+  /** Seconds hidden before pausing live updates. Defaults to 30. Zero pauses immediately. */
+  hiddenAfter?: number;
+  /** False suppresses setPresence for all views. Following a counted scope can still announce membership. */
+  presenceDetails?: boolean;
+  /** False also pauses live updates in scopes that count the page as present. */
+  keepPresenceWhenHidden?: boolean;
+  /** Use only streams, only polls, or switch automatically (default). */
+  liveTransport?: 'auto' | 'stream' | 'poll';
+  /** Seconds between foreground live polls, 3 to 10. Defaults to 5. */
+  pollInterval?: number;
+  /** Seconds between hidden live polls, from pollInterval to 60. Defaults to 30. Short leases cap this at 15. */
+  hiddenPollInterval?: number;
+  /** False disables automatic transient retries of calls. An individual call can override this. */
+  retry?: boolean;
   /** Additional information that the server has declared, such as page or language. At most 2 KB. */
   information?: Readonly<Record<string, string>> | undefined;
   /** Opt in to resuming named jobs in this tab after reload. By default handles stay in memory. */
   jobStorage?: (() => TabStorage) | undefined;
+  /** Defaults to jobStorage. Supply a separate tab store or false to disable queued writes and their replay. */
+  queueStorage?: false | (() => TabStorage);
   /** A write of {@link Client.queue} has ended, on this page or for an earlier one. Without an error it was done. */
   onQueueResult?: (write: QueuedWrite, error?: PortaqorError) => void;
   /** The tab could not store jobs, or saved data was corrupt. The job still runs. */
@@ -77,6 +103,8 @@ export interface TokenRequest {
 
 /** Options of every call. */
 export interface CallOptions {
+  /** Overrides the client's automatic retries for transient errors and in-progress requests. */
+  retry?: boolean;
   /** Stops waiting for the call. Work that has reached the server may still be done. */
   signal?: AbortSignal | undefined;
   /** Seconds without an answer after which the call is sent again. 60 by default, and no limit with a file. */
@@ -146,7 +174,7 @@ export interface JobState<TResult = unknown, TData = unknown> {
   step?: string;
   /** Progress data of the job. Missing when the job has reported none, and in a live update with `dataOmitted`. */
   data?: TData;
-  /** The job has more progress data than the 1 KB that a live update carries. `job.state()` reads it. */
+  /** The progress data exceeds the host's live limit (1 KB by default). `job.state()` reads it. */
   dataOmitted?: true;
   /** Result of a finished job. */
   result?: TResult;
@@ -189,6 +217,8 @@ export interface Scope<TName extends string = string> {
 
 /** What a page wants to follow. */
 export interface Topics<TContract = unknown> {
+  /** False suppresses setPresence for this subscription. A client-wide false always takes precedence. */
+  presenceDetails?: boolean;
   /** Keep receiving contact messages and site broadcasts even without jobs or scopes. Signed-in pages only. */
   messages?: boolean | undefined;
   /**
@@ -220,7 +250,7 @@ export interface ShownJob<TType extends string = string> {
   state: 'queued' | 'running' | 'waiting';
   /** Progress from 0 to 100, when the job has reported one. */
   percent?: number;
-  /** ID of the contact who started it. Missing when a system did, and in scopes that do not tell who is there. */
+  /** ID of the contact who started it. Missing for system jobs or when the host withholds this identity. */
   startedBy?: string;
 }
 
@@ -254,7 +284,7 @@ export interface Message<TData = unknown, TType extends string = string> {
 export type RefusedTopic = { job: string } | Scope;
 
 /**
- * How updates arrive: `live` within a second, `polling` every 5 seconds, `connecting` not at the moment, and `paused`
+ * How updates arrive: `live` within a second, `polling` every 5 seconds by default, `connecting` not at the moment, and `paused`
  * while the tab is hidden or nobody uses it.
  */
 export type LiveMode = 'connecting' | 'live' | 'polling' | 'paused';
@@ -374,6 +404,8 @@ export interface View<TContract = unknown, TScopes = unknown> extends Following 
 
 /** A mounted view needs every requested topic. Any refusal ends the view. */
 export interface MountOptions<T, TContract = unknown> extends FollowHandlers<TContract> {
+  /** False closes the view on pagehide even when the browser keeps the page for back and forward navigation. */
+  restore?: boolean;
   /** Unmount the view when this signal is aborted. */
   signal?: AbortSignal | undefined;
   /** Read application data on ready, change, reset and explicit refresh. Pass the signal to the call. */
@@ -399,10 +431,12 @@ export interface MountOptions<T, TContract = unknown> extends FollowHandlers<TCo
   /** Reads arrive in order, never after close. */
   onData?: (value: T) => void;
   /**
-   * Deduplicate ordinary messages by the last 256 distinct keys in this view. Return undefined for unkeyed messages.
+   * Deduplicate ordinary messages by the last distinct keys in this view (256 by default). Return undefined for unkeyed messages.
    * OneActiveTab notifications use deliveryId automatically after a successful callback.
    */
   messageKey?: (message: MessageOf<TContract>) => string | undefined;
+  /** Maximum distinct ordinary message keys retained by this view. Positive integer, 256 by default. */
+  messageKeyLimit?: number;
   /** Read failures and any refusals or terminal errors without their own handlers. */
   onError?: (error: unknown) => void;
 }

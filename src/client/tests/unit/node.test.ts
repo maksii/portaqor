@@ -94,3 +94,23 @@ test('a Node worker without navigator can follow active-tab notifications', asyn
     if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor);
   }
 });
+
+test('a Node worker can choose polling and manual call retries independently of page activity', async () => {
+  const client = connect({ retry: false, liveTransport: 'poll', hiddenAfter: 0, idleAfter: 0.001 });
+  let calls = 0;
+  fake.operations['manual'] = () => ++calls === 1 ? { drop: true } : { json: 42 };
+  try {
+    await assert.rejects(client.run('manual'), { code: 'network', outcome: 'unknown' });
+    assert.equal(await client.run('manual'), 42);
+    const mode = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('No live mode.')), 3000);
+      client.follow({ scopes: [{ name: 'case', key: ada }] }, {
+        onMode(mode) { clearTimeout(timer); resolve(mode); },
+        onEnd(error) { clearTimeout(timer); reject(error); },
+      });
+    });
+    assert.equal(mode, 'polling');
+  } finally {
+    client.close();
+  }
+});

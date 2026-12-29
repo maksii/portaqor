@@ -148,8 +148,9 @@ function save({ title, description }, version) {
   });
   ```
 - For notices alone, use `client.mount({ messages: true }, { onMessage })`. Supply `messageKey` when events have
-  stable unique IDs. A view remembers its last 256 distinct keys across reconnects. Return `undefined` to deliver
-  every occurrence. Two messages can legitimately have the same text.
+  stable unique IDs. A view remembers its last 256 distinct keys across reconnects. Choose another positive
+  integer with `messageKeyLimit`. Return `undefined` from `messageKey` to deliver every occurrence.
+  Two messages can legitimately have the same text.
 - For a [focused-tab notification](#choose-which-tab-handles-a-notification), supply `notifications` and
   an `onMessage` handler. A leased message has its own `deliveryId` and bypasses `messageKey`.
 - All [subscription handlers](#live-updates) are available. Any refused topic ends the entire mounted view.
@@ -158,7 +159,9 @@ function save({ title, description }, version) {
 - Call `view.close()` on dialog close or component teardown, or pass a parent `signal` in the options.
   This releases the scope when its last subscriber leaves and aborts `view.signal`. Pass that signal to
   other calls or DOM listeners tied to the view. Closing the page also closes its views. A page kept in
-  the browser's back-forward cache pauses them until the user returns.
+  the browser's back-forward cache pauses them until the user returns. For sensitive views, pass
+  `restore: false` in the second argument of `mount` to close them even in that cache. Clear sensitive
+  content when the signal aborts and create a fresh view on return.
   When the whole app unmounts, call `client.close()`.
 
 ## Call an operation
@@ -211,14 +214,22 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `tokenProvider` | Optional [host function](#sign-in-from-a-host-app) that supplies a Power Pages token. Requires `clientId` |
 | `sessionScope` | Optional stable, nonempty name for [separate apps on one origin](#tabs-browsers-and-long-absences). Use a public name such as `case-editor` |
 | `jobStorage`, `onStorageError` | Optional tab storage for [named jobs](#resume-a-job), [drafts](#keep-a-draft) and [queued writes](#queue-a-write), and a callback if saving a job fails |
+| `queueStorage` | Storage for [queued writes](#queue-a-write). Inherits `jobStorage` unless you supply another accessor or `false` |
+| `hideJobNamesUntilSignIn` | `true` hides [job slot names](#resume-a-job) until this client confirms the current user |
+| `shareUserId` | `false` sends anonymous [session checks](#tabs-browsers-and-long-absences) to other tabs |
+| `retry` | `false` disables automatic retries of calls after a transient failure or an in-progress reply |
+| `frameInput`, `idleAfter`, `jobKeepsActive` | [Which activity keeps the page active](#tabs-browsers-and-long-absences) |
+| `hiddenAfter`, `keepPresenceWhenHidden` | [When to pause live updates](#tabs-browsers-and-long-absences) |
+| `liveTransport`, `pollInterval`, `hiddenPollInterval` | [Streams, polling and renewal of presence](#live-updates) |
+| `presenceDetails` | `false` suppresses outbound [presence details](#live-updates) |
 | `onQueueResult` | Optional function that hears how each [queued write](#queue-a-write) ended |
 | `information` | [Declared fields](../../docs/contracts.md#context) sent with every call, as text values. At most 2 KB, not trusted by the server |
 
 | Method | Result |
 | --- | --- |
-| `run(name, input, { file, key, signal, timeout, onUploadProgress })` | Result of the operation |
-| `download(name, input, { signal, timeout })` | A `File` for `saveFile(file)` |
-| `startJob(type, input, { file, key, signal, timeout, onUploadProgress, remember })` | A [`Job`](#jobs) |
+| `run(name, input, { file, key, signal, timeout, retry, onUploadProgress })` | Result of the operation |
+| `download(name, input, { signal, timeout, retry })` | A `File` for `saveFile(file)` |
+| `startJob(type, input, { file, key, signal, timeout, retry, onUploadProgress, remember })` | A [`Job`](#jobs) |
 | `queue(name, input, { expiresIn })` | [A write that outlives the page](#queue-a-write) |
 | `uploading` | True while a call [sends a file](#show-the-progress-of-an-upload) or waits for its answer |
 | `job(id, key)` | A job that was started before. Sends nothing |
@@ -231,8 +242,11 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `close()` | Ends everything, for pages that replace their content without a reload |
 | `endSession()` | Ends this client's session and removes saved jobs when the host signs out |
 
-- After a lost connection, a 503 with a waiting time or a request that still runs, the client sends the call again with the
-  same idempotency key.
+- By default a lost connection, a 503 with a waiting time or a request still in progress triggers a retry
+  with the same idempotency key. Set `retry: false` on the client or on an individual call to handle that
+  failure yourself. A call can override the client with `retry: true`. The client still replaces a refused
+  token once. Queued writes, live reconnection, `retryRead` and `resumeJob(name, { wait: true })` have their own
+  retry rules. Before repeating an uncertain write, check the current state and reuse the original key.
 - Equal calls at the same time do the work once. The same holds for an equal call within 10 minutes after `network`,
   `unavailable`, `limited`, `in_progress` or an abort. After an answer an equal call runs again, so block the button while
   a call runs.
@@ -296,8 +310,10 @@ const same = await client.resumeJob<'order.export'>('export');
   `view.conversation('all', show, { pollInterval: 15000 })` reads every 15 seconds while active. Set the interval
   to 0 for manual `chat.read()` calls.
 - A saved job or an ID says nothing about its type, so name it: `resumeJob<'order.export'>(name)` and `job<'order.export'>(id)`.
-- In `onMessage`, compare `message.type` first. TypeScript then knows `message.data`. The message `job.ended` of
-  [`NotifyStarter`](../../docs/guides/jobs.md#clean-up-after-the-end) is always known, and its data has the type `JobEnded`.
+- In `onMessage`, compare `message.type` first. TypeScript then knows `message.data`.
+  [`NotifyStarter`](../../docs/guides/jobs.md#clean-up-after-the-end) uses `job.ended` by default, with data of
+  type `JobEnded`. A host can choose a different direct message name in its contract, select which outcomes
+  trigger a notice and omit `record`, `code` or `reason` independently. Omitted values arrive as `null`.
 - A section that you leave out stays unchecked. Without a contract every name is accepted, and `run<Result>(name, input)` still gives the result a type.
 - The types are gone after the build. The server checks every input again.
 - A function that takes such a client declares it as `Client<Contract>`.
@@ -373,7 +389,8 @@ job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { fi
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |
 | `cancel()` | Asks the job to stop. Show the button while `state.can?.cancel` is true. A `conflict` with the reason `too_late` means that the job goes on |
 
-`state.data` holds the last progress data of the job, also in `onState` and `onJob`. A live update carries up to 1 KB of it.
+`state.data` holds the last progress data of the job, also in `onState` and `onJob`. By default a live update
+carries up to 1 KB of it. The host can lower this limit to zero with `LiveProgressData`.
 If there is more, `state.dataOmitted` is `true`: call `job.state()` when the page needs the data.
 
 To show a running job after a reload, find it with `portaqor.jobs({ type: 'case.import', unfinished: true })` and open it with `portaqor.job(id)`.
@@ -428,7 +445,7 @@ If the page reloads before the answer arrives, `resumeJob` can recover the ID wi
 start or uploading the file again. The server checks current access.
 
 Both an empty slot and a start that has yet to commit return `undefined`. The optional `onPending`
-callback runs once, only if the slot still has an unresolved start. An empty slot sends no request, not even for a token.
+callback runs once, only if the slot still has an unresolved start. By default an empty slot sends no request, even for a token.
 Keep the start button disabled while a start is unresolved, and let the client ask again until it is confirmed:
 
 ```js
@@ -442,8 +459,11 @@ instead. Lookup is possible while the server retains the request key, by default
 as `AbortSignal.timeout(600_000)`. To abandon recovery, call `forgetJob(name)`. This leaves any work on the server running.
 
 `client.rememberedJobs()` returns the names of the slots and sends nothing. Use it to decide whether to show a place for progress.
-Before the first call the client does not know who is signed in, so the names can be those of an earlier user of the tab.
-`resumeJob` never gives a job to another user.
+By default, the names before sign-in can be those of an earlier user of the tab. With
+`hideJobNamesUntilSignIn: true`, a client with a `clientId` returns an empty list until it has confirmed
+the user. An explicit `resumeJob(name)` then confirms the user first, even for an empty slot.
+The setting affects enumeration, keeps the ownership check mandatory and leaves the stored data readable
+by other scripts in the same origin. Omit `jobStorage` to keep job handles only in memory.
 
 On detected sign-out or a different user, the client clears the saved jobs for that session. Closing the client
 leaves the tab copy for reload. If storage is blocked, the current client continues in memory. Passing the handle
@@ -472,7 +492,11 @@ location.href = '/orders';
 
 - The promise resolves when the write is kept, which is before it is done. After the first call of a page the client knows the user, and then `queue` keeps
   the write at once, even without `await`. Before that it has to ask the portal first, so wait for the promise before you leave.
-- Every page that should deliver such writes creates its client with the same `jobStorage`, `clientId` and `sessionScope`.
+- Every page that delivers writes needs the same effective queue storage, `clientId` and `sessionScope`.
+  By default the queue uses `jobStorage`. Set `queueStorage: () => sessionStorage` on its own to keep
+  job handles in memory, or supply separate accessors for jobs and writes. With `queueStorage: false`
+  a page neither accepts queued writes nor replays earlier ones. This leaves saved writes for another
+  enabled page. Sign-out still clears stores registered with this client for the current user.
 - Writes go out in order, one at a time. After `network`, `unavailable`, `limited` and `in_progress` the write stays and is repeated, with
   growing delays, until `expiresIn` seconds have passed (600 by default, at most one day). A server delay applies across reloads.
   An expired write is never sent again, even if a token renewal or retry was already underway. Set the expiry no longer than the
@@ -561,12 +585,30 @@ For the [sample host](../../samples/Sample.Host/Cases/CaseModule.cs), use
 </script>
 ```
 
+By default `liveTransport: 'auto'` opens a stream and falls back to polling when a proxy buffers it or
+the server limits streams. Use `'poll'` to start with polls and stay there, or `'stream'` to keep trying
+streams without a polling fallback. Stream-only pages may remain disconnected behind a buffering proxy.
+These choices apply to all views on the client. A server-directed delay still applies.
+
+`pollInterval` sets the seconds between foreground polls (3 to 10, default 5). `hiddenPollInterval` sets
+the seconds between background polls (from `pollInterval` to 60, default 30). For a short lease the client
+aims to renew within 15 seconds. Choose intervals below the [host's presence lifetimes](../../docs/guides/presence.md),
+allowing for network delay and browser timer throttling. These intervals affect the live connection alone.
+
+Set `presenceDetails: false` on the client to ignore all calls to `setPresence`, or in the topics of a
+single `mount` or `follow` to suppress details from just that component. A client-wide restriction wins.
+Other components can still send their own details when permitted. Membership in a counted scope and
+incoming presence events are independent of these details. Choose a scope without presence to avoid a visit.
+
 `follow` takes up to 50 jobs and scopes per page and returns a subscription with `close()` and `setPresence(value)`.
 A signed-in page with no jobs or scopes can use `portaqor.follow({ messages: true }, { onMessage })` for contact
 messages and public notices. With `messages: true` the subscription continues even if all requested topics are refused.
 By default, each subscription receives ordinary site broadcasts, including a visitor following a job
-with its key. A [notification list](#choose-which-tab-handles-a-notification) filters them by type.
-Handle each notice in one place on the page. On reconnect a notice can arrive again.
+with its key. The host can restrict a broadcast to signed-in contacts or require named recipients for a
+message type. A [notification list](#choose-which-tab-handles-a-notification) filters messages by type.
+Handle each notice in one place on the page. On reconnect a notice can arrive again. A host that
+chooses `WithoutReplay()` for an ordinary message delivers it only on an open stream. Polling clients
+miss those messages, including during automatic fallback.
 
 | Handler | Called when |
 | --- | --- |
@@ -575,10 +617,10 @@ Handle each notice in one place on the page. On reconnect a notice can arrive ag
 | `onChanged({ scope, key })` | The record has changed. Read it |
 | `onState({ name, scope, key })` | Shared state has changed, for example who is typing. Read it |
 | `onPresence({ scope, key })` | A contact came, left or [does something else](../../docs/guides/presence.md#show-who-does-what), in a scope that [announces this](../../docs/guides/presence.md#keep-the-count-current). Read who is there |
-| `onShownJobs({ scope, key, jobs })` | Jobs that the server [shows on the record](../../docs/guides/jobs.md#show-a-running-job-to-others) have started, gone on or ended, whoever started them. Replace the previous list with `jobs`, an array of `{ id, type, state, percent, startedBy }`. The server sends up to 50 unfinished jobs per type and scope key in each snapshot. Also called after the start if there are any |
+| `onShownJobs({ scope, key, jobs })` | Jobs that the server [shows on the record](../../docs/guides/jobs.md#show-a-running-job-to-others) have started, gone on or ended, whoever started them. Replace the previous list with `jobs`, an array of `{ id, type, state, percent, startedBy }`. The host can omit `startedBy` and choose how many of the newest unfinished jobs appear per type and scope key in a snapshot (1 to 50, default 50). Streams continue to report later changes. Also called after the start if there are any |
 | `onMessage({ type, scope, key, data })` | The server has sent a message. Contact messages and site broadcasts omit `scope` and `key` |
 | `onJob(state)` | At the start and after every change of a job |
-| `onMode(mode, error)` | `live`, `polling` (every 5 seconds), `connecting` or `paused`. `connecting` means that updates are interrupted, and comes once per outage with its `error`, also if the first connection fails. When updates work again, `live` or `polling` follows |
+| `onMode(mode, error)` | `live`, `polling` (every 5 seconds by default), `connecting` or `paused`. `connecting` means that updates are interrupted, and comes once per outage with its `error`, also if the first connection fails. When updates work again, `live` or `polling` follows |
 | `onRefused(topics)` | Not allowed, or it does not exist. The other topics continue |
 | `onEnd(error)` | Following has ended for good |
 
@@ -706,13 +748,17 @@ Pass job handles from the same client that follows them.
   idempotency key for that action. Automatic call sharing is local to the client. Named jobs in
   `sessionStorage` survive a reload in that tab. Avoid putting visitor keys into shared storage.
 - **Account changes.** Where available, `BroadcastChannel` carries a user ID or sign-out hint between
-  tabs on the same origin. Each tab checks its own session. The client groups hints like named job slots.
+  tabs on the same origin. Set `shareUserId: false` in every participating tab to send only an anonymous
+  check request. Each newly signed-in tab can then trigger an extra token request in its siblings.
+  Each tab still checks its own session. The client groups hints like named job slots.
   Give two independent apps with the same settings different `sessionScope` values. Keep the same name
   in every tab of one app. A scope separates coordination, without granting access. Other browsers,
   profiles and devices renew independently and can learn of sign-out at different times.
 - **Opened in the background.** A page that starts hidden requests no token and no updates until the user first looks at it.
-- **Returning after sleep.** A hidden tab pauses live updates after 30 seconds, unless it follows a scope with
-  [presence](../../docs/guides/presence.md): then it stays connected, because others count on it. A page freeze or
+- **Returning after sleep.** By default a hidden tab pauses live updates after 30 seconds unless it follows
+  a scope with [presence](../../docs/guides/presence.md). Choose the delay in seconds with `hiddenAfter`.
+  Zero means immediately. Use `keepPresenceWhenHidden: false` to apply the delay even to counted scopes.
+  This can end a visit and its temporary data. A page freeze or
   `pagehide` pauses every tab immediately. On return from suspension the client checks the session and
   refreshes even with a valid event cursor. A mounted view cancels its old read and requests a fresh
   snapshot. Raw subscribers should read again on `onReset`. After a long gap, use that snapshot to
@@ -725,7 +771,11 @@ Pass job handles from the same client that follows them.
 
 Use HTTP/2 in production. Several streams over HTTP/1.1 can block other calls. By default an instance
 accepts ten streams per contact. Additional tabs can fall back to polling. After 30 minutes without
-input, token renewal pauses until activity resumes. An active followed job counts as activity.
+input, token renewal pauses until activity resumes. Set `idleAfter` in seconds to choose another period
+(minimum 0.001). Both `idleAfter` and `hiddenAfter` accept up to 2,147,483 seconds. An active followed job
+counts as activity unless `jobKeepsActive: false`. Use `frameInput: false` to ignore same-origin frame
+input. The client cannot see input in frames on another origin. An idle client may still hold a valid
+token. The host enforces expiration and access checks.
 
 ## Files of a record
 
@@ -889,7 +939,7 @@ texts with `textContent`. Replace `case.close` and its input below with a write 
 | `network` | Portaqor or the portal could not be reached. The work may be done or not |
 | `configuration` | The portal gives no token. The message has Microsoft's error ID, the reference its correlation ID |
 | `other_user` | Somebody else has signed in. Reload the page |
-| `idle` | No input for 30 minutes, so no new token is requested. Any input ends this, also in a frame of the same origin. Input in a frame of another origin is not visible to the page |
+| `idle` | No input for the configured idle period (30 minutes by default), so no new token is requested. Input ends this, including input in same-origin frames unless `frameInput: false`. Input in a frame of another origin is not visible to the page |
 | `closed` | `close()` was called |
 | `expired` | A [queued write](#queue-a-write) could not be delivered in time |
 | `already_done` | From `download` and `startJob`: an earlier attempt did the work, but its result is not kept |
@@ -991,7 +1041,7 @@ fake.publish('changed', { scope: 'order', key: orderId });
   `jobs()` lists the contact’s own starts at this site, newest first. Jobs inserted into `fake.jobs` by hand have no owner and are visible to all.
   `fake.updateJob(id, { can: { cancel: false } })` closes cancellation. Further cancellation requests get `conflict` with reason `too_late`
   while the job runs, unless you supply `onAction`.
-- A caught request cannot stream. The page gets `onReady` at once and then asks every 5 seconds, so allow for that in the test. A page that uses
+- A caught request cannot stream. The page gets `onReady` at once and then asks every 5 seconds by default, so allow for that in the test. A page that uses
   `fake.apiUrl` as its address gets the live stream.
 - The fake checks neither access nor input, and a `message` reaches every tab. Test the rules of your host with the .NET package
   [`Portaqor.Testing`](../Portaqor.Testing/README.md).

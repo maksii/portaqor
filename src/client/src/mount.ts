@@ -1,6 +1,6 @@
 import type { PortaqorClient } from './client.ts';
 import { conversation } from './conversation.ts';
-import { isPassing, PortaqorError, report } from './errors.ts';
+import { invalid, isPassing, PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
 import { pause } from './pace.ts';
@@ -16,7 +16,9 @@ interface Turn {
 
 /** @internal A page, dialog or component owns its reads and actions, but shares the client's connections and token. */
 export function mount<T>(client: PortaqorClient, topics: Topics, options: MountOptions<T>): View {
-  const { signal: parent, read, onData, onError, messageKey, shouldRead, retryRead, minInterval, ...handlers } = options;
+  const { signal: parent, read, onData, onError, messageKey, messageKeyLimit = 256,
+    shouldRead, retryRead, minInterval, restore = true, ...handlers } = options;
+  if (typeof restore !== 'boolean' || !Number.isSafeInteger(messageKeyLimit) || messageKeyLimit < 1) throw invalid('Invalid view options.');
   const controller = new AbortController();
   const { signal } = controller;
   const actions = new Map<string, Promise<unknown>>();
@@ -187,7 +189,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
       if (signal.aborted) return;
       if (typeof key === 'string') {
         if (seen.has(key)) return;
-        if (seen.size >= 256) seen.delete(seen.values().next().value!);
+        if (seen.size >= messageKeyLimit) seen.delete(seen.values().next().value!);
         seen.add(key);
       }
       return handlers.onMessage?.(message);
@@ -209,7 +211,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
   subscription = client.follow(topics, callbacks);
   const close = () => stop();
   parent?.addEventListener('abort', () => stop(parent.reason), { signal, once: true });
-  if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted) close(); }, { signal });
+  if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted || !restore) close(); }, { signal });
   return {
     signal, refresh, once, latest, close, setPresence: value => subscription.setPresence(value),
     conversation: (audience, changed, options) => conversation(client, scope, audience, changed, onError, signal, opened, () => suspended, options),
