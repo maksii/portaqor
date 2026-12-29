@@ -113,7 +113,16 @@ public sealed partial class DocumentedValuesTests
         Assert.Null(service.TokenReuse);
         Assert.Equal(Number(callers["BodyKb"]), caller.BodyKb);
         Assert.Equal(Number(callers["PerMinute"]), caller.PerMinute);
-        Assert.Equal(Time(endpoints["Timeout"]), settings.WebhookEndpoints["warehouse"].Timeout);
+        Assert.Equal(Time(callers["ReceiveTimeout"]), caller.ReceiveTimeout);
+        Assert.Equal(Time(callers["SignatureWindow"]), caller.SignatureWindow);
+        Assert.Equal(bool.Parse(callers["LogReceipts"]), caller.LogReceipts);
+        var endpoint = settings.WebhookEndpoints["warehouse"];
+        Assert.Equal(Time(endpoints["Timeout"]), endpoint.Timeout);
+        Assert.Equal(Number(endpoints["Attempts"]), endpoint.Attempts);
+        Assert.Equal(Time(endpoints["MaxAge"]), endpoint.MaxAge);
+        Assert.Equal(Number(endpoints["PauseAfterFailures"]), endpoint.PauseAfterFailures);
+        Assert.Equal(Time(endpoints["PauseAfter"]), endpoint.PauseAfter);
+        Assert.Null(endpoint.RetryDelay);
     }
 
     [Fact]
