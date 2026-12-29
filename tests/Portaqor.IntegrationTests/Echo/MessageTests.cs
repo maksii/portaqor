@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Portaqor.Echo;
 using Portaqor.Scry;
 using Portaqor.Storage;
@@ -112,8 +113,10 @@ public sealed class MessageTests(PostgresFixture postgres)
         Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'plain' AND environment = 'other'"));
     }
 
-    [Fact]
-    public async Task A_live_message_withdrawn_after_it_was_queued_never_reaches_a_slow_page()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_message_withdrawn_after_it_was_queued_never_reaches_a_slow_page(bool replay)
     {
         await using var world = await EchoWorld.StartAsync(postgres, register: Register);
         var second = await world.AddInstanceAsync();
@@ -130,7 +133,13 @@ public sealed class MessageTests(PostgresFixture postgres)
         await using var output = new MemoryStream();
         http.Response.Body = output;
         var stream = new LiveStream(streams, http, new Receiver(reader.Site, reader.Originator, null), [], null);
-        foreach (var stored in (await store.ReadAsync(before.Position, Token)).Events.Where(e => e.Subject == "plain"))
+        var read = (await store.ReadAsync(before.Position, Token)).Events;
+        var pending = replay
+            ? await store.ReadMissedAsync([Topics.Contact(reader.Site, _other)], [], before.Position, read[^1].Position, _other, [], false, Token)
+            : read;
+        Assert.NotNull(pending);
+        Assert.Equal(2, pending.Count(e => e.Subject == "plain"));
+        foreach (var stored in pending.Where(e => e.Subject == "plain"))
         {
             var frame = Frame.Of(stored, before.Mark, NullLogger.Instance, second.Services.GetRequiredService<IRedactor>());
             Assert.NotNull(frame);
@@ -143,6 +152,48 @@ public sealed class MessageTests(PostgresFixture postgres)
         var text = Encoding.UTF8.GetString(output.ToArray());
         Assert.DoesNotContain("gone", text, StringComparison.Ordinal);
         Assert.Contains("kept", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_poll_that_already_read_its_events_rechecks_them_after_waiting_for_a_job_list()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+        {
+            Register(p);
+            p.Job<Visit, None>("export").OnRecord("smp_case", input => input.VisitId, Privilege.Read)
+                .Allow(Rule.Baseline()).ShownOn("case", Rule.Baseline()).Handle((_, _, _) => Task.FromResult(None.Value));
+        });
+        var second = await world.AddInstanceAsync();
+        await using var stream = await world.OpenAsync(_other, _topics, on: second);
+        await stream.UntilAsync("ready");
+        var before = stream.Position;
+        var live = world.Call(_sender).Live;
+        var id = await live.SendToContactAsync("plain", _other, new Hint("withdrawn"), Token);
+        await live.SendAsync("short", "topic", "a", new Hint("expired"), Token);
+        await live.SendAsync("long", "topic", "a", new Hint("kept"), Token);
+        await world.ChangeAsync("a");
+        await stream.UntilAsync("changed");
+
+        // JSON polls read their replay first, then the job lists. Hold that second query while both messages become ineligible.
+        await using var connection = await world.First.Services.GetRequiredService<IDatabase>().OpenAsync(Token);
+        await using var transaction = await connection.BeginTransactionAsync(Token);
+        await using (var hold = new NpgsqlCommand("LOCK TABLE portaqor.job IN ACCESS EXCLUSIVE MODE", connection, transaction))
+            await hold.ExecuteNonQueryAsync(Token);
+        var poll = world.AskAsync(_other, [.. _topics, new { name = "case", key = Guid.NewGuid().ToString("D") }], after: before, on: second);
+        await Eventually.TrueAsync(async () => await world.ScalarAsync("""
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
+                              AND query LIKE '%SELECT t.topic, j.id, j.state%')
+            """, new NpgsqlParameter<int> { TypedValue = connection.ProcessID }) is true);
+        await live.WithdrawAsync(id, Token);
+        await world.ExecuteAsync("UPDATE portaqor.event SET expires_at = now() WHERE subject = 'short'");
+        await transaction.CommitAsync(Token);
+
+        var (status, response) = await poll;
+        Assert.Equal(200, status);
+        Assert.DoesNotContain("withdrawn", response.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("expired", response.GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("kept", response.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(["message", "changed"], response.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("event").GetString()));
     }
 
     [Fact]

@@ -36,6 +36,8 @@ internal sealed class MessageCheck(EventStore store, EventPosition position, Gui
     private readonly Lock _lock = new();
     private Task<bool>? _pending;
 
+    public Guid Id => messageId;
+
     public Task<bool> IsCurrentAsync()
     {
         lock (_lock)
@@ -98,9 +100,9 @@ internal sealed class EventStore(IDatabase database) : IDisposable
 
     // What is beyond the bound never leaves the database: the content is left out from there on, and the last column says so.
     private const string Missed = """
-        SELECT tx, seq, topic, kind, subject, revision, CASE WHEN total <= $7 THEN payload END, age, contact_id, total <= $7
+        SELECT tx, seq, topic, kind, subject, revision, CASE WHEN total <= $7 THEN payload END, age, contact_id, message_id, total <= $7
           FROM (
-            SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, CASE WHEN e.kind = 'private-state' THEN e.state_audience ELSE e.payload END AS payload, e.contact_id, clock_timestamp() - e.created_at AS age,
+            SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, CASE WHEN e.kind = 'private-state' THEN e.state_audience ELSE e.payload END AS payload, e.contact_id, e.message_id, clock_timestamp() - e.created_at AS age,
                    sum(coalesce(octet_length(e.payload::text), octet_length(e.state_audience::text), 0)) OVER (ORDER BY e.tx, e.seq) AS total
               FROM unnest($1::text[], $10::xid8[], $11::bigint[]) AS t (topic, tx, seq)
              CROSS JOIN LATERAL (
@@ -206,7 +208,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
             var fits = true;
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (reader.GetBoolean(9)) events.Add(Read(reader));
+                if (reader.GetBoolean(10)) events.Add(Read(reader));
                 else fits = false;
             }
 
@@ -232,6 +234,29 @@ internal sealed class EventStore(IDatabase database) : IDisposable
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// The replay snapshot can predate a withdrawal or expiry, especially while a poll waits for a job list.
+    /// Check all tracked deliveries in one round trip, preserving order and unrelated events.
+    /// </summary>
+    public async Task<IReadOnlyList<StoredEvent>?> ForDeliveryAsync(IReadOnlyList<StoredEvent>? events, CancellationToken cancellationToken)
+    {
+        if (events is null || !events.Any(item => item.Check is not null)) return events;
+        var tracked = events.Where(item => item.Check is not null).ToArray();
+        var current = await database.QueryAsync("""
+            SELECT e.tx, e.seq
+              FROM unnest($1::xid8[], $2::bigint[], $3::uuid[]) AS pending(tx, seq, id)
+              JOIN portaqor.event e ON (e.tx, e.seq, e.message_id) = (pending.tx, pending.seq, pending.id)
+             WHERE e.expires_at IS NULL OR e.expires_at > statement_timestamp()
+            """,
+            [
+                Parameters.Transactions(Array.ConvertAll(tracked, item => item.Position.Transaction)),
+                Parameters.Numbers(Array.ConvertAll(tracked, item => item.Position.Number)),
+                new NpgsqlParameter<Guid[]> { TypedValue = Array.ConvertAll(tracked, item => item.Check!.Id) },
+            ], reader => new EventPosition(reader.GetFieldValue<ulong>(0), reader.GetInt64(1)), cancellationToken);
+        var visible = current.ToHashSet();
+        return [.. events.Where(item => item.Check is null || visible.Contains(item.Position))];
+    }
+
     /// <summary>A slow stream may still hold a live frame that was withdrawn on another instance.</summary>
     public async Task<bool> IsCurrentAsync(EventPosition position, Guid messageId, CancellationToken cancellationToken)
     {
@@ -247,24 +272,24 @@ internal sealed class EventStore(IDatabase database) : IDisposable
     private async Task<List<StoredEvent>> ReadAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
     {
         var events = new List<StoredEvent>();
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var stored = Read(reader);
-            events.Add(reader.IsDBNull(9) ? stored : stored with { Check = new MessageCheck(this, stored.Position, reader.GetGuid(9)) });
-        }
-
+        while (await reader.ReadAsync(cancellationToken)) events.Add(Read(reader));
         return events;
     }
 
-    private static StoredEvent Read(NpgsqlDataReader reader) => new(
-        new EventPosition(reader.GetFieldValue<ulong>(0), reader.GetInt64(1)),
-        reader.GetString(2),
-        reader.GetString(3),
-        reader.IsDBNull(4) ? null : reader.GetString(4),
-        reader.IsDBNull(5) ? null : reader.GetInt64(5),
-        reader.IsDBNull(6) ? null : reader.GetFieldValue<byte[]>(6))
+    private StoredEvent Read(NpgsqlDataReader reader)
     {
-        Age = reader.GetFieldValue<TimeSpan>(7),
-        ContactId = reader.IsDBNull(8) ? null : reader.GetGuid(8),
-    };
+        var position = new EventPosition(reader.GetFieldValue<ulong>(0), reader.GetInt64(1));
+        return new StoredEvent(
+            position,
+            reader.GetString(2),
+            reader.GetString(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4),
+            reader.IsDBNull(5) ? null : reader.GetInt64(5),
+            reader.IsDBNull(6) ? null : reader.GetFieldValue<byte[]>(6))
+        {
+            Age = reader.GetFieldValue<TimeSpan>(7),
+            ContactId = reader.IsDBNull(8) ? null : reader.GetGuid(8),
+            Check = reader.IsDBNull(9) ? null : new MessageCheck(this, position, reader.GetGuid(9)),
+        };
+    }
 }

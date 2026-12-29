@@ -133,6 +133,7 @@ internal sealed class EventsEndpoint(
             try
             {
                 events = await store.ReadMissedAsync(missed.Topics, missed.Starts, missed.From, missed.To, call.Originator.ContactId, missed.Roles, target.Notices, cancellationToken);
+                events = await store.ForDeliveryAsync(events, cancellationToken);
             }
             catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
             {
@@ -202,6 +203,7 @@ internal sealed class EventsEndpoint(
 
         string[] shown = [.. answers.Where(answer => answer is { Key.Scope.Shown: not null, Value.Answer: ScopeAnswer.Allowed }).SelectMany(answer => answer.Value.Addresses)];
         var lists = shown.Length > 0 ? await shownJobs.ListAsync(shown, cancellationToken) : null;
+        events = await store.ForDeliveryAsync(events, cancellationToken);
         // Waiting for replay capacity and reading the events can outlast the grant. Leave the position unchanged for a fresh poll.
         if (caller.ExpiresAt is { } expiry && time.GetUtcNow() >= expiry)
             throw new PortaqorException(ErrorCode.SignIn, "The sign-in expired during the poll.");
