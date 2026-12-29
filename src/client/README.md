@@ -105,10 +105,23 @@ function save({ title, description }, version) {
 - `shouldRead(change)` decides which event starts a read. By default every `changed` does and `state` does not. A `state` has a
   `name`, so `change => 'name' in change ? change.name === 'draft' : true` also reads after a change of the shared state `draft`.
   To skip the event of the page's own call, return `false` only while that call runs, and call `view.refresh()` after it.
+- `retryRead: true` reads again after `network`, `unavailable` and `limited`, with growing delays and never before `retryAfter`, so the view
+  recovers without a new event. `onError` gets each failure. A refusal such as `denied` is not repeated.
+- `minInterval: 3` leaves at least 3 seconds between the starts of two reads. Events meanwhile share one read at the end, so the view always
+  shows the last state. It can be a function, which the view asks before each read, for example
+  `() => Math.min(10, viewers)` when many people have the record open. `view.refresh()` does not wait.
 - The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
   automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.
 - `view.once(name, work)` shares one promise until it settles. Use a distinct name per action and result type.
   Keep the action's side effects inside `work` and handle its rejection in the caller.
+- `view.latest(name, value, work)` is for a draft that saves itself, or for "is typing". It runs one call at a time and then one with the
+  newest value. Values in between are left out, and their callers get the result of the call that replaced them:
+
+  ```js
+  input.addEventListener('input', () => {
+    view.latest('draft', input.value, (text, signal) => client.run('case.draft', { caseId, text }, { signal })).catch(showError);
+  });
+  ```
 - For notices alone, use `client.mount({ messages: true }, { onMessage })`. Supply `messageKey` when events have
   stable unique IDs. A view remembers its last 256 distinct keys across reconnects. Return `undefined` to deliver
   every occurrence. Two messages can legitimately have the same text.

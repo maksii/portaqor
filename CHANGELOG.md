@@ -80,6 +80,9 @@
   the remembered names with `rememberedJobs()`. An empty name no longer asks for a token.
 - Choose which events make a mounted view read with [`shouldRead`](src/client/README.md#mount-a-page-or-component), also for shared state.
 - Use the browser client [in Node 24](src/client/README.md#use-it-in-node) without stand-ins for a page.
+- Let a mounted view [read again after a failure](src/client/README.md#mount-a-page-or-component) with `retryRead`, and limit how often it reads with
+  `minInterval`. The last change always leads to a read.
+- Send only the newest value of a draft with [`view.latest`](src/client/README.md#mount-a-page-or-component), one call at a time.
 
 ### Fixed
 

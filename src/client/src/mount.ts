@@ -1,22 +1,36 @@
 import type { Client } from './client.ts';
-import { PortaqorError, report } from './errors.ts';
+import { isPassing, PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
+import { pause } from './pace.ts';
 import { hasPage } from './page.ts';
-import { orAborted } from './time.ts';
+import { orAborted, sleepUntil } from './time.ts';
 import type { Change, MountOptions, StateChange, Subscription, Topics, View } from './types.ts';
+
+interface Turn {
+  value: unknown;
+  work: (value: any, signal: AbortSignal) => Promise<unknown>;
+  result: Promise<unknown>;
+}
 
 /** A page, dialog or component owns its reads and actions, but shares the client's connections and token. */
 export function mount<T>(client: Client, topics: Topics, options: MountOptions<T>): View {
-  const { signal: parent, read, onData, onError, messageKey, shouldRead, pace, ...handlers } = options;
+  const { signal: parent, read, onData, onError, messageKey, shouldRead, retryRead, minInterval, ...handlers } = options;
   const controller = new AbortController();
   const { signal } = controller;
   const actions = new Map<string, Promise<unknown>>();
+  /** For `latest`: the newest call of each name, and the one that has not started yet. */
+  const running = new Map<string, Promise<unknown>>();
+  const turns = new Map<string, Turn>();
   const seen = new Set<string>();
   let subscription: Subscription;
   let ready = false, reading = false, dirty = false;
   let suspended = false;
   let snapshot: AbortController | undefined;
+  /** When the next read may start, on the steady clock, and what ends the wait for it early. */
+  let nextRead = 0;
+  let waiting: AbortController | undefined;
+  let failures = 0;
 
   function stop(reason?: unknown): void {
     if (signal.aborted) return;
@@ -36,13 +50,26 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
       while (dirty && !suspended && !signal.aborted) {
         const request = (snapshot ??= new AbortController()).signal;
         try {
-          if (pace) await orAborted(pace.turn(request), request);
+          if (performance.now() < nextRead) {
+            waiting = new AbortController();
+            await sleepUntil(nextRead, AbortSignal.any([request, waiting.signal])).catch(() => request.throwIfAborted());
+          }
+          // Whatever has changed until now is part of this read.
           dirty = false;
+          const interval = typeof minInterval === 'function' ? minInterval() : minInterval;
+          nextRead = performance.now() + (Number(interval) || 0) * 1000;
           const value = await orAborted(read(request), request);
-          if (onData && (!dirty || followUp) && !request.aborted) observe(onData(value), onError, request);
+          failures = 0;
+          // An overtaken answer is still the newest one for a while when the next read has to wait.
+          const last = !dirty || followUp || nextRead > performance.now();
+          if (onData && last && !request.aborted) observe(onData(value), onError, request);
         } catch (error) {
           if (!request.aborted) {
-            dirty = !!pace?.failed(error) || dirty;
+            // A refusal stays one, so only failures that pass by themselves are worth another read.
+            if (retryRead && isPassing(error)) {
+              dirty = true;
+              nextRead = Math.max(nextRead, performance.now() + Math.max((error.retryAfter ?? 0) * 1000, pause(++failures)));
+            }
             try { observe((onError ?? report)(error)); }
             catch (failure) { report(failure); }
           }
@@ -54,7 +81,14 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
     }
   }
 
+  /** The page asks for a read, or the connection is back: neither has to wait. */
   function refresh(): void {
+    nextRead = 0;
+    waiting?.abort();
+    schedule();
+  }
+
+  function schedule(): void {
     if (!ready || suspended || !read || signal.aborted) return;
     dirty = true;
     if (!reading) {
@@ -62,6 +96,28 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
       reading = true;
       queueMicrotask(() => { void load().catch(report); });
     }
+  }
+
+  function latest<V, R>(name: string, value: V, work: (value: V, signal: AbortSignal) => Promise<R>): Promise<R> {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    const next = turns.get(name);
+    if (next) {
+      Object.assign(next, { value, work });
+      return next.result as Promise<R>;
+    }
+    const turn = { value, work } as Turn;
+    turns.set(name, turn);
+    const action = Promise.resolve(running.get(name)).catch(() => undefined).then(() => {
+      turns.delete(name);
+      signal.throwIfAborted();
+      return turn.work(turn.value, signal);
+    });
+    const result = orAborted(action, signal).finally(() => {
+      if (running.get(name) === result) running.delete(name);
+    });
+    running.set(name, result);
+    turn.result = result;
+    return result as Promise<R>;
   }
 
   function once<R>(name: string, work: (signal: AbortSignal) => Promise<R>): Promise<R> {
@@ -95,24 +151,26 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
     onReady() {
       ready = true;
       suspended = false;
-      refresh();
+      if (failures) refresh();
+      else schedule();
       if (!signal.aborted) return handlers.onReady?.();
     },
     onChanged(change) {
       if (!ready || suspended) return;
-      if (shouldRead?.(change) ?? true) refresh();
+      if (shouldRead?.(change) ?? true) schedule();
       if (!signal.aborted) return handlers.onChanged?.(change);
     },
     onState(change: StateChange) {
       if (!ready || suspended) return;
-      if (shouldRead?.(change)) refresh();
+      if (shouldRead?.(change)) schedule();
       if (!signal.aborted) return handlers.onState?.(change);
     },
     // Following with this handler makes the page come back sooner after a lost connection.
     ...(handlers.onPresence && { onPresence(change: Change) { if (ready && !suspended) return handlers.onPresence?.(change); } }),
     onReset() {
       suspended = false;
-      refresh();
+      if (failures) refresh();
+      else schedule();
       if (!signal.aborted) return handlers.onReset?.();
     },
     onMessage(message) {
@@ -144,5 +202,5 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
   const close = () => stop();
   parent?.addEventListener('abort', () => stop(parent.reason), { signal, once: true });
   if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted) close(); }, { signal });
-  return { signal, refresh, once, close };
+  return { signal, refresh, once, latest, close };
 }

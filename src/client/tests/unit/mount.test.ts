@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ada } from '../fake-server.ts';
+import { PortaqorError } from '../../src/index.ts';
+import { times } from '../../src/time.ts';
+import { ada, problem } from '../fake-server.ts';
 import { connect, fake, reported, setup, until, wait } from './page.ts';
 
 setup();
@@ -305,4 +307,138 @@ test('a view decides which events start a read, also those of a shared state', a
   change();
   await until(() => reads === 4);
   view.close();
+});
+
+const changed = () => fake.lastStream.send('changed', { scope: scope.name, key: ada });
+
+test('two failed reads and then a good one give the data without a new event', async () => {
+  Object.assign(times, { reconnect: 20, reconnectMost: 40 });
+  const errors: unknown[] = [], shown: number[] = [];
+  let attempts = 0;
+  fake.operations['read'] = () => ++attempts < 3 ? problem(503, 'unavailable') : { json: attempts };
+  const client = connect();
+  client.mount(form, {
+    retryRead: true,
+    read: signal => client.run<number>('read', {}, { signal }),
+    onData: value => shown.push(value!),
+    onError: error => errors.push((error as PortaqorError).code),
+  });
+  await until(() => shown.length);
+  assert.deepEqual([shown, errors, attempts], [[3], ['unavailable', 'unavailable'], 3]);
+  await wait(100);
+  assert.equal(attempts, 3);
+});
+
+test('a refused read, and without the option any failed read, waits for the next event', async () => {
+  Object.assign(times, { reconnect: 5, reconnectMost: 10 });
+  let refused = 0, passing = 0;
+  fake.operations['refused'] = () => { refused++; return problem(403, 'denied'); };
+  fake.operations['passing'] = () => { passing++; return problem(503, 'unavailable'); };
+  const client = connect();
+  const errors: unknown[] = [];
+  const onError = (error: unknown) => errors.push(error);
+  client.mount(form, { retryRead: true, read: signal => client.run('refused', {}, { signal }), onError });
+  client.mount(form, { read: signal => client.run('passing', {}, { signal }), onError });
+  await until(() => errors.length === 2);
+  await wait(80);
+  assert.deepEqual([refused, passing], [1, 1]);
+  changed();
+  await until(() => refused === 2 && passing === 2);
+});
+
+test('a waiting time of the server and a longer outage delay the repetition, and a refresh does not wait', async () => {
+  let attempts = 0;
+  const shown: number[] = [];
+  const view = connect().mount(form, {
+    retryRead: true,
+    read: async () => {
+      if (++attempts === 1) throw new PortaqorError('limited', 'Slow down.', { retryAfter: 60 });
+      return attempts;
+    },
+    onData: value => shown.push(value),
+    onError: () => {},
+  });
+  await until(() => attempts === 1);
+  changed();
+  await wait(60);
+  assert.equal(attempts, 1);
+  view.refresh();
+  await until(() => shown.length);
+  assert.deepEqual(shown, [2]);
+});
+
+test('20 events in five units of time with an interval of three give at most three reads and the last state', async () => {
+  const unit = 40;
+  let state = 0, reads = 0;
+  const shown: number[] = [];
+  connect().mount(form, {
+    minInterval: () => 3 * unit / 1000,
+    read: async () => { reads++; return state; },
+    onData: value => shown.push(value),
+  });
+  await until(() => shown.length);
+  const [before, started] = [reads, performance.now()];
+  for (let i = 1; i <= 20; i++) {
+    state = i;
+    changed();
+    await wait(Math.max(0, started + i * unit / 4 - performance.now()));
+  }
+  await until(() => shown.at(-1) === 20);
+  await wait(4 * unit);
+  assert.ok(reads - before <= 3, `${reads - before} reads`);
+  assert.equal(shown.at(-1), 20);
+});
+
+test('a page that is closed or paused during the wait reads nothing more', async () => {
+  let reads = 0;
+  const view = connect().mount(form, { minInterval: 0.05, read: async () => ++reads });
+  await until(() => reads === 1);
+  changed();
+  await wait(20);
+  view.close();
+  await wait(60);
+  assert.equal(reads, 1);
+  assert.deepEqual(reported, []);
+});
+
+test('the latest value runs next: calls during a slow one become a single call with the newest value', async () => {
+  const view = connect().mount(form, {});
+  const values: string[] = [];
+  let release = () => {};
+  const save = async (value: string) => {
+    values.push(value);
+    if (values.length === 1) await new Promise<void>(resolve => { release = resolve; });
+    return value.toUpperCase();
+  };
+  const first = view.latest('draft', 'a', save);
+  await until(() => values.length === 1);
+  const later = ['b', 'c', 'd'].map(value => view.latest('draft', value, save));
+  await wait(10);
+  assert.deepEqual(values, ['a']);
+  // Another name does not wait.
+  assert.equal(await view.latest('typing', 'x', async value => value), 'x');
+  release();
+  assert.equal(await first, 'A');
+  assert.deepEqual(await Promise.all(later), ['D', 'D', 'D']);
+  assert.deepEqual(values, ['a', 'd']);
+  assert.equal(await view.latest('draft', 'e', save), 'E');
+});
+
+test('a failed call does not stop the latest value, and closing the view does', async () => {
+  const view = connect().mount(form, {});
+  const failed = view.latest('draft', 1, async () => { throw new Error('offline'); });
+  const next = new Promise(resolve => setTimeout(resolve)).then(() => view.latest('draft', 2, async value => value));
+  await assert.rejects(failed, /offline/);
+  assert.equal(await next, 2);
+  let signal: AbortSignal | undefined;
+  const hanging = view.latest('draft', 3, (_, given) => { signal = given; return new Promise(() => {}); });
+  await until(() => signal);
+  let ran = false;
+  const never = view.latest('draft', 4, async () => { ran = true; });
+  view.close();
+  await assert.rejects(hanging);
+  await assert.rejects(never);
+  await assert.rejects(view.latest('draft', 5, async () => { ran = true; }));
+  assert.ok(signal!.aborted);
+  assert.equal(ran, false);
 });

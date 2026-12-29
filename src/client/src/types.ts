@@ -90,14 +90,6 @@ export interface Upload {
   send(url: string, init: RequestInit): Promise<Response>;
 }
 
-/** Decides when a view reads. Made by `readPace` of `portaqor/extras`, one for each view. */
-export interface ReadPace {
-  /** Resolves when the view may read. Changes that arrive meanwhile are part of that read. */
-  turn(signal: AbortSignal): Promise<void>;
-  /** A read has failed. True reads again without a new change. */
-  failed(error: unknown): boolean;
-}
-
 /** State of a job. The last five are final. */
 export type JobStateName =
   | 'queued'
@@ -254,10 +246,15 @@ export interface Subscription {
 export interface View extends Subscription {
   /** Aborted on close, refusal, session loss or cancellation by the parent. */
   readonly signal: AbortSignal;
-  /** Request a fresh read. Repeated requests during a read share a single follow-up read. */
+  /** Request a fresh read, also before `minInterval` is over. Repeated requests during a read share a single follow-up read. */
   refresh(): void;
   /** Concurrent submits under one name share the first promise. Use one result type per name. */
   once<T>(name: string, work: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  /**
+   * For drafts and other values that change faster than they can be sent. One call runs at a time under one name, and after it one with
+   * the newest value. Values in between are left out, and their callers get the result of the call that has replaced them.
+   */
+  latest<V, T>(name: string, value: V, work: (value: V, signal: AbortSignal) => Promise<T>): Promise<T>;
 }
 
 /** A mounted view needs every requested topic. Any refusal ends the view. */
@@ -271,8 +268,16 @@ export interface MountOptions<T> extends FollowHandlers {
    * the events of the page's own call only while it runs, and call `refresh()` after it: somebody else can change the record meanwhile.
    */
   shouldRead?: (change: Change | StateChange) => boolean;
-  /** Repeats failed reads and keeps a time between two reads. See `readPace` of `portaqor/extras`. */
-  pace?: ReadPace;
+  /**
+   * Read again after a failure that passes by itself, such as a lost connection or a busy server, with growing delays and without a
+   * new event. `onError` still gets each failure. A refusal is never repeated.
+   */
+  retryRead?: boolean;
+  /**
+   * Seconds between the starts of two reads, or a function that the view asks before each read, for example to wait longer when many
+   * people have the record open. The last event always leads to a read. `refresh()` does not wait.
+   */
+  minInterval?: number | (() => number);
   /** Reads arrive in order, never after close. */
   onData?: (value: T) => void;
   /**
