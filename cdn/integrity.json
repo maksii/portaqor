@@ -1,11 +1,11 @@
 {
   "version": "1.1.2",
   "files": {
-    "client.classic.js": "sha384-sKwNshC56OxQtsz0ejHptPZCSqV8CRybOHin2aO/OhhLBukk0aM9NOWxa9rj1TwM",
+    "client.classic.js": "sha384-FVNwQmCCpoiU2TX681/OwrTLh2v+IVz/5iFIs8bJGd6gBenUFWkoX4fJjv+BaIru",
     "browser.classic.js": "sha384-+utZ9P4Ossx58BWd3d2wyBlPBJlPnYcXmmiE2FYmrwTFwstoyoTh/utIKsDnrKkH",
-    "client.js": "sha384-DRDwrruAIgsHlgpn/kkUDDkg+J+LhITwZui7QBJOqJJjQpl41ekFg3NGiqOS89R2",
+    "client.js": "sha384-p4YwnnenUBpC3h2XXQp97606m7xSvprypJB3vBZxvECqgHKQDtY2B5oZ/D3SdYVv",
     "browser.js": "sha384-YgkKG0DDAkXgGZwu8S4faR1IexdHa3LPsMcdS+Yc/ZcHksiekgkUZL8lMPhyl7ea",
-    "core.classic.js": "sha384-uxF6h6dGSY2txYuyYENYTG3iN0PYE7DrysUuoLm10BzyTfBxPqrQildN0k+BJDzW",
-    "core.js": "sha384-ieJ39JCt96rcWj31F1u/hjWaPiJqVe0vyD5VrCNs8wxPzPQNXFsixKCqbvDLgDtx"
+    "core.classic.js": "sha384-vP26KJTdiHpoyGSvsg3T6JiaBLBIEJaGQRGZgMDXJ2H6CBCyrgM2Ma86GbJ8xPVi",
+    "core.js": "sha384-UK/1btJMlGtOpz5MY6K9zAoqgvZe7hn82oMuI89TIPqEr5YqvkSPHV9L9wymjXN5"
   }
 }

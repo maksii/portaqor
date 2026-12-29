@@ -158,8 +158,8 @@ enum Portaqor.ConversationHistory
     Retained = 0
     SinceJoin = 1
 enum Portaqor.ConversationInvitation
-    AtSelection = 0
-    OnFirstAccess = 1
+    JoinOnFirstUse = 1
+    JoinWhenInvited = 0
 sealed class Portaqor.ConversationOpening : IEquatable<ConversationOpening>
     ConversationAddress Address { get; init; }
     ConversationClosure? Previous { get; init; }
@@ -171,6 +171,7 @@ sealed class Portaqor.ConversationOptions : IEquatable<ConversationOptions>
     Boolean AllowServerEnd { get; init; }
     Boolean RequireAllRecipients { get; init; }
     Boolean ResolveAuthors { get; init; }
+    Boolean ResolveParticipants { get; init; }
     Boolean ShowTime { get; init; }
     Boolean TrackUnread { get; init; }
     ConversationAudience Audience { get; init; }
@@ -184,9 +185,9 @@ sealed class Portaqor.ConversationOptions : IEquatable<ConversationOptions>
     Int32 MaxPrivateParticipants { get; init; }
     Int32 MaxViewers { get; init; }
     Int32 MinParticipants { get; init; }
-    Int32? Keep { get; init; }
+    Int32? KeepAtMost { get; init; }
     TimeSpan ChangeRetention { get; init; }
-    TimeSpan? Idle { get; init; }
+    TimeSpan? IdleAtMost { get; init; }
     TimeSpan? RememberEndFor { get; init; }
     new()
 static class Portaqor.CreateBuilderExtensions
@@ -306,6 +307,7 @@ interface Portaqor.IContacts
 interface Portaqor.IConversationControl
     abstract Task EndAsync(String scope, ScopeKey key, Guid? id, CancellationToken cancellationToken)
     abstract Task<IReadOnlyDictionary<Guid, Guid>> AuthorsAsync(String scope, ScopeKey key, Guid id, CancellationToken cancellationToken)
+    abstract Task<IReadOnlyDictionary<Guid, Guid>> ParticipantsAsync(String scope, ScopeKey key, Guid id, CancellationToken cancellationToken)
 interface Portaqor.IDataverse
     abstract IAsyncEnumerable<T> QueryAllAsync<T>(FetchQuery query, CancellationToken cancellationToken)
     abstract Task DeleteAsync(String table, Guid id, CancellationToken cancellationToken)
@@ -934,6 +936,7 @@ sealed class Portaqor.Testing.EngineDouble : IAsyncDisposable
     Void SetContact(Guid id, IReadOnlyDictionary<String, Object?> columns)
     Void SetContact(Guid id, IReadOnlyDictionary<String, Object?> columns, Boolean active)
     Void SetConversationAuthors(String scope, ScopeKey key, Guid id, IReadOnlyDictionary<Guid, Guid> authors, String site = customers)
+    Void SetConversationParticipants(String scope, ScopeKey key, Guid id, IReadOnlyDictionary<Guid, Guid> participants, String site = customers)
     Void SetState<TValue>(String name, ScopeKey key, String entry, TValue value, Originator? owner = null)
     Void SetViewers(String scope, ScopeKey key, Guid[] contacts)
     Void SetViewers<TDetails>(String scope, ScopeKey key, PresentContact<TDetails>[] contacts)
