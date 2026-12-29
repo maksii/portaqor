@@ -368,7 +368,50 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, expired.StatusCode);
     }
 
-    // ------------------------------------------------------------------------------------------------ log and faults
+    // ------------------------------------------------------------------------------------------------ lookups and enhanced authorization
+
+    [Fact]
+    public void Lookup_order_matches_the_table_after_deleting_and_inserting_rows()
+    {
+        var table = _d.Tables["smp_case"];
+        _d.Add("smp_case", new { smp_title = "Third", smp_number = "C-3", smp_accountid = _north });
+        _d.Delete("smp_case", _case);
+        lock (_d.Store.Gate)
+        {
+            Assert.Single(_d.Store.Where(table, "smp_accountid", _north));
+            _d.Add("smp_case", new { smp_title = "Fourth", smp_number = "C-4", smp_accountid = _north });
+            Assert.Equal(_d.Store.All(table.Name).Where(row => row.LookupId("smp_accountid") == _north),
+                _d.Store.Where(table, "smp_accountid", _north));
+        }
+    }
+
+    [Fact]
+    public void Generated_privileges_track_role_changes_and_ignore_rolled_back_links()
+    {
+        var site = _d.Site("shop", DataModel.Enhanced, enhancedAuthorization: 3);
+        var reader = site.Role("Reader");
+        var editor = site.Role("Editor");
+        site.Permission("Read", "smp_case", Scope.Global, Rights.Read, [reader, editor]);
+        site.Permission("Edit", "smp_case", Scope.Global, Rights.Write, [editor]);
+        var person = _d.Contact("Ada", "Reader");
+        var user = Assert.Single(_d.Rows("powerpagesusermapping")).LookupId("systemuser")!.Value;
+        Assert.Contains(_case, site.SelectedByStoredFilters(user, Rights.Read, "smp_case"));
+        Assert.Empty(site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        lock (_d.Store.Gate)
+        {
+            _d.Store.Atomic(() =>
+            {
+                site.Assign(person, editor);
+                return false;
+            }, keep => keep);
+        }
+        Assert.Empty(site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        site.Assign(person, editor, editor);
+        Assert.Contains(_case, site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        site.Unassign(person, editor);
+        Assert.Empty(site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        Assert.Contains(_case, site.SelectedByStoredFilters(user, Rights.Read, "smp_case"));
+    }
 
     [Fact]
     public void The_contact_helper_maps_only_sites_with_enhanced_authorization()
@@ -385,6 +428,8 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         _d.Add("contact", new { lastname = "Unmapped" });
         Assert.Equal(2, _d.Rows("powerpagesusermapping").Count);
     }
+
+    // ------------------------------------------------------------------------------------------------ log and faults
 
     [Fact]
     public async Task Keeping_only_selected_requests_does_not_change_their_execution_or_total()

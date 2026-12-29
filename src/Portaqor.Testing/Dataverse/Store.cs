@@ -47,6 +47,7 @@ internal sealed class Store
     {
         public readonly Dictionary<Guid, DataverseRow> ById = [];
         public readonly Dictionary<string, Dictionary<Guid, List<DataverseRow>>> ByReference = [];
+        public int PeakCount;
     }
 
     private readonly Dictionary<string, Rows> _tables = new(StringComparer.Ordinal);
@@ -73,11 +74,14 @@ internal sealed class Store
         if (!rows.ByReference.TryGetValue(column, out var index))
         {
             rows.ByReference[column] = index = [];
-            foreach (var row in rows.ById.Values)
-                if (row.LookupId(column) is { } key)
-                    (index.TryGetValue(key, out var list) ? list : index[key] = []).Add(row);
+            foreach (var row in rows.ById.Values) Index(row, column, index);
         }
         return index.TryGetValue(id, out var found) ? found : [];
+    }
+
+    private static void Index(DataverseRow row, string column, Dictionary<Guid, List<DataverseRow>> index)
+    {
+        if (row.LookupId(column) is { } key) (index.TryGetValue(key, out var list) ? list : index[key] = []).Add(row);
     }
 
     public DataverseRow Put(TableModel table, Guid id, Dictionary<string, object?> values)
@@ -87,7 +91,14 @@ internal sealed class Store
         var row = new DataverseRow(table, id, ++Version, values);
         AfterCommit(() => Changed?.Invoke());
         rows.ById[id] = row;
-        rows.ByReference.Clear();
+        // Adding a link checks the index for duplicates. Extend it only on an append, as a deleted
+        // dictionary entry can be reused before existing rows, changing the order of the matches.
+        if (rows.ById.Count > rows.PeakCount)
+        {
+            rows.PeakCount = rows.ById.Count;
+            foreach (var (column, index) in rows.ByReference) Index(row, column, index);
+        }
+        else rows.ByReference.Clear();
         _undo?.Push(() =>
         {
             if (before is null) rows.ById.Remove(id);

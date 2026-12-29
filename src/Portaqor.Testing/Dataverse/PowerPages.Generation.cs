@@ -21,7 +21,9 @@ public sealed partial class PowerPagesSite
 
     /// <summary>ID of the <c>recordfilter</c> row of one privilege of a web role.</summary>
     internal Guid RecordFilterOf(Guid webRole, Rights right, string table) =>
-        StableId.For($"recordfilter/{SecurityRoleOf(webRole)}/{Principal.PrivilegeName(right, _d.Tables[table])}");
+        FilterId(SecurityRoleOf(webRole), Principal.PrivilegeName(right, _d.Tables[table]));
+
+    private static Guid FilterId(Guid securityRole, string privilege) => StableId.For($"recordfilter/{securityRole}/{privilege}");
 
     /// <summary>Stores a privilege as given, until the next generation. Null as <paramref name="depth"/> removes it.</summary>
     internal void SetPrivilege(Guid webRole, Rights right, string table, string? depth, Guid? recordFilter = null)
@@ -73,14 +75,22 @@ public sealed partial class PowerPagesSite
         // Only a portal with enhanced authorization switched on generates anything.
         if (_d.Store.Find("powerpagesite", WebsiteId)?["enhancedauthorization"] is not 3) return;
         var (_, permissions, roles) = Load();
-        foreach (var webRole in roles.Keys)
+        // All roles use the same permission chains. Keep their order, including for shared activity filters.
+        var chains = permissions.Where(leaf => leaf.Active && leaf.Table is not null).ToDictionary(leaf => leaf.Id, leaf => ChainOf(permissions, leaf));
+        var byRight = RightFields.Select(field =>
+        {
+            var groups = permissions.Where(leaf => leaf.Active && leaf.Table is not null && leaf.Rights.HasFlag(field.Right)).ToLookup(leaf => leaf.Table!);
+            // Every generated role reads the own contact and the own account, without any table permission.
+            var tables = groups.Select(group => group.Key).Union(field.Right == Rights.Read ? ["contact", "account"] : []).ToArray();
+            return (field.Right, groups, tables);
+        }).ToArray();
+        var securityRoles = roles.Keys.ToDictionary(webRole => webRole, SecurityRoleOf);
+        foreach (var (webRole, securityRole) in securityRoles)
         {
             var privileges = new List<PortalPrivilege>();
-            foreach (var right in Enum.GetValues<Rights>().Where(right => right is not (Rights.None or Rights.All)))
+            foreach (var (right, groups, tables) in byRight)
             {
-                var groups = permissions.Where(leaf => leaf.Active && leaf.Table is not null && leaf.Rights.HasFlag(right)).ToLookup(leaf => leaf.Table!);
-                // Every generated role reads the own contact and the own account, without any table permission.
-                var tables = groups.Select(group => group.Key).Union(right == Rights.Read ? ["contact", "account"] : []);
+                if (tables.Length == 0) continue;
                 // Activity tables share one privilege, so their filters are one query.
                 var activities = new List<(TableModel Table, string Filter)>();
                 foreach (var name in tables)
@@ -92,7 +102,7 @@ public sealed partial class PowerPagesSite
                     if (right == Rights.Read && name == "account") branches.Add(Link("contact", "parentcustomerid", "accountid", "any", Own("contact", "contactid", "inner")));
                     foreach (var leaf in groups[name])
                     {
-                        if (ChainOf(permissions, leaf) is not { } chain || chain.Find(rule => rule.Roles.Count > 0)?.Roles.Contains(webRole) != true) continue;
+                        if (chains[leaf.Id] is not { } chain || chain.Find(rule => rule.Roles.Count > 0)?.Roles.Contains(webRole) != true) continue;
                         var branch = Branch(chain, 0, "any");
                         everything |= branch == "";
                         if (!string.IsNullOrEmpty(branch)) branches.Add(branch);
@@ -111,32 +121,34 @@ public sealed partial class PowerPagesSite
                     var text = everything
                         ? $"""<fetch mapping="logical"><entity name="{table.Name}" /></fetch>"""
                         : $"""<fetch mapping="logical"><entity name="{table.Name}"><filter type="and"><filter type="or">{string.Concat(branches)}</filter></filter></entity></fetch>""";
-                    privileges.Add(Store(webRole, right, table, text));
+                    privileges.Add(Store(securityRole, right, table, text));
                 }
 
                 if (activities.Count > 0)
-                    privileges.Add(Store(webRole, right, activities[0].Table,
+                    privileges.Add(Store(securityRole, right, activities[0].Table,
                         $"""<fetch mapping="logical"><entity name="activitypointer"><filter type="and"><filter type="or">{string.Concat(activities.Select(entry => entry.Filter))}</filter></filter></entity></fetch>"""));
             }
 
-            _d.PortalPrivileges[SecurityRoleOf(webRole)] = privileges;
+            _d.PortalPrivileges[securityRole] = privileges;
         }
 
-        AssignRoles(roles);
+        AssignRoles(roles, securityRoles);
         _generated = _d.Store.Version;
     }
 
-    private PortalPrivilege Store(Guid webRole, Rights right, TableModel table, string fetchXml)
+    private PortalPrivilege Store(Guid securityRole, Rights right, TableModel table, string fetchXml)
     {
-        var id = RecordFilterOf(webRole, right, table.Name);
+        var name = Principal.PrivilegeName(right, table);
+        var id = FilterId(securityRole, name);
         if (_d.Store.Find("recordfilter", id) is not { } row) _d.Add("recordfilter", id, new { fetchxml = fetchXml, uniquename = $"Pages_{id}" });
         else if (row["fetchxml"] as string != fetchXml) _d.Update("recordfilter", id, new { fetchxml = fetchXml });
-        return new PortalPrivilege(Principal.PrivilegeName(right, table), "RecordFilter", id);
+        return new PortalPrivilege(name, "RecordFilter", id);
     }
 
-    private void AssignRoles(Dictionary<Guid, (bool Active, bool Everyone, bool Anonymous)> roles)
+    private void AssignRoles(Dictionary<Guid, (bool Active, bool Everyone, bool Anonymous)> roles, Dictionary<Guid, Guid> securityRoles)
     {
-        var generated = roles.Keys.ToDictionary(SecurityRoleOf);
+        var generated = securityRoles.Values.ToHashSet();
+        var everyone = roles.Where(role => role.Value is { Active: true, Everyone: true }).Select(role => securityRoles[role.Key]).ToArray();
         var column = Model == DataModel.Standard ? "adx_webroleid" : "powerpagecomponentid";
         foreach (var mapping in _d.Store.All(Mappings).ToList())
         {
@@ -145,13 +157,13 @@ public sealed partial class PowerPagesSite
             // The mapping repeats the account of the contact, and the filters of the Account scope join it there.
             var account = _d.Store.Find("contact", contact)?["parentcustomerid"] as Reference? is { Table: "account" } parent ? parent.Id : (Guid?)null;
             if (mapping.LookupId("parentcustomerid") != account) _d.Update(Mappings, mapping.Id, new { parentcustomerid = account });
-            var mine = roles.Where(role => role.Value is { Active: true, Everyone: true }).Select(role => role.Key).ToHashSet();
+            var wanted = new HashSet<Guid>(everyone);
             foreach (var link in _d.Store.Where(_d.Tables[LinkName], "contactid", contact))
-                if (link[column] is Guid role && roles.TryGetValue(role, out var facts) && facts is { Active: true, Anonymous: false }) mine.Add(role);
-            var wanted = mine.Select(SecurityRoleOf).ToHashSet();
-            var held = _d.Store.Where(_d.Tables["systemuserroles"], "systemuserid", user).Select(row => (Guid)row["roleid"]!).Where(generated.ContainsKey).ToHashSet();
-            foreach (var role in wanted.Except(held)) _d.Link("systemuserroles_association", user, role);
-            foreach (var role in held.Except(wanted)) _d.Unlink("systemuserroles_association", user, role);
+                if (link[column] is Guid role && roles.TryGetValue(role, out var facts) && facts is { Active: true, Anonymous: false }) wanted.Add(securityRoles[role]);
+            var held = _d.Store.Where(_d.Tables["systemuserroles"], "systemuserid", user).Select(row => (Guid)row["roleid"]!).Where(generated.Contains).ToHashSet();
+            foreach (var role in wanted)
+                if (!held.Remove(role)) _d.Link("systemuserroles_association", user, role);
+            foreach (var role in held) _d.Unlink("systemuserroles_association", user, role);
         }
     }
 
