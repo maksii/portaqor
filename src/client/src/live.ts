@@ -2,7 +2,7 @@ import { asRecord, asText, codeOf, isPassing, parseRecord, PortaqorError, report
 import { isFinal, isJobState } from './job.ts';
 import { jitter, pause } from './pace.ts';
 import { EventParser, type StreamEvent } from './sse.ts';
-import { now, onAbort, orAborted, since, sleep, sleepUntil, times, touch, type Moment } from './time.ts';
+import { checkAbort, createController, now, onAbort, orAborted, since, sleep, sleepUntil, times, touch, type Moment } from './time.ts';
 import { encodeInput } from './transport.ts';
 import type { ClientOptions, FollowHandlers, Following, JobState, LiveMode, RefusedTopic, Scope, ShownJob } from './types.ts';
 
@@ -128,7 +128,7 @@ export class Live {
   readonly #versions = new Map<string, number>();
   readonly #reading = new Map<string, JobRead>();
   /** Everything that belongs to the current connection or wait. Aborting it starts the next round at once. */
-  #round = new AbortController();
+  #round = createController();
   #running = false;
   #gathering: ReturnType<typeof setTimeout> | undefined;
   #mode: LiveMode = 'connecting';
@@ -180,7 +180,7 @@ export class Live {
       scopes: new Map(scopes.map(scope => [scopeId(scope), scope])),
       ready: false,
       mode: undefined,
-      closed: new AbortController(),
+      closed: createController(),
       shown: new Map(),
     };
     this.#followers.add(follower);
@@ -362,7 +362,7 @@ export class Live {
     await Promise.resolve();
 
     while (this.#followers.size > 0) {
-      this.#round = new AbortController();
+      this.#round = createController();
       const { signal } = this.#round;
       let next: NextAttempt | undefined;
       try {
@@ -489,7 +489,7 @@ export class Live {
     const asked = this.#ask();
     const started = now();
     const state: StreamState = { asked, first: this.#position === null, resetEarly: false };
-    const watch = new AbortController();
+    const watch = createController();
     let timer = setTimeout(() => watch.abort(new Lost('held')), times.ready);
     // At most one timer for the entire silence window, regardless of the incoming frame rate.
     let checking = false;
@@ -511,7 +511,7 @@ export class Live {
       const parser = new EventParser();
       for (;;) {
         const { done, value } = await reader.read();
-        both.throwIfAborted();
+        checkAbort(both);
         if (done) {
           // WebKit reports a broken connection like a normal end. Only the `end` event is a normal end.
           throw new Lost('closed');
@@ -528,8 +528,8 @@ export class Live {
         }
       }
     } catch (error) {
-      signal.throwIfAborted();
-      watch.signal.throwIfAborted();
+      checkAbort(signal);
+      checkAbort(watch.signal);
       throw streamError(error);
     } finally {
       clearTimeout(timer);
@@ -541,7 +541,7 @@ export class Live {
 
   #events(state: StreamState, events: StreamEvent[], signal: AbortSignal): Record<string, unknown> | undefined {
     for (const event of events) {
-      signal.throwIfAborted();
+      checkAbort(signal);
       const data = parseRecord(event.data);
       switch (event.event) {
         case 'end': return data;
@@ -549,7 +549,7 @@ export class Live {
         case 'reset': this.#reset(state, data['reason']); break;
         default: this.#deliver(event.event, data);
       }
-      signal.throwIfAborted();
+      checkAbort(signal);
       if (event.id !== undefined) this.#position = event.id;
     }
     return undefined;
@@ -602,20 +602,20 @@ export class Live {
       const response = await this.#host.open(this.#body(asked), `application/json; presence=${this.#host.hidden() + 1}${page}`, limit);
       answer = asRecord(await response.json());
     } catch (error) {
-      signal.throwIfAborted();
+      checkAbort(signal);
       throw error instanceof PortaqorError ? error : new PortaqorError('network');
     }
-    signal.throwIfAborted();
+    checkAbort(signal);
     this.#received(started);
     this.#opened(asked, answer, 'polling', true);
     this.#announce(typeof answer['reset'] === 'string', first);
-    for (const item of Array.isArray(answer['events']) ? answer['events'] : []) {
-      signal.throwIfAborted();
+    for (const item of items(answer['events'])) {
+      checkAbort(signal);
       const { event, data } = asRecord(item);
       this.#deliver(event, asRecord(data));
     }
     this.#showLists(answer['shown'], true);
-    signal.throwIfAborted();
+    checkAbort(signal);
     this.#position = asText(answer['position']) ?? null;
     return answer['shortLease'] === true;
   }
@@ -647,27 +647,27 @@ export class Live {
       this.#present = present === true;
       this.#page = asText(page);
     }
-    for (const index of Array.isArray(refused) ? refused : []) {
+    for (const index of items(refused)) {
       const job = jobs[index];
       const topic = job ? { job } : scopes[index - jobs.length];
       if (topic) {
         this.#carried?.delete('job' in topic ? topic.job : scopeId(topic));
         this.#refuse(topic);
         // A refusal handler may have replaced the entire subscription.
-        this.#round.signal.throwIfAborted();
+        checkAbort(this.#round.signal);
       }
     }
     // A changed scope set may no longer keep a hidden tab present. Pause before starting reads or sending details.
     if (this.#away()) {
       this.interrupt();
-      this.#round.signal.throwIfAborted();
+      checkAbort(this.#round.signal);
     }
     this.#open = true;
     this.#host.accepted();
     this.#reached = this.#carried;
     void this.#tellPresence();
     this.#setMode(mode);
-    this.#round.signal.throwIfAborted();
+    checkAbort(this.#round.signal);
   }
 
   #refuse(topic: RefusedTopic): void {
@@ -720,7 +720,7 @@ export class Live {
   #subscribe(follower: Follower, replace = false): void {
     const { notifications, closed, scopes, handlers } = follower;
     if (!notifications.length || closed.signal.aborted) return;
-    if (replace) follower.closed = new AbortController();
+    if (replace) follower.closed = createController();
     this.#host.subscribe?.(notifications, () => [...scopes.values()], handlers, follower.closed.signal);
     if (replace) closed.abort();
   }
@@ -790,14 +790,14 @@ export class Live {
       for (const id of this.#shown.keys()) changed.add(id);
       this.#shown.clear();
     }
-    for (const item of Array.isArray(lists) ? lists : []) {
+    for (const item of items(lists)) {
       const { scope, key, type, jobs } = asRecord(item);
       const id = scopeId({ name: String(scope), key: String(key) });
       // A view can have closed since the request.
       if (!this.#byTopic.has(id)) continue;
       const list = this.#shownOf(id, String(type));
       list.clear();
-      for (const job of Array.isArray(jobs) ? jobs : []) this.#keepShown(list, String(type), asRecord(job));
+      for (const job of items(jobs)) this.#keepShown(list, String(type), asRecord(job));
       changed.add(id);
     }
     for (const id of changed) this.#tellShown(id);
@@ -882,7 +882,7 @@ export class Live {
       active.again = true;
       return;
     }
-    const read = { stop: new AbortController(), again: false };
+    const read = { stop: createController(), again: false };
     this.#reading.set(id, read);
     const { signal } = read.stop;
     // Coalesce all requests from one ready or reset frame before reading.
@@ -940,6 +940,10 @@ export class Live {
       }
     }
   }
+}
+
+function items(value: unknown) {
+  return Array.isArray(value) ? value : [];
 }
 
 function deliverMessage(group: Set<Follower>, data: Record<string, unknown>, scope?: string, key?: string): void {

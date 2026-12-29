@@ -1,3 +1,4 @@
+import { checkAbort } from './time.ts';
 import type { PortaqorClient } from './client.ts';
 import { asRecord, codeOf, invalid, PortaqorError } from './errors.ts';
 import type { CallLimits, Read, Request } from './transport.ts';
@@ -106,7 +107,7 @@ export class Job<TResult = unknown, TInputs = Record<string, unknown>, TData = u
   ): Promise<JobState<TResult, TData>> {
     const { signal, onMessage, onMode } = options;
     return new Promise<JobState<TResult, TData>>((resolve, reject) => {
-      signal?.throwIfAborted();
+      checkAbort(signal);
       const subscription = this.#client.follow(
         { jobs: [this] },
         {

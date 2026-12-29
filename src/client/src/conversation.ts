@@ -2,7 +2,7 @@ import type { PortaqorClient } from './client.ts';
 import { codeOf, invalid, isPassing, PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { hasPage } from './page.ts';
-import { orAborted, sleep, times } from './time.ts';
+import { checkAbort, createController, onAbort, orAborted, seconds, sleep, times } from './time.ts';
 import type { Conversation, ConversationOptions, ConversationUnread, Scope } from './types.ts';
 
 interface ChatView {
@@ -30,24 +30,24 @@ export function conversation<T>(
   { client, scope, onError, parent, opened, suspended }: ChatView, audience: 'all' | readonly string[],
   changed: ((chat: Conversation<T>) => void) | undefined, options?: ConversationOptions,
 ): Conversation<T> {
-  parent.throwIfAborted();
+  checkAbort(parent);
   if (!scope) throw invalid('Follow one scope for a conversation.');
   if (audience !== 'all' && (!Array.isArray(audience) || !audience.length)) throw invalid('Choose the viewers.');
   const interval = cadence(options);
   const address = { scope: scope.name, key: scope.key, viewers: audience === 'all' ? undefined : [...audience] };
-  const controller = new AbortController();
+  const controller = createController();
   const signal = AbortSignal.any([parent, controller.signal]);
   let current: Snapshot<T> | undefined;
   let tail = opened;
   let reading: Promise<void> | undefined;
   let opening: { id: string | null } | undefined;
-  signal.addEventListener('abort', () => { current = undefined; }, { once: true });
+  onAbort(signal, () => { current = undefined; });
 
   // One snapshot at a time, including replies to writes. A slow read can never undo a later end or mark.
   function run(work: () => Promise<void>): Promise<void> {
     reading = undefined; // A write separates two reads, even while the first one is still waiting.
     const next = orAborted(tail, signal).then(() => {
-      signal.throwIfAborted();
+      checkAbort(signal);
       if (suspended()) throw new PortaqorError('idle', 'The view is paused.');
       return work();
     });
@@ -76,7 +76,7 @@ export function conversation<T>(
     let next: Snapshot<T>;
     try {
       next = await client.conversation({ ...address, action, ...fields }, signal, automatic) as Snapshot<T>;
-      signal.throwIfAborted();
+      checkAbort(signal);
       next = checkSnapshot(action, next);
     } catch (error) {
       // A rolling upgrade can route this read to an older host that rejects unknown fields.
@@ -108,7 +108,7 @@ export function conversation<T>(
     opening = target;
     return run(async () => {
       if (!message || (!target.id && !current?.id)) await ask('open');
-      signal.throwIfAborted();
+      checkAbort(signal);
       target.id ??= current!.id;
       if (message) await ask('send', { id: target.id, ...message });
     }).finally(() => { if (opening === target) opening = undefined; });
@@ -133,7 +133,7 @@ export function conversation<T>(
       const target = opening ?? (current && { id: current.id });
       return run(async () => {
         if (!target && !current) await ask('read');
-        signal.throwIfAborted();
+        checkAbort(signal);
         const id = target ? target.id : current?.id;
         if (id) await ask('end', { id });
       });
@@ -147,10 +147,7 @@ export function conversation<T>(
 
 function cadence(options: ConversationOptions | undefined): number {
   const interval = options?.pollInterval;
-  if (interval === undefined) return times.poll;
-  if (interval !== 0 && (!Number.isFinite(interval) || interval < 1 || interval > 3600))
-    throw invalid('Use 0 for manual reads or 1 to 3600 seconds.');
-  return interval * 1000;
+  return interval === 0 ? 0 : seconds(interval, 1, 3600) ?? times.poll;
 }
 
 function watchReads(read: (automatic: boolean) => Promise<void>, signal: AbortSignal, suspended: () => boolean,
@@ -193,23 +190,23 @@ export function unread(
   { client, scope, onError, parent, opened, suspended }: ChatView,
   changed: ((summary: ConversationUnread) => void) | undefined, options?: ConversationOptions,
 ): ConversationUnread {
-  parent.throwIfAborted();
+  checkAbort(parent);
   if (!scope) throw invalid('Follow one scope for a conversation.');
   const interval = cadence(options);
-  const controller = new AbortController();
+  const controller = createController();
   const signal = AbortSignal.any([parent, controller.signal]);
   const address = { scope: scope.name, key: scope.key };
   let current: Counts | undefined;
   let pending: Promise<void> | undefined;
-  signal.addEventListener('abort', () => { current = undefined; }, { once: true });
+  onAbort(signal, () => { current = undefined; });
 
   async function ask(automatic: boolean): Promise<void> {
     await orAborted(opened, signal);
-    signal.throwIfAborted();
+    checkAbort(signal);
     if (suspended()) throw new PortaqorError('idle', 'The view is paused.');
     try {
       const next = await client.conversation(address, signal, automatic, true) as Counts;
-      signal.throwIfAborted();
+      checkAbort(signal);
       checkCounts(next);
       const tell = changed && countsChanged(current, next);
       current = next;
@@ -224,7 +221,8 @@ export function unread(
   }
 
   function read(automatic = false): Promise<void> {
-    return pending ??= ask(automatic).finally(() => { pending = undefined; });
+    pending ??= ask(automatic).finally(() => { pending = undefined; });
+    return pending;
   }
 
   const summary: ConversationUnread = {
