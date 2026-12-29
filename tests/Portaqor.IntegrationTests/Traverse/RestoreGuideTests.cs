@@ -17,7 +17,7 @@ public sealed class RestoreGuideTests(PostgresFixture postgres)
         var (owner, service, database, restored) = ($"owner_{suffix}", $"service_{suffix}", $"live_{suffix}", $"restored_{suffix}");
         // Invented for this run.
         var password = Guid.NewGuid().ToString("N");
-        foreach (var role in (string[])[owner, service]) await PsqlAsync("postgres", $"CREATE ROLE {role} LOGIN PASSWORD '{password}'");
+        foreach (var role in (string[])[owner, service]) await server.CreateLoginAsync(role, password);
         await server.RunAsync("createdb", "-U", "postgres", "-O", owner, database);
 
         string Connection(string name, string role) =>
@@ -128,7 +128,4 @@ public sealed class RestoreGuideTests(PostgresFixture postgres)
         Assert.True(code == 0, output);
         return output;
     }
-
-    private async Task PsqlAsync(string database, string sql) =>
-        await (await postgres.ServerAsync()).RunAsync("psql", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", "-c", sql);
 }
