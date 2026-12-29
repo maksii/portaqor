@@ -94,7 +94,7 @@ related jobs, audit entries and logs.
 
 <!--home:more-->
 
-[NuGet core](https://www.nuget.org/packages/Portaqor) · [NuGet Admin](https://www.nuget.org/packages/Portaqor.Admin) · [NuGet Testing](https://www.nuget.org/packages/Portaqor.Testing) · [npm client](https://www.npmjs.com/package/portaqor) · [Install the packages](guides/installation.md#6-your-host)
+[NuGet core](https://www.nuget.org/packages/Portaqor) · [NuGet Admin](https://www.nuget.org/packages/Portaqor.Admin) · [NuGet Testing](https://www.nuget.org/packages/Portaqor.Testing) · [NuGet Tool](https://www.nuget.org/packages/Portaqor.Tool) · [npm client](https://www.npmjs.com/package/portaqor) · [Install the packages](guides/installation.md#6-your-host)
 
 [All guides](guides/README.md) · [Build your first service](guides/tutorial.md) · [JavaScript client](../src/client/README.md) · [.NET reference](contracts.md) · [Troubleshooting](guides/troubleshooting.md)
 

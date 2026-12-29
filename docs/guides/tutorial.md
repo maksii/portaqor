@@ -53,6 +53,9 @@ The [sample contacts](paqvilo.md#people) have different rights.
 | `petra` | Partner with a group grant in `smp_access` and no portal permission for cases |
 | Dataverse at `http://127.0.0.1:8110` | Stores the sample cases |
 
+For your own application later, [one command](paqvilo.md#start-everything-with-one-command) starts the database, the schema and the
+application with the settings of the simulator.
+
 ## 3. An operation
 
 **Terminal 1.** Create an ASP.NET Core project. Map Portaqor to the local packages and use NuGet.org for

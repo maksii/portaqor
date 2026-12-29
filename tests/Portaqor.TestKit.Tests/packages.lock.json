@@ -370,6 +370,9 @@
           "xunit.v3.extensibility.core": "[4.0.4, )"
         }
       },
+      "portaqor.tool": {
+        "type": "Project"
+      },
       "Cronos": {
         "type": "CentralTransitive",
         "requested": "[0.13.0, )",
