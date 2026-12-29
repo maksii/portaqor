@@ -33,7 +33,10 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
         var classic = classicWebsites is null ? [] : ClassicQueries(site);
         if (enhanced.Count + classic.Count == 0) throw Missing(site);
 
-        var answers = await dataverse.QueryManyAsync(site.Environment, [.. enhanced, .. classic], purpose, cancellationToken);
+        // Query compilation needs the table of each query. Fetch the missing definitions together.
+        FetchQuery[] queries = [.. enhanced, .. classic];
+        await catalog.WarmAsync(site.Environment, queries.Select(query => query.Root.Name), cancellationToken);
+        var answers = await dataverse.QueryManyAsync(site.Environment, queries, purpose, cancellationToken);
         SiteModel model;
         if (enhanced.Count > 0 && answers[0].Count == 1)
         {

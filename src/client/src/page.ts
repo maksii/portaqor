@@ -1,5 +1,5 @@
 import type { ClientOptions } from './types.ts';
-import { now, since, times, touch, type Moment } from './time.ts';
+import { createController, now, seconds, since, times, touch, type Moment } from './time.ts';
 
 export interface PageHooks {
   /** Input after a time without any that was long enough to stop renewing. */
@@ -20,7 +20,7 @@ export function hasPage(): boolean {
 /** Watches input, tab visibility, suspension and restores from the browser's back-forward cache. */
 export class PageWatch {
   readonly #hooks: PageHooks;
-  readonly #listening = new AbortController();
+  readonly #listening = createController();
   readonly #input = now();
   readonly #idleAfter: number | undefined;
   readonly #hiddenAfter: number | undefined;
@@ -34,8 +34,8 @@ export class PageWatch {
 
   constructor(hooks: PageHooks, { idleAfter, hiddenAfter, frameInput = true, keepPresenceWhenHidden = hiddenAfter !== 0 }: ClientOptions) {
     this.#hooks = hooks;
-    this.#idleAfter = idleAfter && idleAfter * 1000;
-    this.#hiddenAfter = hiddenAfter && hiddenAfter * 1000;
+    this.#idleAfter = seconds(idleAfter);
+    this.#hiddenAfter = seconds(hiddenAfter, 0);
     this.#hiddenLevel = keepPresenceWhenHidden ? 1 : 2;
     if (!hasPage()) return;
     const { signal } = this.#listening;
@@ -58,31 +58,32 @@ export class PageWatch {
       const child = (target as HTMLIFrameElement | null)?.contentWindow;
       if (child) watch(child);
     };
+    const listening = { signal };
     const watchAll = () => watch(globalThis as unknown as Window);
     watchAll();
-    if (frameInput) addEventListener('blur', watchAll, { signal });
-    addEventListener('focus', active, { signal });
-    addEventListener('online', () => { if (!this.hidden && !this.#background) this.#hooks.returned(false); }, { signal });
+    if (frameInput) addEventListener('blur', watchAll, listening);
+    addEventListener('focus', active, listening);
+    addEventListener('online', () => { if (!this.hidden && !this.#background) this.#hooks.returned(false); }, listening);
     addEventListener('pagehide', () => {
       this.#cached = true;
       this.#pause(2);
-    }, { signal });
+    }, listening);
     addEventListener('pageshow', event => {
       if (!event.persisted) return;
       this.#cached = this.#frozen = false;
       this.#visibility(true);
-    }, { signal });
+    }, listening);
     document.addEventListener('freeze', () => {
       this.#frozen = true;
       this.#pause(2);
-    }, { signal });
+    }, listening);
     document.addEventListener('resume', () => {
       // The persisted pageshow may already have restored this same frozen page.
       if (!this.#frozen) return;
       this.#frozen = false;
       this.#visibility(true);
-    }, { signal });
-    document.addEventListener('visibilitychange', () => this.#visibility(), { signal });
+    }, listening);
+    document.addEventListener('visibilitychange', () => this.#visibility(), listening);
     // Opened in the background, restored with the window or prerendered: nobody has seen this page yet.
     if (document.visibilityState === 'hidden') {
       this.#background = now();

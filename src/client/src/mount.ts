@@ -5,7 +5,7 @@ import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
 import { pause } from './pace.ts';
 import { hasPage } from './page.ts';
-import { orAborted, sleepUntil } from './time.ts';
+import { checkAbort, createController, orAborted, sleepUntil } from './time.ts';
 import type { Change, Following, MountOptions, Topics, View } from './types.ts';
 
 interface Turn {
@@ -19,7 +19,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
   const { signal: parent, read, onData, onError, messageKey, messageKeyLimit = 256,
     shouldRead, retryRead, minInterval, restore = true, ...handlers } = options;
   if (typeof restore !== 'boolean' || !Number.isSafeInteger(messageKeyLimit) || messageKeyLimit < 1) throw invalid('Invalid view options.');
-  const controller = new AbortController();
+  const controller = createController();
   const { signal } = controller;
   const actions = new Map<string, Promise<unknown>>();
   /** For `latest`: the newest call of each name, and the one that has not started yet. */
@@ -54,11 +54,11 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     let followUp = false;
     try {
       while (dirty && !suspended && !signal.aborted) {
-        const request = (snapshot ??= new AbortController()).signal;
+        const request = (snapshot ??= createController()).signal;
         try {
           if (performance.now() < nextRead) {
-            waiting = new AbortController();
-            await sleepUntil(nextRead, AbortSignal.any([request, waiting.signal])).catch(() => request.throwIfAborted());
+            waiting = createController();
+            await sleepUntil(nextRead, AbortSignal.any([request, waiting.signal])).catch(() => checkAbort(request));
           }
           // Whatever has changed until now is part of this read.
           dirty = false;
@@ -124,7 +124,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     if (previous) turns.set(name, turn);
     const action = Promise.resolve(previous).catch(() => undefined).then(() => {
       if (previous) turns.delete(name);
-      signal.throwIfAborted();
+      checkAbort(signal);
       return turn.work(turn.value, signal);
     });
     const result = orAborted(action, signal).finally(() => {
@@ -141,7 +141,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     if (pending) return pending as Promise<R>;
     // Reserve the name before entering application code, including a synchronous second submit.
     const action = Promise.resolve().then(() => {
-      signal.throwIfAborted();
+      checkAbort(signal);
       return work(signal);
     });
     const result = orAborted(action, signal).finally(() => actions.delete(name));
@@ -160,7 +160,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     };
   }
 
-  parent?.throwIfAborted();
+  checkAbort(parent);
   const callbacks: Callbacks = {
     ...handlers,
     [original]: handlers.onMessage,

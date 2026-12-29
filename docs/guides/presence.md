@@ -339,8 +339,9 @@ See the [server options](../contracts.md#conversation-requests) for audience, re
 and limits. Upgrade every instance together, or drain conversations first. Older hosts that stored all
 messages together cannot join rooms that store one row per message. They can still start separate
 conversations with their old rules. Changing history, invitation timing, retention, minimum participation,
-visibility of times or tracking of read marks can also select a different room. End old rooms or let
-them expire before switching back.
+visibility of times or tracking of read marks can also select a different room. Enabling or disabling
+author lookup, participant lookup or change callbacks selects a separate room so that the new policy
+applies from the first visit. End old rooms or let them expire before switching back.
 
 ### Keep consent and end a conversation from the host
 
@@ -376,6 +377,9 @@ contact ID. The page never receives those server decisions.
 
 - With `CanOpen`, the server remembers ends for the room's idle interval by default. Choose zero to
   forget immediately or a duration of at most one day. Erasure removes the associated end history.
+- With a per-key selector the worker checks the current options again before every delivery. Returning
+  null, invalid options or no `OnChange` handler discards that change without a callback. Keep the
+  selector and handler available for as long as your application needs pending changes.
 - A callback runs in a new service scope after commit. Changes for one conversation are delivered in
   order. Allow for retries after a failure or a lost worker. Return within 15 seconds and honor the
   cancellation token. Pending changes expire after one day by default. Shorten this with `ChangeRetention` down to one second.

@@ -81,8 +81,8 @@ public sealed class ConversationTests(PostgresFixture postgres)
         await also.DisposeAsync();
         if (seconds > 0)
         {
-            await Eventually.PassesAsync(async () => Assert.Equal(true, await world.ScalarAsync(
-                "SELECT min(expires_at) BETWEEN now() AND now() + interval '1 second' FROM portaqor.live_presence WHERE expires_at > now()")));
+            await Eventually.PassesAsync(async () => Assert.True(Assert.IsType<bool>(await world.ScalarAsync(
+                "SELECT min(expires_at) BETWEEN now() AND now() + interval '1 second' FROM portaqor.live_presence WHERE expires_at > now()"))));
             Assert.Equal(2L, await CountAsync(world));
         }
 

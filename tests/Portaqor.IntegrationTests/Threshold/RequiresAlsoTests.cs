@@ -55,6 +55,39 @@ public sealed class RequiresAlsoTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Typing_changes_state_ten_times_with_one_record_check_and_keeps_request_keys()
+    {
+        var calls = 0;
+        await using var product = await Product.StartAsync(postgres, p =>
+        {
+            p.ServerState<Found>("typing", TimeSpan.FromMinutes(1));
+            p.Operation<CaseInput, Found>("case.typing").OnRecord("smp_case", input => input.CaseId, Privilege.Read | Privilege.Write)
+                .SharesRecordCheck().MaxDecisionAge(TimeSpan.FromMinutes(1)).Allow(Rule.Baseline()).Handle(async (context, _, token) =>
+                {
+                    var value = new Found(Interlocked.Increment(ref calls));
+                    await context.State.SetAsync("typing", context.Record.Id.ToString("D"), "current", value, token);
+                    return value;
+                });
+        }, new ProductOptions { Prepare = Prepare });
+        await Echo.EchoWorld.IsReadingAsync(product);
+        product.Dataverse.Requests.Clear();
+        var page = new PageCall(product.Url, product.Site.Name, product.Site.Portal.Url, product.Site.Portal.Token(Ada), "operations/case.typing", new CaseInput(OfAda));
+        var repeat = page with { Key = PageCall.NewKey() };
+        for (var i = 1; i <= 10; i++)
+        {
+            var answer = await (i == 10 ? repeat : page).SendAsync();
+            Assert.True(answer.Status == 200, answer.Text);
+            Assert.Equal(i, answer.Json.GetProperty("count").GetInt32());
+        }
+
+        Assert.Equal(10, (await repeat.SendAsync()).Json.GetProperty("count").GetInt32());
+        Assert.Equal(10, calls);
+        Assert.Single(product.Dataverse.Requests.For("smp_case"));
+        var system = Echo.EchoWorld.Call(product, new Originator(OriginatorKind.System, Name: "erp"), "customers");
+        Assert.Equal(10, Assert.Single(await system.State.GetAsync<Found>("typing", OfAda.ToString("D"), Token)).Value.Count);
+    }
+
+    [Fact]
     public async Task A_contact_who_may_only_read_is_refused_and_the_handler_can_write_nothing()
     {
         await using var product = await Product.StartAsync(postgres, Register, new ProductOptions { Prepare = Prepare });

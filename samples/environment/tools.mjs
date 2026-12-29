@@ -5,19 +5,31 @@ import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, local, portsOf } from './mirage/environment.mjs';
+import { describe, fixture, local, portsOf } from './mirage/environment.mjs';
 import { organizations, plugin, portals, signingKeys, webhookKey, webhookKeyHeader, webhookSteps } from './mirage/model.mjs';
 import { permissionRow } from './mirage/sources.mjs';
 
 const ports = portsOf(process.env.SAMPLE_PORTS ?? '81', process.env.SAMPLE_DATAVERSE_PORT);
 /** Addresses and ids: from the file that start.mjs has written, or from the first digits of the ports. */
 export const environment = process.env.SAMPLE_ENVIRONMENT
-  ? JSON.parse(fs.readFileSync(process.env.SAMPLE_ENVIRONMENT, 'utf8'))
+  ? fixture(JSON.parse(fs.readFileSync(process.env.SAMPLE_ENVIRONMENT, 'utf8')))
   : describe(ports, undefined, process.env.SAMPLE_BACKEND_URL || local(ports.backend));
+
+function endpoint(address, allowBackend = false) {
+  const url = new URL(address);
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (url.username || url.password || !['http:', 'https:'].includes(url.protocol) ||
+      (!loopback && !(allowBackend && url.origin === new URL(environment.backend).origin)))
+    throw new Error('Use an HTTP or HTTPS loopback address for the simulator.');
+  return url;
+}
+
+// Following a redirect could send credentials to a different host.
+const requestLocal = (address, options) => fetch(endpoint(address), { ...options, redirect: 'error' });
 
 function find(kind, name) {
   for (const [key, organization] of Object.entries(environment.organizations))
-    if (organization[kind][name]) return { key, organization, value: organization[kind][name] };
+    if (Object.hasOwn(organization[kind], name)) return { key, organization, value: organization[kind][name] };
   throw new Error(`There is no ${name} in ${kind}.`);
 }
 
@@ -25,8 +37,8 @@ function find(kind, name) {
 
 async function admin(portal, method, path, body) {
   const api = `${portal.origin}/_sim/api`;
-  const { csrf } = await (await fetch(`${api}/status`)).json();
-  const response = await fetch(api + path, {
+  const { csrf } = await (await requestLocal(`${api}/status`)).json();
+  const response = await requestLocal(api + path, {
     method, headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf }, body: body && JSON.stringify(body),
   });
   if (!response.ok) {
@@ -50,7 +62,7 @@ export async function signIn(contactKey, portalKey) {
 export async function portalToken(contactKey, portalKey) {
   const { value: portal } = find('portals', portalKey);
   const query = new URLSearchParams({ client_id: portal.clientId, response_type: 'token', state: 'sample', nonce: crypto.randomBytes(8).toString('hex') });
-  const response = await fetch(`${portal.origin}/_services/auth/token?${query}`, {
+  const response = await requestLocal(`${portal.origin}/_services/auth/token?${query}`, {
     method: 'POST',
     headers: { 'X-Requested-With': 'XMLHttpRequest', ...(contactKey ? { cookie: await signIn(contactKey, portalKey) } : {}) },
   });
@@ -66,7 +78,7 @@ const tokens = new Map();
 async function identityToken(identity, organization) {
   const target = environment.organizations[organization];
   const query = new URLSearchParams({ 'api-version': '2018-02-01', resource: target.dataverse, client_id: target.identities[identity] });
-  const { access_token: token } = await (await fetch(`${target.managedIdentity}?${query}`, { headers: { Metadata: 'true' } })).json();
+  const { access_token: token } = await (await requestLocal(`${target.managedIdentity}?${query}`, { headers: { Metadata: 'true' } })).json();
   if (!token) throw new Error(`No token for ${identity}.`);
   return token;
 }
@@ -80,7 +92,7 @@ export async function dataverse(identity, path, { method = 'GET', body, text, he
   const key = `${organization} ${identity}`;
   const send = async () => {
     if (!tokens.has(key)) tokens.set(key, await identityToken(identity, organization));
-    return fetch(root + path, { method, body: text ? text(root) : body && JSON.stringify(body),
+    return requestLocal(root + path, { method, body: text ? text(root) : body && JSON.stringify(body),
       headers: { authorization: `Bearer ${tokens.get(key)}`, accept: 'application/json', 'content-type': 'application/json', ...headers } });
   };
   const response = await send();
@@ -122,7 +134,7 @@ async function change(organization, path, method, body) {
 export async function loadRows(table, rows, organization = 'main') {
   const portal = Object.values(environment.organizations[organization].portals)[0];
   for (let attempt = 1; ; attempt++) {
-    const state = await (await fetch(`${portal.origin}/_sim/api/state/export`)).json();
+    const state = await (await requestLocal(`${portal.origin}/_sim/api/state/export`)).json();
     const { [`${table}id`]: _, ...common } = state.tables[table][0];
     for (const row of rows) state.tables[table].push({ ...common, ...row });
     try {
@@ -162,7 +174,7 @@ export async function setPermission(portalKey, name, changes = {}) {
 
 /** Whether every portal gives out its public key and every Dataverse asks for a token. */
 export async function isHealthy() {
-  const expect = async (url, status) => (await fetch(url, { signal: AbortSignal.timeout(5000) })).status === status;
+  const expect = async (url, status) => (await requestLocal(url, { signal: AbortSignal.timeout(5000) })).status === status;
   const checks = Object.values(environment.organizations).flatMap((organization) => [
     expect(`${organization.dataverse}/api/data/v9.2/WhoAmI`, 401),
     ...Object.values(organization.portals).map((portal) => expect(portal.publicKey, 200)),
@@ -179,7 +191,7 @@ export async function setMapping(contactKey, portalKey, site) {
   const { key, organization, value: portal } = find('portals', portalKey);
   const contact = organization.contacts[contactKey];
   // The simulator creates the user at the first request for data, not at sign-in.
-  const visit = await fetch(`${portal.origin}/_api/smp_tags?$select=smp_name`, { headers: { cookie: await signIn(contactKey, portalKey) } });
+  const visit = await requestLocal(`${portal.origin}/_api/smp_tags?$select=smp_name`, { headers: { cookie: await signIn(contactKey, portalKey) } });
   if (!visit.ok) throw new Error(`The visit answered ${visit.status}.`);
   const query = `powerpagesusermappings?$select=_systemuser_value,_siteid_value,_contact_value&$filter=_contact_value eq ${contact}`;
   const { value: [row] } = await change(key, query, 'GET');
@@ -200,7 +212,7 @@ export async function prepareVisitors() {
 
 /** Runs a command where start.mjs runs. Only that process knows the first state and can start Mirage again. */
 async function control(command) {
-  const response = await fetch(`${environment.control}/${command}`, { method: 'POST', headers: { 'x-sample': '1' } });
+  const response = await requestLocal(`${environment.control}/${command}`, { method: 'POST', headers: { 'x-sample': '1' } });
   if (!response.ok) throw new Error(await response.json());
 }
 /** Restores rows, roles and permissions, and removes webhooks, the request limit and faults. Keys, sessions and users stay. */
@@ -223,6 +235,7 @@ export async function addSampleWebhooks(backend = environment.backend, organizat
 }
 
 async function addWebhooks(steps, organization) {
+  for (const step of steps) endpoint(step.url);
   const oneOf = (column, values) => [...new Set(values)].map((value) => `${column} eq '${value}'`).join(' or ');
   const { value: messages } = await change(organization,
     `sdkmessages?$select=name&$filter=${oneOf('name', steps.flatMap((step) => step.messages))}`, 'GET');
@@ -289,7 +302,7 @@ export async function writeKeys(folder) {
   fs.mkdirSync(folder, { recursive: true });
   const { organizations: running } = await describeRunning();
   const files = await Promise.all(Object.values(running).flatMap((organization) => Object.entries(organization.portals)).flatMap(([name, portal]) => [
-    [name, fetch(portal.publicKey).then((response) => response.text())],
+    [name, requestLocal(portal.publicKey).then((response) => response.text())],
     ...Object.entries(portal.publicKeys ?? {}).map(([key, pem]) => [`${name}-${key}`, pem]),
   ]).map(async ([name, pem]) => {
     const file = path.resolve(folder, `${name}.pem`);
@@ -308,12 +321,12 @@ export async function useSigningKey(portalKey, key) {
 }
 
 /** The description of the running environment, with the public keys that only start.mjs knows. */
-const describeRunning = async () => (await fetch(environment.control)).json();
+const describeRunning = async () => fixture(await (await requestLocal(environment.control)).json());
 
 // ---------------------------------------------------------------- staff sign-in over TLS
 
 export async function certificateAuthority(organization = 'main') {
-  return (await fetch(environment.organizations[organization].certificateAuthority)).text();
+  return (await requestLocal(environment.organizations[organization].certificateAuthority)).text();
 }
 
 /** Signs a staff user in with the authorization code flow and PKCE, as a browser would, and returns the ID token's claims. */
@@ -321,6 +334,7 @@ export async function staffSignIn(user) {
   const { staffAuthority, adminClientId, staff } = environment.organizations.main;
   const ca = await certificateAuthority();
   const call = (url, body, headers) => new Promise((resolve, reject) => {
+    if (new URL(url).origin !== new URL(staffAuthority).origin) throw new Error('Unexpected origin for staff sign-in.');
     const request = https.request(url, { ca, method: body ? 'POST' : 'GET',
       headers: { ...(body ? { 'content-type': 'application/x-www-form-urlencoded' } : {}), ...headers } }, (response) => {
       let text = '';
@@ -353,17 +367,29 @@ const read = async (response) => {
   const text = await response.text();
   return { status: response.status, body: text && JSON.parse(text) };
 };
-const commands = {
+
+async function callBackend(contact, portal, address) {
+  const url = endpoint(address, true);
+  return read(await fetch(url, { redirect: 'error', headers: { authorization: `Bearer ${await portalToken(contact, portal)}` } }));
+}
+
+async function callPortal(contact, portal, address) {
+  const { origin } = find('portals', portal).value;
+  const url = new URL(address, origin);
+  if (url.origin !== origin || url.username || url.password || !url.pathname.startsWith('/_api/'))
+    throw new Error('Use a portal path starting with /_api/.');
+  return read(await requestLocal(url, { headers: { cookie: await signIn(contact, portal) } }));
+}
+
+const commands = new Map(Object.entries({
   describe: ['', describeRunning],
   keys: ['<folder>', writeKeys],
   claims: ['<contact> <portal>', async (contact, portal) => {
     const token = await portalToken(contact, portal);
     return token ? claimsOf(token) : 'Not signed in: the portal gives no token.';
   }],
-  call: ['<contact> <portal> <url>   (calls your backend with the portal token)', async (contact, portal, url) =>
-    read(await fetch(url, { headers: { authorization: `Bearer ${await portalToken(contact, portal)}` } }))],
-  portal: ['<contact> <portal> </_api/...>', async (contact, portal, address) =>
-    read(await fetch(find('portals', portal).value.origin + address, { headers: { cookie: await signIn(contact, portal) } }))],
+  call: ['<contact> <portal> <url>   (calls your backend with the portal token)', callBackend],
+  portal: ['<contact> <portal> </_api/...>', callPortal],
   dataverse: ['<identity> <path> [organization]', async (identity, address, organization) => read(await dataverse(identity, address, { organization }))],
   rows: ['<table> <rows as JSON> [organization]   (thousands of rows in seconds)', (table, rows, organization) =>
     loadRows(table, typeof rows === 'string' ? JSON.parse(rows) : rows, organization)],
@@ -384,21 +410,22 @@ const commands = {
   certificate: ['[organization]', certificateAuthority],
   reset: ['', reset],
   restart: ['', restart],
-};
+}));
 // Only for tests that ask the control address. The command line never prints a token or a cookie.
-const secrets = { token: portalToken, cookie: signIn };
+const secrets = new Map([['token', portalToken], ['cookie', signIn]]);
 
 /** Runs a command for the control address. `own` holds the commands of start.mjs itself. */
 export function answerCommand(name, values, own) {
-  const command = own[name] ?? secrets[name] ?? commands[name]?.[1];
-  if (!command) throw new Error(`There is no command ${name}.`);
+  const command = new Map(Object.entries(own)).get(name) ?? secrets.get(name) ?? commands.get(name)?.[1];
+  if (typeof command !== 'function') throw new Error('There is no command by that name.');
+  if (!Array.isArray(values)) throw new Error('Pass command arguments as a JSON array.');
   return command(...values.map((value) => value ?? undefined));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const [name, ...values] = process.argv.slice(2);
-  if (commands[name]) {
-    const result = await commands[name][1](...values);
+  if (commands.has(name)) {
+    const result = await commands.get(name)[1](...values);
     if (result !== undefined) console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
-  } else console.log(`Commands (SAMPLE_PORTS or SAMPLE_ENVIRONMENT selects the environment, default 81):\n${Object.entries(commands).map(([key, [usage]]) => `  ${key} ${usage}`).join('\n')}`);
+  } else console.log(`Commands (SAMPLE_PORTS or SAMPLE_ENVIRONMENT selects the environment, default 81):\n${[...commands].map(([key, [usage]]) => `  ${key} ${usage}`).join('\n')}`);
 }

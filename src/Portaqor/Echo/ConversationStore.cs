@@ -49,6 +49,11 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
         BinaryPrimitives.WriteUInt16LittleEndian(stamp[4..], (ushort)options.MinParticipants);
         stamp[6] = 1; // Per-entry storage format, isolated from hosts that overwrite a whole history.
         stamp[7] = options.ShowTime ? (byte)1 : (byte)0;
+        // These settings determine which visits the server records at open and on later writes.
+        // Keep the high nibble clear for the UUID version.
+        if (options.ResolveParticipants) stamp[7] |= 2;
+        if (options.ResolveAuthors) stamp[7] |= 4;
+        if (options.OnChange is not null) stamp[7] |= 8;
         BinaryPrimitives.WriteInt64LittleEndian(stamp[8..], (options.IdleAtMost ?? definition.Idle).Ticks);
         return [Guid.Empty, new Guid(stamp)];
     }
@@ -399,14 +404,24 @@ internal sealed partial class ConversationStore(NpgsqlConnection connection, Sit
 internal sealed class ConversationSweep(IDatabase database) : IRetentionTask
 {
     private const string Statement = """
-        DELETE FROM portaqor.conversation WHERE ctid = ANY (ARRAY(
-            SELECT c.ctid FROM portaqor.conversation c
-             WHERE c.expires_at <= now() OR c.min_participants > (
-                 SELECT count(*) FROM (
-                     SELECT DISTINCT p.viewer_id FROM portaqor.live_presence p
-                      WHERE (p.environment, p.site, p.scope, p.scope_key) = (c.environment, c.site, c.scope, c.scope_key)
-                        AND p.expires_at > now() AND p.viewer_id = ANY(c.participants) LIMIT c.min_participants) present)
-             LIMIT 1000 FOR UPDATE SKIP LOCKED))
+        WITH forgotten AS (
+            DELETE FROM portaqor.conversation_control WHERE ctid IN (
+                SELECT ctid FROM portaqor.conversation_control WHERE forget_at <= now() LIMIT 1000 FOR UPDATE SKIP LOCKED) RETURNING 1
+        ), expired AS (
+            DELETE FROM portaqor.conversation_change WHERE ctid IN (
+                SELECT ctid FROM portaqor.conversation_change WHERE expires_at <= now() LIMIT 1000 FOR UPDATE SKIP LOCKED) RETURNING 1
+        ), rooms AS (
+            DELETE FROM portaqor.conversation WHERE ctid = ANY (ARRAY(
+                SELECT c.ctid FROM portaqor.conversation c
+                 WHERE c.expires_at <= now() OR c.min_participants > (
+                     SELECT count(*) FROM (
+                         SELECT DISTINCT p.viewer_id FROM portaqor.live_presence p
+                          WHERE (p.environment, p.site, p.scope, p.scope_key) = (c.environment, c.site, c.scope, c.scope_key)
+                            AND p.expires_at > now() AND p.viewer_id = ANY(c.participants) LIMIT c.min_participants) present)
+                 LIMIT 1000 FOR UPDATE SKIP LOCKED))
+            RETURNING 1
+        )
+        SELECT greatest((SELECT count(*) FROM forgotten), (SELECT count(*) FROM expired), (SELECT count(*) FROM rooms))
         """;
 
     public string Name => "conversations";
@@ -419,6 +434,6 @@ internal sealed class ConversationSweep(IDatabase database) : IRetentionTask
     {
         await using var connection = await database.OpenAsync(cancellationToken);
         await using var command = new NpgsqlCommand(Statement, connection);
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1000;
+        return await command.ExecuteScalarAsync(cancellationToken) is 1000L;
     }
 }

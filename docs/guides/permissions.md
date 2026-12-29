@@ -351,6 +351,40 @@ a version comparison or a write still reads the row. A simple baseline read on a
 `PortalUser` can share a check made as the same mapped user. An application query for a mixed rule
 or a join cannot use that grant.
 
+For an operation that changes shared state, such as a typing indicator, you can require Write on
+the case and still share its check. Use `SharesRecordCheck()` only if a recently revoked grant may
+remain usable for the chosen age.
+
+```csharp
+p.ServerState<Typing>("typing", TimeSpan.FromSeconds(15), durable: false);
+p.Operation<TypingCase, None>("case.typing")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Read | Privilege.Write)
+    .Allow(Rule.Baseline()).SharesRecordCheck()
+    .MaxDecisionAge(TimeSpan.FromMinutes(1))
+    .Handle(async (context, _, cancel) =>
+    {
+        var viewer = context.Originator.ContactId!.Value.ToString("D");
+        await context.State.SetAsync("typing", context.Record.Id, viewer, new Typing(true), cancel);
+        return None.Value;
+    });
+
+public sealed record TypingCase(Guid CaseId);
+public sealed record Typing(bool Active);
+```
+
+The operation still needs a request key. It may change shared state, send messages to viewers or start
+a separately authorized job. The record exposes only `Id` and `Table`. The host rejects registrations
+without an ID selector or with declared columns, links, access changes or `ExpectsVersion`.
+Dataverse writes, message execution and token access fail in the handler, including through
+`AsApplication`. Application reads and queries still run as the application without a permission
+check. For a fresh, permission-filtered read of the record, omit `SharesRecordCheck()` and declare
+the columns with `Reads`.
+
+A Read grant never grants Write. On a `PortalUser` site the first check also asks Dataverse for the
+mapped user's rights. Only a positive answer can be reused. When the table requires stored filters
+instead, or an additional join must run as the application, the check runs again on every call.
+Zero age keeps the Dataverse restrictions and disables reuse.
+
 The age starts before the query. A hit does not extend it. A write through Portaqor or a verified Dataverse
 row event clears the affected record checks. Use `context.Access.ClearContactAsync` or
 `context.Access.ClearSiteAsync` to clear permissions for a contact or site. Other instances receive a

@@ -50,7 +50,7 @@ internal sealed class EventsEndpoint(
 
     private static readonly PageRoute Route = new(CallKind.Stream, Name, AllowVisitors: true);
 
-    public void Map(IEndpointRouteBuilder endpoints) => endpoints.MapPost("/v1/{site}/events", RunAsync);
+    public void Map(IEndpointRouteBuilder endpoints) => endpoints.MapGroup("/v1/{site}").MapPost("/events", RunAsync);
 
     // PageEdge resolves and validates the site from the request's route values.
     private Task RunAsync(HttpContext http) => edge.RunAsync(http, Route, AnswerAsync);

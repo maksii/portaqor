@@ -58,9 +58,9 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
                 continue;
             }
 
-            var row = await FindAsync(caller, request, table, access, id, cancellationToken);
+            var (row, rights) = await FindAsync(caller, request, table, access, id, cancellationToken);
             if (row is null) continue;
-            if (access is RowAccess.Mapped mapped && !await MayChangeAsync(caller, question, mapped, table, id, cancellationToken))
+            if (access is RowAccess.Mapped mapped && !await MayChangeAsync(question, mapped, rights, table, id, cancellationToken))
             {
                 missing = "The row is there, but the contact does not have every right on it that this needs.";
                 continue;
@@ -83,19 +83,27 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
         return Decision.Denied(authorization, missing ?? NoRowFits, true);
     }
 
-    private Task<CheckedRow?> FindAsync(Caller caller, AccessRequest request, TableInfo table, RowAccess access, Guid id, CancellationToken cancellationToken)
+    private ValueTask<RecordFacts.RecordRead> FindAsync(Caller caller, AccessRequest request, TableInfo table, RowAccess access, Guid id, CancellationToken cancellationToken)
     {
-        if (access is RowAccess.Refused) return Task.FromResult<CheckedRow?>(null);
+        if (access is RowAccess.Refused) return default;
         var data = request.Rules;
-        // Writes, version comparisons, separate application joins and declared data always use the original checked read.
+        // A handler can ask about another registration, for example when starting a job.
+        // Its opt-in covers only its own record, never the nested call's check.
+        var shared = request.Call.Definition is OperationDefinition { SharesRecordCheck: true } operation && ReferenceEquals(data, operation.Data);
         if (access is RowAccess.Filtered filter and not RowAccess.Mapped { Beside: not EveryRow }
             && caller.ContactId.HasValue && caller.RecordAge(data) > TimeSpan.Zero
-            && data is { Target: TargetKind.Record, Named: Privilege.Read, Reads.Count: 0, Lookups.Count: 0, Links.Count: 0 }
-            && request.Call.Definition is OperationDefinition { ReadOnly: true, IsFileAction: false, ExpectsVersion: null } or JobDefinition)
-            return facts.Records.FindAsync(caller, data, table, filter, id, cancellationToken);
+            && data is { Target: TargetKind.Record, Reads.Count: 0, Lookups.Count: 0, Links.Count: 0 }
+            && (shared || SharesRead(request)))
+            return facts.Records.FindAsync(caller, data, table, filter, id, shared, cancellationToken);
 
-        return dataverse.FindAsync(caller.Call, access, table.Name, id, ChangeChecks.ColumnsOf(data, table), cancellationToken);
+        return ReadFreshAsync(caller, data, table, access, id, cancellationToken);
     }
+
+    private static bool SharesRead(AccessRequest request) =>
+        request.Rules.Named is Privilege.Read && request.Call.Definition is OperationDefinition { ReadOnly: true, IsFileAction: false, ExpectsVersion: null } or JobDefinition;
+
+    private async ValueTask<RecordFacts.RecordRead> ReadFreshAsync(Caller caller, DataRules data, TableInfo table, RowAccess access, Guid id, CancellationToken cancellationToken) =>
+        new(await dataverse.FindAsync(caller.Call, access, table.Name, id, ChangeChecks.ColumnsOf(data, table), cancellationToken));
 
     private const string NoRowFits = "No row with this ID fits the rules.";
 
@@ -138,11 +146,15 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
     /// A decision that asks for more than Read is good only when Dataverse would let the user of the contact do it: an operation can do something
     /// else before it writes, or instead. The table permissions have been asked already.
     /// </summary>
-    private async Task<bool> MayChangeAsync(Caller caller, RuleQuestion question, RowAccess.Mapped access, TableInfo table, Guid id, CancellationToken cancellationToken)
+    private async ValueTask<bool> MayChangeAsync(RuleQuestion question, RowAccess.Mapped access, RecordFacts.MappedCheck check, TableInfo table, Guid id, CancellationToken cancellationToken)
     {
+        if (check is RecordFacts.MappedCheck.Allowed) return true;
+        if (check is RecordFacts.MappedCheck.Denied) return false;
+        var caller = question.Caller;
         var needed = question.Privileges & (Privilege.Create | Privilege.Write | Privilege.Delete | Privilege.Append | Privilege.AppendTo);
         if (needed is Privilege.None) return true;
-        if (await dataverse.RightsAsync(caller.Call, access, table.Name, id, cancellationToken) is { } rights) return (rights & needed) == needed;
+        if (check is RecordFacts.MappedCheck.Unchecked && await dataverse.RightsAsync(caller.Call, access, table.Name, id, cancellationToken) is { } rights)
+            return (rights & needed) == needed;
 
         // Rows without an owner: the stored filters say it.
         var stored = await rules.AskAsync(question with { Evaluations = new Evaluations() }, cancellationToken);

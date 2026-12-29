@@ -1,4 +1,5 @@
 using System.Security;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Portaqor.Testing;
@@ -64,10 +65,17 @@ public sealed partial class PowerPagesSite
     }
 
     /// <summary>A stored filter asked of its table. A query about activities, asked of one activity table: a part is about its kind or gives nothing of it.</summary>
-    internal static string About(string fetchXml, TableModel table) => !table.IsActivity ? fetchXml : System.Text.RegularExpressions.Regex.Replace(
-        fetchXml.Replace("<entity name=\"activitypointer\"", $"<entity name=\"{table.Name}\"", StringComparison.Ordinal),
-        "attribute=\"activitytypecode\" operator=\"eq\" value=\"([0-9]+)\"",
-        kind => $"attribute=\"{table.Id}\" operator=\"{(int.Parse(kind.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) == Metadata.TypeCodeOf(table.Name) ? "not-null" : "null")}\"");
+    internal static string About(string fetchXml, TableModel table)
+    {
+        if (!table.IsActivity) return fetchXml;
+        var code = Metadata.TypeCodeOf(table.Name);
+        var query = fetchXml.Replace("<entity name=\"activitypointer\"", $"<entity name=\"{table.Name}\"", StringComparison.Ordinal);
+        return ActivityTypeCondition().Replace(query, kind =>
+            $"attribute=\"{table.Id}\" operator=\"{(int.Parse(kind.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) == code ? "not-null" : "null")}\"");
+    }
+
+    [GeneratedRegex("attribute=\"activitytypecode\" operator=\"eq\" value=\"([0-9]+)\"", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex ActivityTypeCondition();
 
     internal void Generate()
     {
@@ -191,12 +199,16 @@ public sealed partial class PowerPagesSite
     private static List<Rule>? ChainOf(List<Rule> permissions, Rule leaf)
     {
         var chain = new List<Rule>();
-        for (var current = leaf; ; current = permissions.Find(rule => rule.Id == chain[^1].Parent))
+        Rule? current = leaf;
+        while (current is { Active: true } && chain.Count < 16 && !chain.Contains(current))
         {
-            if (current is null || !current.Active || chain.Contains(current) || chain.Count == 16 || (chain.Count > 0 && !current.Rights.HasFlag(Rights.Read))) return null;
+            if (chain.Count > 0 && !current.Rights.HasFlag(Rights.Read)) return null;
             chain.Add(current);
             if (current.Scope != (int)Scope.Parent) return chain;
+            current = permissions.Find(rule => rule.Id == chain[^1].Parent);
         }
+
+        return null;
     }
 
     /// <summary>The part of a filter for one permission: empty for every row, null when it gives none.</summary>

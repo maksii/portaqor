@@ -189,6 +189,12 @@ const checks = {
   async dashboard() {
     const { context, page, problems, visit } = await open({ viewport: { width: 360, height: 740 } });
     await page.clock.install();
+    // Refresh only the filters the server actually applied. Ignore unrelated query values.
+    await visit('/admin?site=customers&extra=ignore&environment=main');
+    const filtered = page.waitForRequest(request => request.headers()['x-portaqor-staff'] === '1');
+    await page.getByRole('button', { name: 'Refresh now' }).press('Enter');
+    assert.equal((await filtered).url(), new URL('/admin?environment=main&site=customers', world.staff).href);
+    await page.locator('#update-state').filter({ hasText: 'Live' }).waitFor();
     await visit('/admin?site=customers');
     const state = page.locator('#update-state');
     const queued = page.locator('#queued');

@@ -138,8 +138,15 @@ test('a large file tells how much has left, and the sign of an upload goes off a
 test('a stream delivers at once and continues after every kind of end', async ({ page, portal }) => {
   const { fake } = portal;
   await portal.open(clientPage());
-  // The delays are random and would make this test slow.
-  await page.evaluate(() => void (Math.random = () => 0.01));
+  // Fix only the retry delays. The portal still receives fresh nonces and state.
+  await page.evaluate(() => {
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = words => {
+      if (!(words instanceof Uint32Array)) return random(words);
+      words.fill(50);
+      return words;
+    };
+  });
   await page.evaluate(topics => void follow(topics), scope);
   await expect.poll(() => readLog(page)).toEqual(['live', 'ready']);
   let count = 0;

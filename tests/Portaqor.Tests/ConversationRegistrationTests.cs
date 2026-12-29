@@ -8,6 +8,29 @@ public sealed class ConversationRegistrationTests
     internal sealed record Approval(bool Ok);
 
     [Fact]
+    public void Private_behavior_requires_a_possible_private_conversation_but_limits_can_be_reused()
+    {
+        var limits = new ConversationOptions { MaxPrivateConversations = 1, MaxPrivateParticipants = 2 };
+        var everyone = limits with { Audience = ConversationAudience.EveryoneOnly };
+        var chosen = limits with { Audience = ConversationAudience.PrivateOnly };
+        var single = limits with { MaxViewers = 1 };
+        var large = limits with { MinParticipants = 3 };
+        Assert.Contains("MaxViewers", Refused(chosen with { MaxViewers = 1 }), StringComparison.Ordinal);
+        Register(chosen with { MaxViewers = 2, MinParticipants = 2, RequireAllRecipients = true, Invitation = ConversationInvitation.JoinOnFirstUse });
+        foreach (var options in new[] { everyone, single, large })
+        {
+            Register(options);
+            Assert.Contains("RequireAllRecipients", Refused(options with { RequireAllRecipients = true }), StringComparison.Ordinal);
+            Assert.Contains("JoinOnFirstUse", Refused(options with { Invitation = ConversationInvitation.JoinOnFirstUse }), StringComparison.Ordinal);
+        }
+
+        static void Set(PortaqorBuilder p, ConversationOptions options) => p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline())
+            .Conversations<Approval>(2, TimeSpan.FromMinutes(1), options);
+        static void Register(ConversationOptions options) => TestModel.Valid(p => Set(p, options));
+        static string Refused(ConversationOptions options) => TestModel.OneProblem(p => Set(p, options));
+    }
+
+    [Fact]
     public void A_conversation_tracks_viewers_without_publishing_them_and_validates_its_bounds()
     {
         var idle = TimeSpan.FromHours(1);

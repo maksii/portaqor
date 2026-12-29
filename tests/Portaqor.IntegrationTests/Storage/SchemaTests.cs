@@ -46,7 +46,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
     public async Task A_conversation_counts_distinct_visits_across_small_and_large_groups()
     {
         using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));
-        Assert.Equal(true, await test.ScalarAsync("""
+        Assert.True(Assert.IsType<bool>(await test.ScalarAsync("""
             WITH sizes AS (
                 SELECT n, ARRAY(SELECT gen_random_uuid() FROM generate_series(1, n)) AS visits
                   FROM unnest(ARRAY[2, 20, 21, 1000]) AS n
@@ -55,7 +55,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
                         AND NOT portaqor.conversation_active(visits, visits[1:n-1] || visits[1], n)
                         AND NOT portaqor.conversation_active(visits[1:n-1] || visits[1], visits, n))
               FROM sizes
-            """));
+            """)));
     }
 
     [Fact]

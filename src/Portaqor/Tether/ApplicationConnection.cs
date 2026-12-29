@@ -41,6 +41,10 @@ internal sealed class ApplicationConnection(DataverseClient client, DataverseRea
         EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
         FindAsync(environment, table, columns, where, most, purpose, static row => row, cancellationToken);
 
+    public Task<Privilege?> MappedRightsAsync(
+        EnvironmentRuntime environment, MappedUser user, TableInfo table, Guid id, DataversePurpose purpose, CancellationToken cancellationToken) =>
+        DataverseConnection.ReadRightsAsync(client, DataverseSender.For(environment, purpose) with { ActsAs = user }, table, id, cancellationToken);
+
     public Task<IReadOnlyList<Row>?> FindMappedAsync(
         EnvironmentRuntime environment, MappedUser user, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
         FindAsync(environment, table, [], where, most, purpose, static row => row, cancellationToken, user);

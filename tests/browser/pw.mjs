@@ -5,12 +5,14 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { environment } from '../../samples/environment/tools.mjs';
 import { orderNumber } from './data.mjs';
+import { proxyFor } from './ports.mjs';
 import { test as base, expect } from './playwright.mjs';
 
 export { expect };
 export const portals = Object.fromEntries(Object.entries(environment.organizations).flatMap(([, organization]) =>
   Object.entries(organization.portals).map(([name, portal]) => [name, portal.origin])));
 export const backend = environment.backend;
+export const composeProxy = () => proxyFor(process.env.SAMPLE_PORTS ?? '81', backend);
 export const main = environment.organizations.main;
 
 /** First names only: a failure report must not hold the surnames of the invented people (a last step searches what the run writes). */

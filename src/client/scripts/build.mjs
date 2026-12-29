@@ -34,6 +34,9 @@ function classic(entry, global, names) {
 // that the types show to a page. Never add a name of the browser or of the server's JSON.
 const internal = [
   'turn', 'checkExpiry', 'uploads', 'notify',
+  'resetEarly', 'silent', 'pollingSince', 'switching', 'asked', 'broken', 'delay', 'first', 'behind', 'closed',
+  'allowLongDownload', 'downloading', 'started', 'attempt', 'running', 'limit', 'stop', 'signedIn',
+  'suspended', 'opened', 'tokens', 'pace', 'transport', 'pause',
   'jobKey', 'sending', 'uncertain', 'defer', 'validateKey', 'recovered', 'mayRenew', 'known', 'compare', 'check', 'discard',
   'prepare', 'accepted', 'unused', 'readJob', 'interrupt', 'wake', 'busy', 'steady', 'wall', 'requested', 'lifetime', 'touched',
   'retryAt', 'belongsTo', 'rememberedAs', 'announce', 'subscribe', 'tasks', 'resolved', 'starting', 'explicit', 'pending',
@@ -72,7 +75,8 @@ async function bundle(entry, global, format, name, aim, names) {
     plugins: [timings],
     minify: true,
     ...(entry !== 'browser' && { mangleProps: new RegExp(`^(${internal.join('|')})$`) }),
-    format,
+    // The classic entry already wraps the entire script in a strict function and exports through globalThis.
+    format: 'esm',
     platform: 'browser',
     // Browsers of the last two years.
     target: ['chrome131', 'edge131', 'firefox133', 'safari18.2'],

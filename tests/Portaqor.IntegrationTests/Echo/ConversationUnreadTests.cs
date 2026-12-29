@@ -147,6 +147,8 @@ public sealed class ConversationUnreadTests(PostgresFixture postgres)
         Assert.Empty(separate.GetProperty("private").EnumerateArray());
         rules = new ConversationOptions { MaxViewers = 1 };
         await UnreadAsync(other, expected: 429);
+        rules = new ConversationOptions { Audience = ConversationAudience.EveryoneOnly, RequireAllRecipients = true };
+        await UnreadAsync(other, expected: 403);
         rules = null;
         await UnreadAsync(other, expected: 403);
     }

@@ -304,6 +304,45 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         Assert.Contains("0x80041d28", await unknown.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void One_table_definition_does_not_build_unrelated_metadata(bool byId)
+    {
+        for (var i = 0; i < 100; i++) _d.Table($"smp_Other{i}", table => table.Text("smp_Info"));
+        const string Name = "smp_other99";
+        var key = byId ? _d.Tables[Name].MetadataId.ToString("D") : $"LogicalName='{Name}'";
+        var principal = new Principal(_d, _d.SystemUserId, null);
+        var request = new ApiRequest("GET", $"EntityDefinitions({key})?$select=LogicalName", new Dictionary<string, string>(), "", principal);
+        ApiResponse result;
+        long bytes;
+        lock (_d.Store.Gate)
+        {
+            _d.Engine.Execute(request);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            result = _d.Engine.Execute(request);
+            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Assert.Equal(Name, (string?)JsonNode.Parse(result.Body!)!["LogicalName"]);
+        Assert.True(bytes < 512 * 1024, $"Reading one table allocated {bytes} bytes.");
+    }
+
+    [Fact]
+    public async Task Keyed_metadata_keeps_the_selected_table_and_cast()
+    {
+        using var client = _d.Client();
+        var table = $"EntityDefinitions({_d.Tables["smp_case"].MetadataId:D})";
+        const string Lookup = "Microsoft.Dynamics.CRM.LookupAttributeMetadata";
+        using var found = await client.GetAsync($"{table}/Attributes(LogicalName='smp_accountid')/{Lookup}?$select=LogicalName,Targets");
+        var column = await ReadAsync(found);
+        Assert.Equal("smp_accountid", (string?)column["LogicalName"]);
+        Assert.Equal("account", (string?)column["Targets"]![0]);
+        using var absent = await client.GetAsync($"{table}/Attributes(LogicalName='smp_missing')");
+        Assert.Equal(HttpStatusCode.NotFound, absent.StatusCode);
+        Assert.Equal("0x80060888", await CodeAsync(absent));
+    }
+
     /// <summary>Observed in Dataverse: table definitions need a privilege for tables, columns, relationships and keys each.</summary>
     [Theory]
     [InlineData("prvReadEntity")]

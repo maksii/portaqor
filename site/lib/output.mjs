@@ -60,7 +60,11 @@ export function checkOutput({ dist, website, base = website?.pathname, routes, r
       else descriptions.set(description, file);
     }
 
-    for (const [tag, name] of [...html.replace(/<!--[^]*?-->/g, '').matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/g)].map(m => [m[0], m[1].toLowerCase()])) {
+    // Tokenize comments alongside tags. Removing them first can splice fragments into a resource URL.
+    const tags = /<!--(?:-?>|[^]*?(?:--!?>|$))|<([a-zA-Z][a-zA-Z0-9-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+    for (const [tag, element] of html.matchAll(tags)) {
+      if (!element) continue;
+      const name = element.toLowerCase();
       const found = attributes(tag);
       if (website && name === 'img' && found.alt === undefined) problems.push(`${file}: image without alt text`);
       for (const attribute of ['src', 'href', 'srcset', 'poster', 'data']) {

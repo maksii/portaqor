@@ -8,7 +8,7 @@ internal sealed partial class ConversationStore
 {
     // One snapshot of the current visit, policy, membership and counts. Look up the common room by its key and
     // private invitations by this visit. Only metadata and sequence numbers are needed, never the entry data.
-    private const string Unread = $"""
+    private const string UnreadQuery = $"""
         WITH active AS (
             SELECT DISTINCT ON (contact_id) viewer_id, contact_id FROM portaqor.live_presence
              WHERE {Here} AND expires_at > statement_timestamp()
@@ -45,7 +45,7 @@ internal sealed partial class ConversationStore
     /// <summary>A badge read never joins a conversation, advances a mark or keeps a conversation alive.</summary>
     public async Task<byte[]> ReadUnreadAsync(CancellationToken token)
     {
-        await using var command = AtKey(Unread, Parameters.Id(contact), Ids(_prefix), Parameters.Number(PrivateLimit),
+        await using var command = AtKey(UnreadQuery, Parameters.Id(contact), Ids(_prefix), Parameters.Number(PrivateLimit),
             new NpgsqlParameter<bool> { TypedValue = options.Audience != ConversationAudience.PrivateOnly },
             Parameters.Number(options.MaxViewers), new NpgsqlParameter<bool> { TypedValue = options.History == ConversationHistory.SinceJoin });
         await using var reader = await command.ExecuteReaderAsync(token);

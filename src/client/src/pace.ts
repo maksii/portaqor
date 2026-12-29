@@ -1,4 +1,4 @@
-import { now, since, sleep, times, type Moment } from './time.ts';
+import { checkAbort, createController, now, since, sleep, times, type Moment } from './time.ts';
 
 interface Line {
   /** When the allowance for requests without a wait is full again. */
@@ -25,9 +25,9 @@ export class Pace {
   #swept = now();
 
   /** Resolves when `what` may be asked for now, and counts it. An aborted wait counts nothing. */
-  async turn(what: string, signal: AbortSignal = new AbortController().signal): Promise<void> {
+  async turn(what: string, signal: AbortSignal = createController().signal): Promise<void> {
     for (;;) {
-      signal.throwIfAborted();
+      checkAbort(signal);
       const line = this.#line(what);
       const full = remaining(line.full);
       const earliest = full - (times.burst - 1) * times.refill;
@@ -92,10 +92,17 @@ function remaining(deadline?: Moment): number {
 
 /** Random, so that a restart of the server does not bring every page back in the same moment. */
 export function pause(lost: number): number {
-  return Math.random() * Math.min(times.reconnectMost, times.reconnect * 2 ** Math.max(0, lost - 1));
+  return jitter(Math.min(times.reconnectMost, times.reconnect * 2 ** Math.max(0, lost - 1)));
 }
 
-/** Spread reconnects over the allowed interval. */
+/** Sample whole milliseconds within the interval. Discard excess values instead of rounding or wrapping. */
 export function jitter(interval: number): number {
-  return interval * crypto.getRandomValues(new Uint32Array(1))[0]! / 0x100000000;
+  if (interval <= 1) return 0;
+  const mask = 2 ** Math.ceil(Math.log2(interval)) - 1;
+  for (const word of crypto.getRandomValues(new Uint32Array(64))) {
+    const delay = word & mask;
+    if (delay < interval) return delay;
+  }
+  // With a faulty source, take the full delay instead of spinning.
+  return interval;
 }

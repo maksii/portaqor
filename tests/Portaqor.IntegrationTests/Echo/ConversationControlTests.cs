@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Portaqor.Echo;
 using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Vestige;
@@ -18,6 +19,100 @@ public sealed class ConversationControlTests(PostgresFixture postgres)
     private Task<EchoWorld> StartAsync(ConversationOptions policy) => EchoWorld.StartAsync(postgres, register: p =>
         p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
             .Conversations<Comment>(1, TimeSpan.FromMinutes(1), policy).LeaveAfter(TimeSpan.Zero));
+
+    [Fact]
+    public async Task Removing_the_last_conversation_registration_does_not_stop_expiry()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, without: [typeof(RetentionRunner)]);
+        await world.ExecuteAsync("""
+            INSERT INTO portaqor.conversation_control (environment, site, scope, scope_key, id, recipients, observe, authors,
+                remember, retention, ended_at, forget_at)
+            VALUES ('main','customers','retired','a',gen_random_uuid(),'{}',false,false,'1 minute','1 minute',now() - interval '2 minutes',now() - interval '1 minute');
+            INSERT INTO portaqor.conversation_change (environment, site, scope, scope_key, id, kind, expires_at)
+            VALUES ('main','customers','retired','a',gen_random_uuid(),'Ended',now() - interval '1 minute')
+            """);
+        foreach (var task in world.First.Services.GetServices<IRetentionTask>().Where(task => task is ConversationSweep or ConversationChanges))
+            await task.RunBatchAsync(Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT (SELECT count(*) FROM portaqor.conversation_control) + (SELECT count(*) FROM portaqor.conversation_change)"));
+    }
+
+    [Fact]
+    public async Task A_worker_delivers_changes_only_for_the_environment_and_site_it_serves()
+    {
+        var seen = new List<ConversationAddress>();
+        await using var world = await EchoWorld.StartAsync(postgres, oneSite: true, without: [typeof(RetentionRunner)], register: p =>
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Comment>(1, TimeSpan.FromMinutes(1),
+                new ConversationOptions { OnChange = (_, change, _) => { seen.Add(change.Address); return Task.CompletedTask; } }));
+        await world.ExecuteAsync("""
+            INSERT INTO portaqor.conversation_change (environment, site, scope, scope_key, id, kind, expires_at)
+            SELECT env, site, 'order', 'a', gen_random_uuid(), 'Ended', now() + interval '1 hour'
+              FROM (VALUES ('other', 'customers'), ('main', 'partners'), ('main', 'customers')) AS targets(env, site)
+            """);
+        await world.First.Services.GetServices<IRetentionTask>().OfType<ConversationChanges>().Single().RunBatchAsync(Token);
+        Assert.Equal(new ConversationAddress("main", "customers", "order", "a"), Assert.Single(seen));
+        Assert.Equal(2L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_change"));
+    }
+
+    [Fact]
+    public async Task Delivery_rechecks_the_policy_for_each_key_before_invoking_its_handler()
+    {
+        var seen = new List<string>();
+        var valid = new ConversationOptions { OnChange = (_, change, _) => { seen.Add(change.Address.Key); return Task.CompletedTask; } };
+        await using var world = await EchoWorld.StartAsync(postgres, oneSite: true, without: [typeof(RetentionRunner)], register: p =>
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Comment>(1, TimeSpan.FromMinutes(1),
+                address => address.Key switch
+                {
+                    "disabled" => null,
+                    "oversize" => valid with { KeepAtMost = 2 },
+                    "impossible" => valid with { Audience = ConversationAudience.PrivateOnly, MaxViewers = 1 },
+                    _ => valid,
+                }));
+        await world.ExecuteAsync("""
+            INSERT INTO portaqor.conversation_change (environment, site, scope, scope_key, id, kind, expires_at)
+            SELECT 'main', site, 'order', room, gen_random_uuid(), 'Ended', now() + interval '1 hour'
+              FROM (VALUES ('customers','disabled'), ('customers','oversize'), ('customers','impossible'),
+                           ('customers','enabled'), ('partners','elsewhere')) AS targets(site, room)
+            """);
+        await world.First.Services.GetServices<IRetentionTask>().OfType<ConversationChanges>().Single().RunBatchAsync(Token);
+        Assert.Equal("enabled", Assert.Single(seen));
+        Assert.Equal("elsewhere", await world.ScalarAsync("SELECT string_agg(scope_key, ',') FROM portaqor.conversation_change"));
+    }
+
+    [Fact]
+    public async Task A_contradictory_selector_denies_page_and_server_actions_even_with_an_open_room()
+    {
+        var valid = new ConversationOptions { ResolveAuthors = true, ResolveParticipants = true, AllowServerEnd = true };
+        var policy = valid;
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Comment>(1, TimeSpan.FromMinutes(1), _ => policy));
+        var ada = Guid.NewGuid();
+        await using var page = await world.OpenAsync(ada, Order);
+        await page.UntilAsync("ready");
+        using var client = world.Client(ada);
+        var id = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+        await RequestAsync(client, "send", id: id);
+        var control = world.System().Live.Conversations;
+        var everyone = valid with { Audience = ConversationAudience.EveryoneOnly };
+        foreach (var invalid in new[]
+        {
+            valid with { Audience = ConversationAudience.PrivateOnly, MaxViewers = 1 },
+            everyone with { RequireAllRecipients = true },
+            everyone with { Invitation = ConversationInvitation.JoinOnFirstUse },
+            valid with { MaxViewers = 1, RequireAllRecipients = true },
+            valid with { MinParticipants = 3, MaxPrivateParticipants = 2, Invitation = ConversationInvitation.JoinOnFirstUse },
+        })
+        {
+            policy = invalid;
+            await RequestAsync(client, expected: 403);
+            await RequestAsync(client, "send", id: id, expected: 403);
+            Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => control.AuthorsAsync("order", "a", id, Token))).Code);
+            Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => control.ParticipantsAsync("order", "a", id, Token))).Code);
+            Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => control.EndAsync("order", "a", id, Token))).Code);
+        }
+        policy = valid;
+        Assert.Equal(id, (await RequestAsync(client)).GetProperty("id").GetGuid());
+        Assert.Single(await control.AuthorsAsync("order", "a", id, Token));
+    }
 
     [Fact]
     public async Task Only_the_ender_can_reopen_a_private_group_even_on_another_host()
@@ -86,6 +181,42 @@ public sealed class ConversationControlTests(PostgresFixture postgres)
         await control.EndAsync("order", new ScopeKey("a"), null, Token);
         await Eventually.TrueAsync(() => Task.FromResult(changes.Count(c => c.Kind == ConversationChangeKind.Server) == 2),
             TimeSpan.FromSeconds(15), "server end");
+    }
+
+    [Fact]
+    public async Task Switching_identity_or_observation_policies_does_not_reuse_an_active_room()
+    {
+        var plain = new ConversationOptions();
+        var current = plain;
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+            p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
+                .Conversations<Comment>(3, TimeSpan.FromMinutes(1), _ => current));
+        var ada = Guid.NewGuid();
+        await using var page = await world.OpenAsync(ada, Order);
+        await page.UntilAsync("ready");
+        using var client = world.Client(ada);
+        var original = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+        await RequestAsync(client, "send", id: original);
+        var rooms = new HashSet<Guid> { original };
+        foreach (var policy in new[]
+        {
+            plain with { ResolveParticipants = true },
+            plain with { ResolveAuthors = true },
+            plain with { OnChange = (_, _, _) => Task.CompletedTask },
+        })
+        {
+            current = policy;
+            Assert.Equal(JsonValueKind.Null, (await RequestAsync(client)).GetProperty("id").ValueKind);
+            await RequestAsync(client, "send", id: original, expected: 409);
+            var id = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+            Assert.True(rooms.Add(id));
+            await RequestAsync(client, "send", id: id);
+            current = plain;
+            await RequestAsync(client, "send", id: id, expected: 409);
+            Assert.Equal(original, (await RequestAsync(client)).GetProperty("id").GetGuid());
+        }
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_participant"));
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_author"));
     }
 
     [Fact]
