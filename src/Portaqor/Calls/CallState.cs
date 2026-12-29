@@ -59,18 +59,19 @@ internal sealed class CallState
     private readonly AsyncLocal<UnitOfWork?> _current = new();
     private readonly List<string> _auditNotes = [];
     private int _auditNotesLeftOut;
-    private readonly Lazy<IJobs> _jobs;
-    private readonly Lazy<ILive> _live;
-    private readonly Lazy<ISharedState> _state;
-    private readonly Lazy<IAccessCache> _access;
-    private readonly Lazy<IContacts> _contacts;
-    private readonly Lazy<IWebhooks> _webhooks;
-    private readonly Lazy<IRecord> _record;
-    private readonly Lazy<IRecordList> _list;
-    private readonly Lazy<INewRecords> _newRecords;
-    private readonly Lazy<IReadOnlyList<SiteInfo>> _siteInfos;
+    private Lazy<ConcurrentQueue<object>>? _answers;
+    private Lazy<IJobs>? _jobs;
+    private Lazy<ILive>? _live;
+    private Lazy<ISharedState>? _state;
+    private Lazy<IAccessCache>? _access;
+    private Lazy<IContacts>? _contacts;
+    private Lazy<IWebhooks>? _webhooks;
+    private Lazy<IRecord>? _record;
+    private Lazy<IRecordList>? _list;
+    private Lazy<INewRecords>? _newRecords;
+    private Lazy<IReadOnlyList<SiteInfo>>? _siteInfos;
     private volatile Decision? _decision;
-    private readonly Lazy<LogScope> _logScope;
+    private Lazy<LogScope>? _logScope;
 
     internal CallState(CallFactory factory, CallStart start)
         : this(factory, start, start.Timings ?? new CallTimings(factory.Time), new CallEffects(start.ReadOnly)) { }
@@ -81,21 +82,18 @@ internal sealed class CallState
         Start = start;
         Timings = timings;
         Effects = effects;
-        _jobs = new(() => factory.Jobs.Create(this));
-        _live = new(() => factory.Live.CreateLive(this));
-        _state = new(() => factory.Live.CreateState(this));
-        _access = new(() => factory.Access.Create(this));
-        _contacts = new(() => factory.Access.CreateContacts(this));
-        _webhooks = new(() => factory.Outbound.CreateWebhooks(this));
-        _record = new(() =>
-        {
-            var row = Row ?? throw Missing("record");
-            return SharesRecordCheck ? new SharedCheckRecord(row) : factory.Dataverse.CreateRecord(this, row);
-        });
-        _list = new(() => factory.Dataverse.CreateList(this));
-        _newRecords = new(() => factory.Dataverse.CreateNewRecords(this));
-        _siteInfos = new(() => [.. Sites.Select(site => site.Info)]);
-        _logScope = new(() => new LogScope(this));
+    }
+
+    // Authorization creates a separate context on each check. Most checks use none of the handler
+    // services. Publish the lazy holder before invoking its factory so parallel callers see the
+    // same instance or exception, even on their first access.
+    private T Service<T>(ref Lazy<T>? slot, Func<CallState, T> create) =>
+        (Volatile.Read(ref slot) ?? Install(ref slot, create)).Value;
+
+    private Lazy<T> Install<T>(ref Lazy<T>? slot, Func<CallState, T> create)
+    {
+        var candidate = new Lazy<T>(() => create(this));
+        return Interlocked.CompareExchange(ref slot, candidate, null) ?? candidate;
     }
 
     /// <summary>The sender left the service waiting for the body, or broke it off.</summary>
@@ -140,7 +138,7 @@ internal sealed class CallState
     public Guid? LockId { get; set; }
 
     /// <summary>What a job got from its waits. With <see cref="Input"/>, all that people entered for this call.</summary>
-    public ConcurrentQueue<object> Answers { get; } = new();
+    public ConcurrentQueue<object> Answers => Service(ref _answers, static _ => new ConcurrentQueue<object>());
 
     /// <summary><see cref="Input"/> and <see cref="Answers"/>. Empty when nothing could be bound.</summary>
     public object[] Entered => Input is { } input ? [input, .. Answers] : [.. Answers];
@@ -209,27 +207,31 @@ internal sealed class CallState
     /// <summary>Null after a job has released its file.</summary>
     public void SetFile(IncomingFile? file) => File = file!;
 
-    public IReadOnlyList<SiteInfo> SiteInfos => _siteInfos.Value;
+    public IReadOnlyList<SiteInfo> SiteInfos => Service(ref _siteInfos, static call => [.. call.Sites.Select(site => site.Info)]);
 
     public ILogger Logger => _factory.HandlerLogger;
 
-    public IJobs Jobs => _jobs.Value;
+    public IJobs Jobs => Service(ref _jobs, static call => call._factory.Jobs.Create(call));
 
-    public ILive Live => _live.Value;
+    public ILive Live => Service(ref _live, static call => call._factory.Live.CreateLive(call));
 
-    public ISharedState State => _state.Value;
+    public ISharedState State => Service(ref _state, static call => call._factory.Live.CreateState(call));
 
-    public IAccessCache Access => _access.Value;
+    public IAccessCache Access => Service(ref _access, static call => call._factory.Access.Create(call));
 
-    public IContacts Contacts => _contacts.Value;
+    public IContacts Contacts => Service(ref _contacts, static call => call._factory.Access.CreateContacts(call));
 
-    public IWebhooks Webhooks => _webhooks.Value;
+    public IWebhooks Webhooks => Service(ref _webhooks, static call => call._factory.Outbound.CreateWebhooks(call));
 
-    public IRecord Record => _record.Value;
+    public IRecord Record => Service(ref _record, static call =>
+    {
+        var row = call.Row ?? throw call.Missing("record");
+        return call.SharesRecordCheck ? new SharedCheckRecord(row) : call._factory.Dataverse.CreateRecord(call, row);
+    });
 
-    public IRecordList List => _list.Value;
+    public IRecordList List => Service(ref _list, static call => call._factory.Dataverse.CreateList(call));
 
-    public INewRecords NewRecords => _newRecords.Value;
+    public INewRecords NewRecords => Service(ref _newRecords, static call => call._factory.Dataverse.CreateNewRecords(call));
 
     /// <summary>What the handler added to the audit entry. A last line says how many notes were too many.</summary>
     public IReadOnlyList<string> AuditNotes
@@ -384,7 +386,7 @@ internal sealed class CallState
         : _factory.Create(Start with { Site = site, Sites = null, Timings = Timings, ReadOnly = true, Run = null });
 
     /// <summary>For the journal: also keeps what is logged during a request.</summary>
-    public LogScope LogScope => _logScope.Value;
+    public LogScope LogScope => Service(ref _logScope, static call => new LogScope(call));
 
     /// <summary>
     /// Adds environment, site, originator and reference to every log entry until it is disposed. The contact is an ID, never a name.

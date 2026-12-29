@@ -45,8 +45,8 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Acc
     public Task<IReadOnlyDictionary<Question, TopicAnswer>> RecheckAsync(
         CallState call, LiveStreams streams, Receiver receiver, TimeSpan limit, CancellationToken cancellationToken)
     {
-        var retained = facts.Changes is null ? null : new Dictionary<Question, long>();
-        return AskAsync(call, streams.QuestionsOf(receiver, retained), limit, cancellationToken, retained: retained);
+        var answers = new Dictionary<Question, TopicAnswer>();
+        return CheckAsync(call, streams.QuestionsOf(receiver, answers), limit, false, answers, cancellationToken);
     }
 
     /// <summary>False for a contact that was deactivated, whatever it follows.</summary>
@@ -64,34 +64,63 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Acc
     /// <param name="limit">For all of them together.</param>
     /// <param name="cancellationToken">Nobody needs the answer any more.</param>
     /// <param name="withReasons">Also say why a scope is refused.</param>
-    /// <param name="retained">Grants of open subscriptions that have their own check scheduled later.</param>
-    public async Task<IReadOnlyDictionary<Question, TopicAnswer>> AskAsync(
-        CallState call, IReadOnlyCollection<Question> questions, TimeSpan limit, CancellationToken cancellationToken, bool withReasons = false, IReadOnlyDictionary<Question, long>? retained = null)
+    public Task<IReadOnlyDictionary<Question, TopicAnswer>> AskAsync(
+        CallState call, IReadOnlyCollection<Question> questions, TimeSpan limit, CancellationToken cancellationToken, bool withReasons = false) =>
+        CheckAsync(call, questions, limit, withReasons, new Dictionary<Question, TopicAnswer>(questions.Count), cancellationToken);
+
+    private async Task<IReadOnlyDictionary<Question, TopicAnswer>> CheckAsync(
+        CallState call, IReadOnlyCollection<Question> questions, TimeSpan limit, bool withReasons,
+        Dictionary<Question, TopicAnswer> answers, CancellationToken cancellationToken)
     {
         using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         end.CancelAfter(limit);
-        List<Question> jobIds = [.. questions.Where(question => question.Job != Guid.Empty)];
-        List<Question> scopes = [.. questions.Where(question => question.Scope is not null)];
-        List<Question> contact = [.. questions.Where(question => question == Question.AboutContact)];
-        var answers = await Task.WhenAll(
-            AskAsync(jobIds, token => AskJobsAsync(call, jobIds, token), end.Token),
-            AskAsync(scopes, token => AskScopesAsync(call, scopes, withReasons, retained, token), end.Token),
-            AskAsync(contact, token => AskContactAsync(call, scopes, token), end.Token));
+        var due = new Checks(_maxAge);
+        foreach (var question in questions) due.Add(question, answers);
+
+        // Start all independent checks before waiting. Only this method writes answers, even when a rule times out.
+        var jobsTask = due.Jobs.Count == 0 ? null : AskAsync(due.Jobs, token => AskJobsAsync(call, due.Jobs, token), end.Token);
+        var scopesTask = due.Scopes.Count == 0 ? null : AskAsync(due.Scopes, token => AskScopesAsync(call, due.Scopes, withReasons, token), end.Token);
+        if (due.Contact) answers[Question.AboutContact] = await AskContactAsync(call, due.ContactAge, end.Token);
+        if (jobsTask is not null) Add(answers, await jobsTask);
+        if (scopesTask is not null) Add(answers, await scopesTask);
         cancellationToken.ThrowIfCancellationRequested();
-        var all = answers.SelectMany(part => part).ToDictionary();
         // The rule of a job is asked in addition to the one of the scope.
-        foreach (var question in scopes)
+        foreach (var question in due.Scopes)
         {
-            if (question.Scope!.Shown is { } shown && all[Question.AboutScope(shown.Scope, question.Key)] is { Answer: not ScopeAnswer.Allowed } answer) all[question] = answer;
+            if (question.Scope!.Shown is { } shown && answers[Question.AboutScope(shown.Scope, question.Key)] is { Answer: not ScopeAnswer.Allowed } answer) answers[question] = answer;
         }
 
-        return all;
+        return answers;
+
+        static void Add(Dictionary<Question, TopicAnswer> all, IEnumerable<KeyValuePair<Question, TopicAnswer>> results)
+        {
+            foreach (var (question, answer) in results) all[question] = answer;
+        }
+    }
+
+    private sealed class Checks(TimeSpan age)
+    {
+        public List<Question> Jobs { get; } = [];
+        public List<Question> Scopes { get; } = [];
+        public bool Contact { get; private set; }
+        public TimeSpan ContactAge { get; private set; } = age;
+
+        public void Add(Question question, Dictionary<Question, TopicAnswer> answers)
+        {
+            if (question.Job != Guid.Empty) Jobs.Add(question);
+            else if (question.Scope is { } scope)
+            {
+                // Even a scope whose rule is not due yet can require fresher contact and role information.
+                if (scope.MaxDecisionAge is { } own && own < ContactAge) ContactAge = own;
+                if (!answers.TryGetValue(question, out var saved) || saved.RecheckAt is null) Scopes.Add(question);
+            }
+            else Contact = true;
+        }
     }
 
     private async Task<IEnumerable<KeyValuePair<Question, TopicAnswer>>> AskAsync(
         List<Question> questions, Func<CancellationToken, Task<IEnumerable<TopicAnswer>>> ask, CancellationToken cancellationToken)
     {
-        if (questions.Count == 0) return [];
         try
         {
             // With WaitAsync, because a rule of the consumer can ignore its token.
@@ -99,9 +128,15 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Acc
         }
         catch (Exception exception)
         {
-            if (exception is not (OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })) EchoLog.CheckFailed(logger, redactor.Describe(exception));
-            return questions.Select(question => KeyValuePair.Create(question, new TopicAnswer(ScopeAnswer.Unknown, null, Reason: exception is PortaqorException ? exception.Message : "The rules did not answer in time.")));
+            var answer = Unknown(exception);
+            return questions.Select(question => KeyValuePair.Create(question, answer));
         }
+    }
+
+    private TopicAnswer Unknown(Exception exception)
+    {
+        if (exception is not (OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })) EchoLog.CheckFailed(logger, redactor.Describe(exception));
+        return new TopicAnswer(ScopeAnswer.Unknown, null, Reason: exception is PortaqorException ? exception.Message : "The rules did not answer in time.");
     }
 
     private async Task<IEnumerable<TopicAnswer>> AskJobsAsync(CallState call, List<Question> questions, CancellationToken cancellationToken)
@@ -113,12 +148,11 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Acc
             : new TopicAnswer(ScopeAnswer.Refused, null, Reason: "The job is gone, or its rule does not let this caller watch it."));
     }
 
-    private async Task<IEnumerable<TopicAnswer>> AskScopesAsync(CallState call, List<Question> questions, bool withReasons,
-        IReadOnlyDictionary<Question, long>? retained, CancellationToken cancellationToken)
+    private async Task<IEnumerable<TopicAnswer>> AskScopesAsync(CallState call, List<Question> questions, bool withReasons, CancellationToken cancellationToken)
     {
         var version = facts.Changes?.Version ?? 0;
         var results = new TopicAnswer[questions.Count];
-        if (questions.Count == 1 && (retained is null || !retained.ContainsKey(questions[0])))
+        if (questions.Count == 1)
         {
             var question = questions[0];
             var reasons = withReasons ? new string?[1] : null;
@@ -127,8 +161,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Acc
             return results;
         }
 
-        var due = DueScopes(call.Site, questions, retained, results);
-        foreach (var group in due.GroupBy(i => Age(questions[i].Scope!)))
+        foreach (var group in Enumerable.Range(0, questions.Count).GroupBy(i => Age(questions[i].Scope!)))
         {
             var indexes = group.ToArray();
             var reasons = withReasons ? new string?[indexes.Length] : null;
@@ -143,36 +176,25 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Acc
         return results;
     }
 
-    private static List<int> DueScopes(SiteRuntime site, List<Question> questions, IReadOnlyDictionary<Question, long>? retained, TopicAnswer[] results)
-    {
-        var due = new List<int>(questions.Count);
-        for (var i = 0; i < questions.Count; i++)
-        {
-            var question = questions[i];
-            if (retained is null || !retained.TryGetValue(question, out var next)) due.Add(i);
-            else results[i] = new TopicAnswer(ScopeAnswer.Allowed, AddressOf(site, question), PresenceOf(site, question), RecheckAt: next);
-        }
-
-        return due;
-    }
-
     private TimeSpan Age(ScopeDefinition scope)
     {
         var age = scope.MaxDecisionAge is { } own && (scope.Shown is null || own < _maxAge) ? own : _maxAge;
         return settings.Live.MaxDecisionAge is { } limit && limit < age ? limit : age;
     }
 
-    private async Task<IEnumerable<TopicAnswer>> AskContactAsync(CallState call, List<Question> scopes, CancellationToken cancellationToken)
+    private async Task<TopicAnswer> AskContactAsync(CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
     {
-        // Even a scope whose rule is not due yet can require fresher contact and role information.
-        var maxAge = _maxAge;
-        foreach (var question in scopes)
-            if (question.Scope!.MaxDecisionAge is { } own && own < maxAge) maxAge = own;
-
-        var decision = await access.DecideAsync(new AccessRequest { Call = call, Rules = SignedIn, MaxAge = maxAge }, cancellationToken);
-        return [new TopicAnswer(decision.IsAllowed ? ScopeAnswer.Allowed : ScopeAnswer.Refused, Topics.Contact(call.Site, call.Originator.ContactId!.Value),
-            _broadcasts ? Topics.Broadcast(call.Site) : null, _audiences ? Topics.Audience(call.Site) : null,
-            decision.IsAllowed && (_audiences || _audienceScopes.Count > 0) ? [.. decision.Authorization.Roles] : null, decision.Reason)];
+        try
+        {
+            var decision = await access.DecideAsync(new AccessRequest { Call = call, Rules = SignedIn, MaxAge = maxAge }, cancellationToken).WaitAsync(cancellationToken);
+            return new TopicAnswer(decision.IsAllowed ? ScopeAnswer.Allowed : ScopeAnswer.Refused, Topics.Contact(call.Site, call.Originator.ContactId!.Value),
+                _broadcasts ? Topics.Broadcast(call.Site) : null, _audiences ? Topics.Audience(call.Site) : null,
+                decision.IsAllowed && (_audiences || _audienceScopes.Count > 0) ? [.. decision.Authorization.Roles] : null, decision.Reason);
+        }
+        catch (Exception exception)
+        {
+            return Unknown(exception);
+        }
     }
 
     private static string? PresenceOf(SiteRuntime site, Question question) =>
