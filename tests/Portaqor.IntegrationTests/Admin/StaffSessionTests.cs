@@ -1,6 +1,11 @@
+using System.Diagnostics;
 using System.Net;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Portaqor.Admin;
 using Portaqor.Configuration;
+using Portaqor.Storage;
 using Portaqor.Tether;
 using Portaqor.TestKit;
 
@@ -9,6 +14,43 @@ namespace Portaqor.IntegrationTests.Admin;
 public sealed class StaffSessionTests(PostgresFixture postgres)
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData("00:05:00", 1)]
+    [InlineData("00:00:00", 2)]
+    public async Task Looking_again_does_not_spend_a_database_trip_on_an_unchanged_last_seen_time(string roleCache, int trips)
+    {
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?> { ["Portaqor:Admin:RoleCache"] = roleCache });
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var services = site.Product.Services;
+        var database = new CountOpens(services.GetRequiredService<IDatabase>());
+        var sessions = new StaffSessions(database, services.GetRequiredService<StaffRoles>(), services.GetRequiredService<PortaqorSettings>());
+        var http = new DefaultHttpContext();
+        http.Request.Headers.Cookie = $"{StaffSessions.Cookie}={browser.Session}";
+
+        const int visits = 16;
+        var watch = Stopwatch.StartNew();
+        for (var i = 0; i < visits; i++) Assert.NotNull(await sessions.FindAsync(http, StaffUse.Look, Token));
+        TestContext.Current.TestOutputHelper?.WriteLine($"{visits} visits, {database.Count} database trips in {watch.ElapsedMilliseconds} ms.");
+        Assert.Equal(visits * trips, database.Count);
+    }
+
+    private sealed class CountOpens(IDatabase database) : IDatabase
+    {
+        public int Count { get; private set; }
+
+        public NpgsqlDataSource Source => database.Source;
+
+        public NpgsqlDataSource Unprepared => database.Unprepared;
+
+        public bool IsAvailable => database.IsAvailable;
+
+        public ValueTask<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
+        {
+            Count++;
+            return database.OpenAsync(cancellationToken);
+        }
+    }
 
     [Fact]
     public async Task A_shorter_lifetime_applies_to_existing_sessions_and_offline_access_can_be_refused()
