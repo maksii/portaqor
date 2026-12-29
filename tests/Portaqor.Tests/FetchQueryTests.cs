@@ -137,6 +137,10 @@ public sealed class FetchQueryTests
     [InlineData("<link-entity name='u' from='a' to='b' intersect='TRUE'/>")]
     [InlineData("<link-entity name='u' from='a' to='b' intersect='1'/>")]
     [InlineData("<link-entity name='u' from='a' to='b' intersect=''/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' visible='maybe'/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' visible='0'/>")]
+    [InlineData("<link-entity name='u' from='a' to='b' visible='false'><attribute name='c'/></link-entity>")]
+    [InlineData("<filter visible='false'><condition attribute='a' operator='null'/></filter>")]
     [InlineData("<link-entity name='u' from='a' to='b' intersect='true'><attribute name='c'/></link-entity>")]
     [InlineData("<filter><link-entity name='u' from='a' to='b' link-type='any' intersect='maybe'/></filter>")]
     [InlineData("<filter intersect='true'><condition attribute='a' operator='null'/></filter>")]
@@ -147,13 +151,16 @@ public sealed class FetchQueryTests
     [InlineData("<link-entity name='u' from='a' to='b' alias='a123456789012345678901234567890b'/>")]
     public void Joins_and_aliases_are_checked(string content) => Refused($"<fetch><entity name='t'>{content}</entity></fetch>");
 
-    /// <summary>Tools of Dataverse write it on the table of a many-to-many relationship. It says nothing about the rows.</summary>
+    /// <summary>Tools of Dataverse write them on the table of a many-to-many relationship. They say nothing about the rows.</summary>
     [Theory]
-    [InlineData("true")]
-    [InlineData("false")]
-    public void The_mark_of_a_link_table_changes_nothing(string value)
+    [InlineData("intersect='true'")]
+    [InlineData("intersect='false'")]
+    [InlineData("visible='true'")]
+    [InlineData("visible='false'")]
+    [InlineData("visible='false' intersect='true'")]
+    public void The_marks_of_a_link_table_change_nothing(string marks)
     {
-        Assert.Equal(Written(""), Written($" intersect='{value}'"));
+        Assert.Equal(Written(""), Written($" {marks}"));
 
         static string Written(string mark)
         {

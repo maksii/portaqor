@@ -185,6 +185,18 @@ public sealed partial class WorkflowTests
         Assert.Matches("^[0-9a-f]{64}$", release.GetProperty("clientSha256").GetString());
     }
 
+    /// <summary>With "set -u" the Bash 3.2 of macOS stops at an empty array, and without axe-core this one is empty. The build server has a newer Bash.</summary>
+    [Fact]
+    public void The_check_of_the_website_runs_without_axe_in_the_Bash_of_macOS()
+    {
+        var script = File.ReadAllText(Repository.PathOf("eng", "check.sh")).ReplaceLineEndings("\n");
+        var start = script.IndexOf("\nsite_browser() {", StringComparison.Ordinal);
+        var function = script[start..script.IndexOf("\n}\n", start, StringComparison.Ordinal)];
+
+        Assert.Contains("args=()", function, StringComparison.Ordinal);
+        Assert.DoesNotContain("${args[@]}", function.Replace("${args[@]+\"${args[@]}\"}", "", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
     /// <summary>The build server runs check.sh in groups: together they are the whole of it.</summary>
     [Fact]
     public void Every_step_of_the_check_is_in_a_group_of_the_build_server()

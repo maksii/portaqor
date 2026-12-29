@@ -43,10 +43,11 @@ site_browser() {
     echo "Set PORTAQOR_TESTS_AXE for the release accessibility checks."
     return 1
   fi
+  # The Bash of macOS counts an empty array as an unset variable.
   docker run --rm --init --network none --shm-size=1g -w /project \
     -v "$PWD/site:/project/site:ro" -v "$PWD/tests/browser:/project/tests/browser:ro" \
     -v "$PWD/src/client:/project/src/client:ro" -v "$PWD/artifacts/site:/project/artifacts/site:ro" \
-    "${args[@]}" "mcr.microsoft.com/playwright:v$version-noble" node site/browser.mjs
+    ${args[@]+"${args[@]}"} "mcr.microsoft.com/playwright:v$version-noble" node site/browser.mjs
 }
 prepare() { (cd src/client && npm ci --ignore-scripts --prefer-offline && npm run build &&
   node scripts/cdn.mjs --check && npm run pack:check); }
