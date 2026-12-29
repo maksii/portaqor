@@ -85,18 +85,25 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         return id;
     }
 
-    /// <summary>Type, version, failures, reference, context, input and row of the job that a schedule starts.</summary>
+    /// <summary>Type, version, failures, reference, context, input, row and key of the job that a schedule starts.</summary>
     public IEnumerable<Npgsql.NpgsqlParameter> JobOf(ScheduleDefinition schedule, ScheduleRun run)
     {
         // A job checks at each attempt that its row is still the one of its input, so the row is stored here as well.
-        var record = schedule.Input is { } input && registrations.Jobs.TryGetValue(schedule.JobType, out var job) && job.RecordId is { } id
-            ? new RowReference(job.Data.Table!, id(job.Input.ReadLenient(input, services)))
-            : (RowReference?)null;
+        RowReference? record = null;
+        byte[]? key = null;
+        if (schedule.Input is { } json && registrations.Jobs.TryGetValue(schedule.JobType, out var job) && (job.RecordId is not null || job.SingleKey is not null))
+        {
+            var input = job.Input.ReadLenient(json, services);
+            if (job.RecordId is { } id) record = new RowReference(job.Data.Table!, id(input));
+            key = job.SingleKeyOf(input);
+        }
+
         var context = StoredContext.Empty with { Schedule = run, Sites = [.. schedule.Sites.Select(site => site.Name)] };
         return
         [
             DbValue.Of(schedule.JobType), DbValue.Of(schedule.JobVersion), DbValue.Of(schedule.MaxFailures), DbValue.Of(Reference.New()),
             DbValue.Json(context.Write()), DbValue.Json(schedule.Input), DbValue.Of(record?.Table), DbValue.Of(record?.Id),
+            DbValue.Bytes(key),
         ];
     }
 }

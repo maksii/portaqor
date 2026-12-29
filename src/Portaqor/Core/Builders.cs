@@ -432,6 +432,27 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     }
 
     /// <summary>
+    /// Only one unfinished job for each key, for one site and over all instances: <c>.OneAtATime(input => input.OrderId)</c>. A further start gets the
+    /// job that exists when its caller may watch it, else <see cref="ErrorCode.Conflict"/> without its ID. A new one can start when it has ended.
+    /// </summary>
+    /// <param name="key">
+    /// At most 200 characters, compared exactly. Null or empty does not limit this start. Only a hash of it is stored. It must depend on the input alone.
+    /// </param>
+    public JobBuilder<TContext, TInput, TResult> OneAtATime(Func<TInput, string?> key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        Draft.Once(nameof(OneAtATime)).SingleKey = input => key((TInput)input);
+        return this;
+    }
+
+    /// <inheritdoc cref="OneAtATime(Func{TInput,string})"/>
+    public JobBuilder<TContext, TInput, TResult> OneAtATime(Func<TInput, Guid> key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return OneAtATime(input => key(input).ToString("D"));
+    }
+
+    /// <summary>
     /// Converts the stored input of an older version to the current one, for jobs accepted before an upgrade. Results of saved
     /// steps are not converted: give a step a new name when its result changes.
     /// </summary>

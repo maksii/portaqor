@@ -56,30 +56,55 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 
 [Add the staff page to your host](installation.md#12-the-staff-page), then open `/admin` and sign in with
 Entra ID. Both `Portaqor Viewer` and `Portaqor Admin` can inspect jobs and the dashboard. Only a
-confirmed `Portaqor Admin` can make changes.
+confirmed `Portaqor Admin` can make changes. Portaqor asks Dataverse for the role before every change, and at least
+every five minutes while pages are opened. If Dataverse is down, staff can still look for up to an hour.
 
 | Page | What it shows and does |
 | --- | --- |
 | [Overview](#read-the-dashboard) | Service health, traffic, queue delays and recommended checks |
-| [Jobs](#follow-a-job) | Filter by job ID, state, type, contact or reference |
+| [Jobs](#follow-a-job) | Filter by state, type, time, site, contact, record, reference or job ID |
 | Schedules | Next and last runs. An Admin can run one now |
-| Problems, Find a reference | Denied and failed calls, and everything with one reference |
-| Audit | Who did what |
-| Incoming events, Webhooks | What arrived and was sent. An Admin can resume a receiver or send again |
-| Temporary data | Temporary files and events for pages |
+| Problems, Find a reference | Denied and failed calls, open pages that lost a live scope, and everything with one reference |
+| Audit | Who did what. Filter by staff member, operation, record or time |
+| Incoming events, Webhooks | What arrived and was sent. An Admin can pause or resume a receiver or send again |
+| Temporary data | Temporary files, events for pages, and how many viewers and shared entries each live scope has |
 | Detailed logging | Switch it on and off |
+| Staff sessions | Who is signed in. An Admin can end the sessions of a person |
 
 After startup, check **Notices** on **Overview** for each instance. If work is paused, follow the
 [recovery steps](backup-and-restore.md#after-a-restore) before releasing any group of jobs.
+
+### Sessions, reasons and the audit
+
+A session ends one hour after the last action and eight hours after sign-in. The refresh of an open overview is no
+action. Change the hour with [`IdleTimeout`](../contracts.md#staff-page). To remove somebody at once, take the role
+away in Dataverse and then end the sessions of this person.
+
+Every change asks for an optional reason. Set [`RequireReason`](../contracts.md#staff-page) to make it required. The
+audit holds the reason, sign-ins, sign-outs, refused sign-ins of known accounts, exports, and refused or failed
+changes. It does not record which pages somebody opened.
+
+The start of a job is an audit entry of its own that reads **Start accepted**. How the job ended is a later entry.
+
+### Export a list
+
+An Admin can export **Audit** and **Problems** as CSV or JSON with the current filters. A file has at most the newest
+10,000 rows and says when older ones match. Texts that a spreadsheet would run as a formula start with an apostrophe.
+The file can hold personal data, so [store and delete it](personal-data.md) by your rules. For regular reads by another
+tool, use the [staff data](../contracts.md#staff-data).
 
 ### Read the dashboard
 
 On **Overview**, filter by environment or site. Follow the links under **What to check** to investigate
 without changing anything.
 
-- **Action needed** flags a failed dependency check, an unsupported job version or a paused webhook receiver.
-- **Needs review** covers notices, paused work and warnings. If ready jobs are waiting and all slots are
-  busy, check [Dataverse limits](../performance.md#size-your-deployment) before adding workers.
+- **Action needed** flags a failed dependency check, a named service whose last call failed in the last five minutes,
+  an unsupported job version or a paused webhook receiver.
+- **Needs review** covers notices, paused work and warnings, such as an instance that ended without a clean stop in the
+  last hour or a running job whose worker is gone. Notices about table permissions that no registration uses are in a closed list
+  and do not count.
+
+If ready jobs are waiting and all slots are busy, check [Dataverse limits](../performance.md#size-your-deployment) before adding workers.
 
 For a 5xx in the last five minutes, select **Recent server errors** to open **Problems** and
 [trace the reference](#logs-and-the-reference-number).
@@ -93,18 +118,21 @@ while `worker-1` reports it unavailable.
 
 | Measure | What it counts |
 | --- | --- |
-| Active contacts | Each signed-in contact with an open stream on this instance counts once per site across tabs. **Live connections** counts every stream, including visitors. |
+| Active contacts | Each signed-in contact with an open stream counts once per site and instance across tabs. A contact with pages on two instances counts twice. **Live connections** counts every stream, including visitors. |
 | Activity flow | A request counts once on each branch where it spent time outside authorization. Highlights show traffic this minute. |
 | Request history | Completed portal calls include event polls, notification requests and 4xx or 5xx responses. Totals and averages exclude event streams, disconnects and refusals before sign-in. |
-| Job attempts | Completed attempts on this instance, including retries, incoming events and webhook deliveries. They count separately from requests. |
+| Job attempts | Completed attempts on all instances, including retries, incoming events and webhook deliveries. They count separately from requests. |
 | Jobs | Running, queued and waiting jobs across instances. Queue wait starts when an attempt is due. |
 | Refused requests | Refusals before sign-in and rejected incoming events across instances. The top 100 groups by site and reason cover the current UTC hour and the previous 23 hours. |
 
-Flow and history cover up to 30 minutes on the serving instance. The first and current minutes can be
-partial. Restarts clear the counts. A load balancer can switch instances between refreshes.
+Contacts, streams, requests and job attempts are totals of all instances. Each instance reports its counts every 15
+seconds and when it stops. **Instances** shows the share of each, with the version of your application and of Portaqor.
+Instances older than 1.1.2 report nothing, so totals are too low during that upgrade.
+
+Flow and history cover up to 30 minutes. The first and current minutes can be partial.
 Use [metrics and alerts](#metrics-and-alerts) for longer trends across instances.
 
-**Capacity** covers all sites. Streams are local. Worker slots, file slots and database size span the
+**Capacity** covers all sites. Streams show the fullest instance. Worker slots, file slots and database size span the
 deployment. Dependency checks cover all environments. Instances report about every 15 seconds and reuse
 dashboard queries and checks for up to five seconds.
 
@@ -140,6 +168,12 @@ focus a dashboard link or read **Minute breakdown**. Use **Pause updates** to fr
   Follow **Original job** or **Resubmitted as** between the two pages. Both job audits show the single
   resubmission entry, which shows the administrator's Entra object ID and links to the new job. It uses the original
   reference. You can find it by either reference while both jobs are retained.
+
+- **Release** lets one queued job run while the service is paused. Until then it reads **Held (paused)**, also after
+  **Retry**, **Resubmit**, **Run now** or **Send again**.
+
+Staff cannot answer a job that waits for input: the application decides who may answer. To release or discard groups of
+jobs, use the [host commands](../contracts.md#commands-and-health). To pause the whole service, set `Paused` and restart.
 
 On **Schedules**, **Run now** adds a run between scheduled times. Check the last job first. The
 confirmation expires if the schedule changes, another run starts or someone retries the last job.

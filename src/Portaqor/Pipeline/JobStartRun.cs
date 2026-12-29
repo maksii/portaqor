@@ -87,17 +87,32 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
         var entry = AuditEntry.For(Call) with { JobId = start.Id, IsStart = true };
         while (true)
         {
-            var answer = new StoredAnswer(StatusCodes.Status202Accepted, null, start.Id, FileHash: HasClaimed ? file?.Hash : null);
+            // Before the commit, so that a contact with the largest number of unfinished jobs still gets the one that exists.
+            var existing = await FindExistingAsync(start, cancellationToken);
+            if (existing is { MayWatch: false })
+            {
+                // A repeated call gets its first answer, whatever runs now.
+                if (!HasClaimed && await Services.Keys.ClaimAsync(Call, Key!, limit, null, cancellationToken) is { } first) return (first, false);
+                HasClaimed = true;
+                throw new PortaqorException(ErrorCode.Conflict, $"{job.Label} runs already for this key of OneAtATime, and the caller may not watch that job.");
+            }
+
+            var answer = new StoredAnswer(
+                existing is null ? StatusCodes.Status202Accepted : StatusCodes.Status200OK, null, existing?.Id ?? start.Id, FileHash: HasClaimed ? file?.Hash : null);
             var work = Services.Units.Begin();
             if (HasClaimed) Services.Keys.Finish(work, Key!, answer);
             else Services.Keys.ClaimAndFinish(work, Call, Key!, answer);
-            Services.Jobs.Add(work, start);
-            if (file is not null) Services.Files.Attach(work, file.Id, start.Id);
-            Services.Audit.AddComplete(work, entry, AuditOutcome.Succeeded, Call.AuditNotes);
+            if (existing is null)
+            {
+                Services.Jobs.Add(work, start);
+                if (file is not null) Services.Files.Attach(work, file.Id, start.Id);
+                Services.Audit.AddComplete(work, entry, AuditOutcome.Succeeded, Call.AuditNotes);
+            }
+
             try
             {
                 await Call.CommitAsync(work, cancellationToken);
-                return (answer, true);
+                return (answer, existing is null);
             }
             catch (KeyTakenException) when (!HasClaimed)
             {
@@ -105,6 +120,16 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
                 // The first call has given the key back in between, and now it belongs to this one.
                 HasClaimed = true;
             }
+            catch (PortaqorException exception) when (start.SingleKey is not null && exception.Code is ErrorCode.Conflict or ErrorCode.Limited)
+            {
+                // Another start was faster: the unique index refused this one, or the other job was the last one that the limit allows. With that job the
+                // loop decides again. Without it a limit is a limit.
+                if (!DatabaseErrors.IsSecondJob(exception) && await FindExistingAsync(start, cancellationToken) is null) throw;
+            }
         }
     }
+
+    private async Task<(Guid Id, bool MayWatch)?> FindExistingAsync(JobStart start, CancellationToken cancellationToken) => start.SingleKey is { } key
+        ? await Services.JobAccess.FindSingleAsync(Call, start.Type, key, job.MaxDecisionAge, cancellationToken)
+        : null;
 }

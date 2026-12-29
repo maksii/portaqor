@@ -32,12 +32,14 @@ export class Job<TResult = unknown> {
    * carefully as the result.
    */
   readonly key: string | undefined;
+  /** True when `startJob` started nothing, because this job was running already. */
+  readonly existing: boolean;
   readonly #client: Client;
   readonly #call: JobCall;
   #slot: string | undefined;
 
   /** @internal */
-  constructor(client: Client, call: JobCall, id: string, key: string | undefined) {
+  constructor(client: Client, call: JobCall, id: string, key: string | undefined, existing = false) {
     if (typeof id !== 'string' || !jobId.test(id)) {
       throw new PortaqorError('invalid', 'Invalid job ID.');
     }
@@ -48,6 +50,7 @@ export class Job<TResult = unknown> {
     this.#call = call;
     this.id = id.toLowerCase();
     this.key = key;
+    this.existing = existing;
   }
 
   /** @internal A visitor's key must never be forwarded to another client's backend. */

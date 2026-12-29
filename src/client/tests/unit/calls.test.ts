@@ -268,6 +268,16 @@ test('jobs can be started, read, answered, cancelled and listed', async () => {
   assert.match(fake.callsTo(`jobs/${job.id}/cancel`)[0]?.headers['idempotency-key'] ?? '', /^[\w-]{43}$/);
 });
 
+test('a page can tell and follow a job that was running already', async () => {
+  const client = connect();
+  const job = await client.startJob('case.import');
+  assert.equal(job.existing, false);
+  fake.onStart = () => ({ json: { id: job.id, existing: true } });
+  const second = await client.startJob('case.import');
+  assert.deepEqual([second.id, second.existing], [job.id, true]);
+  assert.equal((await second.state()).state, 'queued');
+});
+
 test('a visitor needs no token, and the key of the call opens the job', async () => {
   const visitor = connect({ clientId: undefined });
   const job = await visitor.startJob('case.report');

@@ -114,7 +114,7 @@ internal sealed class OverviewPage(
                 new("Version", row => Html.Of($"""{Html.If(row.Text("host_version") is not null, () => Html.Of($"""<div>{Version(row.Text("host_version")!)}</div>"""))}<div class="source">Portaqor {Version(row.Text("version")!)}</div>""")),
                 new("Tasks", row => Html.Of($"{string.Join(", ", row.Texts("roles").Select(role => role == "Api" ? "API" : role))}")),
                 new("Jobs", row => Html.Of($"{row.Number("running")!.Value} of {row.Number("job_slots")!.Value}"), "number"),
-                new("Activity", row => data.Shares.TryGetValue(row.Id("id")!.Value, out var share) ? Share(share, row.Is("alive")) : Parts.None),
+                new("Activity", row => data.Shares.TryGetValue(row.Id("id")!.Value, out var share) ? Share(share, row.Is("alive")) : Parts.None, "share"),
                 new("Connections and limits", row => Html.If(row.Is("alive"), () => Usage(row.Json("health"))), "wide health"),
                 new("Started", row => Parts.Time(row.Time("started_at"))),
                 new("Last seen", row => Parts.Time(row.Time("seen_at"))))}

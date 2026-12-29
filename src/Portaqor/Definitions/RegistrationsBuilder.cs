@@ -211,6 +211,7 @@ internal sealed partial class RegistrationsBuilder
             Inputs = Freeze(inputs),
             MaxFailures = draft.Attempts ?? 5,
             AtMost = draft.AtMost,
+            SingleKey = draft.SingleKey,
             SharedWith = OtherSites(label, draft.SharedWith, parts.Sites),
         };
     }
@@ -762,6 +763,8 @@ internal sealed partial class RegistrationsBuilder
         {
             job.Input.Validate(draft.Input ?? throw new InvalidOperationException("The input is null."), _services);
             input = job.Input.Write(draft.Input);
+            // Refuses a key that is too long.
+            job.SingleKeyOf(draft.Input);
         }
         catch (Exception exception) when (exception is PortaqorException or InvalidOperationException)
         {

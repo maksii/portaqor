@@ -45,6 +45,31 @@ internal sealed partial class JobAccess(
         return View(job, site, rules);
     }
 
+    public async Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, string type, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            List<Guid> found;
+            using (call.Timings.Measure(CallPart.Database))
+            {
+                found = await _database.QueryAsync(
+                    "SELECT id FROM portaqor.job WHERE environment = $1 AND site = $2 AND job_type = $3 AND single_key = $4 AND finished_at IS NULL",
+                    [DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name), DbValue.Of(type), DbValue.Bytes(key)], reader => reader.GetGuid(0), cancellationToken);
+            }
+
+            if (found is not [var id]) return null;
+            try
+            {
+                // One that ended while the rule was asked is in nobody's way any more.
+                if (!(await FindAsync(call, id, JobAction.Watch, null, maxAge, cancellationToken)).IsFinished) return (id, true);
+            }
+            catch (PortaqorException exception) when (exception.Code is ErrorCode.Denied)
+            {
+                return (id, false);
+            }
+        }
+    }
+
     /// <summary>
     /// Refuses a visitor who does not hold the key of this job. No rule is asked: it only says whether anything of the request is worth reading,
     /// and <see cref="FindAsync"/> still decides.

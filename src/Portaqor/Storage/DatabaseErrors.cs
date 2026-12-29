@@ -19,6 +19,13 @@ internal static class DatabaseErrors
     /// <summary>The state does not allow this, for example an input for a job that has ended.</summary>
     public const string WrongState = "PQ004";
 
+    /// <summary>The unique index that keeps jobs with <c>OneAtATime</c> apart.</summary>
+    private const string SingleJob = "job_single";
+
+    /// <summary>Another job with the same key of <c>OneAtATime</c> is unfinished. Such an error is a <see cref="ErrorCode.Conflict"/> for everybody who does not ask.</summary>
+    public static bool IsSecondJob(Exception exception) =>
+        exception is PortaqorException { Code: ErrorCode.Conflict, InnerException: PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: SingleJob } };
+
     /// <summary>Two transactions met. Nothing was stored, so the same batch can be sent again.</summary>
     public static bool CanRepeat(Exception exception) => exception is PostgresException
     {
@@ -74,6 +81,8 @@ internal static class DatabaseErrors
             PostgresException { SqlState: LimitReached } => new PortaqorException(ErrorCode.Limited, "A stored limit is reached.", exception),
             PostgresException { SqlState: KeyTaken } => new KeyTakenException(exception),
             PostgresException { SqlState: WrongState } => new PortaqorException(ErrorCode.Conflict, "The stored state does not allow this.", exception),
+            PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: SingleJob } =>
+                new PortaqorException(ErrorCode.Conflict, "Another job with the same key of OneAtATime has not ended yet.", exception),
             PostgresException { SqlState: PostgresErrorCodes.QueryCanceled } => new PortaqorException(ErrorCode.Unavailable, "PostgreSQL took too long.", exception),
             _ when CanRepeat(exception) => new PortaqorException(ErrorCode.Unavailable, "PostgreSQL is too busy.", exception),
             _ when IsLostConnection(exception) => new PortaqorException(ErrorCode.Unavailable, "PostgreSQL cannot be reached.", exception),

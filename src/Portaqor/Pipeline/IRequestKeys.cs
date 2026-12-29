@@ -21,7 +21,7 @@ internal interface IRequestKeys
     /// </remarks>
     RequestKey Read(PageCaller caller, byte[] content);
 
-    /// <summary>Finds only a completed start on this site under this caller's key. Never reserves a key or starts work.</summary>
+    /// <summary>Finds only a completed start on this site under this caller's key, also one that got the job of <c>OneAtATime</c>. Never reserves a key or starts work.</summary>
     Task<Guid?> FindStartedJobAsync(PageCaller caller, string label, TimeSpan retention, CancellationToken cancellationToken);
 
     /// <summary>

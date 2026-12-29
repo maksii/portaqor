@@ -30,6 +30,12 @@ internal interface IJobAccess
     Task<JobView> FindAsync(CallState call, Guid jobId, JobAction action, string? input, TimeSpan maxAge, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The unfinished job of the site of the call that has this key of <c>OneAtATime</c>, or null. Its ID may leave Portaqor only when
+    /// <c>MayWatch</c> is true.
+    /// </summary>
+    Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, string type, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken);
+
+    /// <summary>
     /// The same for the topics of a stream, with as few queries as possible. Never throws for a refusal or an outage.
     /// </summary>
     /// <returns>One answer for each job, in the same order.</returns>

@@ -270,11 +270,11 @@ td .id:focus-visible { white-space: normal; }
 .others li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
 .fact-name { color: var(--soft); }
 /* Size the timing column for short labels and let longer names wrap at the 18ch limit. */
-.source .fact-name { overflow-wrap: break-word; }
+.source .fact-name, .share { overflow-wrap: break-word; }
 .source .fact { text-wrap: balance; }
 .source.code { white-space: nowrap; }
 @container list (width >= 60rem) {
-  td.health { width: 34%; min-width: 17rem; }
+  td.health { width: 34%; min-width: 15rem; }
 }
 .service { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); column-gap: 1.75rem; }
 .service + .service { border-top: 1px solid var(--line); margin-top: .5rem; padding-top: .5rem; }

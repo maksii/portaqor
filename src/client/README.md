@@ -253,6 +253,7 @@ job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { fi
 | Member | Meaning |
 | --- | --- |
 | `id`, `key` | The key exists only for a visitor's job |
+| `existing` | True when `startJob` started nothing, because [this job was running already](../../docs/contracts.md#one-job-at-a-time) |
 | `state()` | Current [state](../../docs/contracts.md#job-states), progress, data and result |
 | `finished(onState, { signal, onMessage, onMode })` | Follows the job and returns its final state, also when it failed. Optional `onMessage` receives messages on that stream, and `onMode` tells about [outages](#live-updates) |
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |

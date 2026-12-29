@@ -71,6 +71,12 @@ internal sealed record JobStart
 
     public TimeSpan Delay { get; init; }
 
+    /// <summary>
+    /// From <see cref="Definitions.JobDefinition.SingleKeyOf"/>. While another job with it is unfinished the commit throws a conflict that
+    /// <see cref="DatabaseErrors.IsSecondJob"/> recognizes.
+    /// </summary>
+    public byte[]? SingleKey { get; init; }
+
     /// <summary>Takes the lock and counts the unfinished jobs of the originator in the same transaction.</summary>
     public bool CheckLimit { get; init; }
 
@@ -88,6 +94,7 @@ internal sealed record JobStart
         Reference = call.Reference,
         TraceId = System.Diagnostics.Activity.Current?.TraceId.ToHexString(),
         Input = job.Input.Write(input),
+        SingleKey = job.SingleKeyOf(input),
         // A row that the rule has found belongs to this job only when the call is the one that starts it.
         Record = job.RecordId is { } id ? new RowReference(job.Data.Table!, id(input))
             : job.Data.Target is Definitions.TargetKind.FoundRecord && call.Definition == job && call.Row is { } row ? new RowReference(row.Table, row.Id)

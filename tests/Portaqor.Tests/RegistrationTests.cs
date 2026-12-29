@@ -419,6 +419,33 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void One_job_at_a_time_has_a_key_of_its_input()
+    {
+        var job = TestModel.Valid(p => p.Job<Approval, None>("text").WithoutRecord("r").Allow(Rule.SignedIn()).OneAtATime(input => input.Ok ? new string('k', 200) : null).Handle((_, _, _) => Task.FromResult(None.Value))).Jobs["text"];
+        Assert.Equal(32, job.SingleKeyOf(new Approval(true))!.Length);
+        Assert.Null(job.SingleKeyOf(new Approval(false)));
+
+        var id = Guid.NewGuid();
+        JobDefinition Case(Func<JobBuilder<JobContext, CaseInput, None>, JobBuilder<JobContext, CaseInput, None>> limit) =>
+            TestModel.Valid(p => limit(p.Job<CaseInput, None>("a").WithoutRecord("r").Allow(Rule.SignedIn())).Handle((_, _, _) => Task.FromResult(None.Value))).Jobs["a"];
+        var byId = Case(builder => builder.OneAtATime(input => input.CaseId)).SingleKeyOf(new CaseInput(id, null, null));
+        Assert.Equal(byId, Case(builder => builder.OneAtATime(input => input.CaseId.ToString())).SingleKeyOf(new CaseInput(id, Guid.NewGuid(), null)));
+        Assert.NotEqual(byId, Case(builder => builder.OneAtATime(input => input.CaseId)).SingleKeyOf(new CaseInput(Guid.NewGuid(), null, null)));
+        Assert.Null(Case(builder => builder).SingleKeyOf(new CaseInput(id, null, null)));
+
+        var exception = Assert.Throws<PortaqorException>(() => Case(builder => builder.OneAtATime(_ => new string('k', 201))).SingleKeyOf(new CaseInput(id, null, null)));
+        Assert.Equal(ErrorCode.Invalid, exception.Code);
+        Assert.DoesNotContain("kk", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("OneAtATime", TestModel.OneProblem(p => p.Job<Approval, None>("a").WithoutRecord("r").Allow(Rule.SignedIn()).OneAtATime(_ => "a").OneAtATime(_ => "b")
+            .Handle((_, _, _) => Task.FromResult(None.Value))), StringComparison.Ordinal);
+        Assert.Contains("does not fit", TestModel.OneProblem(p =>
+        {
+            p.Job<Approval, None>("job").WithoutRecord("r").Allow(Rule.Systems()).OneAtATime(_ => new string('k', 201)).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Schedule("n", "0 3 * * *", "UTC").Starts("job", new Approval(true));
+        }), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_schedule_is_checked_with_its_job()
     {
         static void Job(PortaqorBuilder p, Rule rule) => p.Job<Approval, None>("job").WithoutRecord("r").Allow(rule).AtMost(2).Handle((_, _, _) => Task.FromResult(None.Value));

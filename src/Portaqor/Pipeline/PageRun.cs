@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Portaqor.Calls;
@@ -23,6 +24,7 @@ internal sealed record PageServices(
     IIncomingFiles Files,
     IAuditTrail Audit,
     IJobStarter Jobs,
+    IJobAccess JobAccess,
     WorkUnits Units,
     IRedactor Redactor,
     TimeProvider Time,
@@ -116,7 +118,7 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
     /// <summary>Answers a repeated call with what the first one got.</summary>
     protected Task WriteAsync(StoredAnswer answer) => answer switch
     {
-        { JobId: { } job } => WriteJsonAsync(answer.Status, JsonSerializer.SerializeToUtf8Bytes(new StartedJob(job), PortaqorJson.Plain)),
+        { JobId: { } job } => WriteJsonAsync(answer.Status, JsonSerializer.SerializeToUtf8Bytes(new StartedJob(job, answer.Status == StatusCodes.Status200OK ? true : null), PortaqorJson.Plain)),
         { Result: { } result } => WriteJsonAsync(answer.Status, result),
         _ => ErrorMapper.WriteAlreadyDoneAsync(Caller.Http.Response, Call.Reference, CancellationToken.None),
     };
@@ -174,6 +176,6 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
     [LoggerMessage(Level = LogLevel.Warning, Message = "The fields for the log of {Work} could not be read.")]
     private static partial void LogNoFields(ILogger logger, string work, Exception exception);
 
-    /// <summary>The answer 202 to the start of a job.</summary>
-    protected sealed record StartedJob(Guid Id);
+    /// <summary>The answer to the start of a job. <c>Existing</c>: with <c>OneAtATime</c>, status 200 and the job that was there already. Else it is left out.</summary>
+    protected sealed record StartedJob(Guid Id, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Existing);
 }

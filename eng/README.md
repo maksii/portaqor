@@ -57,7 +57,7 @@ stays in Docker and the client archive in `.portaqor/baseline`. To use another c
 `PORTAQOR_BASELINE` to its absolute path for both installation and tests. A missing download or
 checksum mismatch fails the check. If a cached archive is corrupt, remove that archive and run the installer again.
 
-The test starts two 1.0.0 hosts with schema 0003, applies migrations 0004 through 0012 under load, replaces
+The test starts two 1.0.0 hosts with schema 0003, applies all later migrations under load, replaces
 one host at a time and rolls both back on the upgraded schema. A second test runs the released client
 against the new hosts. The release files stay separate from the current build.
 

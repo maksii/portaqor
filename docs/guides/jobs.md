@@ -61,6 +61,40 @@ The [case board](../../samples/browser/case-board.js) shows how to stop retrying
 An empty result does not prove that the original start failed. Check the business record before
 forgetting an unresolved start or submitting another job.
 
+## Run one job at a time
+
+Two people can export the same order within a second, and each request has its own idempotency key. Name what
+must not run twice:
+
+```csharp
+p.Job<ExportOrder, None>("order.export")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .Watch(Rule.Baseline())
+    .OneAtATime(input => input.OrderId)
+    .StartableByPages()
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.StepAsync("send", (step, stop) => SendAsync(input.OrderId, step.IdempotencyKey, stop), cancel);
+        return None.Value;
+    });
+
+static Task SendAsync(Guid orderId, string key, CancellationToken cancel) => Task.CompletedTask; // Your export.
+
+public sealed record ExportOrder(Guid OrderId);
+```
+
+While the first export is unfinished, `startJob` gives the second person the same job, and `job.existing` is true.
+Here everybody who can read the order may watch the export. With the default `Watch` rule only the person who
+started it can, and others get `conflict`. The rule also covers handlers, schedules and staff.
+See [all cases](../contracts.md#one-job-at-a-time).
+
+```js
+const job = await portaqor.startJob('order.export', { orderId });
+if (job.existing) progress.textContent = 'This export is already running.';
+await job.finished(state => { progress.textContent = state.step ?? state.state; });
+```
+
 ## Schedule a job
 
 Queue a report at 08:00 on weekdays in Berlin. Use the scheduled time to choose the reporting date so a
@@ -182,6 +216,7 @@ See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays 
 | --- | --- |
 | An approval or another answer | [`context.WaitForAsync`](../contracts.md#waiting-for-input), outside steps. The page calls `job.sendInput` |
 | An uploaded file | `AcceptsFile`, see [Files](files.md#files-for-jobs) |
+| No second job for the same record | [`OneAtATime`](#run-one-job-at-a-time) |
 | Let another user watch, cancel or answer | `Watch`, `Cancel` and `Input` with a rule |
 | Read older jobs after changing the input type | A higher version and [`FromVersion`](../contracts.md#versions-of-a-job) |
 

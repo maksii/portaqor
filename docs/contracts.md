@@ -764,12 +764,39 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `Attempts(count)` | Attempts before it fails. Default: 5 |
 | `TimeLimit(time)` | For each attempt. Default: one hour |
 | `AtMost(count)` | How many can run at once for one site, over all instances |
+| `OneAtATime(key)` | [One unfinished job for each key](#one-job-at-a-time) of its input, such as `input => input.OrderId` |
 | `FromVersion(version, convert)` | Converts stored input of an older version. See [versions](#versions-of-a-job) |
 | `SharedWith(sites)` | The same contact can follow, cancel and answer it on these sites too |
 
 Handlers use `context.Jobs`: `StartAsync(name, input)`, `StartAsync(name, input, file)`,
 `SendInputAsync(id, input, value)` and `CancelAsync(id)`. The rules of the job are checked for the originator of the
 handler.
+
+### One job at a time
+
+`.OneAtATime(input => input.OrderId)` allows one queued, running or waiting job for each order on a site.
+A unique index in PostgreSQL decides, so two starts at the same moment on two instances give one job.
+
+| Another start with the same key | Result |
+| --- | --- |
+| By a page whose user passes the job's `Watch` rule | Status 200 with `{ "id": "…", "existing": true }`, the ID of the running job. The page can follow it |
+| By any other page, also of another visitor | `conflict` without the ID |
+| By `context.Jobs.StartAsync` | The ID of the running job when the originator passes `Watch`, else a `PortaqorException` with `Conflict` |
+| By a schedule | The run is left out as `overlap`. **Run now** is a conflict |
+| By staff with **Retry** or **Resubmit** | A conflict. The failed job stays as it is |
+
+- The start rule comes first: a caller who may not start the job gets `denied` as before.
+- A start that gets the running job stores no job, file or audit entry. Its input is not compared with that of the
+  running job, so put everything into the key that makes the work different.
+- A job stays the only one until it has ended. When its worker is lost, that is after its next attempt or, without attempts
+  left, when Portaqor marks it as failed. A new start then works. A job cannot start its own successor with the same key.
+- The key is a text of at most 200 characters, compared exactly, or a GUID. A null or empty text does not limit that start.
+  Portaqor stores only a hash. Jobs of other types and sites are separate. For one job on a whole site return a fixed text.
+- An event with `Starts` ends with the running job when `Watch` accepts the caller, for example with `Rule.Systems()`.
+  Otherwise the event is tried again later like any failed job.
+- Inside an operation or step the job is stored with the result. If another start is faster in between, that commit fails with
+  `conflict`. A step then runs again and finds the running job. An operation may have changed Dataverse by then,
+  so prefer a start from the page or a step.
 
 ### Steps, progress and results
 
@@ -917,6 +944,7 @@ public sealed record Cleanup([Range(1, 3650)] int Days);
   `StartWithin(TimeSpan)` to change this window. A busy queue can delay execution further.
 - `MissedRuns(Missed.RunOnce)` queues the newest occurrence however late it is. Omit `StartWithin` in this case.
 - Unfinished runs prevent another run, including a manual start or a staff retry of a previous failure.
+  With [`OneAtATime`](#one-job-at-a-time) so does any other unfinished job with the same key.
 - With several environments, use `OnSites` with sites of one environment. The job runs once for the group and belongs to its first site.
 - PostgreSQL checks the time after locking the schedule. A run that is already too late at that point
   counts as missed even if a worker noticed it earlier.
@@ -1598,7 +1626,30 @@ A condition compares one column of the table:
 | `Authority` | Entra ID of the tenant | Another issuer, for tests |
 | `Scopes` | `openid`, `profile` | Requested at sign-in. Include `openid` for the ID token |
 | `TelemetryUrl` | None | Link to your telemetry, with `{trace}` or `{reference}`. Leave credentials out of the URL |
+| `IdleTimeout` | `01:00:00` | A staff session ends this long after the last action, from 5 minutes to 8 hours. No session lasts longer than 8 hours |
+| `RequireReason` | `false` | Every change needs a reason, such as a ticket number |
+| `RecordLinks:<table>` | None | Address of a row in another system, for example `https://desk.example.com/orders/{id}`. `{id}` is required, `{environment}` is optional |
+| `DataAudience` | None | Opens the [read-only data](#staff-data) below `/admin/data` for tokens with this audience |
 | `AdminRoleId`, `ViewerRoleId` | Roles of Portaqor's solution | IDs of the Dataverse roles for staff, from the [solution](../deploy/dataverse-solution/README.md) |
+
+#### Staff data
+
+Another support tool can read what the staff pages show. Without `DataAudience` these addresses do not exist.
+
+1. Register an API in the tenant of the staff page, with access token version 2. Set `DataAudience` to its application ID.
+2. Let the tool ask for an access token for this API and send it as `Authorization: Bearer <token>`.
+3. Give the user, or the application user of the tool, the role **Portaqor Viewer** or **Portaqor Admin** in the
+   primary Dataverse environment. A removed role counts within one minute.
+
+| Address | Answer |
+| --- | --- |
+| `/admin/data/overview` | Totals, connections, named services and what to check. Filters: `environment`, `site` |
+| `/admin/data/jobs`, `/problems`, `/audit`, `/webhooks`, `/incoming` | `{ "items": [...], "next": "<id>" }`, newest first. The filters have the names in the address of the page |
+| `/admin/data/jobs/{id}` | One job with its timeline, steps, inputs and log. Sizes stand in for contents |
+
+`limit` is 1 to 500, 50 by default. Send `next` as `before` for older rows. An unknown filter gets 400, so a typing
+error never returns more than you asked for. The addresses only read, use no session and send no CORS headers. Call
+them from a server. The rows hold contact IDs, so treat them as [personal data](guides/personal-data.md).
 
 ## Commands and health
 
@@ -1643,7 +1694,7 @@ use the configured site name in the path. See [idempotency keys](#repeated-reque
 | Call | Purpose |
 | --- | --- |
 | `POST /v1/{site}/operations/{name}` | Runs an operation. Answers 200 with the result |
-| `POST /v1/{site}/jobs/{name}` | Starts a job. Answers 202 with `{ "id": "…" }` |
+| `POST /v1/{site}/jobs/{name}` | Starts a job. Answers 202 with `{ "id": "…" }`, or 200 with the job that [runs already](#one-job-at-a-time) |
 | `POST /v1/{site}/job-starts/{type}` | [Looks up an earlier start](#recover-a-job-start) by its original key without starting another job |
 | `GET /v1/{site}/jobs` | Jobs of the contact as `{ "items": [ … ] }`: unfinished ones and those of the last 24 hours, newest first, at most 50 |
 | `GET /v1/{site}/jobs/{id}` | [State](#job-states) of a job |
@@ -1757,7 +1808,7 @@ Errors have the [problem format](https://www.rfc-editor.org/rfc/rfc9457.html), w
 | 400 | `invalid` | Invalid input or header. Check `errors` for field messages. A Dataverse plug-in refusal can also return this code |
 | 401 | `sign_in` | The token is missing, expired or not accepted |
 | 403 | `denied` | Not allowed, **or the row does not exist** |
-| 409 | `conflict` | The row has changed meanwhile, or the job has ended |
+| 409 | `conflict` | The row has changed meanwhile, the job has ended, or [another job](#one-job-at-a-time) does the same work |
 | 409 | `in_progress` | The same request is still running |
 | 409 | `outcome_unknown` | The change may have succeeded. Read the current state before deciding whether to try again |
 | 413 | `too_large` | Body or file too large |

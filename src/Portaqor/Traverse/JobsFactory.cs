@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
@@ -17,6 +18,12 @@ internal sealed class JobsFactory(
     {
         /// <summary>Jobs that the call is about to store. The database does not know them yet, and the limit counts them.</summary>
         private int _unsaved;
+
+        /// <summary>
+        /// The latest start for each key of <c>OneAtATime</c>, with the unit of work that will store it. Before its commit only this call knows it, and a
+        /// second start in the same unit of work would make the whole commit fail.
+        /// </summary>
+        private readonly ConcurrentDictionary<string, (UnitOfWork Work, Guid Id)> _single = new(StringComparer.Ordinal);
 
         private TimeSpan MaxAge => call.Definition?.MaxDecisionAge ?? modules.Settings.MaxDecisionAge;
 
@@ -74,7 +81,30 @@ internal sealed class JobsFactory(
             if (call.IsPublic && job.Public is null) throw new PortaqorException(ErrorCode.Denied, $"{job.Label} is not public.");
             var decision = await modules.Access.DecideAsync(AccessRequest.For(call, job, input), cancellationToken);
             if (!decision.IsAllowed) throw new PortaqorException(ErrorCode.Denied, $"{job.Label}: {decision.Reason}");
+            while (true)
+            {
+                if (await FindExistingAsync(job, input, cancellationToken) is { } existing) return existing;
+                try
+                {
+                    return await StoreAsync(job, input, decision, file, cancellationToken);
+                }
+                catch (PortaqorException exception) when (DatabaseErrors.IsSecondJob(exception))
+                {
+                    // Only a start that is stored at once gets here. Another one was faster, and the next question finds it.
+                }
+            }
+        }
 
+        /// <summary>The job that <c>OneAtATime</c> gives instead of a new one. A caller who may not watch it gets a conflict that does not name it.</summary>
+        private async Task<Guid?> FindExistingAsync(JobDefinition job, object input, CancellationToken cancellationToken)
+        {
+            if (job.SingleKeyOf(input) is not { } key || await modules.JobAccess.FindSingleAsync(call, job.Name, key, MaxAge, cancellationToken) is not { } existing) return null;
+            return existing.MayWatch ? existing.Id
+                : throw new PortaqorException(ErrorCode.Conflict, $"{job.Label} runs already for this key of OneAtATime, and the originator may not watch that job.");
+        }
+
+        private async Task<Guid> StoreAsync(JobDefinition job, object input, Decision decision, IncomingFile? file, CancellationToken cancellationToken)
+        {
             var unsaved = Interlocked.Increment(ref _unsaved);
             StoredFile? stored = null;
             var isSaved = false;
@@ -85,17 +115,30 @@ internal sealed class JobsFactory(
                 if (file is not null) stored = await modules.Files.CopyAsync(call, job.File!, file, cancellationToken);
                 var start = JobStart.For(call, job, input, stored?.Id);
                 if (decision.Row is { } row) start = start with { Record = new RowReference(row.Table, row.Id) };
+                var id = start.Id;
                 await call.SaveAsync(
                     "start of a job",
                     work =>
                     {
+                        if (start.SingleKey is { } key)
+                        {
+                            var entry = _single.AddOrUpdate(
+                                $"{job.Name}/{Convert.ToHexStringLower(key)}", (work, start.Id), (_, known) => known.Work == work ? known : (work, start.Id));
+                            if (entry.Id != start.Id)
+                            {
+                                id = entry.Id;
+                                return;
+                            }
+                        }
+
                         modules.Starter.Add(work, start);
                         if (stored is not null) modules.Files.Attach(work, stored.Id, start.Id);
                         work.OnCommitted(() => Interlocked.Decrement(ref _unsaved));
                     },
                     cancellationToken);
-                isSaved = true;
-                return start.Id;
+                // Not when the same unit of work starts the job already: then its file is not needed.
+                isSaved = id == start.Id;
+                return id;
             }
             catch (CommitUnknownException)
             {

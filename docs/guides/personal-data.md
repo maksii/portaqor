@@ -64,7 +64,7 @@ person's job or results, or covers Dataverse, backups or telemetry.
 | Notifications and receipts | Message, sender, site, scope and key, selected roles and contacts, exclusions and claim or acknowledgement details. Kept for 24 hours by default, including after acknowledgement |
 | [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID and expiry. A grant lasts at most 30 seconds, or 32.5 if the scope announces changes. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
 | Temporary files | The file, at most 24 hours |
-| Staff sessions | Name and Entra object ID of staff |
+| Staff sessions | Name and Entra object ID of staff, and the time of the last action |
 
 After `Retention:Notifications` elapses, claims and acknowledgements stop immediately.
 Cleanup runs in batches every minute and deletes expired notifications with their receipts.

@@ -142,7 +142,10 @@ export class Client extends EventTarget {
     return this.#work(`/operations/${checkName(name)}`, input, options, readFile, '*/*');
   }
 
-  /** Starts a job. A visitor who is not signed in gets a job with a key, which opens only this job. */
+  /**
+   * Starts a job. When the server allows one at a time and the user may see the one that runs already, that one is
+   * returned, with {@link Job.existing}. A visitor who is not signed in gets a job with a key, which opens only this job.
+   */
   async startJob<TResult = unknown>(type: string, input?: unknown, options: JobOptions = {}): Promise<Job<TResult>> {
     const { remember, key, file, ...limits } = options;
     if (this.#ended) throw this.#ended;
@@ -157,13 +160,13 @@ export class Client extends EventTarget {
     let job: Job<TResult> | undefined;
     try {
       job = await this.#call(request, limits, async (response, key) => {
-        const { id } = await readRecord(response);
-        return this.job<TResult>(String(id), this.#visitor ? key : undefined);
+        const { id, existing } = await readRecord(response);
+        return this.#job<TResult>(String(id), this.#visitor ? key : undefined, undefined, existing === true);
       });
       return job;
     } catch (error) {
       if (!request.uncertain && !limits.signal?.aborted && error instanceof PortaqorError &&
-          [400, 401, 403, 413, 415, 422, 429].includes(error.status)) {
+          (error.code === 'conflict' || [400, 401, 403, 413, 415, 422, 429].includes(error.status))) {
         refused?.();
       }
       throw error;
@@ -227,9 +230,9 @@ export class Client extends EventTarget {
     return this.#job(id, key);
   }
 
-  #job<TResult>(id: string, key: string | undefined, defer?: Request['defer']): Job<TResult> {
+  #job<TResult>(id: string, key: string | undefined, defer?: Request['defer'], existing?: boolean): Job<TResult> {
     return new Job(this, (request, limits, read) =>
-      this.#call(defer ? { ...request, defer } : request, limits, read), id, key);
+      this.#call(defer ? { ...request, defer } : request, limits, read), id, key, existing);
   }
 
   /** The user's own jobs on this site: unfinished ones and those of the last 24 hours, newest first, at most 50. */

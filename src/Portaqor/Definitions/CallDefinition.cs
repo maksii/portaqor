@@ -79,6 +79,8 @@ internal sealed class OperationDefinition : CallDefinition
 /// <summary>A job type of a consumer.</summary>
 internal sealed class JobDefinition : CallDefinition
 {
+    private const int LongestSingleKey = 200;
+
     public required int Version { get; init; }
 
     /// <summary>Oldest version that can still be read.</summary>
@@ -104,10 +106,21 @@ internal sealed class JobDefinition : CallDefinition
     /// <summary>Running at once for each site. Null: only the general limits.</summary>
     public required int? AtMost { get; init; }
 
+    /// <summary>From <c>OneAtATime</c>. Consumer code.</summary>
+    public Func<object, string?>? SingleKey { get; init; }
+
     /// <summary>Other sites on which the owner can follow, cancel and answer the job.</summary>
     public required FrozenSet<SiteRuntime> SharedWith { get; init; }
 
     public override string Label => $"job {Name}";
+
+    /// <summary>What the unique index compares, or null when this input is not limited. The key can name a person, so only its hash leaves this method.</summary>
+    public byte[]? SingleKeyOf(object input)
+    {
+        if (SingleKey?.Invoke(input) is not { Length: > 0 } key) return null;
+        if (key.Length > LongestSingleKey) throw new PortaqorException(ErrorCode.Invalid, $"{Label}: the key of OneAtATime has more than {LongestSingleKey} characters.");
+        return Pipeline.KeyHash.Of(key);
+    }
 
     /// <summary>
     /// Reads a stored input, converts an older version and validates the result. Throws

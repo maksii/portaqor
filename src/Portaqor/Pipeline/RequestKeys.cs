@@ -77,7 +77,7 @@ internal sealed partial class RequestKeys(IDatabase database, WorkUnits units, I
             await using var connection = await database.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand("""
                 SELECT job_id FROM portaqor.request_key
-                 WHERE key_hash = $1 AND state = 'done' AND status = 202 AND NOT record_deleted
+                 WHERE key_hash = $1 AND state = 'done' AND status IN (200, 202) AND NOT record_deleted
                    AND created_at >= now() - $2
                 """, connection)
             {

@@ -2,7 +2,7 @@
 
 Add a staff dashboard to an existing [Portaqor](https://www.nuget.org/packages/Portaqor) host.
 Trace a request by its reference number, inspect the job timeline, review audit events and check
-service health and queue delays.
+service health and queue delays across all instances.
 
 ## Install
 

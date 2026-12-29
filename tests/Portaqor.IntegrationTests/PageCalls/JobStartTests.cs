@@ -70,6 +70,10 @@ public sealed class JobStartTests(PostgresFixture postgres)
             .Public(new PublicLimits(4, 10, 1000, 1000), input => input.Text).BotCheck<OnceOnly>(input => input.Captcha).Handle(RunAsync);
         p.Job<Input, None>("public.short").WithoutRecord("test").Allow(Rule.Custom<AllowAll>()).StartableByPages().AcceptsFile(1, ".txt")
             .Public(new PublicLimits(4, 1, 1000, 1000), input => input.Text).Handle(RunAsync);
+        p.Job<Input, None>("order.export").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Watch(Rule.SignedIn()).OneAtATime(input => input.Text).Handle(RunAsync);
+        p.Job<Input, None>("order.import").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().AcceptsFile(1, ".txt").OneAtATime(input => input.Text).Handle(RunAsync);
+        p.Job<Input, None>("public.single").WithoutRecord("test").Allow(Rule.Custom<AllowAll>()).StartableByPages()
+            .Public(new PublicLimits(4, 10, 1000, 1000), input => input.Text).OneAtATime(input => input.Text).Handle(RunAsync);
         p.Job<Input, None>("server.only").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(RunAsync);
 
         static Task<None> RunAsync(JobContext context, Input input, CancellationToken cancellationToken) => Task.FromResult(None.Value);
@@ -134,6 +138,110 @@ public sealed class JobStartTests(PostgresFixture postgres)
             Assert.Equal((200, "queued"), (job.Status, job.Json.GetProperty("state").GetString()));
             Assert.Equal("403 denied", (await PageAnswer.ReadAsync(await ben.GetAsync(address, Token))).Outcome);
         }
+    }
+
+    [Fact]
+    public async Task Starts_at_the_same_moment_on_two_instances_give_one_job_that_every_page_can_follow()
+    {
+        await using var world = await StartAsync(instances: 2);
+        for (var round = 0; round < 5; round++)
+        {
+            var input = new Input($"order-{round}");
+            var keys = Enumerable.Range(0, 8).Select(_ => NewKey()).ToArray();
+            Task<PageAnswer> SendAsync(int number) => world.StartJobAsync(number % 4 < 2 ? Ada : Ben, "order.export", input, keys[number], on: number % 2 == 0 ? world.First : world.Second);
+
+            var answers = await Task.WhenAll(Enumerable.Range(0, keys.Length).Select(SendAsync));
+
+            Assert.Equal((1, 7), (answers.Count(answer => answer.Status == 202), answers.Count(answer => answer.Status == 200)));
+            var id = Assert.Single(answers.Select(answer => answer.Json.GetProperty("id").GetGuid()).Distinct());
+            Assert.Equal(["id"], answers.Single(answer => answer.Status == 202).Json.EnumerateObject().Select(member => member.Name));
+            Assert.All(answers.Where(answer => answer.Status == 200), answer => Assert.True(answer.Json.GetProperty("existing").GetBoolean()));
+            Assert.Equal(round + 1L, await CountAsync(world, "job"));
+            foreach (var contact in new[] { Ada, Ben })
+            {
+                using var client = world.Client(contact, on: world.Second);
+                Assert.Equal(200, (await PageAnswer.ReadAsync(await client.GetAsync(new Uri($"/v1/customers/jobs/{id}", UriKind.Relative), Token))).Status);
+            }
+
+            // A repeated request keeps its answer, also when the job has ended.
+            await world.QueryAsync<Guid>("UPDATE portaqor.job SET state = 'succeeded', finished_at = now() WHERE finished_at IS NULL RETURNING id");
+            var again = await Task.WhenAll(Enumerable.Range(0, keys.Length).Select(SendAsync));
+            Assert.Equal(answers.Select(answer => (answer.Status, answer.Text)), again.Select(answer => (answer.Status, answer.Text)));
+        }
+
+        // Only the starts that did something.
+        Assert.Equal(5L, await CountAsync(world, "audit_entry"));
+        Assert.Equal(202, (await world.StartJobAsync(Ben, "order.export", new Input("order-0"))).Status);
+        // Without a key nothing is limited.
+        foreach (var _ in new[] { 1, 2 }) Assert.Equal(202, (await world.StartJobAsync(Ada, "order.export", new Input(""))).Status);
+        Assert.Equal("400 invalid", (await world.StartJobAsync(Ada, "order.export", new Input(new string('x', 201)))).Outcome);
+    }
+
+    [Fact]
+    public async Task Somebody_who_may_not_watch_the_running_job_learns_no_id_and_can_send_the_same_again_later()
+    {
+        await using var world = await StartAsync();
+        var hello = Encoding.UTF8.GetBytes("hello");
+        var (adaKey, benKey) = (NewKey(), NewKey());
+        Task<PageAnswer> SendAsync(Guid contact, string? key = null) => world.StartJobAsync(contact, "order.import", new Input("MARKED-ORDER"), key, file: ("a.txt", hello));
+        var first = await SendAsync(Ada, adaKey);
+        var id = first.Json.GetProperty("id").GetGuid();
+
+        var refused = await SendAsync(Ben, benKey);
+        Assert.Equal("409 conflict", refused.Outcome);
+        Assert.DoesNotContain($"{id}", refused.Text, StringComparison.OrdinalIgnoreCase);
+        // The own job of Ada, and no second file.
+        var second = await SendAsync(Ada);
+        Assert.Equal((200, id), (second.Status, second.Json.GetProperty("id").GetGuid()));
+        Assert.Equal((1L, 1L, 1L), (await CountAsync(world, "job"), await CountAsync(world, "temporary_file"), await CountAsync(world, "audit_entry")));
+        Assert.Equal(first.Text, (await SendAsync(Ada, adaKey)).Text);
+        // Neither the logs nor the database have the key.
+        Assert.DoesNotContain("MARKED-ORDER", world.Logs, StringComparison.Ordinal);
+        Assert.Equal(1L, await world.QueryAsync<long>("SELECT count(*) FROM portaqor.job j WHERE single_key IS NOT NULL AND (to_jsonb(j) - 'input')::text NOT LIKE '%MARKED-ORDER%'"));
+
+        await world.QueryAsync<Guid>("UPDATE portaqor.job SET state = 'failed', finished_at = now() RETURNING id");
+        Assert.Equal(202, (await SendAsync(Ben, benKey)).Status);
+        // Whatever runs now, a repeated request gets its first answer.
+        Assert.Equal((202, first.Text), ((await SendAsync(Ada, adaKey)).Status, (await SendAsync(Ada, adaKey)).Text));
+        Assert.Equal("409 conflict", (await SendAsync(Ada)).Outcome);
+    }
+
+    [Fact]
+    public async Task A_contact_with_the_largest_number_of_jobs_still_gets_the_one_that_exists_and_recovers_it()
+    {
+        await using var world = await StartAsync(instances: 2, settings: new() { ["Portaqor:Workers:UnfinishedPerContact"] = "1" });
+        var keys = Enumerable.Range(0, 6).Select(_ => NewKey()).ToArray();
+        var answers = await Task.WhenAll(keys.Select((key, number) => world.StartJobAsync(Ada, "order.export", new Input("x"), key, on: number % 2 == 0 ? world.First : world.Second)));
+        Assert.Equal((1, 5), (answers.Count(answer => answer.Status == 202), answers.Count(answer => answer.Status == 200)));
+        Assert.Equal("429 limited", (await world.StartJobAsync(Ada, "order.export", new Input("y"))).Outcome);
+
+        // A page that lost the answer finds the job in either case.
+        foreach (var key in keys)
+        {
+            using var client = world.Client(Ada);
+            client.DefaultRequestHeaders.Add("Idempotency-Key", key);
+            using var body = new StringContent("{}", Encoding.UTF8, "application/json");
+            var found = await PageAnswer.ReadAsync(await client.PostAsync(new Uri("/v1/customers/job-starts/order.export", UriKind.Relative), body, Token));
+            Assert.Equal((200, answers[0].Json.GetProperty("id").GetGuid()), (found.Status, found.Json.GetProperty("id").GetGuid()));
+        }
+    }
+
+    [Fact]
+    public async Task A_visitor_never_learns_of_the_job_of_somebody_else()
+    {
+        await using var world = await StartAsync();
+        var key = NewKey();
+        var first = await world.StartJobAsync(null, "public.single", new Input("x"), key);
+        Assert.Equal(202, first.Status);
+        foreach (var contact in new Guid?[] { null, Ada })
+        {
+            var refused = await world.StartJobAsync(contact, "public.single", new Input("x"));
+            Assert.Equal("409 conflict", refused.Outcome);
+            Assert.DoesNotContain(first.Json.GetProperty("id").GetString()!, refused.Text, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Equal((202, first.Text), ((await world.StartJobAsync(null, "public.single", new Input("x"), key)).Status, (await world.StartJobAsync(null, "public.single", new Input("x"), key)).Text));
+        Assert.Equal((1L, 1L), (await CountAsync(world, "job"), await CountAsync(world, "request_key")));
     }
 
     [Fact]
@@ -209,8 +317,10 @@ public sealed class JobStartTests(PostgresFixture postgres)
         Assert.Equal((1L, 1L), (await CountAsync(world, "job"), await CountAsync(world, "temporary_file")));
     }
 
-    [Fact]
-    public async Task With_cut_connections_a_job_starts_once()
+    [Theory]
+    [InlineData("report")]
+    [InlineData("order.export")]
+    public async Task With_cut_connections_a_job_starts_once(string type)
     {
         var database = new NpgsqlConnectionStringBuilder(await Schema.CreateDatabaseAsync(postgres)) { Timeout = 5 };
         await using var cut = new CutConnection(database.Port);
@@ -228,7 +338,7 @@ public sealed class JobStartTests(PostgresFixture postgres)
                 do
                 {
                     if (attempt > 0) await Task.Delay(100, Token);
-                    answer = await world.StartJobAsync(Ada, "report", new Input($"{jobs}"), key, on: attempt % 2 == 0 ? world.First : world.Second);
+                    answer = await world.StartJobAsync(Ada, type, new Input($"{jobs}"), key, on: attempt % 2 == 0 ? world.First : world.Second);
                 }
                 while (answer.Outcome == "503 unavailable" && answer.RetryAfter is not null && ++attempt < 20);
 

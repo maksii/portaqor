@@ -340,6 +340,16 @@ test('a refused retry after a lost response leaves the original start recoverabl
   assert.equal(fake.callsTo('jobs/report').length, 3);
 });
 
+test('a start refused because of another job leaves nothing to recover', async () => {
+  const { jobStorage } = tab();
+  const page = connect({ jobStorage });
+  fake.onStart = () => problem(409, 'conflict');
+  await assert.rejects(page.startJob('report', {}, { remember: 'slot' }), { code: 'conflict' });
+  let pending = false;
+  assert.equal(await page.resumeJob('slot', () => { pending = true; }), undefined);
+  assert.equal(pending, false);
+});
+
 test('a failed token request before dispatch leaves no pending start after a later refusal', async () => {
   const { jobStorage } = tab();
   const page = connect({ jobStorage });

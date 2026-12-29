@@ -132,7 +132,16 @@ internal sealed partial class ScheduleRunner(
         // Sent again after a lost answer it changes nothing, because the due time that was read does not stand any more.
         work.VerifyWith(static (_, _) => Task.FromResult(false));
         work.Ring(Hints.Job);
-        await work.CommitAsync(cancellationToken);
+        try
+        {
+            await work.CommitAsync(cancellationToken);
+        }
+        catch (PortaqorException exception) when (DatabaseErrors.IsSecondJob(exception))
+        {
+            // Somebody else started a job with the same key in this moment. The next look sees it and stores an overlap.
+            return false;
+        }
+
         var originator = $"schedule:{schedule.Name}";
         if (outcome == "started") LogStarted(logger, schedule.Name, plan.Due, schedule.JobType, job, skipped, site.Environment.Name, site.Name, originator);
         else LogNotStarted(logger, schedule.Name, plan.Due, outcome ?? "clock or schedule changed", skipped, site.Environment.Name, site.Name, originator);

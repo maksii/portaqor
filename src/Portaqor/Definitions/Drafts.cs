@@ -120,6 +120,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public int? AtMost { get; set; }
 
+    public Func<object, string?>? SingleKey { get; set; }
+
     public List<(int Version, Func<JsonNode, JsonNode> Convert)> Converters { get; } = [];
 
     public string[] SharedWith { get; set; } = [];
