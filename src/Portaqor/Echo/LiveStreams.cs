@@ -120,12 +120,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             ThrowIfFull(call.Site, visitor);
             var key = (call.Site, OriginatorText.Of(call));
             if (!_receivers.TryGetValue(key, out var receiver)) receiver = new Receiver(call.Site, call.Originator, call.Start.VisitorKeyHash);
-            if (receiver.Streams.Count >= Limits.StreamsPerContact) throw Refuse(ErrorCode.Limited, "The caller has too many open streams.");
-            // The first tab usually fits even before excluding the contact and repeated questions.
-            if ((receiver.Streams.Count > 0 || topics.Count > Limits.TopicsPerContact)
-                && receiver.Streams.SelectMany(stream => stream.Topics).Concat(topics).Select(topic => topic.Question)
-                    .Where(question => question != Question.AboutContact && question.Scope?.Shown is null).Distinct().Count() > Limits.TopicsPerContact)
-                throw Refuse(ErrorCode.Limited, "The caller follows too many topics.");
+            CheckReceiverLimits(receiver, topics);
 
             var now = time.GetTimestamp();
             if (receiver.Streams.Count == 0)
@@ -260,31 +255,13 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             lock (_lock)
             {
                 var followers = _topics.GetValueOrDefault(stored.Topic);
-                if (followers is not null)
-                {
-                    // A late tick must not extend a grant. Hold removes this stream from the list and saves the position BEFORE this event.
-                    var now = time.GetTimestamp();
-                    for (var index = followers.Count - 1; index >= 0; index--)
-                    {
-                        var stream = followers[index];
-                        if (now >= stream.EndsAt) End(stream, Frame.EndOfTime);
-                        else if (Expired(stream, now)) Hold(stream);
-                    }
-                }
+                if (followers is not null) CheckGrants(followers);
 
                 // Whoever follows the topic from now on gets this event from the database, or sees its effect in the current state.
                 _state = _state! with { Position = stored.Position };
                 mark = _state.Mark;
                 if (followers is null or { Count: 0 }) continue;
-                var interested = stored.Kind == EventKinds.Notice ? followers.Where(stream => stream.Notices) : followers;
-                if (stored.ContactsOnly) interested = interested.Where(stream => stream.Receiver.Originator.ContactId.HasValue);
-                receivers = stored.RecipientFilter switch
-                {
-                    EventKinds.Audience => stored.Audience is { } audience ? [.. interested.Where(audience.Recipients.Includes)] : [],
-                    EventKinds.Others or EventKinds.Self => [.. interested.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact
-                        && (stored.RecipientFilter == EventKinds.Self ? contact == sender : contact != sender))],
-                    _ => [.. interested],
-                };
+                receivers = Recipients(stored, followers);
             }
 
             if (receivers.Length == 0) continue;
@@ -292,6 +269,31 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             LiveMetrics.Delay.Record(stored.Age.TotalSeconds, LiveMetrics.TagsOf(receivers[0].Receiver.Site));
             if (Frame.Of(stored, mark, logger, redactor) is { } frame) await SendAsync(receivers, frame, cancellationToken);
         }
+    }
+
+    private void CheckGrants(List<LiveStream> followers)
+    {
+        // A late tick must not extend a grant. Hold removes this stream from the list and saves the position BEFORE this event.
+        var now = time.GetTimestamp();
+        for (var index = followers.Count - 1; index >= 0; index--)
+        {
+            var stream = followers[index];
+            if (now >= stream.EndsAt) End(stream, Frame.EndOfTime);
+            else if (Expired(stream, now)) Hold(stream);
+        }
+    }
+
+    private static LiveStream[] Recipients(StoredEvent stored, List<LiveStream> followers)
+    {
+        var interested = stored.Kind == EventKinds.Notice ? followers.Where(stream => stream.Notices) : followers;
+        if (stored.ContactsOnly) interested = interested.Where(stream => stream.Receiver.Originator.ContactId.HasValue);
+        return stored.RecipientFilter switch
+        {
+            EventKinds.Audience => stored.Audience is { } audience ? [.. interested.Where(audience.Recipients.Includes)] : [],
+            EventKinds.Others or EventKinds.Self => [.. interested.Where(stream => stored.ContactId is { } sender && stream.Receiver.Originator.ContactId is { } contact
+                && (stored.RecipientFilter == EventKinds.Self ? contact == sender : contact != sender))],
+            _ => [.. interested],
+        };
     }
 
     /// <summary>Validate the current grant for an audience event immediately before writing live or replayed data.</summary>
@@ -438,6 +440,16 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         return every;
     }
 
+    private void CheckReceiverLimits(Receiver receiver, IReadOnlyList<FollowedTopic> topics)
+    {
+        if (receiver.Streams.Count >= Limits.StreamsPerContact) throw Refuse(ErrorCode.Limited, "The caller has too many open streams.");
+        // The first tab usually fits even before excluding the contact and repeated questions.
+        if ((receiver.Streams.Count > 0 || topics.Count > Limits.TopicsPerContact)
+            && receiver.Streams.SelectMany(stream => stream.Topics).Concat(topics).Select(topic => topic.Question)
+                .Where(question => question != Question.AboutContact && question.Scope?.Shown is null).Distinct().Count() > Limits.TopicsPerContact)
+            throw Refuse(ErrorCode.Limited, "The caller follows too many topics.");
+    }
+
     private void ThrowIfFull(SiteRuntime site, IPAddress? visitor)
     {
         if (_streams.Count >= Limits.StreamsPerInstance) throw Refuse(ErrorCode.Unavailable, "The instance has too many open streams.");
@@ -460,22 +472,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         {
             // Without an answer the topic is younger than the question.
             if (!answers.TryGetValue(topic.Question, out var answer)) continue;
-            answer = topic.Grant(stream.Receiver.Site, answer, contact);
-            if (topic.Question.Scope?.RecheckEvery is { } every)
-            {
-                // A contact check must not renew this grant. A delayed retained answer cannot revive a held topic.
-                var next = answer.RecheckAt ?? stream.CheckedAt + Ticks(every);
-                var now = time.GetTimestamp();
-                if (answer.Answer == ScopeAnswer.Allowed && (now >= next + Ticks(Grace)
-                    || answer.RecheckAt.HasValue && (topic.HeldFrom is not null || next <= now)))
-                {
-                    answer = new TopicAnswer(ScopeAnswer.Unknown, null);
-                    stream.Receiver.CheckAt = now;
-                }
-
-                topic.RecheckAt = answer.Answer == ScopeAnswer.Allowed ? next : 0;
-                if (topic.RecheckAt != 0) stream.Receiver.CheckAt = Math.Min(stream.Receiver.CheckAt, next);
-            }
+            answer = ScheduleCheck(stream, topic, topic.Grant(stream.Receiver.Site, answer, contact));
             switch (answer.Answer)
             {
                 case ScopeAnswer.Allowed when topic.HeldFrom is not null:
@@ -488,27 +485,55 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                     isHeldNow |= Hold(stream, topic);
                     break;
                 default:
-                    foreach (var other in stream.Topics)
-                        other.IsRefused = answers.TryGetValue(other.Question, out var last) && other.Grant(stream.Receiver.Site, last, contact).Answer is ScopeAnswer.Refused;
-                    // The page opens its stream again and learns which topic was refused.
-                    End(stream, Frame.EndOfPermission);
+                    RefuseTopics(stream, answers, contact);
                     return;
             }
         }
 
+        Resume(stream, allowed, isHeldNow, isFirst);
+    }
+
+    private TopicAnswer ScheduleCheck(LiveStream stream, FollowedTopic topic, TopicAnswer answer)
+    {
+        if (topic.Question.Scope?.RecheckEvery is not { } every) return answer;
+        // A contact check must not renew this grant. A delayed retained answer cannot revive a held topic.
+        var next = answer.RecheckAt ?? stream.CheckedAt + Ticks(every);
+        var now = time.GetTimestamp();
+        if (answer.Answer == ScopeAnswer.Allowed && (now >= next + Ticks(Grace)
+            || answer.RecheckAt.HasValue && (topic.HeldFrom is not null || next <= now)))
+        {
+            answer = new TopicAnswer(ScopeAnswer.Unknown, null);
+            stream.Receiver.CheckAt = now;
+        }
+
+        topic.RecheckAt = answer.Answer == ScopeAnswer.Allowed ? next : 0;
+        if (topic.RecheckAt != 0) stream.Receiver.CheckAt = Math.Min(stream.Receiver.CheckAt, next);
+        return answer;
+    }
+
+    private void RefuseTopics(LiveStream stream, IReadOnlyDictionary<Question, TopicAnswer> answers, TopicAnswer contact)
+    {
+        foreach (var other in stream.Topics)
+            other.IsRefused = answers.TryGetValue(other.Question, out var last) && other.Grant(stream.Receiver.Site, last, contact).Answer is ScopeAnswer.Refused;
+        // The page opens its stream again and learns which topic was refused.
+        End(stream, Frame.EndOfPermission);
+    }
+
+    private void Resume(LiveStream stream, List<FollowedTopic>? allowed, bool isHeldNow, bool isFirst)
+    {
         stream.ScopeDeadline = long.MaxValue;
         foreach (var topic in stream.Topics)
         {
             if (topic.RecheckAt != 0) stream.ScopeDeadline = Math.Min(stream.ScopeDeadline, topic.RecheckAt + Ticks(Grace));
         }
 
-        var lists = ListsOf(allowed ?? []);
         if (allowed is null)
         {
             if (isHeldNow || isFirst) Send(stream, CatchUpOf(stream, [], _state!.Position));
             return;
         }
 
+        var lists = ListsOf(allowed);
         var from = allowed.Min(topic => topic.HeldFrom!.Value);
         // Two checks can fail at different times and recover together. Replaying all topics from the oldest hold
         // would duplicate messages that were delivered before the later hold.

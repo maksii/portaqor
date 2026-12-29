@@ -68,17 +68,20 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
         {
             foreach (var site in sites)
             {
-                var topic = message.Route switch
-                {
-                    MessageRoute.Contact => Topics.Contact(site, message.ContactId!.Value),
-                    MessageRoute.Broadcast => message.Type.IncludeVisitors ? Topics.Broadcast(site) : Topics.Audience(site),
-                    MessageRoute.Audience => Topics.Audience(site, scope?.Name, message.Key),
-                    _ => Topics.Scope(site, shared, scope!.Name, message.Key),
-                };
+                var topic = TopicOf(site, message, shared);
                 events.Add(work, new PageEvent(site, topic, kind, message.Type.Name, message.ContactId ?? Call.Originator.ContactId, message.Content, message.Stamp));
             }
         }
     }
+
+    private static string TopicOf(SiteRuntime site, Outgoing message, bool shared) =>
+        message.Route switch
+        {
+            MessageRoute.Contact => Topics.Contact(site, message.ContactId!.Value),
+            MessageRoute.Broadcast => message.Type.IncludeVisitors ? Topics.Broadcast(site) : Topics.Audience(site),
+            MessageRoute.Audience => Topics.Audience(site, message.Scope?.Name, message.Key),
+            _ => Topics.Scope(site, shared, message.Scope!.Name, message.Key),
+        };
 
     /// <summary>The inbox entry and its wake-up commit together. Even an old stream can never receive the body directly.</summary>
     private Task NotifyAsync(IEnumerable<SiteRuntime> sites, Outgoing message, PageEventKind kind, CancellationToken cancellationToken)

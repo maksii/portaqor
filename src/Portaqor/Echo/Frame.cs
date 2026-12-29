@@ -224,19 +224,7 @@ internal sealed class Frame : StreamItem
 
                 return true;
             case EventKinds.Shown:
-                if (fields.Length != 6) return false;
-                WriteScope(json, topic, fields);
-                json.WriteString("type", topic[fields[5]]);
-                json.WriteStartObject("job");
-                using (var payload = JsonDocument.Parse(stored.Payload, Payload))
-                {
-                    var percent = payload.RootElement.TryGetProperty("percent", out var value) && value.ValueKind is JsonValueKind.Number ? value.GetInt16() : (short?)null;
-                    WriteShown(json, Guid.Parse(stored.Subject!), payload.RootElement.GetProperty("state").GetString()!, stored.Revision!.Value, percent,
-                        IsWithStarter(topic, fields) ? stored.ContactId : null);
-                }
-
-                json.WriteEndObject();
-                return true;
+                return WriteShownChange(json, stored, topic, fields);
             case EventKinds.Changed:
             case EventKinds.Presence:
                 WriteScope(json, topic, fields);
@@ -249,12 +237,7 @@ internal sealed class Frame : StreamItem
                 WriteScope(json, topic, fields);
                 return true;
             case EventKinds.Audience:
-                if (stored.Audience is not { } audience || !topic[fields[2]].SequenceEqual("audience") || fields.Length is not (3 or 5)) return false;
-                json.WriteString("type", stored.Subject);
-                if (fields.Length == 5) WriteScope(json, topic, fields);
-                json.WritePropertyName("data");
-                json.WriteRawValue(JsonMarshal.GetRawUtf8Value(audience.Data), skipInputValidation: true);
-                return true;
+                return WriteAudience(json, stored, topic, fields);
             case EventKinds.Self:
             case EventKinds.Others:
             case EventKinds.Message:
@@ -266,6 +249,33 @@ internal sealed class Frame : StreamItem
             default:
                 return false;
         }
+    }
+
+    private static bool WriteShownChange(Utf8JsonWriter json, StoredEvent stored, ReadOnlySpan<char> topic, ReadOnlySpan<Range> fields)
+    {
+        if (fields.Length != 6) return false;
+        WriteScope(json, topic, fields);
+        json.WriteString("type", topic[fields[5]]);
+        json.WriteStartObject("job");
+        using (var payload = JsonDocument.Parse(stored.Payload, Payload))
+        {
+            var percent = payload.RootElement.TryGetProperty("percent", out var value) && value.ValueKind is JsonValueKind.Number ? value.GetInt16() : (short?)null;
+            WriteShown(json, Guid.Parse(stored.Subject!), payload.RootElement.GetProperty("state").GetString()!, stored.Revision!.Value, percent,
+                IsWithStarter(topic, fields) ? stored.ContactId : null);
+        }
+
+        json.WriteEndObject();
+        return true;
+    }
+
+    private static bool WriteAudience(Utf8JsonWriter json, StoredEvent stored, ReadOnlySpan<char> topic, ReadOnlySpan<Range> fields)
+    {
+        if (stored.Audience is not { } audience || !topic[fields[2]].SequenceEqual("audience") || fields.Length is not (3 or 5)) return false;
+        json.WriteString("type", stored.Subject);
+        if (fields.Length == 5) WriteScope(json, topic, fields);
+        json.WritePropertyName("data");
+        json.WriteRawValue(JsonMarshal.GetRawUtf8Value(audience.Data), skipInputValidation: true);
+        return true;
     }
 
     private static void WriteScope(Utf8JsonWriter json, ReadOnlySpan<char> topic, ReadOnlySpan<Range> fields)
@@ -292,14 +302,7 @@ internal sealed class Frame : StreamItem
         var limited = job.TryGetProperty("progressBytes", out var bytes);
         if (!isOmitted && job.TryGetProperty(limited ? "limitedData" : "data", out var data) && data.ValueKind is not JsonValueKind.Null)
         {
-            // Keep the tighter limit across deployments. Older events have no job type, so a restricted host omits their data.
-            var limit = limited ? Math.Clamp(bytes.GetInt32(), 0, LargestProgress) : LargestProgress;
-            if (policy is not null)
-            {
-                var current = job.TryGetProperty("jobType", out var type) && type.GetString() is { } name ? policy.Jobs.GetValueOrDefault(name) : null;
-                limit = Math.Min(limit, current?.LiveProgressBytes ?? 0);
-            }
-
+            var limit = ProgressLimit(job, bytes, policy);
             Span<byte> compact = stackalloc byte[LargestProgress];
             var length = WithoutSpaces(JsonMarshal.GetRawUtf8Value(data), compact[..limit]);
             isOmitted = length > limit;
@@ -316,6 +319,19 @@ internal sealed class Frame : StreamItem
         json.WriteStartObject("can");
         json.WriteBoolean("cancel", false);
         json.WriteEndObject();
+    }
+
+    private static int ProgressLimit(JsonElement job, JsonElement bytes, Registrations? policy)
+    {
+        // Keep the tighter limit across deployments. Older events have no job type, so a restricted host omits their data.
+        var limit = bytes.ValueKind != JsonValueKind.Undefined ? Math.Clamp(bytes.GetInt32(), 0, LargestProgress) : LargestProgress;
+        if (policy is not null)
+        {
+            var current = job.TryGetProperty("jobType", out var type) && type.GetString() is { } name ? policy.Jobs.GetValueOrDefault(name) : null;
+            limit = Math.Min(limit, current?.LiveProgressBytes ?? 0);
+        }
+
+        return limit;
     }
 
     /// <summary>PostgreSQL writes a space after each colon and comma. The limit counts the JSON as the application knows it.</summary>
