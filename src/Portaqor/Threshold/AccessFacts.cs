@@ -145,7 +145,7 @@ internal sealed class AccessFacts : IDisposable
     /// <summary>Clears what depends on a change in Dataverse. It must not throw and must not wait.</summary>
     public void Changed(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names)
     {
-        if (_checksRecords)
+        if (_checksRecords || IsRoleGrant(table))
         {
             ForgetRow(environment, table, id);
             _signal.Ring($"{Hints.Access}row/{environment.Name}/{table}/{id:D}");
@@ -160,12 +160,6 @@ internal sealed class AccessFacts : IDisposable
         else if (IsPermissionTable(table) || names?.Any(IsRoleLink) == true || (table == "systemuser" && names?.Contains("isdisabled") != false))
         {
             ClearSites(environment);
-        }
-        else if (table is "recordfilter" or "role" or "roleprivileges")
-        {
-            // A hint about the grants of a security role reaches this instance only. The others keep them as long as a decision allows.
-            _roles.ClearWhere(key => key.Environment == environment);
-            Changes?.All();
         }
 
         foreach (var ((_, name), facts) in paths)
@@ -185,6 +179,8 @@ internal sealed class AccessFacts : IDisposable
     }
 
     public void Dispose() => _throttle.Dispose();
+
+    private static bool IsRoleGrant(string table) => table is "recordfilter" or "role" or "roleprivileges";
 
     private static bool IsPermissionTable(string table) =>
         table is "powerpagecomponent" or "powerpagesite" or "powerpagesusermapping" or "systemuserroles" or "adx_website" or "adx_webrole" or "adx_entitypermission";
@@ -236,6 +232,16 @@ internal sealed class AccessFacts : IDisposable
 
     private void ForgetRow(EnvironmentRuntime environment, string table, Guid? id)
     {
+        if (IsRoleGrant(table))
+        {
+            // Generated privileges can affect several tables. Invalidate once per environment on the
+            // reporting host and every host that received its row hint.
+            _roles.ClearWhere(key => key.Environment == environment);
+            Records.Clear(environment);
+            Changes?.Environment(environment);
+            return;
+        }
+
         Records.Clear(environment, table, id);
         Changes?.Row(environment, table, id);
     }
