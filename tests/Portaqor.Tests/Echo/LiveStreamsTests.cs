@@ -455,6 +455,20 @@ public sealed class LiveStreamsTests
         Assert.Equal(LiveStream.MostWaiting + 1, (await healthy.EventsAsync(LiveStream.MostWaiting + 1)).Length);
     }
 
+    /// <summary>What the tests before have left goes over several collections, for example buffers of a shared pool. It would count as negative here.</summary>
+    private static async Task<long> SettledMemoryAsync()
+    {
+        var (last, now) = (long.MaxValue, GC.GetTotalMemory(forceFullCollection: true));
+        for (var round = 0; round < 50 && last - now > 10_000; round++)
+        {
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+            GC.WaitForPendingFinalizers();
+            (last, now) = (now, GC.GetTotalMemory(forceFullCollection: true));
+        }
+
+        return now;
+    }
+
     /// <summary>Only what this module keeps. The integration tests measure it together with Kestrel.</summary>
     [Fact]
     public async Task An_idle_stream_keeps_less_than_four_kilobytes()
@@ -463,7 +477,7 @@ public sealed class LiveStreamsTests
         await _streams.RestartAsync(Mark, Start, CancellationToken.None);
         var pages = Enumerable.Range(0, Count).Select(_ => new Page(isFrozen: false, new Nowhere())).ToList();
         var calls = Enumerable.Range(0, Count).Select(_ => Call(Guid.CreateVersion7())).ToList();
-        var before = GC.GetTotalMemory(forceFullCollection: true);
+        var before = await SettledMemoryAsync();
 
         foreach (var (index, page) in pages.Index())
         {
