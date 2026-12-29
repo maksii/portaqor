@@ -4,6 +4,8 @@ ALTER TABLE portaqor.job
     ADD COLUMN wait_continue_at timestamptz,
     ADD COLUMN single_checked   boolean     NOT NULL DEFAULT false,
     ADD COLUMN discarded_at     timestamptz;
+-- The staff page of the version before would otherwise start a job again that has no input any more. Every row is new here, so nothing has to be read.
+ALTER TABLE portaqor.job ADD CONSTRAINT job_discarded CHECK (discarded_at IS NULL OR finished_at IS NOT NULL) NOT VALID;
 COMMENT ON COLUMN portaqor.job.wait_continue_at IS
     'Only read in the state waiting with wait_deadline infinity: when the wait in wait_continue ends without an answer. An older instance fails every job whose wait_deadline has passed, so that column says never.';
 COMMENT ON COLUMN portaqor.job.single_checked IS

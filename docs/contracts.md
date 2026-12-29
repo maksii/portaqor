@@ -201,8 +201,8 @@ Inputs and results use camelCase JSON properties. Enums serialize as strings.
 
 Throw an exception to reject a request. Use `InvalidField` for a message the page can show beside a field,
 or `InvalidFields` with a dictionary to report several at once: up to 50 fields with 10 messages of 500 characters each.
-Staff read the messages too, with `[entered value]` in place of each value of the input that a message repeats. The host log gets
-only the names of the fields. Keep internal details and data from other places out of these messages. Other exception messages stay on the server. A job that throws one ends, and the page finds the
+Staff read the messages too, with `[entered value]` in place of each value that a message repeats from the input or from an answer to a waiting job.
+Numbers and dates count in other formats too. A single digit or letter and a short word such as `no` stay. The host log gets only the names of the fields. Keep internal details and data from other places out of these messages. Other exception messages stay on the server. A job that throws one ends, and the page finds the
 messages in `fields` of the [job state](#job-states).
 
 ```csharp

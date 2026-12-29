@@ -404,7 +404,7 @@ internal sealed partial class JobAttempt : IDisposable
 
     /// <summary>For staff: where it was thrown, with the reason that the log leaves out.</summary>
     private string Explain(PortaqorException refused) =>
-        _services.Redactor.Describe(refused).Replace(refused.Message, EnteredValues.Explain(refused, _call?.Input), StringComparison.Ordinal);
+        _services.Redactor.Describe(refused).Replace(refused.Message, EnteredValues.Explain(refused, _call?.Entered ?? []), StringComparison.Ordinal);
 
     private AttemptEnd.Failed Fail(string code, byte[]? detail, Exception? error, Action<UnitOfWork>? finish = null) =>
         // The database decides the same way: nobody else changes the count while the job is ours.

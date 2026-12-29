@@ -225,6 +225,25 @@ public sealed class AttemptTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Staff_do_not_read_what_somebody_answered_to_a_waiting_job()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("import").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("account").Handle(async (context, _, stop) =>
+        {
+            var account = await context.WaitForAsync<Note>("account", TimeSpan.FromMinutes(5), stop);
+            throw PortaqorException.InvalidField("text", $"{account.Value.Text} is closed.");
+        }));
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("import", new Note("start"), Ada);
+        await lab.WaitForAsync(id, "waiting");
+        await instance.Call(Ada).Jobs.SendInputAsync(id, "account", new Note("DE02120300000000202051"), JobLab.Token);
+        await lab.WaitForAsync(id, "failed");
+
+        var shown = await lab.ScalarAsync<string>("SELECT detail->>'error' FROM portaqor.job_timeline WHERE job_id = $1 AND kind = 'failed'", id);
+        Assert.Contains("Refused fields: text ([entered value] is closed.).", shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("DE02", shown, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task The_fields_that_a_job_refuses_reach_its_page()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("import").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, input, _) => throw (input.Text switch

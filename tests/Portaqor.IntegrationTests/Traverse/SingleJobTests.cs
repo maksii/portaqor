@@ -313,6 +313,72 @@ public sealed class SingleJobTests(PostgresFixture postgres)
         await lab.WaitForAsync(second, "succeeded");
     }
 
+    /// <summary>The page is full of older ones, and the running one was stored last. Only the claim looks: a sweep would come too late in the first moments.</summary>
+    [Fact]
+    public async Task A_claimed_job_waits_for_one_that_an_older_instance_runs_and_nobody_has_looked_at()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => Export(p, Task.CompletedTask));
+        await lab.ExecuteAsync(
+            """
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, reference, input, run_after)
+            SELECT gen_random_uuid(), 'main', 'customers', 'export', 1, 'contact', $1, 'x', jsonb_build_object('text', 'other' || n), now() + interval '1 day' FROM generate_series(1, 250) n
+            """,
+            Ada);
+        var waits = await StoreAsOlderAsync(lab, "A100");
+        var runs = await StoreAsOlderAsync(lab, "A100", "running");
+        await lab.StartAsync(new JobInstanceOptions { Times = JobLab.Short with { SweepEvery = TimeSpan.FromMinutes(5) } });
+
+        await Eventually.PassesAsync(async () => Assert.Equal([$"{runs}"], await lab.ListAsync("SELECT id FROM portaqor.job WHERE single_key IS NOT NULL AND input->>'text' = 'A100'")));
+        await Task.Delay(TimeSpan.FromSeconds(0.5), JobLab.Token);
+        Assert.Equal(["queued 0"], await lab.ListAsync("SELECT state, failures FROM portaqor.job WHERE id = $1", waits));
+        Assert.DoesNotContain("started", await lab.TimelineAsync(waits));
+        await lab.ExecuteAsync("UPDATE portaqor.job SET state = 'succeeded', finished_at = now(), worker_id = NULL, lease_until = NULL WHERE id = $1", runs);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET run_after = now() WHERE id = $1", waits);
+        await lab.WaitForAsync(waits, "succeeded");
+    }
+
+    /// <summary>The pause before the sweeps of leases is a minute, and an older instance claims a held job after half a minute.</summary>
+    [Fact]
+    public async Task A_worker_looks_at_the_jobs_of_older_instances_from_its_first_moment()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => Export(p, Task.CompletedTask));
+        await AddWorkerAsync(lab);
+        var (first, second) = (await StoreAsOlderAsync(lab, "A100"), await StoreAsOlderAsync(lab, "A100"));
+        await lab.StartAsync(new JobInstanceOptions { Times = JobLab.Short with { SweepAfterConnected = TimeSpan.FromMinutes(5) } });
+
+        await lab.WaitForAsync(first, "succeeded");
+        Assert.Equal("queued", await lab.StateAsync(second));
+    }
+
+    [Fact]
+    public async Task Jobs_of_an_older_instance_take_no_more_slots_than_there_are()
+    {
+        var (running, most) = (0, 0);
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn()).OneAtATime(input => input.Text)
+            .Handle(async (_, input, stop) =>
+            {
+                var now = Interlocked.Increment(ref running);
+                InterlockedMost(now);
+                await Task.Delay(TimeSpan.FromSeconds(0.2), stop);
+                Interlocked.Decrement(ref running);
+                return new Answer(input.Text);
+            }));
+        for (var number = 0; number < 12; number++) await StoreAsOlderAsync(lab, $"job{number}");
+        await lab.StartAsync(new JobInstanceOptions
+        {
+            Times = JobLab.Short with { SweepEvery = TimeSpan.FromMinutes(5), PollEvery = TimeSpan.FromMilliseconds(5) },
+            Settings = new Dictionary<string, string?> { ["Portaqor:Workers:Count"] = "2", ["Portaqor:Workers:RunningPerContact"] = "20" },
+        });
+
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded 12"], await lab.ListAsync("SELECT state, count(*) FROM portaqor.job GROUP BY 1")));
+        Assert.InRange(most, 1, 2);
+
+        void InterlockedMost(int now)
+        {
+            for (var seen = most; now > seen && Interlocked.CompareExchange(ref most, now, seen) != seen; seen = most) { }
+        }
+    }
+
     [Fact]
     public async Task A_schedule_and_a_resubmission_see_the_job_of_an_older_instance()
     {

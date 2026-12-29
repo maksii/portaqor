@@ -68,6 +68,11 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         await RunAsync(
             [
                 .. HashOf(http) is { } old ? [End(old)] : Array.Empty<NpgsqlBatchCommand>(),
+                // Dataverse has just told the role of the person, which counts in their other browsers too.
+                new("UPDATE portaqor.staff_session SET role = $3, role_checked_at = clock_timestamp() WHERE object_id = $1 AND tenant_id = $2")
+                {
+                    Parameters = { new() { Value = objectId, NpgsqlDbType = NpgsqlDbType.Uuid }, Tenant(), Role(role) },
+                },
                 new("""
                     INSERT INTO portaqor.staff_session (key_hash, tenant_id, object_id, display_name, role, expires_at)
                     VALUES ($1, $2, $3, $4, $5, now() + $6)
@@ -97,7 +102,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
     /// <param name="cancellationToken">Ends the question.</param>
     public async Task<StaffSession?> FindAsync(HttpContext http, StaffUse use, CancellationToken cancellationToken)
     {
-        if (HashOf(http) is not { } hash || await ReadAsync(hash, cancellationToken) is not (var session, var age, var checkedAt)) return null;
+        if (HashOf(http) is not { } hash || await ReadAsync(hash, cancellationToken) is not (var session, var age, var checkedAt, var asked)) return null;
         // An open overview refreshes itself for hours, also when nobody is there.
         if (use is not StaffUse.Refresh) await SeeAsync(hash, cancellationToken);
         // A role that was taken away must not change anything any more, so an older answer is only good for looking.
@@ -110,7 +115,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
         {
             // While waiting, the hour may have passed or another instance may have changed the role.
-            if (await ReadAsync(hash, cancellationToken) is not (var current, var currentAge, _) || current.ObjectId != session.ObjectId) return null;
+            if (await ReadAsync(hash, cancellationToken) is not (var current, var currentAge, _, _) || current.ObjectId != session.ObjectId) return null;
             if (currentAge > Viewing) throw;
             return current with { IsConfirmed = false, RoleAge = currentAge };
         }
@@ -125,30 +130,37 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         // A sign-out, expiry or another instance's role check can race the Dataverse lookup.
         var renewed = await RunAsync(
             [new("""
-                UPDATE portaqor.staff_session SET role = $3, role_checked_at = clock_timestamp()
-                 WHERE key_hash = $1 AND tenant_id = $2 AND role_checked_at = $4 AND expires_at > clock_timestamp()
-                RETURNING object_id
-                """) { Parameters = { Hash(hash), Tenant(), Role(role.Value), new() { Value = checkedAt, NpgsqlDbType = NpgsqlDbType.TimestampTz } } }],
+                WITH mine AS (
+                    UPDATE portaqor.staff_session SET role = $3, role_checked_at = clock_timestamp()
+                     WHERE key_hash = $1 AND tenant_id = $2 AND role_checked_at = $4 AND expires_at > clock_timestamp()
+                    RETURNING object_id
+                ), others AS (
+                    -- The answer is about the person. In an outage another browser would still have the role of before.
+                    UPDATE portaqor.staff_session s SET role = $3, role_checked_at = clock_timestamp()
+                      FROM mine WHERE s.object_id = mine.object_id AND s.tenant_id = $2 AND s.key_hash <> $1 AND s.role_checked_at < $5
+                )
+                SELECT object_id FROM mine
+                """) { Parameters = { Hash(hash), Tenant(), Role(role.Value), Time(checkedAt), Time(asked) } }],
             cancellationToken);
         if (renewed.Count == 1) return session with { Role = role.Value };
 
-        if (await ReadAsync(hash, cancellationToken) is not (var latest, var latestAge, _) || latest.ObjectId != session.ObjectId || latestAge > Confirmed) return null;
+        if (await ReadAsync(hash, cancellationToken) is not (var latest, var latestAge, _, _) || latest.ObjectId != session.ObjectId || latestAge > Confirmed) return null;
         return role is StaffRole.Viewer ? latest with { Role = StaffRole.Viewer } : latest;
     }
 
-    private async Task<(StaffSession Session, TimeSpan Age, DateTime CheckedAt)?> ReadAsync(byte[] hash, CancellationToken cancellationToken)
+    private async Task<(StaffSession Session, TimeSpan Age, DateTime CheckedAt, DateTime Now)?> ReadAsync(byte[] hash, CancellationToken cancellationToken)
     {
         var rows = await RunAsync(
             [
                 new("""
-                    SELECT object_id, display_name, role, role_checked_at, clock_timestamp() - role_checked_at AS role_age
+                    SELECT object_id, display_name, role, role_checked_at, clock_timestamp() - role_checked_at AS role_age, clock_timestamp() AS asked_at
                       FROM portaqor.staff_session WHERE 
                     """ + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle() } },
             ],
             cancellationToken);
         if (rows is not [var row]) return null;
         var session = new StaffSession(row.Id("object_id")!.Value, row.Text("display_name")!, Enum.Parse<StaffRole>(row.Text("role")!, ignoreCase: true), IsConfirmed: true);
-        return (session, row.Duration("role_age")!.Value, row.Time("role_checked_at")!.Value);
+        return (session, row.Duration("role_age")!.Value, row.Time("role_checked_at")!.Value, row.Time("asked_at")!.Value);
     }
 
     /// <summary>Whose session the request shows, without renewing or checking it.</summary>
@@ -203,6 +215,8 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         cancellationToken);
 
     private NpgsqlParameter Idle() => new() { Value = _idle, NpgsqlDbType = NpgsqlDbType.Interval };
+
+    private static NpgsqlParameter Time(DateTime at) => new() { Value = at, NpgsqlDbType = NpgsqlDbType.TimestampTz };
 
     private static byte[]? HashOf(HttpContext http)
     {

@@ -24,6 +24,7 @@ public sealed class DiscardedDataTests(PostgresFixture postgres)
         {
             await context.StepAsync("read", (_, _) => Task.FromResult(note.Text), stop);
             await context.ReportAsync(new JobProgress(50, note.Text, new Note(note.Text)), stop);
+            if (note.Text.StartsWith("denied", StringComparison.Ordinal)) throw new PortaqorException(ErrorCode.Denied, note.Text + " may not read this.");
             if (note.Text.StartsWith("fail", StringComparison.Ordinal)) throw new PermanentJobException("No letter for " + note.Text);
             return new Answer(note.Text);
         }
@@ -83,6 +84,40 @@ public sealed class DiscardedDataTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_log_of_the_job_and_the_reason_of_a_refusal_go_too()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        var instance = await lab.StartAsync();
+        var denied = await instance.StartJobAsync("personal", new Note("denied " + Secret), Contact);
+        var usual = await instance.StartJobAsync("usual", new Note("denied " + Secret), Contact);
+        await lab.WaitForAsync(denied, "denied");
+        await lab.WaitForAsync(usual, "denied");
+        // As the log of the staff page keeps the lines of a job.
+        await lab.ExecuteAsync("INSERT INTO portaqor.log_entry (at, job_id, level, category, event_id, message) SELECT now(), id, 3, 'test', 0, 'Letter for Ada Lovelace' FROM portaqor.job");
+        await lab.ExecuteAsync("UPDATE portaqor.job SET finished_at = now() - interval '11 minutes'");
+
+        await SweepOf(instance).RunBatchAsync(JobLab.Token);
+
+        Assert.Equal([usual.ToString()], await lab.ListAsync(Traces));
+        Assert.Equal(["started", "denied"], await lab.TimelineAsync(denied));
+    }
+
+    /// <summary>An instance of 1.1.1 does not know that there is nothing left to start with.</summary>
+    [Fact]
+    public async Task The_staff_page_of_an_older_instance_cannot_start_such_a_job_again()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        var instance = await lab.StartAsync();
+        var failed = await instance.StartJobAsync("personal", new Note("fail"), Contact);
+        await lab.WaitForAsync(failed, "failed");
+        const string Retry = "UPDATE portaqor.job SET state = 'queued', finished_at = NULL WHERE id = $1 AND discarded_at IS NOT NULL";
+        await lab.ExecuteAsync("UPDATE portaqor.job SET finished_at = now() - interval '25 hours'");
+        await SweepOf(instance).RunBatchAsync(JobLab.Token);
+
+        Assert.Equal("job_discarded", (await Assert.ThrowsAsync<Npgsql.PostgresException>(() => lab.ExecuteAsync(Retry, failed))).ConstraintName);
+    }
+
+    [Fact]
     public async Task Answers_that_the_job_waited_for_go_too_and_an_unfinished_job_keeps_everything()
     {
         await using var lab = await JobLab.CreateAsync(postgres, Register);
@@ -108,7 +143,8 @@ public sealed class DiscardedDataTests(PostgresFixture postgres)
         SELECT j.id::text FROM portaqor.job j
          WHERE concat(j::text, (SELECT string_agg(s::text, '') FROM portaqor.job_step s WHERE s.job_id = j.id),
                       (SELECT string_agg(i::text, '') FROM portaqor.job_input i WHERE i.job_id = j.id),
-                      (SELECT string_agg(t::text, '') FROM portaqor.job_timeline t WHERE t.job_id = j.id)) LIKE '%Lovelace%'
+                      (SELECT string_agg(t::text, '') FROM portaqor.job_timeline t WHERE t.job_id = j.id),
+                      (SELECT string_agg(l::text, '') FROM portaqor.log_entry l WHERE l.job_id = j.id)) LIKE '%Lovelace%'
         """;
 
     private static JobDataSweep SweepOf(JobInstance instance) => instance.Services.GetServices<IRetentionTask>().OfType<JobDataSweep>().Single();

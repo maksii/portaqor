@@ -171,7 +171,10 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
             [DbValue.Of(Lease.JobId), DbValue.Of(input), DbValue.Of(wait), DbValue.Of(deadline), DbValue.Of((int)Call.Timings.Elapsed.TotalMilliseconds), DbValue.Of(goesOn)]);
 
         var (value, from) = received ?? throw new InvalidOperationException("PostgreSQL gave neither an input nor a wait.");
-        return from is null ? null : new JobInput<TValue>((TValue)registered.Input.ReadLenient(value, Call.Services), from);
+        if (from is null) return null;
+        var answer = (TValue)registered.Input.ReadLenient(value, Call.Services);
+        Call.Answers.Enqueue(answer);
+        return new JobInput<TValue>(answer, from);
     }
 
     public async Task DelayAsync(TimeSpan delay, string? key, CancellationToken cancellationToken)

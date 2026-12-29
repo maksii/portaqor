@@ -91,6 +91,27 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         Assert.False(await site.Source.ScalarAsync<bool>("SELECT cancel_requested_at IS NOT NULL FROM portaqor.job WHERE id = $1", StoredWorld.Running));
     }
 
+    /// <summary>One browser has learned of the new role, by asking or by signing in. The other one must not go on with the old role in the outage.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_role_that_one_browser_learns_counts_in_every_browser_of_the_person(bool signsIn)
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        var (first, second) = (await site.SignInAsync(StaffSite.Ana), await site.SignInAsync(StaffSite.Ana));
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(20));
+        var user = site.Dataverse.Rows("systemuser").Single(row => row["azureactivedirectoryobjectid"] is Guid id && id == StaffSite.Ana.ObjectId).Id;
+        site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Admin").Id);
+        site.Dataverse.Link("systemuserroles_association", user, site.Dataverse.Role("Portaqor Viewer").Id);
+        if (signsIn) await site.SignInAsync(StaffSite.Ana);
+        else await second.OpenAsync("/admin/jobs");
+        site.Dataverse.Available = false;
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await first.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued)).Status);
+        Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
+    }
+
     [Theory]
     [InlineData(61, HttpStatusCode.ServiceUnavailable)]
     [InlineData(6, HttpStatusCode.OK)]

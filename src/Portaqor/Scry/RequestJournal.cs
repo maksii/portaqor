@@ -183,7 +183,7 @@ internal sealed partial class RequestJournal(
         Status = status,
         Rule = call.Authorization.Rule,
         // For staff, who search by the reference that somebody tells them. The log has the names of the fields only.
-        Reason = error is PortaqorException { Fields: not null } refused ? Line(EnteredValues.Explain(refused, call.Input)) : Reason(call, error),
+        Reason = error is PortaqorException { Fields: not null } refused ? Line(EnteredValues.Explain(refused, call.Entered)) : Reason(call, error),
         Record = call.About,
         DurationMs = (int)Math.Min(parts.Total.TotalMilliseconds, int.MaxValue),
         Timing = JsonSerializer.Serialize(parts.All.ToDictionary(part => part.Name, part => Math.Round(part.Spent.TotalMilliseconds, 1))),

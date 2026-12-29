@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net;
@@ -123,6 +124,12 @@ internal sealed class CallState
 
     /// <summary>The bound input. Null until it is read.</summary>
     public object? Input { get; set; }
+
+    /// <summary>What a job got from its waits. With <see cref="Input"/>, all that people entered for this call.</summary>
+    public ConcurrentQueue<object> Answers { get; } = new();
+
+    /// <summary><see cref="Input"/> and <see cref="Answers"/>. Empty when nothing could be bound.</summary>
+    public object[] Entered => Input is { } input ? [input, .. Answers] : [.. Answers];
 
     /// <summary>
     /// The newest decision about the call, from <see cref="Allow"/> or <see cref="Renew"/>. It can change while a handler runs, so read it

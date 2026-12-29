@@ -63,7 +63,7 @@ const editors = client.mount({ scopes: [{ name: 'case-editors', key: caseId }] }
 - A closed tab is announced within about two seconds. Until then the contact still counts, so a page that reloads
   or reconnects within a second does not leave and come back. After a lost connection, a page that handles `onPresence`
   returns in this time if the host answers. A slower return is announced as a departure and an arrival.
-- A page that [polls](#when-counts-change) leaves within 20 seconds.
+- A page that [polls](#when-counts-change) leaves within 20 seconds, or within 90 if it was in the background, where it polls less often.
 - A tab in the background still counts, because its form is open. Its connection stays until nobody has used the
   page for 30 minutes and its token ends, or until the browser freezes or discards the tab.
 - A contact who loses access to one scope leaves that scope and stays in the others on the page.
