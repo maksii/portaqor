@@ -398,6 +398,16 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
         return this;
     }
 
+    /// <summary>
+    /// What must hold as well when the job is started or submitted again, and is not asked while it runs. A job that closes its record is allowed for open
+    /// ones with <c>.Allow(Rule.Baseline()).AllowStart(Rule.Where("smp_status = 1"))</c>, and goes on after it has closed it.
+    /// </summary>
+    public JobBuilder<TContext, TInput, TResult> AllowStart(Rule rule)
+    {
+        Draft.Once(nameof(AllowStart)).SetStart(rule);
+        return this;
+    }
+
     /// <summary>Who may cancel. Default <see cref="Rule.Owner"/>. A row rule is checked with the job's own privilege.</summary>
     public JobBuilder<TContext, TInput, TResult> Cancel(Rule rule)
     {

@@ -958,4 +958,49 @@ public sealed class RegistrationTests
     {
         public Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken) => Task.FromResult(AccessAnswer.Allow());
     }
+
+    /// <summary>Conditions say nothing about the caller, and rules that read an input need the right one.</summary>
+    [Fact]
+    public void Conditions_and_new_rows_fit_their_registration()
+    {
+        var (condition, other) = (Rule.Where("smp_status = 1"), Rule.WhereRow<CaseInput>("smp_case", input => input.CaseId, "smp_status = 1"));
+        void Record(PortaqorBuilder p, Rule rule) => p.Operation<CaseInput, None>("a").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(rule).Handle(NothingFor);
+        void Without(PortaqorBuilder p, Rule rule) => p.Operation<None, None>("a").WithoutRecord("r").Allow(rule).Handle(Nothing);
+
+        foreach (var rule in new[] { Rule.All(Rule.Baseline(), condition, other), Rule.All(Rule.Baseline(), Rule.Any(condition, Rule.Roles("Staff"))), Rule.Any(Rule.All(Rule.Baseline(), condition), Rule.Roles("Staff")), Rule.MayCreate("smp_task", "smp_caseid"), Rule.MayCreate<CaseInput>("smp_task", input => new { smp_caseid = input.CaseId }) })
+            Assert.Empty(TestModel.Create(p => Record(p, rule)).Problems);
+        foreach (var rule in new[] { condition, other, Rule.All(condition, other), Rule.Any(Rule.Baseline(), condition) })
+            Assert.Contains("say nothing about the caller", TestModel.OneProblem(p => Record(p, rule)), StringComparison.Ordinal);
+
+        Assert.Contains("is about a row that exists", TestModel.OneProblem(p => Without(p, Rule.All(Rule.SignedIn(), condition))), StringComparison.Ordinal);
+        Assert.Contains("reads CaseInput, but the input is None", TestModel.OneProblem(p => Without(p, Rule.All(Rule.SignedIn(), other))), StringComparison.Ordinal);
+        Assert.Contains("needs OnRecord", TestModel.OneProblem(p => Without(p, Rule.MayCreate("smp_task", "smp_caseid"))), StringComparison.Ordinal);
+        Assert.Contains("this rule sees none", TestModel.OneProblem(p => p.Scope("s").OnRecord("smp_case").Allow(Rule.All(Rule.Baseline(), other))), StringComparison.Ordinal);
+        Assert.Contains("Give the link a rule of its own", TestModel.OneProblem(p => p.Operation<CaseInput, None>("a").OnRecord("smp_case", input => input.CaseId, Privilege.Write)
+            .Lookup("smp_accountid", "account").Allow(Rule.All(Rule.Baseline(), condition)).Handle(NothingFor)), StringComparison.Ordinal);
+        Assert.Contains("'account; drop'", TestModel.OneProblem(p => Without(p, Rule.All(Rule.SignedIn(), Rule.MayCreate("account; drop")))), StringComparison.Ordinal);
+
+        Assert.Throws<ArgumentException>(() => Rule.Where());
+        Assert.Throws<ArgumentException>(() => Rule.Where("smp_status"));
+        Assert.Throws<ArgumentException>(() => Rule.MayCreate("smp_task", "smp-case"));
+    }
+
+    [Fact]
+    public void A_rule_for_the_start_is_asked_with_the_rule_of_the_job_and_only_then()
+    {
+        static void Job(PortaqorBuilder p, Rule? start)
+        {
+            var job = p.Job<CaseInput, None>("close").OnRecord("smp_case", input => input.CaseId, Privilege.Write).Allow(Rule.Baseline());
+            if (start is not null) job = job.AllowStart(start);
+            job.Handle((_, _, _) => Task.FromResult(None.Value));
+        }
+
+        var with = TestModel.Create(p => Job(p, Rule.Where("smp_status = 1"))).Require().Registrations.Jobs["close"];
+        Assert.Equal(("baseline", "all(baseline, where(smp_status = 1))"), (with.Data.Rule.ToString(), with.Start.Rule.ToString()));
+        var without = TestModel.Create(p => Job(p, null)).Require().Registrations.Jobs["close"];
+        Assert.Same(without.Data, without.Start);
+        Assert.Contains("AllowStart", TestModel.OneProblem(p => Job(p, Rule.WhereRow<Approval>("smp_case", _ => Guid.Empty, "smp_status = 1"))), StringComparison.Ordinal);
+        Assert.Contains("AllowStart", TestModel.OneProblem(p => p.Job<None, None>("close").WithoutRecord("r").Allow(Rule.Custom<Evaluator>()).AllowStart(Rule.Roles("Staff")).Public(Limits, _ => "x").StartableByPages()
+            .Handle((_, _, _) => Task.FromResult(None.Value))), StringComparison.Ordinal);
+    }
 }

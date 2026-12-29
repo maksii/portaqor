@@ -215,6 +215,31 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 
 See [how an attempt ends](../contracts.md#how-an-attempt-ends) for retry delays and failures.
 
+### A job that closes its record
+
+Access is checked again while a job runs. A rule for open cases would stop the job right after it has closed the case. Put such
+a condition into `AllowStart`, which is asked only when the job is started or submitted again:
+
+```csharp
+p.Job<FinishCase, None>("case.finish")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Write)
+    .Allow(Rule.Baseline())
+    .AllowStart(Rule.Where("statuscode = 1"))
+    .Writes("statuscode")
+    .StartableByPages()
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.StepAsync("close", (_, stop) => context.Record.UpdateAsync(new { StatusCode = 2 }, stop), cancel);
+        await context.Live.ChangedAsync("case", input.CaseId.ToString("D"), cancel);
+        return None.Value;
+    });
+
+public sealed record FinishCase(Guid CaseId);
+```
+
+A page that starts it for a closed case gets `denied` at once. `Allow` still holds during the whole job, so a contact who loses the
+web role is stopped. `AllowStart` can hold a condition without a rule about the caller, because `Allow` is asked as well.
+
 ## Work with systems that know no request keys
 
 A step that is interrupted runs again. That is safe when the other system recognizes `step.IdempotencyKey`. When it does not, use `StartOnceAsync`,

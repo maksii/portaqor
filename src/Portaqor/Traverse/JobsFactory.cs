@@ -79,7 +79,7 @@ internal sealed class JobsFactory(
             job.Input.Validate(input, call.Services);
             // Only a job that says so may work for somebody nobody knows.
             if (call.IsPublic && job.Public is null) throw new PortaqorException(ErrorCode.Denied, $"{job.Label} is not public.");
-            var decision = await modules.Access.DecideAsync(AccessRequest.For(call, job, input), cancellationToken);
+            var decision = await modules.Access.DecideAsync(AccessRequest.ForStart(call, job, input), cancellationToken);
             if (!decision.IsAllowed) throw new PortaqorException(ErrorCode.Denied, $"{job.Label}: {decision.Reason}");
             var single = job.SingleKeyOf(input) is { } key ? $"{job.Name}/{Convert.ToHexStringLower(key)}" : null;
             // Nobody else sees it before the commit. Asked before the limit, which counts it already.

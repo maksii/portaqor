@@ -14,6 +14,8 @@ namespace Portaqor.IntegrationTests.PageCalls;
 /// <summary>Stands in for Threshold. A test decides about contacts and rows; the custom rules of public registrations are really asked.</summary>
 internal sealed class FakeAccess : IAccessControl
 {
+    public Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     private int _questions;
 
     /// <summary>How many decisions were asked for.</summary>

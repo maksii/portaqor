@@ -93,7 +93,7 @@ internal abstract partial class PageRun(PageServices services, PageCaller caller
     {
         try
         {
-            return await Services.Access.DecideAsync(AccessRequest.For(Call, definition, input), cancellationToken);
+            return await Services.Access.DecideAsync(AccessRequest.ForStart(Call, definition, input), cancellationToken);
         }
         catch (Exception exception) when (definition.Public is not null && !cancellationToken.IsCancellationRequested && exception is not PortaqorException { Code: ErrorCode.Unavailable })
         {

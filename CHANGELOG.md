@@ -80,6 +80,11 @@
   the remembered names with `rememberedJobs()`. An empty name no longer asks for a token.
 - Choose which events make a mounted view read with [`shouldRead`](src/client/README.md#mount-a-page-or-component), also for shared state.
 - Use the browser client [in Node 24](src/client/README.md#use-it-in-node) without stand-ins for a page.
+- Allow only rows in a certain state with [`Rule.Where("statuscode = 1")`](docs/contracts.md#conditions-on-rows), without another request, and
+  ask the same about a row that the input names with `Rule.WhereRow`.
+- Ask whether a contact [may create a row](docs/contracts.md#ask-whether-a-row-may-be-created) in another table with `Rule.MayCreate`, or with
+  `question.MayCreateAsync` in a custom rule. The answer equals a real create in both permission models.
+- Require something only when a job starts with [`AllowStart`](docs/guides/jobs.md#a-job-that-closes-its-record), so that a job can close its own record.
 
 ### Fixed
 

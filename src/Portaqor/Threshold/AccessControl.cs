@@ -29,6 +29,9 @@ internal sealed partial class AccessControl(
         return await changes.UpdateAsync(call, rules, row, values, cancellationToken);
     }
 
+    public async Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) =>
+        await creates.RefusalAsync(await write.CallerAsync(call, cancellationToken), table, values, cancellationToken) is null;
+
     public async Task CheckStampAsync(CallState call, DataRules rules, string table, CancellationToken cancellationToken)
     {
         using var measurement = call.Timings.Measure(CallPart.Authorization);

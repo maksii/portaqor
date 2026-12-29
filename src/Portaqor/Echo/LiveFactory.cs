@@ -75,6 +75,8 @@ internal sealed class CallScopes(CallState call, Registrations registrations, IA
     {
         (BaselineRule, BaselineRule) or (SignedInRule, SignedInRule) => true,
         (PathRule one, PathRule other) => one.Name == other.Name,
+        (WhereRule one, WhereRule other) => one.ToString() == other.ToString(),
+        (MayCreateRule { Values: null } one, MayCreateRule { Values: null } other) => (one.Table, one.Lookup) == (other.Table, other.Lookup),
         (RolesRule one, RolesRule other) => one.Names.ToHashSet(StringComparer.Ordinal).SetEquals(other.Names),
         (AllRule one, AllRule other) => AreSameRules(one.Parts, other.Parts),
         (AnyRule one, AnyRule other) => AreSameRules(one.Parts, other.Parts),

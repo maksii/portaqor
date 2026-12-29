@@ -185,6 +185,12 @@ internal sealed partial class RegistrationsBuilder
                 Add(inputs, name, new JobInputDefinition(name, contract, parts.Data.For(inputLabel, rule ?? Rule.Owner(), parts.Data.Named | parts.Data.Also)), inputLabel);
         }
 
+        if (draft.Start is { } start)
+        {
+            RuleFits($"{label}, AllowStart", start, parts.Data.Target, draft.Table, input: draft.InputType, isExtra: true);
+            if (draft.PublicLimits is not null && KnowsContact(start)) _problems.Add($"{label}, AllowStart: {PublicRules}");
+        }
+
         JobRule($"{label}, Watch", draft.Watch, draft);
         JobRule($"{label}, Cancel", draft.Cancel, draft);
         return new JobDefinition
@@ -207,6 +213,7 @@ internal sealed partial class RegistrationsBuilder
             Version = draft.Version,
             Converters = draft.Converters.DistinctBy(converter => converter.Version).ToFrozenDictionary(converter => converter.Version, converter => converter.Convert),
             StartableByPages = draft.StartableByPages,
+            Start = draft.Start is { } extra ? parts.Data with { Rule = Rule.All(parts.Data.Rule, extra) } : parts.Data,
             Resubmittable = draft.Resubmittable,
             Watch = parts.Data.For($"{label}, Watch", draft.Watch ?? Rule.Owner(), parts.Data.Table is null ? Privilege.None : Privilege.Read | parts.Data.Also),
             Cancel = parts.Data.For($"{label}, Cancel", draft.Cancel ?? Rule.Owner(), parts.Data.Named | parts.Data.Also),
@@ -329,9 +336,8 @@ internal sealed partial class RegistrationsBuilder
         if (target is not TargetKind.None) Table(label, draft.Table, "table");
         if (draft.Rule is { } rule)
         {
-            RuleFits(label, rule, target, draft.Table);
-            if (draft.PublicLimits is not null && rule.SelfAndParts().Any(part => part is BaselineRule or PathRule or RolesRule or SignedInRule))
-                _problems.Add($"{label}: a public registration can use only Custom, Systems and Callers rules, because nothing is known about a visitor.");
+            RuleFits(label, rule, target, draft.Table, input: draft.InputType);
+            if (draft.PublicLimits is not null && KnowsContact(rule)) _problems.Add($"{label}: {PublicRules}");
             if (draft.PublicLimits is not null && !rule.Contains<CustomRule>()) _problems.Add($"{label}: a public registration needs a Custom rule.");
         }
 
@@ -427,8 +433,8 @@ internal sealed partial class RegistrationsBuilder
         foreach (var link in draft.Lookups.Concat(draft.Links))
         {
             Table(label, link.Table, "linked table");
-            if (link.Rule is { } rule) RuleFits($"{label}, link {link.Name}", rule, TargetKind.Record, link.Table);
-            else if (draft.Rule is { } own && link.Table is not null) RuleFits($"{label}, link {link.Name} (rule of the {draft.Kind.ToString().ToLowerInvariant()})", own, TargetKind.Record, link.Table);
+            if (link.Rule is { } rule) RuleFits($"{label}, link {link.Name}", rule, TargetKind.Record, link.Table, input: draft.InputType);
+            else if (draft.Rule is { } own && link.Table is not null) RuleFits($"{label}, link {link.Name} (rule of the {draft.Kind.ToString().ToLowerInvariant()})", own, TargetKind.Record, link.Table, input: draft.InputType, isBorrowed: true);
         }
 
         foreach (var twice in draft.Lookups.GroupBy(link => (link.Name, link.Table)).Concat(draft.Links.GroupBy(link => (link.Name, link.Table))).Where(group => group.Count() > 1))
@@ -504,8 +510,35 @@ internal sealed partial class RegistrationsBuilder
         if (rule is null) _problems.Add($"{label}: {method} is required. Everything that is registered needs a rule.");
     }
 
-    private void RuleFits(string label, Rule rule, TargetKind target, string? table, bool ownerAllowed = false)
+    private const string PublicRules = "a public registration can use only Custom, Systems, Callers and WhereRow rules, and Where beside them, because nothing is known about a visitor.";
+
+    private static bool KnowsContact(Rule rule) => rule.SelfAndParts().Any(part => part is BaselineRule or PathRule or RolesRule or SignedInRule or MayCreateRule);
+
+    /// <remarks>
+    /// <c>input</c>: Null where a rule sees no input: watching, scopes and files.<br/>
+    /// <c>isBorrowed</c>: The rule of the registration, for a linked row that has none.<br/>
+    /// <c>isExtra</c>: It is asked together with another rule, which is about the caller.
+    /// </remarks>
+    private void RuleFits(string label, Rule rule, TargetKind target, string? table, bool ownerAllowed = false, Type? input = null, bool isBorrowed = false, bool isExtra = false)
     {
+        if (!isExtra && !rule.IsAboutCaller)
+            _problems.Add($"{label}: {rule} can let anybody pass, because Where and WhereRow say nothing about the caller. Combine them with a rule about the caller in Rule.All.");
+        foreach (var part in rule.SelfAndParts())
+        {
+            if (part is IInputRule { Input: { } needed } && input?.IsAssignableTo(needed) != true)
+                _problems.Add(input is null ? $"{label}: {part} reads an input, and this rule sees none." : $"{label}: {part} reads {needed.Name}, but the input is {input.Name}.");
+            if (part is WhereRowRule other) Table($"{label}, {part}", other.Table, "table");
+            if (part is MayCreateRule create)
+            {
+                Table($"{label}, {part}", create.Table, "table");
+                if (create.Lookup is not null && target is not TargetKind.Record) _problems.Add($"{label}: {part} creates the row below a record, so it needs OnRecord with an ID.");
+            }
+
+            if (part is not WhereRule) continue;
+            if (isBorrowed) _problems.Add($"{label}: {part} is a condition on the row of the registration and not on the linked one. Give the link a rule of its own.");
+            else if (target is TargetKind.None or TargetKind.Create) _problems.Add($"{label}: {part} is about a row that exists, and there is none here. For a parent use Rule.WhereRow.");
+        }
+
         if (!ownerAllowed && rule.Contains<OwnerRule>()) _problems.Add($"{label}: Owner is only for watching, cancelling and answering a job.");
         foreach (var path in rule.SelfAndParts().OfType<PathRule>())
         {

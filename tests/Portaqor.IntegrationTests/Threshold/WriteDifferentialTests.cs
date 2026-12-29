@@ -22,6 +22,7 @@ public sealed class WriteDifferentialTests(ITestOutputHelper output)
     {
         var problems = new Dictionary<string, (int Count, string Example)>();
         var (both, neither, appOnly, userOnly, models) = (0, 0, 0, 0, 0);
+        var (askedYes, askedNo) = (0, 0);
         await using var user = await AccessWorld.StartAsync(
             portals: [new PortalPlan("enhanced", DataModel.Enhanced, "Enhanced", ActAs: "PortalUser")],
             prepare: d => d.Limits.RequestsPerFiveMinutes = int.MaxValue);
@@ -255,8 +256,45 @@ public sealed class WriteDifferentialTests(ITestOutputHelper output)
 
                             if (kind == 9) continue;
                             var state = random.Next();
+                            // Rule.MayCreate is asked before a handler creates as the application, so its answer is the one of that way in both models.
+                            bool?[] asked = [null, null];
+                            if (kind is 4 or 5 or 6)
+                            {
+                                var values = new Dictionary<string, object?>(createValues);
+                                if (kind == 5) values = new() { ["subject"] = "new", ["objectid"] = new RowReference("smp_case", caseId) };
+                                if (kind == 6) values = new() { ["smp_name"] = "new", ["smp_caseid"] = caseId, ["smp_contactid"] = person };
+                                asked = [await AskAsync(user), await AskAsync(app)];
+
+                                async Task<bool?> AskAsync(AccessWorld world) =>
+                                    await world.Access.MayCreateAsync(world.Call(null, contact), kind == 4 ? "smp_case" : kind == 5 ? "annotation" : "smp_task", values, AccessWorld.Token);
+                            }
+
                             var asUser = await Run(user);
                             var asApp = await Run(app);
+                            if (asked[0] is not null)
+                            {
+                                var real = asApp;
+                                if (kind == 4 && createValues.Count < 4)
+                                {
+                                    // An operation needs Append To for the lookups that it declares, also when it writes none of them. So this one declares what is written.
+                                    var exact = Ask.Rules(Rule.Baseline(), Privilege.Create, target: TargetKind.Create, writes: ["smp_title"],
+                                        lookups: [.. caseLookups.Where(link => createValues.ContainsKey(link.Name))], changesAccess: ["smp_accountid", "smp_contactid", "smp_parentcaseid"]);
+                                    var (made, refusal) = await app.CreateAsync(exact, contact, createValues);
+                                    real = (made is not null, refusal?.Message ?? "");
+                                    if (made is { } id)
+                                    {
+                                        Must(site.Allows(contact, Rights.Create, "smp_case", id), "may-create", "app", $"model {i} round {round}");
+                                        d.Delete("smp_case", id);
+                                    }
+                                }
+
+                                foreach (var answer in asked)
+                                {
+                                    if (answer is true) askedYes++; else askedNo++;
+                                    if (answer != real.Done) Note($"may-create {kind} says {answer}: {Short(real.Why)}", $"model {i} round {round} contact {contact} case {caseId}");
+                                }
+                            }
+
                             if (asUser.Done && asApp.Done) both++;
                             else if (!asUser.Done && !asApp.Done) neither++;
                             else if (asUser.Done) userOnly++;
@@ -302,10 +340,12 @@ public sealed class WriteDifferentialTests(ITestOutputHelper output)
             }
         }
 
+        output.WriteLine($"May create: yes {askedYes}, no {askedNo}");
         output.WriteLine($"{models} models: both {both}, neither {neither}, only application {appOnly}, only portal user {userOnly}");
         foreach (var (key, (count, example)) in problems.OrderByDescending(entry => entry.Value.Count)) output.WriteLine($"{count} x {key}\n    {example}");
         // Refusals that only the application way has are safe, and are counted above. A write that only it allows is in the problems.
         Assert.True(problems.Count == 0, string.Join('\n', problems.Select(entry => $"{entry.Value.Count} x {entry.Key}: {entry.Value.Example}")));
         Assert.True(both > 0 && neither > 0, $"both {both}, neither {neither}");
+        Assert.True(askedYes > 100 && askedNo > 100, $"may create: yes {askedYes}, no {askedNo}");
     }
 }

@@ -79,7 +79,7 @@ internal sealed class JobResubmission(
             throw Ineligible();
         }
 
-        call.Allow(await access.DecideAsync(call, job, call.Input, source.Record, fresh: true, cancellationToken));
+        call.Allow(await access.DecideAsync(call, job, call.Input, source.Record, fresh: true, cancellationToken, isStart: true));
         await singles.AdoptAsync(job, site, cancellationToken);
         var start = JobStart.For(call, job, call.Input) with { CheckLimit = true };
         work.Add(WorkPhase.JobRow, Reserve,

@@ -16,6 +16,8 @@ internal sealed record ScopeQuestion(string Site, Guid? Contact, string[] Scopes
 /// </summary>
 internal sealed class FakeRules : IAccessControl, IJobAccess
 {
+    public Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     private readonly ConcurrentDictionary<string, bool> _refused = new();
     private readonly ConcurrentDictionary<Guid, (string Site, string Owner)> _jobs = new();
 
