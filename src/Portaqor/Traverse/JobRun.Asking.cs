@@ -26,10 +26,10 @@ internal sealed partial class JobRun
         if (_inStep.Value) throw new InvalidOperationException("Start work outside a step. StartOnceAsync is a step itself.");
         var fullName = FullName(name);
         var mark = StartedMark(fullName);
-        return await OnceAsync<TValue>(name, fullName, mark, async () =>
+        return await OnceAsync<TValue>(name, fullName, mark, async age =>
         {
             Exception? failure = null;
-            if (!await IsMarkedAsync(mark, cancellationToken))
+            if (age is null)
             {
                 // From here on the work may exist, whatever happens to this process.
                 await MarkAsync(mark, cancellationToken);
@@ -69,7 +69,7 @@ internal sealed partial class JobRun
 
             var context = new StepContext($"{Lease.JobId:D}/{fullName}");
             var (isFound, value) = await AskAsync(
-                mark, async token => (await confirm(context, token)) is { IsFound: true } found ? found : default, ConfirmEvery, confirmFor, passOutages: true, cancellationToken);
+                mark, age, async token => (await confirm(context, token)) is { IsFound: true } found ? found : default, ConfirmEvery, confirmFor, passOutages: true, cancellationToken);
             if (!isFound)
             {
                 throw new PermanentJobException($"The step '{name}' was started, and it is not known whether the other system has done it.", failure) { Code = ErrorCodes.Text(ErrorCode.OutcomeUnknown) };
@@ -88,29 +88,43 @@ internal sealed partial class JobRun
         CheckWait(deadline);
         var fullName = FullName(name);
         var mark = $"{fullName}/since";
-        return await OnceAsync<TValue>(name, fullName, mark, async () =>
+        return await OnceAsync<TValue>(name, fullName, mark, async age =>
         {
-            if (!await IsMarkedAsync(mark, cancellationToken)) await MarkAsync(mark, cancellationToken);
-            var (isFound, value) = await AskAsync(mark, probe, every, deadline, passOutages: false, cancellationToken);
+            if (age is null) await MarkAsync(mark, cancellationToken);
+            var (isFound, value) = await AskAsync(mark, age, probe, every, deadline, passOutages: false, cancellationToken);
             // Also stored when there was no answer: the handler goes on without it, and has to do so in every later attempt.
             return await RunStepAsync(fullName, (_, _) => Task.FromResult(isFound ? value : none), cancellationToken);
         }, cancellationToken);
     }
 
     /// <summary>As the beginning of <see cref="StepAsync"/>: the stored result, or the code. Both names are taken.</summary>
-    private async Task<TValue> OnceAsync<TValue>(string name, string fullName, string mark, Func<Task<TValue>> run, CancellationToken cancellationToken)
+    private async Task<TValue> OnceAsync<TValue>(string name, string fullName, string mark, Func<TimeSpan?, Task<TValue>> run, CancellationToken cancellationToken)
     {
         await Call.Gate.PassAsync(cancellationToken);
+        bool first;
         lock (_lock)
         {
+            first = Lease.Attempt > 1 && _used.Count == 0 && _finished is null;
             if (_used.Contains(fullName) || _used.Contains(mark)) throw new InvalidOperationException($"The step '{name}' was used twice. Include a number in a loop.");
             _used.UnionWith([fullName, mark]);
         }
 
         try
         {
-            if ((await LoadStepsAsync(cancellationToken)).TryGetValue(fullName, out var stored)) return JsonSerializer.Deserialize<TValue>(stored ?? "null"u8, PortaqorJson.Plain)!;
-            return await run();
+            // The first step on resumption may be the only one before another long pause. Ask only for its result or the age of
+            // its mark. Leave the cache of all results to the next step, if there is one.
+            if (first)
+            {
+                var question = await ReadQuestionAsync(fullName, mark, cancellationToken);
+                if (question is { Done: true }) return JsonSerializer.Deserialize<TValue>(question.Value.Result ?? "null"u8, PortaqorJson.Plain)!;
+                return await run(question?.Age);
+            }
+
+            var steps = await LoadStepsAsync(cancellationToken);
+            if (steps.TryGetValue(fullName, out var stored)) return JsonSerializer.Deserialize<TValue>(stored ?? "null"u8, PortaqorJson.Plain)!;
+            bool marked;
+            lock (_lock) marked = _marks.Contains(mark) || steps.ContainsKey(mark);
+            return await run(marked ? await AgeAsync(mark, cancellationToken) : null);
         }
         catch
         {
@@ -129,10 +143,10 @@ internal sealed partial class JobRun
     /// counts as no answer.
     /// </remarks>
     private async Task<(bool IsFound, TValue Value)> AskAsync<TValue>(
-        string mark, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> ask, Backoff every, TimeSpan limit, bool passOutages, CancellationToken cancellationToken)
+        string mark, TimeSpan? age, Func<CancellationToken, Task<(bool IsFound, TValue Value)>> ask, Backoff every, TimeSpan limit, bool passOutages, CancellationToken cancellationToken)
     {
         // By the clock of the database, which wrote the mark. An attempt can run on another computer.
-        var before = await AgeAsync(mark, cancellationToken);
+        var before = age ?? await AgeAsync(mark, cancellationToken);
         var began = services.Time.GetTimestamp();
         while (true)
         {
@@ -160,14 +174,19 @@ internal sealed partial class JobRun
         }
     }
 
-    private async Task<bool> IsMarkedAsync(string mark, CancellationToken cancellationToken)
+    private async Task<(bool Done, byte[]? Result, TimeSpan Age)?> ReadQuestionAsync(string name, string mark, CancellationToken cancellationToken)
     {
-        lock (_lock)
-        {
-            if (_marks.Contains(mark)) return true;
-        }
-
-        return (await LoadStepsAsync(cancellationToken)).ContainsKey(mark);
+        using var measurement = Call.Timings.Measure(CallPart.Database);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(services.Times.QueryLimit);
+        var found = await services.Database.QueryAsync(
+            """
+            SELECT name = $2, result, GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - finished_at))::float8
+              FROM portaqor.job_step WHERE job_id = $1 AND name IN ($2, $3)
+             ORDER BY name = $2 DESC LIMIT 1
+            """, [DbValue.Of(Lease.JobId), DbValue.Of(name), DbValue.Of(mark)],
+            reader => (reader.GetBoolean(0), reader.Get<byte[]>(1), TimeSpan.FromSeconds(reader.GetDouble(2))), limit.Token);
+        return found is [var row] ? row : null;
     }
 
     private async Task MarkAsync(string mark, CancellationToken cancellationToken)
