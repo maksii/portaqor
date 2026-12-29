@@ -363,9 +363,9 @@ export class Live {
         await orAborted(this.#host.prepare(signal), signal);
         opened = now();
         if (pollingSince) {
-          await this.#poll(signal);
+          const short = await this.#poll(signal);
           lost = 0;
-          delay = this.#host.hidden() ? times.hidden : times.poll;
+          delay = !this.#host.hidden() ? times.poll : short ? Math.max(times.poll, times.hiddenRenew - since(opened)) : times.hidden;
           broken = false;
         } else {
           const reason = await this.#stream(signal);
@@ -552,7 +552,7 @@ export class Live {
   }
 
   /** Asks once for everything new. */
-  async #poll(signal: AbortSignal): Promise<void> {
+  async #poll(signal: AbortSignal): Promise<boolean> {
     const asked = this.#ask();
     const started = now();
     const first = this.#position === null || !!this.#outage;
@@ -579,6 +579,7 @@ export class Live {
     this.#showLists(answer['shown'], true);
     signal.throwIfAborted();
     this.#position = asText(answer['position']) ?? null;
+    return answer['shortLease'] === true;
   }
 
   #ask(): Asked {

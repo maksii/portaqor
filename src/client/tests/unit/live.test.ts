@@ -745,6 +745,24 @@ test('a hidden tab that polls asks less often and says that it is hidden', async
   await until(() => log.at(-1) === 'paused');
 });
 
+test('a hidden poll renews a short presence lease before the ordinary background timer', async () => {
+  Object.assign(times, { ready: 20, poll: 10, hidden: 40, hiddenRenew: 50 });
+  let renewals = 0;
+  fake.onStream = () => undefined;
+  fake.onPoll = call => {
+    if (call.headers['accept']?.includes('presence=2')) {
+      times.hidden = 10_000;
+      renewals++;
+    }
+    return { json: { events: [], position: '1', reset: null, refused: [], present: true, shortLease: true } };
+  };
+  const { log } = record(connect());
+  await until(() => log.includes('ready'));
+  show('hidden');
+  await until(() => renewals >= 2);
+  assert.equal(log.includes('paused'), false);
+});
+
 test('an error in one function of the page does not stop the others', async () => {
   const client = connect();
   const mistake = new Error('Mistake of the page');

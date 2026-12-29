@@ -215,7 +215,8 @@ public sealed class PresenceTests(PostgresFixture postgres)
         }
 
         await Eventually.PassesAsync(async () => Assert.Equal(0, await presence.CountAsync("form", "a", Token)));
-        await world.AskAsync(viewer, [Form("a")], isHidden: true);
+        var reply = await world.AskAsync(viewer, [Form("a")], isHidden: true);
+        Assert.False(reply.Body.TryGetProperty("shortLease", out _));
         Assert.Equal(1, await presence.CountAsync("form", "a", Token));
         const string Between = "SELECT expires_at BETWEEN now() + interval '65 seconds' AND now() + interval '90 seconds' FROM portaqor.live_presence";
         Assert.Equal(true, await world.ScalarAsync(Between));

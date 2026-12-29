@@ -181,9 +181,10 @@ public sealed record DeskViewers(string[] Names);
 - Behind a buffering proxy, the current browser client signals an ongoing follow on each poll with
   `Accept: application/json; presence=1` on `POST /v1/{site}/events`. An ordinary JSON request
   doesn't count. Each authorized poll renews a lease for up to 15 seconds. Closing the page,
-  signing out or freezing the tab stops renewals. A tab in the background asks every 30 to 60 seconds with
-  `presence=2`, which renews the lease for up to 90 seconds. Scopes with details or `EndsWithPresence` cap this
-  at 30 seconds. A background tab that polls less often can therefore appear to leave. A polling lease may remain until it expires.
+  signing out or freezing the tab stops renewals. A tab in the background normally asks every 30 seconds with
+  `presence=2`, which renews the lease for up to 90 seconds. Scopes with details, conversations or `EndsWithPresence`
+  cap the lease at 30 seconds. The server returns `shortLease: true` so the client asks again after 15 seconds.
+  If the browser suspends timers for longer than the lease, the viewer leaves. A polling lease may remain until it expires.
   Overlapping polls and streams still count once. Older clients that poll without the signal are omitted.
   Each instance tracks polling for up to `Live.StreamsPerInstance` site and contact pairs, with
   up to `Live.TopicsPerContact` keys each. Extra keys can still receive events while absent from counts.

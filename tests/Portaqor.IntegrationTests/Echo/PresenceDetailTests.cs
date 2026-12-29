@@ -203,7 +203,9 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
     {
         await using var world = await StartAsync();
         var ada = Guid.NewGuid();
-        var page = (await world.AskAsync(ada, Order, isHidden: true)).Body.GetProperty("page").GetGuid();
+        var reply = (await world.AskAsync(ada, Order, isHidden: true)).Body;
+        Assert.True(reply.GetProperty("shortLease").GetBoolean());
+        var page = reply.GetProperty("page").GetGuid();
         Assert.Equal(204, (await SetAsync(world, ada, page, new { part = "address" })).Status);
         Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '30 seconds' FROM portaqor.live_presence_detail"));
     }

@@ -1,9 +1,9 @@
 {
   "version": "1.1.2",
   "files": {
-    "client.classic.js": "sha384-DFEHu/e9P8uCxdxftzk0LOy9et78ltkR2ZeXsFpBrKsDxZbPtC+3qYiC9JPPdQ6p",
+    "client.classic.js": "sha384-8HTtYs3TKxr9NsdOTRa102UQcaeR3c/zm+kZyK5x641i32LIywJIRonwBAT64uuK",
     "browser.classic.js": "sha384-+utZ9P4Ossx58BWd3d2wyBlPBJlPnYcXmmiE2FYmrwTFwstoyoTh/utIKsDnrKkH",
-    "client.js": "sha384-uvKTyqHhiJBRRlOch442jXRe35RmkEWcYE3xe7l6wE79HmmZlWFmUOSZASwdPU6k",
+    "client.js": "sha384-5Miesm+PvLFfqXqLJ9pxUaL104XYYVafJCQVuG6rwETHN9QWJcy9gpovXtBWH9GI",
     "browser.js": "sha384-YgkKG0DDAkXgGZwu8S4faR1IexdHa3LPsMcdS+Yc/ZcHksiekgkUZL8lMPhyl7ea"
   }
 }

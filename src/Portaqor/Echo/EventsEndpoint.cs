@@ -231,6 +231,9 @@ internal sealed class EventsEndpoint(
         foreach (var place in refused) json.WriteNumberValue(place);
         json.WriteEndArray();
         if (call.Originator.ContactId is not null && answers.Any(answer => answer is { Key.Scope.Presence: not Definitions.PresenceMode.Off, Value.Answer: ScopeAnswer.Allowed })) json.WriteBoolean("present", true);
+        if (mark == "2" && call.Originator.ContactId is not null &&
+            (page is not null || answers.Any(answer => answer is { Key.Scope.NeedsContinuity: true, Value.Answer: ScopeAnswer.Allowed })))
+            json.WriteBoolean("shortLease", true);
         if (page is not null && call.Originator.ContactId is not null) json.WriteString("page", page.Value);
         if (lists is not null)
         {

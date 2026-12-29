@@ -32,6 +32,8 @@ export const times = {
   /** A stream that lived this long was healthy, so the next reconnect starts with a short delay. */
   healthy: 10_000,
   hidden: 30_000,
+  /** A hidden tab renews details and visit-bound state halfway through the 30-second lease. */
+  hiddenRenew: 15_000,
   idle: 1_800_000,
   /** Collects several `follow` calls into one reconnect. */
   gather: 50,
