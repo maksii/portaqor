@@ -86,6 +86,10 @@ internal interface IAccessControl
     /// <exception cref="PortaqorException">Dataverse cannot be asked.</exception>
     Task<bool> MayCreateAsync(CallState call, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken);
 
+    /// <summary>Use the evaluator's caller and freshness requirement, including a stricter scope or job check.</summary>
+    Task<bool> MayCreateAsync(Caller caller, string table, IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken) =>
+        MayCreateAsync(caller.Call, table, values, cancellationToken);
+
     /// <summary>
     /// Refuses to update a row of a table whose stamp column for changes decides about access. <see cref="CheckUpdateAsync"/> asks it
     /// itself; this is for a write that does not come through there.

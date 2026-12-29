@@ -33,7 +33,7 @@ internal sealed partial class EvaluatorRunner(PortaqorSettings settings, IRedact
                     ? new QuestionTarget(ScopeKey: question.ScopeKey, Input: question.Input)
                     : new QuestionTarget(question.Table, question.Privileges, question.RecordId, question.Parent, Input: question.Input,
                         Changes: question.Changes?.ToDictionary(entry => entry.Key, entry => WriteRules.CopyValue(entry.Value), StringComparer.Ordinal));
-                var asked = new AccessQuestion(question.Call, target, advice, question.Caller.RoleNames);
+                var asked = new AccessQuestion(question.Call, target, advice, question.Caller);
                 // On a thread of its own: code that blocks before its first await would otherwise hold the time limit too.
                 var token = both.Token;
                 var running = Task.Run(() => rule.Create(question.Call.Services).EvaluateAsync(asked, token) ?? NoTask, token);

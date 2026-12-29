@@ -90,6 +90,78 @@ public sealed class RecordAgeTests : IAsyncLifetime
         var app = world.Dataverse.Applications.Single(entry => entry.Name == "pages").UserId;
         for (var i = 0; i < users.Length; i++)
             Assert.Equal(actAs == "PortalUser" ? users[i] : app, reads[i].ActingUser);
+
+        // An age of zero forces a fresh query under the same identity.
+        var fresh = await world.Access.DecideScopesAsync(world.Call(null, people[0], kind: CallKind.Stream),
+            [(scope, new ScopeKey($"{row:D}"))], TimeSpan.Zero, null, AccessWorld.Token);
+        Assert.Equal(ScopeAnswer.Allowed, Assert.Single(fresh));
+        var again = world.Dataverse.Requests.For("smp_case");
+        Assert.Equal(3, again.Count);
+        Assert.Equal(actAs == "PortalUser" ? users[0] : app, again[^1].ActingUser);
+    }
+
+    [Fact]
+    public async Task Advice_to_the_evaluator_does_not_make_the_baseline_mandatory()
+    {
+        await using var world = await AccessWorld.StartAsync(
+            p => p.Scope("cases").OnRecord("smp_case").Allow(Rule.Advised<Evaluator>(Rule.Baseline())),
+            time: _clock, portals: [new PortalPlan("customers", DataModel.Enhanced, "Enhanced", ActAs: "PortalUser")],
+            services: s => s.AddSingleton(_evaluator));
+        var agent = world.Site.Role("Agent");
+        var person = world.Contact(null, null, agent);
+        world.Site.MapUser(person);
+        var row = world.Dataverse.Add("smp_case", new { smp_title = "old" });
+        var scope = world.Get<Registrations>().Scopes["cases"];
+        var answer = await world.Access.DecideScopesAsync(world.Call(null, person, kind: CallKind.Stream),
+            [(scope, new ScopeKey($"{row:D}"))], Minute, null, AccessWorld.Token);
+        Assert.Equal(ScopeAnswer.Allowed, Assert.Single(answer));
+        Assert.All(world.Dataverse.Requests.For("smp_case"), request => Assert.False(request.Headers.ContainsKey("MSCRMCallerID")));
+    }
+
+    [Fact]
+    public async Task MayCreate_inside_an_evaluator_respects_the_scope_age_for_generated_privileges()
+    {
+        await using var world = await AccessWorld.StartAsync(
+            p => p.Scope("tasks").OnRecord("smp_case").Allow(Rule.Custom<Evaluator>()).MaxDecisionAge(TimeSpan.Zero),
+            time: _clock, portals: [new PortalPlan("customers", DataModel.Enhanced, "Enhanced")], services: s => s.AddSingleton(_evaluator));
+        var agent = world.Site.Role("Agent");
+        world.Site.Permission("tasks", "smp_task", Scope.Global, Rights.All, [agent]);
+        var person = world.Contact(null, null, agent);
+        world.Site.MapUser(person);
+        var row = world.Dataverse.Add("smp_case", new { smp_title = "old" });
+        var scope = world.Get<Registrations>().Scopes["tasks"];
+        _evaluator.Answer = async (question, token) =>
+            await question.MayCreateAsync("smp_task", new { smp_done = false }, token) ? AccessAnswer.Allow() : AccessAnswer.Deny("no tasks");
+        var topic = Question.AboutScope(scope, new ScopeKey($"{row:D}"));
+        async Task<ScopeAnswer> OpenAsync() => (await world.Get<TopicQuestions>().AskAsync(
+            world.Call(null, person, kind: CallKind.Stream), [topic], Minute, AccessWorld.Token))[topic].Answer;
+
+        Assert.Equal(ScopeAnswer.Allowed, await OpenAsync());
+        world.Site.SetPrivilege(agent, Rights.Create, "smp_task", null);
+        Assert.Equal(ScopeAnswer.Refused, await OpenAsync());
+    }
+
+    [Fact]
+    public async Task A_late_answer_cannot_restore_an_expired_scope()
+    {
+        var streams = _world.Get<LiveStreams>();
+        var questions = _world.Get<TopicQuestions>();
+        await streams.RestartAsync("0a1b2c3d", new EventPosition(1000, 0), AccessWorld.Token);
+        var call = _world.Call(null, _ada, kind: CallKind.Stream);
+        var scope = _world.Get<Registrations>().Scopes["pace10"];
+        Question[] topics = [Question.AboutContact, Question.AboutScope(scope, new ScopeKey($"{_row:D}"))];
+        var stream = streams.Open(new DefaultHttpContext(), call, [.. questions.TopicsOf(topics)], null);
+        streams.Begin(stream, await questions.AskAsync(call, topics, Minute, AccessWorld.Token), null, []);
+        _clock.Advance(TimeSpan.FromSeconds(10));
+        var receiver = Assert.Single(streams.Tick());
+        var askedAt = _clock.GetTimestamp();
+        var answers = await questions.RecheckAsync(call, streams, receiver, Minute, AccessWorld.Token);
+        _clock.Advance(TimeSpan.FromSeconds(13));
+        streams.Tick();
+        streams.Apply(receiver, answers, askedAt);
+        Assert.NotNull(stream.Topics.Single(topic => topic.Question.Scope == scope).HeldFrom);
+        Assert.Single(streams.Tick());
+        streams.Remove(stream);
     }
 
     [Fact]

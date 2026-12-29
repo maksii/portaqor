@@ -212,10 +212,10 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
             // Dataverse can enforce the mapped user's rights as well. A mixed rule or a join may need
             // application access. It never shares a grant with a query made as a different user.
             var user = caller.ActsAsUser && caller.ContactId is { } contact && data.Required is Privilege.Read
-                && data.Rule.Contains<BaselineRule>() && !data.Rule.Contains<AnyRule>() && asked_.Where.CountLinks() == 0
+                && RequiresBaseline(data.Rule) && asked_.Where.CountLinks() == 0
                 ? MappedUserDirectory.Find(caller.Model!, contact, caller.Contact).User : null;
             foreach (var part in group.Select(entry => entry.Id).Chunk(500))
-                visible.UnionWith(caller.ContactId.HasValue && caller.MaxAge > TimeSpan.Zero
+                visible.UnionWith(caller.ContactId.HasValue
                     ? await facts.Records.VisibleAsync(caller, data, table, asked_.Where, user, part, cancellationToken)
                     : await application.FindIdsAsync(caller.Environment, table.Name, AllOf(PathReader.In(table, part), asked_.Where), part.Length, caller.Purpose, cancellationToken) ?? []);
         }
@@ -226,6 +226,9 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
         foreach (var id in ids.Where(id => !visible.Contains(id) && !reasons.ContainsKey(id))) reasons[id] = await RefusingPartAsync(questions[id], table, id, cancellationToken) ?? NoRowFits;
         return visible;
     }
+
+    // An advisory baseline or one branch of Any does not require the contact to pass the baseline.
+    private static bool RequiresBaseline(Rule rule) => rule is BaselineRule || rule is AllRule all && all.Parts.Any(RequiresBaseline);
 
     private static RuleQuestion Question(Caller caller, AccessRequest request) => new()
     {

@@ -259,16 +259,18 @@ public class AccessQuestion
 {
     private readonly CallState? _call;
     private readonly QuestionTarget? _target;
+    private readonly Threshold.Caller? _caller;
 
     /// <summary>For Portaqor and for tests.</summary>
     protected internal AccessQuestion() { }
 
-    internal AccessQuestion(CallState call, QuestionTarget target, RuleAdvice? advice = null, IReadOnlyList<string>? roles = null)
+    internal AccessQuestion(CallState call, QuestionTarget target, RuleAdvice? advice = null, Threshold.Caller? caller = null)
     {
         _call = call;
         _target = target;
         Advice = advice;
-        WebRoles = roles ?? [];
+        _caller = caller;
+        WebRoles = caller?.RoleNames ?? [];
     }
 
     private CallState Call => _call ?? throw new NotSupportedException("A test must override this member.");
@@ -324,7 +326,11 @@ public class AccessQuestion
     public virtual Task<bool> MayCreateAsync(string table, object? values, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(table);
-        return Call.Services.GetRequiredService<Threshold.IAccessControl>().MayCreateAsync(Call, table, values is null ? [] : RowValues.From(values), cancellationToken);
+        var access = Call.Services.GetRequiredService<Threshold.IAccessControl>();
+        Dictionary<string, object?> row = values is null ? [] : RowValues.From(values);
+        return _caller is { } caller
+            ? access.MayCreateAsync(caller, table, row, cancellationToken)
+            : access.MayCreateAsync(Call, table, row, cancellationToken);
     }
 
     /// <inheritdoc cref="PortaqorContext.Service"/>
