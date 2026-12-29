@@ -96,10 +96,12 @@ export class Transport {
 
   /** Runs a call to its end, with safe repeats. */
   async call<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
-    checkAbort(limits.signal);
+    const { signal } = limits;
+    checkAbort(signal);
     const options = timing(limits);
     this.validateKey(request.key, request.jobKey);
-    const open = request.json !== undefined ? this.#takeKey(request) : undefined;
+    const started = now();
+    const open = request.json !== undefined ? this.#takeKey(request, started) : undefined;
     if (request.file) {
       request.onUploadProgress = limits.onUploadProgress;
       this.uploads++;
@@ -107,9 +109,9 @@ export class Transport {
     let keep = false;
     try {
       request.key ??= open?.key;
-      return await this.#bounded(request, limits, read, options);
+      return await this.#bounded(request, signal, read, options, started);
     } catch (error) {
-      const code = limits.signal?.aborted ? undefined : codeOf(error);
+      const code = signal?.aborted ? undefined : codeOf(error);
       const lost = isLost(request, error);
       if (open) keep = keepKey(open, request, lost, code);
       throw withOutcome(request, lost, code, error);
@@ -178,14 +180,17 @@ export class Transport {
   }
 
   /** The deadline and the slow warning belong to the call, including token renewal and backoff. */
-  async #bounded<T>(request: Request, limits: CallLimits, read: Read<T>, options: ReturnType<typeof timing>): Promise<T> {
+  async #bounded<T>(request: Request, signal: AbortSignal | undefined, read: Read<T>,
+    options: ReturnType<typeof timing>, started: Moment): Promise<T> {
     const defaults = this.#timing;
     const { total = defaults.total, attempt = defaults.attempt, retry = defaults.retry ?? true,
       slow = defaults.slow ?? times.slow, onSlow = defaults.onSlow } = options;
     const deadline = createController();
+    const signals = [this.#stop.signal, deadline.signal];
+    if (signal) signals.push(signal);
     const clock: Clock = {
-      stop: AbortSignal.any([this.#until(limits.signal), deadline.signal]),
-      started: now(),
+      stop: AbortSignal.any(signals),
+      started,
       limit: total ?? (request.file ? Infinity : times.call),
       attempt, retry,
       allowLongDownload: total === undefined,
@@ -238,11 +243,8 @@ export class Transport {
 
   /** Waits between two calls. Ends at once, like a call, when the session does. */
   rest(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
-    return sleep(milliseconds, this.#until(signal));
-  }
-
-  #until(signal: AbortSignal | undefined): AbortSignal {
-    return signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
+    const stop = this.#stop.signal;
+    return sleep(milliseconds, signal ? AbortSignal.any([signal, stop]) : stop);
   }
 
   async #once<T>(request: Request, clock: Clock, read: Read<T>, checkTime: () => void): Promise<T> {
@@ -271,17 +273,10 @@ export class Transport {
 
   #content(request: Request, token: string | undefined): RequestInit {
     const headers = new Headers({ 'Portaqor-Client': version, Accept: request.accept ?? 'application/json' });
-    const optional = {
-      Authorization: token && `Bearer ${token}`,
-      'Portaqor-Job-Key': request.jobKey,
-      'Idempotency-Key': request.key,
-      'Portaqor-Info': this.#information,
-    };
-    for (const [name, value] of Object.entries(optional)) {
-      if (value !== undefined) {
-        headers.set(name, value);
-      }
-    }
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    if (request.jobKey !== undefined) headers.set('Portaqor-Job-Key', request.jobKey);
+    if (request.key !== undefined) headers.set('Idempotency-Key', request.key);
+    if (this.#information !== undefined) headers.set('Portaqor-Info', this.#information);
     if (request.json === undefined) {
       return { method: 'GET', headers };
     }
@@ -297,17 +292,18 @@ export class Transport {
   }
 
   /** A double click, or a second try after a lost connection, sends the same content: it gets the same key. */
-  #takeKey(request: Request): OpenCall {
+  #takeKey(request: Request, touched: Moment): OpenCall {
     // Explicit keys identify work themselves, including after a file is selected again.
     const id = `${request.path}\n${request.jobKey ?? ''}\n${request.key === undefined ? request.json : '#' + request.key}`;
     const file = request.key === undefined ? request.file : undefined;
+    // Compare every retained key to the same instant, even after a long offline period.
     let call: OpenCall | undefined;
     for (const other of this.#open) {
-      if (!other.running && since(other.touched) >= times.keepKey) this.#open.delete(other);
+      if (!other.running && since(other.touched, touched) >= times.keepKey) this.#open.delete(other);
       else if (other.id === id && other.file === file) call = other;
     }
     if (!call) {
-      call = { id, file, key: request.key ?? newKey(), running: 0, uncertain: false, touched: now() };
+      call = { id, file, key: request.key ?? newKey(), running: 0, uncertain: false, touched };
       this.#open.add(call);
     }
     call.running++;

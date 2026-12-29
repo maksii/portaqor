@@ -54,7 +54,8 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     let followUp = false;
     try {
       while (dirty && !suspended && !signal.aborted) {
-        const request = (snapshot ??= createController()).signal;
+        snapshot ??= createController();
+        const request = snapshot.signal;
         try {
           if (performance.now() < nextRead) {
             waiting = createController();
