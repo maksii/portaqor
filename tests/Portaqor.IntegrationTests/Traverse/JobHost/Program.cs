@@ -78,6 +78,8 @@ builder.AddPortaqor(p =>
             if (text.Contains("once", StringComparison.Ordinal))
             {
                 // A system that knows no request keys. The text says whether it can be found there later.
+                var delayed = text.Contains("once delayed", StringComparison.Ordinal);
+                var probes = 0;
                 var id = await c.StartOnceAsync("ship", async (_, token) =>
                 {
                     using var answer = await service.PostAsync("effect", null, token);
@@ -86,8 +88,9 @@ builder.AddPortaqor(p =>
                 }, async (_, token) =>
                 {
                     await AtAsync("confirm");
+                    if (delayed) return ++probes == 2 ? "found" : null;
                     return text.Contains("found", StringComparison.Ordinal) ? "found" : null;
-                }, TimeSpan.FromSeconds(1), cancellationToken);
+                }, TimeSpan.FromSeconds(delayed ? 5 : 1), cancellationToken);
                 return new ScriptResult(attempt, id);
             }
 
