@@ -84,7 +84,7 @@ internal sealed class DashboardData(
         // The pages of an instance that is gone have opened their streams elsewhere. What it answered still counts.
         var living = reports.Where(entry => entry.Key == instance.Id || alive.ContainsKey(entry.Key)).Select(entry => entry.Value).ToList();
         var live = living.Select(report => report.Live).OfType<LiveUsage>().ToList();
-        var open = live.SelectMany(usage => usage.Sites).Where(usage => (environment is null || usage.Environment == environment) && (site is null || usage.Site == site)).ToList();
+        var open = live.SelectMany(usage => usage.Sites).Where(SelectedSite).ToList();
         // A worker opens no streams, and one that has just started has not looked yet.
         var isUnknown = own.Live is null || alive.Values.Any(row => reports.GetValueOrDefault(row.Id("id")!.Value) is { IsKnown: true, Live: null }
             && row.Texts("roles").Contains("Api", StringComparer.Ordinal) && at - row.Time("started_at") > TimeSpan.FromMinutes(1));
@@ -106,10 +106,13 @@ internal sealed class DashboardData(
 
         InstanceShare Share(InstanceReport report)
         {
-            var sites = report.Live?.Sites.Where(usage => (environment is null || usage.Environment == environment) && (site is null || usage.Site == site)).ToList();
+            var sites = report.Live?.Sites.Where(SelectedSite).ToList();
             var minutes = activity.Sum(report.Requests ?? [], environment, site, at, DateTimeOffset.MinValue);
             return new InstanceShare(sites?.Sum(usage => (long)usage.Streams), sites?.Sum(usage => (long)usage.Contacts), minutes.Sum(minute => minute.Requests), minutes.Sum(minute => minute.Errors));
         }
+
+        bool SelectedSite(SiteUsage usage) =>
+            (environment is null || usage.Environment == environment) && (site is null || usage.Site == site);
 
         bool Selected(AdminRow row) =>
             (environment is null || row.Text("environment") == environment) && (site is null || row.Text("site") == site);

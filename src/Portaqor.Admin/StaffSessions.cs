@@ -120,6 +120,11 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
             return current with { IsConfirmed = false, RoleAge = currentAge };
         }
 
+        return await RenewAsync(hash, session, use, role, checkedAt, asked, cancellationToken);
+    }
+
+    private async Task<StaffSession?> RenewAsync(byte[] hash, StaffSession session, StaffUse use, StaffRole? role, DateTime checkedAt, DateTime asked, CancellationToken cancellationToken)
+    {
         if (role is null)
         {
             // In every browser of this person.

@@ -21,14 +21,7 @@ internal sealed record DashboardSignal(bool Critical, string Title, string Advic
             signals.Add(new(true, $"Service {service.Name} fails", "Check whether the service answers and whether its credentials are still valid. Problems and job errors name it.", "#connections"));
 
         CheckInstances(data.Instances, signals);
-        if (data.ExpiredLeases > 0)
-            signals.Add(new(false, data.ExpiredLeases == 1 ? "Running job without a worker" : $"{data.ExpiredLeases} running jobs without a worker",
-                "Their lease has expired and no worker took over. Check that a worker runs which supports these jobs.", "/admin/jobs?state=running"));
-        if (data.Ready > 0 && data.JobSlots > 0 && data.OccupiedSlots >= data.JobSlots)
-            signals.Add(new(false, "All worker slots busy", "Check long-running jobs and Dataverse limits before adding workers.", "#instances"));
-        else if (data.OldestReady is { } wait && wait >= lease)
-            signals.Add(new(false, $"Ready job waiting {Parts.Duration(wait)}", "Check the oldest ready job type, its workers and Dataverse response times.", "#queue"));
-
+        CheckQueue(data, lease, signals);
         if (data.Delayed is null)
             signals.Add(new(false, "Stream counts unavailable", "Check whether every instance has finished starting and can read events from PostgreSQL.", "#instances"));
         else if (data.Delayed is true)
@@ -49,11 +42,22 @@ internal sealed record DashboardSignal(bool Critical, string Title, string Advic
 
     private static bool NearLimit(long used, long limit) => limit > 0 && used * 100 >= limit * HighWaterPercent;
 
+    private static void CheckQueue(DashboardSnapshot data, TimeSpan lease, List<DashboardSignal> signals)
+    {
+        if (data.ExpiredLeases > 0)
+            signals.Add(new(false, data.ExpiredLeases == 1 ? "Running job without a worker" : $"{data.ExpiredLeases} running jobs without a worker",
+                "Their lease has expired and no worker took over. Check that a worker runs which supports these jobs.", "/admin/jobs?state=running"));
+        if (data.Ready > 0 && data.JobSlots > 0 && data.OccupiedSlots >= data.JobSlots)
+            signals.Add(new(false, "All worker slots busy", "Check long-running jobs and Dataverse limits before adding workers.", "#instances"));
+        else if (data.OldestReady is { } wait && wait >= lease)
+            signals.Add(new(false, $"Ready job waiting {Parts.Duration(wait)}", "Check the oldest ready job type, its workers and Dataverse response times.", "#queue"));
+    }
+
     private static void CheckInstances(IReadOnlyList<AdminRow> instances, List<DashboardSignal> signals)
     {
         if (instances.Where(row => row.Is("lost")).ToList() is { Count: > 0 } lost)
         {
-            signals.Add(new(false, lost.Count == 1 ? $"Instance lost: {lost[0].Text("name")} {ShortId(lost[0])}" : $"{lost.Count} instances lost: {string.Join(", ", lost.Take(3).Select(row => $"{row.Text("name")} {ShortId(row)}"))}{(lost.Count > 3 ? " and more" : "")}",
+            signals.Add(new(false, LostTitle(lost),
                 "It ended without a clean stop in the last hour. Check why the process ended, for example its memory limit, and whether another one replaced it.", "#instances"));
         }
 
@@ -64,12 +68,9 @@ internal sealed record DashboardSignal(bool Critical, string Title, string Advic
             foreach (var dependency in health.EnumerateObject())
             {
                 if (dependency.Value.ValueKind != JsonValueKind.Object) continue;
-                foreach (var field in dependency.Value.EnumerateObject())
-                {
-                    if (field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetInt64(out var value)) continue;
-                    if (field.Name == "available" && value == 0) unavailable = true;
-                    if (dependency.Name == "dataverse" && field.Name.EndsWith(".pause_seconds", StringComparison.Ordinal) && value > 0) throttled = true;
-                }
+                var (failed, paused) = Health(dependency);
+                unavailable |= failed;
+                throttled |= paused;
             }
         }
 
@@ -77,5 +78,21 @@ internal sealed record DashboardSignal(bool Critical, string Title, string Advic
             signals.Add(new(true, "Instance reported a failed check", "Compare the last reported dependency checks and timestamps for active instances.", "#instances"));
         if (throttled)
             signals.Add(new(false, "Dataverse requested a pause", "Inspect the affected environment’s limits and waiting requests before increasing concurrency.", "#instances"));
+    }
+
+    private static string LostTitle(List<AdminRow> lost) =>
+        lost.Count == 1 ? $"Instance lost: {lost[0].Text("name")} {ShortId(lost[0])}"
+        : $"{lost.Count} instances lost: {string.Join(", ", lost.Take(3).Select(row => $"{row.Text("name")} {ShortId(row)}"))}{(lost.Count > 3 ? " and more" : "")}";
+
+    private static (bool Failed, bool Paused) Health(JsonProperty dependency)
+    {
+        bool unavailable = false, throttled = false;
+        foreach (var field in dependency.Value.EnumerateObject())
+        {
+            if (field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetInt64(out var value)) continue;
+            if (field.Name == "available" && value == 0) unavailable = true;
+            if (dependency.Name == "dataverse" && field.Name.EndsWith(".pause_seconds", StringComparison.Ordinal) && value > 0) throttled = true;
+        }
+        return (unavailable, throttled);
     }
 }
