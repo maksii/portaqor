@@ -106,7 +106,7 @@ public sealed class JobDouble
     }
 
     /// <summary>
-    /// The names of the stored steps, in no order. <c>StartOnceAsync</c> and <c>PollAsync</c> also store marks, which end with <c>/started</c> and
+    /// The names of the stored steps, in no order. <c>StartOnceAsync</c> and <c>PollAsync</c> also store marks, which end with <c>/started</c>, <c>/confirming</c> and
     /// <c>/since</c>.
     /// </summary>
     public IReadOnlyCollection<string> Steps

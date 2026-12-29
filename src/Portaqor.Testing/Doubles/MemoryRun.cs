@@ -87,10 +87,11 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
         if (_inStep.Value) throw new InvalidOperationException("Start work outside a step. StartOnceAsync is a step itself.");
         var fullName = FullName(name);
         var mark = JobRun.StartedMark(fullName);
-        return OnceAsync(name, [fullName, mark], fullName, async () =>
+        var clock = JobRun.ConfirmingMark(fullName);
+        return OnceAsync(name, [fullName, mark, clock], fullName, async () =>
         {
             Exception? failure = null;
-            if (!job.TryGetStep(mark, out _))
+            if (!job.TryGetStep(mark, out _) && !job.TryGetStep(clock, out _))
             {
                 // From here on the work may exist, whatever happens to the run.
                 job.Store(mark, "true"u8.ToArray());
@@ -125,8 +126,9 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
                 }
             }
 
+            if (!job.TryGetStep(clock, out _)) job.Store(clock, "true"u8.ToArray());
             var context = new StepContext($"{Lease.JobId:D}/{fullName}");
-            var (isFound, value) = await AskAsync(mark, token => confirm(context, token), every, confirmFor, passOutages: true, cancellationToken);
+            var (isFound, value) = await AskAsync(clock, token => confirm(context, token), every, confirmFor, passOutages: true, cancellationToken);
             if (!isFound)
                 throw new PermanentJobException($"The step '{name}' was started, and it is not known whether the other system has done it.", failure) { Code = ErrorCodes.Text(ErrorCode.OutcomeUnknown) };
             return await RunStepAsync(fullName, (_, _) => Task.FromResult(value), cancellationToken);

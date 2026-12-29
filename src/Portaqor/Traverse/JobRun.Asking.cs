@@ -15,6 +15,8 @@ internal sealed partial class JobRun
     /// <summary>The name under which the start of a step is stored before it runs.</summary>
     public static string StartedMark(string name) => $"{name}/started";
 
+    public static string ConfirmingMark(string name) => $"{name}/confirming";
+
     public async Task<TValue> StartOnceAsync<TValue>(
         string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<(bool IsFound, TValue Value)>> confirm,
         Backoff every, TimeSpan confirmFor, CancellationToken cancellationToken)
@@ -24,10 +26,11 @@ internal sealed partial class JobRun
         if (_inStep.Value) throw new InvalidOperationException("Start work outside a step. StartOnceAsync is a step itself.");
         var fullName = FullName(name);
         var mark = StartedMark(fullName);
-        return await OnceAsync<TValue>(name, fullName, mark, async age =>
+        var clock = ConfirmingMark(fullName);
+        return await OnceAsync<TValue>(name, fullName, mark, clock, async (started, age) =>
         {
             Exception? failure = null;
-            if (age is null)
+            if (!started)
             {
                 // From here on the work may exist, whatever happens to this process.
                 await MarkAsync(mark, cancellationToken);
@@ -65,9 +68,12 @@ internal sealed partial class JobRun
                 }
             }
 
+            // Losing a worker before the first probe costs no confirmation time. Once this mark commits
+            // every retry uses its original database time, even if a probe or a worker fails.
+            if (age is null) await MarkAsync(clock, cancellationToken);
             var context = new StepContext($"{Lease.JobId:D}/{fullName}");
             var (isFound, value) = await AskAsync(
-                mark, age, async token => (await confirm(context, token)) is { IsFound: true } found ? found : default, every, confirmFor, passOutages: true, cancellationToken);
+                clock, age, async token => (await confirm(context, token)) is { IsFound: true } found ? found : default, every, confirmFor, passOutages: true, cancellationToken);
             if (!isFound)
             {
                 throw new PermanentJobException($"The step '{name}' was started, and it is not known whether the other system has done it.", failure) { Code = ErrorCodes.Text(ErrorCode.OutcomeUnknown) };
@@ -86,7 +92,7 @@ internal sealed partial class JobRun
         CheckWait(deadline);
         var fullName = FullName(name);
         var mark = $"{fullName}/since";
-        return await OnceAsync<TValue>(name, fullName, mark, async age =>
+        return await OnceAsync<TValue>(name, fullName, mark, mark, async (_, age) =>
         {
             if (age is null) await MarkAsync(mark, cancellationToken);
             var (isFound, value) = await AskAsync(mark, age, probe, every, deadline, passOutages: false, cancellationToken);
@@ -95,16 +101,16 @@ internal sealed partial class JobRun
         }, cancellationToken);
     }
 
-    /// <summary>As the beginning of <see cref="StepAsync"/>: the stored result, or the code. Both names are taken.</summary>
-    private async Task<TValue> OnceAsync<TValue>(string name, string fullName, string mark, Func<TimeSpan?, Task<TValue>> run, CancellationToken cancellationToken)
+    /// <summary>As the beginning of <see cref="StepAsync"/>: the stored result, or the code. Reserve the step and its marks together.</summary>
+    private async Task<TValue> OnceAsync<TValue>(string name, string fullName, string mark, string clock, Func<bool, TimeSpan?, Task<TValue>> run, CancellationToken cancellationToken)
     {
         await Call.Gate.PassAsync(cancellationToken);
         bool first;
         lock (_lock)
         {
             first = Lease.Attempt > 1 && _used.Count == 0 && _finished is null;
-            if (_used.Contains(fullName) || _used.Contains(mark)) throw new InvalidOperationException($"The step '{name}' was used twice. Include a number in a loop.");
-            _used.UnionWith([fullName, mark]);
+            if (_used.Contains(fullName) || _used.Contains(mark) || _used.Contains(clock)) throw new InvalidOperationException($"The step '{name}' was used twice. Include a number in a loop.");
+            _used.UnionWith([fullName, mark, clock]);
         }
 
         try
@@ -113,21 +119,26 @@ internal sealed partial class JobRun
             // its mark. Leave the cache of all results to the next step, if there is one.
             if (first)
             {
-                var question = await ReadQuestionAsync(fullName, mark, cancellationToken);
+                var question = await ReadQuestionAsync(fullName, mark, clock, cancellationToken);
                 if (question is { Done: true }) return JsonSerializer.Deserialize<TValue>(question.Value.Result ?? "null"u8, PortaqorJson.Plain)!;
-                return await run(question?.Age);
+                return await run(question is not null, question?.Age);
             }
 
             var steps = await LoadStepsAsync(cancellationToken);
             if (steps.TryGetValue(fullName, out var stored)) return JsonSerializer.Deserialize<TValue>(stored ?? "null"u8, PortaqorJson.Plain)!;
-            bool marked;
-            lock (_lock) marked = _marks.Contains(mark) || steps.ContainsKey(mark);
-            return await run(marked ? await AgeAsync(mark, cancellationToken) : null);
+            bool started, timed;
+            lock (_lock)
+            {
+                timed = _marks.Contains(clock) || steps.ContainsKey(clock);
+                started = timed || _marks.Contains(mark) || steps.ContainsKey(mark);
+            }
+
+            return await run(started, timed ? await AgeAsync(clock, cancellationToken) : null);
         }
         catch
         {
             // The handler may catch the error and try again.
-            lock (_lock) _used.ExceptWith([fullName, mark]);
+            lock (_lock) _used.ExceptWith([fullName, mark, clock]);
             throw;
         }
     }
@@ -172,18 +183,18 @@ internal sealed partial class JobRun
         }
     }
 
-    private async Task<(bool Done, byte[]? Result, TimeSpan Age)?> ReadQuestionAsync(string name, string mark, CancellationToken cancellationToken)
+    private async Task<(bool Done, byte[]? Result, TimeSpan? Age)?> ReadQuestionAsync(string name, string mark, string clock, CancellationToken cancellationToken)
     {
         using var measurement = Call.Timings.Measure(CallPart.Database);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(services.Times.QueryLimit);
         var found = await services.Database.QueryAsync(
             """
-            SELECT name = $2, result, GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - finished_at))::float8
-              FROM portaqor.job_step WHERE job_id = $1 AND name IN ($2, $3)
-             ORDER BY name = $2 DESC LIMIT 1
-            """, [DbValue.Of(Lease.JobId), DbValue.Of(name), DbValue.Of(mark)],
-            reader => (reader.GetBoolean(0), reader.Get<byte[]>(1), TimeSpan.FromSeconds(reader.GetDouble(2))), limit.Token);
+            SELECT name = $2, result, CASE WHEN name = $4 THEN GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - finished_at))::float8 END
+              FROM portaqor.job_step WHERE job_id = $1 AND name IN ($2, $3, $4)
+             ORDER BY name = $2 DESC, name = $4 DESC LIMIT 1
+            """, [DbValue.Of(Lease.JobId), DbValue.Of(name), DbValue.Of(mark), DbValue.Of(clock)],
+            reader => (reader.GetBoolean(0), reader.Get<byte[]>(1), reader.IsDBNull(2) ? (TimeSpan?)null : TimeSpan.FromSeconds(reader.GetDouble(2))), limit.Token);
         return found is [var row] ? row : null;
     }
 

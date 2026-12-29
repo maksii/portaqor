@@ -230,7 +230,7 @@ public class WorkContext : PortaqorContext
     /// <param name="name">Unique within the job. Include a number in a loop.</param>
     /// <param name="start">Starts the work once. Its result is stored as JSON, up to 64 KB.</param>
     /// <param name="confirm">Looks for the work, for example by an order number. Null: not found. It changes nothing.</param>
-    /// <param name="confirmFor">How long after the start the other system may take to show the work. It is asked at least once.</param>
+    /// <param name="confirmFor">How long to look for the work, starting at the first confirmation attempt. The deadline survives retries and restarts. At least one probe runs.</param>
     /// <param name="cancellationToken">Ends with the attempt.</param>
     public virtual Task<TValue> StartOnceAsync<TValue>(
         string name, Func<StepContext, CancellationToken, Task<TValue>> start, Func<StepContext, CancellationToken, Task<TValue?>> confirm,

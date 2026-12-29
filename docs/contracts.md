@@ -1258,7 +1258,7 @@ public sealed record ScanInput([StringLength(200)] string Title);
 | --- | --- |
 | Returns | `succeeded` or `partly_succeeded` |
 | Throws `PermanentJobException` | `failed` at once. The page sees the message, `Reason` and `Details` |
-| Cannot confirm the work of `StartOnceAsync` | `failed` at once with the code `outcome_unknown` |
+| Cannot confirm the work of `StartOnceAsync` | The [confirmation window](guides/jobs.md#work-with-systems-that-know-no-request-keys) starts with the first probe and persists across retries. If no probe finds the work, `PermanentJobException.Code` is `outcome_unknown` and an uncaught exception ends the job |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once. The page sees the messages of `InvalidField` and `InvalidFields` |
 | Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds by default |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes by default, then `failed` |
