@@ -437,7 +437,8 @@ unset on the server. Avoid `dotnet run` there because the development launch pro
    ```
 
 3. With the service connection from step 7, run `dotnet ServiceDesk.dll check`. Look for `Everything is in order.`,
-   correct what a warning names, and review the listed open and public registrations before starting the server.
+   review [child permission warnings](permissions.md#web-roles-on-child-permissions) and the listed open and
+   public registrations, and address any other warnings before starting the server.
 
 4. Start the service. This example assumes the proxy runs on the same machine and `KnownProxies` contains
    `127.0.0.1` or `::1`. For a remote proxy, bind to an address only the proxy can reach.

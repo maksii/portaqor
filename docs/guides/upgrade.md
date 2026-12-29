@@ -3,6 +3,26 @@
 With at least two instances, you can keep serving requests during a rolling upgrade. Read the
 [change log](../../CHANGELOG.md) and [rollback steps](#going-back) before you start. Check [compatibility](#check-compatibility) before deploying new handlers or pages.
 
+## Review child permissions
+
+**Upgrading from 1.1.1 to 1.1.2 can give more contacts access to child rows.** By default,
+[`Rule.Baseline()` inherits web roles](permissions.md#web-roles-on-child-permissions) from the root of each
+permission chain. An older export may list fewer roles on a child than on the root.
+
+1. Before routing requests to the new version, run `<new host> check` and review warnings about
+   child roles for each site. A warning alone leaves the exit code at zero.
+2. If you rely on the extra restrictions or need time to review them, set
+   `Portaqor:Sites:{name}:RequireChildPermissionRoles` to `true` on every new instance before rollout.
+   With the single-site form use `Portaqor:Site:RequireChildPermissionRoles`. This keeps the earlier
+   behavior during a rolling upgrade. Use the same setting on API hosts and workers.
+3. In a test environment, try an allowed row with a contact whose role appears only on the root.
+   Confirm that a contact with only a child role is denied and that an inactive parent breaks the chain.
+   Test both reads and writes where applicable. When you want inheritance, remove the setting or set it
+   to `false` on all instances once the rollout is complete.
+
+Keep this setting out of the configuration of older instances. **Before rolling back**, remove the key
+even if its value is `false`. Version 1.1.1 rejects unknown settings and always applies its stricter checks.
+
 ## Upgrade in stages
 
 1. Get the new packages as in [installation](installation.md#6-your-host), build your host and test it.

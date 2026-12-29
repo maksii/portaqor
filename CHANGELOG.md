@@ -168,6 +168,9 @@
   for the next check, and a job attempt is repeated.
 - A [bot check](docs/contracts.md#public-operations) that gets no answer from its provider no longer counts as failed. The visitor gets 503 `unavailable`
   instead of 403, without `Retry-After`, because the code can be used up. Nobody passes without an answer.
+- [Child table permissions](docs/guides/permissions.md#web-roles-on-child-permissions) now inherit web roles from the
+  root by default. A contact with a matching root role could previously be refused when a child listed fewer roles.
+  `check` and staff notices flag differing role lists.
 - A `PermissionModel` that does not match the portal is now also a warning of [`check`](docs/contracts.md#commands-and-health). Before,
   only the log and the staff page named it.
 - Reading, following, cancelling and answering a job respect its `MaxDecisionAge`. Before, only the running job did, so a removed
@@ -207,6 +210,8 @@
 
 ### Before you upgrade
 
+- [Review child permissions](docs/guides/upgrade.md#review-child-permissions) before rolling out 1.1.2.
+  Set `RequireChildPermissionRoles` to `true` on sites that must keep the extra role checks of 1.1.1.
 - Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0065](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
 - Review which operations and jobs hold personal data or data that depends on roles, and add `DiscardResult` or `DiscardData` to them.

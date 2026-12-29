@@ -133,6 +133,10 @@ Prepare = (dataverse, site) =>
 }
 ```
 
+The simulated portal inherits [web roles on child permissions](permissions.md#web-roles-on-child-permissions).
+To test a stricter host alongside it, include `Portaqor:Sites:customers:RequireChildPermissionRoles` with
+the value `"true"` in the dictionary you pass to `PortaqorTestOptions.Settings`.
+
 A change of roles, permissions or people counts at once in the test host by default. Set
 `PortaqorTestOptions.ClearAccessOnChange` to `false` to test with production cache expiry.
 Set `UseDatabaseTemplate` to `false` to run migrations from scratch. Both modes use a private database
