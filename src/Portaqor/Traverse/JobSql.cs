@@ -247,4 +247,15 @@ internal static class JobSql
         )
         SELECT id FROM j
         """;
+
+    /// <summary>$1 job, $2 who. For one job. The command <c>work release</c> does the same for a group.</summary>
+    public const string Release = """
+        WITH j AS (
+            UPDATE portaqor.job SET released = true WHERE id = $1 AND NOT released AND finished_at IS NULL RETURNING id, attempt
+        ), line AS (
+            INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
+            SELECT id, 'released', attempt, jsonb_build_object('by', $2::text) FROM j
+        )
+        SELECT portaqor.require(EXISTS (SELECT 1 FROM j), 'PQ004')
+        """;
 }

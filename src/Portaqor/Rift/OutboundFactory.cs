@@ -39,6 +39,9 @@ internal sealed class OutboundFactory : IOutboundFactory, IDisposable
         };
     }
 
+    /// <summary>The services that were called in the last minutes.</summary>
+    public IReadOnlyList<ServiceReport> Health() => [.. _services.Values.Select(service => service.Health.Read(service.Name)).OfType<ServiceReport>().OrderBy(report => report.Name, StringComparer.Ordinal)];
+
     public IWebhooks CreateWebhooks(CallState call) => new Webhooks(call, _registrations, _jobs, _time);
 
     public HttpClient CreateClient(CallState call, string service)
@@ -58,7 +61,7 @@ internal sealed class OutboundFactory : IOutboundFactory, IDisposable
             chain = new ServiceSignInHandler(channel, call, connection);
         }
 
-        return new HttpClient(new ServiceHandler(channel, call, _redactor, _logger, chain, connection), disposeHandler: false)
+        return new HttpClient(new ServiceHandler(channel, call, _redactor, _time, _logger, chain, connection), disposeHandler: false)
         {
             BaseAddress = channel.Settings.Url,
             // Each attempt has its own limit, and the call has one for everything.

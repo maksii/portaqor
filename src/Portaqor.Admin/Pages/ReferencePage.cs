@@ -24,10 +24,10 @@ internal sealed class ReferencePage(AdminQueries queries, SiteRegistry sites, Po
             {(Parts.Telemetry(settings.Admin!, trace, number) is { } link ? Html.Of($"<p>{link}</p>") : default)}
             {Html.If(problems.Count + jobs.Count + audit.Count + log.Count == 0, () => Html.Of(
                 $"""<p class="empty">Nothing is stored under this reference. Check the number and try again. Older entries may have expired. For requests refused before sign-in, search the service log.</p>"""))}
-            {Html.If(problems.Count > 0, () => Html.Of($"""<section aria-labelledby="requests"><h2 id="requests">Requests</h2>{ProblemsPage.Table(problems, sites)}</section>"""))}
-            {Html.If(jobs.Count > 0, () => Html.Of($"""<section aria-labelledby="jobs"><h2 id="jobs">Jobs</h2>{JobsPage.Table(jobs, sites, "/admin/jobs")}</section>"""))}
-            {Html.If(audit.Count > 0, () => Html.Of($"""<section aria-labelledby="audit"><h2 id="audit">Audit</h2>{AuditPage.Table(audit, sites)}</section>"""))}
-            {Html.If(log.Count > 0, () => Html.Of($"""<section aria-labelledby="log"><h2 id="log">Log</h2>{Parts.LogEntries(log)}</section>"""))}
+            {Html.If(problems.Count > 0, () => Html.Of($"""<section aria-labelledby="requests"><h2 id="requests">Requests</h2>{Parts.Cut(problems, "requests")}{ProblemsPage.Table(problems, sites, settings.Admin!)}</section>"""))}
+            {Html.If(jobs.Count > 0, () => Html.Of($"""<section aria-labelledby="jobs"><h2 id="jobs">Jobs</h2>{Parts.Cut(jobs, "jobs")}{JobsPage.Table(jobs, sites, "/admin/jobs", settings)}</section>"""))}
+            {Html.If(audit.Count > 0, () => Html.Of($"""<section aria-labelledby="audit"><h2 id="audit">Audit</h2>{Parts.Cut(audit, "audit entries")}{AuditPage.Table(audit, sites, settings.Admin!)}</section>"""))}
+            {Html.If(log.Count > 0, () => Html.Of($"""<section aria-labelledby="log"><h2 id="log">Log</h2>{Parts.Cut(log, "log entries")}{Parts.LogEntries(log)}</section>"""))}
             """));
     }
 

@@ -45,9 +45,11 @@ internal sealed class StaffSite : IAsyncDisposable
     /// <param name="publicUrl">Default: <see cref="PublicUrl"/>.</param>
     /// <param name="database">Null: a new one.</param>
     /// <param name="options">Changes what else is started.</param>
+    /// <param name="register">Adds registrations.</param>
     public static async Task<StaffSite> StartAsync(
         PostgresFixture postgres, IReadOnlyDictionary<string, string?>? settings = null, Action<IServiceCollection>? services = null,
-        Func<Task<FakeIdentityProvider>>? startProvider = null, Uri? publicUrl = null, string? database = null, Func<ProductOptions, ProductOptions>? options = null)
+        Func<Task<FakeIdentityProvider>>? startProvider = null, Uri? publicUrl = null, string? database = null, Func<ProductOptions, ProductOptions>? options = null,
+        Action<PortaqorBuilder>? register = null)
     {
         var dataverse = await new FakeDataverse("main").StartAsync();
         dataverse.Add("contact", StoredWorld.Contact, new { fullname = "Test contact" });
@@ -68,6 +70,9 @@ internal sealed class StaffSite : IAsyncDisposable
             ["Portaqor:WebhookEndpoints:erp:Url"] = "https://erp.example.test/hooks",
             ["Portaqor:WebhookEndpoints:erp:Types:0"] = "order.changed",
             ["Portaqor:WebhookEndpoints:erp:Secrets"] = "whsec_" + Convert.ToBase64String(new byte[32]),
+            ["Portaqor:WebhookEndpoints:crm:Url"] = "https://crm.example.test/hooks",
+            ["Portaqor:WebhookEndpoints:crm:Types:0"] = "order.changed",
+            ["Portaqor:WebhookEndpoints:crm:Secrets"] = "whsec_" + Convert.ToBase64String(new byte[32]),
             ["Portaqor:Workers:Roles:0"] = "Api",
         };
         foreach (var (key, value) in settings ?? new Dictionary<string, string?>()) all[key] = value;
@@ -78,7 +83,7 @@ internal sealed class StaffSite : IAsyncDisposable
             Services = services ?? (_ => { }),
             Database = database,
         };
-        var product = await Product.StartAsync(postgres, Register, options?.Invoke(started) ?? started);
+        var product = await Product.StartAsync(postgres, portaqor => { Register(portaqor); register?.Invoke(portaqor); }, options?.Invoke(started) ?? started);
         return new StaffSite(dataverse, portal, provider, product, publicUrl ?? PublicUrl);
     }
 

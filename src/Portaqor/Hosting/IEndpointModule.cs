@@ -57,3 +57,16 @@ internal interface IDependencyHealth
     /// </summary>
     IReadOnlyDictionary<string, long> Usage { get; }
 }
+
+/// <summary>
+/// What this process did in the last minutes, for the overview of every instance. Storage writes it into <c>instance.activity</c> every 15 seconds
+/// and at the end. Counts and times only: no contact, reference or content.
+/// </summary>
+internal interface IInstanceActivity
+{
+    /// <summary>Its place in the column.</summary>
+    string Name { get; }
+
+    /// <summary>Written as JSON with camel case names. Null when there is nothing to tell yet.</summary>
+    object? Read();
+}

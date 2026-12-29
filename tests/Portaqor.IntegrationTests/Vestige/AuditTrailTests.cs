@@ -114,7 +114,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres) : IAsyncLifetime
             await _database.ScalarAsync<string>("SELECT string_agg(note, '|') FROM portaqor.audit_entry, jsonb_array_elements_text(detail->'notes') AS note"));
         // A new column needs a decision about personal data.
         Assert.Equal(
-            "contact_id,detail,due_at,environment,erased_at,id,intended_at,job_id,operation,originator_kind,originator_name,outcome,outcome_at,record_id,record_table,reference,roles,rule,site",
+            "contact_id,detail,due_at,environment,erased_at,id,intended_at,is_start,job_id,operation,originator_kind,originator_name,outcome,outcome_at,record_id,record_table,reference,roles,rule,site",
             await _database.ScalarAsync<string>(
                 "SELECT string_agg(column_name, ',' ORDER BY column_name COLLATE \"C\") FROM information_schema.columns WHERE table_schema = 'portaqor' AND table_name = 'audit_entry'"));
     }

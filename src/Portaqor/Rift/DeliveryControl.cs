@@ -36,6 +36,16 @@ internal sealed class DeliveryControl(IDatabase database, IJobStarter jobs, Site
          WHERE environment = $1 AND site = $2 AND name = $3
         """;
 
+    private const string BeginPause = """
+        WITH paused AS (
+            INSERT INTO portaqor.webhook_endpoint AS e (environment, site, name, failures, paused_at, changed_by)
+            VALUES ($1, $2, $3, 0, clock_timestamp(), $4)
+            ON CONFLICT (environment, site, name) DO UPDATE SET paused_at = clock_timestamp(), changed_by = $4 WHERE e.paused_at IS NULL
+            RETURNING 1
+        )
+        SELECT portaqor.require(EXISTS (SELECT 1 FROM paused), 'PQ004')
+        """;
+
     private const string StartWaiting = """
         UPDATE portaqor.job SET run_after = clock_timestamp() - interval '5 seconds'
          WHERE state = 'queued' AND environment = $1 AND site = $2 AND job_type = 'webhook:' || $3
@@ -66,6 +76,9 @@ internal sealed class DeliveryControl(IDatabase database, IJobStarter jobs, Site
         work.Add(WorkPhase.Write, StartWaiting, [DbValue.Of(environment), DbValue.Of(name), DbValue.Of(endpoint)]);
         work.Ring(Hints.Job);
     }
+
+    public void Pause(UnitOfWork work, SiteRuntime site, string endpoint, string by) =>
+        work.Add(WorkPhase.Write, BeginPause, [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(endpoint), DbValue.Of(by)]);
 
     private sealed record Delivery(string Site, string Endpoint, string? Reference, string Environment, string Type);
 }

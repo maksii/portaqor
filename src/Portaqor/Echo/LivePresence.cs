@@ -67,7 +67,7 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
 
         if (found.Count > 0 && call.Originator.Kind == OriginatorKind.Contact)
         {
-            var answers = await access.DecideScopesAsync(call, [.. found.Select(row => (definition, new ScopeKey(row.Key)))], TimeSpan.Zero, cancellationToken);
+            var answers = await access.DecideScopesAsync(call, [.. found.Select(row => (definition, new ScopeKey(row.Key)))], TimeSpan.Zero, null, cancellationToken);
             if (answers.Contains(ScopeAnswer.Unknown)) throw new PortaqorException(ErrorCode.Unavailable, "Presence permissions could not be checked.");
             found = [.. found.Where((_, index) => answers[index] == ScopeAnswer.Allowed)];
         }

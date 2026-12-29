@@ -25,6 +25,12 @@ internal interface IRequestJournal
     void Completed(CallState call, int? status, string? code, Exception? error);
 
     /// <summary>
+    /// The repeated check of an open stream refused something or could not be answered. Stored like the refusal of a call, at most once a minute for
+    /// each receiver, and during an outage only for some of them.
+    /// </summary>
+    void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason);
+
+    /// <summary>
     /// A call was refused before it was known who asks: only counted by hour, and logged with the reference. Stored rows would let
     /// strangers fill the table.
     /// </summary>

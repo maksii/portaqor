@@ -67,6 +67,9 @@ internal sealed record AuditEntry
 
     public Guid? JobId { get; init; }
 
+    /// <summary>The entry says whether a job was accepted. How the job ended is another entry with the same work.</summary>
+    public bool IsStart { get; init; }
+
     /// <summary>When an intention without an outcome counts as unknown: the time limit and 15 seconds.</summary>
     public TimeSpan Due { get; init; }
 

@@ -193,6 +193,9 @@ internal sealed class ScriptedConnection(IApplicationConnection real) : IApplica
     public Task<IReadOnlyList<RolePrivilege>> ReadRolePrivilegesAsync(EnvironmentRuntime environment, Guid roleId, DataversePurpose purpose, CancellationToken cancellationToken) =>
         real.ReadRolePrivilegesAsync(environment, roleId, purpose, cancellationToken);
 
+    public Task<bool> HasEnabledUserAsync(EnvironmentRuntime environment, Guid objectId, CancellationToken cancellationToken) =>
+        real.HasEnabledUserAsync(environment, objectId, cancellationToken);
+
     public Task<IReadOnlyList<Guid>> FindRootRolesAsync(EnvironmentRuntime environment, Guid objectId, CancellationToken cancellationToken) =>
         real.FindRootRolesAsync(environment, objectId, cancellationToken);
 }
@@ -214,6 +217,8 @@ internal sealed class ListedRefusals : IRequestJournal
     public void Completed(CallState call, int? status, string? code, Exception? error) { }
 
     public void Refused(SiteRuntime? site, string reference, RefusalReason reason, string? detail, IPAddress? address, string? caller = null) => _refusals.Enqueue((reason, detail));
+
+    public void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason) { }
 }
 
 /// <summary>A table with change tracking as Dataverse has it: a first read of everything, then what has changed since a position, and positions that expire.</summary>

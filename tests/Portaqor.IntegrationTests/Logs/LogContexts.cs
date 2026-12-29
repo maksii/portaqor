@@ -62,6 +62,8 @@ internal static class LogContexts
         "AdminEndpoints.LogUnavailable",
         "AdminEndpoints.LogFailed",
         "StaffRoles.LogUnknown",
+        "DataEndpoints.LogRefused",
+        "DataEndpoints.LogNoRole",
         "StaffSignIn.LogSignedIn",
         "StaffSignIn.LogNoRole",
         "StaffSignIn.LogFailed",

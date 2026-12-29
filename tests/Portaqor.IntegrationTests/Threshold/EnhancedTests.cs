@@ -914,7 +914,7 @@ public class EnhancedTests : IAsyncLifetime
         Own();
         if (!hasIt) _d.Update("powerpagecomponent", _role, new { content = """{"authenticatedusersrole":false}""" });
         Assert.Equal(hasIt, (await MixedListAsync())?.Contains(_mine) is true);
-        Assert.Equal(!hasIt, _world.Get<Notices>().Current.Any(notice => notice.Text.Contains("names no security role", StringComparison.Ordinal)));
+        Assert.Equal(!hasIt, _world.Get<Notices>().Current.Concat(_world.Get<Notices>().Unused).Any(notice => notice.Text.Contains("names no security role", StringComparison.Ordinal)));
     }
 
     /// <summary>A role that the mapped user holds but that no counting web role names gives nothing.</summary>
@@ -953,7 +953,7 @@ public class EnhancedTests : IAsyncLifetime
         Assert.False(refused.IsAllowed);
         Assert.Contains("'of North'", refused.Reason, StringComparison.Ordinal);
         Assert.Null(await ListAsync());
-        Assert.Contains(_world.Get<Notices>().Current, notice => notice.Source == "permissions/enhanced" && notice.Text.Contains("'of North'", StringComparison.Ordinal));
+        Assert.Contains(_world.Get<Notices>().Unused, notice => notice.Source == "permissions/enhanced" && notice.Text.Contains("'of North'", StringComparison.Ordinal));
     }
 
     /// <summary>The portal leaves the join out and applies the rest of the query, so the column that the rest compares decides about access there.</summary>

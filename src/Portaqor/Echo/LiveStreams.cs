@@ -83,21 +83,15 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         }
     }
 
-    /// <summary>Open streams and their signed-in receivers. One contact counts once per site even with several tabs.</summary>
-    public (int Streams, int Contacts, int Total, bool Delayed)? Usage(string? environment, string? site)
+    /// <summary>Open streams and their signed-in receivers. One contact counts once per site even with several tabs. Null before the start and at the end.</summary>
+    public LiveUsage? Usage()
     {
         lock (_lock)
         {
             if (_state is null || _isStopping) return null;
-            int streams = 0, contacts = 0;
-            foreach (var (portal, counts) in _bySite)
-            {
-                if (environment is not null && portal.Environment.Name != environment || site is not null && portal.Name != site) continue;
-                streams += counts.Streams;
-                contacts += counts.Contacts;
-            }
-
-            return (streams, contacts, _streams.Count, _state.IsDelayed);
+            return new LiveUsage(
+                _streams.Count, Limits.StreamsPerInstance, _state.IsDelayed,
+                [.. _bySite.Where(entry => entry.Value.Streams > 0).Select(entry => new SiteUsage(entry.Key.Environment.Name, entry.Key.Name, entry.Value.Streams, entry.Value.Contacts))]);
         }
     }
 

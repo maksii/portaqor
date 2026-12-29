@@ -17,8 +17,31 @@ internal sealed record ListFilter
     /// <summary>State of a job, code of a problem, endpoint of a delivery or caller of an event.</summary>
     public string? Kind { get; init; }
 
-    /// <summary>Type of a job, name of an operation or of an event.</summary>
+    /// <summary>Type of a job, or name of an event or of a message.</summary>
     public string? Name { get; init; }
+
+    /// <summary>State of the job of a delivery or of an event.</summary>
+    public string? State { get; init; }
+
+    /// <summary>What a request or an audit entry is about, one of these. Null for all.</summary>
+    public string[]? Work { get; init; }
+
+    /// <summary>Work that is left out.</summary>
+    public string[]? NotWork { get; init; }
+
+    /// <summary>Codes that are left out.</summary>
+    public string[]? NotKinds { get; init; }
+
+    /// <summary>Object ID of a staff member, or <c>command</c> for the command line.</summary>
+    public string? Staff { get; init; }
+
+    /// <summary>The row that it is about, in any table.</summary>
+    public Guid? Record { get; init; }
+
+    public DateTimeOffset? From { get; init; }
+
+    /// <summary>The first moment after the period.</summary>
+    public DateTimeOffset? To { get; init; }
 
     public Guid? Contact { get; init; }
 
@@ -45,95 +68,55 @@ internal sealed class AdminQueries(IDatabase database)
     // With a plan for the actual values PostgreSQL drops unused filters and can use the partial indexes.
     private const string PlanForValues = "SELECT set_config('plan_cache_mode', 'force_custom_plan', true)";
 
-    public Task<ListPage> JobsAsync(ListFilter filter, CancellationToken cancellationToken) => ListAsync(
-        """
-        SELECT id, environment, site, job_type, job_version, state, originator_kind, contact_id, originator_name, is_public, released,
-               attempt, failures, max_failures, percent, step, wait_name, wait_deadline, cancel_requested_at, error_code, reference,
-               record_table, record_id, created_at, run_after, started_at, finished_at
-          FROM portaqor.job
-         WHERE ($1::uuid IS NULL OR id < $1)
-           AND ($3::text IS NULL OR environment = $3)
-           AND ($4::text IS NULL OR site = $4)
-           AND ($5::text IS NULL OR state = $5)
-           AND ($6::text IS NULL OR job_type = $6)
-           AND ($7::uuid IS NULL OR contact_id = $7)
-           AND ($8::text IS NULL OR reference = $8)
-           AND ($9::uuid IS NULL OR id = $9)
-         ORDER BY id DESC
-         LIMIT $2
-        """,
-        filter,
-        [Text(filter.Environment), Text(filter.Site), Text(filter.Kind), Text(filter.Name), Id(filter.Contact), Text(filter.Reference), Id(filter.Job)],
-        cancellationToken);
-
-    /// <summary>Denied and failed requests.</summary>
-    public Task<ListPage> ProblemsAsync(ListFilter filter, CancellationToken cancellationToken) => ListAsync(
-        """
-        SELECT id, at, environment, site, operation, originator_kind, contact_id, originator_name, code, status, rule, reason, record_table,
-               record_id, duration_ms, timing, reference, trace_id
-          FROM portaqor.request_problem
-         WHERE ($1::uuid IS NULL OR id < $1)
-           AND ($3::text IS NULL OR environment = $3)
-           AND ($4::text IS NULL OR site = $4)
-           AND ($5::text IS NULL OR code = $5)
-           AND ($6::text IS NULL OR operation = $6)
-           AND ($7::uuid IS NULL OR contact_id = $7)
-           AND ($8::text IS NULL OR reference = $8)
-         ORDER BY id DESC
-         LIMIT $2
-        """,
-        filter,
-        [Text(filter.Environment), Text(filter.Site), Text(filter.Kind), Text(filter.Name), Id(filter.Contact), Text(filter.Reference)],
-        cancellationToken);
-
-    public Task<ListPage> AuditAsync(ListFilter filter, CancellationToken cancellationToken) => ListAsync(
-        """
-        SELECT id, environment, site, originator_kind, contact_id, originator_name, operation, record_table, record_id, rule, roles, reference,
-               job_id, intended_at, outcome, outcome_at, outcome IS NULL AND due_at < now() AS unknown, detail, erased_at
-          FROM portaqor.audit_entry
-         WHERE ($1::uuid IS NULL OR id < $1)
-           AND ($3::text IS NULL OR environment = $3)
-           AND ($4::text IS NULL OR site = $4)
-           AND ($5::text IS NULL OR operation = $5)
-           AND ($6::uuid IS NULL OR contact_id = $6)
-           AND ($7::text IS NULL OR reference = $7 OR
-                (operation = 'staff job.resubmit' AND outcome = 'succeeded'
-                 AND job_id = ANY(ARRAY(SELECT id FROM portaqor.job WHERE reference = $7 AND resubmitted_from IS NOT NULL))))
-           AND ($8::boolean IS NOT TRUE OR outcome IS NULL AND due_at < now())
-           -- One successful staff action belongs to the original job and to its new job.
-           AND ($9::uuid IS NULL OR job_id = $9 OR
-                (operation = 'staff job.resubmit' AND outcome = 'succeeded'
-                 AND job_id = (SELECT resubmitted_as FROM portaqor.job WHERE id = $9)))
-         ORDER BY id DESC
-         LIMIT $2
-        """,
+    public Task<ListPage> JobsAsync(ListFilter filter, CancellationToken cancellationToken, int size = PageSize) => ListAsync(
+        JobsSql(filter),
         filter,
         [
-            Text(filter.Environment), Text(filter.Site), Text(filter.Name), Id(filter.Contact), Text(filter.Reference),
-            new() { Value = filter.Unknown, NpgsqlDbType = NpgsqlDbType.Boolean }, Id(filter.Job),
+            Text(filter.Environment), Text(filter.Site), Text(filter.Kind), Text(filter.Name), Id(filter.Contact), Text(filter.Reference), Id(filter.Job), Id(filter.Record),
+            Moment(filter.From), Moment(filter.To),
         ],
-        cancellationToken);
+        cancellationToken,
+        size);
 
-    public Task<ListPage> DeliveriesAsync(ListFilter filter, CancellationToken cancellationToken) => ListAsync(
-        """
-        SELECT d.id, d.environment, d.site, d.endpoint, d.event_type, d.contact_id, octet_length(d.body) AS body_bytes, d.job_id, j.state,
-               d.tries, d.last_status, d.last_error, d.last_try_at, d.created_at, j.run_after AS next_try_at, j.reference
-          FROM portaqor.webhook_delivery d LEFT JOIN portaqor.job j ON j.id = d.job_id
-         WHERE ($1::uuid IS NULL OR d.id < $1)
-           AND ($3::text IS NULL OR d.environment = $3)
-           AND ($4::text IS NULL OR d.site = $4)
-           AND ($5::text IS NULL OR d.endpoint = $5)
-           AND ($6::uuid IS NULL OR d.contact_id = $6)
-           AND ($7::uuid IS NULL OR d.job_id = $7)
-         ORDER BY d.id DESC
-         LIMIT $2
-        """,
+    /// <summary>Denied and failed requests.</summary>
+    public Task<ListPage> ProblemsAsync(ListFilter filter, CancellationToken cancellationToken, int size = PageSize) => ListAsync(
+        ProblemsSql(filter),
         filter,
-        [Text(filter.Environment), Text(filter.Site), Text(filter.Kind), Id(filter.Contact), Id(filter.Job)],
-        cancellationToken);
+        [
+            Text(filter.Environment), Text(filter.Site), Text(filter.Kind), Texts(filter.Work), Id(filter.Contact), Text(filter.Reference), Texts(filter.NotKinds), Texts(filter.NotWork),
+            Id(filter.Record), Moment(filter.From), Moment(filter.To),
+        ],
+        cancellationToken,
+        size);
+
+    public Task<ListPage> AuditAsync(ListFilter filter, CancellationToken cancellationToken, int size = PageSize) => ListAsync(
+        AuditSql(filter),
+        filter,
+        [
+            Text(filter.Environment), Text(filter.Site), Texts(filter.Work), Id(filter.Contact), Text(filter.Reference),
+            new() { Value = filter.Unknown, NpgsqlDbType = NpgsqlDbType.Boolean }, Id(filter.Job), Texts(filter.NotWork), Text(filter.Staff), Id(filter.Record),
+            Moment(filter.From), Moment(filter.To),
+        ],
+        cancellationToken,
+        size);
+
+    /// <summary>
+    /// Messages to other systems. A job can be deleted before its delivery. Then the last answer still says whether the message arrived.
+    /// </summary>
+    public Task<ListPage> DeliveriesAsync(ListFilter filter, CancellationToken cancellationToken, int size = PageSize) => ListAsync(
+        DeliveriesSql(filter),
+        filter,
+        [
+            Text(filter.Environment), Text(filter.Site), Text(filter.Kind), Id(filter.Contact), Id(filter.Job), Text(filter.State), Text(filter.Name), Text(filter.Reference),
+        ],
+        cancellationToken,
+        size);
+
+    private const string DeliveryState =
+        "coalesce(j.state, CASE WHEN d.last_try_at IS NULL THEN NULL WHEN d.last_error IS NULL THEN 'succeeded' ELSE 'failed' END)";
 
     /// <summary>Incoming events. <see cref="ListFilter.Before"/> is the ID of a job, because it is in the order of arrival.</summary>
-    public Task<ListPage> IncomingAsync(ListFilter filter, CancellationToken cancellationToken) => ListAsync(
+    public Task<ListPage> IncomingAsync(ListFilter filter, CancellationToken cancellationToken, int size = PageSize) => ListAsync(
         """
         SELECT i.job_id, i.environment, i.site, i.caller, i.event, i.event_id, i.contact_id,
                -- A repetition under another ID is counted where the content is remembered, in the row without an event name.
@@ -146,12 +129,15 @@ internal sealed class AdminQueries(IDatabase database)
            AND ($4::text IS NULL OR i.caller = $4)
            AND ($5::text IS NULL OR i.event = $5)
            AND ($6::uuid IS NULL OR i.contact_id = $6)
+           AND ($7::text IS NULL OR j.state = $7)
+           AND ($8::text IS NULL OR i.reference = $8)
          ORDER BY i.job_id DESC
          LIMIT $2
         """,
         filter,
-        [Text(filter.Environment), Text(filter.Kind), Text(filter.Name), Id(filter.Contact)],
-        cancellationToken);
+        [Text(filter.Environment), Text(filter.Kind), Text(filter.Name), Id(filter.Contact), Text(filter.State), Text(filter.Reference)],
+        cancellationToken,
+        size);
 
     /// <summary>One job, its timeline, steps, inputs and log entries.</summary>
     public Task<IReadOnlyList<IReadOnlyList<AdminRow>>> JobAsync(Guid id, CancellationToken cancellationToken) => ReadAsync(
@@ -164,21 +150,31 @@ internal sealed class AdminQueries(IDatabase database)
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_from) AS source_kept,
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_as) AS child_kept,
                        cancel_requested_at, cancel_requested_by, error_code, reference, trace_id, record_table, record_id, file_id, created_at,
-                       run_after, started_at, finished_at, octet_length(input::text) AS input_bytes, octet_length(result::text) AS result_bytes,
-                       octet_length(progress::text) AS progress_bytes, jsonb_array_length(item_failures) AS failed_items
+                       run_after, started_at, finished_at, coalesce(lease_until < now(), false) AS lease_expired, octet_length(input::text) AS input_bytes, octet_length(result::text) AS result_bytes,
+                       octet_length(progress::text) AS progress_bytes, jsonb_array_length(item_failures) AS failed_items,
+                       jsonb_path_query_array(item_failures, '$[0 to 99]') AS first_failed_items
                   FROM portaqor.job j WHERE id = $1
                 """) { Parameters = { Id(id) } },
-            new("SELECT seq, at, kind, attempt, duration_ms, detail FROM portaqor.job_timeline WHERE job_id = $1 ORDER BY seq DESC LIMIT 1000") { Parameters = { Id(id) } },
+            // Each table keeps its newest rows and says how many there are.
             new("""
-                SELECT name, attempt, duration_ms, finished_at, octet_length(result::text) AS result_bytes
-                  FROM portaqor.job_step WHERE job_id = $1 ORDER BY finished_at LIMIT 1000
+                SELECT seq, at, kind, attempt, duration_ms, detail, (SELECT count(*) FROM portaqor.job_timeline WHERE job_id = $1) AS total
+                  FROM portaqor.job_timeline WHERE job_id = $1 ORDER BY seq DESC LIMIT 1000
                 """) { Parameters = { Id(id) } },
             new("""
-                SELECT seq, name, originator_kind, contact_id, originator_name, received_at, used_by, octet_length(value::text) AS value_bytes
-                  FROM portaqor.job_input WHERE job_id = $1 ORDER BY seq LIMIT 1000
+                SELECT * FROM (
+                    SELECT name, attempt, duration_ms, finished_at, octet_length(result::text) AS result_bytes, (SELECT count(*) FROM portaqor.job_step WHERE job_id = $1) AS total
+                      FROM portaqor.job_step WHERE job_id = $1 ORDER BY finished_at DESC, name DESC LIMIT 1000) s
+                 ORDER BY finished_at, name
                 """) { Parameters = { Id(id) } },
             new("""
-                SELECT id, at, attempt, level, category, event_id, message, exception
+                SELECT * FROM (
+                    SELECT seq, name, originator_kind, contact_id, originator_name, received_at, used_by, octet_length(value::text) AS value_bytes,
+                           (SELECT count(*) FROM portaqor.job_input WHERE job_id = $1) AS total
+                      FROM portaqor.job_input WHERE job_id = $1 ORDER BY seq DESC LIMIT 1000) i
+                 ORDER BY seq
+                """) { Parameters = { Id(id) } },
+            new("""
+                SELECT id, at, attempt, level, category, event_id, message, exception, (SELECT count(*) FROM portaqor.log_entry WHERE job_id = $1) AS total
                   FROM portaqor.log_entry WHERE job_id = $1 ORDER BY id DESC LIMIT 1000
                 """) { Parameters = { Id(id) } },
         ],
@@ -188,26 +184,37 @@ internal sealed class AdminQueries(IDatabase database)
     public Task<IReadOnlyList<IReadOnlyList<AdminRow>>> ReferenceAsync(string reference, CancellationToken cancellationToken) => ReadAsync(
         [
             new("""
-                SELECT id, at, environment, site, operation, originator_kind, contact_id, originator_name, code, status, rule, reason, record_table,
-                       record_id, duration_ms, timing, reference, trace_id
-                  FROM portaqor.request_problem WHERE reference = $1 ORDER BY id LIMIT 100
+                SELECT * FROM (
+                    SELECT id, at, environment, site, operation, originator_kind, contact_id, originator_name, code, status, rule, reason, record_table,
+                           record_id, duration_ms, timing, reference, trace_id, (SELECT count(*) FROM portaqor.request_problem WHERE reference = $1) AS total
+                      FROM portaqor.request_problem WHERE reference = $1 ORDER BY id DESC LIMIT 100) p
+                 ORDER BY id
                 """) { Parameters = { Text(reference) } },
             new("""
-                SELECT id, environment, site, job_type, state, originator_kind, contact_id, originator_name, error_code, reference, trace_id,
-                       failures, max_failures, percent, step, created_at, started_at, run_after, wait_name, wait_deadline, finished_at
-                  FROM portaqor.job WHERE reference = $1 ORDER BY id LIMIT 100
+                SELECT * FROM (
+                    SELECT id, environment, site, job_type, state, originator_kind, contact_id, originator_name, released, error_code, reference, trace_id,
+                           failures, max_failures, percent, step, created_at, started_at, run_after, wait_name, wait_deadline, coalesce(lease_until < now(), false) AS lease_expired, finished_at,
+                           record_table, record_id, (SELECT count(*) FROM portaqor.job WHERE reference = $1) AS total
+                      FROM portaqor.job WHERE reference = $1 ORDER BY id DESC LIMIT 100) j
+                 ORDER BY id
                 """) { Parameters = { Text(reference) } },
             new("""
+                WITH found AS MATERIALIZED (
+                    SELECT id FROM portaqor.audit_entry
+                     WHERE reference = $1 OR (operation = 'staff job.resubmit' AND outcome = 'succeeded'
+                           AND job_id = ANY(ARRAY(SELECT id FROM portaqor.job WHERE reference = $1 AND resubmitted_from IS NOT NULL)))
+                )
                 SELECT id, environment, site, originator_kind, contact_id, originator_name, operation, record_table, record_id, rule, roles, reference,
-                       job_id, intended_at, outcome, outcome_at, outcome IS NULL AND due_at < now() AS unknown, detail, erased_at
-                  FROM portaqor.audit_entry
-                 WHERE reference = $1 OR (operation = 'staff job.resubmit' AND outcome = 'succeeded'
-                       AND job_id = ANY(ARRAY(SELECT id FROM portaqor.job WHERE reference = $1 AND resubmitted_from IS NOT NULL)))
-                 ORDER BY id LIMIT 100
+                       job_id, intended_at, outcome, outcome_at, outcome IS NULL AND due_at < now() AS unknown, detail, erased_at, is_start,
+                       (SELECT count(*) FROM found) AS total
+                  FROM portaqor.audit_entry WHERE id = ANY(ARRAY(SELECT id FROM found ORDER BY id DESC LIMIT 100))
+                 ORDER BY id
                 """) { Parameters = { Text(reference) } },
             new("""
-                SELECT id, at, attempt, level, category, event_id, message, exception
-                  FROM portaqor.log_entry WHERE reference = $1 ORDER BY id LIMIT 1000
+                SELECT * FROM (
+                    SELECT id, at, attempt, level, category, event_id, message, exception, (SELECT count(*) FROM portaqor.log_entry WHERE reference = $1) AS total
+                      FROM portaqor.log_entry WHERE reference = $1 ORDER BY id DESC LIMIT 1000) l
+                 ORDER BY id
                 """) { Parameters = { Text(reference) } },
         ],
         cancellationToken);
@@ -217,16 +224,18 @@ internal sealed class AdminQueries(IDatabase database)
         [
             new("""
                 WITH instances AS (
-                    SELECT id, name, version, roles, job_slots, health, started_at, seen_at, stopped_at,
+                    SELECT id, name, version, host_version, roles, job_slots, health, activity, started_at, seen_at, stopped_at,
                            stopped_at IS NULL AND seen_at > now() - interval '1 minute' AS alive,
                            row_number() OVER (ORDER BY started_at DESC) AS recent
                       FROM portaqor.instance
                 )
-                SELECT i.id, i.name, i.version, i.roles, i.job_slots, i.health, i.started_at, i.seen_at, i.stopped_at,
-                       i.alive, coalesce(j.running, 0) AS running
+                SELECT i.id, i.name, i.version, i.host_version, i.roles, i.job_slots, i.health, i.started_at, i.seen_at, i.stopped_at,
+                       i.alive, i.stopped_at IS NULL AND NOT i.alive AND i.seen_at > now() - interval '1 hour' AS lost, coalesce(j.running, 0) AS running,
+                       -- The requests of the last half hour count, also of an instance that is gone.
+                       CASE WHEN i.seen_at > now() - interval '31 minutes' THEN i.activity END AS activity
                   FROM instances i
                   LEFT JOIN (SELECT worker_id, count(*) AS running FROM portaqor.job WHERE state = 'running' GROUP BY worker_id) j ON j.worker_id = i.id
-                 WHERE i.alive OR i.recent <= 100 ORDER BY i.started_at DESC
+                 WHERE i.recent <= 100 OR i.seen_at > now() - interval '1 hour' ORDER BY i.started_at DESC
                 """),
             new("""
                 SELECT environment, site, job_type, count(*) AS queued,
@@ -244,10 +253,12 @@ internal sealed class AdminQueries(IDatabase database)
                  GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4
                 """),
             new("""
-                SELECT environment, site, state, count(*) AS jobs, count(*) FILTER (WHERE job_type LIKE 'webhook:%') AS webhooks
-                  FROM (SELECT environment, site, state, job_type FROM portaqor.job WHERE state = 'running'
+                SELECT environment, site, state, count(*) AS jobs, count(*) FILTER (WHERE job_type LIKE 'webhook:%') AS webhooks,
+                       -- Another worker takes over within seconds, so a minute is not normal.
+                       count(*) FILTER (WHERE lease_until < now() - interval '1 minute') AS expired
+                  FROM (SELECT environment, site, state, job_type, lease_until FROM portaqor.job WHERE state = 'running'
                         UNION ALL
-                        SELECT environment, site, state, job_type FROM portaqor.job WHERE state = 'waiting') j GROUP BY 1, 2, 3
+                        SELECT environment, site, state, job_type, NULL FROM portaqor.job WHERE state = 'waiting') j GROUP BY 1, 2, 3
                 """),
             new("""
                 SELECT (SELECT count(file_id) FROM portaqor.temporary_file_slot) AS file_slots_used,
@@ -273,10 +284,10 @@ internal sealed class AdminQueries(IDatabase database)
         [
             new("""
                 SELECT d.id, d.environment, d.site, d.endpoint, d.event_type, d.job_id, j.state, d.tries, d.last_status, d.last_error, d.created_at,
-                       j.run_after AS next_try_at
-                  FROM (SELECT id, state, run_after FROM portaqor.job WHERE state = 'queued' AND job_type LIKE 'webhook:%'
+                       j.run_after AS next_try_at, j.released, count(*) OVER () AS total
+                  FROM (SELECT id, state, run_after, released FROM portaqor.job WHERE state = 'queued' AND job_type LIKE 'webhook:%'
                         UNION ALL
-                        SELECT id, state, run_after FROM portaqor.job WHERE state = 'running' AND job_type LIKE 'webhook:%') j
+                        SELECT id, state, run_after, released FROM portaqor.job WHERE state = 'running' AND job_type LIKE 'webhook:%') j
                   JOIN portaqor.webhook_delivery d ON d.job_id = j.id
                  ORDER BY d.created_at
                  LIMIT 20
@@ -293,12 +304,22 @@ internal sealed class AdminQueries(IDatabase database)
         [
             new("""
                 SELECT f.id, f.environment, f.site, f.contact_id, f.content_type, f.reserved_bytes, f.size_bytes, f.scan, f.job_id,
-                       f.created_at, f.completed_at, f.delete_after <= now() AS due
+                       f.created_at, f.completed_at, f.delete_after <= now() AS due, count(*) OVER () AS total
                   FROM portaqor.temporary_file f ORDER BY f.created_at LIMIT 256
                 """),
             new("""
                 SELECT environment, site, kind, count(*) AS events, min(created_at) AS oldest, max(created_at) AS newest
                   FROM portaqor.event GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+                """),
+            // How many people and entries, and never who or what.
+            new("""
+                SELECT environment, site, scope, scope_key, coalesce(viewers, 0) AS viewers, coalesce(entries, 0) AS entries, bytes, changed_at, next_expiry, last_expiry, count(*) OVER () AS total
+                  FROM (SELECT environment, site, scope, scope_key, count(DISTINCT contact_id) AS viewers
+                          FROM portaqor.live_presence WHERE expires_at > now() GROUP BY 1, 2, 3, 4) v
+                  FULL JOIN (SELECT environment, site, name AS scope, scope_key, count(*) AS entries, sum(pg_column_size(value))::bigint AS bytes, max(changed_at) AS changed_at,
+                                    min(expires_at) AS next_expiry, max(expires_at) AS last_expiry
+                               FROM portaqor.shared_state WHERE expires_at > now() GROUP BY 1, 2, 3, 4) s USING (environment, site, scope, scope_key)
+                 ORDER BY coalesce(viewers, 0) DESC, coalesce(entries, 0) DESC, 1, 2, 3, 4 LIMIT 200
                 """),
         ],
         cancellationToken);
@@ -307,7 +328,11 @@ internal sealed class AdminQueries(IDatabase database)
         [
             new($"""
                 SELECT s.environment, s.site, s.name, s.cron, s.time_zone, s.next_due_at, s.last_job_id, encode(s.definition_hash, 'hex') AS definition_hash,
-                       j.state AS last_state, j.created_at AS last_created_at, {ScheduleSql.Snapshot} AS snapshot
+                       j.state AS last_state, j.created_at AS last_created_at, {ScheduleSql.Snapshot} AS snapshot,
+                       -- Newest first. A run that somebody started by hand is no due time of the schedule.
+                       (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.due_at DESC)
+                          FROM (SELECT due_at, outcome, skipped FROM portaqor.schedule_run
+                                 WHERE environment = s.environment AND site = s.site AND name = s.name AND outcome <> 'manual' ORDER BY due_at DESC LIMIT 10) r) AS runs
                   FROM portaqor.schedule s LEFT JOIN portaqor.job j ON j.id = s.last_job_id ORDER BY 1, 2, 3
                 """),
         ],
@@ -324,7 +349,7 @@ internal sealed class AdminQueries(IDatabase database)
 
     /// <summary>What the audit entry of an action on a job needs. Null when the job does not exist.</summary>
     public async Task<AdminRow?> FindJobAsync(Guid id, CancellationToken cancellationToken) => (await ReadAsync(
-        [new("SELECT environment, site, reference FROM portaqor.job WHERE id = $1") { Parameters = { Id(id) } }], cancellationToken))[0].SingleOrDefault();
+        [new("SELECT environment, site, reference, released FROM portaqor.job WHERE id = $1") { Parameters = { Id(id) } }], cancellationToken))[0].SingleOrDefault();
 
     /// <summary>The same for a delivery.</summary>
     public async Task<AdminRow?> FindDeliveryAsync(Guid id, CancellationToken cancellationToken) => (await ReadAsync(
@@ -341,13 +366,127 @@ internal sealed class AdminQueries(IDatabase database)
         [new("SELECT environment, kind, contact_id, value FROM portaqor.log_switch WHERE id = $1 AND expires_at > now()") { Parameters = { Id(id) } }],
         cancellationToken))[0].SingleOrDefault();
 
-    private async Task<ListPage> ListAsync(string sql, ListFilter filter, IEnumerable<NpgsqlParameter> filters, CancellationToken cancellationToken)
+    private async Task<ListPage> ListAsync(string sql, ListFilter filter, IEnumerable<NpgsqlParameter> filters, CancellationToken cancellationToken, int size = PageSize)
     {
-        var list = new NpgsqlBatchCommand(sql) { Parameters = { Id(filter.Before), new() { Value = PageSize + 1L, NpgsqlDbType = NpgsqlDbType.Bigint } } };
+        var list = new NpgsqlBatchCommand(sql) { Parameters = { Id(filter.Before), new() { Value = size + 1L, NpgsqlDbType = NpgsqlDbType.Bigint } } };
         foreach (var value in filters) list.Parameters.Add(value);
         var rows = (await ReadAsync([new(PlanForValues), list], cancellationToken))[1];
-        return new ListPage([.. rows.Take(PageSize)], rows.Count > PageSize);
+        return new ListPage([.. rows.Take(size)], rows.Count > size);
     }
+
+    /// <summary>The statements that depend on the filter, for the check that none of them reads a whole table.</summary>
+    internal static IReadOnlyList<string> Lists(ListFilter filter) => [JobsSql(filter), ProblemsSql(filter), AuditSql(filter), DeliveriesSql(filter)];
+
+    private static string JobsSql(ListFilter filter) =>
+        $"""
+        SELECT id, environment, site, job_type, job_version, state, originator_kind, contact_id, originator_name, is_public, released,
+               attempt, failures, max_failures, percent, step, wait_name, wait_deadline, cancel_requested_at, error_code, reference,
+               record_table, record_id, created_at, run_after, started_at, finished_at, coalesce(lease_until < now(), false) AS lease_expired
+          FROM portaqor.job
+         WHERE ($1::uuid IS NULL OR id < $1)
+           AND ($3::text IS NULL OR environment = $3)
+           AND ($4::text IS NULL OR site = $4)
+           AND ($5::text IS NULL OR state = $5)
+           AND ($6::text IS NULL OR job_type = $6)
+           AND ($7::uuid IS NULL OR contact_id = $7)
+           AND ($8::text IS NULL OR reference = $8)
+           AND ($9::uuid IS NULL OR id = $9)
+           AND ($10::uuid IS NULL OR record_id = $10)
+           AND ($11::timestamptz IS NULL OR created_at >= $11)
+           AND ($12::timestamptz IS NULL OR created_at < $12)
+           {EnvironmentsOf("job", filter)}
+         ORDER BY id DESC
+         LIMIT $2
+        """;
+
+    private static string ProblemsSql(ListFilter filter) =>
+        $"""
+        SELECT id, at, environment, site, operation, originator_kind, contact_id, originator_name, code, status, rule, reason, record_table,
+               record_id, duration_ms, timing, reference, trace_id
+          FROM portaqor.request_problem
+         WHERE ($1::uuid IS NULL OR id < $1)
+           AND ($3::text IS NULL OR environment = $3)
+           AND ($4::text IS NULL OR site = $4)
+           AND ($5::text IS NULL OR code = $5)
+           AND ($6::text[] IS NULL OR {OneOf("operation", "$6", filter.Work)})
+           AND ($7::uuid IS NULL OR contact_id = $7)
+           AND ($8::text IS NULL OR reference = $8)
+           AND ($9::text[] IS NULL OR code <> ALL ($9))
+           AND ($10::text[] IS NULL OR operation <> ALL ($10))
+           AND ($11::uuid IS NULL OR record_id = $11)
+           AND ($12::timestamptz IS NULL OR at >= $12)
+           AND ($13::timestamptz IS NULL OR at < $13)
+           {EnvironmentsOf("request_problem", filter)}
+         ORDER BY id DESC
+         LIMIT $2
+        """;
+
+    private static string AuditSql(ListFilter filter) =>
+        $"""
+        SELECT id, environment, site, originator_kind, contact_id, originator_name, operation, record_table, record_id, rule, roles, reference,
+               job_id, intended_at, outcome, outcome_at, outcome IS NULL AND due_at < now() AS unknown, detail, erased_at, is_start
+          FROM portaqor.audit_entry
+         WHERE ($1::uuid IS NULL OR id < $1)
+           AND ($3::text IS NULL OR environment = $3)
+           AND ($4::text IS NULL OR site = $4)
+           AND ($5::text[] IS NULL OR {OneOf("operation", "$5", filter.Work)})
+           AND ($6::uuid IS NULL OR contact_id = $6)
+           AND ($7::text IS NULL OR reference = $7 OR
+                (operation = 'staff job.resubmit' AND outcome = 'succeeded'
+                 AND job_id = ANY(ARRAY(SELECT id FROM portaqor.job WHERE reference = $7 AND resubmitted_from IS NOT NULL))))
+           AND ($8::boolean IS NOT TRUE OR outcome IS NULL AND due_at < now())
+           -- One successful staff action belongs to the original job and to its new job.
+           AND ($9::uuid IS NULL OR job_id = $9 OR
+                (operation = 'staff job.resubmit' AND outcome = 'succeeded'
+                 AND job_id = (SELECT resubmitted_as FROM portaqor.job WHERE id = $9)))
+           AND ($10::text[] IS NULL OR operation <> ALL ($10))
+           AND ($11::text IS NULL OR originator_kind = 'staff' AND originator_name = $11)
+           AND ($12::uuid IS NULL OR record_id = $12)
+           AND ($13::timestamptz IS NULL OR intended_at >= $13)
+           AND ($14::timestamptz IS NULL OR intended_at < $14)
+           {EnvironmentsOf("audit_entry", filter)}
+         ORDER BY id DESC
+         LIMIT $2
+        """;
+
+    private static string DeliveriesSql(ListFilter filter) =>
+        $"""
+        SELECT d.id, d.environment, d.site, d.endpoint, d.event_type, d.contact_id, octet_length(d.body) AS body_bytes, d.job_id, j.state,
+               {DeliveryState} AS delivery_state,
+               d.tries, d.last_status, d.last_error, d.last_try_at, d.created_at, j.run_after AS next_try_at, j.reference
+          FROM portaqor.webhook_delivery d LEFT JOIN portaqor.job j ON j.id = d.job_id
+         WHERE ($1::uuid IS NULL OR d.id < $1)
+           AND ($3::text IS NULL OR d.environment = $3)
+           AND ($4::text IS NULL OR d.site = $4)
+           AND ($5::text IS NULL OR d.endpoint = $5)
+           AND ($6::uuid IS NULL OR d.contact_id = $6)
+           AND ($7::uuid IS NULL OR d.job_id = $7)
+           AND ($8::text IS NULL OR {DeliveryState} = $8)
+           AND ($9::text IS NULL OR d.event_type = $9)
+           AND ($10::text IS NULL OR j.reference = $10)
+           {EnvironmentsOf("webhook_delivery", filter, "d.")}
+         ORDER BY d.id DESC
+         LIMIT $2
+        """;
+
+    /// <summary>
+    /// The indexes begin with the environment. For a filter that names only a site, its few values are looked up one by one in the index, so a site
+    /// with few rows needs no scan of the table, and rows of a former environment are found as well.
+    /// </summary>
+    private static string EnvironmentsOf(string table, ListFilter filter, string row = "") => filter is not { Site: not null, Environment: null } ? "" :
+        $"""
+        AND {row}environment = ANY (ARRAY(
+                WITH RECURSIVE e AS (
+                    SELECT min(environment) AS name FROM portaqor.{table}
+                    UNION ALL
+                    SELECT (SELECT min(environment) FROM portaqor.{table} WHERE environment > e.name) FROM e WHERE e.name IS NOT NULL
+                )
+                SELECT name FROM e WHERE name IS NOT NULL))
+        """;
+
+    /// <summary>One value as an equality, because only then the index of the column also gives the order.</summary>
+    private static string OneOf(string column, string parameter, string[]? values) =>
+        values is [_] ? $"{column} = ({parameter}::text[])[1]" : $"{column} = ANY ({parameter})";
 
     /// <summary>All statements in one round trip.</summary>
     /// <returns>The rows of each statement, in the same order.</returns>
@@ -371,6 +510,10 @@ internal sealed class AdminQueries(IDatabase database)
     }
 
     private static NpgsqlParameter Text(string? value) => new() { Value = (object?)value ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text };
+
+    private static NpgsqlParameter Texts(string[]? values) => new() { Value = (object?)values ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text };
+
+    private static NpgsqlParameter Moment(DateTimeOffset? value) => new() { Value = (object?)value?.UtcDateTime ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.TimestampTz };
 
     private static NpgsqlParameter Id(Guid? value) => new() { Value = (object?)value ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Uuid };
 }

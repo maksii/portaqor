@@ -41,6 +41,6 @@ internal sealed class FollowedTopic(Question question)
         if (!IsAudience || answer.Answer != ScopeAnswer.Allowed) return answer;
         return contact.Answer == ScopeAnswer.Allowed
             ? new TopicAnswer(ScopeAnswer.Allowed, Topics.Audience(site, Question.Scope!.Name, Question.Key))
-            : new TopicAnswer(contact.Answer, null);
+            : new TopicAnswer(contact.Answer, null, Reason: contact.Reason);
     }
 }

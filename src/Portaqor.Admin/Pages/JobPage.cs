@@ -26,13 +26,14 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
         var canRetry = failedJob && canRestart;
         var canResubmit = canRestart && CanResubmit(job);
         var running = job.Text("state") == "running";
+        var items = job.Json("first_failed_items")?.Deserialize<ItemFailure[]>(PortaqorJson.Plain) ?? [];
 
         return new PageContent($"Job {job.Text("job_type")}", Html.Of(
             $"""
             <div class="lead">{JobsPage.Progress(job)}{Parts.Site(job, sites)} {Parts.Reference(job.Text("reference"))}</div>
             {Html.If(failedJob, () => Failure(job, timeline, sending))}
             <div class="buttons job-actions">
-            {Html.If(request.CanChange, () => Actions(job, id, isFinished, canRetry, canResubmit))}
+            {Html.If(request.CanChange, () => Actions(job, id, isFinished, canRetry, canResubmit, settings.Paused))}
             <a class="button" href="/admin/audit?job={id}">Job audit</a>
             <a class="button" href="/admin/jobs/{id}">Refresh</a>
             </div>
@@ -43,8 +44,8 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ? Html.Of($"""<p class="note warn"><a href="#sending">Review this delivery</a>. {(request.CanChange ? "Before using Send again, check whether the receiver already processed the message." : "Check with the receiver before asking an administrator to resend the message.")}</p>""")
                 : Html.Of($"""<p class="note warn">This job no longer has a linked delivery. Check <a href="/admin/webhooks">Webhooks</a> for a later attempt.</p>"""))}
             {Html.If(running && job.Time("lease_until") < observed, () => Html.Of($"""<p class="note warn">The worker lease has expired. Check <a href="/admin#instances">Instances</a> and refresh this job to see whether another worker took over.</p>"""))}
-            {(settings.Paused && job.Text("state") == "queued" && !job.Is("released") ? Parts.Paused : default)}
-            {Parts.Sections(("about", "Details", true), ("timeline", "Timeline", true), ("steps", "Steps", steps.Count > 0),
+            {(Parts.IsHeld(job, settings.Paused) ? Parts.Paused : default)}
+            {Parts.Sections(("about", "Details", true), ("timeline", "Timeline", true), ("steps", "Steps", steps.Count > 0), ("items", "Failed items", items.Length > 0),
                 ("inputs", "Inputs", inputs.Count > 0), ("sending", "Webhook", sending.Count > 0), ("log", "Log", true))}
             <section aria-labelledby="about"><h2 id="about">About this job</h2>
             {Parts.Details(
@@ -53,10 +54,10 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ("Original job", Related(job.Id("resubmitted_from"), job.Is("source_kept"))),
                 ("Resubmitted as", Related(job.Id("resubmitted_as"), job.Is("child_kept"))),
                 ("Started by", Parts.Originator(job, "/admin/jobs")),
-                ("Record", job.Text("record_table") is null ? null : Parts.Record(job)),
+                ("Record", job.Text("record_table") is null ? null : Parts.Record(job, "/admin/jobs", settings.Admin!)),
                 ("Created", Parts.Time(job.Time("created_at"))),
                 ("First started", Parts.Time(job.Time("started_at"))),
-                ("Eligible from", job.Text("state") == "queued" ? Parts.Time(job.Time("run_after")) : null),
+                ("Eligible from", job.Text("state") == "queued" ? Parts.Eligible(job, "run_after", settings.Paused) : null),
                 ("Ended", isFinished ? Parts.Time(job.Time("finished_at")) : null),
                 ("Duration", job.Time("started_at") is { } start && job.Time("finished_at") is { } end ? Html.Of($"{Parts.Duration(end - start)}") : null),
                 ("Elapsed time", !isFinished && job.Time("started_at") is { } first ? Html.Of($"{Parts.Duration(observed - first)}") : null),
@@ -65,7 +66,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ("Failures", Html.Of($"{job.Number("failures")!.Value} of {job.Number("max_failures")!.Value}")),
                 ("Error", job.Text("error_code") is null ? null : Parts.Code(job.Text("error_code"))),
                 ("Waits for", job.Text("wait_name") is null ? null : Html.Of($"{job.Text("wait_name")}, until {Parts.Time(job.Time("wait_deadline"))}")),
-                ("Cancellation requested by", job.Text("cancel_requested_by") is not { } by ? null : Html.Of($"{Parts.Words(by)}, {Parts.Time(job.Time("cancel_requested_at"))}")),
+                ("Cancellation requested by", job.Text("cancel_requested_by") is not { } by ? null : Html.Of($"{Parts.By(by)}, {Parts.Time(job.Time("cancel_requested_at"))}")),
                 ("Runs on", running ? Html.Of($"""{job.Text("worker_name")} <span class="code id">{job.Id("worker_id")!.Value}</span>""") : null),
                 ("Worker lease until", running ? Parts.Time(job.Time("lease_until")) : null),
                 ("Failed items", job.Number("failed_items") is { } failed ? Parts.Number(failed) : null),
@@ -77,6 +78,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
             </section>
             <section aria-labelledby="timeline"><h2 id="timeline">Timeline</h2>
             <p class="hint">Most recent events first.</p>
+            {Parts.Cut(timeline, "entries")}
             {Parts.Table("What happened, the newest first", timeline, "No timeline entries are stored.",
                 new("Event", row => Parts.State(row.Text("kind"))),
                 new("Time", row => Parts.Time(row.Time("at"))),
@@ -87,6 +89,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
             {Html.If(steps.Count > 0, () => Html.Of($"""
                 <section aria-labelledby="steps"><h2 id="steps">Finished steps</h2>
                 <p class="hint">Retries skip these steps. A new job repeats them.</p>
+                {Parts.Cut(steps, "steps")}
                 {Parts.Table("Finished steps. They are not repeated by another attempt.", steps, "",
                     new("Step", row => Parts.Text(row.Text("name"))),
                     new("Finished", row => Parts.Time(row.Time("finished_at"))),
@@ -95,8 +98,16 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                     new("Result", row => Parts.Hidden(row.Number("result_bytes")) ?? Parts.None))}
                 </section>
                 """))}
+            {Html.If(items.Length > 0, () => Html.Of($"""
+                <section aria-labelledby="items"><h2 id="items">Failed items</h2>
+                {Html.If(items.Length < job.Number("failed_items"), () => Html.Of($"""<p class="note warn">Showing the first {items.Length} of {job.Number("failed_items")!.Value} failed items.</p>"""))}
+                <ul class="items">{Html.Join(items, item => Html.Of($"""<li><b>Item {item.Index}</b> {item.Reason}</li>"""))}</ul>
+                <p class="hint">Items count from 0. The page of the contact can read the same reasons.</p>
+                </section>
+                """))}
             {Html.If(inputs.Count > 0, () => Html.Of($"""
                 <section aria-labelledby="inputs"><h2 id="inputs">Inputs</h2>
+                {Parts.Cut(inputs, "inputs")}
                 {Parts.Table("What people and systems sent to this job", inputs, "",
                     new("Input", row => Parts.Text(row.Text("name"))),
                     new("Received", row => Parts.Time(row.Time("received_at"))),
@@ -106,9 +117,9 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 </section>
                 """))}
             {Html.If(sending.Count > 0, () => Html.Of($"""
-                <section aria-labelledby="sending"><h2 id="sending">Webhook</h2>{WebhooksPage.Table(sending, sites, request)}</section>
+                <section aria-labelledby="sending"><h2 id="sending">Webhook</h2>{WebhooksPage.Table(sending, sites, request, settings.Paused)}</section>
                 """))}
-            <section aria-labelledby="log"><h2 id="log">Log</h2>{Parts.LogEntries(log)}</section>
+            <section aria-labelledby="log"><h2 id="log">Log</h2>{Parts.Cut(log, "log entries")}{Parts.LogEntries(log)}</section>
             """));
     }
 
@@ -123,12 +134,16 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
             return Html.Of($"""<p class="note bad"><strong>Last response</strong> {WebhooksPage.Answer(delivery)}</p>""");
         reason ??= Read("code") ?? job.Text("error_code");
         if (reason is null or "failed") return Html.Of($"""<p class="note bad">No failure reason was recorded.</p>""");
-        if (reason.Length > 200)
+        // The stack of an exception is in the timeline.
+        var line = reason.Trim().Split('\n', 2)[0].TrimEnd();
+        var isCut = line.Length < reason.Trim().Length;
+        if (line.Length > 200)
         {
-            var end = char.IsHighSurrogate(reason[199]) ? 199 : 200;
-            return Html.Of($"""<p class="note bad"><strong>Failure reason</strong> <bdi>{reason[..end]}…</bdi> <a href="#timeline">Full details</a></p>""");
+            line = line[..(char.IsHighSurrogate(line[199]) ? 199 : 200)] + "…";
+            isCut = true;
         }
-        return Html.Of($"""<p class="note bad"><strong>Failure reason</strong> <bdi>{reason}</bdi></p>""");
+
+        return Html.Of($"""<p class="note bad"><strong>Failure reason</strong> <bdi>{line}</bdi>{Html.If(isCut, () => Html.Of($""" <a href="#timeline">Full details</a>"""))}</p>""");
     }
 
     private bool CanResubmit(AdminRow job) =>
@@ -144,15 +159,17 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
         ? Parts.Job(id, Html.Of($"""<span class="code id">{id}</span>"""))
         : Html.Of($"""<span class="code id">{id}</span> (no longer stored)""");
 
-    private static Html Actions(AdminRow job, Guid id, bool isFinished, bool canRetry, bool canResubmit) => Html.Of(
+    private static Html Actions(AdminRow job, Guid id, bool isFinished, bool canRetry, bool canResubmit, bool paused) => Html.Of(
         $"""
+        {Html.If(Parts.IsHeld(job, paused) && job.Time("cancel_requested_at") is null, () => Parts.Button(
+            "Release job", $"/admin/api/jobs/{id:D}/release", $"Let {job.Text("job_type")} ({job.Text("reference")}) run although the service is paused? After a restore, check first that its work was not done before.", "Confirm release", "primary", job: job))}
         {Html.If(!isFinished && job.Time("cancel_requested_at") is null, () => Parts.Button(
             "Cancel job", $"/admin/api/jobs/{id:D}/cancel", $"Cancel this job? Changes made by {job.Text("job_type")} ({job.Text("reference")}) will remain. A running job may still finish.", "Confirm cancellation", "danger", job: job))}
         {Html.If(canRetry, () => Parts.Button(
-            "Retry failed job", $"/admin/api/jobs/{id:D}/retry", $"Retry {job.Text("job_type")} ({job.Text("reference")}) with its original input? The job keeps its ID and skips finished steps. Check for changes outside those steps before retrying.", "Confirm retry", "primary", job: job))}
+            "Retry failed job", $"/admin/api/jobs/{id:D}/retry", $"Retry {job.Text("job_type")} ({job.Text("reference")}) with its original input? The job keeps its ID and skips finished steps. Check for changes outside those steps before retrying.{(paused && !job.Is("released") ? " " + Parts.HeldText : "")}", "Confirm retry", "primary", job: job))}
         {Html.If(canResubmit, () => Parts.Button(
             "Resubmit as new job", $"/admin/api/jobs/{id:D}/resubmit",
-            $"Start a new {job.Text("job_type")} job from {job.Text("reference")} for the original contact? Every step runs again with the original input. This can duplicate changes. Previous responses are not carried over.", "Confirm resubmission", "danger", job: job))}
+            $"Start a new {job.Text("job_type")} job from {job.Text("reference")} for the original contact? Every step runs again with the original input. This can duplicate changes. Previous responses are not carried over.{(paused ? " " + Parts.HeldText : "")}", "Confirm resubmission", "danger", job: job))}
         {Html.If(!isFinished || canRetry, () => Html.Of($"""<a class="button" href="{Parts.Link("/admin/logging", ("kind", "job"), ("value", id.ToString("D")))}">Detailed logging</a>"""))}
         """);
 }

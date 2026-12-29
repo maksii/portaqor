@@ -31,6 +31,7 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
         }
 
         string? reason = null;
+        string? missing = null;
         var isNamed = data.Target is TargetKind.Record;
         foreach (var way in ways)
         {
@@ -50,14 +51,58 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
 
             var row = access is RowAccess.Refused ? null : await dataverse.FindAsync(caller.Call, access, table.Name, id, ChangeChecks.ColumnsOf(data, table), cancellationToken);
             if (row is null) continue;
-            if (access is RowAccess.Mapped mapped && !await MayChangeAsync(caller, question, mapped, table, id, cancellationToken)) continue;
+            if (access is RowAccess.Mapped mapped && !await MayChangeAsync(caller, question, mapped, table, id, cancellationToken))
+            {
+                missing = "The row is there, but the contact does not have every right on it that this needs.";
+                continue;
+            }
+
             return await RefusedLinkAsync(caller, request, row, cancellationToken) is { } link
                 ? Decision.Denied(authorization, LinkedRows.Refused(link).Message)
                 : Decision.Allowed(authorization, access, row);
         }
 
         question.Evaluations.ThrowIfOutage();
-        return isNamed ? Decision.Denied(authorization, reason ?? "No row with this ID fits the rules.", reason is null) : Decision.Denied(authorization, reason!);
+        if (!isNamed) return Decision.Denied(authorization, reason!);
+        if (reason is null && data.Target is TargetKind.Record) missing ??= await RefusingPartAsync(question, table, request.RecordId!.Value, cancellationToken);
+        return Decision.Denied(authorization, reason ?? missing ?? NoRowFits, reason is null);
+    }
+
+    private const string NoRowFits = "No row with this ID fits the rules.";
+
+    /// <summary>
+    /// For staff: which part of a rule with <c>All</c> does not let this row through. Null when that cannot be said. All parts are asked, so the time of
+    /// the answer does not tell the page which one it was.
+    /// </summary>
+    private async Task<string?> RefusingPartAsync(RuleQuestion question, TableInfo table, Guid id, CancellationToken cancellationToken)
+    {
+        if (question.Rule is not AllRule rule) return null;
+        var caller = question.Caller;
+        string? refusing = null;
+        try
+        {
+            foreach (var part in rule.Parts)
+            {
+                // The evaluators have answered already, and their answers are kept with the question.
+                var answer = await rules.AskAsync(question with { Rule = part }, cancellationToken);
+                var reason = answer.Reason;
+                if (!answer.IsNothing)
+                {
+                    if (answer.Where is EveryRow) continue;
+                    var (where, refusal) = await planner.FitAsync(caller.Environment, table.Name, AllOf(Equal(table.PrimaryKey, id), answer.Where), 0, 0, caller.Purpose, cancellationToken);
+                    if (refusal is null && where is not NoRow && await application.FindIdsAsync(caller.Environment, table.Name, where, 1, caller.Purpose, cancellationToken) is { Count: 1 }) continue;
+                    reason = refusal ?? $"No row with this ID fits the part '{part}' of the rule.";
+                }
+
+                refusing ??= reason;
+            }
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The refusal stands. Only its reason stays general.
+        }
+
+        return refusing;
     }
 
     /// <summary>
@@ -123,10 +168,21 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
     }
 
     /// <summary>The rows among <paramref name="ids"/> that a scope allows. Asked together for all of them.</summary>
-    public async Task<HashSet<Guid>> VisibleAsync(Caller caller, DataRules data, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
+    /// <param name="caller">Who asks.</param>
+    /// <param name="data">The rules of the scope.</param>
+    /// <param name="ids">Without repetitions.</param>
+    /// <param name="reasons">Null, or gets why each other row is refused. That costs a question for each of them.</param>
+    /// <param name="cancellationToken">The caller does not wait any more.</param>
+    public async Task<HashSet<Guid>> VisibleAsync(Caller caller, DataRules data, IReadOnlyCollection<Guid> ids, Dictionary<Guid, string>? reasons, CancellationToken cancellationToken)
     {
         var visible = new HashSet<Guid>();
-        if (caller.Refusal is not null || await catalog.FindAsync(caller.Environment, data.Table!, cancellationToken) is not { } table) return visible;
+        if (caller.Refusal is not null || await catalog.FindAsync(caller.Environment, data.Table!, cancellationToken) is not { } table)
+        {
+            foreach (var id in ids) reasons?.TryAdd(id, caller.Refusal ?? $"The table '{data.Table}' does not exist.");
+            return visible;
+        }
+
+        var questions = new Dictionary<Guid, RuleQuestion>();
         PortaqorException? outage = null;
         var asksEach = data.Rule.Contains<CustomRule>();
         RuleAnswer? shared = null;
@@ -136,6 +192,8 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
             var question = new RuleQuestion { Caller = caller, Rule = data.Rule, Kind = TargetKind.Record, Table = table.Name, Privileges = data.Required, RecordId = id };
             var answer = asksEach ? await rules.AskAsync(question, cancellationToken) : shared ??= await rules.AskAsync(question, cancellationToken);
             outage ??= question.Evaluations.Outage;
+            questions[id] = question;
+            if (answer.IsNothing) reasons?.TryAdd(id, answer.Reason!);
             if (answer.Where.Given(table.PrimaryKey, id) is var where and not NoRow) asked.Add((id, where));
         }
 
@@ -149,6 +207,8 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
 
         // The rows that are missing now may be missing only because an evaluator could not ask.
         if (outage is not null && visible.Count < ids.Count) throw new PortaqorException(ErrorCode.Unavailable, outage.Message, outage);
+        if (reasons is null) return visible;
+        foreach (var id in ids.Where(id => !visible.Contains(id) && !reasons.ContainsKey(id))) reasons[id] = await RefusingPartAsync(questions[id], table, id, cancellationToken) ?? NoRowFits;
         return visible;
     }
 

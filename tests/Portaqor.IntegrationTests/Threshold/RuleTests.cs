@@ -31,6 +31,28 @@ public sealed class RuleTests : IAsyncLifetime
     private PowerPagesSite _site = null!;
     private Guid _role, _ada, _mine, _other, _third;
 
+    /// <summary>The most frequent question of staff: has the contact no access, or is the record closed?</summary>
+    [Fact]
+    public async Task A_refusal_names_the_part_of_the_rule_that_refused()
+    {
+        var both = Ask.Rules(Rule.All(Rule.Baseline(), Rule.Custom<Evaluator>()), Privilege.Read);
+        _evaluator.Gives(AccessAnswer.Allow());
+        Assert.True((await _world.DecideAsync(both, _ada, _mine)).IsAllowed);
+        var access = (await _world.DecideAsync(both, _ada, _other)).Reason!;
+        Assert.Contains("the part 'baseline", access, StringComparison.Ordinal);
+
+        _evaluator.Gives(AccessAnswer.Deny("The case is closed."));
+        var closed = (await _world.DecideAsync(both, _ada, _mine)).Reason!;
+        Assert.Contains("The case is closed.", closed, StringComparison.Ordinal);
+
+        _evaluator.Gives(AccessAnswer.AllowOnly(_third));
+        var filtered = (await _world.DecideAsync(both, _ada, _mine)).Reason!;
+        Assert.Contains("Evaluator does not name", filtered, StringComparison.Ordinal);
+        Assert.Equal(3, new[] { access, closed, filtered }.Distinct().Count());
+
+        Assert.Equal("Refused fields: section (Unknown section.).", PortaqorException.InvalidField("section", "Unknown section.").Message);
+    }
+
     public async ValueTask InitializeAsync()
     {
         _world = await AccessWorld.StartAsync(settings: new() { ["Portaqor:Limits:Evaluator"] = "00:00:01" }, services: services => services.AddSingleton(_evaluator));

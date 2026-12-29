@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 using Portaqor.Hosting;
 using Portaqor.Tether;
 
@@ -12,7 +13,7 @@ namespace Portaqor.Threshold;
 /// Reads web roles, table permissions and the permission model of a site with one request, in either data model. Whatever has an
 /// unknown shape is ignored and reported to staff.
 /// </summary>
-internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCatalog catalog, Notices notices)
+internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCatalog catalog, Registrations registrations, Notices notices)
 {
     private const int WebRoleType = 11, TablePermissionType = 18;
 
@@ -57,32 +58,54 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
             throw Missing(site);
         }
 
-        notices.Set($"permissions/{site.Name}", Problems(model), site.Environment, site);
+        // A portal has many permissions that this service never asks. They stay visible, but nobody has to act on them here.
+        var used = UsedTables(site, model);
+        var problems = Problems(model).ToLookup(problem => problem.Tables?.Any(used.Contains) != false, problem => problem.Text);
+        notices.Set($"permissions/{site.Name}", [.. problems[true]], site.Environment, site, [.. problems[false]]);
         return model;
     }
 
-    /// <summary>What staff should repair on the portal.</summary>
-    internal static List<string> Problems(SiteModel model)
+    /// <summary>Tables that a registration of this site names, with those of the permissions above them. A rule of the application can ask the permissions as well, so each counts.</summary>
+    private HashSet<string> UsedTables(SiteRuntime site, SiteModel model)
     {
-        var problems = new List<string>();
-        if (model.Refusal is { } refusal) problems.Add(refusal);
+        var tables = RuleOnRows.In(registrations, site.Environment).Where(rule => rule.Sites.Contains(site))
+            .SelectMany(rule => rule.Data.Under is { } under ? [rule.Table, under.Table] : new[] { rule.Table }).ToHashSet(StringComparer.Ordinal);
+        // Without its table the permission could be the one that is missing.
+        tables.Add("");
+        var above = new Queue<TablePermission>(model.Permissions.Values.Where(permission => tables.Contains(permission.Table)));
+        var seen = new HashSet<Guid>();
+        while (above.TryDequeue(out var permission))
+        {
+            if (!seen.Add(permission.Id) || permission.Parent is not { } id || !model.Permissions.TryGetValue(id, out var parent)) continue;
+            tables.Add(parent.Table);
+            above.Enqueue(parent);
+        }
+
+        return tables;
+    }
+
+    /// <summary>What staff should repair on the portal, each with the tables it is about. Null: it concerns the whole site.</summary>
+    internal static List<(string[]? Tables, string Text)> Problems(SiteModel model)
+    {
+        var problems = new List<(string[]? Tables, string Text)>();
+        if (model.Refusal is { } refusal) problems.Add((null, refusal));
         foreach (var role in model.Roles.Values.Where(role => role.IsActive && role.IsUnreadable).OrderBy(role => role.Id))
-            problems.Add($"The web role '{role.Name}' ({role.Id}) is ignored because its content cannot be read.");
-        foreach (var name in model.RepeatedNames.Order(StringComparer.Ordinal)) problems.Add($"Several active web roles are called '{name}'. A rule that names this role refuses everybody.");
+            problems.Add((null, $"The web role '{role.Name}' ({role.Id}) is ignored because its content cannot be read."));
+        foreach (var name in model.RepeatedNames.Order(StringComparer.Ordinal)) problems.Add((null, $"Several active web roles are called '{name}'. A rule that names this role refuses everybody."));
         foreach (var permission in model.Permissions.Values.Where(permission => permission.IsActive).OrderBy(permission => permission.Id))
         {
             var label = $"The table permission '{permission.Name}' ({permission.Id})";
             if (permission.Fault is { } fault)
             {
-                problems.Add($"{label} is ignored: {fault}");
+                problems.Add(([permission.Table], $"{label} is ignored: {fault}"));
                 continue;
             }
 
-            if (permission.Scope is PermissionScope.Custom && model.Site.Model is PermissionModel.Standard) problems.Add($"{label} is ignored: Custom access works only with enhanced authorization.");
+            if (permission.Scope is PermissionScope.Custom && model.Site.Model is PermissionModel.Standard) problems.Add(([permission.Table], $"{label} is ignored: Custom access works only with enhanced authorization."));
             if (permission.Scope is PermissionScope.Global && permission.Privileges is not Privilege.None)
             {
                 foreach (var role in permission.Roles.Where(model.Roles.ContainsKey).Select(id => model.Roles[id]).Where(role => role is { IsActive: true } && (role.IsForAnonymous || role.IsForSignedIn)))
-                    problems.Add($"{label} opens every row of '{permission.Table}' to {(role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in")} ({permission.Privileges}).");
+                    problems.Add(([permission.Table], $"{label} opens every row of '{permission.Table}' to {(role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in")} ({permission.Privileges})."));
             }
 
             // Without Read, the notice above does not tell that the rows below every row are open.
@@ -90,20 +113,20 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
                 && model.Permissions.Values.Any(child => child.Counts && child.Scope is PermissionScope.Parent && child.Parent == permission.Id))
             {
                 foreach (var role in permission.Roles.Where(model.Roles.ContainsKey).Select(id => model.Roles[id]).Where(role => role is { IsActive: true } && (role.IsForAnonymous || role.IsForSignedIn)))
-                    problems.Add($"{label} gives no Read on '{permission.Table}', and its child permissions still reach the rows below every one of its rows, for {(role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in")}.");
+                    problems.Add(([permission.Table], $"{label} gives no Read on '{permission.Table}', and its child permissions still reach the rows below every one of its rows, for {(role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in")}."));
             }
 
-            if (Chain(model, permission) is { } broken) problems.Add($"{label} grants nothing: {broken}");
+            if (Chain(model, permission) is { } broken) problems.Add(([permission.Table], $"{label} grants nothing: {broken}"));
         }
 
         if (model.Site.Model is PermissionModel.Enhanced)
         {
             foreach (var role in model.Roles.Values.Where(role => role is { IsActive: true, IsForAnonymous: false, SecurityRole: null } && model.Permissions.Values.Any(permission => permission.IsActive && permission.Roles.Contains(role.Id))).OrderBy(role => role.Id))
-                problems.Add($"The web role '{role.Name}' ({role.Id}) names no security role of Power Pages, so its table permissions give nothing.");
+                problems.Add(([.. model.Permissions.Values.Where(permission => permission.IsActive && permission.Roles.Contains(role.Id)).Select(permission => permission.Table)], $"The web role '{role.Name}' ({role.Id}) names no security role of Power Pages, so its table permissions give nothing."));
         }
 
         foreach (var (table, name) in model.TooWideTables.OrderBy(entry => entry.Key, StringComparer.Ordinal))
-            problems.Add($"The baseline is refused for '{table}': the query of the Custom permission '{name}' joins other tables, and hosted portals leave the joins out.");
+            problems.Add(([table], $"The baseline is refused for '{table}': the query of the Custom permission '{name}' joins other tables, and hosted portals leave the joins out."));
         return problems;
     }
 

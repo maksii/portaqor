@@ -106,6 +106,8 @@ public sealed class AttemptTests(PostgresFixture postgres)
 
         public void Refused(Configuration.SiteRuntime? site, string reference, RefusalReason reason, string? detail, System.Net.IPAddress? address, string? caller = null) =>
             throw new NotSupportedException();
+
+        public void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason) => throw new NotSupportedException();
     }
 
     [Fact]

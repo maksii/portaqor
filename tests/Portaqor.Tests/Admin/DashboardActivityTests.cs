@@ -29,8 +29,8 @@ public sealed class DashboardActivityTests
             var at = time.GetUtcNow();
             var space = new AdminRow(new Dictionary<string, int>(StringComparer.Ordinal) { ["file_slots_used"] = 0, ["file_slots"] = 1 }, [0, 10]);
             var snapshot = new DashboardSnapshot(at, [], [], [], [], space, [], new Dictionary<string, bool>(StringComparer.Ordinal),
-                0, 0, 0, 0, 0, false, activity.Read("main", site, at));
-            return DashboardSignal.Find(snapshot, 100, TimeSpan.FromMinutes(1)).Any(signal => signal.Link == "/admin/problems");
+                0, 0, 0, 0, null, false, activity.Read("main", site, at));
+            return DashboardSignal.Find(snapshot, TimeSpan.FromMinutes(1)).Any(signal => signal.Link == "/admin/problems");
         }
     }
 

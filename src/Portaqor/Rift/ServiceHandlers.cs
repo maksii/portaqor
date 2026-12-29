@@ -11,7 +11,7 @@ namespace Portaqor.Rift;
 /// The outermost handler of a service client, made for one call. It keeps the request at the registered address, decides whether it may be repeated,
 /// and says <see cref="ErrorCode.Unavailable"/> for a service that cannot answer.
 /// </summary>
-internal sealed partial class ServiceHandler(ServiceChannel channel, CallState call, IRedactor redactor, ILogger logger, HttpMessageHandler inner, ServiceConnection connection) : DelegatingHandler(inner)
+internal sealed partial class ServiceHandler(ServiceChannel channel, CallState call, IRedactor redactor, TimeProvider time, ILogger logger, HttpMessageHandler inner, ServiceConnection connection) : DelegatingHandler(inner)
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -19,20 +19,26 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
         var effect = new ServiceEffect(call, request);
         var previous = connection.Current.Value;
         connection.Current.Value = effect;
+        var began = time.GetTimestamp();
+        // Null: nobody waited for the answer, or a rule of the host stopped the request. That says nothing about the service.
+        bool? failed = null;
         try
         {
             var pipeline = effect.CanRepeat ? channel.Repeated : channel.Once;
             var response = await pipeline.ExecuteAsync(static async (state, token) => await state.Handler.PassOnAsync(state.Request, token), (Handler: this, Request: request), cancellationToken);
             // The status codes with which a service or the proxy before it says that it cannot answer now.
+            failed = response.StatusCode is HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;
             if (response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)) return response;
             using (response) throw channel.Unavailable($"answered {(int)response.StatusCode}.", retryAfter: channel.RetryAfter(response));
         }
         catch (BrokenCircuitException exception)
         {
+            failed = true;
             throw channel.Unavailable("has failed too often and gets no calls for a short time.", exception, exception.RetryAfter);
         }
         catch (Exception exception) when (exception is HttpRequestException or TimeoutException)
         {
+            failed = true;
             // The handler of the consumer may catch the exception, so the reason is written here.
             var reason = redactor.Redact((exception.InnerException as AddressRefusedException ?? exception).Message);
             LogFailed(logger, channel.Name, reason);
@@ -42,6 +48,7 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
         {
             connection.Current.Value = previous;
             effect.End();
+            if (failed is { } outcome) channel.Health.Record(began, outcome);
         }
     }
 

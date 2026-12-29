@@ -55,7 +55,7 @@ public sealed partial class StaffPageTests(PostgresFixture postgres)
     [InlineData("/admin/problems", "No permission reaches this record", "DEN1-ED01", "case.update")]
     [InlineData("/admin/reference?number=denl-edoi", "No permission reaches this record", "Denied: the case belongs to another account", "Portaqor.Threshold")]
     [InlineData("/admin/audit", "Priority raised", ">Unknown<", "Customer")]
-    [InlineData("/admin/logging", "case.update", "command")]
+    [InlineData("/admin/logging", "case.update", "Command line")]
     [InlineData("/admin/temporary", "text/csv", "1.8 MB")]
     // PostgreSQL takes no U+0000, also not as a filter. It matches nothing.
     [InlineData("/admin/jobs?type=%00", "No jobs match.")]

@@ -15,9 +15,9 @@ internal sealed class AuditTrail(IRedactor redactor) : IAuditTrail
         // The claim of the key can be sent again, so the same entry may already be there.
         """
         INSERT INTO portaqor.audit_entry (id, environment, site, originator_kind, contact_id, originator_name, operation, record_table,
-            record_id, rule, roles, reference, job_id, due_at)
-        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now() + $14
-         WHERE $15::bytea IS NULL OR EXISTS (SELECT 1 FROM portaqor.request_key WHERE key_hash = $15 AND owner = $16::uuid)
+            record_id, rule, roles, reference, job_id, is_start, due_at)
+        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now() + $15
+         WHERE $16::bytea IS NULL OR EXISTS (SELECT 1 FROM portaqor.request_key WHERE key_hash = $16 AND owner = $17::uuid)
         ON CONFLICT (id) DO NOTHING
         """,
         [
@@ -39,8 +39,8 @@ internal sealed class AuditTrail(IRedactor redactor) : IAuditTrail
         WorkPhase.Write,
         """
         INSERT INTO portaqor.audit_entry (id, environment, site, originator_kind, contact_id, originator_name, operation, record_table,
-            record_id, rule, roles, reference, job_id, due_at, outcome, outcome_at, detail)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), $14, clock_timestamp(), $15)
+            record_id, rule, roles, reference, job_id, is_start, due_at, outcome, outcome_at, detail)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), $15, clock_timestamp(), $16)
         ON CONFLICT (id) DO NOTHING
         """,
         [.. Values(entry), Value(NpgsqlDbType.Text, outcome), Detail(notes)]);
@@ -61,6 +61,7 @@ internal sealed class AuditTrail(IRedactor redactor) : IAuditTrail
         Value(NpgsqlDbType.Array | NpgsqlDbType.Text, entry.Roles.Select(redactor.Redact).ToArray()),
         Value(NpgsqlDbType.Text, entry.Reference),
         Value(NpgsqlDbType.Uuid, entry.JobId),
+        Value(NpgsqlDbType.Boolean, entry.IsStart),
     ];
 
     private NpgsqlParameter Detail(IReadOnlyList<string> notes) => Value(

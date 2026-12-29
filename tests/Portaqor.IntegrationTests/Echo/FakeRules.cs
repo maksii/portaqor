@@ -55,7 +55,7 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
     public void Allow(Guid? contact, string? scope = null) => _refused.TryRemove($"{contact}|{scope}", out _);
 
     public async Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(
-        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken)
+        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken)
     {
         Questions.Enqueue(new ScopeQuestion(call.Site.Name, call.Originator.ContactId, [.. scopes.Select(scope => $"{scope.Scope.Name}/{scope.Key.Value}")], maxAge));
         await WaitAsync(cancellationToken);

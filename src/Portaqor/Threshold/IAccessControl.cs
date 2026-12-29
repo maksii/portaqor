@@ -59,11 +59,12 @@ internal interface IAccessControl
     /// </summary>
     /// <remarks>
     /// <c>call</c>: The receiver, on its own site.<br/>
-    /// <c>maxAge</c>: As <see cref="AccessRequest.MaxAge"/>.
+    /// <c>maxAge</c>: As <see cref="AccessRequest.MaxAge"/>.<br/>
+    /// <c>reasons</c>: Null, or as long as <c>scopes</c>: gets why a scope is not allowed. Only for staff, and it can cost further questions.
     /// </remarks>
     /// <returns>One answer for each scope, in the same order.</returns>
     Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(
-        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken);
+        CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken);
 
     /// <summary>
     /// Tether calls it after every write to Dataverse, also through <see cref="IDataverse"/> and also when the answer was lost. Threshold

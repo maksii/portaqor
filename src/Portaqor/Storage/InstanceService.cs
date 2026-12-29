@@ -35,9 +35,10 @@ internal sealed partial class InstanceService(
         try
         {
             await using var connection = await database.OpenAsync(limit.Token);
-            await using var command = new NpgsqlCommand("UPDATE portaqor.instance SET stopped_at = now() WHERE id = $1", connection)
+            // Its last requests still count on the overview of the others.
+            await using var command = new NpgsqlCommand("UPDATE portaqor.instance SET stopped_at = now(), activity = $2 WHERE id = $1", connection)
             {
-                Parameters = { new NpgsqlParameter<Guid> { TypedValue = instance.Id } },
+                Parameters = { new NpgsqlParameter<Guid> { TypedValue = instance.Id }, new NpgsqlParameter<byte[]> { TypedValue = Activity(), NpgsqlDbType = NpgsqlDbType.Jsonb } },
             };
             await command.ExecuteNonQueryAsync(limit.Token);
         }
@@ -93,6 +94,10 @@ internal sealed partial class InstanceService(
         return JsonSerializer.SerializeToUtf8Bytes(health);
     }
 
+    /// <summary>For the staff page: <c>{"live": {...}, "requests": {...}, "services": {...}}</c>.</summary>
+    private byte[] Activity() => JsonSerializer.SerializeToUtf8Bytes(
+        services.GetServices<IInstanceActivity>().ToDictionary(part => part.Name, part => part.Read(), StringComparer.Ordinal), JsonSerializerOptions.Web);
+
     private async Task WriteAsync(string[] types, byte[] health, CancellationToken cancellationToken)
     {
         string[] roles = [.. new[] { settings.Workers.Api ? "Api" : null, settings.Workers.Worker ? "Worker" : null }.OfType<string>()];
@@ -102,9 +107,9 @@ internal sealed partial class InstanceService(
             BatchCommands =
             {
                 new NpgsqlBatchCommand("""
-                    INSERT INTO portaqor.instance AS i (id, name, version, roles, job_slots, job_types, health)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7)
-                    ON CONFLICT (id) DO UPDATE SET seen_at = now(), health = excluded.health
+                    INSERT INTO portaqor.instance AS i (id, name, version, roles, job_slots, job_types, health, host_version, activity)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    ON CONFLICT (id) DO UPDATE SET seen_at = now(), health = excluded.health, activity = excluded.activity
                     """)
                 {
                     Parameters =
@@ -116,6 +121,8 @@ internal sealed partial class InstanceService(
                         new NpgsqlParameter<int> { TypedValue = settings.Workers.Count },
                         new NpgsqlParameter<string[]> { TypedValue = types },
                         new NpgsqlParameter<byte[]> { TypedValue = health, NpgsqlDbType = NpgsqlDbType.Jsonb },
+                        new NpgsqlParameter { Value = (object?)ProductVersion.Host ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text },
+                        new NpgsqlParameter<byte[]> { TypedValue = Activity(), NpgsqlDbType = NpgsqlDbType.Jsonb },
                     },
                 },
                 new NpgsqlBatchCommand("""
@@ -136,4 +143,10 @@ internal sealed partial class InstanceService(
 internal static class ProductVersion
 {
     public static string Text { get; } = typeof(ProductVersion).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+
+    /// <summary>Of the application that uses Portaqor. During a rollout it tells two builds with one version of Portaqor apart.</summary>
+    public static string? Host { get; } = Of(Assembly.GetEntryAssembly());
+
+    internal static string? Of(Assembly? host) =>
+        (host?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? host?.GetName().Version?.ToString()) is { Length: > 0 } version ? version[..Math.Min(version.Length, 200)] : null;
 }

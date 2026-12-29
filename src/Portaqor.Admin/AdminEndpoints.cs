@@ -7,6 +7,7 @@ using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Hosting;
 using Portaqor.Scry;
+using Portaqor.Vestige;
 
 namespace Portaqor.Admin;
 
@@ -16,7 +17,7 @@ namespace Portaqor.Admin;
 /// is a <see cref="Post"/> that asks for no role, so it needs nothing but the database.
 /// </summary>
 internal sealed partial class AdminEndpoints(
-    PortaqorSettings settings, StartupState startup, StaffSignIn signIn, StaffSessions sessions, StaffView view, StaffActions actions, IEnumerable<StaffPage> pages,
+    PortaqorSettings settings, StartupState startup, StaffSignIn signIn, StaffSessions sessions, StaffAudit audit, StaffView view, StaffActions actions, IEnumerable<StaffPage> pages, StaffData data, DataEndpoints tool,
     IRedactor redactor, SiteRegistry sites, ILogger<AdminEndpoints> logger) : IEndpointModule
 {
     /// <summary>Set by the script of the page. A form or a link of another site cannot send it.</summary>
@@ -39,6 +40,15 @@ internal sealed partial class AdminEndpoints(
         Open(admin, "/sign-in", signIn.BeginAsync);
         Open(admin, "/signin-oidc", signIn.CompleteAsync);
         Open(admin, "/signed-out", http => view.WriteAsync(http, StaffMessages.SignedOut));
+        if (settings.Admin!.DataAudience is not null)
+        {
+            // For a program with a token of its own. A session means nothing here, so a page in the browser of staff cannot use it.
+            foreach (var list in data.All) Open(admin, $"/data/{list.Name}", http => tool.ListAsync(http, list));
+            Open(admin, "/data/jobs/{id:guid}", tool.JobAsync);
+            Open(admin, "/data/overview", tool.OverviewAsync);
+            Open(admin, "/data/{**rest}", http => DataEndpoints.WriteAsync(http, StatusCodes.Status404NotFound, "There is no such list."));
+        }
+
         foreach (var page in pages) Page(admin, page.Path, page.ShowAsync);
         Page(admin, "/{**rest}", (_, _) => Task.FromResult<PageContent?>(null));
         foreach (var action in actions.All) Change(admin, action.Path, (http, staff) => actions.RunAsync(http, staff, action));
@@ -56,10 +66,12 @@ internal sealed partial class AdminEndpoints(
             return;
         }
 
-        if (await FindStaffAsync(http) is not { } staff)
+        // Only the script of the overview sends the header with a GET.
+        var isRefresh = http.Request.Headers[Header] == "1";
+        if (await FindStaffAsync(http, isRefresh ? StaffUse.Refresh : StaffUse.Look) is not { } staff)
         {
             // A background refresh must never start an interactive sign-in.
-            if (http.Request.Headers[Header] == "1")
+            if (isRefresh)
             {
                 http.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 return;
@@ -73,7 +85,7 @@ internal sealed partial class AdminEndpoints(
     });
 
     private void Change(RouteGroupBuilder admin, string path, Func<HttpContext, StaffSession, Task<StaffAnswer>> run) =>
-        Post(admin, path, async http => await FindStaffAsync(http) is { } staff ? await run(http, staff) : SessionEnded);
+        Post(admin, path, async http => await FindStaffAsync(http, StaffUse.Change) is { } staff ? await run(http, staff) : SessionEnded);
 
     /// <summary>For what the script of the page sends, and nothing else.</summary>
     private void Post(RouteGroupBuilder admin, string path, Func<HttpContext, Task<StaffAnswer>> run) => admin.MapPost(path, (RequestDelegate)(http => GuardAsync(http, async _ =>
@@ -112,9 +124,9 @@ internal sealed partial class AdminEndpoints(
     }
 
     /// <summary>Also remembers who it is, for what is logged when the address fails.</summary>
-    private async Task<StaffSession?> FindStaffAsync(HttpContext http)
+    private async Task<StaffSession?> FindStaffAsync(HttpContext http, StaffUse use)
     {
-        var staff = await sessions.FindAsync(http, http.RequestAborted);
+        var staff = await sessions.FindAsync(http, use, http.RequestAborted);
         if (staff is not null) http.Items[typeof(StaffSession)] = staff.By;
         return staff;
     }
@@ -126,6 +138,7 @@ internal sealed partial class AdminEndpoints(
         if (await sessions.FindOwnerAsync(http, http.RequestAborted) is not { } owner) return SessionEnded;
         http.Items[typeof(StaffSession)] = $"staff:{owner:D}";
         await sessions.EndAsync(http, http.RequestAborted);
+        await audit.AddAsync(StaffAudit.SignOut, owner, null, AuditOutcome.Succeeded, [], http.RequestAborted);
         return new StaffAnswer(StatusCodes.Status200OK, "You are signed out.", "/admin/signed-out");
     }
 
@@ -166,7 +179,7 @@ internal sealed partial class AdminEndpoints(
 
     private async Task FailAsync(HttpContext http, PageContent page, string message)
     {
-        if (!HttpMethods.IsGet(http.Request.Method))
+        if (!HttpMethods.IsGet(http.Request.Method) || http.Request.Path.StartsWithSegments(DataEndpoints.Path))
         {
             await WriteAsync(http, new StaffAnswer(page.Status, message));
             return;
@@ -195,7 +208,7 @@ internal sealed partial class AdminEndpoints(
     private static Task WriteAsync(HttpContext http, StaffAnswer answer)
     {
         http.Response.StatusCode = answer.Status;
-        return http.Response.WriteAsJsonAsync(new { answer.Message, answer.Next, answer.Field }, JsonSerializerOptions.Web, http.RequestAborted);
+        return http.Response.WriteAsJsonAsync(new { answer.Message, answer.Next, answer.Field, answer.File }, JsonSerializerOptions.Web, http.RequestAborted);
     }
 
     private static async Task WriteAsync(HttpContext http, StaffAsset asset)
@@ -229,4 +242,10 @@ internal sealed partial class AdminEndpoints(
 /// <param name="Message">One or two sentences for the person.</param>
 /// <param name="Next">Page to open afterwards. Null: the same one again.</param>
 /// <param name="Field">Form field to correct, when the signed-in administrator submitted an invalid value.</param>
-internal sealed record StaffAnswer(int Status, string Message, string? Next = null, string? Field = null);
+/// <param name="File">For the person to keep. The page stays open.</param>
+internal sealed record StaffAnswer(int Status, string Message, string? Next = null, string? Field = null, StaffFile? File = null);
+
+/// <param name="Name">Proposed to the browser.</param>
+/// <param name="Type">Content type.</param>
+/// <param name="Content">All of it.</param>
+internal sealed record StaffFile(string Name, string Type, string Content);

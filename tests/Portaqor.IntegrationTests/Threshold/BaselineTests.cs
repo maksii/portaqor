@@ -197,7 +197,7 @@ public sealed class BaselineTests : IAsyncLifetime
             Assert.Equal(reads ? [mine] : [], await _world.ListAsync(_ada, table: table) ?? []);
         }
 
-        Assert.DoesNotContain(_world.Get<Notices>().Current, notice => notice.Text.Contains("grants nothing", StringComparison.Ordinal));
+        Assert.DoesNotContain(_world.Get<Notices>().Current.Concat(_world.Get<Notices>().Unused), notice => notice.Text.Contains("grants nothing", StringComparison.Ordinal));
     }
 
     /// <summary>The other scopes of a parent without a right of its own: they still decide which rows are reached.</summary>
@@ -260,7 +260,8 @@ public sealed class BaselineTests : IAsyncLifetime
         _site.Permission("cases", "smp_case", Scope.Parent, Rights.Read, [], "smp_account_smp_case", parent);
 
         Assert.True(await _world.MayAsync(Privilege.Read, _ada, _foreign));
-        Assert.Contains(_world.Get<Notices>().Current, notice => notice.Source == "permissions/customers"
+        // This world has no registration, so none uses the table.
+        Assert.Contains(_world.Get<Notices>().Unused, notice => notice.Source == "permissions/customers"
             && notice.Text.Contains("'accounts'", StringComparison.Ordinal) && notice.Text.Contains("child permissions", StringComparison.Ordinal));
     }
 
@@ -385,7 +386,7 @@ public sealed class BaselineTests : IAsyncLifetime
         _site.Permission("own", "smp_step", Scope.Contact, Rights.Read, [_site.AuthenticatedUsers], "smp_contact_smp_task");
 
         Assert.Empty((await _world.CheckAsync()).Errors);
-        var notices = _world.Get<Notices>().Current.Where(notice => notice.Text.Contains("opens every row", StringComparison.Ordinal)).Select(notice => notice.Text).ToList();
+        var notices = _world.Get<Notices>().Unused.Where(notice => notice.Text.Contains("opens every row", StringComparison.Ordinal)).Select(notice => notice.Text).ToList();
         Assert.Equal(2, notices.Count);
         Assert.Contains(notices, text => text.Contains("'for visitors'", StringComparison.Ordinal) && text.Contains("not signed in", StringComparison.Ordinal));
         Assert.Contains(notices, text => text.Contains("'for everybody'", StringComparison.Ordinal) && text.Contains("everybody who is signed in", StringComparison.Ordinal));

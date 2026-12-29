@@ -67,7 +67,7 @@ internal static class DashboardPanels
             <div class="axis short-time">{Parts.Time(activity[0].Start.UtcDateTime)}<span>Peak {peak}/min</span><span>Now</span></div>
             <p class="source">Average response <b>{Latency(average)}</b> · Job attempts <b>{activity.Sum(row => row.Attempts)}</b></p>
             <details><summary>Minute breakdown</summary>
-            <p class="source">Up to 30 minutes on the serving instance. The first and last may be partial. Streams, pre-sign-in refusals, disconnections and job attempts are excluded from request totals.</p>
+            <p class="source">Up to 30 minutes on all instances. The first and last may be partial. Streams, pre-sign-in refusals, disconnections and job attempts are excluded from request totals.</p>
             <ol>{Html.Join(activity.Reverse(), row => Html.Of(
                 $"""
                 <li><span class="short-time">{Parts.Time(row.Start.UtcDateTime)}</span>
@@ -96,13 +96,13 @@ internal static class DashboardPanels
             """);
     }
 
-    public static Html Capacity(DashboardSnapshot data, int streamLimit) => Html.Of(
+    public static Html Capacity(DashboardSnapshot data) => Html.Of(
         $"""
         <section aria-labelledby="capacity" class="panel capacity">
         <h2 id="capacity">Capacity</h2>
         <dl>
         {Meter("Worker slots", "#instances", data.OccupiedSlots, data.JobSlots)}
-        {Meter("Live streams here", null, data.TotalStreams, streamLimit)}
+        {Meter(data.Reporting > 1 ? "Live streams, fullest instance" : "Live streams", "#instances", data.Fullest?.Total, data.Fullest?.Limit ?? 0)}
         {Meter("Temporary files", "/admin/temporary", data.Space.Number("file_slots_used"), data.Space.Number("file_slots")!.Value)}
         </dl>
         <p class="source">All sites. Worker slots and file slots are shared across instances.</p>

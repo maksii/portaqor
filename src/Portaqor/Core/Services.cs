@@ -250,7 +250,7 @@ public sealed class PortaqorException : Exception
         : base(logMessage, innerException) => Code = code;
 
     private PortaqorException(IReadOnlyDictionary<string, string[]> fields)
-        : this(ErrorCode.Invalid, $"Refused fields: {string.Join(", ", fields.Keys)}.") => Fields = fields;
+        : this(ErrorCode.Invalid, $"Refused fields: {string.Join(", ", fields.Select(field => $"{field.Key} ({string.Join(' ', field.Value)})"))}.") => Fields = fields;
 
     /// <summary>The code for the page.</summary>
     public ErrorCode Code { get; }

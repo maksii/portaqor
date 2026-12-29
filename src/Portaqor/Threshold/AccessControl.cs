@@ -54,7 +54,7 @@ internal sealed partial class AccessControl(
         return await changes.LinkAsync(call, rules, row, relationship, otherId, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken)
     {
         using var measurement = call.Timings.Measure(CallPart.Authorization);
         var answers = new ScopeAnswer[scopes.Count];
@@ -66,7 +66,7 @@ internal sealed partial class AccessControl(
         }
         catch (PortaqorException exception) when (!CallerReader.IsRefusal(exception))
         {
-            foreach (var i in asked) answers[i] = ScopeAnswer.Unknown;
+            foreach (var i in asked) Answer(i, ScopeAnswer.Unknown, exception.Message);
             return answers;
         }
 
@@ -76,26 +76,38 @@ internal sealed partial class AccessControl(
             {
                 if (group.Key.Data.Table is null)
                 {
-                    foreach (var i in group) answers[i] = await DecideKeyAsync(caller, group.Key.Data, scopes[i].Key.Value, cancellationToken);
+                    foreach (var i in group)
+                    {
+                        var (answer, reason) = await DecideKeyAsync(caller, group.Key.Data, scopes[i].Key.Value, cancellationToken);
+                        Answer(i, answer, reason);
+                    }
+
                     continue;
                 }
 
                 var ids = group.ToDictionary(i => i, i => Guid.ParseExact(scopes[i].Key.Value, "D"));
-                var visible = await rows.VisibleAsync(caller, group.Key.Data, [.. ids.Values.Distinct()], cancellationToken);
-                foreach (var (i, id) in ids) answers[i] = visible.Contains(id) ? ScopeAnswer.Allowed : ScopeAnswer.Refused;
+                var why = reasons is null ? null : new Dictionary<Guid, string>();
+                var visible = await rows.VisibleAsync(caller, group.Key.Data, [.. ids.Values.Distinct()], why, cancellationToken);
+                foreach (var (i, id) in ids) Answer(i, visible.Contains(id) ? ScopeAnswer.Allowed : ScopeAnswer.Refused, why?.GetValueOrDefault(id));
             }
             catch (PortaqorException exception) when (!CallerReader.IsRefusal(exception))
             {
-                foreach (var i in group) answers[i] = ScopeAnswer.Unknown;
+                foreach (var i in group) Answer(i, ScopeAnswer.Unknown, exception.Message);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 LogScopeFailed(logger, group.Key.Name, redactor.Describe(exception));
-                foreach (var i in group) answers[i] = ScopeAnswer.Refused;
+                foreach (var i in group) Answer(i, ScopeAnswer.Refused, "The rule of the scope failed.");
             }
         }
 
         return answers;
+
+        void Answer(int index, ScopeAnswer answer, string? reason)
+        {
+            answers[index] = answer;
+            if (reasons is not null && answer is not ScopeAnswer.Allowed) reasons[index] = reason;
+        }
     }
 
     public void AccessChanged(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names)
@@ -200,11 +212,12 @@ internal sealed partial class AccessControl(
         }
     }
 
-    private async Task<ScopeAnswer> DecideKeyAsync(Caller caller, DataRules data, string key, CancellationToken cancellationToken)
+    private async Task<(ScopeAnswer Answer, string? Reason)> DecideKeyAsync(Caller caller, DataRules data, string key, CancellationToken cancellationToken)
     {
         var question = new RuleQuestion { Caller = caller, Rule = data.Rule, Kind = TargetKind.None, ScopeKey = key };
         var answer = await rules.AskAsync(question, cancellationToken);
-        return !answer.IsNothing ? ScopeAnswer.Allowed : question.Evaluations.Outage is null ? ScopeAnswer.Refused : ScopeAnswer.Unknown;
+        if (!answer.IsNothing) return (ScopeAnswer.Allowed, null);
+        return question.Evaluations.Outage is { } outage ? (ScopeAnswer.Unknown, outage.Message) : (ScopeAnswer.Refused, answer.Reason);
     }
 
     /// <summary>Rule, version of the site's permissions, outcome and age of the facts, for every decision.</summary>

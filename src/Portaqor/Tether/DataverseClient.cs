@@ -41,6 +41,10 @@ internal sealed record DataverseSender(EnvironmentRuntime Environment, Dataverse
     public static DataverseSender For(EnvironmentRuntime environment, DataversePurpose purpose) =>
         new(environment, purpose, InternalLane(purpose), null);
 
+    /// <summary>For the questions about the user and the roles of a staff member.</summary>
+    public static DataverseSender ForStaff(EnvironmentRuntime environment) =>
+        new(environment, DataversePurpose.Pages, new DataverseLane(null, false, false, IsStaff: true), null);
+
     public static DataverseLane InternalLane(DataversePurpose purpose) => new(null, false, purpose is DataversePurpose.Jobs);
 
     public static DataversePurpose PurposeOf(CallKind kind) =>

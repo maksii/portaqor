@@ -1,5 +1,7 @@
+using System.Globalization;
 using Portaqor.Calls;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 
 namespace Portaqor.Admin;
 
@@ -41,6 +43,85 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
         return this;
     }
 
+    /// <summary>Operations, jobs and actions of staff in one field. A bare name finds each kind of work that has it.</summary>
+    public ListRequest Work(IReadOnlyCollection<string> known, bool withExcept = true)
+    {
+        Filter = Filter with { Work = Input(name, "Operation", known) is { } text ? Labels(text, known) : null };
+        if (!withExcept) return this;
+        var without = Items(Input("not_" + name, "Except operations", [], hint: "Separate names with commas."));
+        Filter = Filter with { NotWork = without.Length == 0 ? null : [.. without.SelectMany(text => Labels(text, known)).Distinct(StringComparer.Ordinal)] };
+        return this;
+    }
+
+    /// <summary>A code that does not exist excludes nothing, so it is an error and not a filter.</summary>
+    public ListRequest ExceptKinds(string label, IReadOnlyCollection<string> known)
+    {
+        var field = "not_" + kind;
+        var without = Items(request.Query(field)?.ToLowerInvariant());
+        var wrong = without.FirstOrDefault(value => !known.Contains(value));
+        Input(field, label, [], wrong is null ? null : $"There is no code “{wrong}”. Known codes: {string.Join(", ", known)}.", hint: "Separate codes with commas.");
+        Filter = Filter with { NotKinds = without.Length == 0 ? null : without };
+        return this;
+    }
+
+    public ListRequest State(string label, IEnumerable<string> values)
+    {
+        Filter = Filter with { State = Choice("state", label, values.Select(value => (value, Parts.Words(value)))) };
+        return this;
+    }
+
+    public ListRequest Staff()
+    {
+        var text = request.Query("staff");
+        var isId = Guid.TryParse(text, out var id);
+        var isCommand = string.Equals(text, "command", StringComparison.OrdinalIgnoreCase);
+        Input("staff", "Staff ID", [], text is null || isId || isCommand ? null : "Enter the whole ID, or “command” for the command line.");
+        Filter = Filter with { Staff = isId ? id.ToString("D") : isCommand ? "command" : null };
+        return this;
+    }
+
+    public ListRequest Record()
+    {
+        Filter = Filter with { Record = Identifier("record", "Record ID") };
+        return this;
+    }
+
+    /// <summary>The address holds UTC, so a list that is sent to a colleague shows the same rows. The script shows the time zone of the browser.</summary>
+    public ListRequest Period()
+    {
+        var (from, isFrom) = Moment("from");
+        var (to, isTo) = Moment("to");
+        const string Wrong = "Enter a date and a time.";
+        Time("from", "From", from, isFrom ? null : Wrong);
+        Time("to", "To", to, !isTo ? Wrong : from >= to ? "The end must be after the start." : null);
+        Filter = Filter with { From = from, To = to };
+        return this;
+    }
+
+    private (DateTimeOffset? Time, bool IsRight) Moment(string field)
+    {
+        if (request.Query(field) is not { } text) return (null, true);
+        string[] forms = ["yyyy-MM-dd", "yyyy-MM-ddTHH:mmK", "yyyy-MM-ddTHH:mm:ssK", "yyyy-MM-ddTHH:mm:ss.FFFK"];
+        return DateTimeOffset.TryParseExact(text, forms, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var time)
+            ? (time, true) : (null, false);
+    }
+
+    private void Time(string field, string label, DateTimeOffset? value, string? error)
+    {
+        _used[field] = request.Query(field);
+        _isWrong |= error is not null;
+        _fields.Add(Fields.Moment(field, label, value, error));
+    }
+
+    private static string[] Items(string? text) => text?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+
+    /// <summary>What the lists store is "operation orders.read". When nothing has the name now, it can still be that of former work.</summary>
+    internal static string[] Labels(string text, IReadOnlyCollection<string> known)
+    {
+        string[] all = [text, $"operation {text}", $"job {text}", $"staff {text}"];
+        return all.Where(known.Contains).ToArray() is { Length: > 0 } found ? found : text.Contains(' ', StringComparison.Ordinal) ? [text] : all;
+    }
+
     public ListRequest Contact()
     {
         Filter = Filter with { Contact = Identifier("contact", "Contact ID") };
@@ -75,6 +156,12 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
         Filter = Filter with { Unknown = isOn };
         return this;
     }
+
+    /// <summary>The query with the filters, for an address that uses the same ones. Empty without any.</summary>
+    public string Query(params (string Name, string? Value)[] more) => Parts.Link("", [.. _used.Select(pair => (pair.Key, pair.Value)), .. more]);
+
+    /// <summary>A parameter that is not one of the filters. To ignore it could show too much.</summary>
+    public string? Unknown(IEnumerable<string> names) => names.FirstOrDefault(name => !_used.ContainsKey(name));
 
     // An invalid filter has no result set. An empty result would suggest that the search ran.
     public Html Results(Func<Html> content) => Html.Of($"{Form()}{Html.If(!IsWrong, content)}");
@@ -114,11 +201,11 @@ internal sealed class ListRequest(PageRequest request, string path, string kind,
         return current;
     }
 
-    private string? Input(string field, string label, IEnumerable<string> known, string? error = null)
+    private string? Input(string field, string label, IEnumerable<string> known, string? error = null, string? hint = null)
     {
         var current = _used[field] = request.Query(field);
         _isWrong |= error is not null;
-        _fields.Add(Fields.Input(field, label, current, known, error));
+        _fields.Add(Fields.Input(field, label, current, known, error, hint: hint));
         return current;
     }
 }
@@ -135,15 +222,23 @@ internal static class Fields
     public static Html Suggestions(string name, IEnumerable<string> known) => Html.Of(
         $"""<datalist id="l-{name}">{Html.Join(known, value => Html.Of($"""<option value="{value}"></option>"""))}</datalist>""");
 
-    public static Html Input(string name, string label, string? current, IEnumerable<string> known, string? error = null, bool required = false)
+    public static Html Input(string name, string label, string? current, IEnumerable<string> known, string? error = null, bool required = false, string? hint = null)
     {
         var suggestions = known.ToList();
         return Html.Of(
             $"""
-            <div class="field"><label for="f-{name}">{label}</label><input id="f-{name}" name="{name}" value="{current}" autocomplete="off" spellcheck="false" maxlength="200"{Html.If(required, () => Html.Of($" required"))}{Html.If(suggestions.Count > 0, () => Html.Of($" list=\"l-{name}\""))}{Html.If(error is not null, () => Html.Of($" aria-invalid=\"true\" aria-describedby=\"e-{name}\""))}>
-            {Html.If(name is "contact" or "job" or "value", () => Html.Of($"""<bdi class="id-preview code" aria-hidden="true"></bdi>"""))}
+            <div class="field"><label for="f-{name}">{label}</label><input id="f-{name}" name="{name}" value="{current}" autocomplete="off" spellcheck="false" maxlength="200"{Html.If(required, () => Html.Of($" required"))}{Html.If(suggestions.Count > 0, () => Html.Of($" list=\"l-{name}\""))}{Html.If(error is not null, () => Html.Of($" aria-invalid=\"true\""))}{Html.If(error is not null || hint is not null, () => Html.Of($" aria-describedby=\"{(error is null ? "h" : "e")}-{name}\""))}>
+            {Html.If(name is "contact" or "job" or "value" or "record" or "staff", () => Html.Of($"""<bdi class="id-preview code" aria-hidden="true"></bdi>"""))}
             {Html.If(suggestions.Count > 0, () => Suggestions(name, suggestions))}
-            {Html.If(error is not null, () => Html.Of($"""<p class="error" id="e-{name}">{error}</p>"""))}</div>
+            {Html.If(error is not null, () => Html.Of($"""<p class="error" id="e-{name}">{error}</p>"""))}
+            {Html.If(error is null && hint is not null, () => Html.Of($"""<p class="hint" id="h-{name}">{hint}</p>"""))}</div>
             """);
     }
+
+    /// <summary>In UTC without the script, as every other time then.</summary>
+    public static Html Moment(string name, string label, DateTimeOffset? value, string? error) => Html.Of(
+        $"""
+        <div class="field moment"><label for="f-{name}">{label}<span class="utc"> (UTC)</span></label><input type="datetime-local" step="any" id="f-{name}" name="{name}" value="{value?.ToString(value.Value.Second == 0 && value.Value.Millisecond == 0 ? "yyyy-MM-ddTHH:mm" : "yyyy-MM-ddTHH:mm:ss.FFF", CultureInfo.InvariantCulture)}"{Html.If(error is not null, () => Html.Of($" aria-invalid=\"true\" aria-describedby=\"e-{name}\""))}>
+        {Html.If(error is not null, () => Html.Of($"""<p class="error" id="e-{name}">{error}</p>"""))}</div>
+        """);
 }

@@ -7,7 +7,7 @@ internal sealed record DashboardSignal(bool Critical, string Title, string Advic
 {
     private const int HighWaterPercent = 90;
 
-    public static IReadOnlyList<DashboardSignal> Find(DashboardSnapshot data, int streamLimit, TimeSpan lease)
+    public static IReadOnlyList<DashboardSignal> Find(DashboardSnapshot data, TimeSpan lease)
     {
         var signals = new List<DashboardSignal>();
         if (data.Dependencies.Values.Contains(false))
@@ -17,18 +17,24 @@ internal sealed record DashboardSignal(bool Critical, string Title, string Advic
         if (data.PausedReceivers > 0)
             signals.Add(new(true, "Webhook delivery paused", "Check the receiver and its last response before resuming delivery.", "/admin/webhooks#receivers"));
 
+        foreach (var service in data.Services.Where(service => service.IsFailing))
+            signals.Add(new(true, $"Service {service.Name} fails", "Check whether the service answers and whether its credentials are still valid. Problems and job errors name it.", "#connections"));
+
         CheckInstances(data.Instances, signals);
+        if (data.ExpiredLeases > 0)
+            signals.Add(new(false, data.ExpiredLeases == 1 ? "Running job without a worker" : $"{data.ExpiredLeases} running jobs without a worker",
+                "Their lease has expired and no worker took over. Check that a worker runs which supports these jobs.", "/admin/jobs?state=running"));
         if (data.Ready > 0 && data.JobSlots > 0 && data.OccupiedSlots >= data.JobSlots)
             signals.Add(new(false, "All worker slots busy", "Check long-running jobs and Dataverse limits before adding workers.", "#instances"));
         else if (data.OldestReady is { } wait && wait >= lease)
             signals.Add(new(false, $"Ready job waiting {Parts.Duration(wait)}", "Check the oldest ready job type, its workers and Dataverse response times.", "#queue"));
 
         if (data.Delayed is null)
-            signals.Add(new(false, "Stream counts unavailable", "Check whether this instance has finished starting and can read events from PostgreSQL.", "#instances"));
+            signals.Add(new(false, "Stream counts unavailable", "Check whether every instance has finished starting and can read events from PostgreSQL.", "#instances"));
         else if (data.Delayed is true)
             signals.Add(new(false, "Live updates delayed", "Check PostgreSQL for long transactions and compare connection health across instances.", "#instances"));
-        if (data.TotalStreams is { } streams && NearLimit(streams, streamLimit))
-            signals.Add(new(false, "Live streams at 90% or more", "Check this instance’s connection limits and capacity for reconnecting tabs.", "#instances"));
+        if (data.Fullest is { } fullest && NearLimit(fullest.Total, fullest.Limit))
+            signals.Add(new(false, "Live streams at 90% or more", "Compare the instances. Check connection limits and capacity for reconnecting tabs.", "#instances"));
         if (NearLimit(data.Space.Number("file_slots_used")!.Value, data.Space.Number("file_slots")!.Value))
             signals.Add(new(false, "Temporary files at 90% or more", "Inspect old uploads and check that expired files are being removed.", "/admin/temporary"));
         if (data.FailingReceivers > 0)
@@ -38,10 +44,19 @@ internal sealed record DashboardSignal(bool Critical, string Title, string Advic
         return signals;
     }
 
+    /// <summary>Tells instances with the same host name apart. IDs begin with the time, so the end is what differs.</summary>
+    public static string ShortId(AdminRow row) => row.Id("id")!.Value.ToString("N")[^8..];
+
     private static bool NearLimit(long used, long limit) => limit > 0 && used * 100 >= limit * HighWaterPercent;
 
     private static void CheckInstances(IReadOnlyList<AdminRow> instances, List<DashboardSignal> signals)
     {
+        if (instances.Where(row => row.Is("lost")).ToList() is { Count: > 0 } lost)
+        {
+            signals.Add(new(false, lost.Count == 1 ? $"Instance lost: {lost[0].Text("name")} {ShortId(lost[0])}" : $"{lost.Count} instances lost: {string.Join(", ", lost.Take(3).Select(row => $"{row.Text("name")} {ShortId(row)}"))}{(lost.Count > 3 ? " and more" : "")}",
+                "It ended without a clean stop in the last hour. Check why the process ended, for example its memory limit, and whether another one replaced it.", "#instances"));
+        }
+
         bool unavailable = false, throttled = false;
         foreach (var row in instances)
         {

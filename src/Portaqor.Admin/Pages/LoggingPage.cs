@@ -5,7 +5,7 @@ using Portaqor.Traverse;
 namespace Portaqor.Admin.Pages;
 
 /// <summary>Detailed logging for one contact, operation or job.</summary>
-internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Registrations registrations, IEnumerable<IWorkSource> work) : StaffPage
+internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Registrations registrations, IEnumerable<IWorkSource> work, PortaqorSettings settings) : StaffPage
 {
     public override string Path => "/logging";
 
@@ -19,7 +19,7 @@ internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Regi
                 new("Scope", row => Html.Of($"""{Parts.Words(row.Text("kind")!)} <span class="code id">{row.Id("contact_id")?.ToString("D") ?? row.Text("value")}</span>""")),
                 new("Ends", row => Parts.Time(row.Time("expires_at"))),
                 new("Started", row => Parts.Time(row.Time("created_at"))),
-                new("Started by", row => Parts.Text(row.Text("created_by"))),
+                new("Started by", row => Parts.By(row.Text("created_by"))),
                 new("Environment", row => Html.Of($"{row.Text("environment") ?? "All"}")),
                 .. request.CanChange ? [new Column("Action", End)] : Array.Empty<Column>()])}
             {Html.If(request.CanChange, () => Form(request))}
@@ -42,6 +42,7 @@ internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Regi
             {Fields.Suggestions("job", jobs)}
             {Html.If(sites.Environments.Count > 1, () => Fields.Choice("environment", "Environment", null, [("", "All"), .. sites.Environments.Select(environment => (environment.Name, environment.Name))]))}
             {Fields.Choice("hours", "Duration", "1", [("1", "1 hour"), ("4", "4 hours"), ("8", "8 hours"), ("24", "24 hours")])}
+            {StaffView.Reason(settings.Admin!, "f-reason")}
             <div class="buttons"><button type="submit" disabled class="primary">Switch on</button></div></form></section>
             """);
     }

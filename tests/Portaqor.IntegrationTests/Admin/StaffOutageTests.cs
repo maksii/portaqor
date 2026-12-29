@@ -17,11 +17,9 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         var browser = await site.SignInAsync(StaffSite.Ana);
         site.Dataverse.Available = false;
 
-        // Within five minutes nobody asks Dataverse.
+        // Within five minutes nobody asks Dataverse for a page. A change always needs its answer.
         await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(4));
-        Assert.Equal(HttpStatusCode.OK, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued)).Status);
-
-        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(6));
+        Assert.DoesNotContain("nothing can be changed right now", (await browser.OpenAsync("/admin/jobs")).Text, StringComparison.Ordinal);
         var (status, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
         Assert.Equal("Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed.", message);
@@ -204,7 +202,7 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task A_role_that_was_taken_away_ends_the_session_after_five_minutes()
+    public async Task A_role_that_was_taken_away_ends_pages_after_five_minutes_and_changes_at_once()
     {
         await using var site = await StaffSite.StartAsync(postgres);
         await StoredWorld.AddAsync(site.Source);
@@ -213,9 +211,11 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Admin").Id);
         site.Dataverse.Link("systemuserroles_association", user, site.Dataverse.Role("Portaqor Viewer").Id);
 
-        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(5.1));
+        Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync("/admin/jobs")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Queued}/cancel", StaffChanges.CancelQueued)).Status);
         Assert.Equal("viewer", await site.Source.ScalarAsync<string>("SELECT role FROM portaqor.staff_session"));
+
+        Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
 
         site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Viewer").Id);
         await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(5.1));

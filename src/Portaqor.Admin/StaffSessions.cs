@@ -5,18 +5,34 @@ using Npgsql;
 using NpgsqlTypes;
 using Portaqor.Configuration;
 using Portaqor.Storage;
+using Portaqor.Traverse;
 
 namespace Portaqor.Admin;
 
 /// <summary>A signed-in staff member.</summary>
 /// <param name="ObjectId">In Entra ID. The name is never used to recognize somebody.</param>
-/// <param name="Name">Only shown to this person.</param>
+/// <param name="Name">Shown to this person, and to administrators in the list of sessions.</param>
 /// <param name="Role">As Dataverse said it last.</param>
-/// <param name="IsConfirmed">Dataverse has confirmed the role within five minutes. Without it nothing can be changed.</param>
+/// <param name="IsConfirmed">Dataverse has confirmed the role within five minutes, and for a change just now. Without it nothing can be changed.</param>
 internal sealed record StaffSession(Guid ObjectId, string Name, StaffRole Role, bool IsConfirmed)
 {
+    /// <summary>Only for a change: the person had a session and has no role any more. The session is ended, and the attempt is audited.</summary>
+    public bool IsRevoked { get; init; }
+
     /// <summary>For columns that say who did something.</summary>
     public string By => $"staff:{ObjectId:D}";
+}
+
+/// <summary>What a request with a session is for.</summary>
+internal enum StaffUse
+{
+    /// <summary>The overview refreshes itself. It says nothing about the person being there.</summary>
+    Refresh,
+
+    Look,
+
+    /// <summary>Dataverse is asked for the role, however short ago it was asked before.</summary>
+    Change,
 }
 
 /// <summary>
@@ -32,7 +48,12 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
     private static readonly TimeSpan Confirmed = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan Viewing = TimeSpan.FromMinutes(60);
     private static readonly CookieOptions CookieOptions = new() { Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax, Path = "/", IsEssential = true };
+
+    /// <summary>A session that still counts. $1 and $2 as in <see cref="Hash"/> and <see cref="Tenant"/>, $3 the longest time without an action.</summary>
+    private const string IsAlive = "key_hash = $1 AND tenant_id = $2 AND expires_at > clock_timestamp() AND seen_at > clock_timestamp() - $3";
+
     private readonly Guid _tenantId = Guid.Parse(settings.Admin!.TenantId);
+    private readonly TimeSpan _idle = settings.Admin!.IdleTimeout;
 
     /// <summary>Starts a session of at most eight hours with a new key and ends the one that this browser had.</summary>
     public async Task BeginAsync(HttpContext http, Guid objectId, string name, StaffRole role, CancellationToken cancellationToken)
@@ -64,10 +85,16 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
     /// The session of this request, or null: no session, an ended one, or a person who lost the role. Throws <see cref="ErrorCode.Unavailable"/>
     /// when the last answer about the role is more than an hour old and there is no new one.
     /// </summary>
-    public async Task<StaffSession?> FindAsync(HttpContext http, CancellationToken cancellationToken)
+    /// <param name="http">The request.</param>
+    /// <param name="use">What the request is for.</param>
+    /// <param name="cancellationToken">Ends the question.</param>
+    public async Task<StaffSession?> FindAsync(HttpContext http, StaffUse use, CancellationToken cancellationToken)
     {
         if (HashOf(http) is not { } hash || await ReadAsync(hash, cancellationToken) is not (var session, var age, var checkedAt)) return null;
-        if (age <= Confirmed) return session;
+        // An open overview refreshes itself for hours, also when nobody is there.
+        if (use is not StaffUse.Refresh) await SeeAsync(hash, cancellationToken);
+        // A role that was taken away must not change anything any more, so an older answer is only good for looking.
+        if (use is not StaffUse.Change && age <= Confirmed) return session;
         StaffRole? role;
         try
         {
@@ -83,8 +110,9 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
 
         if (role is null)
         {
-            await RunAsync([End(hash)], cancellationToken);
-            return null;
+            // In every browser of this person.
+            await EndAllAsync(session.ObjectId, cancellationToken);
+            return use is StaffUse.Change ? session with { IsConfirmed = false, IsRevoked = true } : null;
         }
 
         // A sign-out, expiry or another instance's role check can race the Dataverse lookup.
@@ -107,8 +135,8 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
             [
                 new("""
                     SELECT object_id, display_name, role, role_checked_at, clock_timestamp() - role_checked_at AS role_age
-                      FROM portaqor.staff_session WHERE key_hash = $1 AND tenant_id = $2 AND expires_at > clock_timestamp()
-                    """) { Parameters = { Hash(hash), Tenant() } },
+                      FROM portaqor.staff_session WHERE 
+                    """ + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle() } },
             ],
             cancellationToken);
         if (rows is not [var row]) return null;
@@ -119,7 +147,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
     /// <summary>Whose session the request shows, without renewing or checking it.</summary>
     public async Task<Guid?> FindOwnerAsync(HttpContext http, CancellationToken cancellationToken) =>
         HashOf(http) is { } hash
-        && await RunAsync([new("SELECT object_id FROM portaqor.staff_session WHERE key_hash = $1 AND tenant_id = $2 AND expires_at > now()") { Parameters = { Hash(hash), Tenant() } }], cancellationToken) is [var row]
+        && await RunAsync([new("SELECT object_id FROM portaqor.staff_session WHERE " + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle() } }], cancellationToken) is [var row]
             ? row.Id("object_id")
             : null;
 
@@ -129,6 +157,44 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         if (HashOf(http) is { } hash) await RunAsync([End(hash)], cancellationToken);
         http.Response.Cookies.Delete(Cookie, CookieOptions);
     }
+
+    /// <summary>Who is signed in now: one row for each person, without a key.</summary>
+    public Task<IReadOnlyList<AdminRow>> ListAsync(CancellationToken cancellationToken) => RunAsync(
+        [
+            new("""
+                SELECT object_id, (array_agg(display_name ORDER BY created_at DESC))[1] AS display_name, (array_agg(role ORDER BY role_checked_at DESC))[1] AS role,
+                       count(*) AS sessions, min(created_at) AS created_at, max(seen_at) AS seen_at, max(role_checked_at) AS role_checked_at,
+                       max(least(expires_at, seen_at + $2)) AS ends_at
+                  FROM portaqor.staff_session WHERE tenant_id = $1 AND expires_at > clock_timestamp() AND seen_at > clock_timestamp() - $2
+                 GROUP BY object_id ORDER BY max(seen_at) DESC, object_id LIMIT 200
+                """) { Parameters = { Tenant(), Idle() } },
+        ],
+        cancellationToken);
+
+    /// <summary>Ends every session of one person on every instance, in the unit of work that audits it. Without a session it is a conflict.</summary>
+    public void EndAll(UnitOfWork work, Guid objectId) => work.Add(
+        WorkPhase.Write,
+        """
+        WITH ended AS (DELETE FROM portaqor.staff_session WHERE object_id = $1 AND tenant_id = $2 RETURNING 1)
+        SELECT portaqor.require(EXISTS (SELECT 1 FROM ended), 'PQ004')
+        """,
+        [DbValue.Of(objectId), DbValue.Of(_tenantId)]);
+
+    private Task<IReadOnlyList<AdminRow>> EndAllAsync(Guid objectId, CancellationToken cancellationToken) => RunAsync(
+        [new("DELETE FROM portaqor.staff_session WHERE object_id = $1 AND tenant_id = $2") { Parameters = { new() { Value = objectId, NpgsqlDbType = NpgsqlDbType.Uuid }, Tenant() } }],
+        cancellationToken);
+
+    /// <summary>Written once a minute at most, so reading pages stays cheap.</summary>
+    private Task<IReadOnlyList<AdminRow>> SeeAsync(byte[] hash, CancellationToken cancellationToken) => RunAsync(
+        [
+            new("UPDATE portaqor.staff_session SET seen_at = clock_timestamp() WHERE " + IsAlive + " AND seen_at < clock_timestamp() - interval '1 minute'")
+            {
+                Parameters = { Hash(hash), Tenant(), Idle() },
+            },
+        ],
+        cancellationToken);
+
+    private NpgsqlParameter Idle() => new() { Value = _idle, NpgsqlDbType = NpgsqlDbType.Interval };
 
     private static byte[]? HashOf(HttpContext http)
     {

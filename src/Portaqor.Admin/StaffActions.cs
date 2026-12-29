@@ -1,8 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Npgsql;
-using NpgsqlTypes;
 using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
@@ -47,18 +46,20 @@ internal sealed record StaffChange
 
 /// <param name="Message">For the person.</param>
 /// <param name="JobId">A job to open after the action.</param>
+/// <param name="File">What was exported.</param>
 /// <param name="Delivery">A queued resend. Keep the viewer on the webhooks page and link the audit to the new job.</param>
-internal sealed record StaffResult(string Message, Guid? JobId = null, (Guid JobId, string Reference)? Delivery = null);
+internal sealed record StaffResult(string Message, Guid? JobId = null, (Guid JobId, string Reference)? Delivery = null, StaffFile? File = null);
 
 /// <summary>
 /// The changes that staff can make. Every attempt of a signed-in person leaves one audit entry: a change in the same unit of work, a refusal in its
 /// own. Only administrators whose role was just confirmed come further than that.
 /// </summary>
 internal sealed partial class StaffActions(
-    AdminQueries queries, IJobControl jobs, IDeliveryControl deliveries, ILogSwitches switches, IAuditTrail audit, WorkUnits units, SiteRegistry sites,
+    AdminQueries queries, StaffSessions sessions, IJobControl jobs, IDeliveryControl deliveries, ILogSwitches switches, IAuditTrail audit, WorkUnits units, SiteRegistry sites,
     Registrations registrations, PortaqorSettings settings, IEnumerable<IWorkSource> work, TimeProvider time, ILogger<StaffActions> logger)
 {
     private const int LargestBody = 4096;
+    private const int MostExported = 10_000;
     private static readonly TimeSpan BodyTime = TimeSpan.FromSeconds(10);
 
     public IReadOnlyList<StaffAction> All =>
@@ -66,10 +67,15 @@ internal sealed partial class StaffActions(
         new("/api/jobs/{id:guid}/cancel", "job.cancel", FindCancelAsync, "Nothing was changed. The job changed state or someone already requested cancellation. Refresh to see its status."),
         new("/api/jobs/{id:guid}/retry", "job.retry", FindRetryAsync, "Nothing was changed. Refresh the job and check whether it can still be retried. A scheduled job must wait for any active run to finish."),
         new("/api/jobs/{id:guid}/resubmit", "job.resubmit", FindResubmitAsync, "Nothing was started. Refresh the job to check eligibility and whether another administrator already resubmitted it."),
+        new("/api/jobs/{id:guid}/release", "job.release", FindReleaseAsync, "Nothing was changed. The job is released already or is no longer queued. Refresh to see its status."),
         new("/api/schedules/{name}/run", "schedule.run", FindScheduleAsync, "Nothing was started. A run is still active or the schedule has changed. Refresh the schedule before trying again."),
         new("/api/deliveries/{id:guid}/send", "webhook.send_again", FindDeliveryAsync, "Nothing was changed. Delivery is still in progress or the receiver or site is no longer configured."),
         new("/api/endpoints/{site}/{name}/resume", "webhook.resume", FindEndpointAsync, "Nothing was changed. This receiver is already active."),
+        new("/api/endpoints/{site}/{name}/pause", "webhook.pause", FindPauseAsync, "Nothing was changed. This receiver is paused already."),
         new("/api/logging", "log.detail", FindNewSwitchAsync, "Nothing was changed."),
+        new("/api/staff/{id:guid}/end", "session.end", FindSessionsAsync, "Nothing was changed. This person has no session any more."),
+        new("/api/audit/export", "audit.export", (http, _, _) => FindExportAsync(http, data => data.Audit), "Nothing was exported."),
+        new("/api/problems/export", "problem.export", (http, _, _) => FindExportAsync(http, data => data.Problems), "Nothing was exported."),
         new("/api/logging/{id:guid}/end", "log.end", FindOldSwitchAsync, "Nothing was changed. This logging session has ended."),
     ];
 
@@ -79,9 +85,13 @@ internal sealed partial class StaffActions(
         StaffChange? change = null;
         string? wrong = null;
         string? field = null;
+        string? reason = null;
         try
         {
-            change = await action.FindAsync(http, await BodyAsync(http.Request, cancellationToken), cancellationToken);
+            var body = await BodyAsync(http.Request, cancellationToken);
+            reason = Field(body, "reason");
+            change = await action.FindAsync(http, body, cancellationToken);
+            if (reason is null && settings.Admin!.RequireReason) throw Wrong("reason", "Enter a reason or a ticket number.");
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Invalid)
         {
@@ -90,6 +100,8 @@ internal sealed partial class StaffActions(
         }
 
         // The role first: a viewer learns nothing from the other answers.
+        if (staff.IsRevoked)
+            return await RefuseAsync(StatusCodes.Status403Forbidden, "Your Portaqor role was removed. Nothing was changed.", AuditOutcome.Denied);
         if (staff.Role is not StaffRole.Admin)
             return await RefuseAsync(StatusCodes.Status403Forbidden, "Only a Portaqor administrator can make changes.", AuditOutcome.Denied);
         if (!staff.IsConfirmed)
@@ -102,11 +114,11 @@ internal sealed partial class StaffActions(
             var unit = units.Begin();
             var result = await change.RunAsync(unit, staff.By, cancellationToken);
             var entry = Entry(result);
-            audit.AddComplete(unit, entry, AuditOutcome.Succeeded, change.Note is { } note ? [note] : []);
-            unit.VerifyWith((connection, token) => IsStoredAsync(connection, entry.Id, token));
+            audit.AddComplete(unit, entry, AuditOutcome.Succeeded, Notes());
+            unit.VerifyWith((connection, token) => StaffAudit.IsStoredAsync(connection, entry.Id, token));
             await unit.CommitAsync(cancellationToken);
             LogChanged(logger, staff.ObjectId, action.Name, entry.Reference, entry.Environment, entry.Site ?? "-", staff.By);
-            return new StaffAnswer(StatusCodes.Status200OK, result.Message, result.JobId is { } started ? $"/admin/jobs/{started:D}" : null);
+            return new StaffAnswer(StatusCodes.Status200OK, result.Message, result.JobId is { } started ? $"/admin/jobs/{started:D}" : null, File: result.File);
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Conflict)
         {
@@ -138,13 +150,15 @@ internal sealed partial class StaffActions(
         {
             var unit = units.Begin();
             var entry = Entry(null);
-            audit.AddComplete(unit, entry, outcome, [.. new[] { change?.Note, message }.OfType<string>()]);
+            audit.AddComplete(unit, entry, outcome, Notes(message));
             // An entry too many does no harm, so an unknown commit is simply sent again.
-            unit.VerifyWith((connection, token) => IsStoredAsync(connection, entry.Id, token));
+            unit.VerifyWith((connection, token) => StaffAudit.IsStoredAsync(connection, entry.Id, token));
             await unit.CommitAsync(cancellationToken);
             LogRefused(logger, staff.ObjectId, action.Name, status, entry.Reference, entry.Environment, entry.Site ?? "-", staff.By);
             return new StaffAnswer(status, message, Field: invalidField);
         }
+
+        string[] Notes(string? message = null) => [.. new[] { change?.Note, reason is null ? null : $"Reason: {reason}", message }.OfType<string>()];
 
         AuditEntry Entry(StaffResult? result) => new()
         {
@@ -154,14 +168,44 @@ internal sealed partial class StaffActions(
             OriginatorKind = "staff",
             OriginatorName = staff.ObjectId.ToString("D"),
             Work = $"staff {action.Name}",
-            Roles = [staff.Role is StaffRole.Admin ? "Portaqor Admin" : "Portaqor Viewer"],
+            Roles = staff.IsRevoked ? [] : [StaffAudit.RoleName(staff.Role)],
             Record = change?.Contact is { } contact ? new RowReference("contact", contact) : null,
             Reference = result?.Delivery?.Reference ?? change?.Reference ?? Reference.New(),
             JobId = result?.Delivery?.JobId ?? result?.JobId ?? change?.JobId,
         };
     }
 
-    private Task<StaffChange?> FindCancelAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, (unit, id, by, _) =>
+    /// <summary>The newest rows of a list with the filters of its page. That somebody took them away is in the audit.</summary>
+    private Task<StaffChange?> FindExportAsync(HttpContext http, Func<StaffData, DataList> choose)
+    {
+        // The pages ask this class for the names of all actions, so it cannot have them from the beginning.
+        var list = choose(http.RequestServices.GetRequiredService<StaffData>());
+        var filters = list.Filters(new PageRequest(http, null!));
+        if (filters.IsWrong) throw Wrong("filter", "A filter has a value that cannot be used. Correct it and show the results first.");
+        var isCsv = http.Request.Query["format"] == "csv";
+        if (!isCsv && http.Request.Query["format"] != "json") throw Wrong("format", "Choose CSV or JSON.");
+        var query = filters.Query();
+        return Task.FromResult<StaffChange?>(new StaffChange
+        {
+            Environment = sites.Primary,
+            // The filters can hold the ID of a contact, which belongs into its own column so that an erasure finds it.
+            Contact = filters.Filter.Contact,
+            Note = $"{list.Name} as {(isCsv ? "CSV" : "JSON")}, filters: {Filters(query, filters.Filter.Contact)}",
+            RunAsync = async (_, _, token) =>
+            {
+                var page = await list.ReadAsync(filters.Filter with { Before = null }, MostExported, token);
+                var count = FormattableString.Invariant($"{page.Rows.Count:N0} {(page.Rows.Count == 1 ? "row" : "rows")}");
+                var file = new StaffFile(
+                    $"portaqor-{list.Name}-{time.GetUtcNow():yyyyMMdd-HHmmss}.{(isCsv ? "csv" : "json")}", isCsv ? "text/csv;charset=utf-8" : "application/json",
+                    isCsv ? StaffData.ToCsv(page.Rows, list.Fields) : StaffData.ToJson(page.Rows, list.Fields).ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                return new StaffResult(page.HasMore ? $"Exported the newest {count}. Older rows match too: choose an earlier end of the period to export them." : $"Exported {count}.", File: file);
+            },
+        });
+
+        static string Filters(string query, Guid? contact) => query.Length == 0 ? "none" : contact is null ? query : query.Replace(contact.Value.ToString("D"), "one contact", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private Task<StaffChange?> FindCancelAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, (unit, id, by, _, _) =>
     {
         var attempt = JobNumber(body, "attempt");
         var state = Field(body, "state");
@@ -178,7 +222,7 @@ internal sealed partial class StaffActions(
         return Task.FromResult(new StaffResult(state == "running" ? "Cancellation requested. The running job may still finish." : "The job is cancelled."));
     }, cancellationToken);
 
-    private Task<StaffChange?> FindRetryAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, (unit, id, by, _) =>
+    private Task<StaffChange?> FindRetryAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, (unit, id, by, isReleased, _) =>
     {
         var revision = JobNumber(body, "revision");
         // A second failure is a different decision, even if the state reads "failed" again.
@@ -195,24 +239,38 @@ internal sealed partial class StaffActions(
             """,
             [DbValue.Of(id), DbValue.Of(revision), DbValue.Of(settings.Retention.VisitorJobKeys)]);
         jobs.Retry(unit, id, by);
-        return Task.FromResult(new StaffResult("The job is queued again with its original input."));
+        return Task.FromResult(new StaffResult("The job is queued again with its original input." + (isReleased ? "" : Held)));
     }, cancellationToken);
 
-    private Task<StaffChange?> FindResubmitAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, async (unit, id, by, token) =>
+    private Task<StaffChange?> FindResubmitAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, async (unit, id, by, _, token) =>
     {
         var child = await jobs.ResubmitAsync(unit, id, JobNumber(body, "revision"), by, token);
-        return new StaffResult("A new job was queued from the beginning.", child);
+        return new StaffResult("A new job was queued from the beginning." + Held, child);
     }, cancellationToken, $"Original job {RouteId(http):D}");
 
+    /// <summary>For one job. Groups are released with the command <c>work release</c>, after a look at what they would do.</summary>
+    private Task<StaffChange?> FindReleaseAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => JobAsync(http, (unit, id, by, _, _) =>
+    {
+        unit.Add(WorkPhase.JobRow,
+            "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND revision = $2 AND state = 'queued' AND cancel_requested_at IS NULL FOR NO KEY UPDATE), 'PQ004')",
+            [DbValue.Of(id), DbValue.Of(JobNumber(body, "revision"))]);
+        jobs.Release(unit, id, by);
+        return Task.FromResult(new StaffResult(settings.Paused ? "The job is released. It can run although the service is paused." : "The job is released."));
+    }, cancellationToken);
+
+    /// <summary>Added to what is queued while the service is paused. Without it "queued" sounds as if it runs soon.</summary>
+    private string Held => settings.Paused ? " " + Parts.HeldText : "";
+
+    // The function gets the change, the job, who asks, and whether the job may run although the service is paused.
     private async Task<StaffChange?> JobAsync(
-        HttpContext http, Func<UnitOfWork, Guid, string, CancellationToken, Task<StaffResult>> run, CancellationToken cancellationToken, string? note = null)
+        HttpContext http, Func<UnitOfWork, Guid, string, bool, CancellationToken, Task<StaffResult>> run, CancellationToken cancellationToken, string? note = null)
     {
         var id = RouteId(http);
         return await queries.FindJobAsync(id, cancellationToken) is { } job && sites.FindEnvironment(job.Text("environment")!) is { } environment
             ? new StaffChange
             {
                 Environment = environment, Site = job.Text("site"), JobId = id, Reference = job.Text("reference")!,
-                Note = note, RunAsync = (unit, by, token) => run(unit, id, by, token),
+                Note = note, RunAsync = (unit, by, token) => run(unit, id, by, job.Is("released"), token),
             }
             : null;
     }
@@ -226,7 +284,7 @@ internal sealed partial class StaffActions(
                 {
                     // An absent or invalid confirmation must still fail the snapshot check.
                     var id = jobs.RunSchedule(unit, schedule.Name, Field(body, "schedule") ?? "");
-                    return Task.FromResult(new StaffResult($"An extra run of {schedule.Name} is queued.", id));
+                    return Task.FromResult(new StaffResult($"An extra run of {schedule.Name} is queued." + Held, id));
                 },
             }
             : null);
@@ -241,13 +299,28 @@ internal sealed partial class StaffActions(
                 RunAsync = async (unit, _, token) =>
                 {
                     var queued = await deliveries.SendAgainAsync(unit, id, token);
-                    return new StaffResult("The message is queued for another delivery with its original ID.", Delivery: queued);
+                    return new StaffResult("The message is queued for another delivery with its original ID." + Held, Delivery: queued);
                 },
             }
             : null;
     }
 
-    private Task<StaffChange?> FindEndpointAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken)
+    private Task<StaffChange?> FindEndpointAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) => EndpointAsync(http, body, (unit, site, name, by) =>
+    {
+        deliveries.Resume(unit, site, name, by);
+        return settings.Paused
+            ? $"Deliveries to {name} have resumed. The service is paused, so only released messages are sent now."
+            : $"Deliveries to {name} have resumed. Queued messages can now be sent.";
+    });
+
+    private Task<StaffChange?> FindPauseAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken) =>
+        settings.WebhookEndpoints.ContainsKey((string)http.Request.RouteValues["name"]!) ? EndpointAsync(http, body, (unit, site, name, by) =>
+        {
+            deliveries.Pause(unit, site, name, by);
+            return $"Messages to {name} are held until somebody resumes this receiver. One that is being sent right now can still arrive.";
+        }) : Task.FromResult<StaffChange?>(null);
+
+    private Task<StaffChange?> EndpointAsync(HttpContext http, JsonElement body, Func<UnitOfWork, SiteRuntime, string, string, string> run)
     {
         var name = (string)http.Request.RouteValues["name"]!;
         // The site name can have moved to another environment since the page was opened.
@@ -256,11 +329,7 @@ internal sealed partial class StaffActions(
             ? new StaffChange
             {
                 Environment = site.Environment, Site = site.Name, Note = $"Receiver {name}",
-                RunAsync = (unit, by, _) =>
-                {
-                    deliveries.Resume(unit, site, name, by);
-                    return Task.FromResult(new StaffResult($"Deliveries to {name} have resumed. Queued messages can now be sent."));
-                },
+                RunAsync = (unit, by, _) => Task.FromResult(new StaffResult(run(unit, site, name, by))),
             }
             : null);
     }
@@ -319,6 +388,20 @@ internal sealed partial class StaffActions(
         };
     }
 
+    private Task<StaffChange?> FindSessionsAsync(HttpContext http, JsonElement body, CancellationToken cancellationToken)
+    {
+        var id = RouteId(http);
+        return Task.FromResult<StaffChange?>(new StaffChange
+        {
+            Environment = sites.Primary, Note = $"Staff member {id:D}",
+            RunAsync = (unit, _, _) =>
+            {
+                sessions.EndAll(unit, id);
+                return Task.FromResult(new StaffResult("Every session of this person has ended. Remove the Dataverse role to keep the person out."));
+            },
+        });
+    }
+
     /// <summary>Always a JSON object, also when the action needs nothing from it: a form cannot send one.</summary>
     private async Task<JsonElement> BodyAsync(HttpRequest request, CancellationToken cancellationToken)
     {
@@ -359,15 +442,6 @@ internal sealed partial class StaffActions(
     private static Guid RouteId(HttpContext http) => Guid.Parse((string)http.Request.RouteValues["id"]!);
 
     private static PortaqorException Wrong(string field, string message) => PortaqorException.InvalidField(field, message);
-
-    private static async Task<bool> IsStoredAsync(NpgsqlConnection connection, Guid entry, CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM portaqor.audit_entry WHERE id = $1)", connection)
-        {
-            Parameters = { new() { Value = entry, NpgsqlDbType = NpgsqlDbType.Uuid } },
-        };
-        return await command.ExecuteScalarAsync(cancellationToken) is true;
-    }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Staff member {ObjectId} did {Action}. Reference {Reference}, {Environment}/{Site}, {Originator}.")]
     private static partial void LogChanged(ILogger logger, Guid objectId, string action, string reference, string environment, string site, string originator);

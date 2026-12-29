@@ -66,6 +66,9 @@ internal interface IJobControl
     /// <summary>Starts a failed job again with the original originator and input. Every other state is a conflict.</summary>
     void Retry(UnitOfWork work, Guid jobId, string by);
 
+    /// <summary>Lets one unfinished job run although the service is paused. A job that is released or has ended is a conflict.</summary>
+    void Release(UnitOfWork work, Guid jobId, string by);
+
     /// <summary>Checks the original contact and starts a separate job with fresh steps and a new reference.</summary>
     Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken);
 

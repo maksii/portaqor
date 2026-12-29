@@ -20,8 +20,12 @@ internal static class AdminSetup
         services.AddSingleton<DashboardData>();
         services.AddSingleton<DashboardActivity>();
         services.AddSingleton<IRequestActivity>(provider => provider.GetRequiredService<DashboardActivity>());
+        services.AddSingleton<IInstanceActivity>(provider => provider.GetRequiredService<DashboardActivity>());
+        services.AddSingleton<StaffData>();
+        services.AddSingleton<DataEndpoints>();
         services.AddSingleton<StaffRoles>();
         services.AddSingleton<StaffSessions>();
+        services.AddSingleton<StaffAudit>();
         services.AddSingleton<StaffSignIn>();
         services.AddSingleton<StaffView>();
         services.AddSingleton<StaffActions>();
@@ -41,6 +45,7 @@ internal static class AdminSetup
         services.AddSingleton<StaffPage, AuditPage>();
         services.AddSingleton<StaffPage, LoggingPage>();
         services.AddSingleton<StaffPage, TemporaryPage>();
+        services.AddSingleton<StaffPage, SessionsPage>();
 
         services.AddOptions<OpenIdConnectOptions>(StaffSignIn.Scheme).Configure<PortaqorSettings, IHostEnvironment, TimeProvider>(StaffSignIn.Configure);
         // What AddOpenIdConnect would add as well, without the scheme.

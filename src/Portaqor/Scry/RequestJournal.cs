@@ -30,6 +30,10 @@ internal sealed partial class RequestJournal(
     private const string Nothing = "-";
 
     private readonly OncePerMinute _limited = new(time);
+    private readonly OncePerMinute _ended = new(time);
+
+    // An outage holds the streams of everybody. A sample is enough to find the reason, and the rest would push out other problems.
+    private readonly OncePerMinute _held = new(time, 100);
 
     public void Completed(CallState call, int? status, string? code, Exception? error)
     {
@@ -53,6 +57,22 @@ internal sealed partial class RequestJournal(
             // The call may be what is broken, and this line must still be written.
             var originator = call.Start.Originator is { } by ? OriginatorText.Of(by, call.Start.VisitorKeyHash) : "unknown";
             LogBroken(logger, call.Reference, call.Site.Environment.Name, call.Site.Name, originator, redactor.Describe(exception));
+        }
+    }
+
+    public void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason)
+    {
+        try
+        {
+            var isRefused = code is ErrorCode.Denied;
+            if (!(isRefused ? _ended : _held).IsFirst($"{call.Site.Environment.Name}/{call.Site.Name} {OriginatorText.Of(call)}")) return;
+            foreach (var entry in call.LogScope.Release()) queue.Add(entry);
+            queue.Add(Problem(call, CallParts.Of(call), (short)(isRefused ? 403 : 503), ErrorCodes.Text(code), null) with { Record = record, Reason = Line(reason) });
+        }
+        catch (Exception exception)
+        {
+            // The streams must not depend on this.
+            LogBroken(logger, call.Reference, call.Site.Environment.Name, call.Site.Name, OriginatorText.Of(call), redactor.Describe(exception));
         }
     }
 
@@ -195,10 +215,8 @@ internal sealed partial class RequestJournal(
     }
 
     /// <summary>Remembers keys for up to a minute.</summary>
-    private sealed class OncePerMinute(TimeProvider time)
+    private sealed class OncePerMinute(TimeProvider time, int most = 10_000)
     {
-        private const int Most = 10_000;
-
         private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
         private long _since = time.GetTimestamp();
 
@@ -213,7 +231,7 @@ internal sealed partial class RequestJournal(
                     _since = time.GetTimestamp();
                 }
 
-                return _seen.Count < Most && _seen.Add(key);
+                return _seen.Count < most && _seen.Add(key);
             }
         }
     }

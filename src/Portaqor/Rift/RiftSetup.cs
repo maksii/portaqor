@@ -12,7 +12,9 @@ internal static class RiftSetup
         // Outgoing
         services.AddSingleton<OutboundTransport>(_ => new OutboundTransport());
         services.AddSingleton<ClientCertificates>();
-        services.AddSingleton<IOutboundFactory, OutboundFactory>();
+        services.AddSingleton<OutboundFactory>();
+        services.AddSingleton<IOutboundFactory>(services => services.GetRequiredService<OutboundFactory>());
+        services.AddSingleton<IInstanceActivity, ServiceActivity>();
         services.AddSingleton<IDeliveryControl, DeliveryControl>();
 
         // Incoming

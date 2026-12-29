@@ -89,14 +89,26 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
     public Task The_dashboard_follows_job_changes_without_interrupting_reading_and_stops_at_sign_out() => RunAsync("dashboard", StaffSite.Ana);
 
     [Fact]
+    public Task Times_of_the_repeated_hour_differ_and_a_period_is_local_in_the_form_and_UTC_in_the_address() => RunAsync("time", StaffSite.Vik, prepare: site => site.Source.ExecuteAsync(
+        """
+        INSERT INTO portaqor.audit_entry (id, environment, site, originator_kind, operation, reference, intended_at, due_at, outcome, outcome_at)
+        SELECT ('01900000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, 'main', 'customers', 'visitor', 'operation case.update', 'T1ME-000' || n, at, at, 'succeeded', at
+          FROM (SELECT n, timestamptz '2026-10-24 23:30Z' + n * interval '1 hour' AS at FROM generate_series(0, 3) n) t
+        """));
+
+    [Fact]
     public Task Staff_change_things_with_the_keyboard_after_a_question() => RunAsync("change", StaffSite.Ana, async site =>
     {
         Assert.Equal("cancelled", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
         Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
         Assert.Equal(1, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE originator_name = 'nightly' AND state = 'queued'"));
         Assert.Equal(1, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE resubmitted_from = $1 AND state = 'queued'", StoredWorld.Succeeded));
-        Assert.Equal(0, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.staff_session"));
+        Assert.Equal(0, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.staff_session WHERE object_id <> $1", StoredWorld.Colleague));
     });
+
+    [Fact]
+    public Task An_export_becomes_a_file_and_the_list_stays_open() => RunAsync("export", StaffSite.Ana, async site =>
+        Assert.Equal(2, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry WHERE operation = 'staff problem.export' AND detail::text LIKE '%INC-7%'")));
 
     [Fact]
     public Task WebKit_signs_in_and_submits_a_fresh_job_over_https() => RunAsync("webkit", StaffSite.Ana, async site =>
@@ -109,13 +121,13 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
     public Task Another_website_changes_and_reads_nothing() => RunAsync("forged", StaffSite.Ana, async site =>
     {
         Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
-        Assert.Equal(0, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry WHERE originator_kind = 'staff'"));
+        Assert.Equal(0, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry WHERE originator_kind = 'staff' AND operation <> 'staff sign_in'"));
     });
 
     [Fact]
     public Task Markup_of_others_stays_text_and_content_stays_hidden() => RunAsync("markup", StaffSite.Ana);
 
-    private async Task RunAsync(string check, Person person, Func<StaffSite, Task>? verify = null)
+    private async Task RunAsync(string check, Person person, Func<StaffSite, Task>? verify = null, Func<StaffSite, Task>? prepare = null)
     {
         using var certificate = Certificate();
         // The browser runs in a container. Docker Desktop leads it to the loopback address, and Docker on Linux to that of the bridge.
@@ -140,6 +152,7 @@ public sealed class StaffBrowserTests(PostgresFixture postgres, ChromiumFixture 
                 if (check == "look") services.AddSingleton(provider => History(provider.GetRequiredService<SiteRegistry>()));
             });
         await StoredWorld.AddAsync(site.Source, site.Product.Services);
+        if (prepare is not null) await prepare(site);
         // Keep the host machine's name out of screenshots. Heartbeats update only the health and time.
         if (check == "look")
             await Eventually.PassesAsync(async () => Assert.Equal(1, await site.Source.ExecuteAsync("UPDATE portaqor.instance SET name = 'api-1' WHERE 'Api' = ANY(roles)")));

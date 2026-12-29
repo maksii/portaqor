@@ -37,7 +37,7 @@ internal sealed class AccessFacts : IDisposable
         _time = time;
         _throttle = new Throttle(time);
         _paths = new PathReader(dataverse, time);
-        var siteReader = new SiteModelReader(dataverse, catalog, notices);
+        var siteReader = new SiteModelReader(dataverse, catalog, registrations, notices);
         var contactReader = new ContactReader(dataverse);
         var grantReader = new RoleGrantReader(dataverse);
         _roles = new(time, 1_000_000, grants => grants.Weight, async (keys, purpose, cancellationToken) =>

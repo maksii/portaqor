@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Scry;
+using Portaqor.Threshold;
 
 namespace Portaqor.Echo;
 
@@ -13,7 +14,7 @@ namespace Portaqor.Echo;
 /// stop it ends them.
 /// </summary>
 internal sealed class StreamWatch(
-    LiveStreams streams, TopicQuestions questions, CallFactory calls, IServiceScopeFactory scopes, IHostApplicationLifetime lifetime, PortaqorSettings settings, IRedactor redactor,
+    LiveStreams streams, TopicQuestions questions, IRequestJournal journal, CallFactory calls, IServiceScopeFactory scopes, IHostApplicationLifetime lifetime, PortaqorSettings settings, IRedactor redactor,
     TimeProvider time, ILogger<StreamWatch> logger) : BackgroundService
 {
     /// <summary>Checks at the same time. Most answers come from memory, and Threshold asks Dataverse for many contacts together.</summary>
@@ -82,6 +83,27 @@ internal sealed class StreamWatch(
             ReadOnly = true,
         });
         using var log = call.BeginLogScope();
-        streams.Apply(receiver, await questions.AskAsync(call, streams.QuestionsOf(receiver), CheckLimit, cancellationToken), askedAt);
+        var answers = await questions.AskAsync(call, streams.QuestionsOf(receiver), CheckLimit, cancellationToken, withReasons: true);
+        streams.Apply(receiver, answers, askedAt);
+        Note(call, answers);
+    }
+
+    /// <summary>The page loses its events, or gets none for now. Staff can find out why by the contact, the record or the reference in the log.</summary>
+    private void Note(CallState call, IReadOnlyDictionary<Question, TopicAnswer> answers)
+    {
+        // A refusal ends the stream, whatever else is open. That of the contact itself is the reason for all others.
+        var lost = answers.Where(entry => entry.Value.Answer is not ScopeAnswer.Allowed)
+            .OrderBy(entry => entry.Value.Answer is ScopeAnswer.Unknown).ThenBy(entry => entry.Key != Question.AboutContact).ToList();
+        if (lost.Count == 0) return;
+        var (question, answer) = lost[0];
+        var isRefused = answer.Answer is ScopeAnswer.Refused;
+        var (what, record) = question switch
+        {
+            { Scope: { } scope } => ($"The scope '{scope.Name}'", scope.Data.Table is { } table && Guid.TryParse(question.Key.Value, out var id) ? new RowReference(table, id) : null),
+            { Job: var job } when job != Guid.Empty => ($"The job {job:D}", null),
+            _ => ("Every topic of the contact", (RowReference?)null),
+        };
+        // A key that is no ID of a row can be any text of the host, so only its scope is named.
+        journal.StreamLost(call, isRefused ? ErrorCode.Denied : ErrorCode.Unavailable, record, $"{what} {(isRefused ? "ended on an open page" : "is on hold on an open page")}: {answer.Reason ?? "no reason is known."}");
     }
 }

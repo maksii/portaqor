@@ -84,7 +84,7 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
     /// <returns>The answer of this call, or the stored one of the first call with this key.</returns>
     private async Task<(StoredAnswer Stored, bool IsNew)> StartAsync(JobStart start, StoredFile? file, TimeSpan limit, CancellationToken cancellationToken)
     {
-        var entry = AuditEntry.For(Call) with { JobId = start.Id };
+        var entry = AuditEntry.For(Call) with { JobId = start.Id, IsStart = true };
         while (true)
         {
             var answer = new StoredAnswer(StatusCodes.Status202Accepted, null, start.Id, FileHash: HasClaimed ? file?.Hash : null);

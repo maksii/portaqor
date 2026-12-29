@@ -31,6 +31,10 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
     // Tokens in three or five parts, headers with credentials, and secrets of webhooks.
     private static readonly Regex Tokens = new(@"\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_.-]*|\b(Bearer|Basic)\s+[a-z0-9._~+/=-]{8,}|\bwhsec_[a-z0-9+/=_-]+", Options);
 
+    // User information of an address: scheme://name:password@host. The name goes too, because some services take a token there. Neither part contains
+    // a slash or an at sign, unless the writer forgot to encode it: then everything up to the last one before the path is removed.
+    private static readonly Regex UserInfo = new(@"\b(?<scheme>[a-z][a-z0-9+.-]*:(\\?/){2})[^\s/\\""'<>]+@", Options | RegexOptions.ExplicitCapture);
+
     // A visitor's idempotency key also opens the public job and its stream.
     private const string SecretName = @"password|passwd|pwd|passphrase|(shared)?access[_-]?(key|token|signature)|(account|api|idempotency|job|portaqor)[_-]?key|portaqor-job-key|__host-portaqor-staff"
         + @"|(client|app)?[_-]?secret|((id|refresh|request)[_-]?)?token|sig";
@@ -96,7 +100,7 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
     /// U+0000 cannot be stored, and one such text would make the statement for all others fail. Control characters and those that change the direction of the text can
     /// make a line look like another.
     /// </summary>
-    private static string Clean(string text)
+    public static string Clean(string text)
     {
         var first = FindUnwanted(text, 0);
         if (first < 0) return text;
@@ -128,6 +132,7 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
         }
 
         text = Blocks.Replace(text, Removed);
+        text = UserInfo.Replace(text, "${scheme}" + Removed + "@");
         text = Tokens.Replace(text, Removed);
         text = Named.Replace(text, "${name}${sign}" + Removed);
         if (text.Length > longest) text = text[..(longest - 1)] + "…";

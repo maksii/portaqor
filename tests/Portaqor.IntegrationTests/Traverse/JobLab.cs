@@ -474,7 +474,7 @@ internal sealed class FakeAccess : IAccessControl
 
     public Task<CheckedLink> CheckLinkAsync(CallState call, DataRules rules, CheckedRow row, string relationship, Guid otherId, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, CancellationToken cancellationToken) =>
+    public Task<IReadOnlyList<ScopeAnswer>> DecideScopesAsync(CallState call, IReadOnlyList<(ScopeDefinition Scope, ScopeKey Key)> scopes, TimeSpan maxAge, string?[]? reasons, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<ScopeAnswer>>([.. scopes.Select(_ => ScopeAnswer.Allowed)]);
 
     public void AccessChanged(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names) { }
@@ -539,6 +539,8 @@ internal sealed class LabJournal(ConcurrentQueue<(string Work, string? Outcome, 
     public void Completed(CallState call, int? status, string? code, Exception? error) => entries.Enqueue((call.Name, code, error));
 
     public void Refused(SiteRuntime? site, string reference, RefusalReason reason, string? detail, System.Net.IPAddress? address, string? caller = null) => throw new NotSupportedException();
+
+    public void StreamLost(CallState call, ErrorCode code, RowReference? record, string reason) => throw new NotSupportedException();
 }
 
 internal sealed class NoLogSwitches : ILogSwitches

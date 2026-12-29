@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Portaqor.IntegrationTests.Echo;
 using Portaqor.IntegrationTests.PageCalls;
 using Portaqor.TestKit;
@@ -65,6 +66,27 @@ public sealed class RuleTimeoutTests(PostgresFixture postgres)
 
         rule.Gives(AccessAnswer.Deny("closed"));
         await stream.UntilAsync("end");
+
+        // Whoever asks "why did it disappear?" gets an answer: once that nobody could tell for a while, and once why it ended.
+        await using var source = NpgsqlDataSource.Create(product.Database);
+        await Eventually.PassesAsync(async () =>
+        {
+            var found = new List<(string Code, short Status, string Operation, string Reason)>();
+            await using var command = source.CreateCommand("SELECT code, status, operation, reason, contact_id, reference FROM portaqor.request_problem ORDER BY status");
+            await using var reader = await command.ExecuteReaderAsync(Token);
+            while (await reader.ReadAsync(Token))
+            {
+                Assert.Equal(Ada, reader.GetGuid(4));
+                Assert.Matches("^[0-9A-Z]{4}-[0-9A-Z]{4}$", reader.GetString(5));
+                found.Add((reader.GetString(0), reader.GetInt16(1), reader.GetString(2), reader.GetString(3)));
+            }
+
+            Assert.Contains(found, problem => problem is { Code: "denied", Status: 403 } && problem.Reason.StartsWith("The scope 'order' ended on an open page: ", StringComparison.Ordinal)
+                && problem.Reason.Contains("closed", StringComparison.Ordinal));
+            Assert.Contains(found, problem => problem is { Code: "unavailable", Status: 503 } && problem.Reason.StartsWith("The scope 'order' is on hold on an open page: ", StringComparison.Ordinal));
+            // Twenty times faster, so several minutes can have passed. Each has one at most.
+            Assert.InRange(found.Count, 2, 6);
+        });
     }
 
     private Task<Product> StartAsync(Evaluator rule, TimeProvider time, string limit) => Product.StartAsync(

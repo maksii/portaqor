@@ -35,4 +35,7 @@ internal interface IDeliveryControl
     /// <summary>Ends the pause of a receiver that failed too often. A receiver that is not paused is a conflict.</summary>
     /// <remarks><c>by</c>: <c>staff:{object ID}</c>.</remarks>
     void Resume(UnitOfWork work, Configuration.SiteRuntime site, string endpoint, string by);
+
+    /// <summary>Holds the messages of a receiver, for example while it is repaired. A receiver that is paused already is a conflict.</summary>
+    void Pause(UnitOfWork work, Configuration.SiteRuntime site, string endpoint, string by);
 }

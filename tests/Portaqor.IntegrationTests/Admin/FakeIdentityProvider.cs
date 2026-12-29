@@ -95,6 +95,24 @@ internal sealed class FakeIdentityProvider : IAsyncDisposable
         return provider;
     }
 
+    /// <summary>An access token for the data of the staff page, as another tool of the organization gets one.</summary>
+    /// <param name="person">Whose it is.</param>
+    /// <param name="audience">The application ID of the data.</param>
+    /// <param name="change">Changes the claims before they are signed.</param>
+    public string AccessToken(Person person, string audience, Action<Dictionary<string, object>>? change = null)
+    {
+        var claims = new Dictionary<string, object>
+        {
+            ["sub"] = $"pairwise-{person.ObjectId:N}", ["oid"] = person.ObjectId.ToString("D"), ["tid"] = TenantId.ToString("D"), ["iss"] = Authority, ["aud"] = audience,
+            ["azp"] = "99999999-2222-4333-8444-555555555555", ["scp"] = "Data.Read", ["ver"] = "2.0",
+        };
+        change?.Invoke(claims);
+        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Claims = claims, SigningCredentials = new SigningCredentials(new RsaSecurityKey(WrongKey ?? _key) { KeyId = "k1" }, SecurityAlgorithms.RsaSha256),
+        });
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _app.DisposeAsync();

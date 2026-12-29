@@ -50,7 +50,7 @@ internal sealed class CallScopes(CallState call, Registrations registrations, IA
         await call.Gate.PassAsync(cancellationToken);
         if (call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule) return;
         if (call.Row is { } row && row.Table == scope.Data.Table && row.Id.ToString("D") == key.Value && HasPassed(scope)) return;
-        switch ((await access.DecideScopesAsync(call, [(scope, key)], maxAge, cancellationToken))[0])
+        switch ((await access.DecideScopesAsync(call, [(scope, key)], maxAge, null, cancellationToken))[0])
         {
             case ScopeAnswer.Allowed:
                 return;

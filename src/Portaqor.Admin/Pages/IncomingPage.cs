@@ -10,9 +10,7 @@ internal sealed class IncomingPage(AdminQueries queries, SiteRegistry sites, Reg
 
     public override async Task<PageContent?> ShowAsync(PageRequest request, CancellationToken cancellationToken)
     {
-        var list = new ListRequest(request, "/admin/incoming", "caller", "event").Sites(sites, withSite: false)
-            .Kind("From", registrations.Callers.Keys.Order(StringComparer.Ordinal), inWords: false)
-            .Name("Event", registrations.Callers.Values.SelectMany(caller => caller.Events.Keys).Distinct().Order(StringComparer.Ordinal)).Contact();
+        var list = List(request, "/admin/incoming");
         var events = list.IsWrong ? new ListPage([], false) : await queries.IncomingAsync(list.Filter, cancellationToken);
         return new PageContent("Incoming events", list.Results(() => Html.Of(
             $"""
@@ -28,4 +26,8 @@ internal sealed class IncomingPage(AdminQueries queries, SiteRegistry sites, Reg
             {list.Pages(events, "job_id")}
             """)));
     }
+
+    internal ListRequest List(PageRequest request, string path) => new ListRequest(request, path, "caller", "event").Sites(sites, withSite: false)
+        .Kind("From", registrations.Callers.Keys.Order(StringComparer.Ordinal), inWords: false)
+        .Name("Event", registrations.Callers.Values.SelectMany(caller => caller.Events.Keys).Distinct().Order(StringComparer.Ordinal)).State("Job state", JobsPage.States).Contact().Reference();
 }

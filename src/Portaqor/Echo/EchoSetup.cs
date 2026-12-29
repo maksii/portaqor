@@ -13,6 +13,7 @@ internal static class EchoSetup
         services.AddSingleton<ILiveFactory, LiveFactory>();
         services.AddSingleton<EventStore>();
         services.AddSingleton<LiveStreams>();
+        services.AddSingleton<IInstanceActivity, LiveActivity>();
         services.AddSingleton<TopicQuestions>();
         services.AddSingleton<IEndpointModule, EventsEndpoint>();
         services.AddSingleton<IEndpointModule, NotificationsEndpoint>();

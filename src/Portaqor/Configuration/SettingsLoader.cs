@@ -436,6 +436,10 @@ internal static partial class SettingsLoader
             TelemetryUrl = section.Text("TelemetryUrl"),
             AdminRoleId = section.Id("AdminRoleId", AdminSettings.AdminRole),
             ViewerRoleId = section.Id("ViewerRoleId", AdminSettings.ViewerRole),
+            IdleTimeout = section.Duration("IdleTimeout", TimeSpan.FromHours(1), TimeSpan.FromMinutes(5), TimeSpan.FromHours(8)),
+            RequireReason = section.Flag("RequireReason"),
+            RecordLinks = RecordLinks(section),
+            DataAudience = section.Text("DataAudience"),
         };
         if (settings.AdminRoleId == settings.ViewerRoleId) section.Problem("AdminRoleId", "must not be the same role as ViewerRoleId.");
         if (tenant.Length > 0 && (!Guid.TryParseExact(tenant, "D", out var id) || id == Guid.Empty)) section.Problem("TenantId", "must be the GUID of one tenant.");
@@ -446,6 +450,25 @@ internal static partial class SettingsLoader
             section.Problem("TelemetryUrl", "must be an http or https address without user information.");
         section.Finish();
         return settings;
+    }
+
+    private static Dictionary<string, string> RecordLinks(SettingsReader admin)
+    {
+        var links = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!admin.Has("RecordLinks")) return links;
+        var section = admin.Section("RecordLinks");
+        foreach (var (table, address) in section.Values())
+        {
+            if (!Names.IsColumn(table)) section.Problem(table, $"must be the logical name of a table: {Names.ColumnForm}.");
+            // The ID may stand in the path or in the query, and never decide which host opens.
+            else if (!address.Contains("{id}", StringComparison.Ordinal) || !Uri.TryCreate(address.Replace("{id}", Guid.Empty.ToString("D"), StringComparison.Ordinal).Replace("{environment}", "name", StringComparison.Ordinal), UriKind.Absolute, out var link)
+                || link.Scheme is not ("https" or "http") || link.UserInfo.Length > 0 || link.Authority.Contains(Guid.Empty.ToString("D"), StringComparison.Ordinal))
+                section.Problem(table, "must be an http or https address with {id} after the host and without user information.");
+            else links[table] = address;
+        }
+
+        section.Finish();
+        return links;
     }
 
     private static TimeSpan Decisions(SettingsReader section)

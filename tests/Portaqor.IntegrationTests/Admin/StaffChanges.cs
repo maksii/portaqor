@@ -14,14 +14,19 @@ internal static class StaffChanges
 
     public static IReadOnlyList<(string Address, object? Body, string Name)> All { get; } =
     [
+        ($"/admin/api/jobs/{StoredWorld.Queued}/release", new { revision = 1 }, "job.release"),
         ($"/admin/api/jobs/{StoredWorld.Queued}/cancel", CancelQueued, "job.cancel"),
         ($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 }, "job.retry"),
         ($"/admin/api/jobs/{StoredWorld.Succeeded}/resubmit", new { revision = 1 }, "job.resubmit"),
         ("/admin/api/schedules/nightly/run", null, "schedule.run"),
         ($"/admin/api/deliveries/{StoredWorld.Delivery}/send", new { }, "webhook.send_again"),
         ("/admin/api/endpoints/customers/erp/resume", new { environment = "main" }, "webhook.resume"),
+        ("/admin/api/endpoints/customers/crm/pause", new { environment = "main" }, "webhook.pause"),
         ("/admin/api/logging", new { kind = "contact", value = StoredWorld.Contact.ToString("D"), hours = "4" }, "log.detail"),
+        ($"/admin/api/staff/{StoredWorld.Colleague}/end", new { reason = "Left the team, INC-7" }, "session.end"),
         ($"/admin/api/logging/{StoredWorld.Id(50)}/end", new { }, "log.end"),
+        ("/admin/api/audit/export?format=csv", new { }, "audit.export"),
+        ("/admin/api/problems/export?format=json", new { }, "problem.export"),
     ];
 
     /// <summary>An administrator does each of them once.</summary>
@@ -37,10 +42,10 @@ internal static class StaffChanges
         }
     }
 
-    /// <summary>The same again is too late for all of them. Only the log can be switched on twice.</summary>
+    /// <summary>The same again is too late for all of them. Only the log can be switched on twice, and a list exported again.</summary>
     public static async Task ConflictAsync(NpgsqlDataSource source, StaffBrowser browser, Guid person)
     {
-        foreach (var (address, body, name) in All.Where(change => change.Name != "log.detail"))
+        foreach (var (address, body, name) in All.Where(change => change.Name is not ("log.detail" or "audit.export" or "problem.export")))
         {
             var before = await source.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry");
             var (status, message) = await browser.PostAsync(address, body);
@@ -72,7 +77,7 @@ internal static class StaffChanges
     public static async Task<string> StateAsync(NpgsqlDataSource source) => (await source.ScalarAsync<string>(
         """
         SELECT concat_ws('|',
-          (SELECT string_agg(j.id || j.state || j.failures || coalesce(j.cancel_requested_by, ''), ',' ORDER BY j.id) FROM portaqor.job j),
+          (SELECT string_agg(j.id || j.state || j.failures || coalesce(j.cancel_requested_by, '') || j.released, ',' ORDER BY j.id) FROM portaqor.job j),
           (SELECT string_agg(d.id || d.job_id::text, ',' ORDER BY d.id) FROM portaqor.webhook_delivery d),
           (SELECT string_agg(e.name || (e.paused_at IS NULL)::text, ',') FROM portaqor.webhook_endpoint e),
           (SELECT string_agg(s.id::text, ',' ORDER BY s.id) FROM portaqor.log_switch s),
@@ -85,6 +90,6 @@ internal static class StaffChanges
         var known = All.Select(change => change.Address).Append("/admin/api/sign-out").ToList();
         var changing = StaffPageTests.Endpoints(services).Where(endpoint => endpoint.Metadata.GetMetadata<HttpMethodMetadata>() is not { HttpMethods: ["GET"] }).ToList();
         Assert.Equal(known.Count, changing.Count);
-        Assert.All(changing, endpoint => Assert.Single(known, address => new TemplateMatcher(TemplateParser.Parse(endpoint.RoutePattern.RawText!.TrimStart('/')), []).TryMatch(address, [])));
+        Assert.All(changing, endpoint => Assert.Single(known, address => new TemplateMatcher(TemplateParser.Parse(endpoint.RoutePattern.RawText!.TrimStart('/')), []).TryMatch(address.Split('?')[0], [])));
     }
 }

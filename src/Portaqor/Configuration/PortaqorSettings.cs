@@ -335,4 +335,16 @@ internal sealed record AdminSettings
 
     /// <summary>Link to the telemetry system. <c>{trace}</c> and <c>{reference}</c> are replaced.</summary>
     public required string? TelemetryUrl { get; init; }
+
+    /// <summary>A session ends so long after the last action of its person. It never lasts longer than eight hours.</summary>
+    public required TimeSpan IdleTimeout { get; init; }
+
+    /// <summary>Every change needs a reason, such as a ticket number.</summary>
+    public required bool RequireReason { get; init; }
+
+    /// <summary>Address in another system for rows of a table, by logical name. <c>{id}</c> and <c>{environment}</c> are replaced.</summary>
+    public required IReadOnlyDictionary<string, string> RecordLinks { get; init; }
+
+    /// <summary>Audience of the tokens that open the read-only data below <c>/admin/data</c>. Null: there is no such address.</summary>
+    public required string? DataAudience { get; init; }
 }

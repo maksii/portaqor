@@ -272,7 +272,7 @@ public sealed class AdviceTests(PostgresFixture postgres)
         var contact = world.Contact(null, null, role);
         var scope = world.Get<Registrations>().Scopes["room"];
         var call = world.Call(null, contact, null, kind: CallKind.Stream);
-        async Task<ScopeAnswer> CheckAsync() => Assert.Single(await world.Access.DecideScopesAsync(call, [(scope, new ScopeKey("north"))], TimeSpan.Zero, AccessWorld.Token));
+        async Task<ScopeAnswer> CheckAsync() => Assert.Single(await world.Access.DecideScopesAsync(call, [(scope, new ScopeKey("north"))], TimeSpan.Zero, null, AccessWorld.Token));
         Assert.Equal(ScopeAnswer.Allowed, await CheckAsync());
         Assert.Equal("north", evaluator.Asked[^1].ScopeKey);
         Assert.Equal(AdviceOutcome.Allowed, evaluator.Asked[^1].Advice!.Outcome);

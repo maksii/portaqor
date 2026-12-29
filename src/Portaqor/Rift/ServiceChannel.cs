@@ -22,6 +22,7 @@ internal sealed partial class ServiceChannel : IDisposable
     {
         _time = time;
         Name = definition.Name;
+        Health = new ServiceHealth(time);
         SignIn = definition.SignIn;
         Settings = definition.Settings;
         Target = new ServiceTarget(Name, Settings.Url);
@@ -64,6 +65,8 @@ internal sealed partial class ServiceChannel : IDisposable
     }
 
     public string Name { get; }
+
+    public ServiceHealth Health { get; }
 
     public ServiceSignIn SignIn { get; }
 

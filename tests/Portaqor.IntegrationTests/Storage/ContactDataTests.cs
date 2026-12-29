@@ -327,6 +327,8 @@ public sealed class ContactDataTests(PostgresFixture postgres)
 
         public void Retry(UnitOfWork work, Guid jobId, string by) => throw new NotSupportedException();
 
+        public void Release(UnitOfWork work, Guid jobId, string by) => throw new NotSupportedException();
+
         public Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null) => throw new NotSupportedException();

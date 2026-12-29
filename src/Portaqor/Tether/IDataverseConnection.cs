@@ -153,10 +153,14 @@ internal interface IApplicationConnection
     /// </summary>
     /// <remarks>
     /// Exactly <c>GET RetrieveAadUserRoles(DirectoryObjectId={objectId:D})?$select=roleid,_parentrootroleid_value</c> as
-    /// <see cref="DataversePurpose.Pages"/>, with every page read.
+    /// <see cref="DataversePurpose.Pages"/>, with every page read. It has places of its own in the budget, so it never waits behind other work.
     /// </remarks>
     /// <returns>For each role <c>_parentrootroleid_value</c>, or <c>roleid</c> when that is empty, each ID once.</returns>
     Task<IReadOnlyList<Guid>> FindRootRolesAsync(EnvironmentRuntime environment, Guid objectId, CancellationToken cancellationToken);
+
+    /// <summary>Whether a person has an enabled user, for the staff page. Never cached, and with its own places as <see cref="FindRootRolesAsync"/>.</summary>
+    /// <remarks>The user is found with a filter, because an address with the key would create a missing one.</remarks>
+    Task<bool> HasEnabledUserAsync(EnvironmentRuntime environment, Guid objectId, CancellationToken cancellationToken);
 
     /// <summary>The privileges of one security role with their depth. A role that does not exist has none.</summary>
     /// <remarks>Exactly <c>GET RetrieveRolePrivilegesRole(RoleId={roleId:D})</c>. An entry in another form fails the whole answer.</remarks>

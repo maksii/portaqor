@@ -117,6 +117,10 @@ internal sealed class SettingsReader(IConfiguration root, string path, SettingsF
         return [.. entries.Select(entry => (entry.Key, new SettingsReader(root, entry.Path, findings)))];
     }
 
+    /// <summary>Every key of this section with its text, for a section whose keys are names from elsewhere. An entry without a text is a problem.</summary>
+    public IReadOnlyList<(string Key, string Text)> Values() =>
+        [.. from child in _section.GetChildren().ToList() let text = Text(child.Key, required: true) where text is not null select (child.Key, text)];
+
     /// <summary>The entries of a list.</summary>
     public IReadOnlyList<SettingsReader> Items(string key) =>
         [.. Use(key).GetChildren().Select(entry => new SettingsReader(root, entry.Path, findings))];

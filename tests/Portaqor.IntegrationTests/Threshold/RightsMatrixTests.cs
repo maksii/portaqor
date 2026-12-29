@@ -211,7 +211,7 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
 
         var scope = _world.Get<Registrations>().Scopes[kind.ToLowerInvariant()];
         async Task<ScopeAnswer> Topic(Guid? contact) => (await _world.Access.DecideScopesAsync(
-            _world.Call(null, contact, null, site, CallKind.Stream), [(scope, new ScopeKey(mine.ToString("D")))], TimeSpan.Zero, AccessWorld.Token))[0];
+            _world.Call(null, contact, null, site, CallKind.Stream), [(scope, new ScopeKey(mine.ToString("D")))], TimeSpan.Zero, null, AccessWorld.Token))[0];
         Expect("topic", true, await Topic(_ada) is ScopeAnswer.Allowed);
         Expect("topic of a stranger", false, await Topic(stranger) is ScopeAnswer.Allowed);
 

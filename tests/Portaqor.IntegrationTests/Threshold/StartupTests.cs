@@ -238,8 +238,12 @@ public sealed class StartupTests
         site.Permission("circle 2", "smp_case", Scope.Parent, Rights.Read, [role], "smp_case_parent", first, id: second);
         site.Permission("custom", "smp_case", Scope.Custom, Rights.Read, [role], fetchXml: "<fetch><entity name=\"smp_case\"/></fetch>");
         site.PermissionWithContent("broken", "{");
+        // No registration asks about regions, so nobody has to repair this one.
+        site.Permission("elsewhere", "smp_region", Scope.Custom, Rights.Read, [role], fetchXml: "<fetch><entity name=\"smp_region\"/></fetch>");
         Assert.Empty((await world.CheckAsync()).Errors);
         var notices = world.Get<Notices>().Current;
+        Assert.DoesNotContain(notices, notice => notice.Text.Contains("'elsewhere'", StringComparison.Ordinal));
+        Assert.Contains("'elsewhere'", Assert.Single(world.Get<Notices>().Unused).Text, StringComparison.Ordinal);
         foreach (var text in new[] { "'circle 1'", "'circle 2'", "form a circle", "'custom'", "'broken'" }) Assert.Contains(notices, notice => notice.Source == "permissions/customers" && notice.Text.Contains(text, StringComparison.Ordinal));
         Assert.Contains(notices, notice => notice.Source == "roles/customers" && notice.Text.Contains("'Mangaer'", StringComparison.Ordinal));
         Assert.DoesNotContain(notices, notice => notice.Source == "roles/customers" && notice.Text.Contains("'Agent'", StringComparison.Ordinal));

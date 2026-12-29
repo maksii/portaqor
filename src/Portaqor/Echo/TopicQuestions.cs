@@ -8,8 +8,8 @@ using Portaqor.Traverse;
 
 namespace Portaqor.Echo;
 
-/// <summary>The answer about one topic, with its address when it is allowed.</summary>
-internal readonly record struct TopicAnswer(ScopeAnswer Answer, string? Address, string? Broadcast = null, string? Audience = null, string[]? Roles = null)
+/// <summary>The answer about one topic, with its address when it is allowed. The reason of another answer is only for staff.</summary>
+internal readonly record struct TopicAnswer(ScopeAnswer Answer, string? Address, string? Broadcast = null, string? Audience = null, string[]? Roles = null, string? Reason = null)
 {
     // A broadcast, or the presence of a shared scope, follows exactly the same grant, hold, replay and revocation as the underlying permission.
     public string[] Addresses => (Broadcast, Audience) switch
@@ -54,8 +54,9 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
     /// <param name="questions">Without repetitions.</param>
     /// <param name="limit">For all of them together.</param>
     /// <param name="cancellationToken">Nobody needs the answer any more.</param>
+    /// <param name="withReasons">Also say why a scope is refused.</param>
     public async Task<IReadOnlyDictionary<Question, TopicAnswer>> AskAsync(
-        CallState call, IReadOnlyCollection<Question> questions, TimeSpan limit, CancellationToken cancellationToken)
+        CallState call, IReadOnlyCollection<Question> questions, TimeSpan limit, CancellationToken cancellationToken, bool withReasons = false)
     {
         using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         end.CancelAfter(limit);
@@ -64,7 +65,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
         List<Question> contact = [.. questions.Where(question => question == Question.AboutContact)];
         var answers = await Task.WhenAll(
             AskAsync(jobIds, token => AskJobsAsync(call, jobIds, token), end.Token),
-            AskAsync(scopes, token => AskScopesAsync(call, scopes, token), end.Token),
+            AskAsync(scopes, token => AskScopesAsync(call, scopes, withReasons, token), end.Token),
             AskAsync(contact, token => AskContactAsync(call, token), end.Token));
         cancellationToken.ThrowIfCancellationRequested();
         return answers.SelectMany(part => part).ToDictionary();
@@ -82,7 +83,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
         catch (Exception exception)
         {
             if (exception is not (OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })) EchoLog.CheckFailed(logger, redactor.Describe(exception));
-            return questions.Select(question => KeyValuePair.Create(question, new TopicAnswer(ScopeAnswer.Unknown, null)));
+            return questions.Select(question => KeyValuePair.Create(question, new TopicAnswer(ScopeAnswer.Unknown, null, Reason: exception is PortaqorException ? exception.Message : "The rules did not answer in time.")));
         }
     }
 
@@ -91,13 +92,16 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
         var answers = await jobs.DecideManyAsync(call, [.. questions.Select(question => question.Job)], MaxAge, cancellationToken);
         return questions.Zip(answers, (question, answer) => answer is (ScopeAnswer.Allowed, { } site)
             ? new TopicAnswer(ScopeAnswer.Allowed, Topics.Job(site, question.Job), call.IsPublic && _broadcasts ? Topics.Broadcast(call.Site) : null)
-            : new TopicAnswer(answer.Answer is ScopeAnswer.Unknown ? ScopeAnswer.Unknown : ScopeAnswer.Refused, null));
+            : answer.Answer is ScopeAnswer.Unknown ? new TopicAnswer(ScopeAnswer.Unknown, null, Reason: "It cannot be checked now who may watch the job.")
+            : new TopicAnswer(ScopeAnswer.Refused, null, Reason: "The job is gone, or its rule does not let this caller watch it."));
     }
 
-    private async Task<IEnumerable<TopicAnswer>> AskScopesAsync(CallState call, List<Question> questions, CancellationToken cancellationToken)
+    private async Task<IEnumerable<TopicAnswer>> AskScopesAsync(CallState call, List<Question> questions, bool withReasons, CancellationToken cancellationToken)
     {
-        var answers = await access.DecideScopesAsync(call, [.. questions.Select(question => (question.Scope!, question.Key))], MaxAge, cancellationToken);
-        return questions.Zip(answers, (question, answer) => new TopicAnswer(answer, AddressOf(call.Site, question), PresenceOf(call.Site, question)));
+        // Only the repeated check of an open stream tells staff why. A page can ask for any scope when it opens one.
+        var reasons = withReasons ? new string?[questions.Count] : null;
+        var answers = await access.DecideScopesAsync(call, [.. questions.Select(question => (question.Scope!, question.Key))], MaxAge, reasons, cancellationToken);
+        return questions.Select((question, index) => new TopicAnswer(answers[index], AddressOf(call.Site, question), PresenceOf(call.Site, question), Reason: reasons?[index]));
     }
 
     private async Task<IEnumerable<TopicAnswer>> AskContactAsync(CallState call, CancellationToken cancellationToken)
@@ -105,7 +109,7 @@ internal sealed class TopicQuestions(IJobAccess jobs, IAccessControl access, Reg
         var decision = await access.DecideAsync(new AccessRequest { Call = call, Rules = SignedIn, MaxAge = MaxAge }, cancellationToken);
         return [new TopicAnswer(decision.IsAllowed ? ScopeAnswer.Allowed : ScopeAnswer.Refused, Topics.Contact(call.Site, call.Originator.ContactId!.Value),
             _broadcasts ? Topics.Broadcast(call.Site) : null, _audiences ? Topics.Audience(call.Site) : null,
-            decision.IsAllowed && (_audiences || _audienceScopes.Count > 0) ? [.. decision.Authorization.Roles] : null)];
+            decision.IsAllowed && (_audiences || _audienceScopes.Count > 0) ? [.. decision.Authorization.Roles] : null, decision.Reason)];
     }
 
     private static string? PresenceOf(SiteRuntime site, Question question) =>

@@ -114,10 +114,23 @@ internal sealed class ApplicationConnection(DataverseClient client, DataverseRea
         EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, string? marker, CancellationToken cancellationToken) =>
         changes.ReadAsync(environment, table, columns, marker, cancellationToken);
 
+    public async Task<bool> HasEnabledUserAsync(EnvironmentRuntime environment, Guid objectId, CancellationToken cancellationToken)
+    {
+        // Written out: a query of the catalog would first read the metadata of the table, behind everything that a start reads.
+        var query = $"""
+            <fetch count="1"><entity name="systemuser"><attribute name="systemuserid"/><filter><condition attribute="azureactivedirectoryobjectid" operator="eq" value="{objectId:D}"/><condition attribute="isdisabled" operator="eq" value="0"/></filter></entity></fetch>
+            """;
+        using var answer = await client.SendAsync(
+            DataverseSender.ForStaff(environment), DataverseRequest.Get($"systemusers?fetchXml={Uri.EscapeDataString(query)}", "systemuser"), cancellationToken);
+        return answer.Json is { ValueKind: JsonValueKind.Object } json && json.TryGetProperty("value"u8, out var rows) && rows.ValueKind is JsonValueKind.Array
+            ? rows.GetArrayLength() > 0
+            : throw new PortaqorException(ErrorCode.Failed, "Dataverse sent the user of a person in another form than expected.");
+    }
+
     public async Task<IReadOnlyList<Guid>> FindRootRolesAsync(EnvironmentRuntime environment, Guid objectId, CancellationToken cancellationToken)
     {
         const string message = "RetrieveAadUserRoles";
-        var sender = DataverseSender.For(environment, DataversePurpose.Pages);
+        var sender = DataverseSender.ForStaff(environment);
         var roles = new HashSet<Guid>();
         var address = $"{message}(DirectoryObjectId={objectId:D})?$select=roleid,_parentrootroleid_value";
         while (true)

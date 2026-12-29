@@ -24,6 +24,21 @@ internal static class Parts
         and restart all instances to resume automatic schedules.</p>
         """);
 
+    /// <summary>What a person must know before and after queueing something while the service is paused.</summary>
+    public const string HeldText = "The service is paused, so it is held until an administrator releases it.";
+
+    /// <summary>A queued job that no worker takes. A released one can run although the service is paused.</summary>
+    public static bool IsHeld(AdminRow job, bool paused) => paused && job.Text("state") == "queued" && !job.Is("released");
+
+    /// <summary>When a queued job can run.</summary>
+    public static Html Eligible(AdminRow job, string time, bool paused) => IsHeld(job, paused)
+        ? Html.Of($"""<span class="state warn">Held (paused)</span>""")
+        : Html.Of($"""{Html.If(paused && job.Text("state") == "queued", () => Html.Of($"""<span class="state good">Released</span> """))}{Time(job.Time(time))}""");
+
+    /// <summary>Says that a table does not show everything. The rows know how many there are in the column <c>total</c>.</summary>
+    public static Html Cut(IReadOnlyList<AdminRow> rows, string things, string which = "newest") => rows is not [var row, ..] || row.Number("total") <= rows.Count
+        ? default : Html.Of($"""<p class="note warn">Showing the {which} {rows.Count} of {row.Number("total")!.Value} {things}.</p>""");
+
     /// <summary>A table with headings that a screen reader knows, or a sentence when there are no rows. The first column names the row.</summary>
     public static Html Table(string caption, IReadOnlyList<AdminRow> rows, string empty, params Column[] columns) => rows.Count == 0
         ? Html.Of($"""<p class="empty">{empty}</p>""")
@@ -96,18 +111,37 @@ internal static class Parts
         {
             "contact" => row.Id("contact_id") is { } contact ? Html.Of($"Contact {Contact(contact, list)}") : Html.Of($"Contact erased"),
             "visitor" => Html.Of($"Visitor"),
-            "staff" => Html.Of($"""Staff <span class="code id" title="{name}">{name}</span>"""),
+            "staff" => Html.Of($"Staff {Staff(name)}"),
             "schedule" => Html.Of($"Schedule {name}"),
             "system" => Html.Of($"System {name}"),
             var other => Html.Of($"{other} {name}"),
         };
     }
 
+    /// <summary>The object ID of a staff member, with everything that this person did. The command line has no ID.</summary>
+    public static Html Staff(string? name) => Guid.TryParse(name, out var id)
+        ? Html.Of($"""<a class="code id" title="{id}" href="{Link("/admin/audit", ("staff", id.ToString("D")))}">{id}</a>""") : Text(name);
+
+    /// <summary>What a column such as <c>cancel_requested_by</c> holds: <c>staff:{ID}</c>, <c>contact</c> or another word.</summary>
+    public static Html By(string? by) => by is not null && by.StartsWith("staff:", StringComparison.Ordinal) ? Html.Of($"Staff {Staff(by["staff:".Length..])}")
+        : string.IsNullOrEmpty(by) ? None : Html.Of($"{(by == "command" ? "Command line" : Words(by))}");
+
     public static Html Contact(Guid? contact, string list) => contact is not { } id ? None : Html.Of(
         $"""<a class="code id" title="{id}" href="{Link(list, ("contact", id.ToString("D")))}">{id}</a>""");
 
-    public static Html Record(AdminRow row) => row.Text("record_table") is not { } table ? None : Html.Of(
-        $"""{table}{Html.If(row.Id("record_id") is not null, () => Html.Of($""" <span class="code id" title="{row.Id("record_id")!.Value}">{row.Id("record_id")!.Value}</span>"""))}""");
+    /// <summary>The row that something is about. Its ID leads to the same list for this row, and a template of the settings to the row itself.</summary>
+    public static Html Record(AdminRow row, string list, AdminSettings admin)
+    {
+        if (row.Text("record_table") is not { } table) return None;
+        if (row.Id("record_id") is not { } id) return Text(table);
+        return Html.Of($"""{table} <a class="code id" title="{id}" href="{Link(list, ("record", id.ToString("D")))}">{id}</a>{OpenRecord(admin, table, id, row.Text("environment"))}""");
+    }
+
+    public static Html OpenRecord(AdminSettings admin, string table, Guid id, string? environment) => Html.If(admin.RecordLinks.ContainsKey(table), () => Html.Of(
+        $""" <a href="{RecordAddress(admin, table, id, environment)}" rel="noreferrer" aria-label="Open {table} {id} in its application">Open</a>"""));
+
+    public static string? RecordAddress(AdminSettings admin, string table, Guid id, string? environment) => admin.RecordLinks.TryGetValue(table, out var address)
+        ? address.Replace("{id}", id.ToString("D"), StringComparison.Ordinal).Replace("{environment}", Uri.EscapeDataString(environment ?? ""), StringComparison.Ordinal) : null;
 
     /// <summary>Only omit the environment when it is the sole configured one. Older rows may belong to a former environment.</summary>
     public static Html Site(AdminRow row, SiteRegistry sites) => sites.Environments.Count == 1 && row.Text("environment") == sites.Environments[0].Name && row.Text("site") is { } only
@@ -122,6 +156,15 @@ internal static class Parts
     public static Html Button(string text, string address, string question, string confirmation, string style = "", string? label = null,
         AdminRow? job = null, string? schedule = null, string? environment = null) => Html.Of(
         $"""<button type="button" disabled class="{style}" data-confirm="{confirmation}" data-post="{address}"{JobSnapshot(job)}{Html.If(schedule is not null, () => Html.Of($""" data-schedule="{schedule}" """))}{Html.If(environment is not null, () => Html.Of($""" data-environment="{environment}" """))} data-question="{question}" aria-label="{label ?? text}">{text}</button>""");
+
+    /// <summary>Only for administrators, because the file leaves the page and its rules.</summary>
+    public static Html Export(PageRequest request, ListRequest list, string name) => Html.If(request.CanChange && !list.IsWrong, () => Html.Of(
+        $"""
+        <div class="buttons export">{Html.Join(["CSV", "JSON"], format => Button(
+            $"Export {format}", $"/admin/api/{name}/export{list.Query(("format", format.ToLowerInvariant()))}",
+            "Export the rows that match the filters, at most the newest 10,000? The file can hold personal data. Store and delete it by the rules of your organization. The export is recorded in the audit.",
+            $"Export {format}"))}</div>
+        """));
 
     // Numeric attributes use plain digits, even when a revision or attempt reaches the thousands.
     private static Html JobSnapshot(AdminRow? job) => job is null ? default : Html.Of(
@@ -182,16 +225,20 @@ internal static class Parts
 
     private static Html Value(JsonElement value) => value.ValueKind switch
     {
-        JsonValueKind.Array => Html.Join(value.EnumerateArray(), item => Html.Of($"<div>{item.ToString()}</div>")),
+        JsonValueKind.Array => Html.Join(value.EnumerateArray(), item => Html.Of($"<div>{Lines(item.ToString())}</div>")),
         JsonValueKind.Null => None,
-        _ => Html.Of($"{value.ToString()}"),
+        _ => Lines(value.ToString()),
     };
 
-    private static string Tone(string state) => state switch
+    /// <summary>The first line says what happened. The rest, such as the stack of an exception, opens below it.</summary>
+    private static Html Lines(string text) => text.TrimEnd().Split('\n', 2) is not [var first, var rest] ? Html.Of($"{text}")
+        : Html.Of($"""{first.TrimEnd()}<details><summary>Full text</summary><pre tabindex="0">{first.TrimEnd()}{"\n"}{rest}</pre></details>""");
+
+    internal static string Tone(string state) => state switch
     {
         "succeeded" or "clean" or "available" or "started" => "good",
         "failed" or "denied" or "refused" or "worker_lost" or "attempt_failed" or "unavailable" or "outcome_unknown" => "bad",
-        "waiting" or "partly_succeeded" or "paused" or "pending" or "overlap" or "missed" => "warn",
+        "waiting" or "partly_succeeded" or "paused" or "pending" or "overlap" or "missed" or "held" => "warn",
         "running" or "queued" => "busy",
         _ => "quiet",
     };

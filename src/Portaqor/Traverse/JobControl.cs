@@ -63,6 +63,12 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         work.Ring(Hints.Event);
     }
 
+    public void Release(UnitOfWork work, Guid jobId, string by)
+    {
+        work.Add(WorkPhase.JobRow, JobSql.Release, [DbValue.Of(jobId), DbValue.Of(by)]);
+        work.Ring(Hints.Job);
+    }
+
     public Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken) =>
         resubmission.AddAsync(work, jobId, revision, by, cancellationToken);
 

@@ -45,7 +45,7 @@ public sealed class ScopeTests : IAsyncLifetime
     {
         var scopes = _world.Get<Registrations>().Scopes;
         return await _world.Access.DecideScopesAsync(
-            _world.Call(null, contact, null, site, CallKind.Stream), [.. keys.Select(key => (scopes[key.Scope], new ScopeKey(key.Key)))], TimeSpan.FromMinutes(1), AccessWorld.Token);
+            _world.Call(null, contact, null, site, CallKind.Stream), [.. keys.Select(key => (scopes[key.Scope], new ScopeKey(key.Key)))], TimeSpan.FromMinutes(1), null, AccessWorld.Token);
     }
 
     [Fact]

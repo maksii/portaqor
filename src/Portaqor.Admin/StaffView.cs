@@ -44,6 +44,7 @@ internal sealed class StaffView(PortaqorSettings settings)
         ("/admin/audit", "Audit", "M8 5H4v16h16V5h-4M8 3h8v4H8zM8 14l3 3 5-6"),
         ("/admin/logging", "Detailed logging", "M3 4h18v16H3zM7 9l3 3-3 3m6 0h4"),
         ("/admin/temporary", "Temporary data", "M3 6h7l2 2h9v11H3zM3 11h18"),
+        ("/admin/sessions", "Staff sessions", "M16 20v-1a6 6 0 0 0-12 0v1M14 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 11l2 2 3-4"),
     ];
 
     /// <param name="http">The request.</param>
@@ -73,7 +74,7 @@ internal sealed class StaffView(PortaqorSettings settings)
         <header class="top">
         <div class="identity">
         <a class="brand" href="/admin">Portaqor</a>
-        <div class="place"><span>{(settings.Environments.Count == 1 ? "Environment" : "Environments")}</span> <bdi>{string.Join(", ", settings.Environments.Select(environment => environment.Name))}</bdi></div>
+        {Html.If(staff is not null, () => Html.Of($"""<div class="place"><span>{(settings.Environments.Count == 1 ? "Environment" : "Environments")}</span> <bdi>{string.Join(", ", settings.Environments.Select(environment => environment.Name))}</bdi></div>"""))}
         </div>
         {(staff is null ? default : Navigation(staff, path?.TrimEnd('/') ?? ""))}
         </header>
@@ -91,6 +92,7 @@ internal sealed class StaffView(PortaqorSettings settings)
         <dialog id="confirm" aria-labelledby="confirm-title confirm-text">
         <h2 id="confirm-title">Confirm action</h2>
         <p id="confirm-text"></p>
+        {Reason(settings.Admin!)}
         <div class="buttons"><button type="button" value="no">Go back</button><button type="button" class="primary" value="yes">Confirm</button></div>
         </dialog>
         """))}
@@ -116,6 +118,14 @@ internal sealed class StaffView(PortaqorSettings settings)
 
     private static Html Links((string Path, string Name, string Icon)[] items, string path) => Html.Join(items, item => Html.Of(
         $"""<li><a href="{item.Path}"{Current(item.Path, path)}>{Icon(item.Icon)}{item.Name}</a></li>"""));
+
+    /// <summary>Goes with every change into the audit.</summary>
+    internal static Html Reason(AdminSettings admin, string id = "confirm-reason") => Html.Of(
+        $"""
+        <div class="field reason"><label for="{id}">{(admin.RequireReason ? "Reason or ticket number" : "Reason or ticket number (optional)")}</label>
+        <input id="{id}" name="reason" autocomplete="off" maxlength="200" aria-describedby="{id}-hint"{Html.If(admin.RequireReason, () => Html.Of($" required"))}>
+        <p class="hint" id="{id}-hint">Kept in the audit. Do not enter personal data.</p></div>
+        """);
 
     internal static Html Icon(string drawing) => Html.Of(
         $"""<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="{drawing}"/></svg>""");

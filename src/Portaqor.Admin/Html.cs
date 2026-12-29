@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Unicode;
+using Portaqor.Scry;
 
 namespace Portaqor.Admin;
 
@@ -47,7 +48,8 @@ internal readonly struct Html
 
         public void AppendFormatted(string? text)
         {
-            if (!string.IsNullOrEmpty(text)) _text.Append(Encoder.Encode(text));
+            // Whatever a job, a file name or another system wrote: it must not turn the text around it.
+            if (!string.IsNullOrEmpty(text)) _text.Append(Encoder.Encode(Redactor.Clean(text)));
         }
 
         public void AppendFormatted(long number) => _text.Append(number.ToString("N0", CultureInfo.InvariantCulture));

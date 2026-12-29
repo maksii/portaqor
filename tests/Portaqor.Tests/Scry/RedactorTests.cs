@@ -32,6 +32,10 @@ public sealed class RedactorTests
     [InlineData("access_token=abc", "access_token=[removed]")]
     [InlineData("a -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY----- b", "a [removed] b")]
     [InlineData("-----BEGIN RSA PRIVATE KEY-----\nMIIE that was cut", "[removed]")]
+    [InlineData("Cannot open postgres://svc:InventedPw@db.example.test/x now", "Cannot open postgres://[removed]@db.example.test/x now")]
+    [InlineData("https://token-only@api.example.test", "https://[removed]@api.example.test")]
+    [InlineData("amqps://u:p@ss#w?rd@mq.example.test:5671/vhost", "amqps://[removed]@mq.example.test:5671/vhost")]
+    [InlineData("{\"url\":\"redis:\\/\\/:InventedPw@cache.example.test\"}", "{\"url\":\"redis:\\/\\/[removed]@cache.example.test\"}")]
     public void What_looks_like_a_secret_is_removed(string text, string expected) => Assert.Equal(expected, Plain.Redact(text));
 
     [Theory]
