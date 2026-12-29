@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>One FetchXML query: reads the text strictly, then evaluates it against the rows a caller may see.</summary>
 internal sealed class FetchXml

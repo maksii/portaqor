@@ -1,7 +1,7 @@
 using Portaqor.TestKit;
 using Portaqor.Threshold;
 using static Portaqor.Threshold.RowPredicate;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 

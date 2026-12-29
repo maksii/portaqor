@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>Functions, and the messages that move files of notes in blocks.</summary>
 internal sealed partial class Engine

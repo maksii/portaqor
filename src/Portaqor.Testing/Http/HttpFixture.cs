@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>One request that a fake server got.</summary>
 public sealed class ReceivedRequest

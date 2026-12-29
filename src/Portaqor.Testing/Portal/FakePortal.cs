@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>
 /// One Power Pages site as Portaqor sees it: signing keys, tokens, and the two addresses under <c>/_services/auth</c>. The addresses work after

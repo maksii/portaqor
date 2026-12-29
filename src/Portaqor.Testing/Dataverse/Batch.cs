@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.WebUtilities;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>A <c>$batch</c> request: reads the multipart text, runs the parts in order and writes the multipart answer.</summary>
 internal sealed partial class Batch

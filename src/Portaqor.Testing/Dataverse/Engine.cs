@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>Runs one operation of the Web API. The caller holds the lock of the store.</summary>
 internal sealed partial class Engine(FakeDataverse d)

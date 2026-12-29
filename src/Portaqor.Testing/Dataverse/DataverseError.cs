@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>An error answer of the Web API. Codes and texts were observed on Mirage or are documented by Microsoft.</summary>
 internal sealed class DataverseError : Exception

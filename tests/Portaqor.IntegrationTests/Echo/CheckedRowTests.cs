@@ -1,7 +1,7 @@
 using Portaqor.IntegrationTests.PageCalls;
 using Portaqor.IntegrationTests.Storage;
 using Portaqor.TestKit;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Echo;
 

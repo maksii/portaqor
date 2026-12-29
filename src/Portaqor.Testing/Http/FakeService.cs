@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>
 /// An outside system, such as an ERP. It checks one kind of credential, runs handlers for its addresses, and performs a request with a known

@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>Conversion and comparison of column values. Stored types: string, int, long, decimal, double, bool, Guid,
 /// <see cref="Reference"/>, UTC <see cref="DateTime"/>, <see cref="DateOnly"/> and int[].</summary>

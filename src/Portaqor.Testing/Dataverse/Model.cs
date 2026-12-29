@@ -1,9 +1,11 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>The type of a column of <see cref="FakeDataverse"/>.</summary>
+[SuppressMessage("Naming", "CA1720:Identifier contains type name", Justification = "Dataverse names its column types after their content.")]
 public enum ColumnType
 {
     /// <summary>One line of text.</summary>
@@ -142,6 +144,7 @@ public sealed record OneToMany(string SchemaName, string Referencing, string Col
 public sealed record ManyToMany(string SchemaName, string First, string Second, string Intersect, string FirstColumn, string SecondColumn);
 
 /// <summary>One table of <see cref="FakeDataverse"/>. Its methods add columns and return the table.</summary>
+[SuppressMessage("Naming", "CA1720:Identifier contains type name", Justification = "Dataverse names its column types after their content.")]
 public sealed class TableModel
 {
     private readonly FakeDataverse _owner;

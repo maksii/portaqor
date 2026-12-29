@@ -1,7 +1,7 @@
 using System.Security;
 using System.Xml.Linq;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>
 /// What Power Pages generates on a portal with enhanced authorization, in the shapes that a real portal was seen to store: one security role for each

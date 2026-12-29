@@ -1,4 +1,4 @@
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>One stored row at one version. A change makes a new object, so a row in hand never changes.</summary>
 public sealed class DataverseRow

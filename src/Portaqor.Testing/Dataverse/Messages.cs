@@ -1,6 +1,6 @@
 using System.Text.Json.Nodes;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>The <c>Prefer</c> header of one request.</summary>
 internal sealed class Preferences

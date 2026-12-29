@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>The HTTP side of <see cref="FakeDataverse"/>.</summary>
 internal sealed class Server(FakeDataverse d)

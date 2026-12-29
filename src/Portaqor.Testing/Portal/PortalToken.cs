@@ -3,7 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>
 /// A token of the Power Pages implicit grant flow, open for every change before it is signed. It is written by hand and without a token library, so

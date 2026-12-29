@@ -1,4 +1,4 @@
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>What a role or a table permission allows.</summary>
 [Flags]

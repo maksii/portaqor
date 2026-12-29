@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>One way in which a request can fail. Create it with the static members.</summary>
 public sealed class Fault

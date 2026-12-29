@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>The two ways Power Pages stores a site in Dataverse.</summary>
 public enum DataModel

@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>What a <c>$filter</c> is evaluated against: a row or a metadata object.</summary>
 internal interface IFilterTarget

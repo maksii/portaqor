@@ -4,7 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>
 /// One Dataverse organization in this process: an HTTP server on 127.0.0.1 with rows in memory that answers the Web API as documented

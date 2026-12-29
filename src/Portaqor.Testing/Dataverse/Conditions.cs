@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>The condition operators of FetchXML, those that depend on the calling user and on fiscal periods excepted.</summary>
 internal static class Conditions

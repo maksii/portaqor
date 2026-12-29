@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 internal sealed partial class Engine
 {

@@ -1,4 +1,4 @@
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>The part of Microsoft's standard tables that Portaqor and its tests use.</summary>
 internal static class StandardTables

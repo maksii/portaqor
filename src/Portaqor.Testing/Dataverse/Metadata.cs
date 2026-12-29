@@ -1,6 +1,6 @@
 using System.Text.Json.Nodes;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>The metadata part of the Web API: tables, columns, keys and relationships.</summary>
 internal sealed class Metadata(FakeDataverse d)

@@ -1,9 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>One attempt to deliver an event.</summary>
 /// <param name="Message"><c>Create</c>, <c>Update</c>, <c>Delete</c>, <c>Associate</c> or <c>Disassociate</c>.</param>
@@ -143,6 +144,7 @@ public sealed partial class FakeDataverse
         }
     }
 
+    [SuppressMessage("Maintainability", "CA1507:Use nameof to express symbol names", Justification = "The names of Dataverse must not follow a renamed property.")]
     private JsonObject Event(Step step, Reference primary, Guid user, Guid correlation, JsonNode[] parameters)
     {
         var variables = new JsonArray(Pair("IsAutoTransact", true));
@@ -182,6 +184,7 @@ public sealed partial class FakeDataverse
 
     private static JsonObject Pair(string key, JsonNode? value) => new() { ["key"] = key, ["value"] = value };
 
+    [SuppressMessage("Maintainability", "CA1507:Use nameof to express symbol names", Justification = "The names of Dataverse must not follow a renamed property.")]
     private static JsonObject Point(Reference reference, bool typed = true)
     {
         var json = new JsonObject

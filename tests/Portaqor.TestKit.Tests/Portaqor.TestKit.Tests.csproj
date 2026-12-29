@@ -9,7 +9,9 @@
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="xunit.v3" />
+    <ProjectReference Include="../../src/Portaqor.Testing/Portaqor.Testing.csproj" />
     <ProjectReference Include="../Portaqor.TestKit/Portaqor.TestKit.csproj" />
+    <Using Include="Portaqor.Testing" />
     <!-- A separate program for the process tests. It is built with the tests, but not used as a library. -->
     <ProjectReference Include="SampleHost/SampleHost.csproj" ReferenceOutputAssembly="false" />
     <Compile Remove="SampleHost/**" />

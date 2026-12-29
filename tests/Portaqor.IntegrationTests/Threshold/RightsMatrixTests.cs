@@ -8,7 +8,7 @@ using Portaqor.Storage;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
 using Portaqor.Traverse;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 

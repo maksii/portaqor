@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace Portaqor.TestKit;
+namespace Portaqor.Testing;
 
 /// <summary>One request that reached the server, or one part of a batch.</summary>
 public sealed class DataverseRequest
