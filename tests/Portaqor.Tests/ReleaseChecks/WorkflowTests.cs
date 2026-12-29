@@ -44,6 +44,13 @@ public sealed partial class WorkflowTests
         var identity = publish.IndexOf(".name == \"portaqor\" and .version == $version", StringComparison.Ordinal);
         Assert.InRange(identity, verify + 1, publish.IndexOf("NuGet/login@", StringComparison.Ordinal) - 1);
         Assert.Contains("--ignore-scripts --access public", publish, StringComparison.Ordinal);
+        foreach (var package in new[] { "Portaqor", "Portaqor.Admin", "Portaqor.Testing", "Portaqor.Tool" })
+        {
+            Assert.Contains($"\"{package}.$version.nupkg\"", publish[..verify], StringComparison.Ordinal);
+            Assert.Contains($"\"{package}.$version.snupkg\"", publish[..verify], StringComparison.Ordinal);
+            Assert.Contains(package, publish.Split("for id in ", StringSplitOptions.None)[1].Split(';')[0].Split(' '));
+        }
+        Assert.Contains("dotnet nuget push \"$id.${TAG#v}.nupkg\"", publish, StringComparison.Ordinal);
     }
 
     [Fact]

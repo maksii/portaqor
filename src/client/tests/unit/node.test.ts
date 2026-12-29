@@ -58,14 +58,11 @@ test('nobody can be idle without a page', async t => {
 
 test('a closed client lets the program end by itself', async () => {
   fake.operations['x'] = () => ({ json: 1 });
-  const index = fileURLToPath(new URL('../../src/index.ts', import.meta.url));
+  const program = fileURLToPath(new URL('./close-client.ts', import.meta.url));
   const token = fake.token(ada, new URLSearchParams({ client_id: 'portaqor' }));
-  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
-    const { createClient } = await import(${JSON.stringify(index)});
-    const client = createClient({ url: ${JSON.stringify(fake.apiUrl)}, site: 'customers', clientId: 'portaqor', tokenProvider: async () => ${JSON.stringify(token)} });
-    console.log(await client.run('x'));
-    client.close();
-  `], { timeout: 10_000 });
+  const { stdout } = await promisify(execFile)(process.execPath, [program], {
+    env: { ...process.env, FAKE_API: fake.apiUrl, FAKE_TOKEN: token }, timeout: 10_000,
+  });
   assert.equal(stdout.trim(), '1');
 });
 

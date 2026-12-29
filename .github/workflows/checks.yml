@@ -1,6 +1,6 @@
 # Runs the same command as a developer, bash eng/check.sh, in parts: one machine does not hold what all steps build and download (eng/README.md).
 # Every step of check.sh is in one group; client-build, build and leaks are in each. WorkflowTests fails when a step is in no group. The job
-# "checks" succeeds only when every other job did: it is the one status to require. The release calls this workflow, so it needs the same.
+# "checks" succeeds only when every other job here did. The release calls this workflow, so it needs the same.
 name: checks
 on:
   push:
@@ -95,8 +95,23 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/safari.yml
+  contribution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node --test eng/contribution.test.mjs
+      - run: bash eng/lint-workflows.sh --install
   checks:
-    needs: [check, windows-plugin, safari]
+    needs: [check, windows-plugin, safari, contribution]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

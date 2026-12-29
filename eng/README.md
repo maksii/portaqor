@@ -121,6 +121,33 @@ The Windows job also runs the development tool against an installed PostgreSQL s
 
 The long tests run only when named: `bash eng/check.sh build outages-long` or `bash eng/check.sh build live-long`.
 
+## Repository protection
+
+Require a pull request on `main`, including for administrators. Require an up-to-date branch,
+resolved conversations, linear history and the GitHub Actions checks `checks`, `PR title` and
+`Security gate`. Use the PR title and body when squashing. Block changes and deletion of
+existing `v*` tags. Require full commit pins for external actions.
+
+The [security workflow](../.github/workflows/security.yml) compares dependencies on pull requests
+and runs extended CodeQL queries for Actions, C# and JavaScript/TypeScript on every PR, main push
+and weekly schedule. The separate GitHub code scanning rule blocks missing analysis, errors
+and high or critical security alerts on changed code. The existing package audits still check
+the entire dependency tree. Dependabot groups weekly updates by ecosystem.
+
+### SonarQube
+
+Bind the private `portaqor` project to this repository with the SonarQube GitHub App. Set
+`SONAR_HOST_URL` and a project analysis token in `SONAR_TOKEN`. Use the extended C# and Azure
+Resource Manager profiles and the shared JavaScript and TypeScript profiles. Analyze `main`
+before comparing pull requests. The new-code gate requires no new issues, all hotspots reviewed,
+at most 3% duplication and at least 50% coverage.
+
+The [analysis job](../.github/workflows/sonarqube.yml) runs SonarScanner for .NET around a fresh
+solution build. The test projects and their fixture hosts count as tests. The published testing
+library counts as product code. The job imports .NET unit coverage as XML and browser client
+unit coverage as LCOV. Integration and browser journeys run separately. Fork and Dependabot
+pull requests run the checks that need no SonarQube credentials.
+
 ## A release
 
 1. Set `<Version>` in [Directory.Build.props](../Directory.Build.props) and write the release notes under a heading
@@ -147,7 +174,8 @@ keeps the latest stable release and publishes the candidate's documentation.
 Once per repository:
 
 - Under **Pages**, choose **GitHub Actions**; in the environment `github-pages`, allow tags `v*`.
-- Set the secret `PORTAQOR_PRIVATE_NAMES`.
+- Run the private-name check locally with the private list or companion before a release.
+  Without a list, hosted checks explicitly declare that part unavailable.
 - Enable **Private vulnerability reporting**.
 - After the first release, make the `ghcr.io` package public.
 
@@ -182,7 +210,9 @@ Set up trusted publishing once per repository.
 1. Limit the GitHub environment `registries` to the `main` branch. Set its variable `NUGET_USER`
    to the NuGet.org username that owns the publishing policy.
 2. In [NuGet.org trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing),
-   select the package owner and allow publishing `Portaqor`, `Portaqor.Admin`, `Portaqor.Testing` and `Portaqor.Tool`.
+   select the package owner and **Push new packages and package versions**. Enter `Portaqor`,
+   `Portaqor.Admin`, `Portaqor.Testing` and `Portaqor.Tool` as separate exact IDs. Add any new ID
+   before tagging its first release and check both archives in `publish.yml`.
 3. For [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), configure
    the unscoped package `portaqor` for GitHub Actions and allow direct publishing.
 4. On both registries use the GitHub owner and repository of this project, workflow filename

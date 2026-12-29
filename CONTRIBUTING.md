@@ -12,6 +12,23 @@ to solve. For a suspected vulnerability, follow the [private reporting instructi
 Use the [.NET SDK specified in global.json](global.json), Node.js 26.13.1 or later in the 26.x line, Docker with
 Compose, Git and OpenSSL. On Windows, run the commands in Git Bash.
 
+Run `bash eng/install-hooks.sh` from the repository root once per clone. This tests and enables
+the tracked hooks. It stops if another hooks path is configured. Install the simulator with
+`bash eng/install-paqvilo.sh` for the .NET tests.
+
+Use [Conventional Commits](https://www.conventionalcommits.org) for commits and pull request titles.
+Start with a lowercase type, optionally add a scope in parentheses and a breaking-change marker,
+then a colon, space and short description. For example, `fix(client): reconnect after a timeout`
+or `feat(jobs)!: change the retry contract`. Leave a blank line before the body or footer.
+The PR title becomes the squash commit subject.
+
+The hooks check staged files for whitespace, private paths and syntax, then validate the commit
+message. Push the checked-out commit with a clean tracked tree. The push hook checks the outgoing
+diff, tests the hooks, builds the solution and client, checks CDN files and runs the client unit
+tests. It runs the workflow tests or the full .NET unit suite for .NET and database changes.
+Fix failed checks before pushing. Run `bash eng/lint-workflows.sh` with actionlint and ShellCheck
+on your path when editing workflows or hooks.
+
 From the repository root, build the solution and the browser client and run the client unit tests.
 
 ```bash
@@ -37,7 +54,6 @@ Each step writes a log to `artifacts/checks/logs`. You can [run individual steps
 - Build without warnings. Keep existing tests and analyzers at least as strict as they were.
 - Update the [reference](docs/contracts.md) and [guides](docs/guides/README.md) with the code. The suite compiles
   and runs their C# examples.
-- Use [Conventional Commits](https://www.conventionalcommits.org) for commit messages.
 - Use invented data. Keep credentials, exports and identifying details of real people and environments out of the repository.
 - Run Paqvilo (AGPLv3) as a separate program. Do not copy its code or data into Portaqor.
 

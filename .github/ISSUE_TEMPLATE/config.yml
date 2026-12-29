@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/maksii/portaqor/security/advisories/new
+    about: Use a private report for suspected vulnerabilities.
+  - name: Ask about building with Portaqor
+    url: https://github.com/maksii/portaqor/discussions
+    about: Discuss an integration, configuration or deployment question.

@@ -1,0 +1,27 @@
+name: Bug report
+description: Show how to reproduce a problem with Portaqor.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Use invented data. Remove tokens, contact details and real portal addresses. Report security problems privately.
+  - type: input
+    id: version
+    attributes:
+      label: Affected packages and versions
+      description: Include the browser, runtime and database version where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: A small example using the test kit or sample host helps us reproduce the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+    validations:
+      required: true
