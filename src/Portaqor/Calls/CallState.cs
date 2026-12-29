@@ -87,7 +87,11 @@ internal sealed class CallState
         _access = new(() => factory.Access.Create(this));
         _contacts = new(() => factory.Access.CreateContacts(this));
         _webhooks = new(() => factory.Outbound.CreateWebhooks(this));
-        _record = new(() => factory.Dataverse.CreateRecord(this, Row ?? throw Missing("record")));
+        _record = new(() =>
+        {
+            var row = Row ?? throw Missing("record");
+            return SharesRecordCheck ? new SharedCheckRecord(row) : factory.Dataverse.CreateRecord(this, row);
+        });
         _list = new(() => factory.Dataverse.CreateList(this));
         _newRecords = new(() => factory.Dataverse.CreateNewRecords(this));
         _siteInfos = new(() => [.. Sites.Select(site => site.Info)]);
@@ -242,16 +246,21 @@ internal sealed class CallState
 
     public HttpClient CreateClient(string service) => _factory.Outbound.CreateClient(this, service);
 
+    private bool SharesRecordCheck => Definition is OperationDefinition { SharesRecordCheck: true };
+
     public IDataverse AsApplication(string reason)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
-        return _factory.Dataverse.CreateApplication(this, reason);
+        return SharesRecordCheck
+            ? new SharedCheckApplication(() => _factory.Dataverse.CreateApplication(this, reason))
+            : _factory.Dataverse.CreateApplication(this, reason);
     }
 
     /// <summary>Checks share the handler's effects and request budget, but can run before any access was granted.</summary>
     public void BeginDataverseEffect(string what)
     {
         if (IsCheck) throw new InvalidOperationException($"An access check can only read Dataverse. Move the {what} to the authorized handler.");
+        if (SharesRecordCheck) throw SharedCheckRecord.Refused();
         Effects.Begin(what);
     }
 

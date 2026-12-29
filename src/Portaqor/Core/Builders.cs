@@ -381,6 +381,17 @@ public sealed class OperationBuilder<TContext, TInput, TResult> : CallBuilder<Op
     }
 
     /// <summary>
+    /// Let an operation on a named ID reuse a positive record check within its decision and record age limits,
+    /// even when the caller must have Write. The handler gets the record ID and table only. It cannot change
+    /// Dataverse, run messages or obtain a Dataverse token. Shared state and other effects still use a request key.
+    /// </summary>
+    public OperationBuilder<TContext, TInput, TResult> SharesRecordCheck()
+    {
+        Draft.Once(nameof(SharesRecordCheck)).SharesRecordCheck = true;
+        return this;
+    }
+
+    /// <summary>
     /// Stores only that the call succeeded, not what it answered. Otherwise the answer stays in PostgreSQL for <c>Retention:RequestKeys</c>, so
     /// that a repeated call gets it again. Use this when the answer has personal data, or depends on the roles of the caller: a repeated call does
     /// nothing and gets <c>already_done</c>, and the page reads the record again.

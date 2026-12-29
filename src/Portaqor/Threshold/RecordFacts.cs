@@ -11,7 +11,11 @@ namespace Portaqor.Threshold;
 internal sealed class RecordFacts
 {
     // Bound the weight of large path filters too. Even the smallest grant costs 256 units.
-    private readonly record struct Grant(Row? Row, int Weight);
+    private readonly record struct Grant(Row? Row, int Weight, MappedCheck Rights = MappedCheck.Unchecked);
+
+    internal enum MappedCheck { Unchecked, Allowed, Denied, UseStoredFilters }
+
+    internal readonly record struct RecordRead(CheckedRow? Row, MappedCheck Rights = MappedCheck.Unchecked);
 
     private readonly IApplicationConnection _dataverse;
     private readonly FactCache<Key, Grant> _rows;
@@ -32,6 +36,18 @@ internal sealed class RecordFacts
         var first = keys[0];
         var found = await ReadAsync(first.Contact.Site.Environment, first.Table, first.Where, first.User,
             [.. keys.Select(key => key.Id)], purpose, token);
+        if (first.CheckRights && found.TryGetValue(first.Id, out var row))
+        {
+            // Only a named operation can ask this question, so there is exactly one key. Check both parts
+            // inside the same load so an invalidation during either request discards the entire answer.
+            var rights = await _dataverse.MappedRightsAsync(first.Contact.Site.Environment, first.User!, first.Table, first.Id, purpose, token);
+            var outcome = first.Check(rights);
+            return new Dictionary<Key, Fact<Grant>>
+            {
+                [first] = new(new Grant(row, first.Weight, outcome), Keep: outcome is MappedCheck.Allowed),
+            };
+        }
+
         return keys.ToDictionary(key => key, key => new Fact<Grant>(new Grant(found.GetValueOrDefault(key.Id), key.Weight), Keep: found.ContainsKey(key.Id)));
     }
 
@@ -47,13 +63,14 @@ internal sealed class RecordFacts
         return rows.ToDictionary(row => row.Id);
     }
 
-    public async Task<CheckedRow?> FindAsync(Caller caller, DataRules data, TableInfo table, RowAccess.Filtered access, Guid id, CancellationToken token)
+    public async ValueTask<RecordRead> FindAsync(Caller caller, DataRules data, TableInfo table, RowAccess.Filtered access, Guid id, bool shareRights, CancellationToken token)
     {
         var where = access.Where.Given(table.PrimaryKey, id);
-        if (where is RowPredicate.NoRow) return null;
-        var key = new Key(caller, data, table, where, id, (access as RowAccess.Mapped)?.User);
+        if (where is RowPredicate.NoRow) return default;
+        var key = new Key(caller, data, table, where, id, (access as RowAccess.Mapped)?.User, shareRights);
         var (grant, at) = await _rows.GetAsync(key, caller.RecordAge(data), caller.Purpose, token);
-        return grant.Row is { } row ? new CheckedRow(table.Name, id, row.Values.GetValueOrDefault(Row.VersionColumn) as string ?? "", row, at, access) : null;
+        if (grant.Row is not { } row) return default;
+        return new RecordRead(new CheckedRow(table.Name, id, row.Values.GetValueOrDefault(Row.VersionColumn) as string ?? "", row, at, access), grant.Rights);
     }
 
     public async Task<IEnumerable<Guid>> VisibleAsync(Caller caller, DataRules data, TableInfo table, RowPredicate where, MappedUser? user, Guid[] ids, CancellationToken token)
@@ -132,7 +149,7 @@ internal sealed class RecordFacts
     {
         private readonly int _hash;
 
-        public Key(Caller caller, DataRules data, TableInfo table, RowPredicate where, Guid id, MappedUser? user)
+        public Key(Caller caller, DataRules data, TableInfo table, RowPredicate where, Guid id, MappedUser? user, bool shareRights = false)
         {
             Contact = new(caller.Site, caller.ContactId!.Value);
             Table = table;
@@ -141,6 +158,7 @@ internal sealed class RecordFacts
             User = user;
             Purpose = caller.Purpose;
             Privileges = data.Required;
+            CheckRights = shareRights && user is not null && (Privileges & ~Privilege.Read) != Privilege.None;
             Rule = data.Rule.Description;
             _hash = HashCode.Combine(Contact, Table.Name, Id, User, Purpose, Privileges, Rule, Where.Key);
         }
@@ -152,11 +170,19 @@ internal sealed class RecordFacts
         public MappedUser? User { get; }
         public int Weight => 256 + Where.Key.Length + Rule.Length;
         private DataversePurpose Purpose { get; }
+        public bool CheckRights { get; }
         private Privilege Privileges { get; }
         private string Rule { get; }
 
+        public MappedCheck Check(Privilege? rights)
+        {
+            if (rights is null) return MappedCheck.UseStoredFilters;
+            var needed = Privileges & ~Privilege.Read;
+            return (rights & needed) == needed ? MappedCheck.Allowed : MappedCheck.Denied;
+        }
+
         public bool Equals(Key? other) => other is not null && Contact == other.Contact && Table.Name == other.Table.Name &&
-            Id == other.Id && User == other.User && Purpose == other.Purpose && Privileges == other.Privileges && Rule == other.Rule && Where.Key == other.Where.Key;
+            Id == other.Id && User == other.User && Purpose == other.Purpose && CheckRights == other.CheckRights && Privileges == other.Privileges && Rule == other.Rule && Where.Key == other.Where.Key;
 
         public override bool Equals(object? obj) => Equals(obj as Key);
 

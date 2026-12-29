@@ -209,6 +209,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `Exclusive(name, key, whenBusy)` | [Only one piece of work at a time](#work-that-must-not-overlap) for each key, together with everything else that uses the same name. Not with `ReadOnly` |
 | `TimeLimit(time)` | Default: 30 seconds, and 10 minutes for upload, replace and download of [files](#files) and for starting a job with a file. At most one day |
 | `MaxDecisionAge(time)` | How old roles, permissions and [positive record checks](guides/permissions.md#how-long-permissions-last) can be. The default is 60 seconds. Zero always asks. At most one hour. For a job it also counts while it runs and when somebody reads, follows, cancels or answers it |
+| `SharesRecordCheck()` | An operation on a named ID may [reuse its positive check](guides/permissions.md#how-long-permissions-last) even for Write. Exposes only the record ID and table. Forbids Dataverse writes, message execution and token access. Shared state and other effects still use a request key |
 | `MaxRecordAge(time)` | Tightens only the age of successful record checks on operations, jobs and file registrations, from zero to one hour. Zero asks for the record on every check. The shorter of this, `MaxDecisionAge` and `Decisions:MaxRecordAge` applies |
 | `RequireAudit()` | The audit entry is stored before the work, and if that fails nothing runs. Without this it is stored with the result |
 | `Logs(input => fields)` | Fields of the input for detailed logs. Without it, none |
@@ -959,7 +960,7 @@ public sealed class ImportRows : IHandler<CreateJobContext, None, ImportResult>
 ### Register a job
 
 Choose a target and rule as for [operations](#operations). Jobs support most operation options except
-`ReadOnly` and `ExpectsVersion`. A job cannot return a file. The following options apply only to jobs.
+`ReadOnly`, `SharesRecordCheck` and `ExpectsVersion`. A job cannot return a file. The following options apply only to jobs.
 
 | Method | Meaning |
 | --- | --- |
