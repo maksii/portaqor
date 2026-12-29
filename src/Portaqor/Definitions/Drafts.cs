@@ -122,6 +122,8 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public bool ReadOnly { get; set; }
 
+    public bool SharesRecordCheck { get; set; }
+
     /// <summary>Null when neither <c>DiscardResult</c> nor <c>KeepResult</c> was called, nor their counterparts of a job. Then the host decides.</summary>
     public bool? DiscardsResult { get; set; }
 

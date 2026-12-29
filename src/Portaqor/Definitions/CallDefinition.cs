@@ -104,6 +104,8 @@ internal sealed class OperationDefinition : CallDefinition
     /// </summary>
     public required bool ReadOnly { get; init; }
 
+    public bool SharesRecordCheck { get; init; }
+
     /// <summary>Only the success is stored for a repeated call, never the result.</summary>
     public bool DiscardsResult { get; init; }
 

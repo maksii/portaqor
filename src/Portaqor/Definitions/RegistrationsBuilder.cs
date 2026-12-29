@@ -199,6 +199,7 @@ internal sealed partial class RegistrationsBuilder
     {
         if (!Common(draft, out var parts)) return null;
         var label = draft.Label;
+        if (draft.SharesRecordCheck) CheckSharing(draft);
         if (draft.ReadOnly && (draft.Writes.Count + draft.Lookups.Count + draft.Links.Count > 0
             || (draft.Privilege & (Privilege.Create | Privilege.Write | Privilege.Delete)) != 0))
             _problems.Add($"{label}: ReadOnly does not fit columns, links or privileges that change something. To ask only whether the caller has such a privilege, name it in RequiresAlso.");
@@ -228,10 +229,21 @@ internal sealed partial class RegistrationsBuilder
             Handler = draft.Handler!,
             Exclusive = draft.Exclusive,
             ReadOnly = draft.ReadOnly,
+            SharesRecordCheck = draft.SharesRecordCheck,
             ResultLifetime = parts.Result.Type == typeof(None) ? null : draft.ReplayFor,
             DiscardsResult = Discards(draft, parts.Result.Type),
             ExpectsVersion = draft.ExpectsVersion,
         };
+    }
+
+    private void CheckSharing(CallDraft draft)
+    {
+        var label = $"{draft.Label}: SharesRecordCheck";
+        if (draft.Target is not TargetKind.Record || draft.RecordId is null) _problems.Add($"{label} needs OnRecord with the field that holds the ID.");
+        if (draft.ExpectsVersion is not null) _problems.Add($"{label} cannot use ExpectsVersion because a shared check has no current version.");
+        if (draft.Reads.Count + draft.ReadsFrom.Count > 0) _problems.Add($"{label} exposes the ID only. Remove Reads and ReadsFrom or use a fresh record check.");
+        if (draft.Writes.Count + draft.Lookups.Count + draft.Links.Count + draft.ChangesAccess.Count > 0 || draft.DeletesChildRows)
+            _problems.Add($"{label} forbids Dataverse changes. Remove Writes, Lookup, Links, ChangesAccess and DeletesChildRows or use a fresh record check.");
     }
 
     private bool Discards(CallDraft draft, Type result) => draft.DiscardsResult ?? (_registered.DiscardsResults && result != typeof(None));

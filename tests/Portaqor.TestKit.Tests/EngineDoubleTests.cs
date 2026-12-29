@@ -59,6 +59,31 @@ public sealed class EngineDoubleTests
     }
 
     [Fact]
+    public async Task Sharing_a_record_check_allows_shared_state_but_no_Dataverse_changes_in_the_double()
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Scope("orders").WithoutRecord("Typing status.").Allow(Rule.SignedIn());
+            p.State<Note>("draft", "orders", TimeSpan.FromMinutes(5));
+            p.Operation<CopyOrder, None>("typing").OnRecord("smp_order", input => input.OrderId, Privilege.Read | Privilege.Write)
+                .SharesRecordCheck().Allow(Rule.Baseline()).Handle(async (context, input, token) =>
+                {
+                    Assert.Equal(input.OrderId, context.Record.Id);
+                    var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Record.DeleteAsync(token));
+                    Assert.Contains("SharesRecordCheck", refused.Message, StringComparison.Ordinal);
+                    refused = await Assert.ThrowsAsync<InvalidOperationException>(() => context.AsApplication("test").GetTokenAsync(token));
+                    Assert.Contains("SharesRecordCheck", refused.Message, StringComparison.Ordinal);
+                    await context.State.SetAsync("draft", "all", "a", new Note("typing"), token);
+                    return None.Value;
+                });
+        });
+        var order = new RecordDouble("smp_order", Guid.NewGuid(), new Dictionary<string, object?>());
+        await engine.CallAsync<None>("typing", new CopyOrder(order.Id), new CallDouble { Record = order }, Cancel);
+        Assert.False(order.IsDeleted);
+        Assert.Equal("typing", engine.State<Note>("draft", "all")["a"].Text);
+    }
+
+    [Fact]
     public async Task Conversation_ends_only_affect_the_target_rooms_on_the_call_site()
     {
         var (viewer, contact, id, other) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());

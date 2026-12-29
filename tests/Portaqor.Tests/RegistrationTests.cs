@@ -10,6 +10,18 @@ public sealed class RegistrationTests
     private static readonly PublicLimits Limits = new(16, 10, 5, 10);
 
     [Fact]
+    public void Sharing_a_record_check_requires_a_named_row_with_no_columns_or_version()
+    {
+        static OperationBuilder<RecordContext, None, None> Operation(PortaqorBuilder p) =>
+            p.Operation<None, None>("typing").OnRecord("smp_case", _ => Guid.NewGuid(), Privilege.Read | Privilege.Write).Allow(Rule.Baseline()).SharesRecordCheck();
+
+        Assert.Contains("SharesRecordCheck", TestModel.OneProblem(p => Operation(p).Writes("smp_title").Handle(Nothing)), StringComparison.Ordinal);
+        Assert.Contains("SharesRecordCheck", TestModel.OneProblem(p => Operation(p).Reads("smp_title").Handle(Nothing)), StringComparison.Ordinal);
+        Assert.Contains("ExpectsVersion", TestModel.OneProblem(p => Operation(p).ExpectsVersion(_ => "1").Handle(Nothing)), StringComparison.Ordinal);
+        Assert.Contains("OnRecord", TestModel.OneProblem(p => p.Operation<None, None>("typing").WithoutRecord("room").Allow(Rule.SignedIn()).SharesRecordCheck().Handle(Nothing)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_service_can_limit_the_sign_in_types_offered_by_configuration()
     {
         const string Path = "Portaqor:Services:erp:";
