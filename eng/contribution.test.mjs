@@ -95,6 +95,7 @@ test('push validation runs the complete matrix and consumes only a matching succ
   const cwd = mkdtempSync(join(tmpdir(), 'portaqor verify '));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  delete env.NODE_TEST_CONTEXT;
   const run = (command, ...args) => spawnSync(command, args, { cwd, env, encoding: 'utf8' });
   const git = (...args) => {
     const result = run('git', ...args);
@@ -105,7 +106,12 @@ test('push validation runs the complete matrix and consumes only a matching succ
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.invalid');
   git('config', 'commit.gpgSign', 'false');
-  mkdirSync(join(cwd, 'eng'));
+  mkdirSync(join(cwd, 'eng/sonar-js'), { recursive: true });
+  mkdirSync(join(cwd, 'src/client'), { recursive: true });
+  writeFileSync(join(cwd, 'src/client/package.json'), '{}');
+  writeFileSync(join(cwd, 'src/client/package-lock.json'), '{"lockfileVersion":3,"packages":{"":{}}}');
+  writeFileSync(join(cwd, 'eng/sonar-dotnet.test.mjs'), '');
+  writeFileSync(join(cwd, 'eng/sonar-js/changes.test.mjs'), '');
   copyFileSync('eng/verify-push.sh', join(cwd, 'eng/verify-push.sh'));
   writeFileSync(join(cwd, 'eng/lint-workflows.sh'), 'echo lint\n');
   for (const language of ['js', 'dotnet']) {
@@ -117,10 +123,11 @@ test('push validation runs the complete matrix and consumes only a matching succ
   const base = git('rev-parse', 'HEAD');
   const verify = (...args) => run('bash', 'eng/verify-push.sh', ...args);
   const push = () => verify('--hook', 'origin');
-  const full = `lint\njs ${base}\ndotnet ${base}\nchecks --release\n`;
+  const full = `js ${base}\ndotnet ${base}\nchecks --release\n`;
   const first = verify();
   assert.equal(first.status, 0, first.stderr);
-  assert.ok(first.stdout.startsWith(full));
+  assert.ok(first.stdout.startsWith('lint\n'));
+  assert.ok(first.stdout.includes(full));
   assert.match(push().stdout, /Using the completed local checks/);
   env.EXIT_STATUS = '19';
   assert.equal(push().status, 19);
@@ -132,5 +139,5 @@ test('push validation runs the complete matrix and consumes only a matching succ
   git('commit', '--allow-empty', '-qm', 'test: another revision');
   const changed = push();
   assert.equal(changed.status, 0, changed.stderr);
-  assert.equal(changed.stdout, full);
+  assert.ok(changed.stdout.endsWith(full));
 });

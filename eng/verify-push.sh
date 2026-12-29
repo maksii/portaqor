@@ -29,11 +29,24 @@ if [[ -d .portaqor/tools/bin ]]; then
   export PATH="$PWD/.portaqor/tools/bin:$PATH"
   export PORTAQOR_TOOLS="${PORTAQOR_TOOLS:-$PWD/.portaqor/tools/bin}"
 fi
-if [[ -d ${PORTAQOR_TOOLS:-}/axe ]]; then
+if [[ -n ${PORTAQOR_TOOLS:-} && -d $PORTAQOR_TOOLS/axe ]]; then
   export PORTAQOR_TESTS_AXE="${PORTAQOR_TESTS_AXE:-$PORTAQOR_TOOLS/axe}"
 fi
+executable() {
+  local file
+  file=$(command -v "$1") || { echo "Missing $1 on PATH." >&2; return 1; }
+  case $(uname -s) in
+    MINGW*|MSYS*|CYGWIN*) cygpath -m "$file" ;;
+    *) printf '%s\n' "$file" ;;
+  esac
+}
+PORTAQOR_GIT=$(executable git)
+PORTAQOR_DOTNET=$(executable dotnet)
+export PORTAQOR_GIT PORTAQOR_DOTNET
 git diff --check "$base" HEAD
 bash eng/lint-workflows.sh
+node --test eng/sonar-dotnet.test.mjs eng/sonar-js/changes.test.mjs
+npm ci --prefix src/client --ignore-scripts --prefer-offline --no-audit --no-fund
 node eng/sonar-js.mjs "$base"
 node eng/sonar-dotnet.mjs "$base"
 # The same steps as the Linux matrix, with missing prerequisites treated as failures.
