@@ -362,11 +362,12 @@ p.ContactCards("fullname");
 - One call takes up to 5,000 contacts of the environment. Contacts that are not in memory are read with one request for each 400.
   Use [ContactCardOptions](guides/presence.md#show-who-is-there) to lower these limits or turn off caching.
   Passing a maximum age before the cancellation token in `DescribeAsync` requests fresher cards. Zero forces a refresh.
-- A contact that does not exist is missing in the answer. An inactive one is included.
+- A contact that does not exist is missing in the answer. An inactive one is included by default.
+  `IncludeInactive = false` filters it out in Dataverse, even if `statecode` is absent from the registration.
 - Values stay in the memory of each instance, about 10,000 contacts for each environment, and never reach PostgreSQL. They are at most
   5 minutes old. `p.ContactCards(TimeSpan.FromMinutes(1), "fullname")` changes this, from one second to one hour.
-- `contact erase`, `Access.ClearContactAsync` and `Access.ClearSiteAsync` remove them on every instance, and so does a change of a registered
-  column through Portaqor. For changes made elsewhere, call `ClearContactAsync` from a [Dataverse webhook](#incoming-calls) or wait for the age.
+- `contact erase`, `Access.ClearContactAsync` and `Access.ClearSiteAsync` remove them on every instance, and so does a change of
+  `statecode` or any registered column through Portaqor. For changes made elsewhere, call `ClearContactAsync` from a [Dataverse webhook](#incoming-calls) or wait for the age.
 
 ## Rules
 
@@ -2712,7 +2713,7 @@ shared state, live messages and jobs. Access rules, declared columns, time limit
 | `Now`, `Advance(time)` | The clock, also for handlers that ask a `TimeProvider`. Short pauses of `StartOnceAsync` and `PollAsync` move it too |
 | `Jobs`, `Messages`, `Webhooks`, `State<T>(name, key)` | What is stored. Nothing of an operation or step that failed or still runs |
 | `SetState(name, key, entry, value, owner)`, `SetViewers(scope, key, contacts)` | Shared state and presence that the handlers find. With `PresentContact<T>` also since when a contact is there and its details |
-| `SetContact(id, columns)` | What `Contacts.DescribeAsync` says about a contact. Any other one does not exist |
+| `SetContact(id, columns)` | What `Contacts.DescribeAsync` says about a contact. Pass `active: false` for an inactive one. Any other one does not exist |
 
 | Member of the job | Meaning |
 | --- | --- |

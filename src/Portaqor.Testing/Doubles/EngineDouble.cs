@@ -286,11 +286,31 @@ public sealed partial class EngineDouble : IAsyncDisposable
     public void SetContact(Guid id, IReadOnlyDictionary<string, object?> columns)
     {
         ArgumentNullException.ThrowIfNull(columns);
-        var registered = Registrations.ContactCards?.Columns ?? throw new InvalidOperationException("ContactCards is not registered.");
+        StoreContact(id, columns, null);
+    }
+
+    /// <summary>Stores an active or inactive contact for <c>Contacts.DescribeAsync</c>. Inactive contacts respect <c>IncludeInactive</c>.</summary>
+    public void SetContact(Guid id, IReadOnlyDictionary<string, object?> columns, bool active)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        StoreContact(id, columns, active);
+    }
+
+    private void StoreContact(Guid id, IReadOnlyDictionary<string, object?> columns, bool? active)
+    {
+        var definition = Registrations.ContactCards ?? throw new InvalidOperationException("ContactCards is not registered.");
+        var registered = definition.Columns;
         // With a mark, such as the label of a choice, it is still the same column.
         if (columns.Keys.FirstOrDefault(name => !registered.Contains(name.Split('@')[0])) is { } unknown) throw new InvalidOperationException($"ContactCards does not register the column '{unknown}'.");
-        var row = Row.Create("contact", id, registered.Union(columns.Keys).ToDictionary(name => name, name => columns.GetValueOrDefault(name)));
-        lock (_lock) _contacts[id] = row;
+        var values = registered.Union(columns.Keys).ToDictionary(name => name, name => columns.GetValueOrDefault(name));
+        if (active is { } status && registered.Contains("statecode")) values["statecode"] = status ? 0 : 1;
+        var isActive = active ?? (values.GetValueOrDefault("statecode") is null or 0);
+        var row = Row.Create("contact", id, values);
+        lock (_lock)
+        {
+            if (isActive || definition.Options.IncludeInactive) _contacts[id] = row;
+            else _contacts.Remove(id);
+        }
     }
 
     /// <summary>Ends the services that the registrations have created.</summary>

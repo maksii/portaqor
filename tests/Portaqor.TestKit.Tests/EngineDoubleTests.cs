@@ -869,6 +869,26 @@ public sealed class EngineDoubleTests
     }
 
     [Fact]
+    public async Task The_double_excludes_inactive_contacts_only_when_requested()
+    {
+        var id = Guid.NewGuid();
+        foreach (var include in new[] { false, true })
+        {
+            await using var engine = new EngineDouble(p =>
+            {
+                p.ContactCards(new ContactCardOptions { IncludeInactive = include }, "fullname");
+                p.Operation<None, Note>("people").WithoutRecord("The test reads a directory.").Allow(Rule.SignedIn()).ReadOnly()
+                    .Handle(async (context, _, cancel) => new Note((await context.Contacts.DescribeAsync([id], cancel)).ContainsKey(id) ? "here" : "missing"));
+            });
+            var values = new Dictionary<string, object?> { ["fullname"] = "Ada" };
+            engine.SetContact(id, values);
+            Assert.Equal("here", (await engine.CallAsync<Note>("people", cancellationToken: Cancel))!.Text);
+            engine.SetContact(id, values, active: false);
+            Assert.Equal(include ? "here" : "missing", (await engine.CallAsync<Note>("people", cancellationToken: Cancel))!.Text);
+        }
+    }
+
+    [Fact]
     public async Task The_double_keeps_lists_names_contacts_and_shows_details_as_the_engine_does()
     {
         await using var env = await PortaqorTestHost.StartAsync(Register, null, Cancel);

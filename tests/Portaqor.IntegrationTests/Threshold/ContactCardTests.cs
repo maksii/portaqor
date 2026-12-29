@@ -67,6 +67,26 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Inactive_contacts_are_included_by_default()
+    {
+        await using var product = await StartAsync(site => site.Dataverse.Update("contact", Ada, new { statecode = 1 }));
+        Assert.Equal("Ada", (await NamesAsync(product, Ada))[Ada]);
+    }
+
+    [Fact]
+    public async Task Active_only_cards_disappear_on_deactivation_on_every_instance_without_registering_the_status_column()
+    {
+        await using var product = await StartAsync(register: p => p.ContactCards(new ContactCardOptions { IncludeInactive = false }, "fullname", "emailaddress1"));
+        await using var second = await product.StartAnotherAsync();
+        foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada, Ben))[Ada]);
+
+        await PostAsync(product, "deactivate", new { id = Ada });
+
+        Assert.Equal([Ben], (await NamesAsync(product, Ada, Ben)).Keys);
+        await Eventually.TrueAsync(async () => (await NamesAsync(second, Ada, Ben)).Keys.SequenceEqual([Ben]));
+    }
+
+    [Fact]
     public async Task More_contacts_than_one_request_takes_are_read_with_as_few_as_possible()
     {
         var many = Enumerable.Range(0, 900).Select(_ => Guid.NewGuid()).ToArray();
@@ -192,6 +212,11 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         p.Operation<Person, None>("reset.site").WithoutRecord("The test asks for contacts.").Allow(Rule.SignedIn()).Handle(async (context, _, cancel) =>
         {
             await context.Access.ClearSiteAsync("customers", cancel);
+            return None.Value;
+        });
+        p.Operation<Person, None>("deactivate").WithoutRecord("The test deactivates a contact.").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
+        {
+            await context.AsApplication("test").UpdateAsync("contact", input.Id, new { statecode = 1 }, cancel);
             return None.Value;
         });
         p.Operation<Person, None>("rename").WithoutRecord("The test asks for contacts.").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>

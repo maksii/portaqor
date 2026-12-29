@@ -67,7 +67,9 @@ internal sealed class ContactCards : IDisposable
     /// <summary>A change that this instance has made or heard of. Without names the row was created or deleted.</summary>
     public void Changed(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names)
     {
-        if (_definition is null || table != "contact" || names?.Any(_definition.Columns.Contains) == false) return;
+        if (_definition is null || table != "contact") return;
+        // A state change can add or remove a card, even when the registration does not expose statecode.
+        if (names is not null && !names.Contains("statecode") && !names.Any(_definition.Columns.Contains)) return;
         var hint = $"{environment.Name}/{id:D}";
         Forget(hint);
         _signal.Ring(Hints.Card + hint);
@@ -92,6 +94,7 @@ internal sealed class ContactCards : IDisposable
         _time, _definition!.Options.Capacity, row => 1 + ((row?.Values.Values.Sum(value => value is string text ? text.Length : 0) ?? 0) / 500), async (ids, purpose, cancellationToken) =>
         {
             var query = FetchQuery.From("contact").Select([.. _definition!.Columns]).Where("contactid", Comparison.In, [.. ids.Select(id => (object)id)]);
+            if (!_definition.Options.IncludeInactive) query = query.Where("statecode", Comparison.Equal, 0);
             var found = (await _dataverse.QueryAsync(environment, query, purpose, cancellationToken)).ToDictionary(row => row.Id);
             // A contact that does not exist is remembered as well, or everybody would ask for it again.
             return ids.ToDictionary(id => id, id => new Fact<Row?>(found.GetValueOrDefault(id), Keep: _definition.Options.Cache));
