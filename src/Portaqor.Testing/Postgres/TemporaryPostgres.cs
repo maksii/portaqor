@@ -129,11 +129,7 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
         (string Folder, int Version)? newest = null;
         foreach (var folder in folders.Distinct())
         {
-            if (!File.Exists(Program(folder, "initdb")) || !File.Exists(Program(folder, "postgres"))) continue;
-            var (code, output) = await RunAsync(Program(folder, "postgres"), ["--version"], cancellationToken);
-            // Such as "postgres (PostgreSQL) 18.1 (Homebrew)" or "18beta2".
-            var number = output.Split(") ", 2) is [_, var rest] ? new string([.. rest.TakeWhile(char.IsAsciiDigit)]) : "";
-            if (code != 0 || !int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var version)) continue;
+            if (await VersionAsync(folder, cancellationToken) is not { } version) continue;
             if (version < OldestVersion) tooOld.Add($"version {version} in {folder}");
             // The first one of a version wins, and PATH is first.
             else if (newest is null || version > newest.Value.Version) newest = (Path.GetFullPath(folder), version);
@@ -142,6 +138,16 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
         if (newest is null)
             tried.Add(tooOld.Count > 0 ? $"Programs: only {string.Join(", ", tooOld)}, which is too old." : "Programs: 'initdb' and 'postgres' are neither in PATH nor in a usual folder.");
         return newest;
+    }
+
+    private static async Task<int?> VersionAsync(string folder, CancellationToken cancellationToken)
+    {
+        var postgres = Program(folder, "postgres");
+        if (!File.Exists(Program(folder, "initdb")) || !File.Exists(postgres)) return null;
+        var (code, output) = await RunAsync(Path.GetFullPath(postgres), ["--version"], cancellationToken);
+        // Such as "postgres (PostgreSQL) 18.1 (Homebrew)" or "18beta2".
+        var number = output.Split(") ", 2) is [_, var rest] ? new string([.. rest.TakeWhile(char.IsAsciiDigit)]) : "";
+        return code == 0 && int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var version) ? version : null;
     }
 
     internal static IEnumerable<string> Folders()
@@ -172,7 +178,7 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
             string[] settings = [.. Settings, $"port={port}", "listen_addresses=127.0.0.1", "unix_socket_directories="];
             return OperatingSystem.IsWindows()
                 ? await RunOnWindowsAsync(programs, folder, settings, cancellationToken)
-                : Run("sh", ["-c", RunCluster, "sh", programs, folder, .. settings.SelectMany(setting => new[] { "-c", setting })], []);
+                : Run("/bin/sh", ["-c", RunCluster, "sh", programs, folder, .. settings.SelectMany(setting => new[] { "-c", setting })], []);
         }
         catch
         {
@@ -294,7 +300,8 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
 
     private static async Task<TemporaryPostgres> StartAsync(Func<int, string, Task<Running>> run, string description, CancellationToken cancellationToken)
     {
-        for (var attempt = 1; ; attempt++)
+        var attemptsLeft = 3;
+        while (true)
         {
             var port = FreePort.Next();
             var password = RandomNumberGenerator.GetHexString(32, lowercase: true);
@@ -302,11 +309,13 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
             try
             {
                 // The first start of a container also downloads the image.
-                for (var watch = Stopwatch.StartNew(); !running.HasEnded(); await Task.Delay(20, cancellationToken))
+                var watch = Stopwatch.StartNew();
+                while (!running.HasEnded())
                 {
                     if (await AnswersAsync(port, cancellationToken))
                         return new TemporaryPostgres($"Host=127.0.0.1;Port={port};Username=postgres;Password={password};Database=postgres", description, running.StopAsync);
                     if (watch.Elapsed > TimeSpan.FromMinutes(5)) throw new InvalidOperationException($"PostgreSQL does not answer: {description}.\n{running.Output()}");
+                    await Task.Delay(20, cancellationToken);
                 }
             }
             catch
@@ -317,7 +326,8 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
 
             await running.StopAsync();
             // Another program can take the port between the choice and the start.
-            if (attempt == 3 || FreePort.IsFree(port)) throw new InvalidOperationException($"PostgreSQL did not start: {description}.\n{running.Output()}");
+            attemptsLeft--;
+            if (attemptsLeft == 0 || FreePort.IsFree(port)) throw new InvalidOperationException($"PostgreSQL did not start: {description}.\n{running.Output()}");
         }
     }
 
@@ -350,7 +360,7 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
     {
         var start = new ProcessStartInfo(program, arguments)
         {
-            WorkingDirectory = Path.GetTempPath(), RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+            WorkingDirectory = AppContext.BaseDirectory, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
         };
         foreach (var (name, value) in variables) start.Environment[name] = value;
         // On macOS the server ends with an error when the language of the system is not set.

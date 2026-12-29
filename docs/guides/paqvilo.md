@@ -121,7 +121,7 @@ and fragments. The tool does not follow redirects when fetching the key or check
 | `--configuration` | Build configuration. Default: `Debug` |
 | `--startup-timeout` | Seconds to wait for each portal key and separately for application readiness. Defaults to 120. Build and database setup take their own time |
 | `--simulator-grace` | Seconds the first portal can stay down before shutdown. Defaults to 3. Use 0 to let a separately managed simulator restart at any time |
-| `--verify-portal-tls` | Require HTTPS and a trusted certificate on every portal when fetching keys. By default the tool accepts self-signed loopback portal certificates |
+| `--verify-portal-tls` | Require HTTPS and a trusted certificate on every portal when fetching keys. By default the tool also accepts a self-signed certificate for the loopback host if it matches the name, is in date and has no other validation errors |
 | `--` | The command that starts the simulator. Without it, the simulator runs already |
 
 With `--simulator-grace 0` the tool skips the portal connection check. A simulator launched after `--`

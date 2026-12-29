@@ -3,7 +3,10 @@ extern alias tool;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -143,6 +146,34 @@ public sealed class DevRunTests(ITestOutputHelper output)
             "--startup-timeout", "12", "--simulator-grace", "0", "--verify-portal-tls"], _ => null);
         Assert.Empty(options.Settings);
         Assert.Equal((TimeSpan.FromSeconds(12), 0, true), (options.StartupTimeout, options.SimulatorGrace, options.VerifyPortalTls));
+    }
+
+    [Fact]
+    public void Only_a_self_signed_certificate_for_this_loopback_host_can_skip_root_trust()
+    {
+        using var strict = DevRun.PortalHandler(true);
+        Assert.Null(strict.ServerCertificateCustomValidationCallback);
+        using var local = DevRun.PortalHandler(false);
+        Assert.False(local.AllowAutoRedirect);
+        Assert.False(local.UseProxy);
+        var check = local.ServerCertificateCustomValidationCallback!;
+        using var portal = new HttpRequestMessage(HttpMethod.Get, "https://localhost");
+        using var remote = new HttpRequestMessage(HttpMethod.Get, "https://example.org");
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var now = DateTimeOffset.UtcNow;
+        using var certificate = request.CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
+        using var chain = new X509Chain();
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        Assert.False(chain.Build(certificate));
+        const SslPolicyErrors untrusted = SslPolicyErrors.RemoteCertificateChainErrors;
+        Assert.True(check(portal, certificate, chain, untrusted));
+        Assert.False(check(portal, certificate, chain, untrusted | SslPolicyErrors.RemoteCertificateNameMismatch));
+        Assert.False(check(remote, certificate, chain, untrusted));
+        Assert.False(check(portal, null, null, SslPolicyErrors.RemoteCertificateNotAvailable));
+        using var expired = request.CreateSelfSigned(now.AddDays(-2), now.AddDays(-1));
+        Assert.False(chain.Build(expired));
+        Assert.False(check(portal, expired, chain, untrusted));
     }
 
     [Fact]

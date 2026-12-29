@@ -12,12 +12,12 @@ try
 }
 catch (DevException exception)
 {
-    Console.Error.WriteLine($"portaqor: {exception.Message}");
+    await Console.Error.WriteLineAsync($"portaqor: {exception.Message}");
     return 2;
 }
 catch (InvalidOperationException exception)
 {
     // From the temporary PostgreSQL, with everything that it has tried.
-    Console.Error.WriteLine($"portaqor: {exception.Message}");
+    await Console.Error.WriteLineAsync($"portaqor: {exception.Message}");
     return 1;
 }

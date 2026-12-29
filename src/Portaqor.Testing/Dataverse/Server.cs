@@ -79,6 +79,32 @@ internal sealed class Server(FakeDataverse d)
             return;
         }
 
+        var (request, application, batch, invalid) = await ReadRequestAsync(context, target);
+        d.Requests.Add(request);
+        try
+        {
+            if (application is null)
+            {
+                request.Status = 401;
+                context.Response.Headers.WWWAuthenticate = $"Bearer authorization_uri={d.Url}{d.TenantId}/oauth2/authorize, resource_id={d.Url}";
+                await SendAsync(context, ApiResponse.Html(401));
+                return;
+            }
+            var answer = await AnswerAsync(context, request, application, batch, invalid, target);
+            if (repeated is not null && answer is { Status: 200 }) _answers[repeated] = answer;
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            request.Aborted = true;
+        }
+        finally
+        {
+            request.Finish();
+        }
+    }
+
+    private async ValueTask<(DataverseRequest, DataverseApplication?, Batch?, DataverseError?)> ReadRequestAsync(HttpContext context, string target)
+    {
         var body = "";
         if (context.Features.GetRequiredFeature<IHttpRequestBodyDetectionFeature>().CanHaveBody)
         {
@@ -109,27 +135,7 @@ internal sealed class Server(FakeDataverse d)
             part.Table = TableOf(Relative(part.Address));
             part.Caller = request.Caller;
         }
-        d.Requests.Add(request);
-        try
-        {
-            if (application is null)
-            {
-                request.Status = 401;
-                context.Response.Headers.WWWAuthenticate = $"Bearer authorization_uri={d.Url}{d.TenantId}/oauth2/authorize, resource_id={d.Url}";
-                await SendAsync(context, ApiResponse.Html(401));
-                return;
-            }
-            var answer = await AnswerAsync(context, request, application, batch, invalid, target);
-            if (repeated is not null && answer is { Status: 200 }) _answers[repeated] = answer;
-        }
-        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
-        {
-            request.Aborted = true;
-        }
-        finally
-        {
-            request.Finish();
-        }
+        return (request, application, batch, invalid);
     }
 
     private async Task<ApiResponse?> AnswerAsync(HttpContext context, DataverseRequest request, DataverseApplication application, Batch? batch, DataverseError? invalid, string target)
