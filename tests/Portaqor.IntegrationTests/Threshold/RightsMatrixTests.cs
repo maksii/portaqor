@@ -92,6 +92,10 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
                         .Handle((_, _, _) => Task.FromResult(new Answer("")));
                 }
 
+                p.Scope("step").OnRecord("smp_step").Allow(Rule.Baseline()).OnSites(Sites);
+                p.Job<RowInput, Answer>("step").OnRecord("smp_step", input => input.Id, Privilege.Write).Allow(Rule.Baseline()).Watch(Rule.Baseline())
+                    .OnSites(Sites).Handle((_, _, _) => Task.FromResult(new Answer("")));
+
                 foreach (var (name, rule) in InputKinds)
                     p.Job<RowInput, Answer>(name.ToLowerInvariant()).WithoutRecord("The input names the parent.").Allow(rule)
                         .OnSites(Sites).Input<Note>("go").Handle((_, _, _) => Task.FromResult(new Answer("")));
@@ -151,6 +155,55 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         var id = _d.Add("smp_case", new { smp_title = "case", smp_contactid = owner });
         _owners[id] = owner;
         return id;
+    }
+
+    [Theory]
+    [InlineData("standard")]
+    [InlineData("application")]
+    [InlineData("portaluser")]
+    public async Task Rows_scopes_and_jobs_inherit_the_root_roles_through_two_child_permissions(string site)
+    {
+        var portal = _world.Sites[site];
+        var member = portal.Role("Member");
+        var senior = portal.Role("Senior member");
+        var assistant = portal.Role("Assistant");
+        portal.Assign(_ada, senior).Assign(_ben, member).Assign(_cleo, assistant);
+        var cases = portal.Permission("members", "smp_case", Scope.Contact, Rights.Read, [member, senior], "smp_contact_smp_case");
+        var tasks = portal.Permission("member tasks", "smp_task", Scope.Parent, Rights.Read, [member], "smp_case_smp_task", cases);
+        portal.Permission("steps", "smp_step", Scope.Parent, Rights.Read | Rights.Write, [member, assistant], "smp_task_smp_step", tasks);
+
+        var mine = Step(_ada);
+        var theirs = Step(_ben);
+        var childOnly = Step(_cleo);
+        Assert.True(await _world.MayAsync(Privilege.Read, _ada, mine, table: "smp_step", site: site));
+        Assert.False(await _world.MayAsync(Privilege.Read, _cleo, childOnly, table: "smp_step", site: site));
+        Assert.Equal([mine], await _world.ListAsync(_ada, table: "smp_step", site: site));
+        Assert.Equal([theirs], await _world.ListAsync(_ben, table: "smp_step", site: site));
+        var change = Ask.Rules(Rule.Baseline(), Privilege.Write, "smp_step", writes: ["smp_name"]);
+        Assert.Null(await _world.UpdateAsync(change, _ada, mine, new { smp_name = "changed" }, site));
+        Assert.Equal(ErrorCode.Denied, (await _world.UpdateAsync(change, _ada, theirs, new { smp_name = "foreign" }, site))?.Code);
+
+        var registrations = _world.Get<Registrations>();
+        var scope = registrations.Scopes["step"];
+        var call = _world.Call(null, _ada, site: site);
+        var answers = await _world.Access.DecideScopesAsync(call,
+            [(scope, new ScopeKey(mine.ToString("D"))), (scope, new ScopeKey(theirs.ToString("D")))], TimeSpan.Zero, null, AccessWorld.Token);
+        Assert.Equal([ScopeAnswer.Allowed, ScopeAnswer.Refused], answers);
+
+        var start = JobStart.For(call, registrations.Jobs["step"], new RowInput(mine));
+        var work = _world.Get<WorkUnits>().Begin();
+        _world.Get<IJobStarter>().Add(work, start);
+        await work.CommitAsync(AccessWorld.Token);
+        var jobs = _world.Get<IJobAccess>();
+        await jobs.FindAsync(call, start.Id, JobAction.Watch, null, TimeSpan.Zero, AccessWorld.Token);
+        var denied = await Assert.ThrowsAsync<PortaqorException>(() => jobs.FindAsync(_world.Call(null, _ben, site: site), start.Id, JobAction.Watch, null, TimeSpan.Zero, AccessWorld.Token));
+        Assert.Equal(ErrorCode.Denied, denied.Code);
+
+        Guid Step(Guid owner)
+        {
+            var task = _d.Add("smp_task", new { smp_caseid = Case(owner) });
+            return _d.Add("smp_step", new { smp_taskid = task });
+        }
     }
 
     /// <summary>A new kind of rule, permission model or way to act has no row in the table yet.</summary>
