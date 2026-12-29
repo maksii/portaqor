@@ -148,7 +148,7 @@ public sealed partial class PowerPagesSite
         if (right == Rights.Read && name == "account") branches.Add(Link("contact", "parentcustomerid", "accountid", "any", Own("contact", "contactid", "inner")));
         foreach (var leaf in leaves)
         {
-            if (chains[leaf.Id] is not { } chain || chain.Find(rule => rule.Roles.Count > 0)?.Roles.Contains(webRole) != true) continue;
+            if (chains[leaf.Id] is not { } chain || !chain[^1].Roles.Contains(webRole)) continue;
             var branch = Branch(chain, 0, "any");
             everything |= branch == "";
             if (!string.IsNullOrEmpty(branch)) branches.Add(branch);
