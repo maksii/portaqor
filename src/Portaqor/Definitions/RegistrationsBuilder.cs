@@ -822,21 +822,35 @@ internal sealed partial class RegistrationsBuilder
     private StateDefinition? State(StateDraft draft, Dictionary<string, ScopeDefinition> known)
     {
         var (name, type, scope) = draft;
-        var options = draft.Options;
-        var expiresAfter = options.ExpiresAfter;
+        var expiresAfter = draft.Options.ExpiresAfter;
         var label = $"state {name}";
         if (expiresAfter < TimeSpan.FromSeconds(1) || expiresAfter > TimeSpan.FromDays(1)) _problems.Add($"{label}: it must expire after one second to one day.");
         var content = Output(label, type);
         ScopeDefinition? definition = null;
         if (scope is not null && !known.TryGetValue(scope, out definition))
             _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
-        else if (options.EndsWithPresence && definition is not { Presence: not PresenceMode.Off, SharedWith.Count: 0 })
+        else if (draft.Options.EndsWithPresence && definition is not { Presence: not PresenceMode.Off, SharedWith.Count: 0 })
             _problems.Add($"{label}: EndsWithPresence needs TrackPresence on a scope without SharedWith.");
+        var shared = definition is { SharedWith.Count: > 0 };
+        var options = draft.Options.ForScope(scope is null, shared);
         if (options.MaxKept is < 1 or > 100) _problems.Add($"{label}: MaxKept must be from 1 to 100.");
         if (options.MaxValueBytes is < 1 or > Echo.EventPublisher.MostBytes) _problems.Add($"{label}: MaxValueBytes must be from 1 to 65536.");
-        if ((options.RequireAudience || options.IncludeAuthor) && definition is { SharedWith.Count: > 0 })
-            _problems.Add($"{label}: a state audience needs a site-local scope.");
+        ValidateStateOptions(label, options, scope is null, shared);
         return content is null ? null : new StateDefinition(name, content, definition, options);
+    }
+
+    private void ValidateStateOptions(string label, StateOptions options, bool serverOnly, bool shared)
+    {
+        if (options.RequireAudience && options.HasListLimit)
+            _problems.Add($"{label}: omit MaxKept with RequireAudience because list additions have no audience.");
+        if (shared && (options.RequireAudience || options.IncludeAuthor))
+            _problems.Add($"{label}: a state audience needs a site-local scope.");
+        if (options.AllowRoleAudience && (options.EndsWithPresence || shared))
+            _problems.Add($"{label}: AllowRoleAudience cannot be true with EndsWithPresence or SharedWith.");
+        if (serverOnly && options.AnnounceChanges)
+            _problems.Add($"{label}: AnnounceChanges cannot be true on server-only state.");
+        if (options.ExportValueType && !options.AnnounceChanges)
+            _problems.Add($"{label}: ExportValueType requires a scope with AnnounceChanges.");
     }
 
     private ServiceDefinition? Service(string name, ServiceSignIn signIn, ServiceLimits? limits)

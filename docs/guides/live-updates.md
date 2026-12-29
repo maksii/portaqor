@@ -301,11 +301,21 @@ renews with the registered lifetime and keeps the original audience.
 | `Durable` | True. False uses [unlogged storage](personal-data.md#shared-state-and-backups) |
 | `EndsWithPresence` | False. True adds the visit checks described above |
 | `RequireAudience` | False. True rejects an unaddressed set, claim, list addition or creation by update. A contact cannot read unaddressed entries |
-| `AllowRoleAudience` | True. False permits only individual contacts. Presence-bound entries always require individual recipients when addressed |
+| `AllowRoleAudience` | True unless `EndsWithPresence` or `SharedWith` applies. False excludes web roles from audiences |
 | `IncludeAuthor` | False. True adds the writing contact to an explicit audience, within the same 256-contact limit |
-| `AnnounceChanges` | True. False emits no hints for writes, removals or expiry. Readers must decide when to ask again |
+| `AnnounceChanges` | True for scoped state. Always false for `ServerState`. False emits no hints for writes, removals or expiry |
+| `ExportValueType` | False. True includes the value shape of an announced state in the [TypeScript contract](../contracts.md#types-for-typescript). It never adds values to change events |
 | `MaxValueBytes` | 65,536. Lower it to bound one JSON value in UTF-8 bytes |
 | `MaxKept` | 100. Lower it to restrict how many additions a handler may ask to keep. Named entries are separate |
+
+Portaqor fills in omitted settings separately for each registration. Startup and contract generation reject conflicting choices.
+
+- With `EndsWithPresence`, use contact IDs for an addressed entry. Leave `AllowRoleAudience` unset or set it to false.
+- With `SharedWith`, the scope spans sites and cannot have a state audience. Leave `RequireAudience`, `IncludeAuthor`
+  and `AllowRoleAudience` off or unset.
+- With `RequireAudience`, omit `MaxKept`. List additions have no audience and are unavailable on this registration.
+- For `ServerState`, omit `AnnounceChanges` and `ExportValueType` or set them to false.
+  A scoped state with `AnnounceChanges = false` also cannot export a value type.
 
 Use the same settings on every instance. Changing policy does not retract old hints or move stored entries.
 For a change in confidentiality, start a new registration under a distinct name after upgrading all hosts.

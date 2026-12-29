@@ -26,6 +26,69 @@ public sealed class StateOptionsTests
     }
 
     [Fact]
+    public void The_same_state_options_take_defaults_from_each_registration()
+    {
+        var defaults = new StateOptions();
+        var tied = defaults with { EndsWithPresence = true };
+        Assert.False(tied.AllowRoleAudience);
+        var states = TestModel.Valid(p =>
+        {
+            p.Scope("form").WithoutRecord("test").Allow(Rule.SignedIn()).TrackPresence();
+            p.Scope("shared").WithoutRecord("test").OnSites("customers").SharedWith("partners").Allow(Rule.SignedIn());
+            p.State<Note>("open", "form", defaults);
+            p.State<Note>("bound", "form", tied);
+            p.State<Note>("fluent", "form", defaults).EndsWithPresence();
+            p.State<Note>("all", "shared", defaults);
+            p.ServerState<Note>("secret", defaults);
+        }, TestModel.Named()).States;
+
+        Assert.True(states["open"].Options.AnnounceChanges);
+        Assert.True(states["open"].Options.AllowRoleAudience);
+        Assert.False(states["bound"].Options.AllowRoleAudience);
+        Assert.False(states["fluent"].Options.AllowRoleAudience);
+        Assert.False(states["all"].Options.AllowRoleAudience);
+        Assert.False(states["secret"].Options.AnnounceChanges);
+        Assert.True(states["secret"].Options.AllowRoleAudience);
+        Assert.True(defaults.AnnounceChanges);
+        Assert.True(defaults.AllowRoleAudience);
+    }
+
+    [Fact]
+    public void Contradictory_scope_and_audience_options_fail_registration()
+    {
+        Assert.Contains("AllowRoleAudience", Scoped(new StateOptions { EndsWithPresence = true, AllowRoleAudience = true }), StringComparison.Ordinal);
+        Assert.Contains("AllowRoleAudience", Scoped(new StateOptions { AllowRoleAudience = true, EndsWithPresence = true }), StringComparison.Ordinal);
+        Assert.Contains("AllowRoleAudience", Scoped(new StateOptions { AllowRoleAudience = true }, fluent: true), StringComparison.Ordinal);
+        Assert.Contains("AllowRoleAudience", TestModel.OneProblem(p =>
+        {
+            p.Scope("form").WithoutRecord("test").OnSites("customers").SharedWith("partners").Allow(Rule.SignedIn());
+            p.State<Note>("note", "form", new StateOptions { AllowRoleAudience = true });
+        }, TestModel.Named()), StringComparison.Ordinal);
+        Assert.Contains("MaxKept", Scoped(new StateOptions { RequireAudience = true, MaxKept = 2 }), StringComparison.Ordinal);
+
+        static string Scoped(StateOptions options, bool fluent = false) => TestModel.OneProblem(p =>
+        {
+            p.Scope("form").WithoutRecord("test").Allow(Rule.SignedIn()).TrackPresence();
+            var state = p.State<Note>("note", "form", options);
+            if (fluent) state.EndsWithPresence();
+        });
+    }
+
+    [Fact]
+    public void Unannounced_state_cannot_publish_its_schema_and_server_state_cannot_announce()
+    {
+        Assert.Contains("AnnounceChanges", TestModel.OneProblem(p =>
+            p.ServerState<Note>("note", new StateOptions { AnnounceChanges = true })), StringComparison.Ordinal);
+        Assert.Contains("ExportValueType", TestModel.OneProblem(p =>
+            p.ServerState<Note>("note", new StateOptions { ExportValueType = true })), StringComparison.Ordinal);
+        Assert.Contains("ExportValueType", TestModel.OneProblem(p =>
+        {
+            p.Scope("form").WithoutRecord("test").Allow(Rule.SignedIn());
+            p.State<Note>("note", "form", new StateOptions { AnnounceChanges = false, ExportValueType = true });
+        }), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Only_conversation_scopes_can_choose_an_extended_return_window()
     {
         static void Register(PortaqorBuilder p, int seconds) =>

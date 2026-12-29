@@ -185,12 +185,25 @@ public sealed class ContractTests(PostgresFixture postgres)
         {
             p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn());
             p.State<Editing>("editing", "order", new StateOptions { ExportValueType = true });
-            p.ServerState<Progress>("secret", new StateOptions { ExportValueType = true });
+            p.ServerState<Progress>("secret", new StateOptions());
         });
         Assert.Equal((0, ""), result);
         var text = await File.ReadAllTextAsync(folder.PathOf("contract.d.ts"), Token);
         Assert.DoesNotContain("secret", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Progress", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Explicitly_exporting_a_server_state_is_rejected_before_writing_a_contract()
+    {
+        using var folder = new Folder();
+        await using var product = await Product.BuildAsync(postgres, p =>
+            p.ServerState<Progress>("secret", new StateOptions { ExportValueType = true }));
+        var file = folder.PathOf("contract.d.ts");
+        var (code, output) = await product.RunAsync("contract", "--out", file);
+        Assert.NotEqual(0, code);
+        Assert.Contains("ExportValueType", output, StringComparison.Ordinal);
+        Assert.False(File.Exists(file));
     }
 
     [Fact]
