@@ -21,8 +21,12 @@ PostgreSQL 16 or later comes from the first of these that exists:
 2. Installed programs, found in `PATH` and the usual folders. This works without Docker, but not as root.
 3. Docker, with `postgres:18-alpine`.
 
-A temporary server starts once per test process and ends with it, also when the process is killed. On your own server,
-the tests remove the databases that they created. A killed test process can leave some there, with names that start
+A relative folder starts at the current working directory. For example, set `PORTAQOR_TESTING_POSTGRES=./postgres/bin`
+to use a local installation. To exercise the container even with PostgreSQL installed, set it to `postgres:18-alpine`.
+
+A temporary server starts once per source and test process. It ends with the process. On Windows, if you kill the process
+forcibly, the next start with the same PostgreSQL installation removes the remaining server.
+On your own server, the tests remove the databases that they created. A killed test process can leave some there, with names that start
 with `portaqor_test_`.
 
 If nothing is found, the exception lists what was tried.
@@ -153,13 +157,16 @@ public static class LostWorkerTests
 ```
 
 `env.LoseWorkerAsync(job.Id, cancel)` takes a job away in the middle of whatever it does. A lost worker counts as one failed
-attempt, as in production.
+attempt, as in production. To test successive losses, call `LoseWorkerAfter` for several different steps before
+starting the job. Allow enough attempts for each loss and a final run.
 
 ## Unit-test a handler
 
 `EngineDouble` runs your registered handlers in memory, without a host, PostgreSQL or Dataverse. It follows the rules of
 the engine: a step result has to survive JSON, a step name counts once, a wait ends the run, and the next run starts at the top.
-What a failed operation or step stored is never visible.
+The double commits pending changes together. For example, if a job already has 99 unread answers and a handler
+sends two more in one operation, the limit of 100 rejects both answers and discards any pending state changes and messages.
+As in the host, `TrySetAsync` and `UpdateAsync` take effect immediately and survive a later failure.
 
 ```csharp
 using Portaqor.Testing;
@@ -192,6 +199,8 @@ public static class OrderCopyTests
   the test host, ask `CanCancelAsync` of the job.
 - `RunAsync` doesn't throw what the handler threw. Look at `job.Error`, or call `job.Result<T>()`, which throws with it.
 - `engine.SetViewers` and `engine.SetContact` say who has a scope open and what the contacts are called.
+- To test an evaluator directly, check `AccessAnswer.Kind`, `RecordIds` and `Reason`. For code that takes a row,
+  use `Row.Create(table, id, values)`. Include every column the code reads, with `null` for an empty column.
 - No rule is asked and no declared column is checked. Test those with the test host.
 
 ## Test failures
