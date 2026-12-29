@@ -7,12 +7,14 @@ namespace Portaqor.Threshold;
 /// The permissions of each portal and all registrations that use them, before the first call. What an administrator of a portal has to repair becomes a
 /// notice, and only the rules that need it refuse; what a developer has to repair stops the start.
 /// </summary>
-internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview review, NestedLinkProbe probe, Tether.IApplicationConnection dataverse) : IEnvironmentCheck
+internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview review, NestedLinkProbe probe, Tether.IApplicationConnection dataverse, Tether.ITableCatalog catalog) : IEnvironmentCheck
 {
     public int Order => 50;
 
     public async Task CheckAsync(StartupReport report, EnvironmentRuntime environment, CancellationToken cancellationToken)
     {
+        // The probe needs contact, and every portal checks both website models before choosing its queries.
+        if (environment.Sites.Count > 0) await catalog.WarmAsync(environment, ["contact", "powerpagesite", "adx_website"], cancellationToken);
         await probe.RunAsync(environment, cancellationToken);
         // StartupReport is not made for several writers, so each site only collects.
         var found = await Task.WhenAll(environment.Sites.Select(site => SiteAsync(site, cancellationToken)));
