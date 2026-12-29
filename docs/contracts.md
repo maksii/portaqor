@@ -2584,6 +2584,9 @@ deny the request. See [choosing by key](guides/presence.md#choose-who-sees-earli
 | `Keep`, `Idle` | By default the registration's limits. Override either for this key, from one message or one second up to the registered limit |
 | `Audience` | `ConversationAudience.Both`, `EveryoneOnly` or `PrivateOnly`. With `PrivateOnly`, a read without `viewers` still discovers viewers and private groups but returns no public conversation |
 | `End` | `ConversationEnd.Participant`, `Starter` or `Automatic`. Automatic refuses manual ends. The idle time, last departure and erasure always apply |
+| `MinParticipants` | 1 to `MaxViewers`, default 1. Once messages exist the room ends below this many active participants. A private room must select at least this many viewers, including its starter |
+| `RequireAllRecipients` | False. For a private send one other selected viewer must be present. Choose true to require all selected viewers |
+| `ShowTime` | True. False omits entry times from page responses |
 | `TrackUnread` | True. False disables marks and returns zero unread messages |
 | `MaxMessageBytes` | 1 to 4096 UTF-8 bytes after validation, default 4096 |
 | `MaxViewers` | 1 to 1000. Above this many viewers on the key, requests fail with `limited`. Default 1000 |
@@ -2608,7 +2611,14 @@ includes automatic reads. The server answers `429 limited` with `Retry-After` wh
 Every success returns the current `id` or null, your reference in `me`, the current `viewers`, up to
 100 private groups that include you in `private` and an opaque `revision` when available. A full
 answer also has `unread` and `entries`. Each entry has `sequence`, `from` (the sender's viewer
-reference) and `data`.
+reference), `data` and by default `at` (the UTC database time as an ISO 8601 string). Order by
+`sequence` even if two timestamps agree. Retrying preserves the first accepted entry's timestamp.
+
+A private send with no other selected viewer present gives `409 conflict` with `reason: "viewer_left"`.
+With `RequireAllRecipients` that also applies to a partially present group. A conversation that already
+ended instead gives the ordinary stale ID conflict. A send before enough participants join a reservation
+gives `409 conflict` with `reason: "too_few_participants"`. A reservation can wait for others until its
+starter and all joined participants leave or it reaches its idle limit.
 
 A conditional read with a matching `revision` and `seenAs` can return `unchanged: true` in place
 of `entries` and `unread`. Reuse those two fields only for the same `me`, `id` and `revision`.

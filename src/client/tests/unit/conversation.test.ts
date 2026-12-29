@@ -31,7 +31,7 @@ test('a chosen conversation keeps its audience and retries a send with the same 
     if (json.action === 'end') exists = false;
     return { json: {
       me, viewers: [me, other], private: [], id: exists ? id : null,
-      entries: exists ? [{ sequence: 3, from: other, data: { text: 'reply' } }] : [],
+      entries: exists ? [{ sequence: 3, from: other, at: '2026-02-02T03:04:05.123Z', data: { text: 'reply' } }] : [],
       unread: exists && json.action !== 'mark' ? 1 : 0,
     } };
   };
@@ -40,6 +40,7 @@ test('a chosen conversation keeps its audience and retries a send with the same 
   assert.ok(requests[0]);
   assert.equal(requests[0], requests[1]);
   assert.equal(room.entries[0]!.data.text, 'reply');
+  assert.equal(room.entries[0]!.at, '2026-02-02T03:04:05.123Z');
   assert.equal(room.unread, 1);
   await room.markRead();
   assert.equal(room.unread, 0);

@@ -263,6 +263,8 @@ var review = new ConversationOptions
     Keep = 10,
     Idle = TimeSpan.FromMinutes(5),
     End = ConversationEnd.Starter,
+    MinParticipants = 2,
+    RequireAllRecipients = true,
     MaxPrivateParticipants = 4,
     MaxMessageBytes = 1024
 };
@@ -292,6 +294,13 @@ For a whole scope with the review settings, use `Conversations<Note>(25, TimeSpa
   join before sending if everyone needs to see the first entry.
 - The example keeps at most ten messages for the review and ends it after five minutes without a send.
   The handover uses the registration's 25 messages and 30 minutes. A selector may shorten either limit.
+- This review requires two participants. Reserve it and wait until another person joins before the
+  first send. Once it contains a message, the server stops returning the history as soon as fewer than
+  two participants remain. A newcomer cannot bring it back. A sweep deletes the room and its messages
+  within a few seconds. Set `MinParticipants = 1` (the default) to let one person keep it open.
+- In a public `Retained` room, participants include the viewers present when the room was opened,
+  updated or joined. `SinceJoin` counts joined visits. In a private group the invitation rule decides
+  when somebody joins. Multiple tabs count once. A visit stays present through the configured leave delay.
 - Tabs share the visit, including a reload within the leave delay. After all of a contact's leases
   expire, that contact starts a fresh visit. A new reference cannot open the old private group.
   Closing one conversation handle leaves the page's presence intact.
@@ -300,10 +309,11 @@ For a whole scope with the review settings, use `Conversations<Note>(25, TimeSpa
   is sent. A send starts the conversation automatically when needed.
 
 See the [server options](../contracts.md#conversation-requests) for audience, read marks, end permissions
-and limits. Deploy the new server to every instance before enabling restrictions. Older hosts cannot
-address restricted histories, but they can still start separate conversations with their old rules.
-Changing history, invitation timing, retention or tracking of read marks, or switching between
-default and custom rules, can select a different room. End old rooms or let them expire before switching back.
+and limits. Upgrade every instance together, or drain conversations first. Older hosts that stored all
+messages together cannot join rooms that store one row per message. They can still start separate
+conversations with their old rules. Changing history, invitation timing, retention, minimum participation,
+visibility of times or tracking of read marks can also select a different room. End old rooms or let
+them expire before switching back.
 
 ### Follow the conversation on a page
 
@@ -327,12 +337,18 @@ await chat.send({ text: 'Can we review the delivery date?' });
   `view.conversation(selected, showPrivate)`. The sender joins automatically. Each participant can
   open the same conversation with the corresponding list from `chat.private`. Nobody else receives
   an event, a list entry or a change to their unread count.
+- A private send checks whether another selected viewer is present. In the review above, every
+  selected viewer must still be present. Handle a `conflict` with reason `viewer_left` by refreshing
+  the group and letting the user choose who should receive the message. A successful send confirms
+  storage. It cannot prove that the recipients saw the message.
+- `entry.at` gives the database send time in UTC. The host can omit it with `ShowTime = false`.
+  This hides it on the page. The database keeps the time for the life of the entry.
 - A send gets its own request UUID. For a manual retry pass the same UUID as the second argument of
   `send` within the same conversation. A retry can never restore an entry that fell off the list.
 - `chat.close()` stops this handle and clears its copy. `view.close()` also releases the subscription.
   By default any participant can use `await chat.end()` to delete the current conversation for everybody. Clear
   your display too. Other pages can still have copies until they read again.
-- Conversations end after the last participant leaves or the chosen time passes without a send.
+- Conversations end below the configured participation minimum or when the chosen idle time passes.
   Neither reads nor read marks extend the idle time. Even with the stream open, a hidden or idle page
   skips automatic conversation reads. The default leave delay is five seconds. A crashed instance
   leaves leases for at most 30 seconds.
