@@ -109,6 +109,34 @@ bytes because PostgreSQL adds spaces.
 After `Retention:Notifications` or a shorter `KeptFor` elapses, claims and acknowledgements stop immediately.
 Cleanup runs in batches every minute and deletes expired notifications with their receipts.
 
+### PostgreSQL statement logs
+
+Unlogged tables protect against replay from the write-ahead log. They do not hide values in statement logs.
+With `log_statement = all` or `log_min_duration_statement = 0`, PostgreSQL can print the parameters of every
+executed statement. Conversation entries and history stored as `bytea` can appear in full as reversible hexadecimal
+text. This can happen on a send and, with earlier storage formats, on a read mark too. The same risk applies to
+presence details, shared state, job input, operation results and other private data.
+
+Set both [PostgreSQL parameter logging limits](https://www.postgresql.org/docs/16/runtime-config-logging.html#GUC-LOG-PARAMETER-MAX-LENGTH)
+on every server and database used by the service, including failover targets. Check for overrides on the login role.
+
+```ini
+log_parameter_max_length = 0
+log_parameter_max_length_on_error = 0
+```
+
+Keep `log_statement = none` and `log_min_duration_statement = -1` unless you need statement logs. Disabling just
+these two leaves other paths such as sampling. Disable parameter logging in `auto_explain`, `pgaudit` and any
+external proxies or tracing tools. Avoid SQL with values written into the statement itself. Restrict and expire
+existing logs separately. Erasing a contact or ending a conversation cannot remove earlier log records.
+
+Portaqor warns at startup about detected parameter logging. With `Portaqor:Database:RequirePrivateLogs=true`
+it refuses new PostgreSQL connections unless both limits are zero and the checked extensions are safe.
+This covers new physical connections including after password rotation. A live connection does not recheck on
+each query. Reconnect after settings change. A transaction pooler can switch servers behind a connection,
+so enforce these settings on every backend. Check server errors separately, since they can quote offending
+values even with parameter logging disabled.
+
 ### Shared state and backups
 
 Use [temporary shared state](live-updates.md#share-a-value-with-selected-viewers) for values that can disappear.

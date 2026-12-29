@@ -1953,6 +1953,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | --- | --- | --- |
 | `ConnectionStrings:Portaqor` | Required, secret | PostgreSQL database |
 | `Database:DirectConnectionString` | The one above, secret | A connection without a pooler, for notifications and application retention tasks |
+| `Database:RequirePrivateLogs` | `false` | [Require private PostgreSQL parameter logging](guides/personal-data.md#postgresql-statement-logs) on each new physical connection, including direct connections |
 | `Database:AutoUpgrade` | `false` | Updates the database at the start. Only in .NET's `Development` |
 | `Limits:BodyKb` | 1024 | Largest JSON of a call |
 | `Limits:Duration` | `00:00:30` | Longest operation, unless it has its own `TimeLimit`. Also the longest call of a page that lists, reads, cancels or answers a job |
