@@ -23,12 +23,15 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
             foreach (var warning in warnings) report.Warning(warning);
         }
 
+        // Each site was just read with age zero. Reuse that snapshot for the rest of this check, without
+        // asking the background refresher for a shorter interval than the first real callers require.
+        var snapshot = TimeSpan.FromHours(1);
         var isReadable = found.All(site => site.Error is null);
-        if (isReadable) await review.WarmAsync(environment, TimeSpan.FromMinutes(1), cancellationToken);
+        if (isReadable) await review.WarmAsync(environment, snapshot, cancellationToken);
         foreach (var mistake in await review.MistakesAsync(environment, cancellationToken)) report.Error(mistake);
         if (!isReadable) return;
-        foreach (var change in await review.AccessChangesAsync(environment, TimeSpan.FromMinutes(1), cancellationToken)) report.Error(change);
-        await review.NoteAsync(environment, TimeSpan.FromMinutes(1), cancellationToken);
+        foreach (var change in await review.AccessChangesAsync(environment, snapshot, cancellationToken)) report.Error(change);
+        await review.NoteAsync(environment, snapshot, cancellationToken);
     }
 
     private async Task<(string? Error, string? Refusal, List<string> Warnings)> SiteAsync(SiteRuntime site, CancellationToken cancellationToken)

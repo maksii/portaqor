@@ -18,7 +18,7 @@ internal sealed record EventState(string Mark, EventPosition Position, bool IsDe
 /// All open streams of this instance: their limits, their topics, and the delivery of events. Singleton, safe for concurrent use. One lock protects
 /// everything, and nothing waits while it is held.
 /// </summary>
-internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistry sites, IRedactor redactor, TimeProvider time, ILogger<LiveStreams> logger)
+internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistry sites, IRedactor redactor, TimeProvider time, ILogger<LiveStreams> logger, AccessFacts? facts = null)
 {
     /// <summary>
     /// A stream is checked this often, so that the check ends before <see cref="MostAge"/>.
@@ -376,7 +376,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                     var first = questions.Add(topic.Question);
                     if (retained is null || topic.Question.Scope?.RecheckEvery is null) continue;
                     // If one tab needs the check now, ask once for all tabs. Never borrow another tab's later deadline.
-                    if (topic.HeldFrom is not null || topic.RecheckAt <= now) retained.Remove(topic.Question);
+                    if (topic.HeldFrom is not null || topic.RecheckAt <= now || Changed(receiver, topic)) retained.Remove(topic.Question);
                     else if (first) retained.Add(topic.Question, topic.RecheckAt);
                     else if (retained.TryGetValue(topic.Question, out var previous)) retained[topic.Question] = Math.Min(previous, topic.RecheckAt);
                 }
@@ -385,6 +385,9 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             return questions;
         }
     }
+
+    private bool Changed(Receiver receiver, FollowedTopic topic) =>
+        facts?.Changes?.Changed(topic.Version, receiver.Site, receiver.Originator.ContactId, topic.Question.Scope!.Data.Table, topic.Question.Key) == true;
 
     private bool Expired(LiveStream stream, long now) => now >= stream.ScopeDeadline || time.GetElapsedTime(stream.CheckedAt, now) >= _grantLifetime;
 
@@ -497,9 +500,10 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     {
         if (topic.Question.Scope?.RecheckEvery is not { } every) return answer;
         // A contact check must not renew this grant. A delayed retained answer cannot revive a held topic.
+        if (!answer.RecheckAt.HasValue) topic.Version = answer.Version;
         var next = answer.RecheckAt ?? stream.CheckedAt + Ticks(every);
         var now = time.GetTimestamp();
-        if (answer.Answer == ScopeAnswer.Allowed && (now >= next + Ticks(Grace)
+        if (answer.Answer == ScopeAnswer.Allowed && (Changed(stream.Receiver, topic) || now >= next + Ticks(Grace)
             || answer.RecheckAt.HasValue && (topic.HeldFrom is not null || next <= now)))
         {
             answer = new TopicAnswer(ScopeAnswer.Unknown, null);

@@ -28,6 +28,8 @@ internal sealed class AccessFacts : IDisposable
 
     public RecordFacts Records { get; }
 
+    public ScopeChanges? Changes { get; }
+
     private readonly bool _checksRecords;
 
     public AccessFacts(
@@ -35,6 +37,7 @@ internal sealed class AccessFacts : IDisposable
     {
         _dataverse = dataverse;
         Records = new RecordFacts(dataverse, time);
+        if (registrations.Scopes.Values.Any(scope => scope.RecheckEvery is not null)) Changes = new ScopeChanges();
         // A worker can report a change even if the scope itself is registered only on an API instance.
         _checksRecords = registrations.Scopes.Count > 0 || registrations.Callers.Count > 0 || registrations.Calls.Any();
         _signal = signal;
@@ -144,7 +147,7 @@ internal sealed class AccessFacts : IDisposable
     {
         if (_checksRecords)
         {
-            Records.Clear(environment, table, id);
+            ForgetRow(environment, table, id);
             _signal.Ring($"{Hints.Access}row/{environment.Name}/{table}/{id:D}");
         }
 
@@ -162,6 +165,7 @@ internal sealed class AccessFacts : IDisposable
         {
             // A hint about the grants of a security role reaches this instance only. The others keep them as long as a decision allows.
             _roles.ClearWhere(key => key.Environment == environment);
+            Changes?.All();
         }
 
         foreach (var ((_, name), facts) in paths)
@@ -177,6 +181,7 @@ internal sealed class AccessFacts : IDisposable
         _contacts.ClearAll();
         _roles.ClearAll();
         foreach (var facts in _pathFacts.Values) facts.Grants.ClearAll();
+        Changes?.All();
     }
 
     public void Dispose() => _throttle.Dispose();
@@ -209,8 +214,8 @@ internal sealed class AccessFacts : IDisposable
         var parts = hint.Split('/');
         if (parts is ["row", var owner, var table, var id] && _registry.FindEnvironment(owner) is { } changed)
         {
-            if (id.Length == 0) Records.Clear(changed, table, null);
-            else if (Guid.TryParseExact(id, "D", out var row)) Records.Clear(changed, table, row);
+            if (id.Length == 0) ForgetRow(changed, table, null);
+            else if (Guid.TryParseExact(id, "D", out var row)) ForgetRow(changed, table, row);
             return;
         }
 
@@ -229,6 +234,12 @@ internal sealed class AccessFacts : IDisposable
         }
     }
 
+    private void ForgetRow(EnvironmentRuntime environment, string table, Guid? id)
+    {
+        Records.Clear(environment, table, id);
+        Changes?.Row(environment, table, id);
+    }
+
     private void ForgetContact(EnvironmentRuntime environment, Guid contactId)
     {
         foreach (var site in environment.Sites)
@@ -240,6 +251,7 @@ internal sealed class AccessFacts : IDisposable
             {
                 if (owner == environment) facts.Grants.Clear(key);
             }
+            Changes?.Contact(site, contactId);
         }
     }
 
@@ -250,13 +262,14 @@ internal sealed class AccessFacts : IDisposable
         _contacts.ClearWhere(key => key.Site == site);
         _roles.ClearWhere(key => key.Environment == site.Environment);
         foreach (var facts in _pathFacts.Values) facts.Grants.ClearWhere(key => key.Site == site);
+        Changes?.Site(site);
     }
 
     private void ForgetPath(EnvironmentRuntime environment, string name)
     {
         if (!_pathFacts.TryGetValue((environment, name), out var facts)) return;
         facts.Grants.ClearAll();
-        Records.Clear(environment, facts.Path.Target.Name, null);
+        ForgetRow(environment, facts.Path.Target.Name, null);
     }
 
     /// <summary>A path and the grants of the contacts that use it, with everything these grants depend on.</summary>

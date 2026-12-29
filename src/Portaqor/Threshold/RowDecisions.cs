@@ -253,7 +253,9 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
     {
         foreach (var group in asked.GroupBy(entry => entry.Where.Key))
         {
-            var (access, _) = await accesses.MakeAsync(caller, table.Name, RowWay.Application(group.First().Where), 0, 1, cancellationToken);
+            var source = group.First().Where;
+            facts.Changes?.Observe(caller.Environment, source);
+            var (access, _) = await accesses.MakeAsync(caller, table.Name, RowWay.Application(source), 0, 1, cancellationToken);
             if (access is not RowAccess.Application asked_) continue;
             // Keep the full generated filter of the scope. For a simple read that requires the baseline,
             // Dataverse can enforce the mapped user's rights as well. A mixed rule or a join may need

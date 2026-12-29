@@ -1030,8 +1030,9 @@ public sealed class ScopeBuilder
     }
 
     /// <summary>
-    /// Maximum age of facts for a scope check. Zero always asks. Open streams default to the host age capped at 30 seconds.
-    /// A handler uses the shorter of its own age and this setting.
+    /// Maximum age of facts for a scope check. Zero always asks. Streams default to the host age capped at 30 seconds.
+    /// An explicit <c>Live:MaxDecisionAge</c> replaces that cap and also limits this setting. The shortest followed
+    /// scope age can tighten the contact check. A handler uses the shorter of its own age and this setting.
     /// </summary>
     public ScopeBuilder MaxDecisionAge(TimeSpan time)
     {
@@ -1051,7 +1052,7 @@ public sealed class ScopeBuilder
 
     /// <summary>
     /// Check this scope again on an open stream every second to one hour. A longer interval delays revocation.
-    /// Contact and job checks keep their own schedules.
+    /// Contact and job checks keep their own schedules. An invalidation can require an earlier scope check.
     /// </summary>
     public ScopeBuilder RecheckEvery(TimeSpan time)
     {
