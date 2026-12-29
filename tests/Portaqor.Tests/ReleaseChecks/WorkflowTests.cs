@@ -217,6 +217,10 @@ public sealed partial class WorkflowTests
         Assert.True(steps.Count > 20 && groups.Count > 1, "check.sh or the groups were not read.");
         Assert.All(groups, group => Assert.Equal(["client-build", "build", "leaks"], [group[0], group[1], group[^1]]));
         Assert.Equal(steps.Except(everywhere).Order(StringComparer.Ordinal), groups.SelectMany(group => group.Except(everywhere)).Order(StringComparer.Ordinal));
+
+        // The worker stress tests and their databases need a runner to themselves.
+        var workers = Assert.Single(groups, group => group.Contains("jobs"));
+        Assert.Equal(["jobs"], workers.Except(everywhere));
     }
 
     /// <summary>One status stands for all of the checks, and a release needs the same ones.</summary>
