@@ -463,7 +463,7 @@ public sealed class FactCacheTests
         Assert.Empty(_loads);
     }
 
-    private static Task<IReadOnlyDictionary<string, int>> ManyAsync(FactCache<string, int> cache, int most, params string[] keys) =>
+    private static Task<Dictionary<string, int>> ManyAsync(FactCache<string, int> cache, int most, params string[] keys) =>
         cache.GetManyAsync(keys, most, Minute, DataversePurpose.Pages, Token);
 
     /// <summary>

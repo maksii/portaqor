@@ -55,14 +55,12 @@ internal sealed class EventRetention(IDatabase database, PortaqorSettings settin
 internal sealed class StateSweep(IDatabase database, IChangeSignal signal, Registrations registrations) : IRetentionTask
 {
     // An entry that was renewed meanwhile stays: PostgreSQL looks at the condition again after it has waited for the row.
-    private const string Statement = """
+    private const string Statement = $"""
         WITH gone AS (
-            DELETE FROM portaqor.shared_state WHERE expires_at <= now() OR
-                (viewers IS NOT NULL AND NOT portaqor.state_present(environment, site, scope_key, viewers))
+            DELETE FROM portaqor.shared_state s WHERE expires_at <= now() OR (viewers IS NOT NULL AND {SharedState.MissingVisit})
          RETURNING environment, site, name, scope_key, audience
         ), temporary AS (
-            DELETE FROM portaqor.ephemeral_state WHERE expires_at <= now() OR
-                (viewers IS NOT NULL AND NOT portaqor.state_present(environment, site, scope_key, viewers))
+            DELETE FROM portaqor.ephemeral_state s WHERE expires_at <= now() OR (viewers IS NOT NULL AND {SharedState.MissingVisit})
          RETURNING environment, site, name, scope_key, audience
         ), told AS (
             SELECT environment, site, name, audience, environment ||
