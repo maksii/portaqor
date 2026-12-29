@@ -373,6 +373,32 @@ test('a job can be followed to its end with one call', async () => {
   await until(() => fake.lastStream.closed);
 });
 
+test('a page always knows whether its user may cancel a job', async () => {
+  const client = connect();
+  const { id } = await client.startJob('case.import');
+  const seen: string[] = [];
+  const read = () => fake.callsTo(`jobs/${id}`).length;
+  fake.jobs.set(id, { id, type: 'case.import', state: 'running', version: 1, can: { cancel: true } });
+  const subscription = client.follow({ jobs: [id] }, { onJob: state => seen.push(`${state.state} ${state.can?.cancel}`) });
+  await until(() => seen.length === 1);
+  // An event is the same for everybody, so it says only when nobody can cancel any more.
+  fake.lastStream.send('job', { id, state: 'running', version: 2 }, '2');
+  await until(() => seen.length === 2);
+  fake.lastStream.send('job', { id, state: 'running', version: 3, can: { cancel: false } }, '3');
+  await until(() => seen.length === 3);
+  fake.jobs.set(id, { id, type: 'case.import', state: 'failed', version: 5, can: { cancel: false } });
+  fake.lastStream.send('job', { id, state: 'failed', version: 5, can: { cancel: false } }, '4');
+  await until(() => seen.length === 4);
+  // Staff start it again: only a read knows the right of this user.
+  const before = read();
+  fake.jobs.set(id, { id, type: 'case.import', state: 'queued', version: 6, can: { cancel: true } });
+  fake.lastStream.send('job', { id, state: 'queued', version: 6 }, '5');
+  await until(() => seen.length === 5);
+  assert.deepEqual(seen, ['running true', 'running true', 'running false', 'failed false', 'queued true']);
+  assert.equal(read(), before + 1);
+  subscription.close();
+});
+
 test('a visitor receives broadcasts on the stream that follows a job to its end', async () => {
   const visitor = connect({ clientId: undefined });
   const started = await visitor.startJob('case.report');
