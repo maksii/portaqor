@@ -38,6 +38,36 @@ public sealed class AccessTests(PostgresFixture postgres)
     private static async Task<string> AskAllAsync(JobInstance instance, CallState call, Guid job, string input) =>
         $"{await AskAsync(instance, call, job, JobAction.Watch)} {await AskAsync(instance, call, job, JobAction.Cancel)} {await AskAsync(instance, call, job, JobAction.Input, input)}";
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_schedule_must_pass_the_start_rule_once_before_the_handler_runs(bool allowed)
+    {
+        var starts = 0;
+        var runs = 0;
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            p.Job<Note, Answer>("report").WithoutRecord("test").Allow(Rule.Systems()).AllowStart(Rule.Custom<Evaluator>())
+                .Handle(async (context, _, stop) =>
+                {
+                    runs++;
+                    await context.DelayAsync(TimeSpan.FromMilliseconds(100), stop);
+                    return new Answer("done");
+                });
+            p.Schedule("annual", "0 0 1 1 *", "UTC").OnSites("customers").Starts("report", new Note("annual"));
+        });
+        lab.Access.Custom = _ => ++starts == 1 && allowed;
+        var instance = await lab.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.schedule")));
+        var work = instance.Units.Begin();
+        var id = ((IJobControl)instance.Services.GetService(typeof(IJobControl))!).RunSchedule(work, "annual");
+        await work.CommitAsync(JobLab.Token);
+        await Eventually.PassesAsync(async () => Assert.True(await lab.ScalarAsync<bool>("SELECT finished_at IS NOT NULL FROM portaqor.job WHERE id = $1", id)));
+        Assert.Equal(allowed ? "succeeded" : "denied", await lab.StateAsync(id));
+        Assert.Equal(allowed ? 2 : 0, runs);
+        Assert.Equal(1, starts);
+    }
+
     [Fact]
     public async Task Watching_cancelling_and_answering_have_rules_of_their_own()
     {

@@ -1025,7 +1025,10 @@ PostgreSQL holds the lock, so it counts for all instances. `WhenBusy` says what 
 - An operation that starts a job with the same name and key hands its lock over. A job that starts another one with its own
   key gets `busy`, or with `Queue` the new job runs after it.
 - A repeated call with the same idempotency key gets its stored answer and never a conflict with itself.
-- Jobs that wait for a lock keep nobody else from running. With `OneAtATime` as well, a start first looks for the running job.
+- When a worker can run several jobs for the same key, it takes the earliest due job first, even across sites.
+  A job whose site or contact has reached its limit waits for a slot. Other keys can run meanwhile.
+- With `OneAtATime` as well, a start first looks for the running job. For separate uploads that must each run, use
+  `Exclusive` with `WhenBusy.Queue` on its own and give each upload its own request key.
 - Portaqor cannot protect what others change directly in Dataverse. Use [`ExpectsVersion`](#operations) for that.
 
 ### Steps, progress and results

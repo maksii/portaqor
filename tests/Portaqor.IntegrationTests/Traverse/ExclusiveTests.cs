@@ -59,6 +59,28 @@ public sealed class ExclusiveTests(PostgresFixture postgres)
     private static Task<List<string>> LocksAsync(JobLab lab) => lab.ListAsync("SELECT environment, name, site, job_id FROM portaqor.exclusive_lock ORDER BY job_id");
 
     [Fact]
+    public async Task The_oldest_ready_upload_goes_first_even_when_it_is_another_sites_turn()
+    {
+        var seen = new ConcurrentQueue<string>();
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("print").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Exclusive("order", _ => "A100", WhenBusy.Queue).Handle((_, input, _) =>
+            {
+                seen.Enqueue(input.Text);
+                return Task.FromResult(new Answer(input.Text));
+            }));
+        var worker = lab.Add(new JobInstanceOptions { Workers = 1 });
+        await lab.ExecuteAsync("INSERT INTO portaqor.job_turn (environment, site, last_started_at) VALUES ('main', 'customers', now())");
+        var first = await worker.Call(Ada).Jobs.StartAsync("print", new Note("first"), JobLab.Token);
+        var second = await worker.Call(Guid.NewGuid(), "partners").Jobs.StartAsync("print", new Note("second"), JobLab.Token);
+        Assert.NotEqual(first, second);
+
+        await worker.StartAsync();
+        await lab.WaitForAsync(first, "succeeded");
+        await lab.WaitForAsync(second, "succeeded");
+        Assert.Equal(["first", "second"], seen);
+    }
+
+    [Fact]
     public async Task Of_two_job_types_on_two_instances_one_runs_and_the_key_is_free_after_its_end()
     {
         await using var lab = await JobLab.CreateAsync(postgres, Register);

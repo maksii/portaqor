@@ -285,6 +285,8 @@ internal sealed partial class JobAttempt : IDisposable
             if (definition.AuditRequired) await StoreIntentionAsync(call, stop);
         }
 
+        // The worker may have been suspended between the claim and the handler.
+        call.Gate.ThrowIfClosed();
         var attempt = new WorkAttempt(call, _job.Version, _job.Input, _job.Failures, _job.MaxFailures) { EventJob = _job.Context.EventJob };
         return await _type.RunAsync(attempt, stop);
     }
@@ -298,8 +300,15 @@ internal sealed partial class JobAttempt : IDisposable
             throw new PortaqorException(ErrorCode.Denied, $"{definition.Label} changed its Public setting.");
         var input = definition.ReadStored(_job.Version, _job.Input, call.Services);
         call.Input = input;
+        // A schedule queues the job directly. Its first worker must pass AllowStart before any handler code, even when a previous
+        // worker was lost during the check. A child of a schedule has already passed it when the parent started the child.
+        var start = definition.Start != definition.Data && _job.Originator.Kind == OriginatorKind.Schedule
+            && !_job.Context.ScheduleChild && !_job.Context.ScheduleStarted;
         // A replacement must not reuse the decision cached before staff queued it.
-        call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, fresh: _job.IsResubmission, cancellationToken));
+        call.Allow(await _services.Access.DecideAsync(call, definition, input, _job.Record, fresh: _job.IsResubmission, cancellationToken, isStart: start));
+        if (start)
+            await call.SaveNowAsync(work => work.Add(WorkPhase.Write,
+                "UPDATE portaqor.job SET context = jsonb_set(context, '{scheduleStarted}', 'true') WHERE id = $1", [DbValue.Of(_job.Id)]), cancellationToken);
         if (_job.FileId is { } file) call.SetFile(await _services.Files.OpenAsync(call, file, cancellationToken));
         if (call.IsDetailed && definition.Logs is { } fields && call.Logger.IsEnabled(LogLevel.Information))
         {

@@ -200,6 +200,8 @@ internal static class JobSql
     /// <summary>As <see cref="Delay"/>, with $5 percent, $6 step, $7 data.</summary>
     public const string DelayWithProgress = WaitStart + "percent = $5, step = $6, progress = $7,\n" + DelayEnd;
 
+    // A poll (~) has its own durable start and result. Keep a single summary of its pauses, including the last worker for ReadWaitAsync.
+    // The first start stays. When the same poll gives the job back again, fold that attempt's start into the summary too.
     private const string DelayEnd = $"""
                    state = CASE WHEN cancel_requested_at IS NULL THEN 'queued' ELSE 'cancelled' END,
                    finished_at = CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE clock_timestamp() END,
@@ -207,13 +209,25 @@ internal static class JobSql
                    lease_until = NULL, revision = revision + 1
              WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $2)
          RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, run_after
+                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, run_after, worker_id
         ), passed AS (
-            INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT id, '', 'null', 'deadline', $2 FROM j
+            INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by)
+            SELECT id, '', 'null', 'deadline', $2 FROM j WHERE NOT starts_with($2, '~')
+        ), previous AS (
+            DELETE FROM portaqor.job_timeline
+             WHERE starts_with($2, '~') AND job_id = $1 AND kind = 'delayed' AND detail->>'poll' = substr($2, 2)
+               AND EXISTS (SELECT 1 FROM j WHERE state = 'queued')
+         RETURNING (detail->>'pauses')::int AS pauses
+        ), resumed AS (
+            DELETE FROM portaqor.job_timeline
+             WHERE job_id = $1 AND attempt = (SELECT attempt FROM j) AND kind = 'started' AND EXISTS (SELECT 1 FROM previous)
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
             SELECT id, CASE state WHEN 'queued' THEN 'delayed' ELSE state END, attempt, $4,
-                   CASE state WHEN 'queued' THEN jsonb_build_object('until', run_after) END FROM j
+                   CASE WHEN state = 'queued' AND starts_with($2, '~') THEN
+                            jsonb_build_object('until', run_after, 'poll', substr($2, 2), 'worker', worker_id,
+                                               'pauses', 1 + coalesce((SELECT pauses FROM previous), 0))
+                        WHEN state = 'queued' THEN jsonb_build_object('until', run_after) END FROM j
         ), file AS (
             UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE job_id = (SELECT id FROM j WHERE state = 'cancelled')
         ), told AS (

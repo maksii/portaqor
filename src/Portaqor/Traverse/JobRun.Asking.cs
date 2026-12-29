@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -157,7 +156,7 @@ internal sealed partial class JobRun
             var pause = every.After(before + here, limit - before - here);
             // Only a job can be queued for later. The work of an event or of the end of a job is short.
             if (Call.Kind is CallKind.Job && (pause >= services.Times.LongPause || here + pause > services.Times.PollInPlace) && pause > TimeSpan.Zero)
-                await PauseAsync(string.Create(CultureInfo.InvariantCulture, $"~{mark}/{Lease.Attempt}"), pause);
+                await PauseAsync($"~{mark}", pause);
             await Task.Delay(pause, services.Time, cancellationToken);
         }
     }

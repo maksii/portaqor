@@ -29,6 +29,9 @@ public sealed class JobEndTests(PostgresFixture postgres)
             await context.StepAsync("reserve", (_, _) => Task.FromResult(42), cancellationToken);
             switch (input.Text)
             {
+                case "part":
+                    context.PartlySucceeded([new ItemFailure(1, "Missing")]);
+                    break;
                 case "fails":
                     throw new PermanentJobException("The order is closed.") { Reason = "order_closed" };
                 case "waits":
@@ -68,6 +71,7 @@ public sealed class JobEndTests(PostgresFixture postgres)
 
     [Theory]
     [InlineData("succeeds", "Succeeded - - 42", "job.ended succeeded export")]
+    [InlineData("part", "PartlySucceeded - - 42", "job.ended partly_succeeded export")]
     [InlineData("fails", "Failed failed order_closed 42", "job.ended failed failed order_closed export")]
     [InlineData("late", "Failed input_deadline - 42", "job.ended failed input_deadline export")]
     [InlineData("works", "Failed time_limit - 42", "job.ended failed time_limit export")]
@@ -108,6 +112,95 @@ public sealed class JobEndTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Before_the_instance_has_announced_its_end_hooks_a_cancellation_is_unavailable()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        var instance = lab.Add(new JobInstanceOptions { Services = services => services.AddSingleton<IInstance, Instance>() });
+        var id = await instance.StartJobAsync("export", new Note("queued"), Ada);
+
+        var refusal = await Assert.ThrowsAsync<PortaqorException>(() => instance.Call(Ada).Jobs.CancelAsync(id, JobLab.Token));
+        Assert.Equal(ErrorCode.Unavailable, refusal.Code);
+        var control = instance.Services.GetRequiredService<IJobControl>();
+        Assert.Equal(ErrorCode.Unavailable, Assert.Throws<PortaqorException>(() => control.Cancel(instance.Units.Begin(), id, "staff:1")).Code);
+        Assert.Equal("queued", await lab.StateAsync(id));
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{export}')");
+        ((Instance)instance.Services.GetRequiredService<IInstance>()).SetAnnounced();
+
+        await instance.Call(Ada).Jobs.CancelAsync(id, JobLab.Token);
+        Assert.Equal("cancelled", await lab.StateAsync(id));
+        Assert.Equal(["queued"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id));
+    }
+
+    [Fact]
+    public async Task Before_the_worker_has_announced_its_end_hooks_it_must_not_end_a_lost_job()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, Register);
+        var instance = lab.Add(new JobInstanceOptions
+        {
+            Times = JobLab.Short with { SweepAfterConnected = TimeSpan.Zero },
+            Services = services => services.AddSingleton<IInstance, Instance>(),
+        });
+        var id = await instance.StartJobAsync("export", new Note("lost"), Ada);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET state = 'running', attempt = 1, worker_id = gen_random_uuid(), lease_until = now() - interval '1 minute' WHERE id = $1", id);
+
+        await instance.StartAsync();
+        await Task.Delay(TimeSpan.FromSeconds(1), JobLab.Token);
+        Assert.Equal("running", await lab.StateAsync(id));
+        await lab.ExecuteAsync("INSERT INTO portaqor.instance (id, name, version, roles, ended_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{export}')");
+        ((Instance)instance.Services.GetRequiredService<IInstance>()).SetAnnounced();
+
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        Assert.Equal(["job.ended failed worker_lost export"], await NoticesAsync(lab));
+    }
+
+    [Fact]
+    public async Task Retention_waits_for_the_hook_and_the_notice()
+    {
+        await using var lab = await CreateAsync();
+        var instance = lab.Add();
+        var id = await instance.StartJobAsync("export", new Note("queued"), Ada);
+        await instance.Call(Ada).Jobs.CancelAsync(id, JobLab.Token);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET finished_at = now() - interval '1 year' WHERE id = $1", id);
+        var sweep = new TableRetention(instance.Database, instance.Settings.Retention, TableRetention.Tables.Single(table => table.Name == "job"));
+
+        await sweep.RunBatchAsync(JobLab.Token);
+        Assert.Equal("cancelled", await lab.StateAsync(id));
+        await instance.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        Assert.Single(_seen);
+        Assert.Equal(["job.ended cancelled export"], await NoticesAsync(lab));
+        await sweep.RunBatchAsync(JobLab.Token);
+        Assert.Null(await lab.StateAsync(id));
+    }
+
+    [Fact]
+    public async Task A_retry_cannot_change_what_the_hook_or_the_notice_saw()
+    {
+        await using var lab = await CreateAsync();
+        var instance = lab.Add();
+        var id = await instance.StartJobAsync("export", new Note("fails"), Ada);
+        // Both attempts have already ended when the worker picks up the first hook.
+        foreach (var attempt in new[] { 1, 2 })
+        {
+            await lab.ExecuteAsync("UPDATE portaqor.job SET attempt = $2, state = 'failed', finished_at = now(), error_code = 'failed' WHERE id = $1", id, attempt);
+            await lab.ExecuteAsync("""
+                INSERT INTO portaqor.job_timeline (job_id, attempt, kind, detail)
+                VALUES ($1, $2, 'failed', jsonb_build_object('failure', jsonb_build_object('reason', 'failed_' || $2::int)))
+                """, id, attempt);
+            if (attempt == 2) break;
+            var work = instance.Units.Begin();
+            instance.Services.GetRequiredService<IJobControl>().Retry(work, id, "staff");
+            await work.CommitAsync(JobLab.Token);
+            await lab.ExecuteAsync("INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms) VALUES ($1, 'reserve', 2, '42', 1)", id);
+        }
+
+        await instance.StartAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded", "succeeded"], await lab.ListAsync("SELECT state FROM portaqor.job WHERE ends = $1", id)));
+        Assert.Equal(["fails: Failed failed failed_1 nothing True System", "fails: Failed failed failed_2 42 True System"], _seen.Order());
+        Assert.Equal(["job.ended failed failed failed_1 export", "job.ended failed failed failed_2 export"], (await NoticesAsync(lab)).Order());
+    }
+
+    [Fact]
     public async Task A_lost_worker_lost_access_and_an_older_instance_are_ends_too()
     {
         await using var lab = await CreateAsync();
@@ -126,6 +219,7 @@ public sealed class JobEndTests(PostgresFixture postgres)
             return Task.CompletedTask;
         });
         Assert.Equal("denied", await lab.StateAsync(denied));
+        Assert.Equal(["job.ended denied denied export", "job.ended failed worker_lost export", "job.ended succeeded export"], (await NoticesAsync(lab)).Order());
     }
 
     /// <summary>The job goes on in the other instance, so nothing may be undone.</summary>

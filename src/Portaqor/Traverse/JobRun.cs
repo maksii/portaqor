@@ -287,8 +287,9 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
             """
             SELECT kind FROM portaqor.job_timeline
              WHERE job_id = $1 AND attempt = $2 AND kind IN ('waiting', 'delayed', 'cancelled') AND duration_ms IS NOT NULL
-               AND EXISTS (SELECT 1 FROM portaqor.job_timeline
-                            WHERE job_id = $1 AND attempt = $2 AND kind = 'started' AND detail->>'worker' = $3::uuid::text)
+               AND (kind = 'delayed' AND detail->>'worker' = $3::uuid::text
+                    OR EXISTS (SELECT 1 FROM portaqor.job_timeline
+                                WHERE job_id = $1 AND attempt = $2 AND kind = 'started' AND detail->>'worker' = $3::uuid::text))
              ORDER BY seq LIMIT 1
             """, connection)
         {

@@ -163,7 +163,8 @@ public sealed record Letter(string Text);
 
 Ten minutes after the job ends, Portaqor removes its input, the answers it waited for, result, progress, results of steps, failed items,
 information that the page sent along, failure texts, and the log of the job on the staff page. After a failure it waits a day, so that staff can retry the job.
-Change both times with `DiscardData(after, afterFailure)`.
+Change both times with `DiscardData(after, afterFailure)`. When a job has [work after its end](jobs.md#clean-up-after-the-end),
+Portaqor keeps the job and its data until that work finishes, even if the retention period expires first.
 
 - The job stays with its type, state, times, error code and reference until `Retention:Jobs` ends, and so does the ID of its contact.
 - A page that reads the job later gets `"discarded": true` and no `result`. Let it read the record instead.

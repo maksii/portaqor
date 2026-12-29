@@ -63,6 +63,33 @@ public sealed class FileJobTests(PostgresFixture postgres)
             return None.Value;
         });
 
+    [Fact]
+    public async Task Two_uploads_with_the_same_key_keep_their_own_input_and_run_in_order()
+    {
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var world = await NoteWorld.StartAsync(postgres, register: p => p.Job<Import, None>("case.import")
+            .OnRecord("smp_case", input => input.RecordId, Privilege.Read).Allow(Rule.Baseline()).StartableByPages().AcceptsFile(2, ".pdf")
+            .Exclusive("case", input => input.RecordId, WhenBusy.Queue).Handle(async (context, input, stop) =>
+            {
+                await using var content = await context.File.OpenReadAsync(stop);
+                _hashes.Enqueue(input.Way + Convert.ToHexString(await SHA256.HashDataAsync(content, stop)));
+                if (input.Way == "first") await go.Task.WaitAsync(stop);
+                return None.Value;
+            }));
+        var a = TestContent.Pdf(60_000);
+        var b = TestContent.Pdf(90_000);
+        var first = await StartJobAsync(world, "first", a);
+        var second = await StartJobAsync(world, "second", b);
+        Assert.NotEqual(first, second);
+        await Eventually.TrueAsync(() => !_hashes.IsEmpty);
+        Assert.Equal("queued", (await JobAsync(world, second)).GetProperty("state").GetString());
+        go.SetResult();
+        await WaitAsync(world, first, "succeeded");
+        await WaitAsync(world, second, "succeeded");
+        Assert.Equal(["first" + Convert.ToHexString(SHA256.HashData(a)), "second" + Convert.ToHexString(SHA256.HashData(b))], _hashes);
+        await NothingIsLeftAsync(world, Sweep);
+    }
+
     [Theory]
     [InlineData("waits", 1)]
     [InlineData("breaks in the step", 2)]

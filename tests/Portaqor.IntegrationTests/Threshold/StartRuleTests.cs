@@ -22,7 +22,13 @@ public sealed class StartRuleTests(PostgresFixture postgres)
     {
         p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline());
         p.Job<CaseInput, None>("order.close").OnRecord("smp_order", input => input.CaseId, Privilege.Write).Writes("smp_state").Allow(Rule.Baseline()).AllowStart(Rule.Where("smp_state = 1"))
-            .StartableByPages().Resubmittable().Handle(async (context, input, token) =>
+            .StartableByPages().Resubmittable().OnEnded(async (context, input, token) =>
+            {
+                if (context.Outcome != JobEnd.Denied) return;
+                await context.StepAsync("release", (_, stop) => context.AsApplication("Release an interrupted order.")
+                    .UpdateAsync("smp_order", input.CaseId, new { smp_state = 1 }, stop), token);
+            })
+            .Handle(async (context, input, token) =>
             {
                 await context.StepAsync("close", (_, stop) => context.Record.UpdateAsync(new { smp_state = 2 }, stop), token);
                 _closed.TrySetResult();
@@ -84,5 +90,10 @@ public sealed class StartRuleTests(PostgresFixture postgres)
         await _closed.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
         product.Site.Website.Unassign(Ada, _role);
         await EndsAsync(product, started.Json.GetProperty("id").GetString()!, "denied");
+        await Eventually.PassesAsync(() =>
+        {
+            Assert.Equal(1, product.Site.Dataverse.Find("smp_order", Order)!["smp_state"]);
+            return Task.CompletedTask;
+        });
     }
 }

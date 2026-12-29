@@ -4,13 +4,21 @@ using Portaqor.Storage;
 
 namespace Portaqor.Traverse;
 
-internal sealed class JobControl(Registrations registrations, IServiceProvider services, JobResubmission resubmission, SingleJobs singles) : IJobControl
+internal sealed class JobControl(Registrations registrations, IServiceProvider services, JobResubmission resubmission, SingleJobs singles, IInstance instance) : IJobControl
 {
     /// <summary>What a page finds in <c>error.reason</c> after <see cref="JobContext.DisallowCancelAsync"/>.</summary>
     public const string TooLate = "too_late";
 
+    public static void RequireAnnouncement(IInstance instance)
+    {
+        if (!instance.Announced.IsCompletedSuccessfully)
+            throw new PortaqorException(ErrorCode.Unavailable, "PostgreSQL has not confirmed the work after the end of jobs yet.");
+    }
+
     public void Cancel(UnitOfWork work, Guid jobId, string by, bool evenIfTooLate = false)
     {
+        // Staff can reach this instance during startup. The offline erasure command has no running instance.
+        if (by != "erase" && !instance.Announced.IsCompletedSuccessfully && registrations.StoredJobs.Any(job => job.HasEndWork)) RequireAnnouncement(instance);
         work.Add(WorkPhase.JobRow, JobSql.UnfinishedGuard, [DbValue.Of(jobId)]);
         if (evenIfTooLate) work.Add(WorkPhase.JobRow, JobSql.ReopenCancel, [DbValue.Of(jobId)]);
         AddCancel(work, jobId, by, null);
