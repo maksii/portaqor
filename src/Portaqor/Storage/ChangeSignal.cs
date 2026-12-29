@@ -50,7 +50,7 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
         {
             _subscriptions = [.. _subscriptions, subscription];
             // The connect that is already over counts as the first one for this subscriber.
-            if (_isConnected) Deliver(new Delivery(subscription, null));
+            if (_isConnected && connected is not null) Deliver(new Delivery([subscription], null));
         }
 
         return subscription;
@@ -70,7 +70,9 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
         lock (_lock)
         {
             _isConnected = isConnected;
-            if (isConnected) Deliver(new Delivery(null, null));
+            // Later subscribers get their own initial callback. Including them again when this
+            // delivery runs would clear a cache they may have just populated.
+            if (isConnected) Deliver(new Delivery(_subscriptions, null));
         }
     }
 
@@ -102,7 +104,7 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
         {
             while (_incoming.TryDequeue(out var delivery))
             {
-                foreach (var subscription in delivery.Only is { } only ? [only] : _subscriptions) Call(subscription, delivery.Hint);
+                foreach (var subscription in delivery.Recipients ?? _subscriptions) Call(subscription, delivery.Hint);
             }
 
             Interlocked.Exchange(ref _isDelivering, 0);
@@ -217,20 +219,24 @@ internal sealed partial class ChangeSignal(IDatabase database, ILogger<ChangeSig
     [LoggerMessage(Level = LogLevel.Error, Message = "The receiver of the hint '{Prefix}' failed.")]
     private static partial void LogSubscriberFailed(ILogger logger, string prefix, Exception exception);
 
-    /// <param name="Only">Null: for everybody.</param>
+    /// <param name="Recipients">The subscribers at connection time. Ordinary hints use the current list.</param>
     /// <param name="Hint">Null: the listener has connected.</param>
-    private readonly record struct Delivery(Subscription? Only, string? Hint);
+    private readonly record struct Delivery(Subscription[]? Recipients, string? Hint);
 
     private sealed class Subscription(ChangeSignal signal, string prefix, Action<string> receive, Action? connected) : IDisposable
     {
+        private Action? _connected = connected;
+
         public string Prefix => prefix;
 
         public Action<string> Receive => receive;
 
-        public Action? Connected => connected;
+        public Action? Connected => Volatile.Read(ref _connected);
 
         public void Dispose()
         {
+            // A queued connection may still hold the previous list.
+            Volatile.Write(ref _connected, null);
             lock (signal._lock) signal._subscriptions = [.. signal._subscriptions.Where(other => other != this)];
         }
     }
