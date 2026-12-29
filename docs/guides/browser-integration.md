@@ -236,6 +236,22 @@ with a delay. The browser never resubmits the start on reload. See
 [job recovery](../../src/client/README.md#resume-a-job) and
 [delivery guarantees](../../src/client/README.md#choose-which-tab-handles-a-notification).
 
+## Save before navigation
+
+Configure a `clientId` and tab storage, for example `jobStorage: () => sessionStorage`. The
+[write queue](../../src/client/README.md#queue-a-write) uses that storage unless you set
+`queueStorage` separately. During setup, create a draft with `const draft = client.tabStore('draft')`
+and `await draft.get()` before enabling submit. This lets the client confirm the signed-in
+user and prepare storage while the page is still open. A completed signed-in call also prepares
+configured storage.
+
+Before confirmation, `draft.update(...)` returns `false` and `client.queue(...)` waits for
+sign-in and storage setup. A synchronous `submit` or `pagehide` handler can lose that write
+if the browser leaves first. Check the return value of `update`. For a required queued write,
+prevent submission and `await client.queue(...)` before navigating, even if another write is
+still being saved. Handle storage failures on the page. A resolved promise means the tab
+has saved the write. Use `onQueueResult` for the server’s answer.
+
 ## Dialogs in frames
 
 Dialogs of Power Pages are often frames. Input in a frame of the same origin counts as input of the page, also when the frame opens or
