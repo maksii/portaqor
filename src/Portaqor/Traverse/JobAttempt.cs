@@ -392,8 +392,8 @@ internal sealed partial class JobAttempt : IDisposable
     {
         JobLostException => IsLeaseOver ? new AttemptEnd.GivenBack("database", TimeSpan.Zero) { Error = error } : new AttemptEnd.Lost { Error = error },
         PermanentJobException => new AttemptEnd.Finished("failed", "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor)) { Error = error },
-        PortaqorException { Code: ErrorCode.Invalid, Fields: { Count: > 0 } fields } =>
-            new AttemptEnd.Finished("failed", "invalid", Detail: AttemptEnd.Refuse(_services.Redactor.Describe(error), fields, _services.Redactor)) { Error = error },
+        PortaqorException { Code: ErrorCode.Invalid, Fields: { Count: > 0 } fields } refused =>
+            new AttemptEnd.Finished("failed", "invalid", Detail: AttemptEnd.Refuse(Explain(refused), fields, _services.Redactor)) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid } => new AttemptEnd.Finished("failed", "invalid", Detail: Describe(error)) { Error = error },
         PortaqorException { Code: ErrorCode.Denied } => Denied(error.Message, error),
         PortaqorException { Code: ErrorCode.Unavailable } unavailable => new AttemptEnd.GivenBack("unavailable", Pause(unavailable.RetryAfter)) { Error = error },
@@ -401,6 +401,10 @@ internal sealed partial class JobAttempt : IDisposable
         PortaqorException { Code: var code } known => Fail(ErrorCodes.Text(code), Describe(error), error) with { RetryAfter = known.RetryAfter },
         _ => Fail("failed", Describe(error), error),
     };
+
+    /// <summary>For staff: where it was thrown, with the reason that the log leaves out.</summary>
+    private string Explain(PortaqorException refused) =>
+        _services.Redactor.Describe(refused).Replace(refused.Message, EnteredValues.Explain(refused, _call?.Input), StringComparison.Ordinal);
 
     private AttemptEnd.Failed Fail(string code, byte[]? detail, Exception? error, Action<UnitOfWork>? finish = null) =>
         // The database decides the same way: nobody else changes the count while the job is ours.

@@ -21,7 +21,12 @@ namespace Portaqor.Admin;
 /// Reads the request and what it is about, and changes nothing. Null when that does not exist. It throws <see cref="ErrorCode.Invalid"/> for a wrong input.
 /// </param>
 /// <param name="Conflict">What a person reads when the state does not allow it any more.</param>
-internal sealed record StaffAction(string Path, string Name, Func<HttpContext, JsonElement, CancellationToken, Task<StaffChange?>> FindAsync, string Conflict);
+/// <param name="IsStop">
+/// It only ends or holds something and gives nobody more than before. An outage is when somebody needs that most, so the role that Dataverse confirmed
+/// within the last hour is enough while it does not answer. Everything else needs an answer at that moment.
+/// </param>
+internal sealed record StaffAction(
+    string Path, string Name, Func<HttpContext, JsonElement, CancellationToken, Task<StaffChange?>> FindAsync, string Conflict, bool IsStop = false);
 
 /// <summary>What one action would change.</summary>
 internal sealed record StaffChange
@@ -55,7 +60,7 @@ internal sealed record StaffResult(string Message, Guid? JobId = null, (Guid Job
 
 /// <summary>
 /// The changes that staff can make. Every attempt of a signed-in person leaves one audit entry: a change in the same unit of work, a refusal in its
-/// own. Only administrators whose role was just confirmed come further than that.
+/// own. Only administrators whose role was just confirmed come further than that, and for a <see cref="StaffAction.IsStop"/> those whose role is known.
 /// </summary>
 internal sealed partial class StaffActions(
     AdminQueries queries, StaffSessions sessions, IJobControl jobs, IDeliveryControl deliveries, ILogSwitches switches, IAuditTrail audit, WorkUnits units, SiteRegistry sites,
@@ -67,19 +72,19 @@ internal sealed partial class StaffActions(
 
     public IReadOnlyList<StaffAction> All =>
     [
-        new("/api/jobs/{id:guid}/cancel", "job.cancel", FindCancelAsync, "Nothing was changed. The job changed state or someone already requested cancellation. Refresh to see its status."),
-        new("/api/jobs/{id:guid}/retry", "job.retry", FindRetryAsync, "Nothing was changed. Refresh the job and check whether it can still be retried. A scheduled job must wait for any active run to finish, and a job that runs one at a time for the other one."),
+        new("/api/jobs/{id:guid}/cancel", "job.cancel", FindCancelAsync, "Nothing was changed. The job changed state or someone already requested cancellation. Refresh to see its status.", IsStop: true),
+        new("/api/jobs/{id:guid}/retry", "job.retry", FindRetryAsync, "Nothing was changed. Refresh the job and check whether it can still be retried and has its data. A scheduled job must wait for any active run to finish, and a job that runs one at a time for the other one."),
         new("/api/jobs/{id:guid}/resubmit", "job.resubmit", FindResubmitAsync, "Nothing was started. Refresh the job to check eligibility and whether another administrator already resubmitted it. A job that runs one at a time must wait for the other one."),
         new("/api/jobs/{id:guid}/release", "job.release", FindReleaseAsync, "Nothing was changed. The job is released already or is no longer queued. Refresh to see its status."),
         new("/api/schedules/{name}/run", "schedule.run", FindScheduleAsync, "Nothing was started. A run or another job with the same work is still active, or the schedule has changed. Refresh the schedule before trying again."),
         new("/api/deliveries/{id:guid}/send", "webhook.send_again", FindDeliveryAsync, "Nothing was changed. Delivery is still in progress or the receiver or site is no longer configured."),
         new("/api/endpoints/{site}/{name}/resume", "webhook.resume", FindEndpointAsync, "Nothing was changed. This receiver is already active."),
-        new("/api/endpoints/{site}/{name}/pause", "webhook.pause", FindPauseAsync, "Nothing was changed. This receiver is paused already."),
+        new("/api/endpoints/{site}/{name}/pause", "webhook.pause", FindPauseAsync, "Nothing was changed. This receiver is paused already.", IsStop: true),
         new("/api/logging", "log.detail", FindNewSwitchAsync, "Nothing was changed."),
-        new("/api/staff/{id:guid}/end", "session.end", FindSessionsAsync, "Nothing was changed. This person has no session any more."),
+        new("/api/staff/{id:guid}/end", "session.end", FindSessionsAsync, "Nothing was changed. This person has no session any more.", IsStop: true),
         new("/api/audit/export", "audit.export", (http, _, _) => FindExportAsync(http, data => data.Audit), "Nothing was exported."),
         new("/api/problems/export", "problem.export", (http, _, _) => FindExportAsync(http, data => data.Problems), "Nothing was exported."),
-        new("/api/logging/{id:guid}/end", "log.end", FindOldSwitchAsync, "Nothing was changed. This logging session has ended."),
+        new("/api/logging/{id:guid}/end", "log.end", FindOldSwitchAsync, "Nothing was changed. This logging session has ended.", IsStop: true),
     ];
 
     public async Task<StaffAnswer> RunAsync(HttpContext http, StaffSession staff, StaffAction action)
@@ -109,8 +114,11 @@ internal sealed partial class StaffActions(
             return await RefuseAsync(StatusCodes.Status403Forbidden, "Your Portaqor role was removed. Nothing was changed.", AuditOutcome.Denied);
         if (staff.Role is not StaffRole.Admin)
             return await RefuseAsync(StatusCodes.Status403Forbidden, "Only a Portaqor administrator can make changes.", AuditOutcome.Denied);
-        if (!staff.IsConfirmed)
-            return await RefuseAsync(StatusCodes.Status503ServiceUnavailable, "Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed.", AuditOutcome.Denied);
+        if (!staff.IsConfirmed && !action.IsStop)
+            return await RefuseAsync(
+                StatusCodes.Status503ServiceUnavailable,
+                "Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed. You can still cancel jobs, pause receivers, and end sessions or detailed logging.",
+                AuditOutcome.Denied);
         if (wrong is not null) return await RefuseAsync(StatusCodes.Status400BadRequest, wrong, AuditOutcome.Failed, field);
         if (change is null) return await RefuseAsync(StatusCodes.Status404NotFound, "Nothing was changed. This item no longer exists.", AuditOutcome.Failed);
 
@@ -163,7 +171,12 @@ internal sealed partial class StaffActions(
             return new StaffAnswer(status, message, Field: invalidField);
         }
 
-        string[] Notes(string? message = null) => [.. new[] { change?.Note, reason is null ? null : $"Reason: {reason}", message }.OfType<string>()];
+        string[] Notes(string? message = null) => [.. new[] { change?.Note, reason is null ? null : $"Reason: {reason}", message, OldRole() }.OfType<string>()];
+
+        // Whoever reads the audit must see that this was not checked at that moment.
+        string? OldRole() => staff is { IsConfirmed: false, IsRevoked: false, Role: StaffRole.Admin } && action.IsStop
+            ? $"Dataverse was unavailable. It confirmed the role {Parts.Duration(TimeSpan.FromMinutes(Math.Ceiling(staff.RoleAge.TotalMinutes)))} before."
+            : null;
 
         AuditEntry Entry(StaffResult? result) => new()
         {
@@ -282,11 +295,12 @@ internal sealed partial class StaffActions(
             ? new StaffChange
             {
                 Environment = schedule.Sites[0].Environment, Site = schedule.Sites[0].Name, Note = $"Schedule {schedule.Name}",
-                RunAsync = (unit, _, _) =>
+                RunAsync = async (unit, _, token) =>
                 {
+                    await jobs.PrepareScheduleAsync(schedule.Name, token);
                     // An absent or invalid confirmation must still fail the snapshot check.
                     var id = jobs.RunSchedule(unit, schedule.Name, Field(body, "schedule") ?? "");
-                    return Task.FromResult(new StaffResult($"An extra run of {schedule.Name} is queued." + Held, id));
+                    return new StaffResult($"An extra run of {schedule.Name} is queued." + Held, id);
                 },
             }
             : null);

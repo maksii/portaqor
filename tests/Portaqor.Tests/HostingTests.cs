@@ -87,8 +87,12 @@ public sealed class HostingTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
         time.Advance(TimeSpan.FromSeconds(59));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/started"));
+        // It is named from the beginning, but a start that is still going on is no outage.
+        Assert.Equal((HttpStatusCode.OK, """{"checks.other":"waiting"}"""), await DependenciesAsync(app));
         time.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/started"));
         Assert.Equal((HttpStatusCode.ServiceUnavailable, """{"checks.other":"waiting"}"""), await DependenciesAsync(app));
     }
 
@@ -108,6 +112,8 @@ public sealed class HostingTests
             }));
         });
         await app.StartAsync(Token);
+        Assert.Equal((HttpStatusCode.OK, """{"checks":"waiting","dataverse":"available"}"""), await DependenciesAsync(app));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/started"));
         for (var i = 0; i < 40; i++)
         {
             time.Advance(TimeSpan.FromSeconds(5));
@@ -117,6 +123,8 @@ public sealed class HostingTests
         // Every call would get 503, so an instance that took calls would only take the place of one that serves.
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
         Assert.Equal((HttpStatusCode.ServiceUnavailable, """{"checks":"waiting","dataverse":"available"}"""), await DependenciesAsync(app));
+        // A container and the proxy that waits for it do not depend on Dataverse, so pages hear that they should try again.
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/started"));
         // The notice is logged once, and each further round leaves its own line.
         var rounds = logs.All.Where(line => line.StartsWith("Startup checks are still open", StringComparison.Ordinal)).ToList();
         Assert.True(rounds.Count >= 3, $"{rounds.Count} rounds");
@@ -198,6 +206,7 @@ public sealed class HostingTests
 
         Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/live"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/started"));
     }
 
     [Fact]

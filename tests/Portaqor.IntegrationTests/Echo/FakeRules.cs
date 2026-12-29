@@ -67,7 +67,7 @@ internal sealed class FakeRules : IAccessControl, IJobAccess
         })];
     }
 
-    public Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, string type, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken) =>
+    public Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, Definitions.JobDefinition job, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken) =>
         throw new NotSupportedException();
 
     public async Task<IReadOnlyList<(ScopeAnswer Answer, SiteRuntime? Site)>> DecideManyAsync(

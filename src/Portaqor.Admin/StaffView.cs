@@ -80,7 +80,7 @@ internal sealed class StaffView(PortaqorSettings settings)
         </header>
         <main id="main" tabindex="-1">
         <p id="result" class="result" role="status"></p>
-        {Html.If(staff is { IsConfirmed: false }, () => Html.Of($"""<p class="note warn">Dataverse is unavailable. Portaqor cannot confirm your role, so nothing can be changed right now.</p>"""))}
+        {Html.If(staff is { IsConfirmed: false }, () => Html.Of($"""<p class="note warn">Dataverse is unavailable. Portaqor cannot confirm your role, so {(staff!.Role is StaffRole.Admin ? "you can only cancel jobs, pause receivers, and end sessions or detailed logging right now" : "nothing can be changed right now")}.</p>"""))}
         {Html.If(staff is not null, () => Html.Of($"""<noscript><p class="note warn">Times are in UTC. You can view and filter records. {(staff is { Role: StaffRole.Admin, IsConfirmed: true } ? "Enable JavaScript to make changes or sign out." : "Enable JavaScript to sign out.")}</p></noscript>"""))}
         <div class="heading">
         <h1>{content.Title}</h1>

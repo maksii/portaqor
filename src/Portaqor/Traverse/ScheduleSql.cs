@@ -29,7 +29,7 @@ internal static class ScheduleSql
 
     /// <summary>
     /// $1 environment, $2 site, $3 name, $4 hash, $5 due time that was read, $6 newest due time, $7 next, $8 deadline (null for RunOnce), $9 job, $10 earlier due times, $11 type,
-    /// $12 version, $13 max failures, $14 reference, $15 context, $16 input, $17 record table, $18 record, $19 key of OneAtATime. Each due time runs once: the update succeeds only
+    /// $12 version, $13 max failures, $14 reference, $15 context, $16 input, $17 record table, $18 record, $19 key of OneAtATime, $20 whether the type has it. Each due time runs once: the update succeeds only
     /// while the old due time still stands, and the primary key of <c>schedule_run</c> holds even when the clock hour repeats.
     /// </summary>
     public const string Run = """
@@ -61,8 +61,8 @@ internal static class ScheduleSql
          RETURNING outcome, skipped
         ), queued AS (
             INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, max_failures,
-                reference, context, input, record_table, record_id, single_key)
-            SELECT $9, $1, $2, $11, $12, 'schedule', $3, $13, $14, $15, $16, $17, $18, $19 FROM run WHERE outcome = 'started'
+                reference, context, input, record_table, record_id, single_key, single_checked)
+            SELECT $9, $1, $2, $11, $12, 'schedule', $3, $13, $14, $15, $16, $17, $18, $19, $20 FROM run WHERE outcome = 'started'
         )
         SELECT outcome, skipped FROM run
         """;
@@ -108,7 +108,7 @@ internal static class ScheduleSql
         """;
 
     /// <summary>$1 environment, $2 site, $3 name, $4 job, $5 type, $6 version, $7 max failures, $8 reference, $9 context, $10 input, $11 record table,
-    /// $12 record, $13 key of OneAtATime. Another unfinished job with that key is a conflict, which the unique index finds.</summary>
+    /// $12 record, $13 key of OneAtATime, $14 whether the type has it. Another unfinished job with that key is a conflict, which the unique index finds.</summary>
     public const string Manual = """
         WITH s AS (
             UPDATE portaqor.schedule s SET last_job_id = $4
@@ -120,8 +120,8 @@ internal static class ScheduleSql
             SELECT $1, $2, $3, clock_timestamp(), 'manual', $4 FROM s
         )
         INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, originator_name, max_failures,
-            reference, context, input, record_table, record_id, single_key)
-        SELECT $4, $1, $2, $5, $6, 'schedule', $3, $7, $8, $9, $10, $11, $12, $13 FROM s
+            reference, context, input, record_table, record_id, single_key, single_checked)
+        SELECT $4, $1, $2, $5, $6, 'schedule', $3, $7, $8, $9, $10, $11, $12, $13, $14 FROM s
         RETURNING id
         """;
 }

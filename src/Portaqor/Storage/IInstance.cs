@@ -11,4 +11,10 @@ internal interface IInstance
 
     /// <summary>Job slots of all living instances, for the share of one site. Before the first answer the slots of this one.</summary>
     int LivingSlots { get; }
+
+    /// <summary>
+    /// Scopes with <c>announceChanges</c> whose changes a living instance does not tell: one of an older version, or of an application that did not have the
+    /// option yet. Empty before the first answer.
+    /// </summary>
+    IReadOnlyList<string> SilentScopes { get; }
 }

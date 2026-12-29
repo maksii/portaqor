@@ -115,6 +115,7 @@ internal sealed partial class ScheduleRunner(
         var job = Guid.CreateVersion7();
         string? outcome = null;
         var skipped = plan.Skipped;
+        await control.PrepareScheduleAsync(schedule.Name, cancellationToken);
         NpgsqlParameter[] name = [DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(schedule.Name)];
         var work = units.Begin();
         work.Add(WorkPhase.Write, ScheduleSql.Lock, name);

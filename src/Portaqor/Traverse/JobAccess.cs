@@ -11,8 +11,17 @@ using Portaqor.Threshold;
 namespace Portaqor.Traverse;
 
 internal sealed partial class JobAccess(
-    IDatabase database, IAccessControl access, Registrations registrations, SiteRegistry sites, PortaqorSettings settings, ILogger<JobAccess> logger) : IJobAccess
+    IDatabase database, IAccessControl access, Registrations registrations, SiteRegistry sites, PortaqorSettings settings, SingleJobs singles, ILogger<JobAccess> logger) : IJobAccess
 {
+    /// <summary>$1 environment, $2 site, $3 type, $4 key. The job with this key, or null in a row when there are jobs whose key nobody knows.</summary>
+    private const string Single = """
+        SELECT id FROM portaqor.job WHERE environment = $1 AND site = $2 AND job_type = $3 AND single_key = $4 AND finished_at IS NULL
+        UNION ALL
+        SELECT NULL WHERE EXISTS (
+            SELECT 1 FROM portaqor.job WHERE environment = $1 AND site = $2 AND job_type = $3 AND finished_at IS NULL AND NOT single_checked)
+         ORDER BY id NULLS LAST LIMIT 1
+        """;
+
     private readonly IDatabase _database = database;
     private readonly IAccessControl _access = access;
     private readonly ILogger _logger = logger;
@@ -45,19 +54,29 @@ internal sealed partial class JobAccess(
         return View(job, site, rules);
     }
 
-    public async Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, string type, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken)
+    public async Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, JobDefinition definition, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken)
     {
+        var isAdopted = false;
         while (true)
         {
-            List<Guid> found;
+            List<Guid?> found;
             using (call.Timings.Measure(CallPart.Database))
             {
                 found = await _database.QueryAsync(
-                    "SELECT id FROM portaqor.job WHERE environment = $1 AND site = $2 AND job_type = $3 AND single_key = $4 AND finished_at IS NULL",
-                    [DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name), DbValue.Of(type), DbValue.Bytes(key)], reader => reader.GetGuid(0), cancellationToken);
+                    Single, [DbValue.Of(call.Site.Environment.Name), DbValue.Of(call.Site.Name), DbValue.Of(definition.Name), DbValue.Bytes(key)],
+                    reader => reader.IsDBNull(0) ? (Guid?)null : reader.GetGuid(0), cancellationToken);
             }
 
-            if (found is not [var id]) return null;
+            if (found is []) return null;
+            if (found[0] is not { } id)
+            {
+                // Only jobs that nobody has looked at. One of them can have this key.
+                if (isAdopted) return null;
+                isAdopted = true;
+                using (call.Timings.Measure(CallPart.Database)) await singles.AdoptAsync(definition, call.Site, cancellationToken);
+                continue;
+            }
+
             try
             {
                 // One that ended while the rule was asked is in nobody's way any more.

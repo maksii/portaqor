@@ -109,6 +109,9 @@ internal sealed class JobDefinition : CallDefinition
     /// <summary>From <c>OneAtATime</c>. Consumer code.</summary>
     public Func<object, string?>? SingleKey { get; init; }
 
+    /// <summary>From <c>DiscardData</c>. Null: the data stays as long as the job.</summary>
+    public JobDataAge? Discards { get; init; }
+
     /// <summary>Other sites on which the owner can follow, cancel and answer the job.</summary>
     public required FrozenSet<SiteRuntime> SharedWith { get; init; }
 
@@ -134,6 +137,11 @@ internal sealed class JobDefinition : CallDefinition
         return Input.ReadLenient(System.Text.Encoding.UTF8.GetBytes(convert(old).ToJsonString()), services);
     }
 }
+
+/// <summary>How long an ended job keeps its input, result and messages.</summary>
+/// <param name="After">When it has ended in another way than <c>failed</c>.</param>
+/// <param name="AfterFailure">Longer, because staff can retry only a job that still has them.</param>
+internal readonly record struct JobDataAge(TimeSpan After, TimeSpan AfterFailure);
 
 /// <summary>An input a job can wait for.</summary>
 internal sealed record JobInputDefinition(string Name, InputContract Input, DataRules Rules);

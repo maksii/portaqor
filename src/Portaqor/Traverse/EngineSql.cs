@@ -284,18 +284,17 @@ internal static class EngineSql
 
     /// <summary>
     /// Jobs that go on without the input that did not come in time. $1 paused. Returns them. The stored answer "nobody" makes every later attempt take
-    /// the same way. A job keeps its place at the front of the queue, as with an input. A host before 1.1.2 leaves the name of an older wait at a new one.
-    /// That wait has its answer, and one such job must not stop all others.
+    /// the same way. A job keeps its place at the front of the queue, as with an input.
     /// </summary>
     public const string ContinueWaits = $"""
         WITH late AS (
             SELECT id, wait_name AS waited, wait_continue AS wait FROM portaqor.job
-             WHERE state = 'waiting' AND wait_deadline < statement_timestamp() AND wait_continue IS NOT NULL AND (NOT $1::boolean OR released)
-             ORDER BY wait_deadline LIMIT 200
+             WHERE state = 'waiting' AND wait_deadline = 'infinity' AND wait_continue_at < statement_timestamp() AND (NOT $1::boolean OR released)
+             ORDER BY wait_continue_at LIMIT 200
                FOR NO KEY UPDATE SKIP LOCKED
         ), j AS (
             UPDATE portaqor.job t
-               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, revision = revision + 1
+               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, wait_continue_at = NULL, revision = revision + 1
               FROM late
              WHERE t.id = late.id
          RETURNING t.id, environment, site, contact_id, state, percent, step, progress, revision, attempt, waited, wait
@@ -314,7 +313,7 @@ internal static class EngineSql
     public const string SweepWaits = $"""
         WITH late AS (
             SELECT id FROM portaqor.job
-             WHERE state = 'waiting' AND wait_deadline < statement_timestamp() AND wait_continue IS NULL AND (NOT $1::boolean OR released)
+             WHERE state = 'waiting' AND wait_deadline < statement_timestamp() AND (NOT $1::boolean OR released)
              ORDER BY wait_deadline LIMIT 200
                FOR NO KEY UPDATE SKIP LOCKED
         ), j AS (

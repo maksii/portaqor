@@ -31,6 +31,21 @@ public sealed class StaffSessionTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.Redirect, (await other.GetAsync("/admin")).StatusCode);
     }
 
+    /// <summary>An upgrade must not send people away who only read. Whoever wants an earlier end sets one.</summary>
+    [Fact]
+    public async Task Without_the_setting_a_session_lasts_until_eight_hours_after_the_sign_in()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        var browser = await site.SignInAsync(StaffSite.Vik);
+
+        await site.Source.ExecuteAsync("UPDATE portaqor.staff_session SET seen_at = now() - interval '7 hours'");
+        var text = (await browser.OpenAsync("/admin/sessions")).Text;
+        Assert.Contains("A session ends 8 hours after the sign-in.", text, StringComparison.Ordinal);
+
+        await site.Source.ExecuteAsync("UPDATE portaqor.staff_session SET expires_at = now() - interval '1 second'");
+        Assert.Equal(HttpStatusCode.Redirect, (await browser.GetAsync("/admin")).StatusCode);
+    }
+
     [Fact]
     public async Task Without_an_action_a_session_ends_and_the_refresh_of_the_overview_is_none()
     {
@@ -40,7 +55,7 @@ public sealed class StaffSessionTests(PostgresFixture postgres)
         await AwayAsync(19);
         Assert.Equal(HttpStatusCode.OK, await RefreshAsync());
         Assert.True(await site.Source.ScalarAsync<bool>("SELECT seen_at < now() - interval '18 minutes' FROM portaqor.staff_session"));
-        Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync("/admin")).StatusCode);
+        Assert.Contains("A session ends 20 min 0 s after the last action and 8 hours after the sign-in.", (await browser.OpenAsync("/admin/sessions")).Text, StringComparison.Ordinal);
         Assert.True(await site.Source.ScalarAsync<bool>("SELECT seen_at > now() - interval '1 minute' FROM portaqor.staff_session"));
 
         await AwayAsync(21);

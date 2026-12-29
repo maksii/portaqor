@@ -21,6 +21,7 @@ internal sealed record EngineServices(
     PortaqorSettings Settings,
     StartupState Startup,
     AttemptAccess Access,
+    SingleJobs Singles,
     IIncomingFiles Files,
     IAuditTrail Audit,
     EndedJobLog EndedJobs,

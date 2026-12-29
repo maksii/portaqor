@@ -20,9 +20,12 @@ internal sealed record StoredJob
     /// of refused fields are the only texts of an exception that a page sees, so they have names of their own in the timeline.
     /// </summary>
     private const string Columns = $"""
-        {AccessColumns}, revision, percent, step, progress, result, item_failures, wait_name, wait_deadline, error_code, reference,
-        ended.detail->>'message' AS message, ended.detail->'fields' AS fields
+        {AccessColumns}, revision, percent, step, progress, result, item_failures, wait_name, {WaitsUntil} AS wait_deadline, error_code, reference,
+        ended.detail->>'message' AS message, ended.detail->'fields' AS fields, discarded_at IS NOT NULL AS discarded
         """;
+
+    /// <summary>When a wait ends, whether the job then fails or goes on.</summary>
+    public const string WaitsUntil = "CASE WHEN wait_deadline = 'infinity' THEN wait_continue_at ELSE wait_deadline END";
 
     /// <summary>Beside the jobs, for the reason of a failure.</summary>
     private const string Ended = """
@@ -139,6 +142,7 @@ internal sealed record StoredJob
             if (isFinished) Text("code", AccessColumnCount + 8);
             Text("message", AccessColumnCount + 10);
             Json("fields", AccessColumnCount + 11);
+            if (reader.GetBoolean(AccessColumnCount + 12)) writer.WriteBoolean("discarded", true);
             writer.WriteString("reference", reader.GetString(AccessColumnCount + 9));
             writer.WriteEndObject();
 

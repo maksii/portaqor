@@ -69,7 +69,7 @@ services:
       # nginx resolves host at startup. Compose may assign a new address when it replaces the host.
       host: { condition: service_healthy, restart: true }
     healthcheck:
-      test: [CMD-SHELL, "curl -sfk -o /dev/null https://127.0.0.1:443/health/ready"]
+      test: [CMD-SHELL, "curl -sfk -o /dev/null https://127.0.0.1:443/health/started"]
       interval: 10s
       timeout: 10s
       retries: 6

@@ -250,7 +250,7 @@ public sealed class PortaqorException : Exception
         : base(logMessage, innerException) => Code = code;
 
     private PortaqorException(IReadOnlyDictionary<string, string[]> fields)
-        : this(ErrorCode.Invalid, $"Refused fields: {string.Join(", ", fields.Select(field => $"{field.Key} ({string.Join(' ', field.Value)})"))}.") => Fields = fields;
+        : this(ErrorCode.Invalid, $"Refused fields: {string.Join(", ", fields.Keys)}.") => Fields = fields;
 
     /// <summary>The code for the page.</summary>
     public ErrorCode Code { get; }
@@ -289,7 +289,7 @@ public sealed class PortaqorException : Exception
     /// Refuses the input as <see cref="ErrorCode.Invalid"/> because of one field.
     /// </summary>
     /// <param name="field">Name of the field as the page sends it.</param>
-    /// <param name="message">Shown on the page and to staff, and written to the log. Do not repeat the value in it.</param>
+    /// <param name="message">Shown on the page. Staff read it too, without the values of the input that it repeats. The log gets only the name of the field.</param>
     public static PortaqorException InvalidField(string field, string message)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(field);
@@ -302,7 +302,7 @@ public sealed class PortaqorException : Exception
     /// </summary>
     /// <param name="fields">
     /// The messages for the page by the name of the field as the page sends it. At least one field, and at least one message for each.
-    /// Staff and the log get them too, so do not repeat the values in them.
+    /// Staff read them too, without the values of the input that they repeat. The log gets only the names of the fields.
     /// </param>
     public static PortaqorException InvalidFields(IReadOnlyDictionary<string, string[]> fields)
     {

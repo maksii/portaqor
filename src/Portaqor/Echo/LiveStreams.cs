@@ -179,7 +179,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             // or ask again at once if an opening rule could not answer.
             var next = IsOpen(answers) ? time.GetTimestamp() : stream.CheckedAt + Ticks(EveryOf(stream.Receiver));
             stream.Receiver.CheckAt = Math.Min(stream.Receiver.CheckAt, next);
-            var ready = Frame.Ready(mark, from, refused);
+            var ready = Frame.Ready(mark, from, refused, stream.PresenceReady is not null && stream.Receiver.Originator.ContactId is not null);
             return isLost ? [ready, Frame.Lost(mark, from)] : [ready];
         }
     }

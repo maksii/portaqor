@@ -80,7 +80,7 @@ internal sealed class StateSweep(IDatabase database, IChangeSignal signal, Regis
 /// Removes the leases that ran out in scopes that announce changes, and tells their pages: a closed tab after its short wait, and everybody whom an
 /// instance that no longer exists has left behind. Leases of the other scopes go with <see cref="TableRetention"/>, a minute later and in silence.
 /// </summary>
-internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Registrations registrations) : IRetentionTask
+internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Registrations registrations, IInstance instance) : IRetentionTask
 {
     private const int Rows = 1000;
 
@@ -101,7 +101,26 @@ internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Re
         SELECT (SELECT count(*) FROM gone), (SELECT count(*) FROM told)
         """;
 
+    /// <summary>
+    /// Who is on the instances that tell nobody about it, for each key. $1 scopes. One of them ends without a word, and its leases with it.
+    /// </summary>
+    private const string Silent = """
+        SELECT p.environment, p.site, p.scope, p.scope_key, md5(string_agg(DISTINCT p.contact_id::text, ',' ORDER BY p.contact_id::text))
+          FROM portaqor.live_presence p JOIN portaqor.instance i ON i.id = p.instance_id
+         WHERE p.scope = ANY ($1) AND NOT p.scope = ANY (i.announces) AND p.expires_at > now()
+         GROUP BY 1, 2, 3, 4
+        """;
+
+    private const string Tell = """
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject)
+        SELECT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope
+          FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS c (environment, site, scope, scope_key)
+        """;
+
     private readonly string[] _announcing = Announcing(registrations);
+
+    /// <summary>The answer of <see cref="Silent"/> that this instance has seen last.</summary>
+    private Dictionary<(string Environment, string Site, string Scope, string Key), string> _silent = [];
 
     public static string[] Announcing(Registrations registrations) => [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesPresence).Select(scope => scope.Name)];
 
@@ -115,6 +134,7 @@ internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Re
     public async Task<bool> RunBatchAsync(CancellationToken cancellationToken)
     {
         if (_announcing.Length == 0) return false;
+        await TellForOthersAsync(cancellationToken);
         await using var connection = await database.OpenAsync(cancellationToken);
         await using var batch = new NpgsqlBatch(connection)
         {
@@ -127,5 +147,39 @@ internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Re
         await reader.CloseAsync();
         if (told > 0) signal.Ring(Hints.Event);
         return gone == Rows;
+    }
+
+    /// <summary>
+    /// During an upgrade an older instance opens and closes pages in silence. Every instance compares with what it has seen itself, so a change can be told
+    /// twice but never not at all.
+    /// </summary>
+    private async Task TellForOthersAsync(CancellationToken cancellationToken)
+    {
+        if (instance.SilentScopes.Count == 0 && _silent.Count == 0) return;
+        var now = new Dictionary<(string, string, string, string), string>();
+        await using var connection = await database.OpenAsync(cancellationToken);
+        await using (var ask = new NpgsqlCommand(Silent, connection) { Parameters = { Parameters.Texts(_announcing) } })
+        await using (var reader = await ask.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken)) now[(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3))] = reader.GetString(4);
+        }
+
+        (string Environment, string Site, string Scope, string Key)[] changed = [.. now.Keys.Union(_silent.Keys).Where(key => now.GetValueOrDefault(key) != _silent.GetValueOrDefault(key))];
+        if (changed.Length > 0)
+        {
+            await using var tell = new NpgsqlCommand(Tell, connection)
+            {
+                Parameters =
+                {
+                    Parameters.Texts([.. changed.Select(key => key.Environment)]), Parameters.Texts([.. changed.Select(key => key.Site)]),
+                    Parameters.Texts([.. changed.Select(key => key.Scope)]), Parameters.Texts([.. changed.Select(key => key.Key)]),
+                },
+            };
+            await tell.ExecuteNonQueryAsync(cancellationToken);
+            signal.Ring(Hints.Event);
+        }
+
+        // Only now: after an error the next look tells them.
+        _silent = now;
     }
 }

@@ -21,7 +21,7 @@ internal sealed class LoggingPage(AdminQueries queries, SiteRegistry sites, Regi
                 new("Started", row => Parts.Time(row.Time("created_at"))),
                 new("Started by", row => Parts.By(row.Text("created_by"))),
                 new("Environment", row => Html.Of($"{row.Text("environment") ?? "All"}")),
-                .. request.CanChange ? [new Column("Action", End)] : Array.Empty<Column>()])}
+                .. request.CanStop ? [new Column("Action", End)] : Array.Empty<Column>()])}
             {Html.If(request.CanChange, () => Form(request))}
             """));
     }

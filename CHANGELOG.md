@@ -10,6 +10,8 @@
   It works on operations, jobs, files and live scopes and gives the handler no extra right.
 - Keep results with personal data out of PostgreSQL with [`DiscardResult`](docs/guides/personal-data.md#results-of-operations)
   on an operation or on files, or `p.DiscardResults()` for the whole host. A repeated call then gets `already_done`.
+- Remove what people entered and what a job answered soon after it ends with [`DiscardData`](docs/guides/personal-data.md#data-of-jobs).
+  The job keeps its state, times and reference, and pages see `discarded`.
 - Keep a draft or another value in the tab for the signed-in user with [`client.tabStore`](src/client/README.md#keep-a-draft).
   It survives a reload and is removed at sign-out or when another user signs in.
 - Show an outage while a page waits for a job with `job.finished(onState, { onMode })`.
@@ -48,6 +50,13 @@
   [reason](docs/guides/operations.md#sessions-reasons-and-the-audit) for every change, or require one.
 - Open a record in its application with [`RecordLinks`](docs/contracts.md#staff-page).
 - See how many viewers and shared entries a live scope has, without their values.
+- Cancel a job, pause a webhook receiver, or end a session or detailed logging [while Dataverse is down](docs/guides/operations.md#sessions-reasons-and-the-audit),
+  with a role that was confirmed within the last hour. The audit says how old the role was.
+- End staff sessions earlier after a time without an action with `Admin:IdleTimeout`.
+- Let a container or proxy wait for [`/health/started`](docs/guides/operations.md#health). The image and the Compose setup now do, so an
+  unreachable Dataverse no longer makes the container unhealthy.
+- Keep `OneAtATime`, `TryWaitForAsync` and presence changes correct [during a rolling upgrade](docs/guides/upgrade.md#check-compatibility),
+  while older hosts still store jobs and hold pages.
 
 ### Fixed
 
@@ -79,29 +88,25 @@
 - The browser client reports an outage once with `onMode('connecting', error)`, also when the first
   connection fails or a component starts during the outage. Before, a page could wait in silence. After an outage
   in which requests hung, it returns from polling to a live stream.
-- `/health/dependencies` answers 503 and names the environments whose startup checks are open.
+- `/health/dependencies` names the environments whose startup checks are open and answers 503 when they stay open for 90 seconds.
   Each repeated round that does not finish is logged.
+- `/health/ready` stays at 503 while no Dataverse environment is checked. Before, a host with a single unreachable environment
+  became ready after 90 seconds although it could not serve a call.
+- A tab in the background still counts in [presence](docs/guides/presence.md#keep-the-count-current). Before, it was gone after 30 seconds
+  although its form was open.
+- Logs and the staff page show which fields a call refused and why, with `[entered value]` in place of what somebody typed.
+- The browser client is smaller than in 1.1.1, because its files name the MIT License and link to it instead of repeating the text.
 - The package descriptions on NuGet.org no longer start with HTML.
 - The personal data guide now says that Portaqor stores the results of operations that write, for 24 hours by default,
   and that erasing a contact does not remove a name from the results of other people. `check` lists these operations.
 
 ### Before you upgrade
 
-- Review which operations return personal data or data that depends on roles, and add `DiscardResult` to them.
-- `/health/ready` now stays at 503 while no Dataverse environment is checked. Before, a host with a single
-  unreachable environment became ready after 90 seconds although it could not serve a call.
-  The container then stays unhealthy, and the proxy of the single-host Compose setup waits for it.
-  See [how to find the reason](docs/guides/operations.md#health).
-- An alert on `/health/dependencies` can now fire during a start. Never use this address for restarts or traffic.
-- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0027](docs/guides/upgrade.md#check-compatibility).
+- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0031](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
-- Staff sessions now end after one hour without an action. Set `Admin:IdleTimeout` to keep them longer.
-- The messages of refused fields now reach staff and the host log. Check that your messages do not repeat what somebody entered.
-- Staff changes need an answer of Dataverse at that moment. While Dataverse is down nobody can change anything.
-- Update every host before you register a scope with `announceChanges`. Older browser clients ignore the new event.
-- Update every host before you rely on `OneAtATime`. Jobs that an older host stores are not limited.
-- Update every host before a job uses `TryWaitForAsync`. An older host ends such a job as failed when its deadline passes.
-- The core of the browser client grew to just under 16 KiB gzipped. It was under 15 KiB.
+- Review which operations and jobs hold personal data or data that depends on roles, and add `DiscardResult` or `DiscardData` to them.
+  `check` lists those that keep it.
+- If you copied the health check of the container image, let it ask `/health/started` instead of `/health/ready`.
 
 ## [1.1.1]
 

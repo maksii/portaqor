@@ -9,15 +9,18 @@ For an outage, check [dependencies](#health) and [what still works](#when-someth
 | Address | Use it for |
 | --- | --- |
 | `/health/live` | Restart a process that stops responding |
+| `/health/started` | Let a proxy or another container start. It returns 200 when the startup checks are done, or after 90 seconds although Dataverse does not answer |
 | `/health/ready` | Route traffic when it returns 200. This follows the startup checks. If one of several Dataverse environments does not respond, the host becomes ready for the others after 90 seconds |
 | `/health/dependencies` | Monitor Dataverse, PostgreSQL and the staff sign-in certificate. Never use this check to trigger restarts |
 
-While startup checks are open, `/health/dependencies` answers 503 and shows `checks` as `waiting`, with the name of the
-environment if there are several. Calls to that environment get `unavailable`. The host repeats the checks and logs
-the open reasons each time a round does not finish.
+While startup checks are open, `/health/dependencies` shows `checks` as `waiting`, with the name of the environment if
+there are several. If they are still open 90 seconds after the start, it answers 503. Calls to that environment get
+`unavailable` until then. The host repeats the checks and logs the open reasons each time a round does not finish.
 
-With a single environment, `/health/ready` stays at 503 until Dataverse answers. The container is then unhealthy, and in the
-[single-host setup](installation.md) the proxy does not start. Read the open reasons in the log or ask the host itself:
+An instance that has not checked any environment cannot serve a call, so its `/health/ready` stays at 503. During a rollout, for
+example with a wrong certificate, the balancer therefore keeps the old instances. The container is healthy all the same, and
+the proxy of the [single-host setup](installation.md) starts, so pages get `unavailable` and try again. Read the open
+reasons in the log or ask the host itself:
 
 ```bash
 docker compose exec host bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /health/dependencies HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && cat <&3'
@@ -76,9 +79,13 @@ After startup, check **Notices** on **Overview** for each instance. If work is p
 
 ### Sessions, reasons and the audit
 
-A session ends one hour after the last action and eight hours after sign-in. The refresh of an open overview is no
-action. Change the hour with [`IdleTimeout`](../contracts.md#staff-page). To remove somebody at once, take the role
+A session ends eight hours after sign-in. With [`IdleTimeout`](../contracts.md#staff-page) it also ends that long after the
+last action. The refresh of an open overview is no action. To remove somebody at once, take the role
 away in Dataverse and then end the sessions of this person.
+
+Dataverse confirms the role before every change. While it is unavailable, an administrator can still cancel jobs, pause receivers,
+and end sessions or detailed logging. This needs a role that Dataverse confirmed within the last hour, and the
+audit says how long ago that was. Everything else waits for Dataverse.
 
 Every change asks for an optional reason. Set [`RequireReason`](../contracts.md#staff-page) to make it required. The
 audit holds the reason, sign-ins, sign-outs, refused sign-ins of known accounts, exports, and refused or failed
@@ -169,7 +176,7 @@ the rule in the log.
   count and skips saved steps. Check for changes made outside saved steps before retrying. An administrator
   can enable detailed logging for this job before the next attempt. Ask for a new upload if the job still
   had its temporary file. A visitor whose key expired must start a new job. Retry a scheduled job only when its
-  schedule has no active run.
+  schedule has no active run. A job whose data was [discarded](personal-data.md#data-of-jobs) cannot be retried or resubmitted.
 - **Review this delivery** opens the failed webhook delivery. Check whether the receiver already processed
   the message before using **Send again** under **Webhooks**. A lost reply can look like a failed delivery.
 - **Resubmit as new job** creates a new ID for the original contact and starts at the first step.
@@ -244,7 +251,7 @@ Allow 10 seconds for health checks and several consecutive failures before resta
 
 | Down | What happens |
 | --- | --- |
-| Dataverse | Calls that need it answer 503. Incoming events are stored, jobs wait |
+| Dataverse | Calls that need it answer 503. Incoming events are stored, jobs wait. Administrators can still [stop things](#sessions-reasons-and-the-audit) |
 | PostgreSQL | Signed-in reads without required audit work. Everything else answers 503 |
 | An external service | Calls that need it answer 503, jobs wait |
 | A webhook receiver | Retried for three days, then failed. A receiver that keeps failing is paused |

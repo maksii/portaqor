@@ -26,6 +26,9 @@ internal static class RegistrationNotes
         if (model.Registrations.Operations.Values.Where(operation => operation.StoresResult).Select(operation => operation.Name).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } stored)
             yield return $"PostgreSQL keeps the results of these operations for {model.Settings.Retention.RequestKeys}, for repeated calls: {string.Join(", ", stored)}. Add DiscardResult where a result has personal data.";
 
+        if (model.Registrations.Jobs.Values.Where(job => job.Discards is null).Select(job => job.Name).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } kept)
+            yield return $"PostgreSQL keeps the input and result of these jobs for {model.Settings.Retention.Jobs} after they end: {string.Join(", ", kept)}. Add DiscardData where they have personal data.";
+
         // A live scope sends the events and messages of a row to everybody who passes its rule.
         foreach (var scope in model.Registrations.Scopes.Values.OrderBy(scope => scope.Name, StringComparer.Ordinal))
         {

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Portaqor.Echo;
 using Portaqor.Storage;
 using Portaqor.TestKit;
@@ -71,6 +72,38 @@ public sealed class PresenceChangeTests(PostgresFixture postgres) : PresenceChan
         // A page that polls, or comes back with its position, hears the same.
         var (_, body) = await world.AskAsync(ada, [Desk()], after: position);
         Assert.Equal(2, body.GetProperty("events").EnumerateArray().Count(item => item.GetProperty("event").GetString() == "presence"));
+    }
+
+    /// <summary>During an upgrade. The older instance stores and removes leases, and it writes no event.</summary>
+    [Fact]
+    public async Task An_updated_instance_announces_who_comes_and_goes_on_an_older_one()
+    {
+        await using var world = await AnnouncingAsync();
+        var older = Guid.NewGuid();
+        await world.ScalarAsync("INSERT INTO portaqor.instance (id, name, version, roles) VALUES ($1, 'old', '1.1.1', '{Api,Worker}') RETURNING 1", new NpgsqlParameter { Value = older });
+        // It reads the rows of the others when it starts.
+        var updated = await world.AddInstanceAsync();
+        await Eventually.TrueAsync(() => updated.Services.GetRequiredService<IInstance>().SilentScopes.Order().SequenceEqual(["desk", "hall"]));
+        await using var page = await world.OpenAsync(Guid.NewGuid(), [Desk()], on: updated);
+        await page.UntilAsync("ready");
+        await SettleAsync();
+        var before = Told(page);
+
+        await world.ScalarAsync(
+            """
+            INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, expires_at)
+            SELECT environment, site, scope, scope_key, $1, $2, now() + interval '1 minute' FROM portaqor.live_presence WHERE scope = 'desk' LIMIT 1 RETURNING 1
+            """,
+            new NpgsqlParameter { Value = Guid.NewGuid() }, new NpgsqlParameter { Value = older });
+        await page.UntilAsync(() => Told(page) == before + 1, "the arrival", TimeSpan.FromSeconds(5));
+        await SettleAsync();
+        Assert.Equal(before + 1, Told(page));
+        Assert.Equal(Joined, page.Events.Last(received => received.Event == "presence").ToString());
+
+        await world.ScalarAsync("DELETE FROM portaqor.live_presence WHERE instance_id = $1 RETURNING 1", new NpgsqlParameter { Value = older });
+        await page.UntilAsync(() => Told(page) == before + 2, "the departure", TimeSpan.FromSeconds(5));
+        await SettleAsync();
+        Assert.Equal(before + 2, Told(page));
     }
 
     [Fact]

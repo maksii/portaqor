@@ -42,7 +42,7 @@ internal static class DbValue
     public static NpgsqlParameter Of(IEnumerable<DateTimeOffset?> values) =>
         Create(values.Select(value => value?.ToUniversalTime()).ToArray(), NpgsqlDbType.Array | NpgsqlDbType.TimestampTz);
 
-    public static NpgsqlParameter Bytes(IEnumerable<byte[]> values) => Create(values.ToArray(), NpgsqlDbType.Array | NpgsqlDbType.Bytea);
+    public static NpgsqlParameter Bytes(IEnumerable<byte[]?> values) => Create(values.ToArray(), NpgsqlDbType.Array | NpgsqlDbType.Bytea);
 
     private static NpgsqlParameter Create(object? value, NpgsqlDbType type) => new() { Value = value ?? DBNull.Value, NpgsqlDbType = type };
 }

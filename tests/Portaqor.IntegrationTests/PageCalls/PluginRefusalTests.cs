@@ -70,6 +70,27 @@ public sealed class PluginRefusalTests(PostgresFixture postgres)
         new PageCall(product.Url, product.Site.Name, product.Site.Portal.Url, product.Site.Portal.Token(Ada), "jobs/case.later", new CrashHost.Note(Case, "x"))
             { Key = PageWorld.NewKey() }.SendAsync();
 
+    /// <summary>The page shows it beside the field. Staff need the reason, and the log goes to systems that more people read.</summary>
+    [Fact]
+    public async Task A_message_that_repeats_what_somebody_entered_reaches_neither_staff_nor_the_log()
+    {
+        await using var product = await Product.StartAsync(
+            postgres, p => p.Operation<CrashHost.Note, None>("case.named").OnRecord("smp_case", input => input.Id, Privilege.Read).Allow(Rule.Baseline()).ReadOnly()
+                .Handle((_, input, _) => throw PortaqorException.InvalidField("text", $"{input.Text} is not on the list.")),
+            new ProductOptions { Prepare = _cases.Prepare });
+        using var database = new TestDatabase(product.Database);
+
+        var answer = await RunAsync(product.Site, product.Url, new CrashHost.Note(Case, "Entered Person"), PageWorld.NewKey(), "case.named");
+
+        Assert.Equal("400 invalid", answer.Outcome);
+        Assert.Contains("Entered Person is not on the list.", answer.Text, StringComparison.Ordinal);
+        await Eventually.PassesAsync(async () => Assert.Equal("Refused fields: text ([entered value] is not on the list.).", (string?)await database.ScalarAsync(
+            "SELECT reason FROM portaqor.request_problem WHERE reference = $1", new NpgsqlParameter { Value = answer.Reference })));
+        Assert.Contains("Refused fields: text.", product.Logs.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("not on the list", product.Logs.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Entered Person", product.Logs + await StoredAsync(product), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task What_the_plugin_said_is_only_in_detailed_logs()
     {

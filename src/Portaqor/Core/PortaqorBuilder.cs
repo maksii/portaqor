@@ -79,7 +79,8 @@ public sealed class PortaqorBuilder
     /// <summary>
     /// Stores for no operation of this host what it answered, only that it succeeded. A single one can still say <c>KeepResult</c>. An operation that
     /// answers <see cref="None"/> is not affected, because there is nothing in its answer. See
-    /// <see cref="OperationBuilder{TContext,TInput,TResult}.DiscardResult"/>.
+    /// <see cref="OperationBuilder{TContext,TInput,TResult}.DiscardResult"/>. Jobs lose their data some time after they end, as with
+    /// <see cref="JobBuilder{TContext,TInput,TResult}.DiscardData"/>, unless one says <c>KeepData</c>.
     /// </summary>
     public PortaqorBuilder DiscardResults()
     {

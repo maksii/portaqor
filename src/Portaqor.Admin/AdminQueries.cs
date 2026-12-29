@@ -144,12 +144,13 @@ internal sealed class AdminQueries(IDatabase database)
         [
             new("""
                 SELECT id, environment, site, job_type, job_version, state, originator_kind, contact_id, originator_name, is_public, released,
-                       attempt, worker_id, lease_until, failures, max_failures, deferrals, percent, step, wait_name, wait_deadline, wait_continue, revision,
+                       attempt, worker_id, lease_until, failures, max_failures, deferrals, percent, step, wait_name, revision,
+                       CASE WHEN wait_deadline = 'infinity' THEN wait_continue_at ELSE wait_deadline END AS wait_deadline, wait_deadline = 'infinity' AS wait_continues,
                        (SELECT name FROM portaqor.instance WHERE id = j.worker_id) AS worker_name, now() AS observed_at,
                        resubmitted_from, resubmitted_as, (context->>'publicStart')::boolean AS public_start,
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_from) AS source_kept,
                        EXISTS (SELECT 1 FROM portaqor.job WHERE id = j.resubmitted_as) AS child_kept,
-                       cancel_requested_at, cancel_requested_by, error_code, reference, trace_id, record_table, record_id, file_id, created_at,
+                       cancel_requested_at, cancel_requested_by, error_code, reference, trace_id, record_table, record_id, file_id, created_at, discarded_at,
                        run_after, started_at, finished_at, coalesce(lease_until < now(), false) AS lease_expired, octet_length(input::text) AS input_bytes, octet_length(result::text) AS result_bytes,
                        octet_length(progress::text) AS progress_bytes, jsonb_array_length(item_failures) AS failed_items,
                        jsonb_path_query_array(item_failures, '$[0 to 99]') AS first_failed_items
@@ -194,7 +195,8 @@ internal sealed class AdminQueries(IDatabase database)
             new("""
                 SELECT * FROM (
                     SELECT id, environment, site, job_type, state, originator_kind, contact_id, originator_name, released, error_code, reference, trace_id,
-                           failures, max_failures, percent, step, created_at, started_at, run_after, wait_name, wait_deadline, coalesce(lease_until < now(), false) AS lease_expired, finished_at,
+                           failures, max_failures, percent, step, created_at, started_at, run_after, wait_name,
+                           CASE WHEN wait_deadline = 'infinity' THEN wait_continue_at ELSE wait_deadline END AS wait_deadline, coalesce(lease_until < now(), false) AS lease_expired, finished_at,
                            record_table, record_id, (SELECT count(*) FROM portaqor.job WHERE reference = $1) AS total
                       FROM portaqor.job WHERE reference = $1 ORDER BY id DESC LIMIT 100) j
                  ORDER BY id
@@ -381,7 +383,8 @@ internal sealed class AdminQueries(IDatabase database)
     private static string JobsSql(ListFilter filter) =>
         $"""
         SELECT id, environment, site, job_type, job_version, state, originator_kind, contact_id, originator_name, is_public, released,
-               attempt, failures, max_failures, percent, step, wait_name, wait_deadline, cancel_requested_at, error_code, reference,
+               attempt, failures, max_failures, percent, step, wait_name, CASE WHEN wait_deadline = 'infinity' THEN wait_continue_at ELSE wait_deadline END AS wait_deadline,
+               cancel_requested_at, error_code, reference,
                record_table, record_id, created_at, run_after, started_at, finished_at, coalesce(lease_until < now(), false) AS lease_expired
           FROM portaqor.job
          WHERE ($1::uuid IS NULL OR id < $1)

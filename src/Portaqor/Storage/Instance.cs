@@ -6,6 +6,7 @@ namespace Portaqor.Storage;
 internal sealed class Instance(PortaqorSettings settings) : IInstance
 {
     private int _livingSlots = settings.Workers.Count;
+    private volatile IReadOnlyList<string> _silentScopes = [];
 
     public Guid Id { get; } = Guid.CreateVersion7();
 
@@ -13,5 +14,11 @@ internal sealed class Instance(PortaqorSettings settings) : IInstance
     {
         get => Volatile.Read(ref _livingSlots);
         internal set => Volatile.Write(ref _livingSlots, value);
+    }
+
+    public IReadOnlyList<string> SilentScopes
+    {
+        get => _silentScopes;
+        internal set => _silentScopes = value;
     }
 }

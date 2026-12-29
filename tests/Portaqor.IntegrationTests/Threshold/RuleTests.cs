@@ -50,7 +50,7 @@ public sealed class RuleTests : IAsyncLifetime
         Assert.Contains("Evaluator does not name", filtered, StringComparison.Ordinal);
         Assert.Equal(3, new[] { access, closed, filtered }.Distinct().Count());
 
-        Assert.Equal("Refused fields: section (Unknown section.).", PortaqorException.InvalidField("section", "Unknown section.").Message);
+        Assert.Equal("Refused fields: section.", PortaqorException.InvalidField("section", "Unknown section.").Message);
     }
 
     public async ValueTask InitializeAsync()

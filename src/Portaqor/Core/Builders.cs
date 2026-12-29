@@ -453,6 +453,27 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     }
 
     /// <summary>
+    /// Removes what people entered and what the job answered soon after its end: input, answers it waited for, result, progress, steps, failed items and
+    /// failure texts. The job stays with its state, times and reference for <c>Retention:Jobs</c>. Use this when they hold personal data. A page then
+    /// sees <c>discarded</c> instead of a result, and staff cannot start the job again.
+    /// </summary>
+    /// <param name="after">At least one minute. Default 10 minutes, so that a page that was away for a moment can still read the result.</param>
+    /// <param name="afterFailure">For a job that failed, as long as staff should be able to retry it. Default one day, or <paramref name="after"/> if that is longer.</param>
+    public JobBuilder<TContext, TInput, TResult> DiscardData(TimeSpan? after = null, TimeSpan? afterFailure = null)
+    {
+        Draft.Once("DiscardData or KeepData").DiscardsResult = true;
+        Draft.DataAge = (after, afterFailure);
+        return this;
+    }
+
+    /// <summary>Keeps the data as long as the job although the host called <see cref="PortaqorBuilder.DiscardResults"/>.</summary>
+    public JobBuilder<TContext, TInput, TResult> KeepData()
+    {
+        Draft.Once("DiscardData or KeepData").DiscardsResult = false;
+        return this;
+    }
+
+    /// <summary>
     /// Converts the stored input of an older version to the current one, for jobs accepted before an upgrade. Results of saved
     /// steps are not converted: give a step a new name when its result changes.
     /// </summary>

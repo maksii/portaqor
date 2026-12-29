@@ -150,7 +150,8 @@ internal static class JobSql
         """;
 
     /// <summary>
-    /// $1 job, $2 input name, $3 wait, $4 time allowed, $5 duration in ms, $6 whether the job goes on without an answer at the deadline. Releases the job only when there is still no input. The page that sends one locks
+    /// $1 job, $2 input name, $3 wait, $4 time allowed, $5 duration in ms, $6 whether the job goes on without an answer at the deadline. Then
+    /// <c>wait_continue_at</c> has the time, because an instance of an older version fails every job whose <c>wait_deadline</c> has passed. Releases the job only when there is still no input. The page that sends one locks
     /// the same row first, so no wake-up is lost. Without its file the job could not go on, so it waits no longer than the file is kept. A job whose
     /// cancellation was requested does not wait: it ends here. Returns the job when it was released.
     /// </summary>
@@ -165,7 +166,9 @@ internal static class JobSql
                    state = CASE WHEN cancel_requested_at IS NULL THEN 'waiting' ELSE 'cancelled' END,
                    finished_at = CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE clock_timestamp() END,
                    wait_name = CASE WHEN cancel_requested_at IS NULL THEN $2 END,
-                   wait_deadline = CASE WHEN cancel_requested_at IS NULL
+                   wait_deadline = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL WHEN $6 THEN 'infinity'
+                       ELSE LEAST(clock_timestamp() + $4, (SELECT f.delete_after FROM portaqor.temporary_file f WHERE f.id = file_id)) END,
+                   wait_continue_at = CASE WHEN cancel_requested_at IS NULL AND $6
                        THEN LEAST(clock_timestamp() + $4, (SELECT f.delete_after FROM portaqor.temporary_file f WHERE f.id = file_id)) END,
                    wait_continue = CASE WHEN cancel_requested_at IS NULL AND $6 THEN $3 END,
                    lease_until = NULL, revision = revision + 1
@@ -228,7 +231,7 @@ internal static class JobSql
     /// keeps a late input for its next wait.
     /// </summary>
     public const string InputLimit = """
-        SELECT portaqor.require(wait_deadline IS NULL OR wait_continue IS NOT NULL OR wait_deadline >= clock_timestamp(), 'PQ004'),
+        SELECT portaqor.require(wait_deadline IS NULL OR wait_deadline >= clock_timestamp(), 'PQ004'),
                portaqor.require((SELECT count(*) < 100 FROM portaqor.job_input WHERE job_id = $1 AND used_by IS NULL), 'PQ002')
           FROM portaqor.job WHERE id = $1
         """;
@@ -246,8 +249,8 @@ internal static class JobSql
     public const string InputWake = $"""
         WITH j AS (
             UPDATE portaqor.job
-               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, revision = revision + 1
-             WHERE id = $1 AND state = 'waiting' AND wait_name = $2 AND (wait_continue IS NULL OR wait_deadline >= clock_timestamp())
+               SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, wait_continue_at = NULL, revision = revision + 1
+             WHERE id = $1 AND state = 'waiting' AND wait_name = $2 AND (wait_deadline <> 'infinity' OR wait_continue_at >= clock_timestamp())
          RETURNING id, environment, site, contact_id, state, percent, step, progress, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt) SELECT id, 'input', attempt FROM j
@@ -286,7 +289,7 @@ internal static class JobSql
 
     /// <summary>$1 job.</summary>
     public const string RetryGuard =
-        "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND state = 'failed' AND resubmitted_as IS NULL FOR NO KEY UPDATE), 'PQ004')";
+        "SELECT portaqor.require((SELECT true FROM portaqor.job WHERE id = $1 AND state = 'failed' AND resubmitted_as IS NULL AND discarded_at IS NULL FOR NO KEY UPDATE), 'PQ004')";
 
     /// <summary>$1 job, $2 who. Finished steps stay, so the job goes on after the last one.</summary>
     public const string Retry = $"""

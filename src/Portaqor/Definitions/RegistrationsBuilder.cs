@@ -214,8 +214,20 @@ internal sealed partial class RegistrationsBuilder
             MaxFailures = draft.Attempts ?? 5,
             AtMost = draft.AtMost,
             SingleKey = draft.SingleKey,
+            Discards = DataAge(label, draft),
             SharedWith = OtherSites(label, draft.SharedWith, parts.Sites),
         };
+    }
+
+    /// <summary>Ten minutes, because a page that comes back within them still gets the events it missed and then reads the result.</summary>
+    private JobDataAge? DataAge(string label, CallDraft draft)
+    {
+        if (!(draft.DiscardsResult ?? _registered.DiscardsResults)) return null;
+        var after = draft.DataAge.After ?? TimeSpan.FromMinutes(10);
+        var afterFailure = draft.DataAge.AfterFailure ?? (after > TimeSpan.FromDays(1) ? after : TimeSpan.FromDays(1));
+        if (after < TimeSpan.FromMinutes(1)) _problems.Add($"{label}: DiscardData must leave at least one minute, so that the page can read the result.");
+        if (afterFailure < after) _problems.Add($"{label}: DiscardData must keep the data of a failed job at least as long as that of the others.");
+        return new JobDataAge(after, afterFailure);
     }
 
     /// <summary>Watching, cancelling and answering. A row rule needs the row of the job.</summary>

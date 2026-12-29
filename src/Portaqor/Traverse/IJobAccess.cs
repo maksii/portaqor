@@ -33,7 +33,7 @@ internal interface IJobAccess
     /// The unfinished job of the site of the call that has this key of <c>OneAtATime</c>, or null. Its ID may leave Portaqor only when
     /// <c>MayWatch</c> is true.
     /// </summary>
-    Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, string type, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken);
+    Task<(Guid Id, bool MayWatch)?> FindSingleAsync(CallState call, Definitions.JobDefinition job, byte[] key, TimeSpan maxAge, CancellationToken cancellationToken);
 
     /// <summary>
     /// The same for the topics of a stream, with as few queries as possible. Never throws for a refusal or an outage.
@@ -77,6 +77,9 @@ internal interface IJobControl
 
     /// <summary>Checks the original contact and starts a separate job with fresh steps and a new reference.</summary>
     Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken);
+
+    /// <summary>Before <see cref="RunSchedule"/>: finds the unfinished jobs of an instance without <c>OneAtATime</c>, which the run must not overlap.</summary>
+    Task PrepareScheduleAsync(string schedule, CancellationToken cancellationToken);
 
     /// <summary>
     /// Runs a schedule now. An unknown name throws <see cref="ErrorCode.Invalid"/>, and an unfinished job of the same schedule is a conflict.

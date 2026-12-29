@@ -150,6 +150,22 @@ public sealed class StaffActionTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_job_without_its_data_says_so_and_cannot_be_started_again()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        await site.Source.ExecuteAsync("UPDATE portaqor.job SET input = NULL, discarded_at = now() WHERE id = $1", StoredWorld.Failed);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var page = (await browser.OpenAsync($"/admin/jobs/{StoredWorld.Failed}")).Text;
+        Assert.DoesNotContain("Retry failed job", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Resubmit as new job", page, StringComparison.Ordinal);
+        Assert.Contains("cannot be started again", page, StringComparison.Ordinal);
+        Assert.Contains("Data removed", page, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 })).Status);
+        Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
+    }
+
+    [Fact]
     public async Task Retrying_a_visitor_job_cannot_reactivate_an_expired_key()
     {
         await using var site = await StaffSite.StartAsync(postgres);

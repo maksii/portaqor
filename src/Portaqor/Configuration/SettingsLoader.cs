@@ -436,7 +436,7 @@ internal static partial class SettingsLoader
             TelemetryUrl = section.Text("TelemetryUrl"),
             AdminRoleId = section.Id("AdminRoleId", AdminSettings.AdminRole),
             ViewerRoleId = section.Id("ViewerRoleId", AdminSettings.ViewerRole),
-            IdleTimeout = section.Duration("IdleTimeout", TimeSpan.FromHours(1), TimeSpan.FromMinutes(5), TimeSpan.FromHours(8)),
+            IdleTimeout = section.Duration("IdleTimeout", TimeSpan.FromHours(8), TimeSpan.FromMinutes(5), TimeSpan.FromHours(8)),
             RequireReason = section.Flag("RequireReason"),
             RecordLinks = RecordLinks(section),
             DataAudience = section.Text("DataAudience"),

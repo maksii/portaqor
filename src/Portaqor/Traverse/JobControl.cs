@@ -4,7 +4,7 @@ using Portaqor.Storage;
 
 namespace Portaqor.Traverse;
 
-internal sealed class JobControl(Registrations registrations, IServiceProvider services, JobResubmission resubmission) : IJobControl
+internal sealed class JobControl(Registrations registrations, IServiceProvider services, JobResubmission resubmission, SingleJobs singles) : IJobControl
 {
     public void Cancel(UnitOfWork work, Guid jobId, string by)
     {
@@ -72,6 +72,12 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
     public Task<Guid> ResubmitAsync(UnitOfWork work, Guid jobId, long revision, string by, CancellationToken cancellationToken) =>
         resubmission.AddAsync(work, jobId, revision, by, cancellationToken);
 
+    public async Task PrepareScheduleAsync(string schedule, CancellationToken cancellationToken)
+    {
+        if (registrations.Schedules.TryGetValue(schedule, out var definition) && registrations.Jobs.TryGetValue(definition.JobType, out var job))
+            await singles.AdoptAsync(job, definition.Sites[0], cancellationToken);
+    }
+
     public Guid RunSchedule(UnitOfWork work, string schedule, string? snapshot = null)
     {
         if (!registrations.Schedules.TryGetValue(schedule, out var definition)) throw PortaqorException.InvalidField("schedule", "There is no schedule with this name.");
@@ -85,13 +91,14 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         return id;
     }
 
-    /// <summary>Type, version, failures, reference, context, input, row and key of the job that a schedule starts.</summary>
+    /// <summary>Type, version, failures, reference, context, input, row and key of the job that a schedule starts, and whether it has a key at all.</summary>
     public IEnumerable<Npgsql.NpgsqlParameter> JobOf(ScheduleDefinition schedule, ScheduleRun run)
     {
         // A job checks at each attempt that its row is still the one of its input, so the row is stored here as well.
         RowReference? record = null;
         byte[]? key = null;
-        if (schedule.Input is { } json && registrations.Jobs.TryGetValue(schedule.JobType, out var job) && (job.RecordId is not null || job.SingleKey is not null))
+        var job = registrations.Jobs.GetValueOrDefault(schedule.JobType);
+        if (schedule.Input is { } json && job is not null && (job.RecordId is not null || job.SingleKey is not null))
         {
             var input = job.Input.ReadLenient(json, services);
             if (job.RecordId is { } id) record = new RowReference(job.Data.Table!, id(input));
@@ -103,7 +110,7 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
         [
             DbValue.Of(schedule.JobType), DbValue.Of(schedule.JobVersion), DbValue.Of(schedule.MaxFailures), DbValue.Of(Reference.New()),
             DbValue.Json(context.Write()), DbValue.Json(schedule.Input), DbValue.Of(record?.Table), DbValue.Of(record?.Id),
-            DbValue.Bytes(key),
+            DbValue.Bytes(key), DbValue.Of(job?.SingleKey is not null),
         ];
     }
 }

@@ -269,14 +269,20 @@ internal sealed partial class JobEngine(
     }
 
     /// <summary>Returns an attempt only if it needs a cancellation check before starting.</summary>
-    private JobAttempt? Start(ClaimedJob job, long claimedAt)
+    private JobAttempt? Start(ClaimedJob job, long claimedAt, bool isAdopted = false)
     {
         var type = catalog.Types.GetValueOrDefault(job.Type);
         if (type is null || job.Version > type.Version || job.Version < type.OldestVersion || sites.Find(job.Site) is not { } site || site.Environment.Name != job.Environment
             || !services.Startup.IsChecked(site.Environment))
         {
             // Only the claim after a lost answer and the one of a paused service return such jobs.
-            Track(ReturnAsync(job));
+            Track(ReturnAsync(job, _times.RegisterSchedulesEvery, "not_possible_here"));
+            return null;
+        }
+
+        if (!job.IsSingleChecked && !isAdopted && type.Definition is { SingleKey: not null } single)
+        {
+            Track(AdoptAndStartAsync(job, single, claimedAt));
             return null;
         }
 
@@ -298,6 +304,24 @@ internal sealed partial class JobEngine(
         if (checkCancel) return attempt;
         Track(RunAsync(attempt));
         return null;
+    }
+
+    /// <summary>A job of an instance without <c>OneAtATime</c> runs only when no other unfinished one has its key.</summary>
+    private async Task AdoptAndStartAsync(ClaimedJob job, Definitions.JobDefinition definition, long claimedAt)
+    {
+        bool isFree;
+        try
+        {
+            isFree = await services.Singles.TryAdoptAsync(definition, job, _stopping.Token);
+        }
+        catch (Exception exception) when (exception is PortaqorException or OperationCanceledException)
+        {
+            // Without an answer it must not run. The next claim asks again.
+            isFree = false;
+        }
+
+        if (!isFree) await ReturnAsync(job, TimeSpan.FromSeconds(10), "one_at_a_time");
+        else if (Start(job, claimedAt, isAdopted: true) is { } attempt) await CheckCancellationsAsync([attempt]);
     }
 
     private async Task CheckCancellationsAsync(List<JobAttempt> attempts)
@@ -326,7 +350,7 @@ internal sealed partial class JobEngine(
     }
 
     /// <summary>Gives a job back that cannot run here now. That is no failure of the job.</summary>
-    private async Task ReturnAsync(ClaimedJob job)
+    private async Task ReturnAsync(ClaimedJob job, TimeSpan pause, string reason)
     {
         try
         {
@@ -336,7 +360,7 @@ internal sealed partial class JobEngine(
             var work = services.Units.Begin(lease);
             // With a pause, or the next claim would return it at once.
             work.Add(WorkPhase.Write, JobSql.GiveBack,
-                [DbValue.Of(job.Id), DbValue.Of(_times.RegisterSchedulesEvery), DbValue.Of("not_possible_here"), DbValue.Of(0)], EndedJob.ReadInto(released));
+                [DbValue.Of(job.Id), DbValue.Of(pause), DbValue.Of(reason), DbValue.Of(0)], EndedJob.ReadInto(released));
             work.VerifyWith((connection, token) => OwnedJob.IsReleasedAsync(connection, lease, token));
             work.Ring(Hints.Event);
             await work.CommitFinalAsync();
@@ -425,6 +449,7 @@ internal sealed partial class JobEngine(
                 {
                     await TryAsync("put back jobs of lost workers", token => SweepAsync(EngineSql.SweepLeases, [DbValue.Of(_isPaused)], Swept, token));
                     await TryAsync("continue after waits", ContinueWaitsAsync);
+                    await TryAsync("look for jobs without a key", AdoptAsync);
                     await TryAsync("end waits", token => SweepAsync(EngineSql.SweepWaits, [DbValue.Of(_isPaused)], null, token));
                     if (lookedAt is null || _time.GetElapsedTime(lookedAt.Value) >= TimeSpan.FromMinutes(1))
                     {
@@ -451,6 +476,13 @@ internal sealed partial class JobEngine(
             counter?.Add(of.Count(), new TagList { { "environment", of.Key.Environment }, { "site", of.Key.Site } });
         services.EndedJobs.Write(ended);
         return ended.Count;
+    }
+
+    private async Task<int> AdoptAsync(CancellationToken cancellationToken)
+    {
+        var adopted = await services.Singles.AdoptAllAsync(cancellationToken);
+        if (adopted > 0) signal.Ring(Hints.Job);
+        return adopted;
     }
 
     private async Task<int> ContinueWaitsAsync(CancellationToken cancellationToken)

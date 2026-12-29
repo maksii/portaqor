@@ -27,7 +27,12 @@ public sealed class WaitTests(PostgresFixture postgres)
 
     /// <summary>Moves the deadline of a waiting job into the past.</summary>
     private static Task<int> ExpireAsync(JobLab lab, Guid job) =>
-        lab.ExecuteAsync("UPDATE portaqor.job SET wait_deadline = now() - interval '1 second' WHERE id = $1 AND state = 'waiting'", job);
+        lab.ExecuteAsync(
+            """
+            UPDATE portaqor.job SET wait_continue_at = now() - interval '1 second', wait_deadline = CASE WHEN wait_deadline = 'infinity' THEN wait_deadline ELSE now() - interval '1 second' END
+             WHERE id = $1 AND state = 'waiting'
+            """,
+            job);
 
     private static Task<string?> ResultAsync(JobLab lab, Guid job) => lab.ScalarAsync<string>("SELECT result->>'text' FROM portaqor.job WHERE id = $1", job);
 
@@ -54,7 +59,7 @@ public sealed class WaitTests(PostgresFixture postgres)
         var job = await instance.StartJobAsync("order", new Note("chairs"), Ada);
         await lab.WaitForAsync(job, "waiting");
         Assert.Equal(["approval approval#1 40 - True"], await lab.ListAsync(
-            "SELECT wait_name, wait_continue, percent, lease_until, wait_deadline BETWEEN now() + interval '71 hours' AND now() + interval '72 hours' FROM portaqor.job WHERE id = $1", job));
+            "SELECT wait_name, wait_continue, percent, lease_until, wait_continue_at BETWEEN now() + interval '71 hours' AND now() + interval '72 hours' FROM portaqor.job WHERE id = $1", job));
         // Neither a slot nor the limit of the contact is used, and it is still the only job for its key.
         await lab.WaitForAsync(await instance.StartJobAsync("other", new Note(""), Ada), "succeeded");
         Assert.Equal(job, await instance.Call(Ada).Jobs.StartAsync("order", new Note("chairs"), JobLab.Token));
@@ -261,8 +266,29 @@ public sealed class WaitTests(PostgresFixture postgres)
         await lab.WaitForAsync(job, "succeeded");
     }
 
+    /// <summary>During an upgrade the sweep of 1.1.1 runs too. It fails every job whose deadline has passed.</summary>
     [Fact]
-    public async Task What_an_older_host_leaves_at_a_wait_stops_no_other_job()
+    public async Task An_older_host_does_not_end_a_wait_that_goes_on_without_an_answer()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("approval").Handle(async (c, input, stop) =>
+            new Answer((input.Text == "must" ? await c.WaitForAsync<Note>("approval", TimeSpan.FromSeconds(1), stop) : await c.TryWaitForAsync<Note>("approval", TimeSpan.FromSeconds(1), stop))?.Value.Text ?? "nobody")));
+        var instance = await lab.StartAsync(OneSlot with { Times = OneSlot.Times with { SweepEvery = TimeSpan.FromMinutes(5) } });
+        var (may, must) = (await instance.StartJobAsync("order", new Note("may"), Ada), await instance.StartJobAsync("order", new Note("must"), Ada));
+        await lab.WaitForAsync(may, "waiting");
+        await lab.WaitForAsync(must, "waiting");
+        await Task.Delay(TimeSpan.FromSeconds(1.5), JobLab.Token);
+
+        // The rows that 1.1.1 looks for.
+        Assert.Equal([must.ToString()], await lab.ListAsync("SELECT id FROM portaqor.job WHERE state = 'waiting' AND wait_deadline < statement_timestamp()"));
+        Assert.Equal(1.0, await lab.ScalarAsync<double>("SELECT round(extract(epoch FROM wait_continue_at - started_at))::float8 FROM portaqor.job WHERE id = $1", may));
+        await instance.StopAsync();
+        await lab.StartAsync(OneSlot);
+        await lab.WaitForAsync(may, "succeeded");
+        await lab.WaitForAsync(must, "failed");
+    }
+
+    [Fact]
+    public async Task What_an_earlier_wait_left_stops_no_other_job()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("order").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("approval").Input<Note>("choice").Handle(async (c, _, stop) =>
         {
@@ -277,11 +303,11 @@ public sealed class WaitTests(PostgresFixture postgres)
         await instance.Call(Ada).Jobs.SendInputAsync(old, "approval", new Note("yes"), JobLab.Token);
         await Eventually.PassesAsync(async () => Assert.Equal(["choice choice#1"], await lab.ListAsync("SELECT wait_name, wait_continue FROM portaqor.job WHERE id = $1", old)));
 
-        // The SQL of 1.1.1 does not know the column. Both deadlines pass before the next look.
-        await lab.ExecuteAsync("UPDATE portaqor.job SET wait_continue = 'approval#1', wait_deadline = now() - interval '1 second'");
+        // As if the answer had not cleared the column. Both waits end before the next look.
+        await lab.ExecuteAsync("UPDATE portaqor.job SET wait_continue = 'approval#1', wait_continue_at = now() - interval '1 second'");
 
         await Eventually.PassesAsync(async () => Assert.Equal(["choice choice#1", "choice choice#1"], await lab.ListAsync("SELECT wait_name, wait_continue FROM portaqor.job WHERE state = 'waiting'")));
-        await lab.ExecuteAsync("UPDATE portaqor.job SET wait_deadline = now() - interval '1 second'");
+        await lab.ExecuteAsync("UPDATE portaqor.job SET wait_continue_at = now() - interval '1 second'");
         await lab.WaitForAsync(old, "succeeded");
         await lab.WaitForAsync(other, "succeeded");
         Assert.Equal(("yes nobody", "nobody nobody"), (await ResultAsync(lab, old), await ResultAsync(lab, other)));

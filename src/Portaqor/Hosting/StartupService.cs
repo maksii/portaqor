@@ -22,8 +22,7 @@ internal sealed partial class StartupService(
     private static readonly TimeSpan CheckTime = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// How long the check of an environment keeps a new instance out of service. It ends within the start period of the health check of the image,
-    /// unless no environment is checked at all.
+    /// How long the check of an environment keeps a new instance out of service. It ends within the start period of the health check of the image.
     /// </summary>
     private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(90);
 
@@ -38,7 +37,17 @@ internal sealed partial class StartupService(
     /// environment there is nothing to serve, however long that lasts.
     /// </summary>
     public bool TakesCalls => state.IsReady
-        && (state.IsAllChecked || (time.GetElapsedTime(_startedAt) >= LongestWait && model.Sites.Environments.Any(state.IsChecked)));
+        && (state.IsAllChecked || (IsLate && model.Sites.Environments.Any(state.IsChecked)));
+
+    /// <summary>
+    /// Whether the start is over, which <c>/health/started</c> answers for the health check of a container and whatever waits for it, such as a proxy.
+    /// Unlike <see cref="TakesCalls"/> it does not depend on an environment that stays away: without the container behind it, a proxy could not even
+    /// tell the pages to try again.
+    /// </summary>
+    public bool HasStarted => state.IsReady && (state.IsAllChecked || IsLate);
+
+    /// <summary>Whether open checks are more than a start that takes its time.</summary>
+    public bool IsLate => time.GetElapsedTime(_startedAt) >= LongestWait;
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {

@@ -62,7 +62,7 @@ person's job or results, or covers Dataverse, backups or telemetry.
 | Incoming events | The declared fields of the body |
 | Webhooks, shared state, page events | Your messages and values, contact IDs, targeted web roles. The event of a job holds its step text and up to 1.5 KB of progress data for `Retention:StreamEvents`, 10 minutes by default |
 | Notifications and receipts | Message, sender, site, scope and key, selected roles and contacts, exclusions and claim or acknowledgement details. Kept for 24 hours by default, including after acknowledgement |
-| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID and expiry. A grant lasts at most 30 seconds, or 32.5 if the scope announces changes. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
+| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID and expiry. A grant lasts at most 30 seconds, 32.5 if the scope announces changes, or 90 for a hidden tab that polls. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
 | Temporary files | The file, at most 24 hours |
 | Staff sessions | Name and Entra object ID of staff, and the time of the last action |
 
@@ -100,14 +100,45 @@ Portaqor then stores only that the call succeeded. A repeated call does not run 
 Results that were stored before you added the option are no longer returned and expire as usual.
 
 - `Files(…).DiscardResult()` does the same for uploads and replacements, whose results hold the file name.
-- `p.DiscardResults()` makes this the default for the whole host. Use `KeepResult()` for an operation whose page needs
+- `p.DiscardResults()` makes this the default for the whole host, also for the [data of jobs](#data-of-jobs). Use `KeepResult()` for an operation whose page needs
   the first result, such as the ID of a new row. Empty results are always repeated.
 - `<your host> check` lists the operations whose results are stored.
 
+### Data of jobs
+
+A job keeps its input, result and messages for `Retention:Jobs`, 30 days by default, because pages and staff read them there.
+Add `DiscardData` when they hold personal data.
+
+```csharp
+p.Job<LetterInput, Letter>("letter.write")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+    .Allow(Rule.Baseline())
+    .Reads("smp_title")
+    .StartableByPages()
+    .DiscardData()
+    .Handle(async (context, input, cancel) =>
+    {
+        var row = await context.Record.ReadAsync<CaseName>(cancel);
+        return new Letter($"Dear {input.Recipient}, your case {row.Smp_Title} is ready.");
+    });
+
+public sealed record LetterInput(Guid CaseId, string Recipient);
+public sealed record CaseName(string Smp_Title);
+public sealed record Letter(string Text);
+```
+
+Ten minutes after the job ends, Portaqor removes its input, the answers it waited for, result, progress, results of steps, failed items,
+information that the page sent along, and failure texts. After a failure it waits a day, so that staff can retry the job.
+Change both times with `DiscardData(after, afterFailure)`.
+
+- The job stays with its type, state, times, error code and reference until `Retention:Jobs` ends, and so does the ID of its contact.
+- A page that reads the job later gets `"discarded": true` and no `result`. Let it read the record instead.
+- Staff cannot retry the job or submit it again afterward. The staff page says so.
+- `KeepData()` is the exception when the host calls `p.DiscardResults()`. `<your host> check` lists the jobs that keep their data.
+
 ### Reduce what is stored
 
-`DiscardResult` covers operations and files. The input, result and messages of a job stay until the job is deleted, because
-pages and staff read them there. Return IDs from a job and let an operation read the names.
+Return IDs from a job and let an operation read the names.
 
 Keep names, email addresses and free text out of job inputs when an ID is enough. Set how long data stays with the
 [retention settings](../contracts.md#database-limits-and-retention). Only include fields in `Logs` when needed, because

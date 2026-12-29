@@ -6,6 +6,8 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
+using Portaqor.Echo;
 using Portaqor.Hosting;
 using Portaqor.Traverse;
 
@@ -58,12 +60,15 @@ internal sealed partial class InstanceService(
                   from version in Enumerable.Range(type.OldestVersion, type.Version - type.OldestVersion + 1)
                   select $"{type.Name}:{version}"]
             : [];
+        var registrations = services.GetRequiredService<Registrations>();
+        string[] singles = settings.Workers.Worker ? [.. registrations.Jobs.Values.Where(job => job.SingleKey is not null).Select(job => job.Name)] : [];
+        var announces = PresenceSweep.Announcing(registrations);
         var dependencies = services.GetServices<IDependencyHealth>().Where(dependency => dependency.IsUsed).ToList();
         while (true)
         {
             try
             {
-                await WriteAsync(types, await HealthAsync(dependencies, stoppingToken), stoppingToken);
+                await WriteAsync(types, singles, announces, await HealthAsync(dependencies, stoppingToken), stoppingToken);
             }
             catch (PortaqorException)
             {
@@ -98,7 +103,7 @@ internal sealed partial class InstanceService(
     private byte[] Activity() => JsonSerializer.SerializeToUtf8Bytes(
         services.GetServices<IInstanceActivity>().ToDictionary(part => part.Name, part => part.Read(), StringComparer.Ordinal), JsonSerializerOptions.Web);
 
-    private async Task WriteAsync(string[] types, byte[] health, CancellationToken cancellationToken)
+    private async Task WriteAsync(string[] types, string[] singles, string[] announces, byte[] health, CancellationToken cancellationToken)
     {
         string[] roles = [.. new[] { settings.Workers.Api ? "Api" : null, settings.Workers.Worker ? "Worker" : null }.OfType<string>()];
         await using var connection = await database.OpenAsync(cancellationToken);
@@ -107,8 +112,8 @@ internal sealed partial class InstanceService(
             BatchCommands =
             {
                 new NpgsqlBatchCommand("""
-                    INSERT INTO portaqor.instance AS i (id, name, version, roles, job_slots, job_types, health, host_version, activity)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    INSERT INTO portaqor.instance AS i (id, name, version, roles, job_slots, job_types, health, host_version, activity, single_types, announces)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                     ON CONFLICT (id) DO UPDATE SET seen_at = now(), health = excluded.health, activity = excluded.activity
                     """)
                 {
@@ -123,15 +128,25 @@ internal sealed partial class InstanceService(
                         new NpgsqlParameter<byte[]> { TypedValue = health, NpgsqlDbType = NpgsqlDbType.Jsonb },
                         new NpgsqlParameter { Value = (object?)ProductVersion.Host ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text },
                         new NpgsqlParameter<byte[]> { TypedValue = Activity(), NpgsqlDbType = NpgsqlDbType.Jsonb },
+                        new NpgsqlParameter<string[]> { TypedValue = singles },
+                        new NpgsqlParameter<string[]> { TypedValue = announces },
                     },
                 },
+                // Only an instance that answers pages holds their presence.
                 new NpgsqlBatchCommand("""
-                    SELECT coalesce(sum(job_slots), 0)::int AS slots FROM portaqor.instance
-                     WHERE stopped_at IS NULL AND seen_at > now() - interval '1 minute'
-                    """),
+                    WITH living AS (
+                        SELECT job_slots, roles, announces FROM portaqor.instance WHERE stopped_at IS NULL AND seen_at > now() - interval '1 minute'
+                    )
+                    SELECT coalesce((SELECT sum(job_slots) FROM living), 0)::int AS slots,
+                           ARRAY(SELECT scope FROM unnest($1::text[]) AS a (scope)
+                                  WHERE EXISTS (SELECT 1 FROM living WHERE 'Api' = ANY (roles) AND NOT scope = ANY (announces))) AS silent
+                    """) { Parameters = { new NpgsqlParameter<string[]> { TypedValue = announces } } },
             },
         };
-        instance.LivingSlots = (int)(await batch.ExecuteScalarAsync(cancellationToken))!;
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        instance.LivingSlots = reader.GetInt32(0);
+        instance.SilentScopes = reader.GetFieldValue<string[]>(1);
         _isWritten = true;
     }
 

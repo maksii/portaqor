@@ -289,7 +289,7 @@ public sealed class QueueTests(PostgresFixture postgres)
             });
             await MoveAsync(state, "sweep without an answer", async id =>
             {
-                await lab.ExecuteAsync("UPDATE portaqor.job SET wait_deadline = now() - interval '1 second', wait_continue = 'go#1' WHERE id = $1 AND state = 'waiting'", id);
+                await lab.ExecuteAsync("UPDATE portaqor.job SET wait_deadline = 'infinity', wait_continue_at = now() - interval '1 second', wait_continue = 'go#1' WHERE id = $1 AND state = 'waiting'", id);
                 await instance.Database.QueryAsync(EngineSql.SweepWaits, [DbValue.Of(false)], reader => 0, JobLab.Token);
                 await instance.Database.QueryAsync(EngineSql.ContinueWaits, [DbValue.Of(false)], reader => 0, JobLab.Token);
             });

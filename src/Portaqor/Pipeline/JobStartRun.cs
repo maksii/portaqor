@@ -130,6 +130,6 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
     }
 
     private async Task<(Guid Id, bool MayWatch)?> FindExistingAsync(JobStart start, CancellationToken cancellationToken) => start.SingleKey is { } key
-        ? await Services.JobAccess.FindSingleAsync(Call, start.Type, key, job.MaxDecisionAge, cancellationToken)
+        ? await Services.JobAccess.FindSingleAsync(Call, job, key, job.MaxDecisionAge, cancellationToken)
         : null;
 }

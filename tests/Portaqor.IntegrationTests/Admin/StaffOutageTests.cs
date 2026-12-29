@@ -10,19 +10,21 @@ namespace Portaqor.IntegrationTests.Admin;
 public sealed class StaffOutageTests(PostgresFixture postgres)
 {
     [Fact]
-    public async Task While_dataverse_is_away_staff_only_look_and_for_one_hour()
+    public async Task While_dataverse_is_away_staff_look_for_one_hour_and_start_nothing()
     {
         await using var site = await StaffSite.StartAsync(postgres);
         await StoredWorld.AddAsync(site.Source);
         var browser = await site.SignInAsync(StaffSite.Ana);
         site.Dataverse.Available = false;
 
-        // Within five minutes nobody asks Dataverse for a page. A change always needs its answer.
+        // Within five minutes nobody asks Dataverse for a page. What starts something always needs its answer.
         await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(4));
-        Assert.DoesNotContain("nothing can be changed right now", (await browser.OpenAsync("/admin/jobs")).Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("cannot confirm your role", (await browser.OpenAsync("/admin/jobs")).Text, StringComparison.Ordinal);
         var (status, message) = await browser.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
-        Assert.Equal("Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed.", message);
+        Assert.Equal(
+            "Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed. You can still cancel jobs, pause receivers, and end sessions or detailed logging.",
+            message);
         Assert.Equal("failed", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Failed));
         Assert.Equal("denied", (await site.Source.AuditAsync("job.retry")).Outcome);
 
@@ -30,7 +32,7 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         var (look, _, text) = await browser.OpenAsync("/admin/jobs");
         Assert.Equal(HttpStatusCode.OK, look);
         Assert.Contains("FA1K-ED01", text, StringComparison.Ordinal);
-        Assert.Contains("nothing can be changed right now", text, StringComparison.Ordinal);
+        Assert.Contains("you can only cancel jobs, pause receivers, and end sessions or detailed logging right now", text, StringComparison.Ordinal);
 
         await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(61));
         (look, _, text) = await browser.OpenAsync("/admin/jobs");
@@ -51,6 +53,42 @@ public sealed class StaffOutageTests(PostgresFixture postgres)
         var later = site.Browser(second);
         later.Session = browser.Session;
         Assert.Equal(HttpStatusCode.OK, (await later.PostAsync($"/admin/api/jobs/{StoredWorld.Failed}/retry", new { revision = 1 })).Status);
+    }
+
+    /// <summary>An outage is when somebody must be able to stop something. It takes a role that Dataverse confirmed within the last hour.</summary>
+    [Fact]
+    public async Task While_dataverse_is_away_an_administrator_can_stop_things_and_the_audit_says_how_old_the_role_was()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source, site.Product.Services);
+        var (admin, viewer) = (await site.SignInAsync(StaffSite.Ana), await site.SignInAsync(StaffSite.Vik));
+        site.Dataverse.Available = false;
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(58));
+
+        var text = (await admin.OpenAsync($"/admin/jobs/{StoredWorld.Queued}")).Text;
+        Assert.Contains("Cancel job", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Detailed logging</a></div>", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Retry failed job", (await admin.OpenAsync($"/admin/jobs/{StoredWorld.Failed}")).Text, StringComparison.Ordinal);
+        text = (await admin.OpenAsync("/admin/webhooks")).Text;
+        Assert.Contains("/crm/pause", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("/erp/resume", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Cancel job", (await viewer.OpenAsync($"/admin/jobs/{StoredWorld.Queued}")).Text, StringComparison.Ordinal);
+
+        string[] stops = ["job.cancel", "webhook.pause", "session.end", "log.end"];
+        foreach (var (address, body, name) in StaffChanges.All)
+        {
+            // Somebody without the role gets no further than on any other day.
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsync(address, body)).Status);
+            var (status, message) = await admin.PostAsync(address, body);
+            Assert.True(status == (stops.Contains(name) ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable), $"{name}: {status} {message}");
+            var entry = await site.Source.AuditAsync(name);
+            Assert.Equal(stops.Contains(name) ? "succeeded" : "denied", entry.Outcome);
+            if (stops.Contains(name)) Assert.Matches("Dataverse was unavailable. It confirmed the role 5[89] min 0 s before.", entry.Detail);
+        }
+
+        await site.Source.AgeRoleAsync(TimeSpan.FromMinutes(61));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await admin.PostAsync($"/admin/api/jobs/{StoredWorld.Running}/cancel", new { state = "running", attempt = 1 })).Status);
+        Assert.False(await site.Source.ScalarAsync<bool>("SELECT cancel_requested_at IS NOT NULL FROM portaqor.job WHERE id = $1", StoredWorld.Running));
     }
 
     [Theory]

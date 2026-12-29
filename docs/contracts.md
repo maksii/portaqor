@@ -201,8 +201,8 @@ Inputs and results use camelCase JSON properties. Enums serialize as strings.
 
 Throw an exception to reject a request. Use `InvalidField` for a message the page can show beside a field,
 or `InvalidFields` with a dictionary to report several at once: up to 50 fields with 10 messages of 500 characters each.
-Staff and the host log get these messages too, so do not repeat the entered value in them. Keep internal
-details out of these messages. Other exception messages stay on the server. A job that throws one ends, and the page finds the
+Staff read the messages too, with `[entered value]` in place of each value of the input that a message repeats. The host log gets
+only the names of the fields. Keep internal details and data from other places out of these messages. Other exception messages stay on the server. A job that throws one ends, and the page finds the
 messages in `fields` of the [job state](#job-states).
 
 ```csharp
@@ -811,6 +811,7 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `Attempts(count)` | Attempts before it fails. Default: 5 |
 | `TimeLimit(time)` | For each attempt. Default: one hour |
 | `AtMost(count)` | How many can run at once for one site, over all instances |
+| `DiscardData(after, afterFailure)` | Remove the input, result and messages [soon after the job ends](guides/personal-data.md#data-of-jobs): after 10 minutes, or a day if it failed. `KeepData()` is the exception when the host calls `p.DiscardResults()` |
 | `OneAtATime(key)` | [One unfinished job for each key](#one-job-at-a-time) of its input, such as `input => input.OrderId` |
 | `FromVersion(version, convert)` | Converts stored input of an older version. See [versions](#versions-of-a-job) |
 | `SharedWith(sites)` | The same contact can follow, cancel and answer it on these sites too |
@@ -1047,7 +1048,7 @@ a new name when its result changes.
 | `queued` | `running`, `cancelled` |
 | `running` | `waiting`, `queued` for another attempt or after `DelayAsync`, or a final state |
 | `waiting` for input | `queued` when the input arrives, `failed` or with `TryWaitForAsync` `queued` after the deadline, or `cancelled` |
-| `succeeded`, `partly_succeeded`, `failed`, `cancelled`, `denied` | Final. Staff can retry a `failed` job unless they have already submitted a replacement |
+| `succeeded`, `partly_succeeded`, `failed`, `cancelled`, `denied` | Final. Staff can retry a `failed` job unless they have already submitted a replacement or its data is [discarded](guides/personal-data.md#data-of-jobs) |
 
 Cancellation prevents another attempt. A running handler can still finish after a cancellation request.
 Here is the state of an import with one rejected row. Empty members are omitted.
@@ -1075,6 +1076,7 @@ Here is the state of an import with one rejected row. Empty members are omitted.
 | `code` | Reason the job did not succeed. Possible values include an [error code](#errors), `time_limit`, `worker_lost`, `input_deadline` or `discarded_after_restore` |
 | `message` | The text of `PermanentJobException` |
 | `fields` | The messages of `InvalidField` or `InvalidFields` by field, with the code `invalid` |
+| `discarded` | `true` when the data of the ended job was [removed](guides/personal-data.md#data-of-jobs). Then `step`, `data`, `result`, `failures`, `message` and `fields` are missing |
 
 ### Schedules
 
@@ -1636,7 +1638,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Limits:PublicCapacityPercent` | 20 | Share of simultaneous calls, streams, temporary files and waiting answers for public work |
 | `Decisions:MaxAge` | `00:01:00` | How old cached permissions can be. At most one hour |
 | `Retention:Audit` | `180.00:00:00` | How long the audit is kept |
-| `Retention:Jobs` | `30.00:00:00` | Finished jobs |
+| `Retention:Jobs` | `30.00:00:00` | Finished jobs. [`DiscardData`](guides/personal-data.md#data-of-jobs) removes their input and result earlier |
 | `Retention:Problems` | `30.00:00:00` | Denied and failed calls |
 | `Retention:Deliveries` | `30.00:00:00` | Deliveries of webhooks. One that is still being tried stays |
 | `Retention:EventKeys` | `30.00:00:00` | How long a repeated event is recognized |
@@ -1833,7 +1835,7 @@ A condition compares one column of the table:
 | `Authority` | Entra ID of the tenant | Another issuer, for tests |
 | `Scopes` | `openid`, `profile` | Requested at sign-in. Include `openid` for the ID token |
 | `TelemetryUrl` | None | Link to your telemetry, with `{trace}` or `{reference}`. Leave credentials out of the URL |
-| `IdleTimeout` | `01:00:00` | A staff session ends this long after the last action, from 5 minutes to 8 hours. No session lasts longer than 8 hours |
+| `IdleTimeout` | `08:00:00` | A staff session ends this long after the last action, from 5 minutes to 8 hours. No session lasts longer than 8 hours. Set for example `01:00:00` when people use shared computers |
 | `RequireReason` | `false` | Every change needs a reason, such as a ticket number |
 | `RecordLinks:<table>` | None | Address of a row of this table in another system. `{id}` is required, `{environment}` is optional |
 | `DataAudience` | None | Opens the [read-only data](#staff-data) below `/admin/data` for tokens with this audience |
@@ -1892,8 +1894,9 @@ Use [separate probes](guides/operations.md#health) for restarts, traffic and dep
 | Address | Answer |
 | --- | --- |
 | `/health/live` | 200 while the process runs |
-| `/health/ready` | 503 until startup checks complete. With several Dataverse environments the host reports 200 after 90 seconds if at least one is checked. The others are named at `/health/dependencies` |
-| `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse counts as unavailable if either application user gets no response to `WhoAmI`. A throttling response still counts as a response. While startup checks are open, the answer is 503 with `"checks": "waiting"`, or `"checks.<environment>": "waiting"` for each unchecked environment if there are several. The entry disappears when the checks succeed. Use only for monitoring |
+| `/health/started` | 503 until startup checks complete, for 90 seconds at most once PostgreSQL has answered. After that an environment that does not answer no longer matters. The [container image](../deploy/README.md) and whatever waits for the container use it |
+| `/health/ready` | 503 until startup checks complete. With several Dataverse environments the host reports 200 after 90 seconds if at least one is checked. Without any checked environment it stays at 503. The unchecked ones are named at `/health/dependencies` |
+| `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse counts as unavailable if either application user gets no response to `WhoAmI`. A throttling response still counts as a response. While startup checks are open, the answer has `"checks": "waiting"`, or `"checks.<environment>": "waiting"` for each unchecked environment if there are several. It becomes 503 when they are still open 90 seconds after the start, so an ordinary start causes no alert. The entry disappears when the checks succeed. Use only for monitoring |
 
 ## HTTP API
 
@@ -2060,7 +2063,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 
 | Event | Data | Meaning |
 | --- | --- | --- |
-| `ready` | `refused` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes |
+| `ready` | `refused`, `present` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes. `present: true` says that the contact [counts](guides/presence.md) in a followed scope, so keep the stream open while the tab is hidden |
 | `reset` | `reason`: `position` or `delayed` | Events may be missing. Read the current state |
 | `job` | `id`, `state`, `version`, `percent`, `step`, `data`, `dataOmitted` | A job has changed. Ignore an older `version`. `data` is the last progress data. If its JSON is larger than 1 KB, the event has `dataOmitted: true` instead, and the [state of the job](#job-states) has the data. Without either there is no data |
 | `changed` | `scope`, `key` | The row has changed. Read it |
@@ -2091,6 +2094,9 @@ If a proxy buffers the stream, send `Accept: application/json` for an immediate 
   "refused": []
 }
 ```
+
+The answer also has `"present": true` when the contact can count in a followed scope. A page that keeps asking says so with
+[`presence=1` or `presence=2`](guides/presence.md#when-counts-change).
 
 ### Claim and acknowledge notifications
 

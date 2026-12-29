@@ -94,7 +94,7 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public bool ReadOnly { get; set; }
 
-    /// <summary>Null when neither <c>DiscardResult</c> nor <c>KeepResult</c> was called. Then the host decides.</summary>
+    /// <summary>Null when neither <c>DiscardResult</c> nor <c>KeepResult</c> was called, nor their counterparts of a job. Then the host decides.</summary>
     public bool? DiscardsResult { get; set; }
 
     public Type InputType { get; init; } = typeof(None);
@@ -121,6 +121,9 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
     public int? AtMost { get; set; }
 
     public Func<object, string?>? SingleKey { get; set; }
+
+    /// <summary>From <c>DiscardData</c>. <see cref="DiscardsResult"/> says whether it, <c>KeepData</c> or neither was called.</summary>
+    public (TimeSpan? After, TimeSpan? AfterFailure) DataAge { get; set; }
 
     public List<(int Version, Func<JsonNode, JsonNode> Convert)> Converters { get; } = [];
 

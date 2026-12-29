@@ -107,7 +107,7 @@ internal sealed class JobsFactory(
         /// <summary>The job that <c>OneAtATime</c> gives instead of a new one. A caller who may not watch it gets a conflict that does not name it.</summary>
         private async Task<Guid?> FindExistingAsync(JobDefinition job, object input, CancellationToken cancellationToken)
         {
-            if (job.SingleKeyOf(input) is not { } key || await modules.JobAccess.FindSingleAsync(call, job.Name, key, MaxAge, cancellationToken) is not { } existing) return null;
+            if (job.SingleKeyOf(input) is not { } key || await modules.JobAccess.FindSingleAsync(call, job, key, MaxAge, cancellationToken) is not { } existing) return null;
             return existing.MayWatch ? existing.Id
                 : throw new PortaqorException(ErrorCode.Conflict, $"{job.Label} runs already for this key of OneAtATime, and the originator may not watch that job.");
         }

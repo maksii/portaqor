@@ -9,7 +9,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
    Keep the old packages and page files for rollback. Download each release into an empty folder before
    verifying it. To build from source, use the upgrade guide from the tag of the release you want.
    To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
-   The 1.0.0 release predates migrations 0004 through 0027, job resubmission, site notices, form presence
+   The 1.0.0 release predates migrations 0004 through 0031, job resubmission, site notices, form presence
    and notifications for one active tab.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
@@ -102,12 +102,17 @@ use the browser filename from that checkout's `src/client/dist`.
   of them suit older hosts, so you can still roll back to 1.1. The indexes need disk space and time in proportion to the
   tables `job`, `audit_entry`, `request_problem` and `webhook_delivery`.
 - Migrations 0023 through 0025 are for [`OneAtATime`](../contracts.md#one-job-at-a-time) and
-  [`TryWaitForAsync`](../contracts.md#waiting-for-input). Use either only after all hosts run 1.1.2. Before a rollback,
-  let the jobs that wait in this way finish: an older host ends them as failed at the deadline.
+  [`TryWaitForAsync`](../contracts.md#waiting-for-input), and 0028 through 0030 keep both correct while older hosts of 1.1 still run.
+  A job that an older host stores waits up to 30 seconds, until an updated worker has checked its key. An older host leaves
+  a wait that goes on without an answer to the updated ones. Before a rollback, let the jobs that wait in this way finish,
+  because no older host continues them.
+- Migration 0031 builds an index concurrently for [`DiscardData`](personal-data.md#data-of-jobs).
+- A scope with [`announceChanges`](presence.md#keep-the-count-current) works during the rollout as well: updated hosts tell their pages who
+  comes and goes on the older ones. A page that is still connected to an older host hears it after it has moved.
 - Migrations 0026 and 0027 add the table `created_row` with an index. It holds the
   [IDs that jobs chose for new rows](../contracts.md#choose-the-id-of-a-new-row). Older hosts do not use it.
-- Send staff to updated hosts during the rollout. An older host does not record the last action of a session, so somebody who
-  worked there for an hour is signed out on an updated host.
+- If you copied the health check of the [container image](../../deploy/README.md), let it ask `/health/started`. With `/health/ready` the
+  container is unhealthy for as long as Dataverse does not answer.
 - Audit entries for the start of a job that older hosts wrote still read **Succeeded**. New ones read **Start accepted**.
 - Keep existing registrations on `AllTabs` during rollout. Upgrade API hosts, workers and staff tools,
   then deploy a client that supports [`OneActiveTab`](live-updates.md#notify-one-active-tab). Register
@@ -229,7 +234,7 @@ saved note can duplicate it.
 Disable the new notification senders. If pending notifications still matter, keep their registrations,
 upgraded hosts and clients available through the retention window. Rolling back sooner can leave
 unclaimed notifications unavailable until you upgrade again. Restore the old page scripts before
-rolling back the hosts. Keep migrations 0004 through 0027 in place if applied. Older staff pages hide replacement links.
+rolling back the hosts. Keep migrations 0004 through 0031 in place if applied. Older staff pages hide replacement links.
 Check for replacements and active runs before allowing staff to retry jobs.
 
 Replace the instances one at a time. If the service says that it is too old for the database,

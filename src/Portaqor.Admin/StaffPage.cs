@@ -18,6 +18,9 @@ internal sealed record PageRequest(HttpContext Http, StaffSession Staff)
     /// <summary>Buttons are shown only to those who may use them right now. The server decides again when one is used.</summary>
     public bool CanChange => Staff is { Role: StaffRole.Admin, IsConfirmed: true };
 
+    /// <summary>The same for the changes that are possible while Dataverse is away, see <see cref="StaffAction.IsStop"/>.</summary>
+    public bool CanStop => Staff.Role is StaffRole.Admin;
+
     /// <summary>PostgreSQL takes no U+0000, also not in a filter. What replaces it matches nothing.</summary>
     public string? Query(string name) => Http.Request.Query[name].ToString().Replace('\0', '\uFFFD').Trim() is { Length: > 0 } value ? value : null;
 

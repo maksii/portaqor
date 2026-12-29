@@ -227,19 +227,104 @@ public sealed class SingleJobTests(PostgresFixture postgres)
         Assert.NotEqual(id, await erp.Jobs.StartAsync("import", new Note(""), JobLab.Token));
     }
 
-    [Fact]
-    public async Task An_instance_of_the_version_before_can_still_store_jobs()
+    /// <summary>As 1.1.1 stores a job: without the columns that it does not know.</summary>
+    private static async Task<Guid> StoreAsOlderAsync(JobLab lab, string text, string state = "queued")
+    {
+        var id = Guid.CreateVersion7();
+        await lab.ExecuteAsync(
+            """
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, reference, input, state, attempt, worker_id, lease_until)
+            VALUES ($1, 'main', 'customers', 'export', 1, 'contact', $2, 'x', jsonb_build_object('text', $3::text), $4, CASE $4 WHEN 'running' THEN 1 ELSE 0 END,
+                CASE $4 WHEN 'running' THEN gen_random_uuid() END, CASE $4 WHEN 'running' THEN now() + interval '1 hour' END)
+            """,
+            id, Ada, text, state);
+        return id;
+    }
+
+    /// <summary>A worker of this version that looks after the type. A lab writes no rows of instances.</summary>
+    private static Task<int> AddWorkerAsync(JobLab lab) => lab.ExecuteAsync(
+        "INSERT INTO portaqor.instance (id, name, version, roles, single_types) VALUES (gen_random_uuid(), 'new', '1.1.2', '{Worker}', '{export}')");
+
+    [Theory]
+    [InlineData("queued")]
+    [InlineData("running")]
+    public async Task A_start_finds_the_job_that_an_older_instance_stored(string state)
     {
         await using var lab = await JobLab.CreateAsync(postgres, p => Export(p, Task.CompletedTask));
-        // It knows nothing of the key, so its jobs are not limited.
-        for (var number = 0; number < 2; number++)
+        var other = await StoreAsOlderAsync(lab, "B200", state);
+        var old = await StoreAsOlderAsync(lab, "A100", state);
+        // Nothing else of this instance runs, so only the start itself can look.
+        var instance = lab.Add();
+
+        Assert.Equal(old, await instance.Call(Ada).Jobs.StartAsync("export", new Note("A100"), JobLab.Token));
+        Assert.Equal(ErrorCode.Conflict, await CodeAsync(() => instance.Call(Ben).Jobs.StartAsync("export", new Note("B200"), JobLab.Token)));
+        Assert.Equal([$"{other} True", $"{old} True"], await lab.ListAsync("SELECT id, single_checked AND single_key IS NOT NULL FROM portaqor.job ORDER BY id"));
+    }
+
+    [Fact]
+    public async Task Jobs_of_an_older_instance_with_one_key_run_one_after_the_other()
+    {
+        var (running, most) = (0, 0);
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn()).OneAtATime(input => input.Text == "free" ? null : input.Text)
+            .Handle(async (_, input, stop) =>
+            {
+                if (input.Text != "free") most = Math.Max(most, Interlocked.Increment(ref running));
+                await Task.Delay(TimeSpan.FromSeconds(0.3), stop);
+                if (input.Text != "free") Interlocked.Decrement(ref running);
+                return new Answer(input.Text);
+            }));
+        foreach (var text in new[] { "A100", "free", "A100", "free", "A100" }) await StoreAsOlderAsync(lab, text);
+        await lab.StartAsync();
+        // One that could not run yet waits for up to half a minute.
+        for (var ended = 1; ended <= 3; ended++)
         {
-            await lab.ExecuteAsync(
-                "INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, reference, input) VALUES ($1, 'main', 'customers', 'export', 1, 'contact', $2, 'x', '{\"text\":\"A100\"}')",
-                Guid.CreateVersion7(), Ada);
+            await Eventually.PassesAsync(async () => Assert.True(await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'succeeded' AND input->>'text' = 'A100'") >= ended));
+            await lab.ExecuteAsync("UPDATE portaqor.job SET run_after = now() - interval '1 second' WHERE state = 'queued'");
         }
 
-        await lab.StartAsync();
-        await Eventually.PassesAsync(async () => Assert.Equal(2L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE state = 'succeeded'")));
+        await Eventually.PassesAsync(async () => Assert.Equal(["succeeded 5"], await lab.ListAsync("SELECT state, count(*) FROM portaqor.job GROUP BY 1")));
+        Assert.Equal(1, most);
+        Assert.Equal(["0 0"], await lab.ListAsync("SELECT max(failures), count(*) FILTER (WHERE NOT single_checked) FROM portaqor.job"));
+        Assert.Equal(2L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job WHERE single_key IS NULL"));
+    }
+
+    [Fact]
+    public async Task A_job_of_an_older_instance_waits_until_a_worker_knows_that_it_is_the_only_one()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var lab = await JobLab.CreateAsync(postgres, p => Export(p, release.Task));
+        const string Free = "SELECT run_after <= now() FROM portaqor.job WHERE id = $1";
+        // Nobody who could look is there, so nobody waits.
+        Assert.True(await lab.ScalarAsync<bool>(Free, await StoreAsOlderAsync(lab, "early")));
+        await AddWorkerAsync(lab);
+        var instance = lab.Add();
+        var first = await instance.StartJobAsync("export", new Note("A100"), Ben);
+        Assert.True(await lab.ScalarAsync<bool>(Free, first));
+
+        // An older worker would claim them at once.
+        var (second, alone) = (await StoreAsOlderAsync(lab, "A100"), await StoreAsOlderAsync(lab, "C300"));
+        Assert.False(await lab.ScalarAsync<bool>(Free, second));
+        Assert.False(await lab.ScalarAsync<bool>(Free, alone));
+        await instance.StartAsync();
+        await lab.WaitForAsync(first, "running");
+        await lab.WaitForAsync(alone, "running");
+        Assert.Equal(["queued 0 False False"], await lab.ListAsync("SELECT state, attempt, single_checked, run_after <= now() + interval '15 seconds' FROM portaqor.job WHERE id = $1", second));
+        release.SetResult();
+        await lab.WaitForAsync(second, "succeeded");
+    }
+
+    [Fact]
+    public async Task A_schedule_and_a_resubmission_see_the_job_of_an_older_instance()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            Export(p, Task.CompletedTask);
+            p.Schedule("often", "* * * * *", "UTC").Starts("export", new Note("A100")).OnSites("customers");
+        });
+        var instance = lab.Add();
+        var old = await StoreAsOlderAsync(lab, "A100", "running");
+        var control = instance.Services.GetRequiredService<IJobControl>();
+        await control.PrepareScheduleAsync("often", JobLab.Token);
+        Assert.Equal([$"{old} True"], await lab.ListAsync("SELECT id, single_key IS NOT NULL FROM portaqor.job"));
     }
 }

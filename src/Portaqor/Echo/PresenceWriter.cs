@@ -24,6 +24,9 @@ internal sealed partial class LiveStreams
 {
     private static readonly TimeSpan PollLifetime = TimeSpan.FromSeconds(15);
 
+    /// <summary>A hidden tab asks every 30 seconds, and browsers wake its timers once a minute.</summary>
+    private static readonly TimeSpan HiddenPollLifetime = TimeSpan.FromSeconds(90);
+
     // A scope that announces changes keeps a contact for these times, because a page that comes back within them has never been away. Whoever reads the
     // count meanwhile must get the one that was announced, so the lease itself waits.
 
@@ -69,7 +72,7 @@ internal sealed partial class LiveStreams
     }
 
     /// <summary>Coalesce polling tabs on this instance. Never retain a client-issued tab ID or count ad hoc event reads.</summary>
-    public Task? PollPresence(CallState call, IReadOnlyDictionary<Question, TopicAnswer> answers, long askedAt, DateTimeOffset? expiresAt)
+    public Task? PollPresence(CallState call, IReadOnlyDictionary<Question, TopicAnswer> answers, long askedAt, DateTimeOffset? expiresAt, bool isHidden = false)
     {
         if (call.Originator.ContactId is not { } contact) return null;
         var site = call.Site;
@@ -77,8 +80,9 @@ internal sealed partial class LiveStreams
         {
             if (_isStopping || _state is null) return null;
             var now = time.GetTimestamp();
-            var until = askedAt + Ticks(PollLifetime);
-            if (expiresAt is { } expiry) until = Math.Min(until, now + Ticks(expiry - time.GetUtcNow()));
+            var until = askedAt + Ticks(isHidden ? HiddenPollLifetime : PollLifetime);
+            var expiry = until;
+            if (expiresAt is { } end) until = Math.Min(until, now + Ticks(end - time.GetUtcNow()));
             if (until <= now) return null;
             var active = answers.GetValueOrDefault(Question.AboutContact).Answer == ScopeAnswer.Allowed;
             var owner = (site, contact);
@@ -104,7 +108,7 @@ internal sealed partial class LiveStreams
             foreach (var (question, answer) in answers)
             {
                 if (question.Scope is not { Presence: not PresenceMode.Off } scope) continue;
-                polls.LastExpiry = Math.Max(polls.LastExpiry, askedAt + Ticks(PollLifetime));
+                polls.LastExpiry = Math.Max(polls.LastExpiry, expiry);
                 if (!active) continue;
                 var viewer = new Viewer(site.Environment.Name, site.Name, scope.Name, question.Key.Value, contact);
                 if (polls.Grants.TryGetValue(viewer, out var previous) && previous.CheckedAt > askedAt) continue;

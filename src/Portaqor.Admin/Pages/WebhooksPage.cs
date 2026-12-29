@@ -28,8 +28,8 @@ internal sealed class WebhooksPage(AdminQueries queries, SiteRegistry sites, Por
                 new("State", row => row.Time("paused_at") is null ? Html.Of($"""<span class="state warn">Failing</span>""") : Html.Of($"""<span class="state bad">Paused</span> since {Parts.Time(row.Time("paused_at"))}""")),
                 new("Consecutive failures", row => Parts.Number(row.Number("failures")), "number"),
                 new("Failing since", row => Parts.Time(row.Time("failing_since"))),
-                .. request.CanChange ? [new Column("Action", Change)] : Array.Empty<Column>()])}
-            {Html.If(request.CanChange, () => Others(receivers))}
+                .. request.CanStop ? [new Column("Action", row => Change(row, request.CanChange))] : Array.Empty<Column>()])}
+            {Html.If(request.CanStop, () => Others(receivers))}
             </section>
             <section aria-labelledby="waiting"><h2 id="waiting">Pending deliveries</h2>
             {Parts.Cut(waiting, "messages", "oldest")}
@@ -83,14 +83,14 @@ internal sealed class WebhooksPage(AdminQueries queries, SiteRegistry sites, Por
     private static string Name(AdminRow row) =>
         $"{row.Text("event_type")} to {row.Text("endpoint")} for {row.Text("environment")}/{row.Text("site")}, {(row.Text("reference") is { } reference ? $"reference {reference}, " : "")}message ID {row.Id("id")!.Value:D}";
 
-    private Html Change(AdminRow row)
+    private Html Change(AdminRow row, bool canResume)
     {
         var (environment, site, name) = (row.Text("environment")!, row.Text("site")!, row.Text("name")!);
         if (sites.Find(site)?.Environment.Name != environment) return Html.Of($"Site not configured in this environment");
-        return row.Time("paused_at") is null ? Pause(environment, site, name) : Parts.Button(
+        return row.Time("paused_at") is null ? Pause(environment, site, name) : Html.If(canResume, () => Parts.Button(
             "Resume", $"/admin/api/endpoints/{Uri.EscapeDataString(site)}/{Uri.EscapeDataString(name)}/resume",
             $"Resume deliveries to {name} for {site} in {environment}? All queued messages for this receiver become eligible for delivery immediately.{(settings.Paused ? " The service is paused, so only released messages are sent." : "")}",
-            "Confirm resume", "primary", $"Resume {name} for {site} in {environment}", environment: environment);
+            "Confirm resume", "primary", $"Resume {name} for {site} in {environment}", environment: environment));
     }
 
     private static Html Pause(string environment, string site, string name) => Parts.Button(

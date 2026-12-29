@@ -40,7 +40,8 @@ connected to different instances. This includes the caller if they are following
 ## Keep the count current
 
 By default, joining and leaving do not send a notification. To tell the pages, register the scope with
-`announceChanges`. The option requires Portaqor 1.1.2 on every host and in the browser client.
+`announceChanges`. The browser client needs version 1.1.2. During a [rolling upgrade](upgrade.md#check-compatibility) the updated
+hosts also tell who comes and goes on the older ones.
 
 ```csharp
 p.Scope("case-editors").OnRecord("smp_case").Allow(Rule.Baseline()).TrackPresence(announceChanges: true);
@@ -63,8 +64,8 @@ const editors = client.mount({ scopes: [{ name: 'case-editors', key: caseId }] }
   or reconnects within a second does not leave and come back. After a lost connection, a page that handles `onPresence`
   returns in this time if the host answers. A slower return is announced as a departure and an arrival.
 - A page that [polls](#when-counts-change) leaves within 20 seconds.
-- A tab in the background pauses after 30 seconds and then counts as gone, although its form is still open. It
-  counts again when the user returns.
+- A tab in the background still counts, because its form is open. Its connection stays until nobody has used the
+  page for 30 minutes and its token ends, or until the browser freezes or discards the tab.
 - A contact who loses access to one scope leaves that scope and stays in the others on the page.
 - If a host crashes, its contacts are announced within 35 seconds. When a host stops normally, its
   contacts have about 8 seconds to reach another one before they count as gone.
@@ -103,7 +104,8 @@ protected and bound to the caller, operation, site and query. People can enter a
 - Behind a buffering proxy, the current browser client signals an ongoing follow on each poll with
   `Accept: application/json; presence=1` on `POST /v1/{site}/events`. An ordinary JSON request
   doesn't count. Each authorized poll renews a lease for up to 15 seconds. Closing the page,
-  signing out or suspending the tab stops renewals. A polling lease may remain until it expires.
+  signing out or freezing the tab stops renewals. A tab in the background asks every 30 to 60 seconds with
+  `presence=2`, which renews the lease for up to 90 seconds. A polling lease may remain until it expires.
   Overlapping polls and streams still count once. Older clients that poll without the signal are omitted.
   Each instance tracks polling for up to `Live.StreamsPerInstance` site and contact pairs, with
   up to `Live.TopicsPerContact` keys each. Extra keys can still receive events while absent from counts.

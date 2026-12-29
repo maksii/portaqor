@@ -151,9 +151,10 @@ internal sealed class EventsEndpoint(
         var askedAt = time.GetTimestamp();
         var answers = await questions.AskAsync(call, [.. QuestionsOf(call, asked)], AskLimit, cancellationToken);
         // An ordinary one-off read is never a heartbeat. Older hosts ignore this optional media type parameter.
-        if (http.Request.GetTypedHeaders().Accept is [var type] && type.Parameters.Any(parameter =>
-                parameter.Name.Equals("presence", StringComparison.OrdinalIgnoreCase) && parameter.Value.Equals("1", StringComparison.Ordinal)))
-            await LiveStreams.WaitForPublicationAsync(streams.PollPresence(call, answers, askedAt, caller.ExpiresAt), cancellationToken);
+        var mark = http.Request.GetTypedHeaders().Accept is [var type]
+            ? type.Parameters.FirstOrDefault(parameter => parameter.Name.Equals("presence", StringComparison.OrdinalIgnoreCase))?.Value.Value : null;
+        if (mark is "1" or "2")
+            await LiveStreams.WaitForPublicationAsync(streams.PollPresence(call, answers, askedAt, caller.ExpiresAt, isHidden: mark is "2"), cancellationToken);
         var refused = Refused(asked, answers);
         ReportRefused(call, request, refused);
         // Taken before the events are read, so that nothing falls between this answer and the next one.
@@ -203,6 +204,7 @@ internal sealed class EventsEndpoint(
         json.WriteStartArray("refused");
         foreach (var place in refused) json.WriteNumberValue(place);
         json.WriteEndArray();
+        if (call.Originator.ContactId is not null && answers.Any(answer => answer is { Key.Scope.Presence: not Definitions.PresenceMode.Off, Value.Answer: ScopeAnswer.Allowed })) json.WriteBoolean("present", true);
         json.WriteEndObject();
     }
 

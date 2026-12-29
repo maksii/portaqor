@@ -9,7 +9,7 @@ internal sealed record ClaimedJob
     public const string Columns = """
         id, environment, site, job_type, job_version, originator_kind, contact_id, originator_name, attempt, failures, max_failures,
         deferrals, cancel_requested_at IS NOT NULL AS cancel_requested, reference, trace_id, record_table, record_id, file_id, context, input,
-        public_key_hash, resubmitted_from IS NOT NULL AS is_resubmission
+        public_key_hash, resubmitted_from IS NOT NULL AS is_resubmission, single_checked
         """;
 
     public required Guid Id { get; init; }
@@ -51,6 +51,9 @@ internal sealed record ClaimedJob
 
     public required bool IsResubmission { get; init; }
 
+    /// <summary>False: nobody has looked yet whether another job has its key of <c>OneAtATime</c>.</summary>
+    public required bool IsSingleChecked { get; init; }
+
     public static ClaimedJob Read(NpgsqlDataReader reader) => new()
     {
         Id = reader.GetGuid(0),
@@ -72,5 +75,6 @@ internal sealed record ClaimedJob
         Input = reader.Get<byte[]>(19) ?? [],
         VisitorKeyHash = reader.Get<byte[]>(20),
         IsResubmission = reader.GetBoolean(21),
+        IsSingleChecked = reader.GetBoolean(22),
     };
 }

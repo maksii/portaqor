@@ -11,6 +11,7 @@ internal static class TraverseSetup
     {
         services.TryAddSingleton<EngineTimes>();
         services.AddSingleton<JobStarter>();
+        services.AddSingleton<SingleJobs>();
         services.AddSingleton<IJobStarter>(provider => provider.GetRequiredService<JobStarter>());
         services.AddSingleton<EndedJobLog>();
         services.AddSingleton<IJobsFactory, JobsFactory>();
@@ -23,6 +24,7 @@ internal static class TraverseSetup
         services.AddSingleton<WorkCatalog>();
         services.AddSingleton<AttemptAccess>();
         services.AddSingleton<EngineServices>();
+        services.AddSingleton<Storage.IRetentionTask, JobDataSweep>();
         services.AddHostedService<JobEngine>();
         services.AddHostedService<ScheduleRunner>();
         services.AddSingleton<IEndpointModule, JobEndpoints>();

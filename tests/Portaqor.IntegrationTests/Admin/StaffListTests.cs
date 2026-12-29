@@ -128,8 +128,8 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
         var job = Guid.CreateVersion7();
         await site.Source.ExecuteAsync(
             """
-            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, state, wait_name, wait_deadline, wait_continue, reference)
-            VALUES ($1, 'main', 'customers', 'order', 1, 'visitor', 'waiting', 'approval', now() + interval '1 day', 'approval#2', 'WA1T-0N01')
+            INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, state, wait_name, wait_deadline, wait_continue, wait_continue_at, reference)
+            VALUES ($1, 'main', 'customers', 'order', 1, 'visitor', 'waiting', 'approval', 'infinity', 'approval#2', now() + interval '1 day', 'WA1T-0N01')
             """,
             job);
         await site.Source.ExecuteAsync(

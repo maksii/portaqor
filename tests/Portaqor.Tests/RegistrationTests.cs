@@ -779,6 +779,34 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_job_or_the_whole_host_discards_what_ended_jobs_hold_and_the_rest_is_listed_for_reviewers()
+    {
+        static JobBuilder<JobContext, CaseInput, Guid> Job(PortaqorBuilder p, string name) => p.Job<CaseInput, Guid>(name).WithoutRecord("test").Allow(Rule.SignedIn());
+        static void Register(PortaqorBuilder p)
+        {
+            Job(p, "by-default").Handle((_, _, _) => Task.FromResult(Guid.Empty));
+            Job(p, "discards").DiscardData(afterFailure: TimeSpan.FromDays(3)).Handle((_, _, _) => Task.FromResult(Guid.Empty));
+            Job(p, "keeps").KeepData().Handle((_, _, _) => Task.FromResult(Guid.Empty));
+            Job(p, "slow").DiscardData(TimeSpan.FromDays(2)).Handle((_, _, _) => Task.FromResult(Guid.Empty));
+        }
+
+        static string Ages(Hosting.PortaqorModel model) => string.Join(", ", model.Require().Registrations.Jobs.Values.Where(job => job.Discards is not null)
+            .OrderBy(job => job.Name, StringComparer.Ordinal).Select(job => $"{job.Name} {job.Discards!.Value.After} {job.Discards.Value.AfterFailure}"));
+
+        var usual = TestModel.Create(Register);
+        Assert.Equal("discards 00:10:00 3.00:00:00, slow 2.00:00:00 2.00:00:00", Ages(usual));
+        Assert.Contains(Hosting.RegistrationNotes.Of(usual), note => note.StartsWith("PostgreSQL keeps the input and result of these jobs for 30.00:00:00 after they end: by-default, keeps.", StringComparison.Ordinal));
+        Assert.Equal("by-default 00:10:00 1.00:00:00, discards 00:10:00 3.00:00:00, slow 2.00:00:00 2.00:00:00", Ages(TestModel.Create(p => Register(p.DiscardResults()))));
+
+        Assert.Contains("at least one minute", Problem(job => job.DiscardData(TimeSpan.FromSeconds(59))), StringComparison.Ordinal);
+        Assert.Contains("at least as long", Problem(job => job.DiscardData(TimeSpan.FromHours(2), TimeSpan.FromHours(1))), StringComparison.Ordinal);
+        Assert.Contains("DiscardData or KeepData is called twice", Problem(job => job.DiscardData().KeepData()), StringComparison.Ordinal);
+
+        static string Problem(Func<JobBuilder<JobContext, CaseInput, Guid>, JobBuilder<JobContext, CaseInput, Guid>> change) =>
+            TestModel.OneProblem(p => change(Job(p, "a")).Handle((_, _, _) => Task.FromResult(Guid.Empty)));
+    }
+
+    [Fact]
     public void A_live_scope_that_opens_every_row_is_listed_too()
     {
         var notes = Hosting.RegistrationNotes.Of(TestModel.Create(p =>

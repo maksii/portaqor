@@ -92,5 +92,6 @@ PORTAQOR_IMAGE=portaqor-sample:local POSTGRES_PASSWORD=rehearsal PORTAQOR_SERVIC
 - Set no body limit below your largest file. In nginx: `client_max_body_size 0;` and `proxy_request_buffering off;`.
 - Let it buffer little of an answer. In nginx: `proxy_max_temp_file_size 0;`.
 - Keep query strings out of its logs.
-- Check `/health/live` for restarts and `/health/ready` for traffic.
+- Check `/health/live` for restarts and `/health/ready` for traffic. Where a proxy waits for the container, as in Compose, check
+  `/health/started`.
 - With a connection pooler, set `Portaqor:Database:DirectConnectionString`.

@@ -231,6 +231,7 @@ public sealed class AttemptTests(PostgresFixture postgres)
         {
             "one" => PortaqorException.InvalidField("text", "This number is not in use.\0"),
             "many" => PortaqorException.InvalidFields(Enumerable.Range(1, 60).ToDictionary(number => $"rows[{number}]", _ => Enumerable.Repeat(new string('m', 600), 12).ToArray())),
+            "entered" => PortaqorException.InvalidField("text", $"{input.Text} is not a name."),
             "secret" => PortaqorException.InvalidField("text", "Refused by https://ada:hunter2@files.example.com."),
             _ => new PortaqorException(ErrorCode.Invalid, "server42 said no"),
         })));
@@ -248,6 +249,11 @@ public sealed class AttemptTests(PostgresFixture postgres)
         Assert.All(many, field => Assert.Equal((10, 501), (field.Value.GetArrayLength(), field.Value[0].GetString()!.Length)));
 
         Assert.DoesNotContain("hunter2", (await EndAsync("secret")).GetRawText(), StringComparison.Ordinal);
+
+        // The page of the person shows the value, and staff read the reason without it.
+        Assert.Contains("entered is not a name", (await EndAsync("entered")).GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("Refused fields: text ([entered value] is not a name.).", await lab.ScalarAsync<string>(
+            "SELECT detail->>'error' FROM portaqor.job_timeline WHERE kind = 'failed' ORDER BY seq DESC LIMIT 1"), StringComparison.Ordinal);
 
         // Nobody wrote this one for a page.
         var other = await EndAsync("other");

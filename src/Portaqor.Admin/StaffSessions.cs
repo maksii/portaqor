@@ -13,11 +13,14 @@ namespace Portaqor.Admin;
 /// <param name="ObjectId">In Entra ID. The name is never used to recognize somebody.</param>
 /// <param name="Name">Shown to this person, and to administrators in the list of sessions.</param>
 /// <param name="Role">As Dataverse said it last.</param>
-/// <param name="IsConfirmed">Dataverse has confirmed the role within five minutes, and for a change just now. Without it nothing can be changed.</param>
+/// <param name="IsConfirmed">Dataverse has confirmed the role within five minutes, and for a change just now. Without it only a <see cref="StaffAction.IsStop"/> is possible.</param>
 internal sealed record StaffSession(Guid ObjectId, string Name, StaffRole Role, bool IsConfirmed)
 {
     /// <summary>Only for a change: the person had a session and has no role any more. The session is ended, and the attempt is audited.</summary>
     public bool IsRevoked { get; init; }
+
+    /// <summary>How long ago Dataverse confirmed the role. At most an hour.</summary>
+    public TimeSpan RoleAge { get; init; }
 
     /// <summary>For columns that say who did something.</summary>
     public string By => $"staff:{ObjectId:D}";
@@ -44,6 +47,9 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
     /// <summary>The prefix makes browsers refuse it from another host and without <c>Secure</c>.</summary>
     public const string Cookie = "__Host-portaqor-staff";
 
+    /// <summary>From the sign-in to the end, however much a person does.</summary>
+    public static readonly TimeSpan Longest = TimeSpan.FromHours(8);
+
     private const int KeyBytes = 32;
     private static readonly TimeSpan Confirmed = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan Viewing = TimeSpan.FromMinutes(60);
@@ -64,7 +70,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
                 .. HashOf(http) is { } old ? [End(old)] : Array.Empty<NpgsqlBatchCommand>(),
                 new("""
                     INSERT INTO portaqor.staff_session (key_hash, tenant_id, object_id, display_name, role, expires_at)
-                    VALUES ($1, $2, $3, $4, $5, now() + interval '8 hours')
+                    VALUES ($1, $2, $3, $4, $5, now() + $6)
                     """)
                 {
                     Parameters =
@@ -74,6 +80,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
                         new() { Value = objectId, NpgsqlDbType = NpgsqlDbType.Uuid },
                         new() { Value = name, NpgsqlDbType = NpgsqlDbType.Text },
                         Role(role),
+                        new() { Value = Longest, NpgsqlDbType = NpgsqlDbType.Interval },
                     },
                 },
             ],
@@ -105,7 +112,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
             // While waiting, the hour may have passed or another instance may have changed the role.
             if (await ReadAsync(hash, cancellationToken) is not (var current, var currentAge, _) || current.ObjectId != session.ObjectId) return null;
             if (currentAge > Viewing) throw;
-            return current with { IsConfirmed = false };
+            return current with { IsConfirmed = false, RoleAge = currentAge };
         }
 
         if (role is null)

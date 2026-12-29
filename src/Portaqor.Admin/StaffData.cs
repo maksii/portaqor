@@ -66,7 +66,7 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
         var results = await queries.JobAsync(id, cancellationToken);
         if (results[0] is not [var job]) return null;
         var answer = ToJson(job, JobFields.Where(field => field.Item1 != "released").Append(Is("released")).Append(Json("first_failed_items")).Append(Number("failed_items")));
-        answer["timeline"] = ToJson(results[1], [Time("at"), Text("kind"), Number("attempt"), Number("duration_ms"), Json("detail")]);
+        answer["timeline"] = ToJson(results[1], [Time("at"), Text("kind"), Number("attempt"), Number("duration_ms"), ("detail", Detail)]);
         answer["steps"] = ToJson(results[2], [Text("name"), Number("attempt"), Number("duration_ms"), Time("finished_at"), Number("result_bytes")]);
         answer["inputs"] = ToJson(results[3], [Text("name"), .. Who, Time("received_at"), Number("value_bytes")]);
         answer["log"] = ToJson(results[4], [Time("at"), Number("attempt"), Number("level"), Text("category"), Number("event_id"), Text("message"), Text("exception")]);
@@ -146,6 +146,13 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
     private static (string, Func<AdminRow, object?>) Number(string column) => (column, row => row.Number(column));
 
     private static (string, Func<AdminRow, object?>) Is(string column) => (column, row => row.Is(column));
+
+    /// <summary>The text of an error names the refused fields already, without the values that somebody entered.</summary>
+    private static object? Detail(AdminRow row)
+    {
+        if (row.Json("detail") is not { ValueKind: JsonValueKind.Object } detail || !detail.TryGetProperty("error", out _)) return row.Json("detail");
+        return JsonSerializer.SerializeToElement(detail.EnumerateObject().Where(property => property.Name != "fields").ToDictionary(property => property.Name, property => property.Value));
+    }
 
     private static (string, Func<AdminRow, object?>) Json(string column) => (column, row => row.Json(column));
 }

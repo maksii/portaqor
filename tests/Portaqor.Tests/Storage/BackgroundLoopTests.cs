@@ -36,7 +36,7 @@ public sealed class BackgroundLoopTests
         var time = new FakeTimeProvider();
         var startup = new StartupState();
         startup.Complete([]);
-        await using var services = new ServiceCollection().BuildServiceProvider();
+        await using var services = new ServiceCollection().AddSingleton(model.Require().Registrations).BuildServiceProvider();
         using var service = new InstanceService(database, new Instance(model.Settings), model.Settings, startup, services, time, NullLogger<InstanceService>.Instance);
 
         await service.StartAsync(Token);

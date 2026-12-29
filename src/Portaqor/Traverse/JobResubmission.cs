@@ -9,7 +9,7 @@ namespace Portaqor.Traverse;
 /// <summary>Checks a fresh submission as the original contact. The caller checks staff access and audits the same transaction.</summary>
 internal sealed class JobResubmission(
     IDatabase database, Registrations registrations, SiteRegistry sites, CallFactory calls, AttemptAccess access,
-    IServiceScopeFactory scopes, IJobStarter starter)
+    IServiceScopeFactory scopes, IJobStarter starter, SingleJobs singles)
 {
     private const string Eligible = """
         id = $1 AND revision = $2 AND state IN ('succeeded', 'failed') AND resubmitted_as IS NULL
@@ -80,6 +80,7 @@ internal sealed class JobResubmission(
         }
 
         call.Allow(await access.DecideAsync(call, job, call.Input, source.Record, fresh: true, cancellationToken));
+        await singles.AdoptAsync(job, site, cancellationToken);
         var start = JobStart.For(call, job, call.Input) with { CheckLimit = true };
         work.Add(WorkPhase.JobRow, Reserve,
             [

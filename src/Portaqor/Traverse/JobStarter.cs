@@ -9,15 +9,15 @@ internal sealed class JobStarter(IDatabase database, PortaqorSettings settings) 
 {
     private const string Columns = """
         INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, originator_name,
-            is_public, public_key_hash, run_after, max_failures, reference, trace_id, record_table, record_id, file_id, context, input, single_key)
-        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + CASE WHEN $11 > interval '0' THEN $11 ELSE interval '-5 seconds' END, $12, $13, $14, $15, $16, $17, $18, $19, $20
+            is_public, public_key_hash, run_after, max_failures, reference, trace_id, record_table, record_id, file_id, context, input, single_key, single_checked)
+        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + CASE WHEN $11 > interval '0' THEN $11 ELSE interval '-5 seconds' END, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
 
         """;
 
     private const string Insert = Columns + " ON CONFLICT (id) DO NOTHING";
 
     /// <summary>Only when the event before it in the same unit of work belongs to this job.</summary>
-    private const string InsertForEvent = Columns + " FROM portaqor.incoming_event WHERE key_hash = $21 AND job_id = $1 ON CONFLICT (id) DO NOTHING";
+    private const string InsertForEvent = Columns + " FROM portaqor.incoming_event WHERE key_hash = $22 AND job_id = $1 ON CONFLICT (id) DO NOTHING";
 
     private const string ContactLock =
         "SELECT pg_advisory_xact_lock(hashtextextended('job-start/' || $1::text || '/' || $2::text || '/' || $3::uuid::text, 0))";
@@ -57,7 +57,7 @@ internal sealed class JobStarter(IDatabase database, PortaqorSettings settings) 
             DbValue.Of(isPublic), DbValue.Bytes(isPublic ? start.VisitorKeyHash : null),
             DbValue.Of(start.Delay), DbValue.Of(start.MaxFailures), DbValue.Of(start.Reference), DbValue.Of(start.TraceId),
             DbValue.Of(start.Record?.Table), DbValue.Of(start.Record?.Id), DbValue.Of(start.FileId),
-            DbValue.Json(context.Write()), DbValue.Json(start.Input), DbValue.Bytes(start.SingleKey),
+            DbValue.Json(context.Write()), DbValue.Json(start.Input), DbValue.Bytes(start.SingleKey), DbValue.Of(start.IsSingleChecked),
         ];
         if (start.EventKeyHash is { } key) parameters.Add(DbValue.Bytes(key));
         work.Add(WorkPhase.Write, start.EventKeyHash is null ? Insert : InsertForEvent, parameters);
