@@ -1,4 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
 using Portaqor.IntegrationTests.PageCalls;
+using Portaqor.Storage;
 using Portaqor.TestKit;
 
 namespace Portaqor.IntegrationTests.Threshold;
@@ -49,6 +51,11 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         {
             foreach (var id in many) site.Dataverse.Add("contact", id, new { fullname = "Somebody" });
         });
+        // The listener's first connection deliberately invalidates any in-flight cards. Measure a cold cache
+        // after that reset so a slow startup cannot turn the three requests into six.
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscription = product.Services.GetRequiredService<IChangeSignal>().Subscribe(Hints.Card, _ => { }, () => connected.TrySetResult());
+        await connected.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
         product.Dataverse.Requests.Clear();
 
         Assert.Equal(900, (await NamesAsync(product, many)).Count);
