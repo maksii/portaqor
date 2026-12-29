@@ -20,18 +20,14 @@ The service does not remove the open connections from your API instances.
 ## Self-hosted
 
 Start with [your host](installation.md#6-your-host). Keep `builder.AddPortaqor(...)` and
-`app.MapPortaqor()`. Add this line before `builder.Build()` in the API process.
-
-```csharp
-builder.Services.AddPortaqorSignalR();
-```
+`app.MapPortaqor()`. Call `builder.Services.AddPortaqorSignalR();` before `builder.Build()` in the API process.
 
 The server uses the ASP.NET Core shared framework. This option needs no cloud account, service
 connection string or additional server package. In a [local test](testing.md), pass the same
 registration to the test host.
 
 ```csharp
-var options = new PortaqorTestOptions
+var options = new Portaqor.Testing.PortaqorTestOptions
 {
     Services = services => services.AddPortaqorSignalR()
 };
@@ -52,6 +48,7 @@ var options = new PortaqorTestOptions
 3. Choose a single trusted service origin. In place of the self-hosted registration, use the
    Azure SDK on each API instance. Its SignalR configuration also affects other hubs in that application.
 
+   <!-- example: none -->
    ```csharp
    using Microsoft.Extensions.DependencyInjection;
    using Portaqor;
