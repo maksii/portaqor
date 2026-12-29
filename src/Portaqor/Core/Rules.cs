@@ -309,7 +309,11 @@ public sealed class AccessAnswer
 /// <summary>Checks a CAPTCHA answer with the provider the consumer chose.</summary>
 public interface IBotCheck
 {
-    /// <summary>True when the visitor passed. An exception or a timeout counts as not passed.</summary>
+    /// <summary>True when the visitor passed. Without an answer nobody passes.</summary>
+    /// <remarks>
+    /// The page gets <c>denied</c> after false or an exception. After a timeout, or a <see cref="PortaqorException"/> with
+    /// <see cref="ErrorCode.Unavailable"/> or <see cref="ErrorCode.Limited"/>, it gets <c>unavailable</c>, because the provider has not said no.
+    /// </remarks>
     /// <param name="answer">The value the page received from the provider. Never empty.</param>
     /// <param name="question">The call to decide about.</param>
     /// <param name="cancellationToken">Ends with the call.</param>

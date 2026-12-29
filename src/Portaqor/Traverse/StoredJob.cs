@@ -16,21 +16,27 @@ internal sealed record StoredJob
         """;
 
     /// <summary>
-    /// Only a page read or list needs the progress, result and timeline. The text of a <see cref="PermanentJobException"/> is the only text
-    /// of an exception that a page sees, so it has a name of its own in the timeline.
+    /// Only a page read or list needs the progress, result and timeline. The text of a <see cref="PermanentJobException"/> and the messages
+    /// of refused fields are the only texts of an exception that a page sees, so they have names of their own in the timeline.
     /// </summary>
     private const string Columns = $"""
         {AccessColumns}, revision, percent, step, progress, result, item_failures, wait_name, wait_deadline, error_code, reference,
-        CASE WHEN state = 'failed' THEN
-            (SELECT t.detail->>'message' FROM portaqor.job_timeline t WHERE t.job_id = job.id AND t.kind <> 'resubmitted' ORDER BY t.seq DESC LIMIT 1) END AS message
+        ended.detail->>'message' AS message, ended.detail->'fields' AS fields
+        """;
+
+    /// <summary>Beside the jobs, for the reason of a failure.</summary>
+    private const string Ended = """
+        LEFT JOIN LATERAL (
+            SELECT t.detail FROM portaqor.job_timeline t
+             WHERE job.state = 'failed' AND t.job_id = job.id AND t.kind <> 'resubmitted' ORDER BY t.seq DESC LIMIT 1) ended ON true
         """;
 
     /// <summary>$2 job IDs, $3 environment.</summary>
-    private const string FromIds = "FROM portaqor.job WHERE id = ANY ($2::uuid[]) AND environment = $3";
+    private const string OfIds = "WHERE id = ANY ($2::uuid[]) AND environment = $3";
 
-    public const string ById = $"SELECT {Columns} {FromIds}";
+    public const string ById = $"SELECT {Columns} FROM portaqor.job {Ended} {OfIds}";
 
-    public const string ForAccess = $"SELECT {AccessColumns} {FromIds}";
+    public const string ForAccess = $"SELECT {AccessColumns} FROM portaqor.job {OfIds}";
 
     /// <summary>
     /// $2 environment, $3 site, $4 contact. Unfinished jobs and those of the last day, newest first. It reads at most 50 finished ones, however
@@ -46,6 +52,7 @@ internal sealed record StoredJob
             (SELECT * FROM portaqor.job
               WHERE environment = $2 AND site = $3 AND contact_id = $4 AND finished_at > now() - interval '24 hours'
               ORDER BY finished_at DESC LIMIT 50)) job
+          {Ended}
          ORDER BY id DESC
          LIMIT 50
         """;
@@ -131,6 +138,7 @@ internal sealed record StoredJob
             // The code of an attempt that is repeated would look like an end.
             if (isFinished) Text("code", AccessColumnCount + 8);
             Text("message", AccessColumnCount + 10);
+            Json("fields", AccessColumnCount + 11);
             writer.WriteString("reference", reader.GetString(AccessColumnCount + 9));
             writer.WriteEndObject();
 

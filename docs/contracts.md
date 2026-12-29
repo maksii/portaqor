@@ -202,7 +202,8 @@ Inputs and results use camelCase JSON properties. Enums serialize as strings.
 Throw an exception to reject a request. Use `InvalidField` for a message the page can show beside a field,
 or `InvalidFields` with a dictionary to report several at once: up to 50 fields with 10 messages of 500 characters each.
 Staff and the host log get these messages too, so do not repeat the entered value in them. Keep internal
-details out of these messages. Other exception messages stay on the server. A job has no fields to show, so a page only sees that it failed.
+details out of these messages. Other exception messages stay on the server. A job that throws one ends, and the page finds the
+messages in `fields` of the [job state](#job-states).
 
 ```csharp
 p.Operation<ShipOrder, None>("order.ship")
@@ -564,8 +565,8 @@ read the case because `ReadsFrom` does not check the account's row permissions.
 - `FetchQuery.Parse` takes only an interpolated text, and a value can only be the value of a condition. There is also a
   builder: `FetchQuery.From("smp_case").Select("smp_title").Where("smp_priority", Comparison.In, 2, 3).OrderBy("createdon")`.
 - Possible: `attribute`, `order`, `filter`, `condition`, `value`, and `link-entity` with `inner`, `outer`, `any` or
-  `not any`. The attribute `intersect`, which Dataverse tools write for a many-to-many relationship, can be `true` or
-  `false` and changes nothing.
+  `not any`. The attributes `intersect` and `visible`, which Dataverse tools write for a many-to-many relationship, can be
+  `true` or `false` and change nothing.
 - Not possible: aggregates, `distinct`, `top`, own paging, all columns, and operators about the current user or a
   hierarchy.
 
@@ -733,8 +734,8 @@ public sealed class Captcha : IBotCheck
 | Rule | Needs a `Custom` part. Beside it only `Systems` |
 | Limits | All four are required and count over all instances. They replace `Limits` and `TimeLimit` |
 | `reference` | The input field that names the row. Calls are limited for each value and address |
-| Bot check | Runs before the rule. No answer in 5 seconds counts as failed |
-| Refusals | All are `denied`, after the same minimum time |
+| Bot check | Runs before the rule. `false` or an exception is `denied`. No answer in 5 seconds, a `TimeoutException`, or an outage of the service is `unavailable` without `Retry-After`: the code may be used up, so let the visitor solve a new one |
+| Refusals | All are `denied`, after the same minimum time as every other failure |
 | Proxy | `Portaqor:Proxy` must be set, or the service does not start |
 | Without PostgreSQL | `unavailable` |
 | Signed-in contacts | Same rule and bot check, with the limits for contacts |
@@ -1010,7 +1011,7 @@ public sealed record ScanInput([StringLength(200)] string Title);
 | --- | --- |
 | Returns | `succeeded` or `partly_succeeded` |
 | Throws `PermanentJobException` | `failed` at once. The page sees the message |
-| Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once |
+| Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once. The page sees the messages of `InvalidField` and `InvalidFields` |
 | Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes, then `failed` |
 
@@ -1073,6 +1074,7 @@ Here is the state of an import with one rejected row. Empty members are omitted.
 | `waitingFor`, `deadline` | Name of the input, and until when, in state `waiting` |
 | `code` | Reason the job did not succeed. Possible values include an [error code](#errors), `time_limit`, `worker_lost`, `input_deadline` or `discarded_after_restore` |
 | `message` | The text of `PermanentJobException` |
+| `fields` | The messages of `InvalidField` or `InvalidFields` by field, with the code `invalid` |
 
 ### Schedules
 
@@ -1607,7 +1609,7 @@ For multiple portals or environments, replace `Dataverse` and `Site` with named 
 | `Site:Name` | Required | Name in the API path. The name `hooks` is reserved. In `Sites` the key is the name |
 | `Environment` | The only one | Required with several environments |
 | `WebsiteId` | Required | ID of the website record |
-| `PermissionModel` | Required | `Standard` or `Enhanced`. A value that does not match the portal [blocks the baseline](architecture.md#authorization) |
+| `PermissionModel` | Required | `Standard` or `Enhanced`. A value that does not match the portal [blocks the baseline](architecture.md#authorization), and the start and `check` warn about it |
 | `ActAs` | `Application` | Who asks Dataverse for a contact: the application users, or, with `PortalUser` and only on `Enhanced`, the contact's user. See [enhanced sites](guides/permissions.md#the-permission-model) |
 | `Issuer` | Required | Host name that the portal writes into its tokens, without `https://` |
 | `Origin` | Required | Page origin without a trailing slash. Use HTTPS except for local HTTP development |
@@ -1870,7 +1872,7 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 | Command | Effect |
 | --- | --- |
 | `upgrade [--service-role NAME]` | Creates or updates Portaqor's tables in a database that exists, and gives the named PostgreSQL role the rights that the service needs |
-| `check` | Checks settings, registrations, database and Dataverse, and lists open or public registrations |
+| `check` | Checks settings, registrations, database and Dataverse, and lists open or public registrations. Lines with `error:` and `warning:` say what is wrong. Only errors change the exit code |
 | `contact export ID [--dataverse-environment NAME]` | Exports [contact data](guides/personal-data.md) as JSON, including temporary file metadata |
 | `contact erase ID [--dataverse-environment NAME]` | Cancels the jobs of a contact and erases the stored data |
 | `work list` | Lists unfinished work after a restore |
@@ -2028,7 +2030,7 @@ Errors have the [problem format](https://www.rfc-editor.org/rfc/rfc9457.html), w
 | 500 | `failed` | Something went wrong in the handler |
 | 503 | `unavailable` | A dependency is unavailable or Dataverse is overloaded. When `Retry-After` is present, wait and resend the same request |
 
-Pages receive validation messages you expose with `InvalidField` or `InvalidFields`. Other exception messages and Dataverse
+Pages receive validation messages you expose with `InvalidField` or `InvalidFields`, also from a [job](#job-states). Other exception messages and Dataverse
 details stay out of the response. Staff can [trace the reference](guides/operations.md#logs-and-the-reference-number).
 
 An instance with no memory for another connection answers it with `503` and `Retry-After`, without CORS headers, and

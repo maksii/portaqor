@@ -173,7 +173,8 @@ internal static class Parts
     /// <summary>The notes of an audit entry, or whatever else a part of Portaqor wrote about an event. Everything is shown as text.</summary>
     public static Html Notes(JsonElement? detail) => detail is not { } json || json.ValueKind is JsonValueKind.Null ? None : json.ValueKind switch
     {
-        JsonValueKind.Object => Html.Join(json.EnumerateObject(), property => Html.Of(
+        // The text of the error names the refused fields already.
+        JsonValueKind.Object => Html.Join(json.EnumerateObject().Where(property => property.Name != "fields" || !json.TryGetProperty("error", out _)), property => Html.Of(
             $"""<div class="fact">{Html.If(property.Name != "notes", () => Html.Of($"<span class=\"fact-name\">{Words(property.Name)}:</span> "))}{(property.Name == "by" && property.Value.ValueKind is JsonValueKind.String ? By(property.Value.GetString()) : Value(property.Value))}</div>""")),
         _ => Value(json),
     };

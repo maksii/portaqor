@@ -91,7 +91,7 @@ internal sealed partial class StartupService(
             {
                 var prefix = probe.Environment is { } environment ? $"{environment.Name}: " : "";
                 errors.AddRange(report.Errors.Select(text => prefix + text));
-                warnings.AddRange(report.Warnings.Select(text => prefix + text));
+                warnings.AddRange(report.Warnings.Concat(report.Known).Select(text => prefix + text));
                 waiting.AddRange(report.WaitingFor.Select(text => prefix + text));
                 if (report.Errors.Count + report.WaitingFor.Count > 0) open.Add(probe);
                 if (report.WaitingFor.Count > 0 && probe.Environment is not null) silent.Add(probe.Environment);

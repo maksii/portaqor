@@ -206,6 +206,20 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Refused_fields_of_a_job_are_shown_once()
+    {
+        await using var site = await StaffSite.StartAsync(postgres);
+        await StoredWorld.AddAsync(site.Source);
+        await site.Source.ExecuteAsync(
+            "UPDATE portaqor.job_timeline SET detail = jsonb_build_object('error', $1::text, 'fields', jsonb_build_object('amount', jsonb_build_array('Too high.'))) WHERE job_id = $2 AND kind = 'failed'",
+            "Refused fields: amount (Too high.).", StoredWorld.Failed);
+        var text = await TextAsync(await site.SignInAsync(StaffSite.Vik), $"/admin/jobs/{StoredWorld.Failed}");
+
+        Assert.Contains("<strong>Failure reason</strong> <bdi>Refused fields: amount (Too high.).</bdi>", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("[\"Too high.\"]", System.Net.WebUtility.HtmlDecode(text), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Failed_items_show_their_index_and_reason_and_how_many_are_left_out()
     {
         await using var site = await StaffSite.StartAsync(postgres);

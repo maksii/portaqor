@@ -39,7 +39,7 @@ internal static class ErrorMapper
             case PortaqorException { Code: ErrorCode.Limited } limited:
                 return new(ErrorCode.Limited, RetryAfter: limited.RetryAfter ?? UsualPause);
             case PortaqorException { Code: ErrorCode.Unavailable } unavailable:
-                return new(ErrorCode.Unavailable, RetryAfter: mayRepeat ? unavailable.RetryAfter ?? UsualPause : null);
+                return new(ErrorCode.Unavailable, RetryAfter: mayRepeat && !unavailable.NeedsNewInput ? unavailable.RetryAfter ?? UsualPause : null);
             case PortaqorException known:
                 return new(known.Code, known.Fields, known.RetryAfter);
             case BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge }:
@@ -101,21 +101,31 @@ internal static class ErrorMapper
             writer.WriteString("reference"u8, reference);
             if (fields is { Count: > 0 })
             {
-                writer.WriteStartObject("errors"u8);
-                foreach (var (field, messages) in fields.Take(MostFields))
-                {
-                    writer.WriteStartArray(Cut(field, InputContract.LongestName));
-                    foreach (var message in messages.Take(MostMessages)) writer.WriteStringValue(Cut(message, LongestMessage));
-                    writer.WriteEndArray();
-                }
-
-                writer.WriteEndObject();
+                writer.WritePropertyName("errors"u8);
+                WriteFields(writer, fields, static text => text);
             }
 
             writer.WriteEndObject();
         }
 
         return body.WrittenMemory;
+    }
+
+    /// <summary>An object with the messages of each field. The page gets the same for a call and for a job.</summary>
+    /// <param name="writer">Where the value goes.</param>
+    /// <param name="fields">The refused fields.</param>
+    /// <param name="change">What happens to each name and message before it is cut.</param>
+    public static void WriteFields(Utf8JsonWriter writer, IReadOnlyDictionary<string, string[]> fields, Func<string, string> change)
+    {
+        writer.WriteStartObject();
+        foreach (var (field, messages) in fields.Take(MostFields))
+        {
+            writer.WriteStartArray(Cut(change(field), InputContract.LongestName));
+            foreach (var message in messages.Take(MostMessages)) writer.WriteStringValue(Cut(change(message), LongestMessage));
+            writer.WriteEndArray();
+        }
+
+        writer.WriteEndObject();
     }
 
     /// <summary>At most <paramref name="most"/> characters of a text, and a sign that there was more.</summary>

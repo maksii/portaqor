@@ -280,6 +280,25 @@ public class EnhancedTests : IAsyncLifetime
         Assert.False(await world.MayAsync(Privilege.Read, ada, mine, Rule.All(Rule.Baseline(), Rule.Path("own"))));
     }
 
+    /// <summary>The start goes on, because other rules work. Its own notice ends with the problem, so the one of the start must not repeat it.</summary>
+    [Fact]
+    public async Task A_wrong_permission_model_is_a_warning_of_the_start()
+    {
+        await using var world = await AccessWorld.StartAsync(portals: [new PortalPlan("site", DataModel.Enhanced), new PortalPlan("other", DataModel.Enhanced)]);
+        Assert.Empty((await world.CheckAsync()).Known);
+
+        world.Site.SetEnhancedAuthorization(3);
+        var report = await world.CheckAsync();
+        Assert.Equal(["The site 'site': The baseline is refused: PermissionModel is Standard, but this portal uses enhanced authorization."], report.Known);
+        Assert.Empty(report.Errors);
+        Assert.DoesNotContain(report.Warnings, warning => warning.Contains("PermissionModel", StringComparison.Ordinal));
+        Assert.Single(world.Get<Notices>().Current, notice => notice.Text.Contains("PermissionModel", StringComparison.Ordinal));
+
+        world.Site.SetEnhancedAuthorization(0);
+        Assert.Empty((await world.CheckAsync()).Known);
+        Assert.DoesNotContain(world.Get<Notices>().Current, notice => notice.Text.Contains("PermissionModel", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task A_portal_that_is_switched_while_Portaqor_runs_is_refused_after_the_next_reading()
     {

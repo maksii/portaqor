@@ -14,7 +14,8 @@
   It survives a reload and is removed at sign-out or when another user signs in.
 - Show an outage while a page waits for a job with `job.finished(onState, { onMode })`.
 - Remove all entries of a shared state with `State.ClearAsync`, which sends one event.
-- Report several refused fields at once with `PortaqorException.InvalidFields`, and read them in `Fields`.
+- Report several refused fields at once with `PortaqorException.InvalidFields`, and read them in `Fields`. When a job refuses
+  them, the page gets them as `fields` of the [job state](docs/contracts.md#job-states).
 - Get the progress data of a running job with the live update, without another request. Data above 1 KB is left out
   and marked with [`dataOmitted`](docs/contracts.md#live-updates).
 - Ask a service by POST in a read-only operation. Mark the path with [`p.Service("name").Asks("path")`](docs/contracts.md#questions-by-post).
@@ -52,6 +53,10 @@
 
 - A custom rule that runs out of time no longer counts as a refusal. The page gets 503 instead of 403, an open scope waits
   for the next check, and a job attempt is repeated.
+- A [bot check](docs/contracts.md#public-operations) that gets no answer from its provider no longer counts as failed. The visitor gets 503 `unavailable`
+  instead of 403, without `Retry-After`, because the code can be used up. Nobody passes without an answer.
+- A `PermissionModel` that does not match the portal is now also a warning of [`check`](docs/contracts.md#commands-and-health). Before,
+  only the log and the staff page named it.
 - Reading, following, cancelling and answering a job respect its `MaxDecisionAge`. Before, only the running job did, so a removed
   role could count for up to a minute more.
 - A staff member whose role was removed can no longer change anything. Before, that took up to five minutes.
@@ -65,7 +70,7 @@
   reused connection without an answer. It now always has `Content-Length: 0`.
 - Rows that an elastic table kept from a bulk message that it refused now count as created. Before, `CreateManyAsync`
   reported them as failed.
-- `FetchQuery.Parse` accepts [`intersect`](docs/contracts.md#lists) on a `link-entity`, as Dataverse tools write it for a
+- `FetchQuery.Parse` accepts [`intersect` and `visible`](docs/contracts.md#lists) on a `link-entity`, as Dataverse tools write it for a
   many-to-many relationship.
 - Startup checks no longer ask Dataverse about every table that has a table permission. A host that only reads
   asks for the tables that lead to its own. Other hosts load the remaining tables in batches. Several sites of an

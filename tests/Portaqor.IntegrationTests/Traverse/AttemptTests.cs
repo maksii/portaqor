@@ -225,6 +225,45 @@ public sealed class AttemptTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_fields_that_a_job_refuses_reach_its_page()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("import").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, input, _) => throw (input.Text switch
+        {
+            "one" => PortaqorException.InvalidField("text", "This number is not in use.\0"),
+            "many" => PortaqorException.InvalidFields(Enumerable.Range(1, 60).ToDictionary(number => $"rows[{number}]", _ => Enumerable.Repeat(new string('m', 600), 12).ToArray())),
+            "secret" => PortaqorException.InvalidField("text", "Refused by https://ada:hunter2@files.example.com."),
+            _ => new PortaqorException(ErrorCode.Invalid, "server42 said no"),
+        })));
+        var instance = await lab.StartAsync();
+
+        var one = await EndAsync("one");
+        Assert.Equal(("failed", "invalid"), (one.GetProperty("state").GetString(), one.GetProperty("code").GetString()));
+        var refused = Assert.Single(one.GetProperty("fields").EnumerateObject());
+        Assert.Equal(("text", "This number is not in use.\uFFFD"), (refused.Name, Assert.Single(refused.Value.EnumerateArray()).GetString()));
+        Assert.False(one.TryGetProperty("message", out _));
+
+        // As many as the answer to a call holds.
+        var many = (await EndAsync("many")).GetProperty("fields").EnumerateObject().ToList();
+        Assert.Equal(50, many.Count);
+        Assert.All(many, field => Assert.Equal((10, 501), (field.Value.GetArrayLength(), field.Value[0].GetString()!.Length)));
+
+        Assert.DoesNotContain("hunter2", (await EndAsync("secret")).GetRawText(), StringComparison.Ordinal);
+
+        // Nobody wrote this one for a page.
+        var other = await EndAsync("other");
+        Assert.False(other.TryGetProperty("fields", out _));
+        Assert.DoesNotContain("server42", other.GetRawText(), StringComparison.Ordinal);
+
+        async Task<JsonElement> EndAsync(string text)
+        {
+            var job = await instance.StartJobAsync("import", new Note(text), Ada);
+            await lab.WaitForAsync(job, "failed");
+            Assert.Equal(["started", "failed"], await lab.TimelineAsync(job));
+            return await WireAsync(instance, job);
+        }
+    }
+
+    [Fact]
     public async Task Cancelling_asks_a_polite_handler_and_ends_a_deaf_one()
     {
         using var release = new ManualResetEventSlim();

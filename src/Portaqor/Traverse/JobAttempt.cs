@@ -392,6 +392,8 @@ internal sealed partial class JobAttempt : IDisposable
     {
         JobLostException => IsLeaseOver ? new AttemptEnd.GivenBack("database", TimeSpan.Zero) { Error = error } : new AttemptEnd.Lost { Error = error },
         PermanentJobException => new AttemptEnd.Finished("failed", "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor)) { Error = error },
+        PortaqorException { Code: ErrorCode.Invalid, Fields: { Count: > 0 } fields } =>
+            new AttemptEnd.Finished("failed", "invalid", Detail: AttemptEnd.Refuse(_services.Redactor.Describe(error), fields, _services.Redactor)) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid } => new AttemptEnd.Finished("failed", "invalid", Detail: Describe(error)) { Error = error },
         PortaqorException { Code: ErrorCode.Denied } => Denied(error.Message, error),
         PortaqorException { Code: ErrorCode.Unavailable } unavailable => new AttemptEnd.GivenBack("unavailable", Pause(unavailable.RetryAfter)) { Error = error },

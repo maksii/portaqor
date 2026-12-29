@@ -264,7 +264,8 @@ See [access path settings](../contracts.md#access-paths).
 ## The permission model
 
 Set `PermissionModel` to match the site's authorization model. The site's data model is a separate setting
-that Portaqor detects automatically. If authorization models differ, `Rule.Baseline()` denies access.
+that Portaqor detects automatically. If authorization models differ, `Rule.Baseline()` denies access. The service still
+starts, because other rules work. The log, the staff page and `check` then show a warning that begins with `The baseline is refused`.
 
 - `Standard` applies Power Pages [web roles and table permissions](https://learn.microsoft.com/en-us/power-pages/security/table-permissions).
 - [`Enhanced` (Microsoft preview)](https://learn.microsoft.com/en-us/power-pages/security/unify-pages-security-with-dataverse)

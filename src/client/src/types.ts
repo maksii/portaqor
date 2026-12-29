@@ -114,6 +114,8 @@ export interface JobState<TResult = unknown, TData = unknown> {
   code?: string;
   /** What the job says about its failure, as text for the user. */
   message?: string;
+  /** Input fields that the job refused, each with its messages. Only with the code `invalid`. */
+  fields?: Record<string, string[]>;
   /** Reference that staff can search for. */
   reference?: string;
 }

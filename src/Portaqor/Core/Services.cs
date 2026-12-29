@@ -262,6 +262,12 @@ public sealed class PortaqorException : Exception
     /// </summary>
     public string? PlugInMessage { get; internal init; }
 
+    /// <summary>
+    /// The same request must not come again, although nothing has happened: a code in it that works once can be used up. So a page gets no
+    /// <c>Retry-After</c>, which would make the client send it again by itself.
+    /// </summary>
+    internal bool NeedsNewInput { get; init; }
+
     /// <summary>Messages for the page by field, only for <see cref="ErrorCode.Invalid"/>. Null when no field was named.</summary>
     public IReadOnlyDictionary<string, string[]>? Fields { get; }
 
