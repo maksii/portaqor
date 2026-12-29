@@ -14,6 +14,11 @@ public sealed class RedactorTests
     private static readonly Redactor Plain = Create();
 
     [Theory]
+    [InlineData("sig=x", "sig=[removed]")]
+    [InlineData("whsec_x", "[removed]")]
+    [InlineData("eyJx.y.", "[removed]")]
+    [InlineData("bAsIc\u2002abcdefgh", "[removed]")]
+    [InlineData("BEARER\tabcdefgh", "[removed]")]
     [InlineData($"before {Token} after", "before [removed] after")]
     [InlineData($"Authorization: Bearer {Token}", "Authorization: [removed]")]
     [InlineData("authorization: bearer opaque.token-1234", "authorization: [removed]")]

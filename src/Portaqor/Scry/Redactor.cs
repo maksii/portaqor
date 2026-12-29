@@ -132,15 +132,20 @@ internal sealed partial class Redactor(PortaqorSettings settings) : IRedactor
     {
         // Half a secret at the end would not be recognized. So more is searched than returned.
         if (text.Length > 2 * longest) text = text[..(2 * longest)];
-        foreach (var form in Known().Forms)
+        if (text.Length >= ShortestSecret)
         {
-            if (text.Contains(form, StringComparison.Ordinal)) text = text.Replace(form, Removed, StringComparison.Ordinal);
+            foreach (var form in Known().Forms)
+            {
+                if (text.Contains(form, StringComparison.Ordinal)) text = text.Replace(form, Removed, StringComparison.Ordinal);
+            }
         }
 
-        text = Blocks.Replace(text, Removed);
-        text = UserInfo.Replace(text, "${scheme}" + Removed + "@");
-        text = Tokens.Replace(text, Removed);
-        text = Named.Replace(text, "${name}${sign}" + Removed);
+        // Most structured fields lack the literal characters required by these patterns.
+        // Tokens need a dot (JWT), an underscore (webhook) or an initial B (Basic or Bearer).
+        if (text.Contains("-----", StringComparison.Ordinal)) text = Blocks.Replace(text, Removed);
+        if (text.Contains('@')) text = UserInfo.Replace(text, "${scheme}" + Removed + "@");
+        if (text.AsSpan().ContainsAny('.', '_') || text.AsSpan().ContainsAny('B', 'b')) text = Tokens.Replace(text, Removed);
+        if (text.AsSpan().ContainsAny(':', '=')) text = Named.Replace(text, "${name}${sign}" + Removed);
         if (text.Length > longest) text = text[..(longest - 1)] + "…";
         return Clean(text);
     }

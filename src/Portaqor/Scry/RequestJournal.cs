@@ -105,12 +105,15 @@ internal sealed partial class RequestJournal(
         // How long a page stays open says nothing about the service.
         if (!call.IsEventStream || status is >= 400)
         {
-            ScryMetrics.Duration.Record(
-                parts.Total.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "outcome", outcome } });
-            foreach (var (part, spent) in parts.All)
+            if (ScryMetrics.Duration.Enabled)
+                ScryMetrics.Duration.Record(parts.Total.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "outcome", outcome } });
+            if (ScryMetrics.Time.Enabled)
             {
-                if (spent > TimeSpan.Zero)
-                    ScryMetrics.Time.Add(spent.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "part", part } });
+                foreach (var (part, spent) in parts.All)
+                {
+                    if (spent > TimeSpan.Zero)
+                        ScryMetrics.Time.Add(spent.TotalSeconds, new TagList { { "environment", environment }, { "site", site }, { "work", work }, { "part", part } });
+                }
             }
         }
 
