@@ -28,9 +28,9 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         var names = await NamesAsync(product, [.. many, .. many, Ada, Guid.NewGuid()]);
         Assert.Equal(301, names.Count);
         Assert.Equal($"Marked {many[0]:N} {many[0]:N}@marked.example", names[many[0]]);
-        Assert.Single(Reads(product));
+        var read = Assert.Single(Reads(product));
         // Only the columns of the registration are read.
-        Assert.DoesNotContain("lastname", Reads(product)[0].DecodedAddress + Reads(product)[0].Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("lastname", read.DecodedAddress + read.Body, StringComparison.Ordinal);
 
         product.Dataverse.Requests.Clear();
         Assert.Equal(300, (await NamesAsync(product, many)).Count);

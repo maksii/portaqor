@@ -94,29 +94,7 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
         foreach (var name in model.RepeatedNames.Order(StringComparer.Ordinal)) problems.Add((null, $"Several active web roles are called '{name}'. A rule that names this role refuses everybody."));
         foreach (var permission in model.Permissions.Values.Where(permission => permission.IsActive).OrderBy(permission => permission.Id))
         {
-            var label = $"The table permission '{permission.Name}' ({permission.Id})";
-            if (permission.Fault is { } fault)
-            {
-                problems.Add(([permission.Table], $"{label} is ignored: {fault}"));
-                continue;
-            }
-
-            if (permission.Scope is PermissionScope.Custom && model.Site.Model is PermissionModel.Standard) problems.Add(([permission.Table], $"{label} is ignored: Custom access works only with enhanced authorization."));
-            if (permission.Scope is PermissionScope.Global && permission.Privileges is not Privilege.None)
-            {
-                foreach (var role in permission.Roles.Where(model.Roles.ContainsKey).Select(id => model.Roles[id]).Where(role => role is { IsActive: true } && (role.IsForAnonymous || role.IsForSignedIn)))
-                    problems.Add(([permission.Table], $"{label} opens every row of '{permission.Table}' to {(role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in")} ({permission.Privileges})."));
-            }
-
-            // Without Read, the notice above does not tell that the rows below every row are open.
-            if (permission.Scope is PermissionScope.Global && !permission.Privileges.HasFlag(Privilege.Read)
-                && model.Permissions.Values.Any(child => child.Counts && child.Scope is PermissionScope.Parent && child.Parent == permission.Id))
-            {
-                foreach (var role in permission.Roles.Where(model.Roles.ContainsKey).Select(id => model.Roles[id]).Where(role => role is { IsActive: true } && (role.IsForAnonymous || role.IsForSignedIn)))
-                    problems.Add(([permission.Table], $"{label} gives no Read on '{permission.Table}', and its child permissions still reach the rows below every one of its rows, for {(role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in")}."));
-            }
-
-            if (Chain(model, permission) is { } broken) problems.Add(([permission.Table], $"{label} grants nothing: {broken}"));
+            PermissionProblems(model, permission, problems);
         }
 
         if (model.Site.Model is PermissionModel.Enhanced)
@@ -129,6 +107,40 @@ internal sealed class SiteModelReader(IApplicationConnection dataverse, ITableCa
             problems.Add(([table], $"The baseline is refused for '{table}': the query of the Custom permission '{name}' joins other tables, and hosted portals leave the joins out."));
         return problems;
     }
+
+    private static void PermissionProblems(SiteModel model, TablePermission permission, List<(string[]? Tables, string Text)> problems)
+    {
+        var label = $"The table permission '{permission.Name}' ({permission.Id})";
+        if (permission.Fault is { } fault)
+        {
+            problems.Add(([permission.Table], $"{label} is ignored: {fault}"));
+            return;
+        }
+
+        if (permission.Scope is PermissionScope.Custom && model.Site.Model is PermissionModel.Standard) problems.Add(([permission.Table], $"{label} is ignored: Custom access works only with enhanced authorization."));
+        if (permission.Scope is PermissionScope.Global) GlobalProblems(model, permission, label, problems);
+        if (Chain(model, permission) is { } broken) problems.Add(([permission.Table], $"{label} grants nothing: {broken}"));
+    }
+
+    private static void GlobalProblems(SiteModel model, TablePermission permission, string label, List<(string[]? Tables, string Text)> problems)
+    {
+        var roles = permission.Roles.Where(model.Roles.ContainsKey).Select(id => model.Roles[id]).Where(role => role is { IsActive: true } && (role.IsForAnonymous || role.IsForSignedIn));
+        if (permission.Privileges is not Privilege.None)
+        {
+            foreach (var role in roles)
+                problems.Add(([permission.Table], $"{label} opens every row of '{permission.Table}' to {Audience(role)} ({permission.Privileges})."));
+        }
+
+        // Without Read, the notice above does not tell that the rows below every row are open.
+        if (!permission.Privileges.HasFlag(Privilege.Read)
+            && model.Permissions.Values.Any(child => child.Counts && child.Scope is PermissionScope.Parent && child.Parent == permission.Id))
+        {
+            foreach (var role in roles)
+                problems.Add(([permission.Table], $"{label} gives no Read on '{permission.Table}', and its child permissions still reach the rows below every one of its rows, for {Audience(role)}."));
+        }
+    }
+
+    private static string Audience(WebRole role) => role.IsForSignedIn ? "everybody who is signed in" : "visitors who are not signed in";
 
     /// <summary>What is wrong with the chain of a permission, whoever asks. Null when nothing is.</summary>
     internal static string? Chain(SiteModel model, TablePermission leaf)

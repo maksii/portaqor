@@ -57,13 +57,7 @@ internal sealed class ChosenRows(DataverseWriter writer)
         table = info.Name;
         var existing = await writer.ExistingAsync(sender, info, ids, cancellationToken);
         var (held, own) = await ClaimAsync(call, table, ids, existing, cancellationToken);
-        var send = new List<int>();
-        for (var i = 0; i < errors.Length; i++)
-        {
-            if (existing.Contains(ids[i]) ? !held.Contains(ids[i]) : !own.Contains(ids[i])) errors[i] = Taken();
-            else if (!existing.Contains(ids[i])) send.Add(i);
-        }
-
+        var send = RowsToSend(ids, existing, held, own, errors);
         if (send.Count == 0) return errors;
         var results = await create(send);
         for (var i = 0; i < send.Count; i++) errors[send[i]] = results[i];
@@ -81,6 +75,23 @@ internal sealed class ChosenRows(DataverseWriter writer)
         if (call.Lease is { } lease && refused.Length > 0)
             await call.SaveNowAsync(work => work.Add(WorkPhase.Write, Release, Parameters(call, table, refused, lease)), CancellationToken.None);
         return errors;
+    }
+
+    private static List<int> RowsToSend(IReadOnlyList<Guid> ids, HashSet<Guid> existing, HashSet<Guid> held, HashSet<Guid> own, PortaqorException?[] errors)
+    {
+        var send = new List<int>();
+        for (var i = 0; i < errors.Length; i++)
+        {
+            var id = ids[i];
+            if (existing.Contains(id))
+            {
+                if (!held.Contains(id)) errors[i] = Taken();
+            }
+            else if (own.Contains(id)) send.Add(i);
+            else errors[i] = Taken();
+        }
+
+        return send;
     }
 
     /// <summary>The IDs that the job had claimed before, and those without a row that it may use now.</summary>

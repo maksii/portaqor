@@ -6,7 +6,7 @@ using Portaqor.Threshold;
 namespace Portaqor.IntegrationTests.Threshold;
 
 /// <summary>The check before the first call: links, access columns, deletes and the permissions of each portal.</summary>
-public sealed class StartupTests
+public sealed partial class StartupTests
 {
     private static readonly Dictionary<string, string?> Company = PathTests.Settings("company", "read", "smp_access via smp_contactid | smp_role = 2", "smp_region via smp_regionid+", "smp_case via smp_regionid");
 
@@ -106,7 +106,7 @@ public sealed class StartupTests
     }
 
     private static HashSet<string> TablesAsked(AccessWorld world) =>
-        [.. world.Dataverse.Requests.Operations.Select(request => System.Text.RegularExpressions.Regex.Match(request.DecodedAddress, @"EntityDefinitions\(LogicalName='([^']+)'\)")).Where(match => match.Success).Select(match => match.Groups[1].Value)];
+        [.. world.Dataverse.Requests.Operations.Select(request => TablePattern().Match(request.DecodedAddress)).Where(match => match.Success).Select(match => match.Groups[1].Value)];
 
     [Fact]
     public async Task A_service_that_only_reads_asks_for_no_table_that_does_not_lead_to_its_own()
@@ -276,4 +276,7 @@ public sealed class StartupTests
         Assert.Equal([own], (await world.ListAsync(ada, table: "smp_task"))!);
         Assert.True(await world.MayAsync(Privilege.Read, ada, own, table: "smp_task"));
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"EntityDefinitions\(LogicalName='([^']+)'\)")]
+    private static partial System.Text.RegularExpressions.Regex TablePattern();
 }

@@ -30,12 +30,21 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
             if (ways.Count == 0) return Decision.Denied(authorization, secured);
         }
 
+        return await ReadRecordAsync(question, request, table, ways, authorization, cancellationToken);
+    }
+
+    private async ValueTask<Decision> ReadRecordAsync(
+        RuleQuestion question, AccessRequest request, TableInfo table, IReadOnlyList<RowWay> ways, AuthorizationInfo authorization, CancellationToken cancellationToken)
+    {
+        var caller = question.Caller;
+        var data = request.Rules;
         string? reason = null;
         string? missing = null;
         var isNamed = data.Target is TargetKind.Record;
         foreach (var way in ways)
         {
-            if ((isNamed ? request.RecordId : OnlyId(way.All, table.PrimaryKey)) is not { } id)
+            var candidate = isNamed ? request.RecordId : OnlyId(way.All, table.PrimaryKey);
+            if (candidate is not { } id)
             {
                 reason ??= "The rules do not find exactly one row.";
                 continue;
@@ -49,14 +58,7 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
                 continue;
             }
 
-            // Writes, version comparisons, separate application joins and declared data always use the original checked read.
-            var row = access is RowAccess.Refused ? null
-                : access is RowAccess.Filtered filter and not RowAccess.Mapped { Beside: not EveryRow }
-                    && caller.ContactId.HasValue && caller.RecordAge(data) > TimeSpan.Zero
-                    && data is { Target: TargetKind.Record, Named: Privilege.Read, Reads.Count: 0, Lookups.Count: 0, Links.Count: 0 }
-                    && request.Call.Definition is OperationDefinition { ReadOnly: true, IsFileAction: false, ExpectsVersion: null } or JobDefinition
-                ? await facts.Records.FindAsync(caller, data, table, filter, id, cancellationToken)
-                : await dataverse.FindAsync(caller.Call, access, table.Name, id, ChangeChecks.ColumnsOf(data, table), cancellationToken);
+            var row = await FindAsync(caller, request, table, access, id, cancellationToken);
             if (row is null) continue;
             if (access is RowAccess.Mapped mapped && !await MayChangeAsync(caller, question, mapped, table, id, cancellationToken))
             {
@@ -69,10 +71,30 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
                 : Decision.Allowed(authorization, access, row);
         }
 
+        return await DenyRecordAsync(question, table, authorization, reason, missing, cancellationToken);
+    }
+
+    private async ValueTask<Decision> DenyRecordAsync(
+        RuleQuestion question, TableInfo table, AuthorizationInfo authorization, string? reason, string? missing, CancellationToken cancellationToken)
+    {
         question.Evaluations.ThrowIfOutage();
-        if (!isNamed) return Decision.Denied(authorization, reason!);
-        if (reason is null && data.Target is TargetKind.Record) missing ??= await RefusingPartAsync(question, table, request.RecordId!.Value, cancellationToken);
-        return Decision.Denied(authorization, reason ?? missing ?? NoRowFits, reason is null);
+        if (reason is not null) return Decision.Denied(authorization, reason);
+        if (missing is null && question.RecordId is { } id) missing = await RefusingPartAsync(question, table, id, cancellationToken);
+        return Decision.Denied(authorization, missing ?? NoRowFits, true);
+    }
+
+    private Task<CheckedRow?> FindAsync(Caller caller, AccessRequest request, TableInfo table, RowAccess access, Guid id, CancellationToken cancellationToken)
+    {
+        if (access is RowAccess.Refused) return Task.FromResult<CheckedRow?>(null);
+        var data = request.Rules;
+        // Writes, version comparisons, separate application joins and declared data always use the original checked read.
+        if (access is RowAccess.Filtered filter and not RowAccess.Mapped { Beside: not EveryRow }
+            && caller.ContactId.HasValue && caller.RecordAge(data) > TimeSpan.Zero
+            && data is { Target: TargetKind.Record, Named: Privilege.Read, Reads.Count: 0, Lookups.Count: 0, Links.Count: 0 }
+            && request.Call.Definition is OperationDefinition { ReadOnly: true, IsFileAction: false, ExpectsVersion: null } or JobDefinition)
+            return facts.Records.FindAsync(caller, data, table, filter, id, cancellationToken);
+
+        return dataverse.FindAsync(caller.Call, access, table.Name, id, ChangeChecks.ColumnsOf(data, table), cancellationToken);
     }
 
     private const string NoRowFits = "No row with this ID fits the rules.";
@@ -190,6 +212,19 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
         }
 
         var questions = reasons is null ? null : new Dictionary<Guid, RuleQuestion>(ids.Count);
+        var (asked, outage) = await FiltersAsync(caller, data, table, ids, reasons, questions, cancellationToken);
+        await FindVisibleAsync(caller, data, table, asked, visible, cancellationToken);
+
+        // The rows that are missing now may be missing only because an evaluator could not ask.
+        if (outage is not null && visible.Count < ids.Count) throw new PortaqorException(ErrorCode.Unavailable, outage.Message, outage);
+        if (reasons is null) return visible;
+        foreach (var id in ids.Where(id => !visible.Contains(id) && !reasons.ContainsKey(id))) reasons[id] = await RefusingPartAsync(questions![id], table, id, cancellationToken) ?? NoRowFits;
+        return visible;
+    }
+
+    private async ValueTask<(List<(Guid Id, RowPredicate Where)> Asked, PortaqorException? Outage)> FiltersAsync(
+        Caller caller, DataRules data, TableInfo table, IReadOnlyCollection<Guid> ids, Dictionary<Guid, string>? reasons, Dictionary<Guid, RuleQuestion>? questions, CancellationToken cancellationToken)
+    {
         PortaqorException? outage = null;
         var asksEach = data.Rule.AsksEachRow;
         RuleAnswer? shared = null;
@@ -211,6 +246,11 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
             if (answer.Where.Given(table.PrimaryKey, id) is var where and not NoRow) asked.Add((id, where));
         }
 
+        return (asked, outage);
+    }
+
+    private async ValueTask FindVisibleAsync(Caller caller, DataRules data, TableInfo table, List<(Guid Id, RowPredicate Where)> asked, HashSet<Guid> visible, CancellationToken cancellationToken)
+    {
         foreach (var group in asked.GroupBy(entry => entry.Where.Key))
         {
             var (access, _) = await accesses.MakeAsync(caller, table.Name, RowWay.Application(group.First().Where), 0, 1, cancellationToken);
@@ -226,12 +266,6 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
                     ? await facts.Records.VisibleAsync(caller, data, table, asked_.Where, user, part, cancellationToken)
                     : await application.FindIdsAsync(caller.Environment, table.Name, AllOf(PathReader.In(table, part), asked_.Where), part.Length, caller.Purpose, cancellationToken) ?? []);
         }
-
-        // The rows that are missing now may be missing only because an evaluator could not ask.
-        if (outage is not null && visible.Count < ids.Count) throw new PortaqorException(ErrorCode.Unavailable, outage.Message, outage);
-        if (reasons is null) return visible;
-        foreach (var id in ids.Where(id => !visible.Contains(id) && !reasons.ContainsKey(id))) reasons[id] = await RefusingPartAsync(questions![id], table, id, cancellationToken) ?? NoRowFits;
-        return visible;
     }
 
     // An advisory baseline or one branch of Any does not require the contact to pass the baseline.

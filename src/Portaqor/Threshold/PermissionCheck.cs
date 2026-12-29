@@ -15,7 +15,7 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
     {
         await probe.RunAsync(environment, cancellationToken);
         // StartupReport is not made for several writers, so each site only collects.
-        var found = await Task.WhenAll(environment.Sites.Select(SiteAsync));
+        var found = await Task.WhenAll(environment.Sites.Select(site => SiteAsync(site, cancellationToken)));
         foreach (var (error, refusal, warnings) in found)
         {
             if (error is not null) report.Error(error);
@@ -29,42 +29,42 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
         if (!isReadable) return;
         foreach (var change in await review.AccessChangesAsync(environment, TimeSpan.FromMinutes(1), cancellationToken)) report.Error(change);
         await review.NoteAsync(environment, TimeSpan.FromMinutes(1), cancellationToken);
+    }
 
-        async Task<(string? Error, string? Refusal, List<string> Warnings)> SiteAsync(SiteRuntime site)
+    private async Task<(string? Error, string? Refusal, List<string> Warnings)> SiteAsync(SiteRuntime site, CancellationToken cancellationToken)
+    {
+        List<string> warnings = [];
+        string? refusal;
+        try
         {
-            List<string> warnings = [];
-            string? refusal;
-            try
-            {
-                refusal = (await facts.SiteAsync(site, TimeSpan.Zero, DataversePurpose.Pages, cancellationToken)).Value.Refusal is { } reason ? $"The site '{site.Name}': {reason}" : null;
-            }
-            catch (Exception exception) when (CallerReader.IsRefusal(exception))
-            {
-                return ($"The permissions of the site '{site.Name}' cannot be read: {exception.Message}", null, warnings);
-            }
-
-            try
-            {
-                // Nobody has this ID. It shows whether contacts, their roles and their mapped users can be read at all.
-                await facts.ContactAsync(new ContactKey(site, Guid.CreateVersion7()), TimeSpan.Zero, DataversePurpose.Pages, cancellationToken);
-            }
-            catch (Exception exception) when (CallerReader.IsRefusal(exception))
-            {
-                warnings.Add($"The contacts of the site '{site.Name}' cannot be read, so nobody has access there: {exception.Message}");
-            }
-
-            if (site.Model is not PermissionModel.Enhanced) return (null, refusal, warnings);
-            try
-            {
-                await dataverse.QueryAsync(environment, FetchQuery.From("recordfilter").Select("fetchxml").Where("recordfilterid", Comparison.Equal, Guid.CreateVersion7()), DataversePurpose.Pages, cancellationToken);
-            }
-            catch (Exception exception) when (CallerReader.IsRefusal(exception))
-            {
-                warnings.Add($"The record filters of the site '{site.Name}' cannot be read, so its table permissions refuse: {exception.Message}");
-            }
-
-            return (null, refusal, warnings);
+            refusal = (await facts.SiteAsync(site, TimeSpan.Zero, DataversePurpose.Pages, cancellationToken)).Value.Refusal is { } reason ? $"The site '{site.Name}': {reason}" : null;
         }
+        catch (Exception exception) when (CallerReader.IsRefusal(exception))
+        {
+            return ($"The permissions of the site '{site.Name}' cannot be read: {exception.Message}", null, warnings);
+        }
+
+        try
+        {
+            // Nobody has this ID. It shows whether contacts, their roles and their mapped users can be read at all.
+            await facts.ContactAsync(new ContactKey(site, Guid.CreateVersion7()), TimeSpan.Zero, DataversePurpose.Pages, cancellationToken);
+        }
+        catch (Exception exception) when (CallerReader.IsRefusal(exception))
+        {
+            warnings.Add($"The contacts of the site '{site.Name}' cannot be read, so nobody has access there: {exception.Message}");
+        }
+
+        if (site.Model is not PermissionModel.Enhanced) return (null, refusal, warnings);
+        try
+        {
+            await dataverse.QueryAsync(site.Environment, FetchQuery.From("recordfilter").Select("fetchxml").Where("recordfilterid", Comparison.Equal, Guid.CreateVersion7()), DataversePurpose.Pages, cancellationToken);
+        }
+        catch (Exception exception) when (CallerReader.IsRefusal(exception))
+        {
+            warnings.Add($"The record filters of the site '{site.Name}' cannot be read, so its table permissions refuse: {exception.Message}");
+        }
+
+        return (null, refusal, warnings);
     }
 }
 
