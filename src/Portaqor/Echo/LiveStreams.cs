@@ -263,7 +263,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                     {
                         var stream = followers[index];
                         if (now >= stream.EndsAt) End(stream, Frame.EndOfTime);
-                        else if (time.GetElapsedTime(stream.CheckedAt, now) >= MostAge) Hold(stream);
+                        else if (Expired(stream, now)) Hold(stream);
                     }
                 }
 
@@ -294,7 +294,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         lock (_lock)
         {
             var now = time.GetTimestamp();
-            return now < stream.EndsAt && time.GetElapsedTime(stream.CheckedAt, now) < MostAge
+            return now < stream.EndsAt && !Expired(stream, now)
                 && audience.Includes(stream) && stream.Topics.Any(topic => topic.HeldFrom is null && topic.Addresses.Contains(audience.Topic));
         }
     }
@@ -339,7 +339,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                 if (!stream.HasBegun) continue;
                 else if (now >= stream.EndsAt) End(stream, Frame.EndOfTime);
                 else if (stream.Beat == _beat) Send(stream, Frame.Alive);
-                if (time.GetElapsedTime(stream.CheckedAt, now) >= MostAge) Hold(stream);
+                if (Expired(stream, now)) Hold(stream);
             }
 
             foreach (var receiver in _receivers.Values)
@@ -355,10 +355,30 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     }
 
     /// <summary>What the streams of a receiver follow, each topic once.</summary>
-    public IReadOnlyCollection<Question> QuestionsOf(Receiver receiver)
+    public IReadOnlyCollection<Question> QuestionsOf(Receiver receiver, Dictionary<Question, long>? retained = null)
     {
-        lock (_lock) return receiver.Streams.Where(stream => stream.HasBegun).SelectMany(stream => stream.Topics).Select(topic => topic.Question).ToHashSet();
+        lock (_lock)
+        {
+            var now = time.GetTimestamp();
+            var questions = new HashSet<Question>();
+            foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun))
+            {
+                foreach (var topic in stream.Topics)
+                {
+                    var first = questions.Add(topic.Question);
+                    if (retained is null || topic.Question.Scope?.RecheckEvery is null) continue;
+                    // If one tab needs the check now, ask once for all tabs. Never borrow another tab's later deadline.
+                    if (topic.HeldFrom is not null || topic.RecheckAt <= now) retained.Remove(topic.Question);
+                    else if (first) retained.Add(topic.Question, topic.RecheckAt);
+                    else if (retained.TryGetValue(topic.Question, out var previous)) retained[topic.Question] = Math.Min(previous, topic.RecheckAt);
+                }
+            }
+
+            return questions;
+        }
     }
+
+    private bool Expired(LiveStream stream, long now) => now >= stream.ScopeDeadline || time.GetElapsedTime(stream.CheckedAt, now) >= MostAge;
 
     /// <summary>Uses the answers of a check that began at <paramref name="askedAt"/>.</summary>
     public void Apply(Receiver receiver, IReadOnlyDictionary<Question, TopicAnswer> answers, long askedAt)
@@ -430,6 +450,19 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             // Without an answer the topic is younger than the question.
             if (!answers.TryGetValue(topic.Question, out var answer)) continue;
             answer = topic.Grant(stream.Receiver.Site, answer, contact);
+            if (topic.Question.Scope?.RecheckEvery is { } every)
+            {
+                // A contact check must not renew this grant. A delayed retained answer cannot revive a held topic.
+                var next = answer.RecheckAt ?? stream.CheckedAt + Ticks(every);
+                if (answer.RecheckAt.HasValue && (topic.HeldFrom is not null || next <= time.GetTimestamp()))
+                {
+                    answer = new TopicAnswer(ScopeAnswer.Unknown, null);
+                    stream.Receiver.CheckAt = time.GetTimestamp();
+                }
+
+                topic.RecheckAt = answer.Answer == ScopeAnswer.Allowed ? next : 0;
+                if (topic.RecheckAt != 0) stream.Receiver.CheckAt = Math.Min(stream.Receiver.CheckAt, next);
+            }
             switch (answer.Answer)
             {
                 case ScopeAnswer.Allowed when topic.HeldFrom is not null:
@@ -448,6 +481,12 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
                     End(stream, Frame.EndOfPermission);
                     return;
             }
+        }
+
+        stream.ScopeDeadline = long.MaxValue;
+        foreach (var topic in stream.Topics)
+        {
+            if (topic.RecheckAt != 0) stream.ScopeDeadline = Math.Min(stream.ScopeDeadline, topic.RecheckAt + Ticks(MostAge - CheckEvery));
         }
 
         var lists = ListsOf(allowed ?? []);

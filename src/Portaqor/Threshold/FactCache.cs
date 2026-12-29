@@ -5,7 +5,8 @@ namespace Portaqor.Threshold;
 /// <summary>A fact from Dataverse.</summary>
 /// <param name="Value">The fact.</param>
 /// <param name="NotAfter">It is wrong from this moment on, because a grant starts or ends then. UTC, because Dataverse stores dates.</param>
-internal readonly record struct Fact<T>(T Value, DateTimeOffset? NotAfter = null);
+/// <param name="Keep">False for a negative record check. Return it to the waiting callers and discard any older answer.</param>
+internal readonly record struct Fact<T>(T Value, DateTimeOffset? NotAfter = null, bool Keep = true);
 
 /// <summary>A fact and its age.</summary>
 /// <param name="Value">The fact.</param>
@@ -309,8 +310,8 @@ internal sealed class FactCache<TKey, T>(
 
     private void Store(Entry entry, Fact<T> fact, Loading loading)
     {
-        _weight += weigh(fact.Value) - (entry.Fact is { } old ? weigh(old.Value) : 0);
-        entry.Fact = fact;
+        _weight += (fact.Keep ? weigh(fact.Value) : 0) - (entry.Fact is { } old ? weigh(old.Value) : 0);
+        entry.Fact = fact.Keep ? fact : null;
         entry.AsOf = loading.AsOf;
         entry.Stored = loading.Started;
     }

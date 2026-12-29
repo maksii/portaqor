@@ -179,7 +179,8 @@ internal sealed partial class JobAccess(
 
     /// <summary>Whether the rules look at more of the input than the ID of the row, which is stored with the job.</summary>
     private static bool NeedInput(DataRules rules) =>
-        rules.Rule.Contains<CustomRule>() || rules.Under is not null || rules.Lookups.Concat(rules.Links).Any(link => link.Id is not null);
+        rules.Rule.SelfAndParts().Any(part => part is CustomRule or IInputRule { Input: not null })
+        || rules.Under is not null || rules.Lookups.Concat(rules.Links).Any(link => link.Id is not null);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "It could not be decided who may see job {JobId}, so nobody may.")]
     private static partial void LogUndecided(ILogger logger, Exception exception, Guid jobId);

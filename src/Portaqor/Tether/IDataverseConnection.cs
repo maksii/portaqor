@@ -124,6 +124,11 @@ internal interface IApplicationConnection
     Task<IReadOnlyList<Guid>?> FindIdsAsync(
         EnvironmentRuntime environment, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken);
 
+    /// <summary>An ID-only permission check shared by several calls, as the user of one contact.</summary>
+    Task<IReadOnlyList<Row>?> FindMappedAsync(
+        EnvironmentRuntime environment, MappedUser user, string table, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken) =>
+        throw new NotSupportedException();
+
     /// <summary>Like <see cref="FindIdsAsync"/>, with the columns needed to check the same rows. Null when there are too many.</summary>
     Task<IReadOnlyList<Row>?> FindRowsAsync(
         EnvironmentRuntime environment, string table, IReadOnlyCollection<string> columns, RowPredicate where, int most, DataversePurpose purpose, CancellationToken cancellationToken);

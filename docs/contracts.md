@@ -204,7 +204,7 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `Limits(bodyKb, perMinute)` | Default: 1024 KB without a file, and 60 calls a minute for each contact on each instance |
 | `Exclusive(name, key, whenBusy)` | [Only one piece of work at a time](#work-that-must-not-overlap) for each key, together with everything else that uses the same name. Not with `ReadOnly` |
 | `TimeLimit(time)` | Default: 30 seconds, and 10 minutes for upload, replace and download of [files](#files) and for starting a job with a file. At most one day |
-| `MaxDecisionAge(time)` | How old cached roles and permissions can be. Default: 60 seconds. Zero always asks. At most one hour. For a job it also counts while it runs and when somebody reads, follows, cancels or answers it |
+| `MaxDecisionAge(time)` | How old roles, permissions and [positive record checks](guides/permissions.md#how-long-permissions-last) can be. The default is 60 seconds. Zero always asks. At most one hour. For a job it also counts while it runs and when somebody reads, follows, cancels or answers it |
 | `RequireAudit()` | The audit entry is stored before the work, and if that fails nothing runs. Without this it is stored with the result |
 | `Logs(input => fields)` | Fields of the input for detailed logs. Without it, none |
 | `Public(limits, reference)`, `BotCheck<T>(answer)` | See [public operations](#public-operations) |
@@ -1392,6 +1392,8 @@ public sealed record Editing(Guid? Contact);
 | `Message<T>(name, scopes)` | A message for these scopes. Omit scopes to address signed-in contacts or web roles across the site. Register each type once |
 | `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
 | `RequiresAlso(privileges)` | A follower also needs these rights on the row, for example Write in a scope for editors |
+| `MaxDecisionAge(time)` | Age of facts for a scope check, zero to one hour. Zero always asks. Streams default to `Decisions:MaxAge` capped at 30 seconds. Handlers use the shorter of their own age and the scope's explicit age |
+| `RecheckEvery(time)` | How often to run this scope's rule on an open stream, one second to one hour. The default is about 30 seconds. Longer intervals [delay revocation](guides/live-updates.md#choose-how-often-to-check-a-scope) |
 | `TrackPresence(includeContactIds: false, announceChanges: false)` | Opt a scope into distinct contact counts and discovery. Set the first flag only if handlers need to list identities. Set the second to [tell pages](guides/presence.md#keep-the-count-current) when a contact comes or leaves |
 | `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Always announces changes |
 | `LeaveAfter(time)` | How long a contact still counts after the last page was closed, 1 to 30 seconds, in a scope that announces changes. Default 1.2 seconds, or 5 with `Details` |
@@ -2369,7 +2371,7 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 | `notice` | `{}` | Check for [pending notifications](#claim-and-acknowledge-notifications). The hint contains no message or audience data |
 | `end` | `reason`: `time`, `permission` or `restart` | The stream ends. Open the next one with the last position |
 
-The server sends an `: alive` comment every 15 seconds and rechecks access about every 30 seconds.
+The server sends an `: alive` comment every 15 seconds and rechecks access about every 30 seconds by default.
 Events can arrive twice. The default [retention period](#database-limits-and-retention) is 10 minutes.
 
 - A `position` reset means the server cannot replay the requested history. Reread the current state

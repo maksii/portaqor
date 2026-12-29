@@ -29,6 +29,9 @@ internal sealed class FollowedTopic(Question question)
 {
     public Question Question { get; } = question;
 
+    /// <summary>For a scope with its own interval. Zero while the rule has not allowed this subscription.</summary>
+    public long RecheckAt { get; set; }
+
     /// <summary>Scoped audience messages require both the scope and the contact permission.</summary>
     public bool IsAudience { get; init; }
 

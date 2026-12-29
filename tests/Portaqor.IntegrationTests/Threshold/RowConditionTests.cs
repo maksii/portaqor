@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Portaqor.Calls;
 using Portaqor.Definitions;
+using Portaqor.Echo;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
 
@@ -130,6 +131,24 @@ public sealed class RowConditionTests : IAsyncLifetime
         Assert.Equal(ErrorCode.Unavailable, (await Assert.ThrowsAsync<PortaqorException>(() => _world.MayAsync(Privilege.Read, _ada, _repair, Open))).Code);
         _d.Faults.Clear();
         Assert.True((await AskAsync(_repair)).IsAllowed);
+    }
+
+    [Fact]
+    public async Task Two_conditions_with_the_same_description_cannot_substitute_for_each_other()
+    {
+        await using var world = await AccessWorld.StartAsync(p =>
+        {
+            p.Scope("details").OnRecord("smp_case").Allow(Rule.All(Rule.SignedIn(), Rule.Where("smp_title = 'repair'", "statecode = 0")));
+            p.Operation<CaseInput, None>("preview").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+                .Allow(Rule.All(Rule.SignedIn(), Rule.Where("smp_title = 'repair and statecode = 0'"))).ReadOnly()
+                .Handle((_, _, _) => Task.FromResult(None.Value));
+        });
+        var id = world.Dataverse.Add("smp_case", new { smp_title = "repair and statecode = 0" });
+        var (call, result) = await world.DecideAsync("preview", world.Contact(), new CaseInput(id));
+        Assert.True(result.IsAllowed);
+        var scopes = new CallScopes(call, world.Get<Registrations>(), world.Access, TimeSpan.FromMinutes(1));
+        var error = await Assert.ThrowsAsync<PortaqorException>(() => scopes.AllowAsync(scopes.Find("details"), new ScopeKey($"{id:D}"), AccessWorld.Token));
+        Assert.Equal(ErrorCode.Denied, error.Code);
     }
 
     [Fact]

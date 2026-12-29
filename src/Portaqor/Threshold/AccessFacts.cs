@@ -26,10 +26,17 @@ internal sealed class AccessFacts : IDisposable
     private readonly FactCache<(EnvironmentRuntime Environment, Guid Role), RoleGrants> _roles;
     private readonly ConcurrentDictionary<(EnvironmentRuntime Environment, string Name), PathFacts> _pathFacts = new();
 
+    public RecordFacts Records { get; }
+
+    private readonly bool _checksRecords;
+
     public AccessFacts(
         IApplicationConnection dataverse, ITableCatalog catalog, IChangeSignal signal, Registrations registrations, SiteRegistry registry, Notices notices, TimeProvider time)
     {
         _dataverse = dataverse;
+        Records = new RecordFacts(dataverse, time);
+        // A worker can report a change even if the scope itself is registered only on an API instance.
+        _checksRecords = registrations.Scopes.Count > 0 || registrations.Callers.Count > 0 || registrations.Calls.Any();
         _signal = signal;
         _catalog = catalog;
         _registrations = registrations;
@@ -122,15 +129,21 @@ internal sealed class AccessFacts : IDisposable
         _signal.Ring($"{Hints.Access}contact/{environment.Name}/{contactId:D}");
     }
 
-    public void ClearSite(SiteRuntime site) => _throttle.Run($"own/{site.Environment.Name}/{site.Name}", () =>
+    public void ClearSite(SiteRuntime site)
     {
         ForgetSite(site);
         _signal.Ring($"{Hints.Access}site/{site.Environment.Name}/{site.Name}");
-    });
+    }
 
     /// <summary>Clears what depends on a change in Dataverse. It must not throw and must not wait.</summary>
     public void Changed(EnvironmentRuntime environment, string table, Guid? id, IReadOnlyCollection<string>? names)
     {
+        if (_checksRecords)
+        {
+            Records.Clear(environment, table, id);
+            _signal.Ring($"{Hints.Access}row/{environment.Name}/{table}/{id:D}");
+        }
+
         var paths = _pathFacts.Where(entry => entry.Key.Environment == environment).ToList();
         if (table == "contact")
         {
@@ -158,6 +171,7 @@ internal sealed class AccessFacts : IDisposable
 
     public void ClearAll()
     {
+        Records.ClearAll();
         _sites.ClearAll();
         _contacts.ClearAll();
         _roles.ClearAll();
@@ -173,7 +187,7 @@ internal sealed class AccessFacts : IDisposable
 
     private void ClearSites(EnvironmentRuntime environment)
     {
-        foreach (var site in environment.Sites) ClearSite(site);
+        foreach (var site in environment.Sites) _throttle.Run($"own/{site.Environment.Name}/{site.Name}", () => ClearSite(site));
     }
 
     private void ClearPath(EnvironmentRuntime environment, string name) => _throttle.Run($"own/path/{environment.Name}/{name}", () =>
@@ -182,17 +196,25 @@ internal sealed class AccessFacts : IDisposable
         _signal.Ring($"{Hints.Access}path/{environment.Name}/{name}");
     });
 
-    /// <summary>A hint of another instance: <c>contact/{environment}/{id}</c>, <c>site/{environment}/{site}</c> or <c>path/{environment}/{path}</c>.</summary>
+    /// <summary>A contact, site, path or record invalidation from another instance.</summary>
     private void Receive(string hint)
     {
-        if (hint.Split('/') is not [var kind, var name, var subject] || _registry.FindEnvironment(name) is not { } environment) return;
+        var parts = hint.Split('/');
+        if (parts is ["row", var owner, var table, var id] && _registry.FindEnvironment(owner) is { } changed)
+        {
+            if (id.Length == 0) Records.Clear(changed, table, null);
+            else if (Guid.TryParseExact(id, "D", out var row)) Records.Clear(changed, table, row);
+            return;
+        }
+
+        if (parts is not [var kind, var name, var subject] || _registry.FindEnvironment(name) is not { } environment) return;
         switch (kind)
         {
             case "contact" when Guid.TryParseExact(subject, "D", out var contact):
                 ForgetContact(environment, contact);
                 break;
             case "site" when _registry.Find(subject) is { } site && site.Environment == environment:
-                _throttle.Run($"other/{hint}", () => ForgetSite(site));
+                ForgetSite(site);
                 break;
             case "path":
                 _throttle.Run($"other/{hint}", () => ForgetPath(environment, subject));
@@ -205,6 +227,7 @@ internal sealed class AccessFacts : IDisposable
         foreach (var site in environment.Sites)
         {
             var key = new ContactKey(site, contactId);
+            Records.Clear(key);
             _contacts.Clear(key);
             foreach (var ((owner, _), facts) in _pathFacts)
             {
@@ -215,6 +238,7 @@ internal sealed class AccessFacts : IDisposable
 
     private void ForgetSite(SiteRuntime site)
     {
+        Records.Clear(site);
         _sites.Clear(site);
         _contacts.ClearWhere(key => key.Site == site);
         _roles.ClearWhere(key => key.Environment == site.Environment);
@@ -223,7 +247,9 @@ internal sealed class AccessFacts : IDisposable
 
     private void ForgetPath(EnvironmentRuntime environment, string name)
     {
-        if (_pathFacts.TryGetValue((environment, name), out var facts)) facts.Grants.ClearAll();
+        if (!_pathFacts.TryGetValue((environment, name), out var facts)) return;
+        facts.Grants.ClearAll();
+        Records.Clear(environment, facts.Path.Target.Name, null);
     }
 
     /// <summary>A path and the grants of the contacts that use it, with everything these grants depend on.</summary>

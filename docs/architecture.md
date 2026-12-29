@@ -59,7 +59,7 @@ Set each portal's permission model to `Standard` or `Enhanced`. If the value dif
 Dataverse, Portaqor refuses baseline operations for that portal. Enhanced sites also require Power Pages
 record filters. See [who enforces each check](guides/permissions.md#the-permission-model).
 
-Portaqor caches roles and permissions for 60 seconds by default. The portal itself can take up to 15 minutes
+Portaqor [caches roles, permissions and positive record checks](guides/permissions.md#how-long-permissions-last) for 60 seconds by default. The portal itself can take up to 15 minutes
 to apply a change. Declare the columns each operation can use. Portaqor does not apply the portal's column
 permissions.
 
@@ -109,7 +109,7 @@ instances, and can show since when each is there and what they do. Give the edit
 Presence is an estimate based on authorized subscriptions. It never grants access or locks a record.
 
 The stream carries a position for reconnecting. If the client cannot recover missed events, it receives
-`reset` and should reread the current state. Portaqor rechecks access about every 30 seconds.
+`reset` and should reread the current state. Portaqor rechecks access about every 30 seconds by default.
 Use HTTP/2 in production.
 
 ## Files
@@ -128,7 +128,7 @@ with `--no-unlogged-table-data`. Limit the unpacked size if your code opens a ZI
 | --- | --- |
 | Dataverse | Business records, contacts, roles, permissions and notes |
 | PostgreSQL, schema `portaqor` | Jobs, events, notifications and their delivery records, short-lived presence records, request keys, audit, denied and failed calls, temporary files and Data Protection keys |
-| Instance memory | Cached roles and permissions |
+| Instance memory | Cached roles, permissions and positive record checks |
 
 [Retention periods](contracts.md#database-limits-and-retention) are configurable. The audit uses contact
 IDs instead of names. See [personal data](guides/personal-data.md) for export and erasure.

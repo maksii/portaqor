@@ -10,6 +10,10 @@ internal enum PresenceMode { Off, Counts, Viewers }
 /// <summary>Something pages can follow.</summary>
 internal sealed class ScopeDefinition
 {
+    public TimeSpan? MaxDecisionAge { get; init; }
+
+    public TimeSpan? RecheckEvery { get; init; }
+
     public PresenceMode Presence { get; init; }
 
     /// <summary>Followers are told when a contact joins or leaves a key. Never without <see cref="Presence"/>.</summary>

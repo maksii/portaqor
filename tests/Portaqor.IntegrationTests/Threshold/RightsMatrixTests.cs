@@ -40,6 +40,15 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         ["anyBaselinePath"] = Rule.Any(Rule.Baseline(), Rule.Path(Path)),
         ["allBaselineCustom"] = Rule.All(Rule.Baseline(), Rule.Custom<Evaluator>()),
         ["anyBaselineCustom"] = Rule.Any(Rule.Baseline(), Rule.Custom<Evaluator>()),
+        ["allBaselineWhere"] = Rule.All(Rule.Baseline(), Rule.Where("statecode = 0")),
+        ["allBaselineMayCreate"] = Rule.All(Rule.Baseline(), Rule.MayCreate("smp_task")),
+    };
+
+    /// <summary>These read the input, so they fit only operations and jobs.</summary>
+    private static readonly Dictionary<string, Rule> InputKinds = new()
+    {
+        ["whereRow"] = Rule.All(Rule.SignedIn(), Rule.WhereRow<RowInput>("smp_case", input => input.Id, "statecode = 0")),
+        ["mayCreateBelow"] = Rule.MayCreate<RowInput>("smp_task", input => new { smp_caseid = input.Id }),
     };
 
     private static readonly Dictionary<string, Rule> SystemKinds = new()
@@ -83,6 +92,10 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
                         .Handle((_, _, _) => Task.FromResult(new Answer("")));
                 }
 
+                foreach (var (name, rule) in InputKinds)
+                    p.Job<RowInput, Answer>(name.ToLowerInvariant()).WithoutRecord("The input names the parent.").Allow(rule)
+                        .OnSites(Sites).Input<Note>("go").Handle((_, _, _) => Task.FromResult(new Answer("")));
+
                 foreach (var (name, rule) in SystemKinds)
                     p.Job<RowInput, Answer>(name).OnRecord("smp_case", input => input.Id, Privilege.Write).Allow(rule).Writes("smp_title").OnSites(Sites)
                         .Handle((_, _, _) => Task.FromResult(new Answer("")));
@@ -104,6 +117,7 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
             var role = site.Role("Agent");
             site.Permission("own", "smp_case", Scope.Contact, Rights.All, [role], "smp_contact_smp_case");
             site.Permission("me", "contact", Scope.Self, Rights.All, [role]);
+            site.Permission("tasks", "smp_task", Scope.Global, Rights.Read | Rights.Create | Rights.Append | Rights.AppendTo, [role]);
             site.Assign(_ada, role);
             site.Assign(_ben, role);
             if (name == "standard") continue;
@@ -146,7 +160,7 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         // Jobs without their own watch, cancel and input rules use Owner.
         Assert.Equal(
             typeof(Rule).Assembly.GetTypes().Where(type => type.IsSubclassOf(typeof(Rule))).Select(type => type.Name).Order(),
-            Kinds.Values.Concat(SystemKinds.Values).Append(Rule.Owner()).Select(rule => rule.GetType().Name).Distinct().Order());
+            Kinds.Values.Concat(SystemKinds.Values).Concat(InputKinds.Values).Append(Rule.Owner()).SelectMany(rule => rule.SelfAndParts()).Select(rule => rule.GetType().Name).Distinct().Order());
         Assert.Equal(["Standard", "Enhanced"], Enum.GetNames<PermissionModel>());
         Assert.Equal(["Application", "PortalUser"], Enum.GetNames<ActAs>());
     }
@@ -177,6 +191,59 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
             var change = await _world.Access.CheckUpdateAsync(call, job.Data, call.Row, RowValues.From(new { smp_title = "changed" }), AccessWorld.Token);
             Assert.IsType<RowAccess.Application>(change.Row.Access);
             Assert.True((await access.DecideAgainAsync(call, job, input, row, AccessWorld.Token)).IsAllowed);
+        }
+    }
+
+    [Theory]
+    [InlineData("standard")]
+    [InlineData("application")]
+    [InlineData("portaluser")]
+    public async Task A_rule_about_a_row_of_the_input_holds_on_every_kind_of_site(string site)
+    {
+        var (open, closed, theirs) = (Case(_ada), Case(_ada), Case(_ben));
+        _d.Update("smp_case", closed, new { statecode = 1 });
+        Assert.True(await MayAsync("whereRow", _ada, open));
+        Assert.False(await MayAsync("whereRow", _ada, closed));
+        Assert.False(await MayAsync("whereRow", null, open));
+        Assert.True(await MayAsync("mayCreateBelow", _ada, open));
+        Assert.False(await MayAsync("mayCreateBelow", _ada, theirs));
+        Assert.False(await MayAsync("mayCreateBelow", _cleo, open));
+        Assert.False(await MayAsync("mayCreateBelow", null, open));
+
+        async Task<bool> MayAsync(string kind, Guid? contact, Guid row) =>
+            (await _world.DecideAsync(Ask.Rules(InputKinds[kind], Privilege.None, target: TargetKind.None), contact, site: site, input: new RowInput(row))).IsAllowed;
+    }
+
+    public static TheoryData<string, string> InputCells => CellsFor(InputKinds.Keys);
+
+    [Theory]
+    [MemberData(nameof(InputCells))]
+    public async Task Ownership_checks_the_job_input_again_for_each_job(string site, string kind)
+    {
+        var open = Case(_ada);
+        var other = Case(_ben);
+        _d.Update("smp_case", other, new { statecode = 1 });
+        var allowed = await StartAsync(open);
+        var refused = await StartAsync(other);
+        var access = _world.Get<IJobAccess>();
+        var call = _world.Call(null, _ada, site: site);
+        var answers = await access.DecideManyAsync(call, [allowed, refused], TimeSpan.Zero, AccessWorld.Token);
+        Assert.Equal([ScopeAnswer.Allowed, ScopeAnswer.Refused], answers.Select(answer => answer.Answer));
+        foreach (var action in Enum.GetValues<JobAction>())
+        {
+            var name = action is JobAction.Input ? "go" : null;
+            await access.FindAsync(call, allowed, action, name, TimeSpan.Zero, AccessWorld.Token);
+            var error = await Assert.ThrowsAsync<PortaqorException>(() => access.FindAsync(call, refused, action, name, TimeSpan.Zero, AccessWorld.Token));
+            Assert.Equal(ErrorCode.Denied, error.Code);
+        }
+
+        async Task<Guid> StartAsync(Guid id)
+        {
+            var start = JobStart.For(_world.Call(null, _ada, site: site), _world.Get<Registrations>().Jobs[kind.ToLowerInvariant()], new RowInput(id));
+            var work = _world.Get<WorkUnits>().Begin();
+            _world.Get<IJobStarter>().Add(work, start);
+            await work.CommitAsync(AccessWorld.Token);
+            return start.Id;
         }
     }
 
@@ -227,7 +294,9 @@ public sealed class RightsMatrixTests(PostgresFixture postgres) : IAsyncLifetime
         }
 
         var made = await _world.CreateAsync(create, _ada, new { smp_title = "new", smp_contactid = _ada }, site);
-        Expect($"create ({made.Refusal?.Message})", true, made.Refusal is null);
+        // Where requires an existing row. The same predicate must fail closed for a proposed row.
+        Expect($"create ({made.Refusal?.Message})", !rule.Contains<WhereRule>(), made.Refusal is null);
+        if (rule.Contains<WhereRule>()) Assert.Equal(ErrorCode.Denied, made.Refusal?.Code);
         Expect("create by or for a stranger", false, (await _world.CreateAsync(create, stranger, new { smp_title = "new", smp_contactid = _ada }, site)).Refusal is null);
 
         if (stranger is { } other)

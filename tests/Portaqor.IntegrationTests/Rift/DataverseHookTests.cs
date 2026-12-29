@@ -38,6 +38,58 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
         await _portal.DisposeAsync();
     }
 
+    public sealed record CaseKey(Guid Id);
+
+    [Theory]
+    [InlineData("event")]
+    [InlineData("write")]
+    [InlineData("contact")]
+    [InlineData("site")]
+    public async Task An_event_write_or_explicit_clear_revokes_access_on_another_instance(string change)
+    {
+        await using var world = await StartAsync(withCases: true);
+        var second = await world.AddInstanceAsync();
+        var contact = _dataverse.Add("contact", new { lastname = "Agent" });
+        var row = _dataverse.Add("smp_case", new { smp_title = "open" });
+        using var remote = second.Client(contact);
+        using var local = world.Product.Client(contact);
+        async Task<HttpStatusCode> ReadAsync(HttpClient client)
+        {
+            using var response = await client.PostAsJsonAsync("/v1/customers/operations/case.read", new CaseKey(row), RiftWorld.Token);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, await ReadAsync(local));
+        Assert.Equal(HttpStatusCode.OK, await ReadAsync(remote));
+        var before = _dataverse.Requests.For("smp_case").Count;
+        Assert.Equal(HttpStatusCode.OK, await ReadAsync(remote));
+        Assert.Equal(before, _dataverse.Requests.For("smp_case").Count);
+        if (change is "contact" or "site")
+        {
+            _dataverse.Update("smp_case", row, new { smp_title = "closed" });
+            var access = Echo.EchoWorld.Call(world.Product, new Originator(OriginatorKind.Contact, contact), "customers").Access;
+            if (change == "contact") await access.ClearContactAsync(contact, RiftWorld.Token);
+            else await access.ClearSiteAsync("customers", RiftWorld.Token);
+        }
+        else if (change == "event")
+        {
+            _dataverse.AddWebhook("smp_case", "Update", new Uri(world.Product.Url, "/v1/hooks/dataverse/cases"), "X-Key", Key);
+            _dataverse.Update("smp_case", row, new { smp_title = "closed" });
+            await _dataverse.WebhooksSentAsync();
+            Assert.Equal(202, Assert.Single(_dataverse.WebhookDeliveries).Status);
+        }
+        else
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/customers/operations/case.close") { Content = JsonContent.Create(new CaseKey(row)) };
+            request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("D"));
+            using var response = await local.SendAsync(request, RiftWorld.Token);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(RiftWorld.Token));
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, await ReadAsync(local));
+        await Eventually.PassesAsync(async () => Assert.Equal(HttpStatusCode.Forbidden, await ReadAsync(remote)), TimeSpan.FromSeconds(5));
+    }
+
     [Fact]
     public async Task A_change_arrives_with_row_and_columns_and_without_values()
     {
@@ -555,8 +607,20 @@ public sealed class DataverseHookTests(PostgresFixture postgres) : IAsyncLifetim
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
     }
 
-    private Task<RiftWorld> StartAsync(Action<IServiceCollection>? services = null) => RiftWorld.StartAsync(postgres, p =>
+    private Task<RiftWorld> StartAsync(Action<IServiceCollection>? services = null, bool withCases = false) => RiftWorld.StartAsync(postgres, p =>
     {
+        if (withCases)
+        {
+            p.Operation<CaseKey, None>("case.read").OnRecord("smp_case", input => input.Id, Privilege.Read)
+                .Allow(Rule.All(Rule.SignedIn(), Rule.Where("smp_title = 'open'"))).ReadOnly().Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Operation<CaseKey, None>("case.close").OnRecord("smp_case", input => input.Id, Privilege.Write).Writes("smp_title").Allow(Rule.SignedIn())
+                .Handle(async (context, _, token) =>
+                {
+                    await context.Record.UpdateAsync(new { smp_title = "closed" }, token);
+                    return None.Value;
+                });
+        }
+
         var caller = p.Caller("dataverse", CallerSignIn.ApiKey("X-Key"));
         caller.DataverseEvent("changed").Handle(async (context, change, token) =>
         {

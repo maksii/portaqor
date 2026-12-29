@@ -265,7 +265,7 @@ public sealed class RegistrationTests
     [Fact]
     public void A_further_privilege_needs_a_rule_that_asks_for_it()
     {
-        foreach (var rule in new[] { Rule.SignedIn(), Rule.Roles("Editor"), Rule.Any(Rule.SignedIn(), Rule.Roles("Editor")) })
+        foreach (var rule in new[] { Rule.SignedIn(), Rule.Roles("Editor"), Rule.Any(Rule.SignedIn(), Rule.Roles("Editor")), Rule.MayCreate("smp_task"), Rule.All(Rule.SignedIn(), Rule.MayCreate("smp_task", "smp_caseid")) })
         {
             Assert.Contains("RequiresAlso", TestModel.OneProblem(p => p.Operation<CaseInput, None>("a").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(rule).RequiresAlso(Privilege.Write).ReadOnly().Handle(NothingFor)), StringComparison.Ordinal);
             Assert.Contains("RequiresAlso", TestModel.OneProblem(p => p.Scope("s").OnRecord("smp_case").Allow(rule).RequiresAlso(Privilege.Write)), StringComparison.Ordinal);
@@ -869,6 +869,11 @@ public sealed class RegistrationTests
 
         Assert.Contains("includeContactIds: true", Problem(scope => scope.Details<Approval>()), StringComparison.Ordinal);
         Assert.Contains("includeContactIds: true", Problem(scope => scope.TrackPresence(announceChanges: true).Details<Approval>()), StringComparison.Ordinal);
+        Assert.Equal(TimeSpan.Zero, Valid(scope => scope.MaxDecisionAge(TimeSpan.Zero)).MaxDecisionAge);
+        Assert.Equal(TimeSpan.FromHours(1), Valid(scope => scope.RecheckEvery(TimeSpan.FromHours(1))).RecheckEvery);
+        Assert.Contains("MaxDecisionAge", Problem(scope => scope.MaxDecisionAge(TimeSpan.FromSeconds(-1))), StringComparison.Ordinal);
+        Assert.Contains("RecheckEvery", Problem(scope => scope.RecheckEvery(TimeSpan.Zero)), StringComparison.Ordinal);
+        Assert.Contains("RecheckEvery", Problem(scope => scope.RecheckEvery(TimeSpan.FromHours(2))), StringComparison.Ordinal);
         Assert.Contains("LeaveAfter needs", Problem(scope => scope.TrackPresence().LeaveAfter(TimeSpan.FromSeconds(3))), StringComparison.Ordinal);
         Assert.Contains("1 to 30 seconds", Problem(scope => scope.TrackPresence(announceChanges: true).LeaveAfter(TimeSpan.FromSeconds(31))), StringComparison.Ordinal);
         Assert.Contains("Details is called twice", Problem(scope => scope.TrackPresence(includeContactIds: true).Details<Approval>().Details<CaseInput>()), StringComparison.Ordinal);

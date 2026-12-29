@@ -832,6 +832,26 @@ public sealed class ScopeBuilder
     }
 
     /// <summary>
+    /// Maximum age of facts for a scope check. Zero always asks. Open streams default to the host age capped at 30 seconds.
+    /// A handler uses the shorter of its own age and this setting.
+    /// </summary>
+    public ScopeBuilder MaxDecisionAge(TimeSpan time)
+    {
+        _draft.Once(nameof(MaxDecisionAge)).MaxDecisionAge = time;
+        return this;
+    }
+
+    /// <summary>
+    /// Check this scope again on an open stream every second to one hour. A longer interval delays revocation.
+    /// Contact and job checks keep their own schedules.
+    /// </summary>
+    public ScopeBuilder RecheckEvery(TimeSpan time)
+    {
+        _draft.Once(nameof(RecheckEvery)).RecheckEvery = time;
+        return this;
+    }
+
+    /// <summary>
     /// Count distinct contacts following keys of this scope on each site. Only opt in on scopes intended to indicate presence.
     /// </summary>
     /// <param name="includeContactIds">Allows server handlers to read the viewer IDs as well.</param>

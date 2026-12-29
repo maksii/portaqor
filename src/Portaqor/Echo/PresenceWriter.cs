@@ -198,8 +198,8 @@ internal sealed partial class LiveStreams
     private Lease LeaseOf(LiveStream stream, bool isRemoved, ScopeDefinition scope)
     {
         var isOpen = !isRemoved && !stream.HasEnded;
-        if (!scope.AnnouncesPresence) return isOpen ? new(Math.Min(stream.EndsAt, stream.CheckedAt + Ticks(MostAge)), IsOpen: true) : default;
-        if (isOpen) return new(Math.Min(stream.EndsAt + Ticks(AtLeast(Renewing)), stream.CheckedAt + Ticks(scope.Details is null ? MostAge + Answering : MostAge)), IsOpen: true);
+        if (!scope.AnnouncesPresence) return isOpen ? new(Math.Min(stream.EndsAt, Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(MostAge))), IsOpen: true) : default;
+        if (isOpen) return new(Math.Min(stream.EndsAt + Ticks(AtLeast(Renewing)), Math.Min(stream.ScopeDeadline, stream.CheckedAt + Ticks(scope.Details is null ? MostAge + Answering : MostAge))), IsOpen: true);
         var wait = stream.EndedBy == Frame.EndOfTime ? AtLeast(Renewing) : stream.EndedBy == Frame.EndForRestart || stream.EndedBy == Frame.EndOfPermission ? AtLeast(Moving) : scope.LeaveAfter;
         return new(time.GetTimestamp() + Ticks(wait), IsOpen: false);
 

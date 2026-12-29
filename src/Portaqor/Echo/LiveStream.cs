@@ -68,6 +68,9 @@ internal sealed class LiveStream
     /// <summary>Start of the check that supplied this stream's grants. A new tab has its own until the first shared refresh.</summary>
     public long CheckedAt { get; set; }
 
+    /// <summary>The earliest deadline of a scope with its own interval, independent of the last contact check.</summary>
+    public long ScopeDeadline { get; set; } = long.MaxValue;
+
     /// <summary>By the clock of <see cref="TimeProvider.GetTimestamp"/>.</summary>
     public long EndsAt { get; set; }
 
