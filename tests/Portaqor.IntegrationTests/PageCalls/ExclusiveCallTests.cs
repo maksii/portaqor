@@ -145,11 +145,15 @@ public sealed class ExclusiveCallTests(PostgresFixture postgres)
         for (var round = 0; round < 3; round++)
         {
             var input = new Input($"A{round}", $"round {round}");
-            var calls = Enumerable.Range(0, 12).Select(number => (number % 3) switch
+            var calls = Enumerable.Range(0, 12).Select(number =>
             {
-                0 => world.RunAsync(Ada, "save", input, on: number % 2 == 0 ? world.First : world.Second),
-                1 => world.StartJobAsync(Ben, "finish", input, on: number % 2 == 0 ? world.First : world.Second),
-                _ => world.StartJobAsync(Ada, "send", input, on: number % 2 == 0 ? world.First : world.Second),
+                var host = number % 2 == 0 ? world.First : world.Second;
+                return (number % 3) switch
+                {
+                    0 => world.RunAsync(Ada, "save", input, on: host),
+                    1 => world.StartJobAsync(Ben, "finish", input, on: host),
+                    _ => world.StartJobAsync(Ada, "send", input, on: host),
+                };
             }).ToArray();
             // A winning job returns 202 while its handler still owns the lock. Count the refusals themselves so that the last
             // request cannot arrive after we let the winner finish.
