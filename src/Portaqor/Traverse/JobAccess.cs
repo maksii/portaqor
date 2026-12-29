@@ -200,7 +200,8 @@ internal sealed partial class JobAccess(
     /// <summary>One question about one or several jobs. The same part of it is asked once.</summary>
     private sealed class Question(JobAccess owner, CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
     {
-        private readonly ConcurrentDictionary<(string Label, SiteRuntime Site, Guid? Record, bool IsOwner, TimeSpan MaxAge), Lazy<Task<bool>>> _answers = new();
+        private ConcurrentDictionary<(string Label, SiteRuntime Site, Guid? Record, bool IsOwner, TimeSpan MaxAge), Lazy<Task<bool>>>? _answers;
+        private ConcurrentDictionary<Guid, Lazy<Task<byte[]?>>>? _inputs;
 
         public async Task<ScopeAnswer> AnswerAsync(StoredJob job, SiteRuntime site, JobDefinition definition)
         {
@@ -271,7 +272,9 @@ internal sealed partial class JobAccess(
                 // Who asks does not know the job yet. It can want a fresher answer than its caller, as it does while it runs.
                 MaxAge = definition.MaxDecisionAge < maxAge ? definition.MaxDecisionAge : maxAge,
             };
-            return input is not null ? AskAsync() : _answers.GetOrAdd((rules.Label, site, request.RecordId, isOwner, request.MaxAge), _ => new(AskAsync)).Value;
+            if (input is not null) return AskAsync();
+            var answers = LazyInitializer.EnsureInitialized(ref _answers);
+            return answers.GetOrAdd((rules.Label, site, request.RecordId, isOwner, request.MaxAge), _ => new(AskAsync)).Value;
 
             async Task<bool> AskAsync() => (await owner._access.DecideAsync(request, cancellationToken)).AllowsJob();
         }
@@ -281,10 +284,11 @@ internal sealed partial class JobAccess(
         {
             // Another instance, which is newer, can read it.
             if (job.Version > definition.Version) throw new PortaqorException(ErrorCode.Unavailable, $"Job {job.Id} has the newer version {job.Version}.");
-            List<byte[]?> stored;
-            using (call.Timings.Measure(CallPart.Database))
-                stored = await owner._database.QueryAsync("SELECT input FROM portaqor.job WHERE id = $1", [DbValue.Of(job.Id)], reader => reader.Get<byte[]>(0), cancellationToken);
-            if (stored is not [{ } json]) return null;
+            // Owner, watch and cancel can each need the same stored input. Share only this question's
+            // database read. Every evaluator still receives a fresh object and makes its own decision.
+            var inputs = LazyInitializer.EnsureInitialized(ref _inputs);
+            var stored = inputs.GetOrAdd(job.Id, id => new(() => LoadInputAsync(id)));
+            if (await stored.Value is not { } json) return null;
             try
             {
                 return definition.ReadStored(job.Version, json, call.Services);
@@ -294,6 +298,13 @@ internal sealed partial class JobAccess(
                 LogUndecided(owner._logger, exception, job.Id);
                 return null;
             }
+        }
+
+        private async Task<byte[]?> LoadInputAsync(Guid id)
+        {
+            using var measured = call.Timings.Measure(CallPart.Database);
+            var rows = await owner._database.QueryAsync("SELECT input FROM portaqor.job WHERE id = $1", [DbValue.Of(id)], reader => reader.Get<byte[]>(0), cancellationToken);
+            return rows is [var input] ? input : null;
         }
 
         /// <summary>What the rule says when only its owner part is true.</summary>
