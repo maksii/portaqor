@@ -173,17 +173,24 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         using (var reader = command.ExecuteReader())
             while (reader.Read()) tables.Add(reader.GetString(0));
 
+        if (tables.Count == 0) return;
+        // One round trip for every table together. Keep the results separate for the column names in the error.
+        using var batch = new NpgsqlBatch(connection);
+        foreach (var table in tables) batch.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT to_jsonb(t) FROM {table} t"));
+        using var rows = batch.ExecuteReader();
         var found = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var table in tables)
+        var index = 0;
+        do
         {
-            using var command = new NpgsqlCommand($"SELECT to_jsonb(t)::text FROM {table} t", connection);
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
+            var table = tables[index++];
+            while (rows.Read())
             {
-                foreach (var column in JsonElement.Parse(reader.GetString(0)).EnumerateObject())
+                using var row = JsonDocument.Parse(rows.GetFieldValue<byte[]>(0));
+                foreach (var column in row.RootElement.EnumerateObject())
                     if (Holds(column.Value, text)) found.Add($"{table}.{column.Name}");
             }
         }
+        while (rows.NextResult());
 
         if (found.Count > 0) throw new PortaqorTestException($"'{text}' is stored in {string.Join(", ", found)}.");
     }
@@ -236,8 +243,6 @@ public sealed class PortaqorTestHost : IAsyncDisposable
     private static WebApplication Build(TestEnvironment shared, TestLogs logs)
     {
         var (options, dataverse, portal) = (shared.Options, shared.Dataverse, shared.Portal);
-        var key = Path.Combine(shared.Folder, "portal.pem");
-        File.WriteAllText(key, portal.Key.CertificatePem());
         const string Prefix = $"Portaqor:Sites:{SiteName}";
         var settings = new Dictionary<string, string?>
         {
@@ -251,7 +256,7 @@ public sealed class PortaqorTestHost : IAsyncDisposable
             [$"{Prefix}:Issuer"] = portal.Issuer,
             [$"{Prefix}:Origin"] = portal.Url.GetLeftPart(UriPartial.Authority),
             [$"{Prefix}:ClientId"] = portal.ClientId,
-            [$"{Prefix}:PublicKeys:0"] = key,
+            [$"{Prefix}:PublicKeys:0"] = shared.CertificatePath(),
         };
         foreach (var (name, value) in options.Settings) settings[name] = value;
 
@@ -285,13 +290,25 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         foreach (var name in used.Except(site.Roles().Keys, StringComparer.Ordinal).ToList()) site.Role(name);
     }
 
-    private static bool Holds(JsonElement value, string text) => value.ValueKind switch
+    private static bool Holds(JsonElement value, string text)
     {
-        JsonValueKind.Object => value.EnumerateObject().Any(member => Contains(member.Name, text) || Holds(member.Value, text)),
-        JsonValueKind.Array => value.EnumerateArray().Any(item => Holds(item, text)),
-        JsonValueKind.String => Contains(value.GetString()!, text) || (Bytes(value.GetString()!) is { } bytes && Contains(bytes, text)),
-        _ => Contains(value.GetRawText(), text),
-    };
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var member in value.EnumerateObject())
+                    if (Contains(member.Name, text) || Holds(member.Value, text)) return true;
+                return false;
+            case JsonValueKind.Array:
+                foreach (var item in value.EnumerateArray())
+                    if (Holds(item, text)) return true;
+                return false;
+            case JsonValueKind.String:
+                var stored = value.GetString()!;
+                return Contains(stored, text) || (Bytes(stored) is { } bytes && Contains(bytes, text));
+            default:
+                return Contains(value.GetRawText(), text);
+        }
+    }
 
     private static bool Contains(string stored, string text) => stored.Contains(text, StringComparison.OrdinalIgnoreCase);
 

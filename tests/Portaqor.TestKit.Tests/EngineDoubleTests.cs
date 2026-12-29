@@ -21,6 +21,28 @@ public sealed class EngineDoubleTests
         }, options);
 
     [Fact]
+    public async Task One_at_a_time_reuses_only_active_jobs_and_preserves_start_order()
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Job<Note, None>("send").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().OneAtATime(note => note.Text)
+                .Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Operation<Note, Guid>("start").WithoutRecord("test").Allow(Rule.SignedIn())
+                .Handle((context, note, token) => context.Jobs.StartAsync("send", note, token));
+        });
+        var first = engine.StartJob("send", new Note("first"));
+        var second = engine.StartJob("send", new Note("second"));
+        var snapshot = engine.Jobs;
+        Assert.Same(first, engine.StartJob("send", new Note("first")));
+        Assert.Equal(second.Id, await engine.CallAsync<Guid>("start", new Note("second"), cancellationToken: Cancel));
+        Assert.Equal(JobState.Succeeded, await first.RunAsync(Cancel));
+        var third = engine.StartJob("send", new Note("first"));
+        Assert.NotSame(first, third);
+        Assert.Equal([first, second], snapshot);
+        Assert.Equal([first, second, third], engine.Jobs);
+    }
+
+    [Fact]
     public async Task Progress_keeps_the_data_that_was_reported()
     {
         await using var engine = new EngineDouble(p => p.Job<None, None>("report").WithoutRecord("test").Allow(Rule.SignedIn())

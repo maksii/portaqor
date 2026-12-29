@@ -5,13 +5,20 @@ namespace Portaqor.Testing;
 /// <summary>One request that reached the server, or one part of a batch.</summary>
 public sealed class DataverseRequest
 {
-    private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    // Most tests only inspect the log after the response. Allocate a promise only for a waiter.
+    private static readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource? _finished;
 
-    internal DataverseRequest(string method, string address, IReadOnlyDictionary<string, string> headers, string body)
+    static DataverseRequest() => Done.SetResult();
+
+    /// <summary>Takes ownership of the case-insensitive headers from the server or batch reader.</summary>
+    internal DataverseRequest(string method, string address, Dictionary<string, string> headers, string body)
     {
         Method = method;
         Address = address;
-        Headers = headers.Where(h => !h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        if (!headers.Comparer.Equals(StringComparer.OrdinalIgnoreCase)) headers = new(headers, StringComparer.OrdinalIgnoreCase);
+        headers.Remove("Authorization");
+        Headers = headers;
         Body = body;
     }
 
@@ -55,10 +62,23 @@ public sealed class DataverseRequest
     public IReadOnlyList<DataverseRequest> Parts => PartList;
 
     /// <summary>Completes when the server is done with the request, in any way.</summary>
-    public Task Finished => _finished.Task;
+    public Task Finished
+    {
+        get
+        {
+            if (Volatile.Read(ref _finished) is { } current) return current.Task;
+            var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return (Interlocked.CompareExchange(ref _finished, waiting, null) ?? waiting).Task;
+        }
+    }
 
-    internal List<DataverseRequest> PartList { get; } = [];
-    internal void Finish() => _finished.TrySetResult();
+    internal DataverseRequest[] PartList { get; set; } = [];
+
+    internal void Finish()
+    {
+        foreach (var part in PartList) part.Finish();
+        Interlocked.CompareExchange(ref _finished, Done, null)?.TrySetResult();
+    }
 
     /// <inheritdoc />
     public override string ToString() => $"{Number}. {Method} {DecodedAddress} by {Caller} as {ActingUser}: {Status}";
@@ -90,13 +110,32 @@ public sealed class RequestLog
     }
 
     /// <summary>All operations: direct requests, and the parts of a batch instead of the batch.</summary>
-    public IReadOnlyList<DataverseRequest> Operations => [.. All.SelectMany(r => r.Table == "$batch" ? r.Parts : [r])];
+    public IReadOnlyList<DataverseRequest> Operations => SelectOperations(null);
 
     /// <summary>Operations on one table.</summary>
-    public IReadOnlyList<DataverseRequest> For(string table) => [.. Operations.Where(r => r.Table == table)];
+    public IReadOnlyList<DataverseRequest> For(string table) => SelectOperations(request => request.Table == table);
 
     /// <summary>Operations that change something.</summary>
-    public IReadOnlyList<DataverseRequest> Writes => [.. Operations.Where(r => r.Method != "GET")];
+    public IReadOnlyList<DataverseRequest> Writes => SelectOperations(request => request.Method != "GET");
+
+    private List<DataverseRequest> SelectOperations(Func<DataverseRequest, bool>? include)
+    {
+        lock (_gate)
+        {
+            var result = new List<DataverseRequest>(include is null ? _requests.Count : 0);
+            foreach (var request in _requests)
+            {
+                if (request.Table == "$batch")
+                {
+                    foreach (var part in request.PartList)
+                        if (include is null || include(part)) result.Add(part);
+                }
+                else if (include is null || include(request)) result.Add(request);
+            }
+
+            return result;
+        }
+    }
 
     /// <summary>Returns the log and forgets it in one step, so that a long run does not keep every request.</summary>
     public IReadOnlyList<DataverseRequest> Take()

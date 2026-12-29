@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Xunit;
@@ -179,6 +180,21 @@ public sealed class PortaqorTestHostTests
     }
 
     [Fact]
+    public async Task Each_instance_keeps_the_certificate_it_started_with()
+    {
+        static string PathOf(PortaqorTestHost host) => host.Services.GetRequiredService<IConfiguration>()["Portaqor:Sites:customers:PublicKeys:0"]!;
+
+        await using var first = await PortaqorTestHost.StartAsync(p => p.Add<OrderModule>(), Orders, Cancel);
+        var original = await File.ReadAllTextAsync(PathOf(first), Cancel);
+        await using var second = await first.StartAnotherAsync(Cancel);
+        Assert.Equal(original, await File.ReadAllTextAsync(PathOf(second), Cancel));
+        first.Portal.Rotate();
+        await using var third = await first.StartAnotherAsync(Cancel);
+        Assert.NotEqual(original, await File.ReadAllTextAsync(PathOf(third), Cancel));
+        Assert.Equal(original, await File.ReadAllTextAsync(PathOf(first), Cancel));
+    }
+
+    [Fact]
     public async Task Stored_text_is_found_in_every_kind_of_column()
     {
         await using var env = await PortaqorTestHost.StartAsync(p => p.Add<OrderModule>(), Orders, Cancel);
@@ -188,13 +204,15 @@ public sealed class PortaqorTestHostTests
             // The product has no reason to store it, so the test does.
             await using var command = database.CreateCommand("""
                 CREATE TABLE portaqor.sample (as_text text, as_json jsonb, as_bytes bytea);
-                INSERT INTO portaqor.sample VALUES ('to zoë "z" <quill>!', '{"a":[{"b":"Zoë \"Z\" <Quill>"}]}', convert_to('Zoë "Z" <Quill>', 'UTF8'))
+                INSERT INTO portaqor.sample VALUES ('to zoë "z" <quill>!', '{"a":[{"b":"Zoë \"Z\" <Quill>"}]}', convert_to('Zoë "Z" <Quill>', 'UTF8'));
+                CREATE TABLE portaqor."extra;table" AS
+                    SELECT jsonb_build_object('Zoë "Z" <Quill>', 1) AS nested, repeat('x', 50000) || 'Zoë "Z" <Quill>' AS large
                 """);
             await command.ExecuteNonQueryAsync(Cancel);
         }
 
         var error = Assert.Throws<PortaqorTestException>(() => env.AssertNotStored("Zoë \"Z\" <Quill>"));
-        Assert.EndsWith("is stored in portaqor.sample.as_bytes, portaqor.sample.as_json, portaqor.sample.as_text.", error.Message, StringComparison.Ordinal);
+        Assert.EndsWith("is stored in portaqor.\"extra;table\".large, portaqor.\"extra;table\".nested, portaqor.sample.as_bytes, portaqor.sample.as_json, portaqor.sample.as_text.", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

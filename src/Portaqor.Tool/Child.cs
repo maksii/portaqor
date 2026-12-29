@@ -61,8 +61,8 @@ internal sealed class Child : IAsyncDisposable
 
     private async Task<int> WaitAsync()
     {
-        // Not until its output ends: something it has started may still hold that.
-        while (!_process.HasExited) await Task.Delay(20);
+        // Output goes straight to the terminal, so only process exit needs watching.
+        await _process.WaitForExitAsync();
         return _process.ExitCode;
     }
 }

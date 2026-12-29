@@ -101,7 +101,7 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
         else job.Cancel();
     }
 
-    private JobDouble Find(Guid id) => engine.Jobs.FirstOrDefault(job => job.Id == id) ?? throw new PortaqorException(ErrorCode.Denied, $"Job {id}: it does not exist.");
+    private JobDouble Find(Guid id) => engine.FindJob(id) ?? throw new PortaqorException(ErrorCode.Denied, $"Job {id}: it does not exist.");
 
     private async Task<Guid> StartAsync(string name, object input, IncomingFile? file, CancellationToken cancellationToken)
     {
@@ -123,7 +123,7 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
                 if (work is not null && _single.TryGetValue(key, out var started) && started.Work == work) return started.Job.Id;
             }
 
-            if (engine.Jobs.FirstOrDefault(other => other.SingleKey == key && !other.HasEnded) is { } existing) return existing.Id;
+            if (engine.ActiveJob(key) is { } existing) return existing.Id;
         }
 
         var isRefused = definition.Exclusive?.WhenBusy is WhenBusy.Refuse;
