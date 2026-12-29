@@ -174,6 +174,18 @@ public sealed class MigratorTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_btree_on_the_same_fields_cannot_replace_the_conversation_invitation_index()
+    {
+        using var test = await CreateAsync();
+        await test.ExecuteAsync("CREATE INDEX test_conversations ON portaqor.conversation (audience)");
+        var next = WithNext("-- portaqor: no transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS test_conversations ON portaqor.conversation USING gin(audience)");
+
+        var failure = await Assert.ThrowsAsync<PortaqorException>(() => RunAsync(test, next));
+        Assert.Contains("test_conversations", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(Migration.Newest, await test.ScalarAsync("SELECT max(version) FROM portaqor.schema_version"));
+    }
+
+    [Fact]
     public async Task An_upgrade_does_not_remove_an_unrelated_index_being_built()
     {
         using var test = await CreateAsync();

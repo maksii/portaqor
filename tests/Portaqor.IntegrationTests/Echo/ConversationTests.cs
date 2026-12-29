@@ -20,6 +20,136 @@ public sealed class ConversationTests(PostgresFixture postgres)
     });
 
     [Fact]
+    public async Task Private_first_access_minimum_counts_joined_visits_and_all_recipients_can_be_required()
+    {
+        var policy = new ConversationOptions
+        {
+            History = ConversationHistory.SinceJoin, Invitation = ConversationInvitation.OnFirstAccess,
+            MinParticipants = 2, RequireAllRecipients = true, ShowTime = false,
+        };
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+            p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
+                .Conversations<Comment>(5, TimeSpan.FromMinutes(1), _ => policy)
+                .LeaveAfter(TimeSpan.Zero));
+        var (ada, ben, cam) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await using var a = await world.OpenAsync(ada, Order);
+        await using var b = await world.OpenAsync(ben, Order);
+        var c = await world.OpenAsync(cam, Order);
+        await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"), c.UntilAsync("ready"));
+        using var first = world.Client(ada);
+        using var other = world.Client(ben);
+        using var late = world.Client(cam);
+        var left = (await RequestAsync(first)).GetProperty("me").GetGuid();
+        var right = (await RequestAsync(other)).GetProperty("me").GetGuid();
+        var last = (await RequestAsync(late)).GetProperty("me").GetGuid();
+        Guid[] to = [left, right, last];
+        var id = (await RequestAsync(first, "open", to)).GetProperty("id").GetGuid();
+        Task<JsonElement> SendAsync(int expected = 200) =>
+            RequestAsync(first, "send", to, id, Guid.NewGuid(), new { text = "message" }, expected: expected);
+        Assert.Equal("too_few_participants", (await SendAsync(409)).GetProperty("reason").GetString());
+        await RequestAsync(other, viewers: to);
+        var sent = await SendAsync();
+        Assert.False(sent.GetProperty("entries")[0].TryGetProperty("at", out _));
+        await c.DisposeAsync();
+        await Eventually.PassesAsync(async () => Assert.Equal(2, (await RequestAsync(first)).GetProperty("viewers").GetArrayLength()));
+        Assert.Equal("viewer_left", (await SendAsync(409)).GetProperty("reason").GetString());
+        policy = policy with { RequireAllRecipients = false };
+        Assert.Equal(2, (await SendAsync()).GetProperty("entries").GetArrayLength());
+        Assert.Equal(2, (await RequestAsync(other, viewers: to)).GetProperty("unread").GetInt32());
+    }
+
+    [Fact]
+    public async Task Private_send_needs_another_recipient_after_the_leave_delay()
+    {
+        await using var world = await StartAsync();
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        await using var a = await world.OpenAsync(ada, Order);
+        var b = await world.OpenAsync(ben, Order);
+        await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"));
+        using var first = world.Client(ada);
+        using var other = world.Client(ben);
+        Guid[] to = [(await RequestAsync(other)).GetProperty("me").GetGuid()];
+        var id = (await RequestAsync(first, "open", to)).GetProperty("id").GetGuid();
+        await b.DisposeAsync();
+        await Eventually.PassesAsync(async () => Assert.Single((await RequestAsync(first)).GetProperty("viewers").EnumerateArray()));
+        var refusal = await RequestAsync(first, "send", to, id, Guid.NewGuid(), new { text = "lost" }, expected: 409);
+        Assert.Equal("viewer_left", refusal.GetProperty("reason").GetString());
+        Assert.Empty((await RequestAsync(first, viewers: to)).GetProperty("entries").EnumerateArray());
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_send"));
+    }
+
+    [Fact]
+    public async Task A_send_appends_one_server_timed_entry_and_plain_reads_do_not_wait_for_a_writer()
+    {
+        await using var world = await StartAsync();
+        var ada = Guid.NewGuid();
+        await using var a = await world.OpenAsync(ada, Order);
+        await a.UntilAsync("ready");
+        using var client = world.Client(ada);
+        var id = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+        var start = (DateTime)(await world.ScalarAsync("SELECT clock_timestamp()"))!;
+        Task<JsonElement> SendAsync() => RequestAsync(client, "send", id: id, request: Guid.NewGuid(), data: new { text = new string('s', 3800) });
+        var snapshot = await SendAsync();
+        var at = snapshot.GetProperty("entries")[0].GetProperty("at").GetDateTimeOffset().UtcDateTime;
+        var end = (DateTime)(await world.ScalarAsync("SELECT clock_timestamp()"))!;
+        Assert.InRange(at, start, end);
+        Assert.Equal(at, await world.ScalarAsync("SELECT at FROM portaqor.conversation_entry"));
+        const string Original = "SELECT ctid::text FROM portaqor.conversation_entry WHERE sequence = 1";
+        var first = await world.ScalarAsync(Original);
+        await SendAsync();
+        await RequestAsync(client, "mark", id: id, through: 2);
+        Assert.Equal(first, await world.ScalarAsync(Original));
+        Assert.True((bool)(await world.ScalarAsync("SELECT octet_length(content) < 1024 FROM portaqor.conversation"))!);
+        Assert.True((bool)(await world.ScalarAsync("SELECT relpersistence = 'u' FROM pg_class WHERE oid = 'portaqor.conversation_entry'::regclass"))!);
+        await using (var connection = new Npgsql.NpgsqlConnection(world.Database))
+        {
+            await connection.OpenAsync(Token);
+            await using var transaction = await connection.BeginTransactionAsync(Token);
+            await using var command = new Npgsql.NpgsqlCommand("SELECT id FROM portaqor.conversation FOR UPDATE", connection);
+            Assert.Equal(id, await command.ExecuteScalarAsync(Token));
+            var reads = await Task.WhenAll(RequestAsync(client), RequestAsync(client)).WaitAsync(TimeSpan.FromSeconds(5), Token);
+            foreach (var read in reads)
+                Assert.Equal(at, read.GetProperty("entries")[0].GetProperty("at").GetDateTimeOffset().UtcDateTime);
+        }
+
+        await SendAsync();
+        Assert.Null(await world.ScalarAsync(Original));
+        Assert.Equal(2L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_entry"));
+        await RequestAsync(client, "end", id: id);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation_entry"));
+    }
+
+    [Fact]
+    public async Task A_new_viewer_cannot_revive_a_room_below_its_minimum()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+            p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
+                .Conversations<Comment>(5, TimeSpan.FromMinutes(1), new ConversationOptions { MinParticipants = 2 })
+                .LeaveAfter(TimeSpan.Zero));
+        var (ada, ben, cam) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await using var a = await world.OpenAsync(ada, Order);
+        var b = await world.OpenAsync(ben, Order);
+        await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"));
+        using var first = world.Client(ada);
+        var id = (await RequestAsync(first, "open")).GetProperty("id").GetGuid();
+        var snapshot = await RequestAsync(first, "send", id: id, request: Guid.NewGuid(), data: new { text = "private" });
+        await b.DisposeAsync();
+        await Eventually.PassesAsync(async () => Assert.Single((await RequestAsync(first)).GetProperty("viewers").EnumerateArray()));
+        await using var c = await world.OpenAsync(cam, Order, on: await world.AddInstanceAsync());
+        await c.UntilAsync("ready");
+        using var late = world.Client(cam);
+        var read = await RequestAsync(late);
+        Assert.Empty(read.GetProperty("entries").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, read.GetProperty("id").ValueKind);
+        var stale = await RequestAsync(first, revision: snapshot.GetProperty("revision").GetGuid(), seenAs: snapshot.GetProperty("me").GetGuid());
+        Assert.Empty(stale.GetProperty("entries").EnumerateArray());
+        await RequestAsync(first, "send", id: id, request: Guid.NewGuid(), data: new { text = "stale" }, expected: 409);
+        await Eventually.PassesAsync(async () => Assert.Equal(0L, await CountAsync(world)));
+        var next = (await RequestAsync(late, "open")).GetProperty("id").GetGuid();
+        Assert.NotEqual(id, next);
+    }
+
+    [Fact]
     public async Task Private_history_can_start_at_first_access_without_a_leak_through_an_invitation_or_a_conditional_read()
     {
         var policy = new ConversationOptions

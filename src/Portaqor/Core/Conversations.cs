@@ -73,6 +73,15 @@ public sealed record ConversationOptions
     /// <summary>Keep per-visit read marks and return unread counts. When off, unread stays zero and marking is refused.</summary>
     public bool TrackUnread { get; init; } = true;
 
+    /// <summary>End a conversation after the number of participants present falls below this value. Defaults to one.</summary>
+    public int MinParticipants { get; init; } = 1;
+
+    /// <summary>Require every private recipient to be present for a send. By default one other recipient suffices.</summary>
+    public bool RequireAllRecipients { get; init; }
+
+    /// <summary>Show the database time of each retained entry. Defaults to true.</summary>
+    public bool ShowTime { get; init; } = true;
+
     /// <summary>Maximum UTF-8 bytes per validated message, 1 to 4096.</summary>
     public int MaxMessageBytes { get; init; } = 4096;
 
@@ -93,6 +102,8 @@ public sealed record ConversationOptions
         !Enum.IsDefined(Invitation) || (Invitation == ConversationInvitation.OnFirstAccess && History != ConversationHistory.SinceJoin)
             ? "Choose AtSelection or combine OnFirstAccess with SinceJoin." :
         !Enum.IsDefined(History) || !Enum.IsDefined(Audience) || !Enum.IsDefined(End) ? "Choose a known history, audience and end policy." :
+        MinParticipants < 1 || MinParticipants > MaxViewers || (Audience == ConversationAudience.PrivateOnly && MinParticipants > MaxPrivateParticipants)
+            ? "Choose MinParticipants between one and the number of possible viewers." :
         MaxMessageBytes is < 1 or > 4096 ? "MaxMessageBytes must be 1 to 4096." :
         MaxViewers is < 1 or > 1000 ? "MaxViewers must be 1 to 1000." :
         MaxPrivateParticipants is < 2 or > 20 ? "MaxPrivateParticipants must be 2 to 20." :

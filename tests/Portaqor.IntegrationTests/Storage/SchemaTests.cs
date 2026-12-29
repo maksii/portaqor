@@ -15,6 +15,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
     [InlineData("shared_state", "environment", "site", "owner")]
     [InlineData("ephemeral_state", "environment", "site", "owner")]
     [InlineData("conversation", "environment", "site", "scope", "scope_key", "id", "contact_id", "participants", "contacts", "audience", "content", "expires_at")]
+    [InlineData("conversation_entry", "environment", "site", "id", "sequence", "contact_id", "viewer_id", "at", "data")]
     [InlineData("conversation_send", "environment", "site", "id", "contact_id", "request")]
     [InlineData("live_presence", "viewer_id", "environment", "site", "contact_id", "instance_id", "scope", "scope_key", "since", "expires_at")]
     [InlineData("live_presence_detail", "environment", "site", "contact_id", "page_id", "scope", "scope_key", "details", "set_at", "expires_at")]

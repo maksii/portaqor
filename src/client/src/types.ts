@@ -353,6 +353,8 @@ export interface ConversationOptions {
 export interface ConversationEntry<T> {
   /** Increasing for this visit. A host that hides earlier history starts this visit at 1. */
   readonly sequence: number;
+  /** Server time as an ISO 8601 string. Absent on older hosts or when the host hides entry times. */
+  readonly at?: string;
   /** Opaque viewer reference for this key and visit. */
   readonly from: string;
   readonly data: T;
