@@ -44,7 +44,8 @@ public sealed class DevRunTests(ITestOutputHelper output)
         await using var simulator = await PortaqorTestHost.StartAsync(_ => { }, null, Cancel);
         var port = FreePort.Next();
         var log = new StringBuilder();
-        using var program = Start(simulator, port, end == "command", log, end == "container" ? ["--postgres", "postgres:18-alpine"] : []);
+        var fresh = end == "command" ? Directory.CreateTempSubdirectory("portaqor-fresh-") : null;
+        using var program = Start(simulator, port, fresh, log, end == "container" ? ["--postgres", "postgres:18-alpine"] : []);
         try
         {
             using var http = new HttpClient();
@@ -92,6 +93,7 @@ public sealed class DevRunTests(ITestOutputHelper output)
             program.StandardInput.Close();
             await program.WaitForExitAsync(CancellationToken.None);
             File.Delete(Marker(port));
+            fresh?.Delete(recursive: true);
         }
     }
 
@@ -100,7 +102,7 @@ public sealed class DevRunTests(ITestOutputHelper output)
     {
         await using var simulator = await PortaqorTestHost.StartAsync(_ => { }, null, Cancel);
         var log = new StringBuilder();
-        using var program = Start(simulator, FreePort.Next(), false, log, "--set", "Portaqor:Site:PermissionModel=None");
+        using var program = Start(simulator, FreePort.Next(), null, log, "--set", "Portaqor:Site:PermissionModel=None");
         await program.WaitForExitAsync(Cancel).WaitAsync(TimeSpan.FromMinutes(2), Cancel);
         Assert.Equal(2, program.ExitCode);
         Assert.Contains("The command 'upgrade' of the application ended with", log.ToString(), StringComparison.Ordinal);
@@ -111,7 +113,7 @@ public sealed class DevRunTests(ITestOutputHelper output)
     {
         await using var simulator = await PortaqorTestHost.StartAsync(_ => { }, null, Cancel);
         var log = new StringBuilder();
-        using var program = Start(simulator, FreePort.Next(), false, log, "--set", "Dev:Start=exit");
+        using var program = Start(simulator, FreePort.Next(), null, log, "--set", "Dev:Start=exit");
         await program.WaitForExitAsync(Cancel).WaitAsync(TimeSpan.FromMinutes(2), Cancel);
         Assert.Equal(7, program.ExitCode);
         Assert.DoesNotContain("Ready: ", log.ToString(), StringComparison.Ordinal);
@@ -166,7 +168,7 @@ public sealed class DevRunTests(ITestOutputHelper output)
     public void A_wrong_command_says_what_is_missing(string message, params string[] args) =>
         Assert.Contains(message, Assert.Throws<DevException>(() => DevOptions.Parse([.. args, "--project", Project], _ => null)).Message, StringComparison.Ordinal);
 
-    private static Process Start(PortaqorTestHost simulator, int port, bool withCommand, StringBuilder log, params string[] more)
+    private static Process Start(PortaqorTestHost simulator, int port, DirectoryInfo? fresh, StringBuilder log, params string[] more)
     {
         Guid Identity(string name) => simulator.Dataverse.Applications.Single(application => application.Name == name).ClientId;
         var folder = new DirectoryInfo(AppContext.BaseDirectory);
@@ -177,8 +179,9 @@ public sealed class DevRunTests(ITestOutputHelper output)
             "--set", $"Portaqor:Site:WebsiteId={simulator.Site.WebsiteId}", "--set", $"Portaqor:Site:ClientId={simulator.Portal.ClientId}",
             "--set", $"Dev:Pages={Identity("pages")}", "--set", $"Dev:Jobs={Identity("jobs")}", .. more,
             // Stands for a simulator that the program starts.
-            .. withCommand ? ["--", "dotnet", command, "wait-for", Marker(port)] : Array.Empty<string>(),
+            .. fresh is not null ? ["--", "dotnet", command, "wait-for", Marker(port)] : Array.Empty<string>(),
         ]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        if (fresh is not null) start.Environment["DevHostOutput"] = fresh.FullName;
         // Only the simulated Dataverse can supply an identity for this host.
         start.Environment.Remove("IDENTITY_ENDPOINT");
         start.Environment.Remove("AZURE_POD_IDENTITY_AUTHORITY_HOST");

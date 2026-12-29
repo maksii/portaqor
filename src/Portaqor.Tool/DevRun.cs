@@ -119,7 +119,8 @@ internal static class DevRun
     /// <summary>Builds the project once and returns its program. <c>dotnet run</c> would stand between this program and the application.</summary>
     private static async Task<string> BuildAsync(DevOptions options, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo("dotnet", ["build", options.Project, "-c", options.Configuration, "--nologo", "-v", "q", "-getProperty:TargetPath", "-getProperty:OutputType"])
+        // Without an explicit target, -getProperty only evaluates the project. Its output can be missing or stale.
+        var start = new ProcessStartInfo("dotnet", ["build", options.Project, "-c", options.Configuration, "--nologo", "-v", "q", "-target:Build", "-getProperty:TargetPath", "-getProperty:OutputType"])
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, WorkingDirectory = Path.GetDirectoryName(options.Project)!,
         };
