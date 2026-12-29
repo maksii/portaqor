@@ -23,7 +23,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         {
             foreach (var id in many) site.Dataverse.Add("contact", id, new { fullname = $"Marked {id:N}", emailaddress1 = $"{id:N}@marked.example" });
         });
-        await WaitForCardsAsync(product);
+        await Product.WaitForChangeListenerAsync(product);
         await NamesAsync(product, Ada);
         product.Dataverse.Requests.Clear();
 
@@ -63,7 +63,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
             await sent.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
             product.Dataverse.Update("contact", Ada, new { fullname = "Changed" });
             product.Services.GetRequiredService<ChangeSignal>().SetConnected(true);
-            await WaitForCardsAsync(product);
+            await Product.WaitForChangeListenerAsync(product);
         }
         finally
         {
@@ -87,7 +87,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         {
             Cache = false, MaxContacts = 2, BatchSize = 1,
         }, "fullname", "emailaddress1"));
-        await WaitForCardsAsync(product);
+        await Product.WaitForChangeListenerAsync(product);
         await NamesAsync(product, Ada);
         product.Dataverse.Requests.Clear();
         await NamesAsync(product, Ada, Ben);
@@ -98,7 +98,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         Assert.Equal(500, (await SendAsync(product, "names", new { ids = new[] { Ada, Ben, Caller } })).Status);
 
         await using var cached = await StartAsync();
-        await WaitForCardsAsync(cached);
+        await Product.WaitForChangeListenerAsync(cached);
         await NamesAsync(cached, Ada);
         cached.Dataverse.Update("contact", Ada, new { fullname = "Byron" });
         var answer = await PostAsync(cached, "names.fresh", new { ids = new[] { Ada } });
@@ -125,7 +125,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     {
         await using var product = await StartAsync(register: p => p.ContactCards(new ContactCardOptions { IncludeInactive = false }, "fullname", "emailaddress1"));
         await using var second = await product.StartAnotherAsync();
-        await WaitForCardsAsync(product, second);
+        await Product.WaitForChangeListenerAsync(product, second);
         foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada, Ben))[Ada]);
 
         await PostAsync(product, "deactivate", new { id = Ada });
@@ -142,7 +142,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         {
             foreach (var id in many) site.Dataverse.Add("contact", id, new { fullname = "Somebody" });
         });
-        await WaitForCardsAsync(product);
+        await Product.WaitForChangeListenerAsync(product);
         product.Dataverse.Requests.Clear();
 
         Assert.Equal(900, (await NamesAsync(product, many)).Count);
@@ -154,7 +154,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     {
         await using var product = await StartAsync();
         await using var second = await product.StartAnotherAsync();
-        await WaitForCardsAsync(product, second);
+        await Product.WaitForChangeListenerAsync(product, second);
         foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada, Ben))[Ada]);
 
         product.Dataverse.Delete("contact", Ada);
@@ -181,7 +181,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     {
         await using var product = await StartAsync();
         await using var second = await product.StartAnotherAsync();
-        await WaitForCardsAsync(product, second);
+        await Product.WaitForChangeListenerAsync(product, second);
         foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada))[Ada]);
 
         product.Dataverse.Update("contact", Ada, new { fullname = "Ada Byron" });
@@ -197,7 +197,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     {
         await using var product = await StartAsync();
         await using var second = await product.StartAnotherAsync();
-        await WaitForCardsAsync(product, second);
+        await Product.WaitForChangeListenerAsync(product, second);
         foreach (var instance in new[] { product, second }) Assert.Equal("Ada", (await NamesAsync(instance, Ada))[Ada]);
 
         await PostAsync(product, "rename", new { id = Ada });
@@ -210,7 +210,7 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     public async Task Another_age_and_a_wrong_column_are_possible_and_refused()
     {
         await using var product = await StartAsync(register: p => p.ContactCards(TimeSpan.FromSeconds(1), "fullname", "emailaddress1"));
-        await WaitForCardsAsync(product);
+        await Product.WaitForChangeListenerAsync(product);
         Assert.Equal("Ada", (await NamesAsync(product, Ada))[Ada]);
         product.Dataverse.Update("contact", Ada, new { fullname = "Ada Byron" });
         await Eventually.TrueAsync(async () => (await NamesAsync(product, Ada))[Ada] == "Ada Byron");
@@ -240,18 +240,6 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         (request.DecodedAddress + request.Body).Contains("emailaddress1", StringComparison.Ordinal);
 
     private static List<DataverseRequest> Reads(Product product) => [.. product.Dataverse.Requests.For("contact").Where(ReadsCardColumns)];
-
-    // The listener's first connection invalidates hits and in-flight reads. Subscribe after
-    // ContactCards so its reset completes before measuring cache hits or request counts.
-    private static async Task WaitForCardsAsync(params Product[] instances)
-    {
-        foreach (var product in instances)
-        {
-            var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var subscription = product.Services.GetRequiredService<IChangeSignal>().Subscribe(Hints.Card, _ => { }, () => connected.TrySetResult());
-            await connected.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
-        }
-    }
 
     private Task<Product> StartAsync(Action<ProductSite>? prepare = null, Action<PortaqorBuilder>? register = null, bool listen = true) => Product.StartAsync(postgres, p =>
     {

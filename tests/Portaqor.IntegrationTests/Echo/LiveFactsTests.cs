@@ -37,6 +37,7 @@ public sealed class LiveFactsTests(PostgresFixture postgres, ITestOutputHelper o
                 },
             });
         await EchoWorld.IsReadingAsync(product);
+        await Product.WaitForChangeListenerAsync(product);
         var topics = new { scopes = new[] { new { name = "case", key = row } } };
         await using var first = await PageStream.OpenAsync(product.Client(ada), "customers", topics);
         await using var second = await PageStream.OpenAsync(product.Client(ben), "customers", topics);

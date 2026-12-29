@@ -40,6 +40,7 @@ public sealed class ViewerRoleTests(PostgresFixture postgres)
             },
         });
         await EchoWorld.IsReadingAsync(product);
+        await Product.WaitForChangeListenerAsync(product);
         var subscriptions = new { scopes = new[] { new { name = "team", key = "a" }, new { name = "private", key = "a" } } };
         await using var first = await PageStream.OpenAsync(product.Client(ada), "customers", subscriptions);
         await using var second = await PageStream.OpenAsync(product.Client(ben), "customers", subscriptions);

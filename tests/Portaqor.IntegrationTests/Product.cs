@@ -11,6 +11,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Portaqor.IntegrationTests.Storage;
+using Portaqor.Storage;
 using Portaqor.Tether;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
@@ -79,6 +80,20 @@ public sealed class Product : IAsyncDisposable
             socket.SendBufferSize = OperatingSystem.IsMacOS() ? 4096 : 0;
             return socket;
         });
+
+    /// <summary>
+    /// Startup and the event reader can be ready before the listener connects. Subscribe after
+    /// the cache subscribers so their initial resets finish before a test warms or counts grants.
+    /// </summary>
+    internal static async Task WaitForChangeListenerAsync(params Product[] instances)
+    {
+        foreach (var product in instances)
+        {
+            var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var subscription = product.Services.GetRequiredService<IChangeSignal>().Subscribe(Hints.Access, _ => { }, () => connected.TrySetResult());
+            await connected.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        }
+    }
 
     /// <summary>Builds and starts it. When it cannot start, the exception of the host is thrown.</summary>
     public static async Task<Product> StartAsync(PostgresFixture postgres, Action<PortaqorBuilder> register, ProductOptions? options = null)

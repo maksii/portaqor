@@ -677,6 +677,7 @@ public sealed class NoteTests(PostgresFixture postgres)
     public async Task Every_action_needs_a_known_number_of_requests(string set, int list, int download, int upload, int replace, int delete)
     {
         await using var world = await NoteWorld.StartAsync(postgres);
+        await Product.WaitForChangeListenerAsync(world.Product);
         var id = world.Note("own.pdf", subject: NoteWorld.By(world.Ada));
         await world.NamesAsync(world.Ada, set: set);
         await world.UploadAsync(world.Ada, "a.pdf", TestContent.Pdf(10), set);

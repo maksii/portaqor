@@ -114,6 +114,7 @@ public sealed class JobRouteTests(PostgresFixture postgres)
     public async Task A_job_that_wants_fresh_decisions_gets_them_for_reading_cancelling_and_answering()
     {
         await using var world = await StartAsync();
+        await Product.WaitForChangeListenerAsync(world.First);
         var ids = new Dictionary<string, Guid>(StringComparer.Ordinal);
         foreach (var type in new[] { "approve", "strict" })
         {
