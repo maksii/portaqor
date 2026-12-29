@@ -55,8 +55,8 @@ internal sealed class FollowedTopic(Question question)
     public TopicAnswer Grant(SiteRuntime site, TopicAnswer answer, TopicAnswer contact)
     {
         if (!IsAudience || answer.Answer != ScopeAnswer.Allowed) return answer;
-        return contact.Answer == ScopeAnswer.Allowed
-            ? answer with { Address = Topics.Audience(site, Question.Scope!.Name, Question.Key), Broadcast = null, Audience = null }
-            : new TopicAnswer(contact.Answer, null, Reason: contact.Reason);
+        if (contact.Answer != ScopeAnswer.Allowed) return new TopicAnswer(contact.Answer, null, Reason: contact.Reason);
+        var address = Addresses.Length > 0 ? Addresses[0] : Topics.Audience(site, Question.Scope!.Name, Question.Key);
+        return answer with { Address = address, Broadcast = null, Audience = null };
     }
 }

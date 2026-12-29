@@ -88,6 +88,39 @@ public sealed class LiveStreamsTests
     }
 
     [Fact]
+    public async Task Audience_checks_before_each_write_do_not_allocate_per_receiver()
+    {
+        await _streams.RestartAsync(Mark, Start, CancellationToken.None);
+        var stream = _streams.Open(NewPage(false).Http, Call(_contact), [new FollowedTopic(Question.AboutContact)], null);
+        const string Address = "main/customers/audience";
+        var answers = new Dictionary<Question, TopicAnswer>
+        {
+            [Question.AboutContact] = new(ScopeAnswer.Allowed, "contact", Audience: Address, Roles: ["Agent", "Staff"]),
+        };
+        _streams.Begin(stream, answers, null, []);
+        var role = new AudienceRecipients(Address, ["Staff"], []);
+        var other = new AudienceRecipients(Address, ["Other"], []);
+        var wrongTopic = new AudienceRecipients("other", [], [_contact]);
+        Assert.True(_streams.MayWrite(stream, role));
+        Assert.False(_streams.MayWrite(stream, other));
+        Assert.False(_streams.MayWrite(stream, wrongTopic));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var allowed = 0;
+        for (var i = 0; i < 10_000; i++)
+        {
+            if (_streams.MayWrite(stream, role)) allowed++;
+            if (_streams.MayWrite(stream, other)) allowed++;
+            if (_streams.MayWrite(stream, wrongTopic)) allowed++;
+        }
+
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        TestContext.Current.TestOutputHelper?.WriteLine($"30,000 audience checks took {bytes} bytes");
+        Assert.Equal(10_000, allowed);
+        Assert.InRange(bytes, 0, 1024);
+        _streams.Remove(stream);
+    }
+
+    [Fact]
     public async Task A_first_stream_counts_its_topics_once_and_ignores_the_contact_for_the_limit()
     {
         var settings = _model.Settings with { Live = _model.Settings.Live with { TopicsPerContact = 1 } };

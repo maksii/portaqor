@@ -302,8 +302,14 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         lock (_lock)
         {
             var now = time.GetTimestamp();
-            return now < stream.EndsAt && !Expired(stream, now)
-                && audience.Includes(stream) && stream.Topics.Any(topic => topic.HeldFrom is null && topic.Addresses.Contains(audience.Topic));
+            if (now >= stream.EndsAt || Expired(stream, now) || !audience.Includes(stream)) return false;
+            for (var i = 0; i < stream.Topics.Count; i++)
+            {
+                var topic = stream.Topics[i];
+                if (topic.HeldFrom is null && Array.IndexOf(topic.Addresses, audience.Topic) >= 0) return true;
+            }
+
+            return false;
         }
     }
 
@@ -362,28 +368,37 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         return due;
     }
 
-    /// <summary>What the streams of a receiver follow, each topic once.</summary>
-    public IReadOnlyCollection<Question> QuestionsOf(Receiver receiver, Dictionary<Question, long>? retained = null)
+    /// <summary>What this receiver follows, once per topic. Seed the answers with grants that all tabs can retain.</summary>
+    public IReadOnlyCollection<Question> QuestionsOf(Receiver receiver, Dictionary<Question, TopicAnswer>? answers = null)
     {
         lock (_lock)
         {
+            answers ??= [];
             var now = time.GetTimestamp();
-            var questions = new HashSet<Question>();
-            foreach (var stream in receiver.Streams.Where(stream => stream.HasBegun))
+            foreach (var stream in receiver.Streams)
             {
-                foreach (var topic in stream.Topics)
-                {
-                    var first = questions.Add(topic.Question);
-                    if (retained is null || topic.Question.Scope?.RecheckEvery is null) continue;
-                    // If one tab needs the check now, ask once for all tabs. Never borrow another tab's later deadline.
-                    if (topic.HeldFrom is not null || topic.RecheckAt <= now || Changed(receiver, topic)) retained.Remove(topic.Question);
-                    else if (first) retained.Add(topic.Question, topic.RecheckAt);
-                    else if (retained.TryGetValue(topic.Question, out var previous)) retained[topic.Question] = Math.Min(previous, topic.RecheckAt);
-                }
+                if (!stream.HasBegun) continue;
+                if (answers.Count == 0) answers.EnsureCapacity(stream.Topics.Count);
+                foreach (var topic in stream.Topics) PlanCheck(receiver, answers, topic, now);
             }
 
-            return questions;
+            return answers.Keys;
         }
+    }
+
+    private void PlanCheck(Receiver receiver, Dictionary<Question, TopicAnswer> answers, FollowedTopic topic, long now)
+    {
+        var question = topic.Question;
+        var seen = answers.TryGetValue(question, out var previous);
+        // Any tab that needs a fresh check wins. A shared check can only shorten an existing deadline.
+        if (seen && previous.RecheckAt is null) return;
+        if (topic.RecheckAt == 0 || topic.RecheckAt <= now || topic.HeldFrom is not null || Changed(receiver, topic))
+            answers[question] = new TopicAnswer(ScopeAnswer.Unknown, null);
+        else if (!seen)
+            answers[question] = new TopicAnswer(ScopeAnswer.Allowed, topic.Addresses[0],
+                topic.Addresses.Length > 1 ? topic.Addresses[1] : null, RecheckAt: topic.RecheckAt);
+        else if (topic.RecheckAt < previous.RecheckAt)
+            answers[question] = previous with { RecheckAt = topic.RecheckAt };
     }
 
     private bool Changed(Receiver receiver, FollowedTopic topic) =>

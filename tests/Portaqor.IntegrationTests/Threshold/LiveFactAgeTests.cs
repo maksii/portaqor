@@ -8,6 +8,8 @@ using Portaqor.Threshold;
 
 namespace Portaqor.IntegrationTests.Threshold;
 
+// The idle-page check measures allocations. Tracing listeners in other tests add work to every check.
+[Collection(nameof(Echo.OutageTests))]
 public sealed class LiveFactAgeTests
 {
     private static readonly string[] ScopeNames = ["slow", "strict"];
@@ -172,6 +174,50 @@ public sealed class LiveFactAgeTests
         world.Access.AccessChanged(world.Environment(), "smp_case", row, ["smp_contactid"]);
         await TickAsync(world);
         Assert.Same(Frame.EndOfPermission, stream.EndedBy);
+        streams.Remove(stream);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public async Task Rechecking_idle_pages_keeps_the_grants_and_their_original_deadline(int count)
+    {
+        await using var world = await AccessWorld.StartAsync(p =>
+        {
+            p.Scope("idle").WithoutRecord("An open page").Allow(Rule.SignedIn()).RecheckEvery(TimeSpan.FromHours(1));
+            p.Message<CaseInput>("update", "idle");
+        }, time: _clock);
+        var streams = world.Get<LiveStreams>();
+        var questions = world.Get<TopicQuestions>();
+        await streams.RestartAsync("0a1b2c3d", new EventPosition(1000, 0), AccessWorld.Token);
+        var call = world.Call(null, world.Contact(), kind: CallKind.Stream);
+        var scope = world.Get<Registrations>().Scopes["idle"];
+        Question[] topics = [Question.AboutContact, .. Enumerable.Range(0, count).Select(i => Question.AboutScope(scope, $"form-{i}"))];
+        var stream = streams.Open(new DefaultHttpContext(), call, [.. questions.TopicsOf(topics)], null);
+        streams.Begin(stream, await questions.AskAsync(call, topics, Long, AccessWorld.Token), null, []);
+        Assert.Equal(2 * count + 1, stream.Topics.Count);
+        var deadline = stream.ScopeDeadline;
+        _clock.Advance(TimeSpan.FromSeconds(10));
+        var token = AccessWorld.Token;
+        async Task CheckAsync()
+        {
+            var answers = await questions.RecheckAsync(call, streams, stream.Receiver, Long, token);
+            streams.Apply(stream.Receiver, answers, _clock.GetTimestamp());
+        }
+
+        for (var i = 0; i < 20; i++) await CheckAsync();
+        const int Rounds = 1000;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (var i = 0; i < Rounds; i++) await CheckAsync();
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        TestContext.Current.TestOutputHelper?.WriteLine($"{Rounds} rechecks, {count} scopes, {bytes / Rounds} bytes each, {elapsed.TotalMilliseconds} ms");
+        Assert.Equal(deadline, stream.ScopeDeadline);
+        Assert.False(stream.HasEnded);
+        Assert.All(stream.Topics, topic => Assert.Null(topic.HeldFrom));
+        Assert.Single(world.Dataverse.Requests.For("contact"));
+        Assert.InRange(bytes / Rounds, 0, 8000 + count * 500);
         streams.Remove(stream);
     }
 
