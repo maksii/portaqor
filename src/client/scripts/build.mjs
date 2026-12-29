@@ -142,6 +142,6 @@ for (const [, file] of shown.matchAll(/ from '\.\/(\w+)\.ts'/g)) {
   const types = await readFile(`${root}dist/types/${file}.d.ts`, 'utf8');
   for (const name of internal) {
     // The transport is internal, and pages get only a function of it.
-    check(file === 'transport' || !new RegExp(`^ +(?:readonly )?${name}\\??[:(<]`, 'm').test(types), `${file}.ts shows ${name} to pages, but the bundles shorten it.`);
+    check(file === 'transport' || !new RegExp(String.raw`^ +(?:readonly )?${name}\??[:(<]`, 'm').test(types), `${file}.ts shows ${name} to pages, but the bundles shorten it.`);
   }
 }

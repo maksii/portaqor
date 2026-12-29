@@ -17,7 +17,7 @@ const files = {
   'core.classic.js': '.core.classic.js',
   'core.js': '.core.js',
 };
-const git = (...args) => execFileSync('git', args, { cwd: root });
+const git = (...args) => execFileSync(process.platform === 'win32' ? 'C:/Program Files/Git/cmd/git.exe' : '/usr/bin/git', args, { cwd: root });
 const integrity = bytes => 'sha384-' + createHash('sha384').update(bytes).digest('base64');
 
 function synchronize(write) {

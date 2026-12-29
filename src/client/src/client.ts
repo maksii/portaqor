@@ -231,18 +231,10 @@ export class PortaqorClient extends BaseClient {
   async resumeJob<TResult = unknown>(name: string, options: ResumeOptions | (() => void) = {}): Promise<Job<TResult> | undefined> {
     let { wait, signal, onPending }: ResumeOptions = typeof options === 'function' ? { onPending: options } : options;
     for (let delay = times.resume; ; delay = Math.min(delay * 2, times.resumeMost)) {
-      if (this.#connection.ended()) throw this.#connection.ended();
-      signal?.throwIfAborted();
-      if (!this.#privateNames() && !this.#saved.names().includes(name)) return undefined;
       let pause = delay;
       try {
-        const token = this.#connection.tokens?.get(times.tokenForCall);
-        await (signal && token ? orAborted(token, signal) : token);
-        if (this.#connection.ended()) throw this.#connection.ended();
-        const start = this.#saved.get(name)?.start;
-        if (start) await this.#lookUp(name, start, signal);
-        const handle = this.#saved.get(name);
-        if (!handle?.start) return handle?.id ? this.job<TResult>(handle.id, handle.key).rememberedAs(name) : undefined;
+        const job = await this.#reopen<TResult>(name, signal);
+        if (job !== 'pending') return job;
         onPending?.();
         onPending = undefined;
         if (!wait) return undefined;
@@ -252,6 +244,21 @@ export class PortaqorClient extends BaseClient {
       }
       await this.#connection.transport.rest(pause, signal);
     }
+  }
+
+  /** Distinguish an empty slot from a start the server has yet to confirm. */
+  async #reopen<TResult>(name: string, signal?: AbortSignal): Promise<Job<TResult> | 'pending' | undefined> {
+    if (this.#connection.ended()) throw this.#connection.ended();
+    signal?.throwIfAborted();
+    if (!this.#privateNames() && !this.#saved.names().includes(name)) return undefined;
+    const token = this.#connection.tokens?.get(times.tokenForCall);
+    await (signal && token ? orAborted(token, signal) : token);
+    if (this.#connection.ended()) throw this.#connection.ended();
+    const start = this.#saved.get(name)?.start;
+    if (start) await this.#lookUp(name, start, signal);
+    const handle = this.#saved.get(name);
+    if (handle?.start) return 'pending';
+    return handle?.id ? this.job<TResult>(handle.id, handle.key).rememberedAs(name) : undefined;
   }
 
   async #lookUp(name: string, start: { type: string; key: string }, signal: AbortSignal | undefined): Promise<void> {

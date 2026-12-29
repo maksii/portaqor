@@ -43,10 +43,10 @@ async function measure(name, ...work) {
     await replay(...work);
     runs.push(performance.now() - start);
   }
-  console.log(`${name}  ${runs.sort((a, b) => a - b)[2].toFixed(1)} ms median`);
+  console.log(`${name}  ${runs.toSorted((a, b) => a - b)[2].toFixed(1)} ms median`);
 }
 
-await measure('20,000 changes, one view', [ready, ...Array(20_000).fill(change)], 1, 20_000, 0);
+await measure('20,000 changes, one view', [ready, ...new Array(20_000).fill(change)], 1, 20_000, 0);
 await measure('2,000 progress events, ten views without job handlers', [ready, list, ...updates, change], 10, 1, 0);
 await measure('2,000 progress events, five job views', [ready, list, ...updates, change], 5, 1, 2001);
-await measure('2,000 stale events, one job view', [ready, list, ...Array(2000).fill(progress(1, 0)), change], 1, 1, 1);
+await measure('2,000 stale events, one job view', [ready, list, ...new Array(2000).fill(progress(1, 0)), change], 1, 1, 1);

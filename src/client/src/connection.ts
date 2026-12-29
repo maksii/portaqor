@@ -50,26 +50,10 @@ export class BaseClient extends EventTarget {
   /** @internal */
   constructor(options: ClientOptions, extend?: (connection: Connection) => Extensions) {
     super();
-    const { clientId, tokenProvider, sessionScope, shareUserId = true, liveTransport } = options;
-    if ([options.frameInput, options.presenceDetails, options.keepPresenceWhenHidden, options.jobKeepsActive, options.retry, shareUserId].some(value => value !== undefined && typeof value !== 'boolean') ||
-      (liveTransport !== undefined && !['auto', 'poll', 'stream'].includes(liveTransport))) throw invalid('Invalid client options.');
-    seconds(options.idleAfter, 0.001);
-    seconds(options.hiddenAfter, 0);
-    this.#policy = {
-      liveTransport, presenceDetails: options.presenceDetails,
-      pollInterval: seconds(options.pollInterval, 3, 10),
-      hiddenPollInterval: seconds(options.hiddenPollInterval, options.pollInterval ?? 5, 60),
-    };
+    const { clientId, tokenProvider, shareUserId = true } = options;
+    this.#policy = livePolicy(options);
     this.#jobKeepsActive = options.jobKeepsActive ?? true;
-    if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
-      throw invalid('Invalid client ID.');
-    }
-    if (sessionScope !== undefined && (typeof sessionScope !== 'string' || !sessionScope.trim())) {
-      throw invalid('Invalid session scope.');
-    }
-    if (tokenProvider !== undefined && (!clientId || typeof tokenProvider !== 'function')) {
-      throw invalid('Token provider without client ID.');
-    }
+    validateIdentity(options);
     const base = baseAddress(options);
     const information = informationHeader(options.information);
     this.#visitor = clientId === undefined;
@@ -156,7 +140,8 @@ export class BaseClient extends EventTarget {
     if (type !== undefined) query.set('type', checkName(type));
     if (record) query.set('record', `${record.table}:${String(record.id).toLowerCase()}`);
     if (unfinished) query.set('unfinished', 'true');
-    const { items } = await this.#call({ path: `/jobs${query.size ? `?${query}` : ''}` }, options, readRecord);
+    const path = query.size ? `/jobs?${query}` : '/jobs';
+    const { items } = await this.#call({ path }, options, readRecord);
     if (!Array.isArray(items) || !items.every(isJobState)) {
       throw new PortaqorError('failed', 'Unexpected jobs.');
     }
@@ -174,11 +159,7 @@ export class BaseClient extends EventTarget {
     const scopes = (topics.scopes ?? []).map(({ name, key }): Scope => ({ name: checkName(name), key: String(key) }));
     const visitorJob = jobs.find(job => job.key !== undefined);
     const key = visitorJob?.key;
-    const types = topics.notifications ?? [];
-    if (!Array.isArray(types) || (types.length && (!this.#extra || typeof handlers.onMessage !== 'function'))) {
-      throw invalid('Notifications without types or onMessage.');
-    }
-    const notifications = [...new Set(types.map(checkName))];
+    const notifications = this.#notificationNames(topics.notifications ?? [], handlers);
     const messages = topics.messages === true || notifications.length > 0;
     if (jobs.length + scopes.length === 0 && !messages) {
       throw invalid('Nothing to follow.');
@@ -189,6 +170,13 @@ export class BaseClient extends EventTarget {
     const { presenceDetails = true } = topics;
     if (typeof presenceDetails !== 'boolean') throw invalid('Invalid presence setting.');
     return this.#live(visitorJob).follow(jobs.map(job => job.id), scopes, handlers, messages, notifications, presenceDetails);
+  }
+
+  #notificationNames(types: readonly string[], handlers: FollowHandlers): string[] {
+    if (!Array.isArray(types) || (types.length && (!this.#extra || typeof handlers.onMessage !== 'function'))) {
+      throw invalid('Notifications without types or onMessage.');
+    }
+    return [...new Set(types.map(checkName))];
   }
 
   endSession(): void {
@@ -306,6 +294,32 @@ export class BaseClient extends EventTarget {
   }
 }
 
+function livePolicy(options: ClientOptions): LivePolicy {
+  const { shareUserId, liveTransport } = options;
+  const flags = [options.frameInput, options.presenceDetails, options.keepPresenceWhenHidden, options.jobKeepsActive, options.retry, shareUserId];
+  if (flags.some(value => value !== undefined && typeof value !== 'boolean') ||
+      (liveTransport !== undefined && !['auto', 'poll', 'stream'].includes(liveTransport))) throw invalid('Invalid client options.');
+  seconds(options.idleAfter, 0.001);
+  seconds(options.hiddenAfter, 0);
+  return {
+    liveTransport, presenceDetails: options.presenceDetails,
+    pollInterval: seconds(options.pollInterval, 3, 10),
+    hiddenPollInterval: seconds(options.hiddenPollInterval, options.pollInterval ?? 5, 60),
+  };
+}
+
+function validateIdentity({ clientId, sessionScope, tokenProvider }: ClientOptions): void {
+  if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
+    throw invalid('Invalid client ID.');
+  }
+  if (sessionScope !== undefined && (typeof sessionScope !== 'string' || !sessionScope.trim())) {
+    throw invalid('Invalid session scope.');
+  }
+  if (tokenProvider !== undefined && (!clientId || typeof tokenProvider !== 'function')) {
+    throw invalid('Token provider without client ID.');
+  }
+}
+
 function seconds(value: number | undefined, min: number, max = 2_147_483): number | undefined {
   if (value === undefined) return;
   if (!Number.isFinite(value) || value < min || value > max) throw invalid('Invalid interval.');
@@ -332,7 +346,7 @@ function informationHeader(information: ClientOptions['information']): string | 
   }
   const header = JSON.stringify(information).replace(
     /[^\x20-\x7e]/g,
-    char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    char => String.raw`\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
   if (header.length > 2048) {
     throw invalid('Information exceeds 2 KB.');

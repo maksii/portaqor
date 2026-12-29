@@ -66,26 +66,33 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
           changes = 0;
           nextRead = performance.now() + interval;
           const value = await orAborted(read(request), request);
-          failures = 0;
-          // An overtaken answer is still the newest one for a while when the next read has to wait.
-          const last = !dirty || followUp || nextRead > performance.now();
-          if (onData && last && !request.aborted) observe(onData(value), onError, request);
+          publish(value, request, followUp);
         } catch (error) {
-          if (!request.aborted) {
-            // A refusal stays one, so only failures that pass by themselves are worth another read.
-            if (retryRead && isPassing(error)) {
-              dirty = true;
-              nextRead = Math.max(nextRead, performance.now() + Math.max((error.retryAfter ?? 0) * 1000, pause(++failures)));
-            }
-            try { observe((onError ?? report)(error)); }
-            catch (failure) { report(failure); }
-          }
+          if (!request.aborted) readFailed(error);
         }
         followUp = !request.aborted;
       }
     } finally {
       reading = false;
     }
+  }
+
+  function publish(value: T, request: AbortSignal, followUp: boolean): void {
+    failures = 0;
+    // An overtaken answer is still the newest one for a while when the next read has to wait.
+    const last = !dirty || followUp || nextRead > performance.now();
+    if (onData && last && !request.aborted) observe(onData(value), onError, request);
+  }
+
+  function readFailed(failure: unknown): void {
+    // A refusal stays one, so only failures that pass by themselves are worth another read.
+    if (retryRead && isPassing(failure)) {
+      dirty = true;
+      const delay = Math.max((failure.retryAfter ?? 0) * 1000, pause(++failures));
+      nextRead = Math.max(nextRead, performance.now() + delay);
+    }
+    try { observe((onError ?? report)(failure)); }
+    catch (error) { report(error); }
   }
 
   /** Only an explicit request by the page skips the wait. */

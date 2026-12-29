@@ -48,7 +48,7 @@ export class PageWatch {
         for (const name of inputs) view.addEventListener(name, active, options);
         if (!frameInput) return;
         view.document.addEventListener('load', loaded, options);
-        for (let i = 0; i < view.length; i++) watch(view[i]!);
+        for (const child of Array.from(view)) watch(child);
       } catch {
         // A frame of another origin.
       }

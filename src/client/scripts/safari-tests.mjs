@@ -79,7 +79,7 @@ before(async () => {
         server.close(() => done(port));
       });
     });
-    driver = spawn('safaridriver', ['-p', String(port)], { stdio: 'inherit' });
+    driver = spawn('/usr/bin/safaridriver', ['-p', String(port)], { stdio: 'inherit' });
     address = `http://127.0.0.1:${port}`;
     for (let end = Date.now() + 20_000; !(await fetch(`${address}/status`).catch(() => null)); await sleep(200)) {
       assert.ok(Date.now() < end && driver.exitCode === null, 'safaridriver does not answer.');
