@@ -1,14 +1,15 @@
 using Npgsql;
 using NpgsqlTypes;
 using Portaqor.Calls;
+using Portaqor.Configuration;
 using Portaqor.Storage;
 
 namespace Portaqor.Scry;
 
 /// <inheritdoc cref="ILogSwitches"/>
-internal sealed class LogSwitches(TimeProvider time) : ILogSwitches
+internal sealed class LogSwitches(TimeProvider time, PortaqorSettings settings) : ILogSwitches
 {
-    private static readonly TimeSpan Longest = TimeSpan.FromHours(24);
+    private readonly TimeSpan _longest = TimeSpan.FromHours(settings.Diagnostics.MaxDetailHours);
 
     private volatile ActiveSwitch[] _active = [];
 
@@ -25,8 +26,8 @@ internal sealed class LogSwitches(TimeProvider time) : ILogSwitches
 
     public void Add(UnitOfWork work, LogSwitch entry)
     {
-        if (entry.Duration <= TimeSpan.Zero || entry.Duration > Longest)
-            throw PortaqorException.InvalidField("duration", "Detailed logging ends after 24 hours at the latest.");
+        if (entry.Duration <= TimeSpan.Zero || entry.Duration > _longest)
+            throw PortaqorException.InvalidField("duration", $"Detailed logging ends after {settings.Diagnostics.MaxDetailHours} hours at the latest.");
         Guid? contact = null;
         if (entry.Kind is LogSwitchKind.Contact)
             contact = Guid.TryParse(entry.Value, out var id) ? id : throw PortaqorException.InvalidField("value", "This is not the ID of a contact.");
@@ -54,9 +55,14 @@ internal sealed class LogSwitches(TimeProvider time) : ILogSwitches
     /// <summary>Takes over what the database has now. Each entry ends by itself, also when the database is away by then.</summary>
     internal async Task ReadAsync(IDatabase database, CancellationToken cancellationToken)
     {
+        if (_longest == TimeSpan.Zero) return;
         await using var connection = await database.OpenAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(
-            "SELECT environment, kind, contact_id, value, expires_at - now() FROM portaqor.log_switch WHERE expires_at > now() ORDER BY created_at", connection);
+        // Existing switches may have been set under a longer limit.
+        await using var command = new NpgsqlCommand("""
+            SELECT environment, kind, contact_id, value, least(expires_at, created_at + $1) - now()
+              FROM portaqor.log_switch WHERE expires_at > now() AND created_at + $1 > now() ORDER BY created_at
+            """, connection);
+        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { TypedValue = _longest });
         // Before the question: then an entry can end a little early, and never late.
         var readAt = time.GetTimestamp();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

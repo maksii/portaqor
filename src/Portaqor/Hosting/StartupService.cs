@@ -28,7 +28,7 @@ internal sealed partial class StartupService(
     /// <summary>
     /// How long the check of an environment keeps a new instance out of service. It ends within the start period of the health check of the image.
     /// </summary>
-    private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(90);
+    private readonly TimeSpan _gracePeriod = model.Settings.Startup.GracePeriod;
 
     // A cancellation can be the first call. PostgreSQL needs the announced job type to queue work after its end.
     private readonly bool _needsAnnouncement = model.Registrations.StoredJobs.Any(job => job.HasEndWork);
@@ -39,13 +39,13 @@ internal sealed partial class StartupService(
     /// <summary>
     /// Whether a balancer should send calls here, which <c>/health/ready</c> answers. The start has finished, and every environment is checked:
     /// an instance that only could answer 503 must not take the place of one that serves. An environment that stays unchecked holds this back for
-    /// <see cref="LongestWait"/> only, because an outage of one must not keep the instance out of service for the others. Without any checked
+    /// <see cref="_gracePeriod"/> unless the host requires all environments. Without any checked
     /// environment there is nothing to serve, however long that lasts. An API instance also needs its first event position.
     /// The reader waits for the checks, so only routing waits for the reader.
     /// </summary>
     public bool TakesCalls => state.IsReady
         && (!model.Settings.Workers.Api || (streams.State is not null && (!_needsAnnouncement || instance.Announced.IsCompletedSuccessfully)))
-        && (state.IsAllChecked || (IsLate && model.Sites.Environments.Any(state.IsChecked)));
+        && (state.IsAllChecked || (!model.Settings.Startup.RequireAllEnvironments && IsLate && model.Sites.Environments.Any(state.IsChecked)));
 
     /// <summary>
     /// Whether the start is over, which <c>/health/started</c> answers for the health check of a container and whatever waits for it, such as a proxy.
@@ -55,7 +55,7 @@ internal sealed partial class StartupService(
     public bool HasStarted => state.IsReady && (state.IsAllChecked || IsLate);
 
     /// <summary>Whether open checks are more than a start that takes its time.</summary>
-    public bool IsLate => time.GetElapsedTime(_startedAt) >= LongestWait;
+    public bool IsLate => time.GetElapsedTime(_startedAt) >= _gracePeriod;
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {

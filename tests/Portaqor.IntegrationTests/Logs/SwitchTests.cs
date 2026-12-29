@@ -41,6 +41,33 @@ public sealed class SwitchTests(PostgresFixture postgres)
         Assert.Equal("log.end", await test.ScalarAsync("SELECT operation FROM portaqor.audit_entry ORDER BY id DESC LIMIT 1"));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task A_lower_limit_applies_to_commands_and_switches_from_an_older_configuration(int hours)
+    {
+        await using var product = await Product.StartAsync(postgres, Register, new()
+        {
+            Settings = new Dictionary<string, string?> { ["Portaqor:Diagnostics:MaxDetailHours"] = hours.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+        });
+        product.Dataverse.Add("contact", Ada, new { fullname = "Ada" });
+        using var test = new TestDatabase(product.Database);
+        Assert.Equal(Hosting.CommandLine.UsageError, (await product.RunAsync("log", "detail", "operation", "greet", "--hours", "3")).Code);
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.log_switch"));
+
+        await test.ExecuteAsync("""
+            INSERT INTO portaqor.log_switch (id, kind, value, created_by, created_at, expires_at)
+            VALUES (gen_random_uuid(), 'operation', 'greet', 'command', now() - interval '3 hours', now() + interval '1 hour')
+            """);
+        await product.Services.GetRequiredService<LogSwitches>().ReadAsync(test.Database, TestContext.Current.CancellationToken);
+        Assert.False(await IsDetailedAsync(product, Ada));
+        if (hours > 0)
+        {
+            Assert.Equal(0, (await product.RunAsync("log", "detail", "operation", "greet", "--hours", "2")).Code);
+            await Eventually.TrueAsync(() => IsDetailedAsync(product, Ada));
+        }
+    }
+
     [Fact]
     public async Task It_ends_by_itself_also_when_the_database_is_away()
     {

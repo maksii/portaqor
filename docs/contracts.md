@@ -1931,9 +1931,17 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Limits:PublicCapacityPercent` | 20 | Share of simultaneous calls, streams, temporary files and waiting answers for public work |
 | `Decisions:MaxAge` | `00:01:00` | How old cached permissions can be. At most one hour |
 | `Decisions:MaxRecordAge` | `01:00:00` | Additional ceiling on shared record grants. Zero disables reuse across operations, jobs and scopes while keeping the usual role and permission caches |
+| `Startup:GracePeriod` | `00:01:30` | Wait 1 to 90 seconds for all environments before allowing partial readiness and marking outstanding checks as late |
+| `Startup:RequireAllEnvironments` | `false` | Keep `/health/ready` at 503 until all environments pass their startup checks, even after the grace period |
+| `Diagnostics:MaxDetailHours` | 24 | Maximum hours for detailed logging from staff or the command line, including existing switches. Zero disables it |
+| `Diagnostics:OmitNetwork` | `false` | Omit the truncated network from request refusal and failed staff sign-in logs |
+| `Diagnostics:OmitReasons` | `false` | Omit diagnostic text and exception details from the request journal, its completion and refusal logs, and failed staff sign-in logs. Keep codes, counts and references |
 | `Retention:Audit` | `180.00:00:00` | How long the audit is kept |
 | `Retention:Jobs` | `30.00:00:00` | Finished jobs. [`DiscardData`](guides/personal-data.md#data-of-jobs) removes their input and result earlier |
 | `Retention:Problems` | `30.00:00:00` | Denied and failed calls |
+| `Retention:Logs` | `Retention:Problems` | Log entries in PostgreSQL. Host log destinations have their own settings |
+| `Retention:RefusalCounts` | `Retention:Problems` | Hourly refusal totals. Shortening this below a day can leave gaps on the dashboard |
+| `Retention:ScheduleRuns` | `Retention:Jobs` | History of schedule decisions |
 | `Retention:Deliveries` | `30.00:00:00` | Deliveries of webhooks. One that is still being tried stays |
 | `Retention:EventKeys` | `30.00:00:00` | How long a repeated event is recognized |
 | `Retention:RequestKeys` | `1.00:00:00` | How long the receipt protects against duplicate execution. The stored result may [expire sooner](guides/personal-data.md#results-of-operations) |
@@ -2151,12 +2159,30 @@ A condition compares one column of the table:
 | `Scopes` | `openid`, `profile` | Requested at sign-in. Include `openid` for the ID token |
 | `TelemetryUrl` | None | Link to your telemetry, with `{trace}` or `{reference}`. Leave credentials out of the URL |
 | `IdleTimeout` | `08:00:00` | A staff session ends this long after the last action, from 5 minutes to 8 hours. No session lasts longer than 8 hours. Set for example `01:00:00` when people use shared computers |
+| `SessionLifetime` | `08:00:00` | Maximum session age since sign-in, from 5 minutes to 8 hours. A shorter value also applies to existing sessions |
+| `RoleCache` | `00:05:00` | Reuse a role for reads for up to 5 minutes. The data API also caps this at a minute. Zero asks every time |
+| `OfflineRoleAge` | `01:00:00` | Oldest role to accept for viewing or stopping work when a fresh check fails, up to 1 hour. Zero denies this fallback. Set `RoleCache` to zero too to check every read |
+| `ViewerPages` | All | Pages the Viewer role can read. The same restriction applies to [staff data](#staff-data) |
+| `DisabledActions` | None | Actions to refuse even for an administrator, or `*` for read-only access including no exports. Sign-out stays available |
+| `ExportRows` | 10000 | Newest matching rows in one CSV or JSON export, from 1 to 10000 |
 | `RequireReason` | `false` | Every change needs a reason, such as a ticket number |
 | `RecordLinks:<table>` | None | Address of a row of this table in another system. `{id}` is required, `{environment}` is optional |
 | `DataAudience` | None | Opens the [read-only data](#staff-data) below `/admin/data` for tokens with this audience |
+| `DataLists` | All | Lists to expose when `DataAudience` is set. Other addresses return 404 |
+| `DataPageSize` | 500 | Maximum rows on one data list page, from 1 to 500. The default request size is the smaller of this and 50 |
+| `DataAdminsOnly` | `false` | Require the Admin role for every staff data request |
 | `AdminRoleId`, `ViewerRoleId` | Roles of Portaqor's solution | IDs of the Dataverse roles for staff, from the [solution](../deploy/dataverse-solution/README.md) |
 
 For example, `Portaqor:Admin:RecordLinks:smp_order` can be `https://desk.example.com/orders/{id}`.
+
+Use one name or a list of names. Names are case-sensitive. An unknown or repeated name stops startup.
+
+- `DataLists` accepts `overview`, `jobs`, `job` (one job and its history), `audit`, `problems`, `incoming` and `webhooks`.
+- `ViewerPages` accepts those names plus `schedules`, `reference`, `logging`, `temporary` and `sessions`. Include `overview`
+  for the usual landing page. Other pages return 403 for a viewer. These settings apply to whole pages and addresses. Fields can appear on more than one page. For example, `reference` can also show audit entries and problems.
+- `DisabledActions` accepts `job.cancel`, `job.retry`, `job.resubmit`, `job.release`, `schedule.run`, `webhook.pause`,
+  `webhook.resume`, `webhook.send_again`, `session.end`, `log.detail`, `log.end`, `audit.export` and `problem.export`.
+  Denied attempts are audited. This policy applies to the staff site. Restrict command-line access separately.
 
 #### Staff data
 
@@ -2176,7 +2202,7 @@ Another support tool can read what the staff pages show. Without `DataAudience` 
 | `/admin/data/jobs`, `/problems`, `/audit`, `/webhooks`, `/incoming` | `{ "items": [...], "next": "<id>" }`, newest first. The filters have the names in the address of the page |
 | `/admin/data/jobs/{id}` | One job with its timeline, steps, inputs and log. Sizes stand in for contents. `totals` tells how many rows of each list are stored |
 
-`limit` is 1 to 500, 50 by default. Send `next` as `before` for older rows. An unknown filter gets 400, so a typing
+`limit` is 1 to `DataPageSize`, normally 1 to 500 with 50 by default. Send `next` as `before` for older rows. An unknown filter gets 400, so a typing
 error never returns more than you asked for. The addresses only read, use no session and send no CORS headers. Call
 them from a server. Reads are not in the audit. Refused requests are in the log of the host. The rows hold contact IDs, so treat them as [personal data](guides/personal-data.md).
 
@@ -2196,7 +2222,7 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 | `work list` | Lists unfinished work after a restore |
 | `work release --site NAME --type TYPE` | Lets this work run while `Paused` is set |
 | `work discard --site NAME --type TYPE --before TIME` | Cancels unreleased, unfinished jobs created before the [restore cutoff](guides/backup-and-restore.md#after-a-restore) |
-| `log detail contact\|operation\|job VALUE [--hours N] [--dataverse-environment NAME]` | Detailed logs for one hour, or up to 24 |
+| `log detail contact\|operation\|job VALUE [--hours N] [--dataverse-environment NAME]` | Detailed logs for one hour, or up to `Diagnostics:MaxDetailHours` |
 | `log detail end ID` | Ends them early |
 
 Select Dataverse with `--dataverse-environment`. Commands reject `--environment` after the command name
@@ -2228,9 +2254,9 @@ Use [separate probes](guides/operations.md#health) for restarts, traffic and dep
 | Address | Answer |
 | --- | --- |
 | `/health/live` | 200 while the process runs |
-| `/health/started` | 503 until startup checks complete, for 90 seconds at most once PostgreSQL has answered. After that an environment that does not answer no longer matters. The [container image](../deploy/README.md) and whatever waits for the container use it |
-| `/health/ready` | 503 until startup checks complete and, for an API instance, the event reader has its first position and the database knows any job types with end work. With several Dataverse environments the host reports 200 after 90 seconds if at least one is checked. Without any checked environment it stays at 503. The unchecked ones are named at `/health/dependencies` |
-| `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse counts as unavailable if either application user gets no response to `WhoAmI`. A throttling response still counts as a response. While startup checks are open, the answer has `"checks": "waiting"`, or `"checks.<environment>": "waiting"` for each unchecked environment if there are several. It becomes 503 when they are still open 90 seconds after the start, so an ordinary start causes no alert. The entry disappears when the checks succeed. Use only for monitoring |
+| `/health/started` | 503 until startup checks complete, for `Startup:GracePeriod` at most once PostgreSQL has answered. After that an environment that does not answer no longer matters. The [container image](../deploy/README.md) and whatever waits for the container use it |
+| `/health/ready` | 503 until startup checks complete and, for an API instance, the event reader has its first position and the database knows any job types with end work. By default the host can report 200 with one checked environment after `Startup:GracePeriod`. Set `Startup:RequireAllEnvironments` to wait for them all. Without any checked environment it stays at 503. The unchecked ones are named at `/health/dependencies` |
+| `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse counts as unavailable if either application user gets no response to `WhoAmI`. A throttling response still counts as a response. While startup checks are open, the answer has `"checks": "waiting"`, or `"checks.<environment>": "waiting"` for each unchecked environment if there are several. It becomes 503 when they are still open after `Startup:GracePeriod`, so an ordinary start causes no alert. The entry disappears when the checks succeed. Use only for monitoring |
 
 ## HTTP API
 

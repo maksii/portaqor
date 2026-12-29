@@ -158,11 +158,11 @@ internal static class Parts
         $"""<button type="button" disabled class="{style}" data-confirm="{confirmation}" data-post="{address}"{JobSnapshot(job)}{Html.If(schedule is not null, () => Html.Of($""" data-schedule="{schedule}" """))}{Html.If(environment is not null, () => Html.Of($""" data-environment="{environment}" """))} data-question="{question}" aria-label="{label ?? text}">{text}</button>""");
 
     /// <summary>Only for administrators, because the file leaves the page and its rules.</summary>
-    public static Html Export(PageRequest request, ListRequest list, string name) => Html.If(request.CanChange && !list.IsWrong, () => Html.Of(
+    public static Html Export(PageRequest request, ListRequest list, string name) => Html.If(request.CanChange(name == "audit" ? "audit.export" : "problem.export") && !list.IsWrong, () => Html.Of(
         $"""
         <div class="buttons export">{Html.Join(["CSV", "JSON"], format => Button(
             $"Export {format}", $"/admin/api/{name}/export{list.Query(("format", format.ToLowerInvariant()))}",
-            "Export the rows that match the filters, at most the newest 10,000? The file can hold personal data. Store and delete it by the rules of your organization. The export is recorded in the audit.",
+            $"Export the rows that match the filters, at most the newest {request.Policy.ExportRows.ToString("N0", CultureInfo.InvariantCulture)}? The file can hold personal data. Store and delete it by the rules of your organization. The export is recorded in the audit.",
             $"Export {format}"))}</div>
         """));
 

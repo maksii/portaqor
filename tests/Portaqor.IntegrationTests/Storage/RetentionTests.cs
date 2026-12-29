@@ -14,6 +14,16 @@ public sealed class RetentionTests(PostgresFixture postgres)
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Logs_refusal_counts_and_schedule_history_can_expire_independently()
+    {
+        using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres),
+            ("Portaqor:Retention:Logs", "1.00:00:00"), ("Portaqor:Retention:RefusalCounts", "2.00:00:00"), ("Portaqor:Retention:ScheduleRuns", "3.00:00:00"));
+        await CheckAsync(test, Table("log_entry"), TimeSpan.FromDays(1));
+        await CheckAsync(test, Table("refusal_count"), TimeSpan.FromDays(2));
+        await CheckAsync(test, Table("schedule_run"), TimeSpan.FromDays(3));
+    }
+
+    [Fact]
     public async Task Each_table_keeps_what_is_just_inside_its_time()
     {
         using var test = new TestDatabase(await Schema.CreateDatabaseAsync(postgres));

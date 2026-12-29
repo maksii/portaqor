@@ -16,6 +16,8 @@ internal sealed record PortaqorSettings
 
     public required LimitSettings Limits { get; init; }
 
+    public required StartupSettings Startup { get; init; }
+    public required DiagnosticSettings Diagnostics { get; init; }
     public required RetentionSettings Retention { get; init; }
 
     public required ProxySettings Proxy { get; init; }
@@ -55,6 +57,10 @@ internal sealed record PortaqorSettings
     /// <summary>What people should change, but nothing that stops the start: settings that are still written under an old name.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 }
+
+internal sealed record StartupSettings(bool RequireAllEnvironments, TimeSpan GracePeriod);
+
+internal sealed record DiagnosticSettings(bool OmitNetwork, bool OmitReasons, int MaxDetailHours);
 
 /// <summary>One Dataverse organization.</summary>
 /// <param name="Name">Stored with every job, log and audit entry. <c>main</c> in the short form.</param>
@@ -137,6 +143,9 @@ internal sealed record LimitSettings
 
 internal sealed record RetentionSettings
 {
+    public required TimeSpan Logs { get; init; }
+    public required TimeSpan RefusalCounts { get; init; }
+    public required TimeSpan ScheduleRuns { get; init; }
     public required TimeSpan Audit { get; init; }
 
     public required TimeSpan Jobs { get; init; }
@@ -329,6 +338,18 @@ internal sealed record WebhookEndpointSettings(
 /// <summary>Sign-in of staff with Entra ID.</summary>
 internal sealed record AdminSettings
 {
+    public required IReadOnlySet<string> DisabledActions { get; init; }
+    public required IReadOnlySet<string> ViewerPages { get; init; }
+    public required IReadOnlySet<string> DataLists { get; init; }
+    public required bool DataAdminsOnly { get; init; }
+    public required int ExportRows { get; init; }
+    public required int DataPageSize { get; init; }
+    public required TimeSpan SessionLifetime { get; init; }
+    public required TimeSpan RoleCache { get; init; }
+    public required TimeSpan OfflineRoleAge { get; init; }
+
+    public bool IsEnabled(string action) => !DisabledActions.Contains("*") && !DisabledActions.Contains(action);
+
     /// <summary>The roles "Portaqor Admin" and "Portaqor Viewer" in Portaqor's Dataverse solution. A solution keeps the ID of a role everywhere.</summary>
     public static readonly Guid AdminRole = new("118ea55b-5771-454f-9682-987143a58de5"), ViewerRole = new("7531e048-3f20-4580-be41-81748def28d6");
 

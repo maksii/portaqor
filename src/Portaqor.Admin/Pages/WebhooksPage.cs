@@ -28,8 +28,8 @@ internal sealed class WebhooksPage(AdminQueries queries, SiteRegistry sites, Por
                 new("State", row => row.Time("paused_at") is null ? Html.Of($"""<span class="state warn">Failing</span>""") : Html.Of($"""<span class="state bad">Paused</span> since {Parts.Time(row.Time("paused_at"))}""")),
                 new("Consecutive failures", row => Parts.Number(row.Number("failures")), "number"),
                 new("Failing since", row => Parts.Time(row.Time("failing_since"))),
-                .. request.CanStop ? [new Column("Action", row => Change(row, request.CanChange))] : Array.Empty<Column>()])}
-            {Html.If(request.CanStop, () => Others(receivers))}
+                .. (request.CanStop("webhook.pause") || request.CanChange("webhook.resume")) ? [new Column("Action", row => Change(row, request))] : Array.Empty<Column>()])}
+            {Html.If(request.CanStop("webhook.pause"), () => Others(receivers))}
             </section>
             <section aria-labelledby="waiting"><h2 id="waiting">Pending deliveries</h2>
             {Parts.Cut(waiting, "messages", "oldest")}
@@ -68,7 +68,7 @@ internal sealed class WebhooksPage(AdminQueries queries, SiteRegistry sites, Por
             new("Contact", row => Parts.Contact(row.Id("contact_id"), "/admin/webhooks#all")),
             new("Reference", row => Parts.Reference(row.Text("reference"))),
             new("Message ID", row => Html.Of($"""<span class="code id" tabindex="0" title="{row.Id("id")!.Value}">{row.Id("id")!.Value}</span>""")),
-            .. request.CanChange ? [new Column("Action", row => SendAgain(row, paused))] : Array.Empty<Column>(),
+            .. request.CanChange("webhook.send_again") ? [new Column("Action", row => SendAgain(row, paused))] : Array.Empty<Column>(),
         ]);
 
     internal static Html Answer(AdminRow row) => Html.Of(
@@ -83,11 +83,13 @@ internal sealed class WebhooksPage(AdminQueries queries, SiteRegistry sites, Por
     private static string Name(AdminRow row) =>
         $"{row.Text("event_type")} to {row.Text("endpoint")} for {row.Text("environment")}/{row.Text("site")}, {(row.Text("reference") is { } reference ? $"reference {reference}, " : "")}message ID {row.Id("id")!.Value:D}";
 
-    private Html Change(AdminRow row, bool canResume)
+    private Html Change(AdminRow row, PageRequest request)
     {
         var (environment, site, name) = (row.Text("environment")!, row.Text("site")!, row.Text("name")!);
         if (sites.Find(site)?.Environment.Name != environment) return Html.Of($"Site not configured in this environment");
-        return row.Time("paused_at") is null ? Pause(environment, site, name) : Html.If(canResume, () => Parts.Button(
+        return row.Time("paused_at") is null
+            ? Html.If(request.CanStop("webhook.pause"), () => Pause(environment, site, name))
+            : Html.If(request.CanChange("webhook.resume"), () => Parts.Button(
             "Resume", $"/admin/api/endpoints/{Uri.EscapeDataString(site)}/{Uri.EscapeDataString(name)}/resume",
             $"Resume deliveries to {name} for {site} in {environment}? All queued messages for this receiver become eligible for delivery immediately.{(settings.Paused ? " The service is paused, so only released messages are sent." : "")}",
             "Confirm resume", "primary", $"Resume {name} for {site} in {environment}", environment: environment));

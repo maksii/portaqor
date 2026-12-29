@@ -52,6 +52,30 @@ internal sealed class SettingsReader(IConfiguration root, string path, SettingsF
         return texts;
     }
 
+    /// <summary>A closed set of policy names. An explicit empty list must never enable everything.</summary>
+    public IReadOnlySet<string> Choices(string key, string[] allowed, bool defaultAll = false)
+    {
+        var section = Use(key);
+        if (defaultAll && !_section.GetChildren().Any(child => child.Key.Equals(key, StringComparison.OrdinalIgnoreCase)))
+            return allowed.ToHashSet(StringComparer.Ordinal);
+
+        HashSet<string> chosen = new(StringComparer.Ordinal);
+        if (section.Value is { } single && !string.IsNullOrWhiteSpace(single)) Add(single);
+        foreach (var child in section.GetChildren())
+        {
+            if (child.Value is null || child.GetChildren().Any()) Problem(key, "must contain only names.");
+            else Add(child.Value);
+        }
+
+        return chosen;
+
+        void Add(string name)
+        {
+            if (!allowed.Contains(name, StringComparer.Ordinal) || !chosen.Add(name))
+                Problem(key, $"must use each name at most once from {string.Join(", ", allowed)}.");
+        }
+    }
+
     public bool Flag(string key) => Parse(key, false, text => bool.TryParse(text, out var value) ? value : null, "must be true or false.");
 
     public int Number(string key, int otherwise, int least = 1, int most = int.MaxValue) => Parse(

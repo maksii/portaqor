@@ -20,6 +20,33 @@ public sealed class HostingTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData(true, HttpStatusCode.ServiceUnavailable)]
+    [InlineData(false, HttpStatusCode.OK)]
+    public async Task A_host_can_wait_for_every_environment_after_its_own_grace_period(bool requireAll, HttpStatusCode expected)
+    {
+        var settings = TestModel.Named();
+        settings["Portaqor:Startup:GracePeriod"] = "00:00:15";
+        settings["Portaqor:Startup:RequireAllEnvironments"] = requireAll.ToString();
+        var time = new FakeTimeProvider();
+        await using var app = Create([], services =>
+        {
+            services.AddSingleton<TimeProvider>(time);
+            services.AddSingleton<IEnvironmentCheck>(new EnvironmentCheck(30, (report, environment, _) =>
+            {
+                if (environment.Name == "other") report.Waiting("Dataverse does not answer.");
+                return Task.CompletedTask;
+            }));
+        }, settings);
+        await app.StartAsync(Token);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        time.Advance(TimeSpan.FromSeconds(15));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/started"));
+        Assert.Equal(expected, await GetAsync(app, "/health/ready"));
+        time.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(expected, await GetAsync(app, "/health/ready"));
+    }
+
     [Fact]
     public async Task The_host_is_alive_and_ready_after_its_checks()
     {

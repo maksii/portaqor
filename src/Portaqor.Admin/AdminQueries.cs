@@ -342,12 +342,12 @@ internal sealed class AdminQueries(IDatabase database)
         ],
         cancellationToken))[0];
 
-    public async Task<IReadOnlyList<AdminRow>> LogSwitchesAsync(CancellationToken cancellationToken) => (await ReadAsync(
+    public async Task<IReadOnlyList<AdminRow>> LogSwitchesAsync(int maxHours, CancellationToken cancellationToken) => (await ReadAsync(
         [
             new("""
-                SELECT id, environment, kind, contact_id, value, created_by, created_at, expires_at
-                  FROM portaqor.log_switch WHERE expires_at > now() ORDER BY created_at
-                """),
+                SELECT id, environment, kind, contact_id, value, created_by, created_at, least(expires_at, created_at + $1) AS expires_at
+                  FROM portaqor.log_switch WHERE expires_at > now() AND created_at + $1 > now() ORDER BY created_at
+                """) { Parameters = { new NpgsqlParameter<TimeSpan> { TypedValue = TimeSpan.FromHours(maxHours) } } },
         ],
         cancellationToken))[0];
 

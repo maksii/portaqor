@@ -43,9 +43,9 @@ internal sealed partial class AdminEndpoints(
         if (settings.Admin!.DataAudience is not null)
         {
             // For a program with a token of its own. A session means nothing here, so a page in the browser of staff cannot use it.
-            foreach (var list in data.All) Open(admin, $"/data/{list.Name}", http => tool.ListAsync(http, list));
-            Open(admin, "/data/jobs/{id:guid}", tool.JobAsync);
-            Open(admin, "/data/overview", tool.OverviewAsync);
+            foreach (var list in data.All.Where(list => settings.Admin.DataLists.Contains(list.Name))) Open(admin, $"/data/{list.Name}", http => tool.ListAsync(http, list));
+            if (settings.Admin.DataLists.Contains("job")) Open(admin, "/data/jobs/{id:guid}", tool.JobAsync);
+            if (settings.Admin.DataLists.Contains("overview")) Open(admin, "/data/overview", tool.OverviewAsync);
             Open(admin, "/data/{**rest}", http => DataEndpoints.WriteAsync(http, StatusCodes.Status404NotFound, "There is no such list."));
         }
 
@@ -81,7 +81,13 @@ internal sealed partial class AdminEndpoints(
             return;
         }
 
-        await view.WriteAsync(http, await show(new PageRequest(http, staff), http.RequestAborted) ?? StaffMessages.NotFound, staff);
+        if (staff.Role is StaffRole.Viewer && path != "/{**rest}" && !settings.Admin!.ViewerPages.Contains(StaffPage.NameOf(path)))
+        {
+            await view.WriteAsync(http, StaffMessages.Restricted, staff);
+            return;
+        }
+
+        await view.WriteAsync(http, await show(new PageRequest(http, staff, settings.Admin!), http.RequestAborted) ?? StaffMessages.NotFound, staff);
     });
 
     private void Change(RouteGroupBuilder admin, string path, Func<HttpContext, StaffSession, Task<StaffAnswer>> run) =>
@@ -119,7 +125,7 @@ internal sealed partial class AdminEndpoints(
             // Without the database it is refused all the same.
         }
 
-        LogForeign(logger, http.Request.Method, http.Request.Path, sites.Primary.Name, originator, RequestJournal.Network(http.Connection.RemoteIpAddress));
+        LogForeign(logger, http.Request.Method, http.Request.Path, sites.Primary.Name, originator, RequestJournal.Network(http.Connection.RemoteIpAddress, settings.Diagnostics.OmitNetwork));
         await WriteAsync(http, new StaffAnswer(StatusCodes.Status403Forbidden, "This request did not come from the staff page."));
     }
 

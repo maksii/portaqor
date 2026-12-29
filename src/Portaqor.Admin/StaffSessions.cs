@@ -13,7 +13,7 @@ namespace Portaqor.Admin;
 /// <param name="ObjectId">In Entra ID. The name is never used to recognize somebody.</param>
 /// <param name="Name">Shown to this person, and to administrators in the list of sessions.</param>
 /// <param name="Role">As Dataverse said it last.</param>
-/// <param name="IsConfirmed">Dataverse has confirmed the role within five minutes, and for a change just now. Without it only a <see cref="StaffAction.IsStop"/> is possible.</param>
+/// <param name="IsConfirmed">Dataverse has confirmed the role within the current cache window, and for a change just now. Without it only a <see cref="StaffAction.IsStop"/> is possible.</param>
 internal sealed record StaffSession(Guid ObjectId, string Name, StaffRole Role, bool IsConfirmed)
 {
     /// <summary>Only for a change: the person had a session and has no role any more. The session is ended, and the attempt is audited.</summary>
@@ -48,15 +48,15 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
     public const string Cookie = "__Host-portaqor-staff";
 
     /// <summary>From the sign-in to the end, however much a person does.</summary>
-    public static readonly TimeSpan Longest = TimeSpan.FromHours(8);
+    private readonly TimeSpan _lifetime = settings.Admin!.SessionLifetime;
 
     private const int KeyBytes = 32;
-    private static readonly TimeSpan Confirmed = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan Viewing = TimeSpan.FromMinutes(60);
+    private readonly TimeSpan _confirmed = settings.Admin!.RoleCache;
+    private readonly TimeSpan _viewing = settings.Admin!.OfflineRoleAge;
     private static readonly CookieOptions CookieOptions = new() { Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax, Path = "/", IsEssential = true };
 
-    /// <summary>A session that still counts. $1 and $2 as in <see cref="Hash"/> and <see cref="Tenant"/>, $3 the longest time without an action.</summary>
-    private const string IsAlive = "key_hash = $1 AND tenant_id = $2 AND expires_at > clock_timestamp() AND seen_at > clock_timestamp() - $3";
+    /// <summary>A session that still counts. $1 and $2 as in <see cref="Hash"/> and <see cref="Tenant"/>, $3 the idle timeout and $4 the lifetime.</summary>
+    private const string IsAlive = "key_hash = $1 AND tenant_id = $2 AND expires_at > clock_timestamp() AND seen_at > clock_timestamp() - $3 AND created_at > clock_timestamp() - $4";
 
     private readonly Guid _tenantId = Guid.Parse(settings.Admin!.TenantId);
     private readonly TimeSpan _idle = settings.Admin!.IdleTimeout;
@@ -85,7 +85,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
                         new() { Value = objectId, NpgsqlDbType = NpgsqlDbType.Uuid },
                         new() { Value = name, NpgsqlDbType = NpgsqlDbType.Text },
                         Role(role),
-                        new() { Value = Longest, NpgsqlDbType = NpgsqlDbType.Interval },
+                        Lifetime(),
                     },
                 },
             ],
@@ -106,7 +106,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         // An open overview refreshes itself for hours, also when nobody is there.
         if (use is not StaffUse.Refresh) await SeeAsync(hash, cancellationToken);
         // A role that was taken away must not change anything any more, so an older answer is only good for looking.
-        if (use is not StaffUse.Change && age <= Confirmed) return session;
+        if (use is not StaffUse.Change && _confirmed > TimeSpan.Zero && age <= _confirmed) return session;
         StaffRole? role;
         try
         {
@@ -114,9 +114,9 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         }
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
         {
-            // While waiting, the hour may have passed or another instance may have changed the role.
+            // While waiting, offline access may have expired or another instance may have changed the role.
             if (await ReadAsync(hash, cancellationToken) is not (var current, var currentAge, _, _) || current.ObjectId != session.ObjectId) return null;
-            if (currentAge > Viewing) throw;
+            if (_viewing == TimeSpan.Zero || currentAge > _viewing) throw;
             return current with { IsConfirmed = false, RoleAge = currentAge };
         }
 
@@ -133,6 +133,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
                 WITH mine AS (
                     UPDATE portaqor.staff_session SET role = $3, role_checked_at = clock_timestamp()
                      WHERE key_hash = $1 AND tenant_id = $2 AND role_checked_at = $4 AND expires_at > clock_timestamp()
+                       AND created_at > clock_timestamp() - $6 AND seen_at > clock_timestamp() - $7
                     RETURNING object_id
                 ), others AS (
                     -- The answer is about the person. In an outage another browser would still have the role of before.
@@ -140,11 +141,12 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
                       FROM mine WHERE s.object_id = mine.object_id AND s.tenant_id = $2 AND s.key_hash <> $1 AND s.role_checked_at < $5
                 )
                 SELECT object_id FROM mine
-                """) { Parameters = { Hash(hash), Tenant(), Role(role.Value), Time(checkedAt), Time(asked) } }],
+                """) { Parameters = { Hash(hash), Tenant(), Role(role.Value), Time(checkedAt), Time(asked), Lifetime(), Idle() } }],
             cancellationToken);
         if (renewed.Count == 1) return session with { Role = role.Value };
 
-        if (await ReadAsync(hash, cancellationToken) is not (var latest, var latestAge, _, _) || latest.ObjectId != session.ObjectId || latestAge > Confirmed) return null;
+        if (await ReadAsync(hash, cancellationToken) is not (var latest, var latestAge, var confirmedAt, _)
+            || latest.ObjectId != session.ObjectId || (_confirmed == TimeSpan.Zero ? confirmedAt < asked : latestAge > _confirmed)) return null;
         return role is StaffRole.Viewer ? latest with { Role = StaffRole.Viewer } : latest;
     }
 
@@ -155,7 +157,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
                 new("""
                     SELECT object_id, display_name, role, role_checked_at, clock_timestamp() - role_checked_at AS role_age, clock_timestamp() AS asked_at
                       FROM portaqor.staff_session WHERE
-                    """ + " " + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle() } },
+                    """ + " " + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle(), Lifetime() } },
             ],
             cancellationToken);
         if (rows is not [var row]) return null;
@@ -166,7 +168,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
     /// <summary>Whose session the request shows, without renewing or checking it.</summary>
     public async Task<Guid?> FindOwnerAsync(HttpContext http, CancellationToken cancellationToken) =>
         HashOf(http) is { } hash
-        && await RunAsync([new("SELECT object_id FROM portaqor.staff_session WHERE " + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle() } }], cancellationToken) is [var row]
+        && await RunAsync([new("SELECT object_id FROM portaqor.staff_session WHERE " + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle(), Lifetime() } }], cancellationToken) is [var row]
             ? row.Id("object_id")
             : null;
 
@@ -183,11 +185,12 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
             new("""
                 SELECT object_id, (array_agg(display_name ORDER BY created_at DESC))[1] AS display_name, (array_agg(role ORDER BY role_checked_at DESC))[1] AS role,
                        count(*) AS sessions, min(created_at) AS created_at, max(seen_at) AS seen_at, max(role_checked_at) AS role_checked_at,
-                       max(least(expires_at, seen_at + $2)) AS ends_at,
+                       max(least(expires_at, seen_at + $2, created_at + $3)) AS ends_at,
                        count(*) OVER () AS total
                   FROM portaqor.staff_session WHERE tenant_id = $1 AND expires_at > clock_timestamp() AND seen_at > clock_timestamp() - $2
+                   AND created_at > clock_timestamp() - $3
                  GROUP BY object_id ORDER BY max(seen_at) DESC, object_id LIMIT 200
-                """) { Parameters = { Tenant(), Idle() } },
+                """) { Parameters = { Tenant(), Idle(), Lifetime() } },
         ],
         cancellationToken);
 
@@ -209,10 +212,12 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         [
             new("UPDATE portaqor.staff_session SET seen_at = clock_timestamp() WHERE " + IsAlive + " AND seen_at < clock_timestamp() - interval '1 minute'")
             {
-                Parameters = { Hash(hash), Tenant(), Idle() },
+                Parameters = { Hash(hash), Tenant(), Idle(), Lifetime() },
             },
         ],
         cancellationToken);
+
+    private NpgsqlParameter Lifetime() => new() { Value = _lifetime, NpgsqlDbType = NpgsqlDbType.Interval };
 
     private NpgsqlParameter Idle() => new() { Value = _idle, NpgsqlDbType = NpgsqlDbType.Interval };
 

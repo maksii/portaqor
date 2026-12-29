@@ -225,3 +225,10 @@ Return IDs from a job and let an operation read the names.
 Keep names, email addresses and free text out of job inputs when an ID is enough. Set how long data stays with the
 [retention settings](../contracts.md#database-limits-and-retention). Only include fields in `Logs` when needed, because
 [detailed logging](operations.md#logs-and-the-reference-number) writes them.
+
+Use `Diagnostics:OmitNetwork` to leave even the network prefix out of refusal logs. Use `Diagnostics:OmitReasons`
+when staff need failure codes and references without the error text. Both affect new entries only.
+Set `Diagnostics:MaxDetailHours` to zero to disable detailed logging, including existing switches, or choose a shorter
+limit for both the staff page and the command line. Review what application code logs separately. Staff audit reasons, existing history and external log stores
+have their own lifecycle. Set `Retention:Logs` independently of `Retention:Problems` to remove database logs sooner.
+Use `Retention:RefusalCounts` and `Retention:ScheduleRuns` for the separate histories of refusals and schedules.

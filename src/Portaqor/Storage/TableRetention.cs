@@ -22,9 +22,9 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
             // Not NOT EXISTS: PostgreSQL would read the whole job table for it, for every batch.
             "(SELECT j.finished_at IS NOT NULL FROM portaqor.job j WHERE j.id = t.job_id) IS NOT FALSE"),
         new(14, "request_problem", "at", TimeSpan.FromMinutes(1), settings => settings.Problems),
-        new(15, "log_entry", "at", TimeSpan.FromMinutes(1), settings => settings.Problems),
-        new(16, "refusal_count", "hour", TimeSpan.FromHours(1), settings => settings.Problems),
-        new(17, "schedule_run", "decided_at", TimeSpan.FromHours(1), settings => settings.Jobs),
+        new(15, "log_entry", "at", TimeSpan.FromMinutes(1), settings => settings.Logs),
+        new(16, "refusal_count", "hour", TimeSpan.FromHours(1), settings => settings.RefusalCounts),
+        new(17, "schedule_run", "decided_at", TimeSpan.FromHours(1), settings => settings.ScheduleRuns),
         new(18, "audit_entry", "intended_at", TimeSpan.FromMinutes(1), settings => settings.Audit, "(t.outcome IS NOT NULL OR t.due_at <= now())"),
         new(19, "counter", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
         new(20, "log_switch", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),

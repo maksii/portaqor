@@ -12,9 +12,13 @@ internal sealed class SessionsPage(StaffSessions sessions, PortaqorSettings sett
         var people = await sessions.ListAsync(cancellationToken);
         // Viewers know their colleagues by the ID, as in the audit.
         var isAdmin = request.Staff.Role is StaffRole.Admin;
+        var policy = settings.Admin!;
+        var lifetime = policy.SessionLifetime == TimeSpan.FromHours(8) ? "8 hours" : Parts.Duration(policy.SessionLifetime);
+        var check = policy.RoleCache == TimeSpan.Zero ? "whenever a page is opened"
+            : $"at least every {(policy.RoleCache == TimeSpan.FromMinutes(5) ? "5 minutes" : Parts.Duration(policy.RoleCache))} while pages are opened";
         return new PageContent("Staff sessions", Html.Of(
             $"""
-            <p>A session ends {(settings.Admin!.IdleTimeout < StaffSessions.Longest ? $"{Parts.Duration(settings.Admin.IdleTimeout)} after the last action and " : "")}8 hours after the sign-in. Dataverse is asked for the role before every change, and at least every 5 minutes while pages are opened.</p>
+            <p>A session ends {(policy.IdleTimeout < policy.SessionLifetime ? $"{Parts.Duration(policy.IdleTimeout)} after the last action and " : "")}{lifetime} after the sign-in. Dataverse is asked for the role before every change, and {check}.</p>
             {Parts.Cut(people, "people")}
             {Parts.Table("People who are signed in", people, "Nobody is signed in.", [
                 new("Person", row => Html.Of($"""{Html.If(isAdmin || row.Id("object_id") == request.Staff.ObjectId, () => Html.Of($"""<bdi>{row.Text("display_name")}</bdi> """))}{Parts.Staff(row.Id("object_id")?.ToString("D"))}{Html.If(row.Id("object_id") == request.Staff.ObjectId, () => Html.Of($""" <span class="source">you</span>"""))}""")),
@@ -24,7 +28,7 @@ internal sealed class SessionsPage(StaffSessions sessions, PortaqorSettings sett
                 new("Last action", row => Parts.Time(row.Time("seen_at"))),
                 new("Role confirmed", row => Parts.Time(row.Time("role_checked_at"))),
                 new("Ends", row => Parts.Time(row.Time("ends_at"))),
-                .. request.CanStop ? [new Column("Action", End)] : Array.Empty<Column>()])}
+                .. request.CanStop("session.end") ? [new Column("Action", End)] : Array.Empty<Column>()])}
             <p class="hint">Ending the sessions does not take the role away. Remove the Portaqor role in Dataverse first when somebody must not come back.</p>
             """));
     }

@@ -68,6 +68,22 @@ Keep both passwords: they are set when the database is created.
 The proxy serves at most 1,000 requests of one address at a time (`proxy/tls.conf.template`). Raise it behind a load
 balancer or when many users share an address, and limit connections per address in the host's firewall.
 
+### Limit diagnostic data
+
+For example, add these settings to `single-host/settings.env` to leave network prefixes and error text out of
+the request journal and its refusal logs, disable detailed logging and keep database log entries for a day.
+
+```ini
+Portaqor__Diagnostics__OmitNetwork=true
+Portaqor__Diagnostics__OmitReasons=true
+Portaqor__Diagnostics__MaxDetailHours=0
+Portaqor__Retention__Logs=1.00:00:00
+```
+
+Use the same [settings](../docs/contracts.md#database-limits-and-retention) for each process, including commands.
+Check your application and external log stores separately. If you also run the staff page, you can
+[limit its actions, exports and visible pages](../docs/guides/operations.md#sessions-reasons-and-the-audit).
+
 ### IPv6
 
 Publish no AAAA record unless you add the IPv6 file, on Linux with Docker Engine 27 or later and `ip6tables` on. Without

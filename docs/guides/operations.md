@@ -9,12 +9,16 @@ For an outage, check [dependencies](#health) and [what still works](#when-someth
 | Address | Use it for |
 | --- | --- |
 | `/health/live` | Restart a process that stops responding |
-| `/health/started` | Let a proxy or another container start. It returns 200 when the startup checks are done, or after 90 seconds although Dataverse does not answer |
-| `/health/ready` | Route traffic when it returns 200. An API instance waits for its first live event position as well as startup checks. If one of several Dataverse environments does not respond, the host becomes ready for the others after 90 seconds |
+| `/health/started` | Let a proxy or another container start. It returns 200 when the startup checks are done, or after the grace period although Dataverse does not answer |
+| `/health/ready` | Route traffic when it returns 200. An API instance waits for its first live event position as well as startup checks. If one of several Dataverse environments does not respond, the host becomes ready for the others after the grace period by default |
 | `/health/dependencies` | Monitor Dataverse, PostgreSQL and the staff sign-in certificate. Never use this check to trigger restarts |
 
+Use [`Startup:GracePeriod`](../contracts.md#database-limits-and-retention) to shorten the default 90 seconds.
+Set `Startup:RequireAllEnvironments` to `true` when a deployment must serve every environment before receiving traffic.
+This keeps readiness at 503 while checks are open. The container start check still has its time limit.
+
 While startup checks are open, `/health/dependencies` shows `checks` as `waiting`, with the name of the environment if
-there are several. If they are still open 90 seconds after the start, it answers 503. Calls to that environment get
+there are several. If they are still open at the end of the grace period, it answers 503. Calls to that environment get
 `unavailable` until then. The host repeats the checks and logs the open reasons each time a round does not finish.
 
 An API instance with `OnEnded` or `NotifyStarter` also waits until PostgreSQL knows which job types need work after
@@ -54,6 +58,9 @@ command to stop logging before the two hours expire.
 <your host> log detail end <id>
 ```
 
+Set `Diagnostics:MaxDetailHours` to a number from 0 to 24 to limit the time for each switch. Zero disables detailed
+logging, including switches that were already stored. Apply the same value to commands and all instances.
+
 Detailed logging includes the input fields declared with `Logs`. For a Dataverse plug-in refusal
 (`invalid`), look up the reference in the host logs. Even after secret redaction, Dataverse error messages
 can contain personal data. Portaqor keeps them out of the staff journal. Restrict access to the host logs.
@@ -61,9 +68,9 @@ can contain personal data. Portaqor keeps them out of the staff journal. Restric
 ## The staff page
 
 [Add the staff page to your host](installation.md#12-the-staff-page), then open `/admin` and sign in with
-Entra ID. Both `Portaqor Viewer` and `Portaqor Admin` can inspect jobs and the dashboard. Only a
+Entra ID. By default, both `Portaqor Viewer` and `Portaqor Admin` can inspect jobs and the dashboard. Only a
 confirmed `Portaqor Admin` can make changes. Portaqor asks Dataverse for the role before every change, and at least
-every five minutes while pages are opened. If Dataverse is down, staff can still look for up to an hour.
+every five minutes while pages are opened. If Dataverse is down, staff can still look for up to an hour by default.
 
 | Page | What it shows and does |
 | --- | --- |
@@ -86,13 +93,27 @@ After startup, check **Notices** on **Overview** for each instance. If work is p
 
 ### Sessions, reasons and the audit
 
-A session ends eight hours after sign-in. With [`IdleTimeout`](../contracts.md#staff-page) it also ends that long after the
+A session ends after `SessionLifetime`, eight hours after sign-in by default. With [`IdleTimeout`](../contracts.md#staff-page) it also ends that long after the
 last action. The refresh of an open overview is no action. To remove somebody at once, take the role
 away in Dataverse and then end the sessions of this person.
 
 Dataverse confirms the role before every change. While it is unavailable, an administrator can still cancel jobs, pause receivers,
 and end sessions or detailed logging. This needs a role that Dataverse confirmed within the last hour, and the
-audit says how long ago that was. Everything else waits for Dataverse.
+audit says how long ago that was. Everything else waits for Dataverse. To require a live role check for every
+read and change, set both `RoleCache` and `OfflineRoleAge` to `00:00:00`.
+
+For example, give viewers just the overview and job list and disable exports for everyone with these settings.
+Apply them to each instance. Review the [page and action names](../contracts.md#staff-page) before deploying.
+
+```ini
+Portaqor__Admin__ViewerPages__0=overview
+Portaqor__Admin__ViewerPages__1=jobs
+Portaqor__Admin__DisabledActions__0=audit.export
+Portaqor__Admin__DisabledActions__1=problem.export
+```
+
+To keep every staff action off, replace the two `DisabledActions` entries with `Portaqor__Admin__DisabledActions=*`.
+Administrators can still read pages. Configure `DataLists` and `DataAdminsOnly` separately if you enable the data API.
 
 Every change asks for an optional reason. Set [`RequireReason`](../contracts.md#staff-page) to make it required. The
 audit holds the reason, sign-ins, sign-outs, refused sign-ins of known accounts, exports, and refused or failed
@@ -103,7 +124,7 @@ The start of a job is an audit entry of its own that reads **Start accepted**. H
 ### Export a list
 
 An Admin can export **Audit** and **Problems** as CSV or JSON with the current filters. A file has at most the newest
-10,000 rows, and the page says when older ones match. Texts that a spreadsheet would run as a formula start with an apostrophe.
+`ExportRows` rows (10,000 by default), and the page says when older ones match. Texts that a spreadsheet would run as a formula start with an apostrophe.
 The file can hold personal data, so [store and delete it](personal-data.md) by your rules. For regular reads by another
 tool, use the [staff data](../contracts.md#staff-data).
 

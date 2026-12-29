@@ -25,7 +25,7 @@ namespace Portaqor.Admin;
 /// scheme of the application. The only scheme would become the default one of the host, and its middleware would run before every call of a page.
 /// </summary>
 internal sealed partial class StaffSignIn(
-    IOptionsMonitor<OpenIdConnectOptions> options, StaffRoles roles, StaffSessions sessions, StaffAudit audit, StaffView view, IRedactor redactor, SiteRegistry sites, ILogger<StaffSignIn> logger)
+    IOptionsMonitor<OpenIdConnectOptions> options, StaffRoles roles, StaffSessions sessions, StaffAudit audit, StaffView view, IRedactor redactor, SiteRegistry sites, PortaqorSettings policy, ILogger<StaffSignIn> logger)
 {
     /// <summary>Name of the options.</summary>
     public const string Scheme = "Portaqor.Staff";
@@ -181,8 +181,8 @@ internal sealed partial class StaffSignIn(
     {
         context.HandleResponse();
         var reference = Reference.New();
-        var reason = context.Failure is { } failure ? redactor.Describe(failure) : "No reason was given.";
-        var network = RequestJournal.Network(context.HttpContext.Connection.RemoteIpAddress);
+        var reason = policy.Diagnostics.OmitReasons ? "-" : context.Failure is { } failure ? redactor.Describe(failure) : "No reason was given.";
+        var network = RequestJournal.Network(context.HttpContext.Connection.RemoteIpAddress, policy.Diagnostics.OmitNetwork);
         LogFailed(logger, reference, reason, sites.Primary.Name, "staff:unknown", network);
         return view.WriteAsync(context.HttpContext, StaffMessages.SignInFailed(reference));
     }

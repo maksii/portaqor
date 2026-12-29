@@ -21,33 +21,33 @@ internal sealed partial class DataEndpoints(
     public const string Path = "/admin/data";
 
     private const int LongestToken = 16 * 1024;
-    private const int MostRows = 500;
+    private readonly int _mostRows = settings.Admin!.DataPageSize;
 
     /// <summary>A tool asks several times for one page, and each time Dataverse would be asked for the role.</summary>
-    private static readonly TimeSpan RoleAge = TimeSpan.FromMinutes(1);
+    private readonly TimeSpan _roleAge = TimeSpan.FromTicks(Math.Min(TimeSpan.FromMinutes(1).Ticks, settings.Admin!.RoleCache.Ticks));
 
     private static readonly TimeSpan Skew = TimeSpan.FromMinutes(1);
 
     private static readonly JsonWebTokenHandler Handler = new() { MapInboundClaims = false, MaximumTokenSizeInBytes = LongestToken };
 
-    private readonly ConcurrentDictionary<Guid, long> _known = new();
+    private readonly ConcurrentDictionary<Guid, (long At, StaffRole Role)> _known = new();
 
-    public Task ListAsync(HttpContext http, DataList list) => AnswerAsync(http, async cancellationToken =>
+    public Task ListAsync(HttpContext http, DataList list) => AnswerAsync(http, list.Name, async cancellationToken =>
     {
-        var filters = list.Filters(new PageRequest(http, null!));
-        var limit = AdminQueries.PageSize;
+        var filters = list.Filters(new PageRequest(http, null!, settings.Admin!));
+        var limit = Math.Min(AdminQueries.PageSize, _mostRows);
         if (filters.IsWrong) return Wrong("A filter has a value that cannot be used.");
         if (filters.Unknown(http.Request.Query.Keys.Except(["before", "limit"])) is { } unknown) return NoFilter(unknown);
         if (http.Request.Query.ContainsKey("before") && filters.Filter.Before is null) return Wrong("'before' must be the value of 'next' in an earlier answer.");
-        if (http.Request.Query.ContainsKey("limit") && (!int.TryParse(http.Request.Query["limit"], out limit) || limit is < 1 or > MostRows)) return Wrong($"'limit' must be a number from 1 to {MostRows}.");
+        if (http.Request.Query.ContainsKey("limit") && (!int.TryParse(http.Request.Query["limit"], out limit) || limit < 1 || limit > _mostRows)) return Wrong($"'limit' must be a number from 1 to {_mostRows}.");
         var page = await list.ReadAsync(filters.Filter, limit, cancellationToken);
         return new JsonObject { ["items"] = StaffData.ToJson(page.Rows, list.Fields), ["next"] = page.HasMore ? JsonValue.Create(page.Rows[^1].Id(list.Cursor)) : null };
     });
 
-    public Task JobAsync(HttpContext http) => AnswerAsync(http, async cancellationToken =>
+    public Task JobAsync(HttpContext http) => AnswerAsync(http, "job", async cancellationToken =>
         await data.JobAsync(Guid.Parse((string)http.Request.RouteValues["id"]!), cancellationToken) ?? Problem(StatusCodes.Status404NotFound, "There is no job with this ID."));
 
-    public Task OverviewAsync(HttpContext http) => AnswerAsync(http, async cancellationToken =>
+    public Task OverviewAsync(HttpContext http) => AnswerAsync(http, "overview", async cancellationToken =>
     {
         if (http.Request.Query.Keys.FirstOrDefault(name => name is not ("environment" or "site")) is { } unknown) return NoFilter(unknown);
         string? environment = Query("environment"), site = Query("site");
@@ -77,7 +77,7 @@ internal sealed partial class DataEndpoints(
         string? Query(string name) => http.Request.Query[name].ToString() is { Length: > 0 } value ? value : null;
     });
 
-    private async Task AnswerAsync(HttpContext http, Func<CancellationToken, Task<JsonObject>> read)
+    private async Task AnswerAsync(HttpContext http, string page, Func<CancellationToken, Task<JsonObject>> read)
     {
         var cancellationToken = http.RequestAborted;
         if (await ReadTokenAsync(http, cancellationToken) is not { } person)
@@ -88,10 +88,17 @@ internal sealed partial class DataEndpoints(
         }
 
         http.Items[typeof(StaffSession)] = $"staff:{person:D}";
-        if (!await HasRoleAsync(person, cancellationToken))
+        if (await RoleAsync(person, cancellationToken) is not { } role)
         {
             LogNoRole(logger, person, sites.Primary.Name, $"staff:{person:D}");
             await WriteAsync(http, StatusCodes.Status403Forbidden, "This account has no Portaqor role.");
+            return;
+        }
+
+        if (role is StaffRole.Viewer && (settings.Admin!.DataAdminsOnly || !settings.Admin.ViewerPages.Contains(page)))
+        {
+            LogRefused(logger, "This role cannot read this data.", sites.Primary.Name, $"staff:{person:D}");
+            await WriteAsync(http, StatusCodes.Status403Forbidden, "Your role does not have access to this data.");
             return;
         }
 
@@ -114,19 +121,19 @@ internal sealed partial class DataEndpoints(
         return http.Response.WriteAsJsonAsync(new { message }, JsonSerializerOptions.Web, http.RequestAborted);
     }
 
-    private async Task<bool> HasRoleAsync(Guid person, CancellationToken cancellationToken)
+    private async Task<StaffRole?> RoleAsync(Guid person, CancellationToken cancellationToken)
     {
-        if (_known.TryGetValue(person, out var asked) && time.GetElapsedTime(asked) < RoleAge) return true;
+        if (_known.TryGetValue(person, out var known) && time.GetElapsedTime(known.At) < _roleAge) return known.Role;
         var now = time.GetTimestamp();
-        if (await roles.FindAsync(person, cancellationToken) is null)
+        if (await roles.FindAsync(person, cancellationToken) is not { } role)
         {
             _known.TryRemove(person, out _);
-            return false;
+            return null;
         }
 
         // Only people with a role get here, so this stays small.
-        _known[person] = now;
-        return true;
+        if (_roleAge > TimeSpan.Zero) _known[person] = (now, role);
+        return role;
     }
 
     /// <summary>The object ID in a valid token. Null without one. Why it is refused is only logged.</summary>
