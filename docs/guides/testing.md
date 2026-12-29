@@ -131,6 +131,69 @@ Prepare = (dataverse, site) =>
 
 A change of roles, permissions or people counts at once in the test host. In production it can take up to a minute.
 
+## Lose a worker
+
+A job goes on elsewhere when its process dies, and finished steps don't run again. To test that your handler can take it,
+start a second instance and take the job away right after a step. You don't wait for the lease to end.
+
+```csharp
+using Portaqor.Testing;
+
+public static class LostWorkerTests
+{
+    public static async Task FinishElsewhereAsync(PortaqorTestHost env, Guid contact, Guid order, CancellationToken cancel)
+    {
+        await using var other = await env.StartAnotherAsync(cancel);
+        env.LoseWorkerAfter("read");
+
+        var job = await env.PageClient(contact).StartJobAsync("order.copy", new CopyOrder(order), cancel);
+        await job.WaitAsync(JobState.Waiting, cancel);
+    }
+}
+```
+
+`env.LoseWorkerAsync(job.Id, cancel)` takes a job away in the middle of whatever it does. A lost worker counts as one failed
+attempt, as in production.
+
+## Unit-test a handler
+
+`EngineDouble` runs your registered handlers in memory, without a host, PostgreSQL or Dataverse. It follows the rules of
+the engine: a step result has to survive JSON, a step name counts once, a wait ends the run, and the next run starts at the top.
+What a failed operation or step stored is never visible.
+
+```csharp
+using Portaqor.Testing;
+
+public static class OrderCopyTests
+{
+    public static async Task CopyOnceAsync(CancellationToken cancel)
+    {
+        await using var engine = new EngineDouble(p => p.Add<OrderModule>());
+        var order = new RecordDouble("smp_order", Guid.NewGuid(), new Dictionary<string, object?> { ["smp_name"] = "Valve" });
+        var job = engine.StartJob("order.copy", new CopyOrder(order.Id), new CallDouble { Record = order });
+
+        // Each call is one run of the handler. This one loses its worker after the step.
+        job.LoseWorkerAfter("read");
+        await job.RunAsync(cancel);
+        if (await job.RunAsync(cancel) != JobState.Waiting) throw new InvalidOperationException("The job waits for its approval.", job.Error);
+
+        job.Answer("approval", new Approval(true));
+        await job.RunAsync(cancel);
+        if (job.Result<OrderCopy>()?.Name != "Valve") throw new InvalidOperationException("The copy has another name.");
+    }
+}
+```
+
+- The clock stands still. `engine.Advance(time)` ends delays, deadlines and shared state.
+- `engine.Messages`, `Jobs`, `Webhooks` and `State<T>(name, key)` show what the handlers stored.
+- [`Exclusive`](../contracts.md#work-that-must-not-overlap) works as in the engine: other work gets `busy`, and a queued job can't run until the lock is
+  free. The exception of `RunAsync` names who has it.
+- After [`DisallowCancelAsync`](../contracts.md#when-it-is-too-late-to-cancel), `job.CanCancel` is false and `job.Cancel()` is refused with `too_late`. With
+  the test host, ask `CanCancelAsync` of the job.
+- `RunAsync` doesn't throw what the handler threw. Look at `job.Error`, or call `job.Result<T>()`, which throws with it.
+- `engine.SetViewers` and `engine.SetContact` say who has a scope open and what the contacts are called.
+- No rule is asked and no declared column is checked. Test those with the test host.
+
 ## Test failures
 
 - `env.Dataverse.Faults` makes Dataverse slow, throttled or silent for the next requests, or for those of one table.

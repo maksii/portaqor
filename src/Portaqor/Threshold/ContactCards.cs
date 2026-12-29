@@ -36,18 +36,25 @@ internal sealed class ContactCards : IDisposable
 
     public async Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(CallState call, IEnumerable<Guid> ids, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(ids);
-        if (_definition is null) throw new InvalidOperationException("Register the columns that contacts are described with, with ContactCards.");
-        var asked = ids.ToHashSet();
-        if (asked.Contains(Guid.Empty)) throw new ArgumentException("An empty ID is no contact.", nameof(ids));
-        if (asked.Count > Most) throw new ArgumentException($"One call describes at most {Most} contacts.", nameof(ids));
+        var asked = Check(_definition, ids);
         await call.Gate.PassAsync(cancellationToken);
         if (asked.Count == 0) return new Dictionary<Guid, Row>();
         using (call.Timings.Measure(CallPart.Dataverse))
         {
-            var cards = await Of(call.Site.Environment).GetManyAsync(asked, ContactReader.Most, _definition.MaxAge, DataverseSender.PurposeOf(call.Kind), cancellationToken);
+            var cards = await Of(call.Site.Environment).GetManyAsync(asked, ContactReader.Most, _definition!.MaxAge, DataverseSender.PurposeOf(call.Kind), cancellationToken);
             return cards.Where(card => card.Value is not null).ToDictionary(card => card.Key, card => card.Value!);
         }
+    }
+
+    /// <returns>Each contact once.</returns>
+    public static HashSet<Guid> Check(ContactCardDefinition? definition, IEnumerable<Guid> ids)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        if (definition is null) throw new InvalidOperationException("Register the columns that contacts are described with, with ContactCards.");
+        var asked = ids.ToHashSet();
+        if (asked.Contains(Guid.Empty)) throw new ArgumentException("An empty ID is no contact.", nameof(ids));
+        if (asked.Count > Most) throw new ArgumentException($"One call describes at most {Most} contacts.", nameof(ids));
+        return asked;
     }
 
     /// <summary>A change that this instance has made or heard of. Without names the row was created or deleted.</summary>

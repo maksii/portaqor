@@ -651,6 +651,16 @@ class Portaqor.WorkContext : PortaqorContext
     virtual Task<TValue?> StepAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue?>> run, CancellationToken cancellationToken)
 static class Portaqor.Admin.AdminExtensions
     static Void AddAdmin(PortaqorBuilder portaqor)
+sealed class Portaqor.Testing.CallDouble : IEquatable<CallDouble>
+    IDataverse? Application { get; init; }
+    INewRecords? NewRecords { get; init; }
+    IReadOnlyDictionary<String, String> Information { get; init; }
+    IReadOnlyList<String> Roles { get; init; }
+    IRecord? Record { get; init; }
+    IRecordList? List { get; init; }
+    Originator Originator { get; init; }
+    PageFile? File { get; init; }
+    new()
 sealed class Portaqor.Testing.ColumnModel
     Boolean Secured { get; }
     Boolean Writable { get; }
@@ -709,6 +719,26 @@ sealed class Portaqor.Testing.DataverseRow
     Object? Item { get; }
     String ETag { get; }
     TableModel Table { get; }
+sealed class Portaqor.Testing.EngineDouble : IAsyncDisposable
+    DateTimeOffset Now { get; }
+    IReadOnlyDictionary<String, TValue> State<TValue>(String name, ScopeKey key)
+    IReadOnlyList<JobDouble> Jobs { get; }
+    IReadOnlyList<Object> Webhooks { get; }
+    IReadOnlyList<SentMessage> Messages { get; }
+    JobDouble StartJob(String job, Object? input = null, CallDouble? call = null)
+    Task<TOutput?> CallAsync<TOutput>(String operation, Object? input = null, CallDouble? call = null, CancellationToken cancellationToken = null)
+    ValueTask DisposeAsync()
+    Void Advance(TimeSpan time)
+    Void SetContact(Guid id, IReadOnlyDictionary<String, Object?> columns)
+    Void SetState<TValue>(String name, ScopeKey key, String entry, TValue value, Originator? owner = null)
+    Void SetViewers(String scope, ScopeKey key, Guid[] contacts)
+    Void SetViewers<TDetails>(String scope, ScopeKey key, PresentContact<TDetails>[] contacts)
+    new(Action<PortaqorBuilder> register, EngineDoubleOptions? options = null)
+sealed class Portaqor.Testing.EngineDoubleOptions : IEquatable<EngineDoubleOptions>
+    Action<IServiceCollection> Services { get; init; }
+    Func<String, HttpMessageHandler>? Service { get; init; }
+    IReadOnlyDictionary<String, String?> Settings { get; init; }
+    new()
 sealed class Portaqor.Testing.FakeDataverse : IAsyncDisposable
     Boolean Available { get; set; }
     Boolean RepeatReads { get; set; }
@@ -827,6 +857,31 @@ sealed class Portaqor.Testing.HostileToken : IEquatable<HostileToken>
     String Text { get; init; }
     new(String Name, String Text)
     virtual String ToString()
+sealed class Portaqor.Testing.JobDouble
+    Boolean CanCancel { get; }
+    Boolean HasEnded { get; }
+    CallDouble Call { get; set; }
+    DateTimeOffset CreatedAt { get; }
+    DateTimeOffset? WaitsUntil { get; }
+    Exception? Error { get; }
+    Guid Id { get; }
+    IReadOnlyCollection<String> Steps { get; }
+    IReadOnlyList<ItemFailure> ItemFailures { get; }
+    IReadOnlyList<JobProgress> Progress { get; }
+    Int32 Attempt { get; }
+    Int32 Failures { get; }
+    JobDouble? EndWork { get; }
+    JobState State { get; }
+    String Name { get; }
+    String? Code { get; }
+    String? Reason { get; }
+    String? WaitsFor { get; }
+    TResult? Result<TResult>()
+    TResult? StepResult<TResult>(String name)
+    Task<JobState> RunAsync(CancellationToken cancellationToken = null)
+    Void Answer(String input, Object value, Originator? from = null)
+    Void Cancel()
+    Void LoseWorkerAfter(String step)
 enum Portaqor.Testing.JobState
     Cancelled = 6
     Denied = 7
@@ -846,6 +901,7 @@ sealed class Portaqor.Testing.LiveEvent : IEquatable<LiveEvent>
     new(String Name, JsonElement Data)
 sealed class Portaqor.Testing.LiveUpdates : IAsyncDisposable
     Boolean IsRefused { get; }
+    Task SetPresenceAsync(Object? details, CancellationToken cancellationToken = null)
     Task<LiveEvent> NextAsync(String name, CancellationToken cancellationToken = null)
     ValueTask DisposeAsync()
 sealed class Portaqor.Testing.ManyToMany : IEquatable<ManyToMany>
@@ -872,17 +928,26 @@ sealed class Portaqor.Testing.OneToMany : IEquatable<OneToMany>
     new(String SchemaName, String Referencing, String Column, String Referenced, String Navigation, String CollectionNavigation, OnDelete OnDelete, Boolean Hierarchical)
 sealed class Portaqor.Testing.PageClient
     Task<LiveUpdates> FollowAsync(String scope, ScopeKey key, CancellationToken cancellationToken = null)
+    Task<PageFile> DownloadAsync(String operation, Object? input = null, CancellationToken cancellationToken = null)
     Task<PageJob> StartJobAsync(String job, Object? input = null, CancellationToken cancellationToken = null)
+    Task<PageJob> StartJobAsync(String job, Object? input, PageFile file, CancellationToken cancellationToken = null)
     Task<TOutput?> CallAsync<TOutput>(String operation, Object? input = null, CancellationToken cancellationToken = null)
+    Task<TOutput?> CallAsync<TOutput>(String operation, Object? input, PageFile file, CancellationToken cancellationToken = null)
 sealed class Portaqor.Testing.PageException : Exception, ISerializable
     HttpStatusCode Status { get; }
     JsonElement Problem { get; }
     String? Code { get; }
+sealed class Portaqor.Testing.PageFile : IEquatable<PageFile>
+    Byte[] Content { get; init; }
+    String Name { get; init; }
+    String? ContentType { get; init; }
+    new(String Name, Byte[] Content, String? ContentType = null)
 sealed class Portaqor.Testing.PageJob
     Guid Id { get; }
     Task CancelAsync(CancellationToken cancellationToken = null)
     Task SendAsync(String input, Object value, CancellationToken cancellationToken = null)
     Task WaitAsync(JobState state, CancellationToken cancellationToken)
+    Task<Boolean?> CanCancelAsync(CancellationToken cancellationToken = null)
     Task<JsonElement> ReadAsync(CancellationToken cancellationToken = null)
     Task<LiveUpdates> FollowAsync(CancellationToken cancellationToken = null)
     Task<TResult?> ResultAsync<TResult>(CancellationToken cancellationToken)
@@ -919,9 +984,12 @@ sealed class Portaqor.Testing.PortaqorTestHost : IAsyncDisposable
     PageClient PageClient(Guid? contactId = null)
     PowerPagesSite Site { get; }
     String ConnectionString { get; }
+    Task LoseWorkerAsync(Guid jobId, CancellationToken cancellationToken = null)
+    Task<PortaqorTestHost> StartAnotherAsync(CancellationToken cancellationToken = null)
     Uri Url { get; }
     ValueTask DisposeAsync()
     Void AssertNotStored(String text)
+    Void LoseWorkerAfter(String step)
     static Task<PortaqorTestHost> StartAsync(Action<PortaqorBuilder> register, PortaqorTestOptions? options = null, CancellationToken cancellationToken = null)
 sealed class Portaqor.Testing.PortaqorTestOptions : IEquatable<PortaqorTestOptions>
     Action<FakeDataverse, PowerPagesSite> Prepare { get; init; }
@@ -956,6 +1024,19 @@ sealed class Portaqor.Testing.ReceivedRequest
     String Method { get; }
     String Text { get; }
     virtual String ToString()
+sealed class Portaqor.Testing.RecordDouble : IRecord
+    Boolean IsDeleted { get; }
+    Guid Id { get; }
+    IReadOnlyList<String> Links { get; }
+    Object? Item { get; }
+    String Table { get; }
+    String Version { get; }
+    Task DeleteAsync(CancellationToken cancellationToken)
+    Task LinkAsync(String relationship, Guid id, CancellationToken cancellationToken)
+    Task UnlinkAsync(String relationship, Guid id, CancellationToken cancellationToken)
+    Task UpdateAsync(Object values, CancellationToken cancellationToken)
+    Task<T> ReadAsync<T>(CancellationToken cancellationToken)
+    new(String table, Guid id, IReadOnlyDictionary<String, Object?> values)
 struct Portaqor.Testing.Reference : IEquatable<Reference>
     Guid Id { get; init; }
     String Table { get; init; }
@@ -1005,6 +1086,22 @@ sealed class Portaqor.Testing.SecurityRole
     SecurityRole Revoke(Rights rights, String[] tables)
     SecurityRole Revoke(String[] privileges)
     String Name { get; }
+sealed class Portaqor.Testing.SentMessage : IEquatable<SentMessage>
+    Guid? ContactId { get; init; }
+    LiveAudience? Audience { get; init; }
+    Object? Message { get; init; }
+    SentTo To { get; init; }
+    String Name { get; init; }
+    String? Key { get; init; }
+    String? Scope { get; init; }
+    new(SentTo To, String Name, Object? Message)
+enum Portaqor.Testing.SentTo
+    Audience = 3
+    Contact = 4
+    Everybody = 5
+    Others = 1
+    Scope = 0
+    Self = 2
 sealed class Portaqor.Testing.ServiceLimits
     Int32 AddressLength { get; set; }
     Int32 BatchAddressLength { get; set; }

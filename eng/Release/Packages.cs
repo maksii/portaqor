@@ -99,6 +99,27 @@ public static partial class Packages
         Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();
         report.Checked.Add($"A clean ASP.NET Core host installed Portaqor.Admin {version} and registered both packages.");
         CheckTests(source, output, feed, work, version, report);
+        CheckTool(output, work, version, report);
+    }
+
+    /// <summary>The tool, installed as a developer does it, starts under its short name.</summary>
+    private static void CheckTool(string output, string work, string version, Report report)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(work, "consumer-tool")).FullName;
+        // Nothing else may come from another place, and the package needs nothing else.
+        File.WriteAllText(Path.Combine(folder, "nuget.config"), $"""
+            <configuration>
+              <config><add key="globalPackagesFolder" value="{Path.Combine(work, "cache")}" /></config>
+              <packageSources><clear /><add key="built" value="{output}" /></packageSources>
+            </configuration>
+            """);
+        // The SDK remembers in the home of the user where a tool is. This one is deleted after the check, and the next check would look for it there.
+        var home = new Dictionary<string, string> { ["DOTNET_CLI_HOME"] = Path.Combine(work, "home"), ["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false" };
+        Repo.Run("dotnet", ["new", "tool-manifest"], folder, home).Success();
+        Repo.Run("dotnet", ["tool", "install", "Portaqor.Tool", "--version", version], folder, home).Success();
+        if (!Repo.Run("dotnet", ["portaqor", "dev", "--help"], folder, home).Success().Contains("--dataverse", StringComparison.Ordinal))
+            report.Problems.Add("The installed tool does not answer 'dotnet portaqor dev --help'.");
+        else report.Checked.Add($"A clean folder installed Portaqor.Tool {version} and ran 'dotnet portaqor dev --help'.");
     }
 
     /// <summary>
@@ -185,6 +206,7 @@ public static partial class Packages
             ("", Sbom.Identity(source, Sbom.PackableProjects(source)[0]).Version),
             ("src/Portaqor.Admin", Sbom.Identity(source, "src/Portaqor.Admin/Portaqor.Admin.csproj").Version),
             ("src/Portaqor.Testing", Sbom.Identity(source, "src/Portaqor.Testing/Portaqor.Testing.csproj").Version),
+            ("src/Portaqor.Tool", Sbom.Identity(source, "src/Portaqor.Tool/Portaqor.Tool.csproj").Version),
             ("src/client", clientVersion),
         })
         {

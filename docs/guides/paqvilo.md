@@ -89,6 +89,58 @@ docker rm -f pq-postgres                       # when you are done
 
 With Docker, run the [complete system](try.md) instead. The client ID is `portaqor` on every portal.
 
+## Start everything with one command
+
+The tool `Portaqor.Tool` runs your own application with your simulator. You need the .NET SDK, and either PostgreSQL 16 or later
+or Docker. In the folder of your solution:
+
+```bash
+dotnet new tool-manifest
+dotnet tool install Portaqor.Tool
+dotnet portaqor dev --project src/ServiceDesk \
+  --portal http://127.0.0.1:8101 --dataverse http://127.0.0.1:8110 \
+  --set Portaqor:Site:ClientId=portaqor \
+  -- node simulator/start.mjs
+```
+
+It waits for the public key of the portal, starts a temporary PostgreSQL, builds your project, runs its command `upgrade` and
+starts it. `Ready: http://127.0.0.1:8100` means that `/health/ready` answers. The application, the database and the simulator
+end together: when you press Ctrl+C, or when one of the application and the simulator ends. The data of the database is deleted.
+
+| Option | What it does |
+| --- | --- |
+| `--project` | Project file or folder. Default: the current folder |
+| `--portal`, `--dataverse` | Address in the simulator, on this computer. Default: `MIRAGE_PORTAL_ORIGIN` and `MIRAGE_DATAVERSE_ORIGIN` |
+| `--set` | A setting of your application, as `<key>=<value>`. Repeat it |
+| `--port` | Port of your application. Default: `PORT`, or 8100 |
+| `--postgres` | A folder with the programs of PostgreSQL, or a Docker image |
+| `--configuration` | Build configuration. Default: `Debug` |
+| `--` | The command that starts the simulator. Without it, the simulator runs already |
+
+With `Portaqor:Sites` and `Portaqor:Environments`, repeat `--portal` and `--dataverse` with the names:
+`--portal customers=http://127.0.0.1:8101 --portal partners=http://127.0.0.1:8102`.
+
+The tool sets the connection string, the address of Dataverse, `Issuer`, `Origin` and `PublicKeys` of each site,
+`Portaqor:Proxy:None`, the address to listen on, and `AZURE_POD_IDENTITY_AUTHORITY_HOST`, where Azure.Identity gets tokens for a
+managed identity from the simulator. They win over the files of your application. The rest, such as `WebsiteId`,
+`PermissionModel` and the client IDs of the identities, stays in `appsettings.Development.json` or comes with `--set`.
+
+**As a companion.** Mirage can also start your application itself, and give it the port and the addresses:
+
+```yaml
+profiles:
+  local:
+    companionServices:
+      - name: backend
+        command: [dotnet, portaqor, dev, --project, src/ServiceDesk]
+        readinessPath: /health/ready
+        stdin: pipe
+        logFile: true
+```
+
+`stdin: pipe` tells the tool when Mirage was killed. Do not put a password or key into `--set`: other programs on your computer
+can see the arguments. Use an environment variable, which your application inherits.
+
 ## People
 
 Choose the person on the sign-in page. `describe` lists every contact.

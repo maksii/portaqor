@@ -92,6 +92,12 @@
   contacts take one request, nothing is stored, and an erased contact is gone on each instance.
 - Check a page against its host: the command [`contract --out contract.d.ts`](docs/contracts.md#types-for-typescript) writes the names and types of all
   registrations for TypeScript. In `Development` a call with an unknown name says so in place of looking like missing access.
+- Take a job away from its worker in a test with [`LoseWorkerAsync` and `LoseWorkerAfter`](docs/guides/testing.md#lose-a-worker) of the test
+  host. Another instance, from `StartAnotherAsync`, goes on at once. The page client also sends and gets files.
+- [Unit-test a handler](docs/guides/testing.md#unit-test-a-handler) in memory with `EngineDouble`, which follows the rules of the engine for steps,
+  waits, shared state, live messages, jobs, locks, the cancel point and lost workers.
+- Start your application, a temporary PostgreSQL and the settings for a simulated portal with
+  [`dotnet portaqor dev`](docs/guides/paqvilo.md#start-everything-with-one-command) from the new package `Portaqor.Tool`. Everything ends together.
 - Allow only rows in a certain state with [`Rule.Where("statuscode = 1")`](docs/contracts.md#conditions-on-rows), without another request, and
   ask the same about a row that the input names with `Rule.WhereRow`.
 - Ask whether a contact [may create a row](docs/contracts.md#ask-whether-a-row-may-be-created) in another table with `Rule.MayCreate`, or with

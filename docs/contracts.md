@@ -331,7 +331,8 @@ p.AdditionalInformation("page", maxLength: 200, pattern: "/[a-z0-9/-]*");
 p.StampOriginator("smp_case", onCreate: "smp_requestedbyid", onUpdate: "smp_lastchangedbyid");
 ```
 
-For unit tests, derive from the context classes and `AccessQuestion`: their members are virtual.
+For unit tests, run your registrations in an [`EngineDouble`](#engine-double). You can also derive from the context classes and
+`AccessQuestion`: their members are virtual.
 
 ### Names of contacts
 
@@ -2511,6 +2512,9 @@ The package `Portaqor.Testing` runs your registrations in the real host, in the 
 | `PageClient(contactId)` | A page of a contact, or of a visitor without an ID |
 | `AssertNotStored(text)` | Fails when the text is in any table, whatever its case. Bytes are read as UTF-8. The message names tables and columns |
 | `Url`, `Services`, `Logs`, `ConnectionString` | The running host and its database, which goes with it |
+| `StartAnotherAsync()` | Another instance of the application on the same database. It ends with the first one, or when you dispose it |
+| `LoseWorkerAsync(jobId)` | The instance that runs the job loses it, as when its process dies. Another instance takes it at once, or the same one when there is no other |
+| `LoseWorkerAfter(step)` | The same for the next job that finishes a step with this name, right after its result is stored. It happens once |
 
 | Option | Meaning |
 | --- | --- |
@@ -2521,13 +2525,46 @@ The package `Portaqor.Testing` runs your registrations in the real host, in the 
 
 | Member of the page | Meaning |
 | --- | --- |
-| `CallAsync<T>(operation, input)` | The result of an operation |
-| `StartJobAsync(job, input)` | A job with `ReadAsync`, `WaitAsync(state)`, `ResultAsync<T>`, `SendAsync(input, value)`, `CancelAsync` and `FollowAsync` |
-| `FollowAsync(scope, key)` | A stream. `IsRefused` tells whether the contact may follow, and `NextAsync(name)` returns the next [event](#live-updates) |
+| `CallAsync<T>(operation, input)` | The result of an operation. Add a `PageFile` when it accepts one |
+| `DownloadAsync(operation, input)` | The `PageFile` that an operation returns |
+| `StartJobAsync(job, input)` | Starts a job, also with a `PageFile`. The job has `ReadAsync`, `WaitAsync(state)`, `ResultAsync<T>`, `SendAsync(input, value)`, `CancelAsync` and `FollowAsync` |
+| `FollowAsync(scope, key)` | A stream. `IsRefused` tells whether the contact may follow, `NextAsync(name)` returns the next [event](#live-updates), and `SetPresenceAsync(details)` does what [`setPresence`](guides/presence.md#show-who-does-what) does |
 
 Each request has a new token and counts against the [limits](#configuration), except `WaitAsync`, which reads the database. A refusal
 throws `PageException` with `Status`, `Code` and the whole `Problem`. A job that ends in another state than the expected one, and an event
 that doesn't come within 30 seconds, throw `PortaqorTestException`.
+
+### Engine double
+
+`EngineDouble(register, options)` of the same package runs registered handlers in memory, with the rules of the engine for steps, waits,
+shared state, live messages and jobs. Access rules, declared columns, time limits and the size of files are not checked.
+
+| Member of the engine | Meaning |
+| --- | --- |
+| `CallAsync<T>(operation, input, call)` | Runs the handler of an operation. Its exception arrives as it is |
+| `StartJob(job, input, call)` | A job as a page starts it. It runs only with `RunAsync` |
+| `Now`, `Advance(time)` | The clock, also for handlers that ask a `TimeProvider`. Short pauses of `StartOnceAsync` and `PollAsync` move it too |
+| `Jobs`, `Messages`, `Webhooks`, `State<T>(name, key)` | What is stored. Nothing of an operation or step that failed or still runs |
+| `SetState(name, key, entry, value, owner)`, `SetViewers(scope, key, contacts)` | Shared state and presence that the handlers find. With `PresentContact<T>` also since when a contact is there and its details |
+| `SetContact(id, columns)` | What `Contacts.DescribeAsync` says about a contact. Any other one does not exist |
+
+| Member of the job | Meaning |
+| --- | --- |
+| `RunAsync()` | One run from the top, until it ends, waits or fails. Returns the state, and throws only when the job can't run now, also when other work has its lock |
+| `Answer(input, value, from)`, `Cancel()` | As from a page |
+| `CanCancel` | `can.cancel` for somebody whom the rule lets cancel |
+| `LoseWorkerAfter(step)` | Ends the run right after the step is stored, once. It counts as a failure |
+| `State`, `Attempt`, `Failures`, `WaitsFor`, `WaitsUntil` | Where it is |
+| `Result<T>()`, `Code`, `Reason`, `Error`, `ItemFailures`, `Progress`, `Steps`, `StepResult<T>(name)` | What came out |
+| `EndWork` | The job that runs `OnEnded` and tells the starter. Null when nothing is registered |
+
+`CallDouble` has the originator, web roles, information and file of a call, and the `Record`, `List`, `NewRecords` and `Application` that
+its handler uses. `RecordDouble` is a row in memory. `EngineDoubleOptions` has `Services`, `Settings` and `Service`, which answers the
+requests to a named service.
+
+An operation that waits for a lock with `WhenBusy.Queue` moves the clock by half of its time limit, and then tries once more.
+
+A step returns what its stored JSON says already in the run that makes it. In the engine only later runs do that.
 
 ## Large answers
 

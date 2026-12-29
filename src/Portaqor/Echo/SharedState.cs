@@ -287,8 +287,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     public async Task AppendAsync<TValue>(string name, ScopeKey key, TValue value, int keep, CancellationToken cancellationToken) where TValue : class
     {
         call.Effects.ThrowIfReadOnly("change of shared state");
-        ArgumentOutOfRangeException.ThrowIfLessThan(keep, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(keep, MostKept);
+        CheckKept(keep);
         ArgumentNullException.ThrowIfNull(value);
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
         var content = Limited(state, value);
@@ -405,6 +404,12 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         ArgumentNullException.ThrowIfNull(value);
         CheckEntry(entry);
         return Limited(state, value);
+    }
+
+    public static void CheckKept(int keep)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(keep, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(keep, MostKept);
     }
 
     private static byte[] Limited(OpenState state, object value) => EventPublisher.Limited(state.Definition.Content.Write(value), state.Definition.Name);

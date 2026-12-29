@@ -51,8 +51,7 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
     public async Task<Page<PresentContact<TDetails>>> ViewersAsync<TDetails>(string scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken) where TDetails : class
     {
         var definition = Find(scope);
-        if (definition.Details is not { } contract) throw new InvalidOperationException($"The scope '{scope}' has no Details.");
-        if (contract.Type != typeof(TDetails)) throw new InvalidOperationException($"The details of the scope '{scope}' are registered with {contract.Type.Name}, not {typeof(TDetails).Name}.");
+        var contract = DetailsOf<TDetails>(definition);
         CallScopes.CheckKey(definition, key);
         await scopes.AllowAsync(definition, key, cancellationToken);
         var cursor = Cursor(scope, key.Value, page);
@@ -82,6 +81,14 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
             try { return (TDetails)contract.ReadLenient(json, call.Services); }
             catch (PortaqorException) { return null; }
         }
+    }
+
+    /// <summary>The declaration of the details, when it has this type.</summary>
+    public static InputContract DetailsOf<TDetails>(ScopeDefinition scope)
+    {
+        if (scope.Details is not { } contract) throw new InvalidOperationException($"The scope '{scope.Name}' has no Details.");
+        return contract.Type == typeof(TDetails) ? contract
+            : throw new InvalidOperationException($"The details of the scope '{scope.Name}' are registered with {contract.Type.Name}, not {typeof(TDetails).Name}.");
     }
 
     public async Task<Page<ActiveScope>> ActiveAsync(string scope, PageRequest page, CancellationToken cancellationToken)

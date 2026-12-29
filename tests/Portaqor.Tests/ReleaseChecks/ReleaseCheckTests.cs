@@ -191,14 +191,15 @@ public sealed class ReleaseCheckTests : IDisposable
     {
         var packages = Licences.NuGetFolder(Repository.Root);
         var projects = Sbom.PackableProjects(Repository.Root);
-        Assert.Equal(["src/Portaqor.Admin/Portaqor.Admin.csproj", "src/Portaqor.Testing/Portaqor.Testing.csproj", "src/Portaqor/Portaqor.csproj"], projects.Order(StringComparer.Ordinal));
+        Assert.Equal(["src/Portaqor.Admin/Portaqor.Admin.csproj", "src/Portaqor.Testing/Portaqor.Testing.csproj", "src/Portaqor.Tool/Portaqor.Tool.csproj", "src/Portaqor/Portaqor.csproj"], projects.Order(StringComparer.Ordinal));
         foreach (var project in projects)
         {
             using var file = JsonDocument.Parse(File.ReadAllText(Repository.PathOf(Path.GetDirectoryName(project)!, "packages.lock.json")));
             var locked = file.RootElement.GetProperty("dependencies").EnumerateObject().SelectMany(framework => framework.Value.EnumerateObject()).ToList();
             var expected = locked.Where(package => package.Value.GetProperty("type").GetString() != "Project")
                 .Select(package => $"{package.Name}@{package.Value.GetProperty("resolved").GetString()}").ToList();
-            if (project != "src/Portaqor/Portaqor.csproj") expected.Add($"Portaqor@{Sbom.Identity(Repository.Root, "src/Portaqor/Portaqor.csproj").Version}");
+            // The tool starts applications, and needs no package itself.
+            if (project is not ("src/Portaqor/Portaqor.csproj" or "src/Portaqor.Tool/Portaqor.Tool.csproj")) expected.Add($"Portaqor@{Sbom.Identity(Repository.Root, "src/Portaqor/Portaqor.csproj").Version}");
 
             var list = Sbom.ForProject(Repository.Root, project, packages);
 
@@ -618,7 +619,7 @@ public sealed class ReleaseCheckTests : IDisposable
         Assert.Equal("A `List<b>` is a Task<string>, not List<T>. Next line\n~~~html\n```\n<b>one</b>\n~~~\ntwo", Packages.PackedReadme(similar, "", repository, "v1.0.0"));
 
         // The files that the two registries show.
-        foreach (var folder in new[] { "", "src/Portaqor.Admin", "src/Portaqor.Testing", "src/client" })
+        foreach (var folder in new[] { "", "src/Portaqor.Admin", "src/Portaqor.Testing", "src/Portaqor.Tool", "src/client" })
         {
             var text = Packages.PackedReadme(File.ReadAllText(Path.Combine(Repository.Root, folder, "README.md")), folder, repository, "v1.0.0");
             Assert.Empty(Packages.Html(text));

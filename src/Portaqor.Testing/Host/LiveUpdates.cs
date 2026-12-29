@@ -23,6 +23,9 @@ public sealed class LiveUpdates : IAsyncDisposable
         _events = SseParser.Create(body).EnumerateAsync(_close.Token).GetAsyncEnumerator(_close.Token);
     }
 
+    private Func<Guid, object?, CancellationToken, Task>? _setPresence;
+    private Guid? _page;
+
     /// <summary>The contact may not follow the scope or job. Such a stream stays open and gets no events of it.</summary>
     public bool IsRefused { get; private set; }
 
@@ -55,6 +58,16 @@ public sealed class LiveUpdates : IAsyncDisposable
         string Skipped() => skipped.Count == 0 ? "There was no other one." : $"Others were: {string.Join(", ", skipped)}.";
     }
 
+    /// <summary>
+    /// Sets what the page says about its contact, as <c>view.setPresence(value)</c> does. When this returns, other pages and handlers can see it. It ends with this stream.
+    /// </summary>
+    /// <param name="details">The type that the scope registers with <c>Details</c>, or an anonymous object with the same members. Null takes them back.</param>
+    /// <param name="cancellationToken">Ends the request.</param>
+    /// <exception cref="PageException">The host refused the details.</exception>
+    /// <exception cref="PortaqorTestException">The stream follows no scope with <c>Details</c>, or may not follow it.</exception>
+    public Task SetPresenceAsync(object? details, CancellationToken cancellationToken = default) =>
+        _page is { } page && _setPresence is { } set ? set(page, details, cancellationToken) : throw new PortaqorTestException("The stream follows no scope with Details.");
+
     /// <summary>Closes the stream, as a page does that is left.</summary>
     public async ValueTask DisposeAsync()
     {
@@ -72,12 +85,15 @@ public sealed class LiveUpdates : IAsyncDisposable
         _close.Dispose();
     }
 
-    internal static async Task<LiveUpdates> OpenAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    internal static async Task<LiveUpdates> OpenAsync(
+        HttpResponseMessage response, Func<Guid, object?, CancellationToken, Task>? setPresence, CancellationToken cancellationToken)
     {
         var stream = new LiveUpdates(response, await response.Content.ReadAsStreamAsync(cancellationToken));
         try
         {
             var ready = await stream.NextAsync("ready", cancellationToken);
+            stream._setPresence = setPresence;
+            stream._page = ready.Data.TryGetProperty("page", out var page) ? page.GetGuid() : null;
             stream.IsRefused = ready.Data.GetProperty("refused").GetArrayLength() > 0;
             return stream;
         }

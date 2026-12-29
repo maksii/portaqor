@@ -20,6 +20,7 @@ Each operation checks [portal permissions or your own access rules](docs/guides/
 | [Portaqor](https://www.nuget.org/packages/Portaqor) | .NET 11 web project | `dotnet add package Portaqor` |
 | [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) | Same project, for the optional staff dashboard | `dotnet add package Portaqor.Admin` |
 | [Portaqor.Testing](https://www.nuget.org/packages/Portaqor.Testing) | [Test project](docs/guides/testing.md) of your application | `dotnet add package Portaqor.Testing` |
+| [Portaqor.Tool](https://www.nuget.org/packages/Portaqor.Tool) | [Local start](docs/guides/paqvilo.md#start-everything-with-one-command) with a simulator | `dotnet tool install Portaqor.Tool` |
 | [portaqor](https://www.npmjs.com/package/portaqor) | Browser app with a bundler | `npm install portaqor` |
 
 Keep all NuGet packages at the same version. See [installation](docs/guides/installation.md#6-your-host)

@@ -31,7 +31,7 @@ public enum JobState
     Denied,
 }
 
-/// <summary>A job that a page started. Made by <see cref="PageClient.StartJobAsync"/>.</summary>
+/// <summary>A job that a page started. Made by <see cref="PageClient"/>.</summary>
 public sealed class PageJob
 {
     private readonly PageClient _page;
@@ -42,7 +42,7 @@ public sealed class PageJob
     /// <summary>ID of the job.</summary>
     public Guid Id { get; }
 
-    /// <summary>What the page gets when it asks for the job, with members such as <c>state</c>, <c>result</c> and <c>waitingFor</c>.</summary>
+    /// <summary>What the page gets when it asks for the job, with members such as <c>state</c>, <c>result</c>, <c>waitingFor</c> and <c>can</c>.</summary>
     /// <exception cref="PageException">The host refused it.</exception>
     public async Task<JsonElement> ReadAsync(CancellationToken cancellationToken = default)
     {
@@ -87,6 +87,14 @@ public sealed class PageJob
     {
         using var _ = await _page.SendAsync(HttpMethod.Post, $"jobs/{Id:D}/input", new { name = input, value }, PageClient.NewKey(), _key, false, cancellationToken);
     }
+
+    /// <summary>
+    /// Whether the page shows its button: <c>can.cancel</c>. False when this contact may not cancel the job, after a cancellation, after
+    /// <c>DisallowCancelAsync</c> and at the end. Null when Dataverse gave no answer about the rule.
+    /// </summary>
+    /// <exception cref="PageException">The host refused it.</exception>
+    public async Task<bool?> CanCancelAsync(CancellationToken cancellationToken = default) =>
+        (await ReadAsync(cancellationToken)).TryGetProperty("can", out var can) ? can.GetProperty("cancel").GetBoolean() : null;
 
     /// <summary>Asks the job to stop. <see cref="WaitAsync"/> tells when it has.</summary>
     /// <exception cref="PageException">The host refused it.</exception>

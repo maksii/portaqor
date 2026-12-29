@@ -1,0 +1,181 @@
+extern alias tool;
+
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using Xunit;
+using DevException = tool::Portaqor.Tool.DevException;
+using DevOptions = tool::Portaqor.Tool.DevOptions;
+using DevRun = tool::Portaqor.Tool.DevRun;
+
+namespace Portaqor.TestKit.Tests;
+
+/// <summary><c>dotnet portaqor dev</c> as a process, with an application against the simulated portal and Dataverse of the test host.</summary>
+public sealed class DevRunTests(ITestOutputHelper output)
+{
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    private static string Project => Repository.PathOf("tests", "Portaqor.TestKit.Tests", "DevHost");
+
+    [Theory]
+    [InlineData("portal")]
+    [InlineData("command")]
+    [InlineData("input")]
+    [InlineData("terminate")]
+    [InlineData("kill")]
+    public async Task One_command_reaches_ready_and_the_end_of_the_simulator_ends_everything(string end)
+    {
+        // Its processes are ended with a signal, which Windows does not have.
+        if (OperatingSystem.IsWindows()) return;
+        await using var simulator = await PortaqorTestHost.StartAsync(_ => { }, null, Cancel);
+        var port = FreePort.Next();
+        var log = new StringBuilder();
+        using var program = Start(simulator, port, end == "command", log);
+        try
+        {
+            using var http = new HttpClient();
+            var watch = Stopwatch.StartNew();
+            while (!log.ToString().Contains("Ready: ", StringComparison.Ordinal))
+            {
+                Assert.False(program.HasExited, log.ToString());
+                Assert.True(watch.Elapsed < TimeSpan.FromMinutes(2), log.ToString());
+                await Task.Delay(50, Cancel);
+            }
+
+            output.WriteLine($"Ready after {watch.Elapsed}.");
+            Assert.Equal(HttpStatusCode.OK, (await http.GetAsync(new Uri($"http://127.0.0.1:{port}/health/ready"), Cancel)).StatusCode);
+            // The key and the address of the portal are right, so its contact can sign in.
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/customers/operations/greet") { Content = new StringContent("{}", null, "application/json") };
+            request.Headers.Add("Origin", simulator.Portal.Url.GetLeftPart(UriPartial.Authority));
+            request.Headers.Add("Portaqor-Client", "1.0.0");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", simulator.Portal.Token(simulator.Dataverse.Contact("Ada")));
+            var answer = await http.SendAsync(request, Cancel);
+            Assert.Equal("""{"text":"Hello"}""", await answer.Content.ReadAsStringAsync(Cancel));
+            var database = JsonSerializer.Deserialize<int>(await http.GetStringAsync(new Uri($"http://127.0.0.1:{port}/database"), Cancel));
+            Assert.True(await ListensAsync(database));
+
+            switch (end)
+            {
+                case "portal": await simulator.Portal.DisposeAsync(); break;
+                case "command": await File.WriteAllTextAsync(Marker(port), "", Cancel); break;
+                case "input": program.StandardInput.Close(); break;
+                case "terminate": Process.Start("kill", ["-TERM", $"{program.Id}"]).WaitForExit(); break;
+                // Only this one, not what it has started.
+                default: program.Kill(); break;
+            }
+
+            await program.WaitForExitAsync(Cancel).WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+            if (end != "kill") Assert.True(program.ExitCode == 0, $"{program.ExitCode}: {log}");
+            for (watch.Restart(); await ListensAsync(port) || await ListensAsync(database); await Task.Delay(50, Cancel))
+                Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"Something still runs.\n{log}");
+        }
+        finally
+        {
+            program.StandardInput.Close();
+            await program.WaitForExitAsync(CancellationToken.None);
+            File.Delete(Marker(port));
+        }
+    }
+
+    [Fact]
+    public async Task An_application_that_cannot_start_ends_with_a_reason()
+    {
+        await using var simulator = await PortaqorTestHost.StartAsync(_ => { }, null, Cancel);
+        var log = new StringBuilder();
+        using var program = Start(simulator, FreePort.Next(), false, log, "--set", "Portaqor:Site:PermissionModel=None");
+        await program.WaitForExitAsync(Cancel).WaitAsync(TimeSpan.FromMinutes(2), Cancel);
+        Assert.Equal(2, program.ExitCode);
+        Assert.Contains("The command 'upgrade' of the application ended with", log.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void What_a_killed_run_left_goes_with_the_next_start()
+    {
+        // No process has the highest number, on any system.
+        var left = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"portaqor-dev-{int.MaxValue}-left"));
+        var (first, second) = (DevRun.CreateFolder(), DevRun.CreateFolder());
+        left.Refresh();
+        Assert.Equal((false, true), (left.Exists, Directory.Exists(first)));
+        Directory.Delete(first);
+        Directory.Delete(second);
+    }
+
+    [Fact]
+    public void Addresses_come_from_the_simulator_or_the_command()
+    {
+        var companion = new Dictionary<string, string> { ["PORT"] = "5001", ["MIRAGE_PORTAL_ORIGIN"] = "http://127.0.0.1:8101", ["MIRAGE_DATAVERSE_ORIGIN"] = "http://127.0.0.1:8110" };
+        var options = DevOptions.Parse(["--project", Project, "--portal", "customers", "--set", "Portaqor:Site:X=a=b"], companion.GetValueOrDefault);
+        var variables = options.Variables("Host=db", ["/tmp/key.pem"], companion.GetValueOrDefault);
+        Assert.Equal(
+            new Dictionary<string, string>
+            {
+                ["ConnectionStrings__Portaqor"] = "Host=db", ["Portaqor__Proxy__None"] = "true", ["Portaqor__Dataverse__Url"] = "http://127.0.0.1:8110",
+                ["Portaqor__Sites__customers__Issuer"] = "127.0.0.1:8101", ["Portaqor__Sites__customers__Origin"] = "http://127.0.0.1:8101",
+                ["Portaqor__Sites__customers__PublicKeys__0"] = "/tmp/key.pem", ["Portaqor__Site__X"] = "a=b", ["ASPNETCORE_URLS"] = "http://127.0.0.1:5001",
+                ["DOTNET_ENVIRONMENT"] = "Development", ["AZURE_POD_IDENTITY_AUTHORITY_HOST"] = "http://127.0.0.1:8110",
+            }, variables);
+
+        options = DevOptions.Parse(
+            ["--project", Project, "--portal", "a=http://localhost:1", "--portal", "b=http://localhost:2", "--dataverse", "http://localhost:3", "--", "node", "start.mjs", "--port"], _ => null);
+        Assert.Equal((8100, "a b", "node start.mjs --port"), (options.Port, string.Join(' ', options.Portals.Select(portal => portal.Name)), string.Join(' ', options.Simulator)));
+        // What the developer has set stays.
+        Assert.DoesNotContain("AZURE_POD_IDENTITY_AUTHORITY_HOST", options.Variables("", ["", ""], name => name == "AZURE_POD_IDENTITY_AUTHORITY_HOST" ? "http://localhost:4" : null).Keys);
+    }
+
+    [Theory]
+    [InlineData("Name the address of the simulator with --portal", "--dataverse", "http://127.0.0.1:1")]
+    [InlineData("is another computer", "--portal", "https://portal.example.com", "--dataverse", "http://127.0.0.1:1")]
+    [InlineData("each needs its name", "--portal", "http://127.0.0.1:1", "--portal", "b=http://127.0.0.1:2", "--dataverse", "http://127.0.0.1:3")]
+    [InlineData("has no address", "--portal", "customers", "--dataverse", "http://127.0.0.1:3")]
+    [InlineData("'--sites' is no option", "--sites", "x")]
+    [InlineData("--port needs a value", "--port")]
+    [InlineData("'x' is no port", "--port", "x")]
+    [InlineData("--set needs <key>=<value>", "--set", "x")]
+    public void A_wrong_command_says_what_is_missing(string message, params string[] args) =>
+        Assert.Contains(message, Assert.Throws<DevException>(() => DevOptions.Parse([.. args, "--project", Project], _ => null)).Message, StringComparison.Ordinal);
+
+    private static Process Start(PortaqorTestHost simulator, int port, bool withCommand, StringBuilder log, params string[] more)
+    {
+        Guid Identity(string name) => simulator.Dataverse.Applications.Single(application => application.Name == name).ClientId;
+        var start = new ProcessStartInfo("dotnet",
+        [
+            Path.Combine(AppContext.BaseDirectory, "Portaqor.Tool.dll"), "dev", "--project", Project, "--configuration", new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name,
+            "--portal", simulator.Portal.Url.AbsoluteUri, "--dataverse", simulator.Dataverse.Url.AbsoluteUri, "--port", $"{port}",
+            "--set", $"Portaqor:Site:WebsiteId={simulator.Site.WebsiteId}", "--set", $"Portaqor:Site:ClientId={simulator.Portal.ClientId}",
+            "--set", $"Dev:Pages={Identity("pages")}", "--set", $"Dev:Jobs={Identity("jobs")}", .. more,
+            // Stands for a simulator that the program starts.
+            .. withCommand ? ["--", "sh", "-c", $"while ! test -e '{Marker(port)}'; do sleep 0.1; done"] : Array.Empty<string>(),
+        ]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var program = new Process { StartInfo = start };
+        program.OutputDataReceived += Keep;
+        program.ErrorDataReceived += Keep;
+        program.Start();
+        program.BeginOutputReadLine();
+        program.BeginErrorReadLine();
+        return program;
+
+        void Keep(object sender, DataReceivedEventArgs line)
+        {
+            lock (log) log.AppendLine(line.Data);
+        }
+    }
+
+    private static string Marker(int port) => Path.Combine(Path.GetTempPath(), $"portaqor-dev-test-{port}");
+
+    private static async Task<bool> ListensAsync(int port)
+    {
+        try
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, Cancel);
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+}
