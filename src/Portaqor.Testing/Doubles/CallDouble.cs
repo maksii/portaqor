@@ -51,6 +51,9 @@ public enum SentTo
 
     /// <summary>Everybody on the site.</summary>
     Everybody,
+
+    /// <summary>A broadcast for signed-in contacts only.</summary>
+    SignedIn,
 }
 
 /// <summary>A live message of a handler.</summary>
@@ -59,6 +62,9 @@ public enum SentTo
 /// <param name="Message">The message. Null for <c>changed</c>.</param>
 public sealed record SentMessage(SentTo To, string Name, object? Message)
 {
+    /// <summary>False for messages registered with WithoutReplay.</summary>
+    public bool Replay { get; init; } = true;
+
     /// <summary>The scope, when it was sent to one.</summary>
     public string? Scope { get; init; }
 

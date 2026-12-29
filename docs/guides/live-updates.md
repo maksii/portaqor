@@ -126,6 +126,36 @@ Expiry stops replay and claims even before cleanup. Other names and changes keep
 Upgrade all instances before relying on these limits. For personal text, send a hint and
 [read the content separately](personal-data.md#what-portaqor-stores).
 
+## Choose who can receive a message later
+
+Use separate names when the same payload needs different privacy settings. Each option applies to
+the preceding registration. Existing messages allow replay, and ordinary broadcasts include visitors
+following their own job.
+
+```csharp
+p.Message<CaseHint>("case.typing", "case").WithoutReplay().KeptFor(TimeSpan.FromSeconds(10));
+p.Message<CaseHint>("case.reminder", LiveDelivery.OneActiveTab, "case").NamedRecipientsOnly();
+p.Broadcast<OfficeClosure>("office.members", includeVisitors: false);
+```
+
+- `WithoutReplay()` reaches open streams only. A page that polls, reconnects or waits for a new
+  permission check can miss the message. An event already in transit can arrive on a newly opened
+  stream. The database still holds the event for delivery between instances until normal cleanup.
+  Use `KeptFor` to shorten that window. Queued notifications require retrieval, so
+  `LiveDelivery.OneActiveTab` cannot use this option.
+- `NamedRecipientsOnly()` accepts a direct contact, `SendToSelfAsync` or a `LiveAudience` with
+  explicit contact IDs only. It rejects role lists, whole-scope sends and broadcasts. It works for
+  both delivery modes. Each recipient must still pass the current access checks. Without this option,
+  somebody who acquires a matching role later may claim a reminder while it is still available.
+- `includeVisitors: false` reaches all active signed-in contacts on the site. To restrict delivery
+  to staff with specific roles, send to a `LiveAudience` instead.
+
+Deploy a tighter policy on every writer, reader and worker before relying on it. New readers apply
+the current replay, recipient and visitor limits to retained messages. A later change that enables
+replay or visitor access cannot widen a send stored as live-only or signed-in-only. Older versions
+may miss these sends and do not enforce new restrictions on old data. Withdraw outstanding messages
+or wait for expiry before rolling back or relaxing a restriction on older messages.
+
 ## Notify one active tab
 
 Use the default `LiveDelivery.AllTabs` to keep every open view up to date. Use `LiveDelivery.OneActiveTab`

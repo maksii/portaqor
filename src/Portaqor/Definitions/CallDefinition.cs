@@ -192,6 +192,8 @@ internal sealed class JobDefinition : CallDefinition
     /// <summary>From <c>ShownOn</c>: scopes whose followers see the job, each with <see cref="ScopeDefinition.Shown"/>.</summary>
     public IReadOnlyList<ScopeDefinition> ShownOn { get; init; } = [];
 
+    public int LiveProgressBytes { get; init; } = 1024;
+
     /// <summary>Other sites on which the owner can follow, cancel and answer the job.</summary>
     public required FrozenSet<SiteRuntime> SharedWith { get; init; }
 

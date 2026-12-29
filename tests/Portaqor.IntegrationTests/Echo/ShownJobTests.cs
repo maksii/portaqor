@@ -79,6 +79,29 @@ public sealed class ShownJobTests(PostgresFixture postgres) : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Starter_opt_out_and_snapshot_limits_are_specific_to_the_job_and_scope()
+    {
+        _limited = true;
+        await using var api = await StartAsync(new() { ["Portaqor:Workers:Roles:0"] = "Api" });
+        await using var running = await OpenAsync(api, _ben, "case");
+        await running.UntilAsync("shown");
+        var first = await StartJobAsync(api, _ada);
+        var second = await StartJobAsync(api, _ada);
+        await running.UntilAsync(() => States(running).Count == 2, "both starts");
+        Assert.DoesNotContain("startedBy", running.Raw, StringComparison.Ordinal);
+        var listed = (await PollAsync(api, _ben)).GetProperty("shown").EnumerateArray().Single(list => list.GetProperty("type").GetString() == "export");
+        var newest = Assert.Single(listed.GetProperty("jobs").EnumerateArray());
+        Assert.Equal(second, newest.GetProperty("id").GetGuid());
+        Assert.False(newest.TryGetProperty("startedBy", out _));
+        await using var other = await OpenAsync(api, _ben, "plain");
+        await other.UntilAsync("shown");
+        Assert.Contains(first.ToString("D"), other.Raw, StringComparison.Ordinal);
+        Assert.Contains(second.ToString("D"), other.Raw, StringComparison.Ordinal);
+    }
+
+    private bool _limited;
+
+    [Fact]
     public async Task A_queued_job_is_found_right_after_the_page_opens_by_stream_and_by_poll()
     {
         await using var api = await StartAsync(new() { ["Portaqor:Workers:Roles:0"] = "Api" });
@@ -364,7 +387,7 @@ public sealed class ShownJobTests(PostgresFixture postgres) : IAsyncDisposable
         p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline()).TrackPresence(includeContactIds: true).OnSites("customers");
         p.Scope("plain").OnRecord("smp_case").Allow(Rule.Baseline()).OnSites("customers").SharedWith("partners");
         p.Job<CaseInput, Exported>("export").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).StartableByPages().OnSites("customers")
-            .ShownOn("case", Rule.Roles("Editor")).ShownOn("plain", Rule.Baseline()).Handle(ExportAsync);
+            .ShownOn("case", Rule.Roles("Editor"), includeStarter: _limited ? false : null, listLimit: _limited ? 1 : 50).ShownOn("plain", Rule.Baseline()).Handle(ExportAsync);
         p.Job<CaseInput, Exported>("night").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Systems()).OnSites("customers")
             .ShownOn("case", Rule.Roles("Editor")).Handle(ExportAsync);
         p.Job<CaseInput, Exported>("count").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn()).StartableByPages().OnSites("customers").Handle(ExportAsync);

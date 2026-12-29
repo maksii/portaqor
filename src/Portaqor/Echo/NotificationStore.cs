@@ -1,14 +1,17 @@
 using Npgsql;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 using Portaqor.Storage;
 using Portaqor.Traverse;
 
 namespace Portaqor.Echo;
 
 /// <summary>One delivery per contact across tabs, devices and hosts.</summary>
-internal sealed class NotificationStore(IDatabase database, PortaqorSettings settings) : IRetentionTask
+internal sealed class NotificationStore(IDatabase database, PortaqorSettings settings, Registrations registrations) : IRetentionTask
 {
     private const int SweepSize = 1000;
+
+    private readonly string[] _namedOnly = [.. registrations.Messages.Values.Where(m => m.NamedRecipientsOnly).Select(m => m.Name)];
 
     private const string Insert = """
         INSERT INTO portaqor.notification
@@ -31,6 +34,7 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
                AND m.created_at > statement_timestamp() - $8::interval
                AND (m.expires_at IS NULL OR m.expires_at > statement_timestamp())
                AND m.exclude_contact_id IS DISTINCT FROM $3::uuid
+               AND (m.message_type <> ALL ($9::text[]) OR (cardinality(m.roles) = 0 AND cardinality(m.contacts) > 0))
                AND ((cardinality(m.roles) = 0 AND cardinality(m.contacts) = 0) OR $3 = ANY(m.contacts) OR m.roles && $4::text[])
         ), fresh AS (
             SELECT n.id, n.created_at, n.observed FROM filters f
@@ -140,7 +144,7 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
         return await database.QueryAsync(Claim,
         [
             Parameters.Text(site.Environment.Name), Parameters.Text(site.Name), Parameters.Id(contact), Parameters.Texts(roles),
-            Parameters.Texts(types), Parameters.Texts(scopes), Parameters.Texts(keys), Parameters.Time(settings.Retention.Notifications),
+            Parameters.Texts(types), Parameters.Texts(scopes), Parameters.Texts(keys), Parameters.Time(settings.Retention.Notifications), Parameters.Texts(_namedOnly),
         ], reader => new ClaimedNotice(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.Get<string>(3), reader.Get<string>(4),
             reader.GetFieldValue<byte[]>(5)), cancellationToken);
     }

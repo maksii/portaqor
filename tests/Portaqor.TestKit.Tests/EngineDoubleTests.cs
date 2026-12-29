@@ -271,7 +271,7 @@ public sealed class EngineDoubleTests
         Guid sent = default;
         await using var engine = new EngineDouble(p =>
         {
-            p.Broadcast<Notice>("one").KeptFor(TimeSpan.FromSeconds(1)).Broadcast<Notice>("two");
+            p.Broadcast<Notice>("one", includeVisitors: false).WithoutReplay().KeptFor(TimeSpan.FromSeconds(1)).Broadcast<Notice>("two");
             p.Operation<Note, Copied>("send").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
             {
                 if (input.Text == "send")
@@ -292,6 +292,8 @@ public sealed class EngineDoubleTests
         var sender = new CallDouble();
         await engine.CallAsync<Copied>("send", new Note("send"), sender, Cancel);
         Assert.Equal(["one", "two"], engine.Messages.Select(message => message.Name));
+        Assert.Equal([SentTo.SignedIn, SentTo.Everybody], engine.Messages.Select(message => message.To));
+        Assert.Equal([false, true], engine.Messages.Select(message => message.Replay));
         engine.Advance(TimeSpan.FromSeconds(1));
         await engine.CallAsync<Copied>("send", new Note("withdraw"), new CallDouble(), Cancel);
         await Assert.ThrowsAsync<PortaqorException>(() => engine.CallAsync<Copied>("send", new Note("abort"), sender, Cancel));

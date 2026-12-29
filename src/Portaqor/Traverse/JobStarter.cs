@@ -51,6 +51,7 @@ internal sealed class JobStarter(IDatabase database, PortaqorSettings settings, 
         var context = new StoredContext(start.Information, start.EventId)
         {
             PublicStart = start.PublicStart,
+            LiveProgressBytes = start.Job is { LiveProgressBytes: < 1024 } job ? job.LiveProgressBytes : null,
             EventJob = start.EventJob,
             ScheduleChild = originator.Kind == OriginatorKind.Schedule,
             Sites = originator.Kind is OriginatorKind.System or OriginatorKind.Schedule ? [.. start.Sites.Select(item => item.Name)] : null,

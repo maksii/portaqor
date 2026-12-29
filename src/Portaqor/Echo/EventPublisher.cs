@@ -1,9 +1,10 @@
+using Portaqor.Definitions;
 using Portaqor.Storage;
 
 namespace Portaqor.Echo;
 
 /// <inheritdoc cref="IEventPublisher"/>
-internal sealed class EventPublisher : IEventPublisher
+internal sealed class EventPublisher(Registrations registrations) : IEventPublisher
 {
     /// <summary>
     /// For the content of a message and the value of an entry. Every instance reads every event, and a page that reads slowly holds up to 256 of
@@ -18,12 +19,16 @@ internal sealed class EventPublisher : IEventPublisher
 
     public void Add(UnitOfWork work, PageEvent pageEvent)
     {
+        // The kind travels with the event. Even a later deployment enabling replay must not disclose a live-only send.
+        var kind = KindOf(pageEvent.Kind);
+        if (pageEvent.Kind is PageEventKind.Message or PageEventKind.Others or PageEventKind.Self or PageEventKind.Audience
+            && registrations.Messages.GetValueOrDefault(pageEvent.Subject) is { Replay: false }) kind = "live-" + kind;
         work.Add(WorkPhase.Write, Insert,
         [
             Parameters.Text(pageEvent.Site.Environment.Name),
             Parameters.Text(pageEvent.Site.Name),
             Parameters.Text(pageEvent.Topic),
-            Parameters.Text(KindOf(pageEvent.Kind)),
+            Parameters.Text(kind),
             Parameters.Text(pageEvent.Subject),
             Parameters.Id(pageEvent.ContactId),
             Parameters.Json(pageEvent.Payload is null ? null : Limited(pageEvent.Payload, pageEvent.Subject)),

@@ -140,7 +140,11 @@ internal sealed class JobControl(Registrations registrations, IServiceProvider s
             held = job.LockOf(input);
         }
 
-        var context = StoredContext.Empty with { Schedule = run, Sites = [.. schedule.Sites.Select(site => site.Name)] };
+        var context = StoredContext.Empty with
+        {
+            Schedule = run, Sites = [.. schedule.Sites.Select(site => site.Name)],
+            LiveProgressBytes = job is { LiveProgressBytes: < 1024 } ? job.LiveProgressBytes : null,
+        };
         return
         [
             DbValue.Of(schedule.JobType), DbValue.Of(schedule.JobVersion), DbValue.Of(schedule.MaxFailures), DbValue.Of(Reference.New()),

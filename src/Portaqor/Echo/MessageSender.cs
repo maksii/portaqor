@@ -116,6 +116,9 @@ internal abstract class MessageSender(CallState call, Registrations registration
         var type = Find(name, typeof(TMessage));
         if (type.IsBroadcast != (route == MessageRoute.Broadcast) || (scope is null ? type.Scopes.Count > 0 : !type.Scopes.Contains(scope)))
             throw new InvalidOperationException($"The registration of '{type.Name}' does not allow this destination.");
+        if (type.NamedRecipientsOnly && route is not (MessageRoute.Contact or MessageRoute.Self)
+            && audience is not { Roles.Count: 0, Contacts.Count: > 0 })
+            throw new InvalidOperationException($"The registration of '{type.Name}' requires explicit contact IDs.");
         var definition = scope is null ? null : scopes.Find(scope);
         if (definition is not null)
         {

@@ -49,7 +49,7 @@ internal sealed class WorkCommand(IDatabase database, WorkUnits units, IAuditTra
                 SELECT id FROM portaqor.job
                  WHERE finished_at IS NULL AND NOT released AND environment = $1 AND site = $2 AND job_type = $3 AND created_at < $5
                  ORDER BY id LIMIT 1000 FOR NO KEY UPDATE))
-         RETURNING id, environment, site, contact_id, state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
+         RETURNING id, environment, site, job_type, contact_id, state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'cancelled', attempt, jsonb_build_object('by', $4::text, 'reason', 'discarded_after_restore') FROM j

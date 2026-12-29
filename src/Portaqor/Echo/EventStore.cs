@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Npgsql;
+using Portaqor.Definitions;
 using Portaqor.Storage;
 using Portaqor.Traverse;
 
@@ -28,6 +29,12 @@ internal sealed record StoredEvent(EventPosition Position, string Topic, string 
 
     /// <summary>A live delivery that can expire or be withdrawn while the frame waits in memory.</summary>
     public MessageCheck? Check { get; init; }
+
+    /// <summary>Present only where the current host limits live progress for some job types.</summary>
+    public Registrations? ProgressPolicy { get; init; }
+
+    /// <summary>A broadcast from an older writer can still be on the public topic after a policy change.</summary>
+    public bool ContactsOnly { get; init; }
 }
 
 /// <summary>All recipients of one live frame share this key. A position alone can repeat after a restore.</summary>
@@ -54,7 +61,7 @@ internal sealed record EventStart(Guid Epoch, string Mark, EventPosition Positio
 internal sealed record EventPage(IReadOnlyList<StoredEvent> Events, TimeSpan? Waiting, bool IsForeign, Guid Epoch);
 
 /// <summary>Reads the table <c>event</c>. Singleton, safe for concurrent use.</summary>
-internal sealed class EventStore(IDatabase database) : IDisposable
+internal sealed class EventStore(IDatabase database, Registrations registrations) : IDisposable
 {
     /// <summary>Rows of one question. A page that missed more reads its state again.</summary>
     public const int Most = 1000;
@@ -63,6 +70,12 @@ internal sealed class EventStore(IDatabase database) : IDisposable
     public const int MostBytes = 1 << 20;
 
     private const int Seconds = 10;
+
+    // Apply tighter policies to older retained rows as well. A signed-in-only broadcast uses the contact audience topic on new writes.
+    private readonly string[] _namedOnly = [.. registrations.Messages.Values.Where(m => m.NamedRecipientsOnly).Select(m => m.Name)];
+    private readonly string[] _noReplay = [.. registrations.Messages.Values.Where(m => !m.Replay).Select(m => m.Name)];
+    private readonly string[] _signedIn = [.. registrations.Messages.Values.Where(m => m.IsBroadcast && !m.IncludeVisitors).Select(m => m.Name)];
+    private readonly Registrations? _progressPolicy = registrations.Jobs.Values.Any(j => j.LiveProgressBytes < 1024) ? registrations : null;
 
     private const string Start = """
         SELECT pg_snapshot_xmin(pg_current_snapshot()) AS tx, 0::bigint AS seq, epoch,
@@ -80,18 +93,26 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                (SELECT epoch FROM portaqor.deployment)
         """;
 
+    // Reject earlier whole-scope, site-wide or role sends if a registration now requires individual recipients.
+    private const string Broad = """
+        (x.kind IN ('others', 'live-others')
+         OR (x.kind IN ('message', 'live-message') AND split_part(x.topic, '/', 3) <> 'contact')
+         OR (x.kind IN ('audience', 'live-audience') AND x.payload->'roles' IS DISTINCT FROM '[]'::jsonb))
+        """;
+
     // Only rows below every running transaction: nothing can appear behind them later, in whatever order the transactions end.
-    private const string Next = """
+    private const string Next = $"""
         SELECT tx, seq, topic, kind, subject, revision, CASE WHEN kind = 'private-state' THEN state_audience ELSE payload END, clock_timestamp() - created_at, contact_id, message_id
-          FROM portaqor.event
+          FROM portaqor.event x
          WHERE (tx, seq) > ($1, $2) AND tx < (SELECT pg_snapshot_xmin(pg_current_snapshot()))
            AND (expires_at IS NULL OR expires_at > statement_timestamp())
+           AND (x.subject <> ALL ($4::text[]) OR NOT {Broad})
          ORDER BY tx, seq
          LIMIT $3
         """;
 
     // What is beyond the bound never leaves the database: the content is left out from there on, and the last column says so.
-    private const string Missed = """
+    private const string Missed = $"""
         SELECT tx, seq, topic, kind, subject, revision, CASE WHEN total <= $7 THEN payload END, age, contact_id, message_id, total <= $7
           FROM (
             SELECT e.tx, e.seq, e.topic, e.kind, e.subject, e.revision, CASE WHEN e.kind = 'private-state' THEN e.state_audience ELSE e.payload END AS payload, e.contact_id, e.message_id, clock_timestamp() - e.created_at AS age,
@@ -103,6 +124,10 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                  WHERE x.topic = t.topic AND (x.tx, x.seq) > (coalesce(t.tx, $2), coalesce(t.seq, $3)) AND (x.tx, x.seq) <= ($4, $5)
                    AND (x.expires_at IS NULL OR x.expires_at > statement_timestamp())
                    AND ($12::boolean OR x.kind <> 'notice')
+                   AND (x.subject <> ALL ($15::text[]) OR NOT {Broad})
+                   AND x.kind NOT IN ('live-message', 'live-others', 'live-self', 'live-audience')
+                   AND (x.kind NOT IN ('message', 'others', 'self', 'audience') OR x.subject <> ALL ($13::text[]))
+                   AND ($8::uuid IS NOT NULL OR x.kind <> 'message' OR x.subject <> ALL ($14::text[]))
                    AND (route.kind <> 'others' OR x.contact_id <> $8)
                    AND (route.kind <> 'self' OR x.contact_id = $8)
                    AND (route.kind <> 'private-state' OR ($8 IS NOT NULL AND
@@ -161,7 +186,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
         batch.BatchCommands.Add(new NpgsqlBatchCommand(Status));
         batch.BatchCommands.Add(new NpgsqlBatchCommand(Next)
         {
-            Parameters = { Parameters.Transaction(after.Transaction), Parameters.Number(after.Number), Parameters.Number(Most) },
+            Parameters = { Parameters.Transaction(after.Transaction), Parameters.Number(after.Number), Parameters.Number(Most), Parameters.Texts(_namedOnly) },
         });
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
@@ -194,6 +219,7 @@ internal sealed class EventStore(IDatabase database) : IDisposable
                     Parameters.Transactions(Array.ConvertAll(starts, position => position.Transaction)),
                     Parameters.Numbers(Array.ConvertAll(starts, position => position.Number)),
                     new NpgsqlParameter<bool> { TypedValue = notices && contactId.HasValue },
+                    Parameters.Texts(_noReplay), Parameters.Texts(_signedIn), Parameters.Texts(_namedOnly),
                 },
             });
             batch.BatchCommands.Add(new NpgsqlBatchCommand(IsComplete)
@@ -336,14 +362,27 @@ internal sealed class EventStore(IDatabase database) : IDisposable
     private StoredEvent Read(NpgsqlDataReader reader)
     {
         var position = new EventPosition(reader.GetFieldValue<ulong>(0), reader.GetInt64(1));
+        var topic = reader.GetString(2);
+        var storedKind = reader.GetString(3);
+        var kind = storedKind switch
+        {
+            "live-message" => EventKinds.Message,
+            "live-others" => EventKinds.Others,
+            "live-self" => EventKinds.Self,
+            "live-audience" => EventKinds.Audience,
+            _ => storedKind,
+        };
+        var subject = reader.IsDBNull(4) ? null : reader.GetString(4);
         return new StoredEvent(
             position,
-            reader.GetString(2),
-            reader.GetString(3),
-            reader.IsDBNull(4) ? null : reader.GetString(4),
+            topic,
+            kind,
+            subject,
             reader.IsDBNull(5) ? null : reader.GetInt64(5),
             reader.IsDBNull(6) ? null : reader.GetFieldValue<byte[]>(6))
         {
+            ContactsOnly = kind == EventKinds.Message && _signedIn.Length > 0 && Array.IndexOf(_signedIn, subject) >= 0,
+            ProgressPolicy = kind == EventKinds.Job ? _progressPolicy : null,
             Age = reader.GetFieldValue<TimeSpan>(7),
             ContactId = reader.IsDBNull(8) ? null : reader.GetGuid(8),
             Check = reader.IsDBNull(9) ? null : new MessageCheck(this, position, reader.GetGuid(9)),

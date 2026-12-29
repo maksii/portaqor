@@ -15,8 +15,13 @@ internal static class JobSql
     /// after each colon and comma, which makes the 1 KB of <see cref="Echo.Frame"/> half as long again at most.
     /// </summary>
     public const string Payload = """
-        jsonb_build_object('state', state, 'percent', percent, 'step', step, 'cancelClosed', cancel_closed_at IS NOT NULL OR cancel_requested_at IS NOT NULL,
-                           'data', CASE WHEN octet_length(progress::text) <= 1536 THEN progress END, 'dataOmitted', octet_length(progress::text) > 1536)
+        jsonb_build_object('state', state, 'percent', percent, 'step', step, 'cancelClosed', cancel_closed_at IS NOT NULL OR cancel_requested_at IS NOT NULL)
+        || CASE WHEN progress IS NULL OR progress = 'null'::jsonb THEN '{}'::jsonb
+                WHEN context->>'liveProgressBytes' = '0' OR octet_length(progress::text) > coalesce((context->>'liveProgressBytes')::int * 3 / 2, 1536)
+                     THEN '{"dataOmitted":true}'::jsonb
+                WHEN context ? 'liveProgressBytes'
+                     THEN jsonb_build_object('jobType', job_type, 'progressBytes', context->'liveProgressBytes', 'limitedData', progress)
+                ELSE jsonb_build_object('jobType', job_type, 'data', progress) END
         """;
 
     /// <summary>Tells the pages that follow the job. For a query named <c>j</c> that returns the changed job.</summary>
@@ -31,7 +36,7 @@ internal static class JobSql
     public const string Progress = $"""
         WITH j AS (
             UPDATE portaqor.job SET percent = $2, step = $3, progress = $4, revision = revision + 1 WHERE id = $1
-         RETURNING id, environment, site, contact_id, state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision
+         RETURNING id, environment, site, job_type, contact_id, state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision
         )
         {Event}
         """;
@@ -51,7 +56,7 @@ internal static class JobSql
                SET state = $2, result = $3, error_code = $4, item_failures = $7, finished_at = clock_timestamp(), lease_until = NULL,
                    percent = CASE WHEN $2 IN ('succeeded', 'partly_succeeded') THEN 100 ELSE percent END, revision = revision + 1
              WHERE id = $1
-         RETURNING id, environment, site, contact_id, state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
+         RETURNING id, environment, site, job_type, contact_id, state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
             SELECT id, state, attempt, $6, $5::jsonb FROM j
@@ -76,7 +81,7 @@ internal static class JobSql
                    lease_until = NULL, error_code = $2, revision = revision + 1
              WHERE id = $1
          RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
             SELECT id, CASE state WHEN 'queued' THEN 'attempt_failed' ELSE state END, attempt, $5, $3::jsonb FROM j
@@ -104,7 +109,7 @@ internal static class JobSql
                    lease_until = NULL, revision = revision + 1
              WHERE id = $1
          RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, deferrals
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt, deferrals
         ), file AS (
             UPDATE portaqor.temporary_file SET delete_after = '-infinity' WHERE job_id = (SELECT id FROM j WHERE state = 'cancelled')
         ), line AS (
@@ -174,7 +179,7 @@ internal static class JobSql
                    lease_until = NULL, revision = revision + 1
              WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $3)
          RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, wait_name
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt, wait_name
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, duration_ms, detail)
             SELECT id, state, attempt, $5, CASE WHEN wait_name IS NOT NULL THEN jsonb_build_object('input', wait_name) END FROM j
@@ -209,7 +214,7 @@ internal static class JobSql
                    lease_until = NULL, revision = revision + 1
              WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM portaqor.job_input WHERE job_id = $1 AND used_by = $2)
          RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, run_after, worker_id
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt, run_after, worker_id
         ), passed AS (
             INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by)
             SELECT id, '', 'null', 'deadline', $2 FROM j WHERE NOT starts_with($2, '~')
@@ -265,7 +270,7 @@ internal static class JobSql
             UPDATE portaqor.job
                SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, wait_continue_at = NULL, revision = revision + 1
              WHERE id = $1 AND state = 'waiting' AND wait_name = $2 AND (wait_deadline <> 'infinity' OR wait_continue_at >= clock_timestamp())
-         RETURNING id, environment, site, contact_id, state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
+         RETURNING id, environment, site, job_type, contact_id, state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt) SELECT id, 'input', attempt FROM j
         )
@@ -286,7 +291,7 @@ internal static class JobSql
                    wait_name = NULL, wait_deadline = NULL, revision = revision + 1
              WHERE id = $1 AND finished_at IS NULL
          RETURNING id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
+                   state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, CASE state WHEN 'cancelled' THEN 'cancelled' ELSE 'cancel_requested' END, attempt,
@@ -318,7 +323,7 @@ internal static class JobSql
         WITH j AS (
             UPDATE portaqor.job SET cancel_closed_at = clock_timestamp(), revision = revision + 1
              WHERE id = $1 AND cancel_closed_at IS NULL AND cancel_requested_at IS NULL
-         RETURNING id, environment, site, contact_id, state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
+         RETURNING id, environment, site, job_type, contact_id, state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt) SELECT id, 'cancel_closed', attempt FROM j
         ), told AS (
@@ -339,7 +344,7 @@ internal static class JobSql
                    result = NULL, item_failures = NULL, error_code = NULL, cancel_requested_at = NULL, cancel_requested_by = NULL,
                    revision = revision + 1
              WHERE id = $1 AND state = 'failed'
-         RETURNING id, environment, site, contact_id, state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
+         RETURNING id, environment, site, job_type, contact_id, state, percent, step, progress, context, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'retried', attempt, jsonb_build_object('by', $2::text) FROM j

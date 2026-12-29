@@ -219,7 +219,7 @@ internal sealed class Frame : StreamItem
                     json.WriteNumber("version", stored.Revision!.Value);
                     Copy(json, payload.RootElement, "percent");
                     Copy(json, payload.RootElement, "step");
-                    WriteProgress(json, payload.RootElement);
+                    WriteProgress(json, payload.RootElement, stored.ProgressPolicy);
                 }
 
                 return true;
@@ -286,14 +286,23 @@ internal sealed class Frame : StreamItem
     }
 
     /// <summary>The progress data, or a mark that the job has more than an event takes. Without both there is none, and the page forgets what it had.</summary>
-    private static void WriteProgress(Utf8JsonWriter json, JsonElement job)
+    private static void WriteProgress(Utf8JsonWriter json, JsonElement job, Registrations? policy)
     {
         var isOmitted = job.TryGetProperty("dataOmitted", out var mark) && mark.ValueKind is JsonValueKind.True;
-        if (!isOmitted && job.TryGetProperty("data", out var data) && data.ValueKind is not JsonValueKind.Null)
+        var limited = job.TryGetProperty("progressBytes", out var bytes);
+        if (!isOmitted && job.TryGetProperty(limited ? "limitedData" : "data", out var data) && data.ValueKind is not JsonValueKind.Null)
         {
+            // Keep the tighter limit across deployments. Older events have no job type, so a restricted host omits their data.
+            var limit = limited ? Math.Clamp(bytes.GetInt32(), 0, LargestProgress) : LargestProgress;
+            if (policy is not null)
+            {
+                var current = job.TryGetProperty("jobType", out var type) && type.GetString() is { } name ? policy.Jobs.GetValueOrDefault(name) : null;
+                limit = Math.Min(limit, current?.LiveProgressBytes ?? 0);
+            }
+
             Span<byte> compact = stackalloc byte[LargestProgress];
-            var length = WithoutSpaces(JsonMarshal.GetRawUtf8Value(data), compact);
-            isOmitted = length > LargestProgress;
+            var length = WithoutSpaces(JsonMarshal.GetRawUtf8Value(data), compact[..limit]);
+            isOmitted = length > limit;
             if (!isOmitted)
             {
                 json.WritePropertyName("data");

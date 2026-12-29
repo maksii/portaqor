@@ -79,13 +79,18 @@ internal sealed class ScopeDefinition
 /// <param name="Scope">What pages follow. Without its permission nobody sees the jobs either.</param>
 internal sealed record JobShown(string Job, ScopeDefinition Scope)
 {
+    public bool? IncludeStarter { get; init; }
+
+    public int ListLimit { get; init; } = 50;
+
     /// <summary>Whether pages learn which contact has started a job. Only where the scope lets handlers read the IDs of its viewers.</summary>
-    public bool WithStarter => Scope.Presence is PresenceMode.Viewers;
+    public bool WithStarter => IncludeStarter != false && Scope.Presence is PresenceMode.Viewers;
 }
 
 /// <summary>A message for pages.</summary>
 /// <remarks><c>Scopes</c>: Empty for broadcasts and for messages to one contact.</remarks>
-internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast, LiveDelivery Delivery, TimeSpan? Lifetime);
+internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast, LiveDelivery Delivery, TimeSpan? Lifetime,
+    bool Replay, bool IncludeVisitors, bool NamedRecipientsOnly);
 
 /// <summary>Temporary shared state.</summary>
 internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition? Scope, StateOptions Options)

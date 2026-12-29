@@ -71,7 +71,7 @@ internal sealed class Live(CallState call, Registrations registrations, CallScop
                 var topic = message.Route switch
                 {
                     MessageRoute.Contact => Topics.Contact(site, message.ContactId!.Value),
-                    MessageRoute.Broadcast => Topics.Broadcast(site),
+                    MessageRoute.Broadcast => message.Type.IncludeVisitors ? Topics.Broadcast(site) : Topics.Audience(site),
                     MessageRoute.Audience => Topics.Audience(site, scope?.Name, message.Key),
                     _ => Topics.Scope(site, shared, scope!.Name, message.Key),
                 };
