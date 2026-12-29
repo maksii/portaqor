@@ -44,7 +44,7 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
         {
             var model = (await facts.SiteAsync(site, TimeSpan.Zero, DataversePurpose.Pages, cancellationToken)).Value;
             if (model.Refusal is { } reason) known.Add($"The site '{site.Name}': {reason}");
-            foreach (var warning in SiteModelReader.ChildRoleWarnings(model)) known.Add($"The site '{site.Name}': {warning}");
+            foreach (var (_, warning) in model.ChildRoleWarnings) known.Add($"The site '{site.Name}': {warning}");
         }
         catch (Exception exception) when (CallerReader.IsRefusal(exception))
         {

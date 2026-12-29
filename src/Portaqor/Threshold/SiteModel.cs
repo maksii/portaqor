@@ -106,6 +106,7 @@ internal sealed class SiteModel
         _rolesByName = roles.Where(role => role.IsActive && !role.IsUnreadable && !string.IsNullOrWhiteSpace(role.Name) && !_repeatedNames.Contains(Normalize(role.Name)))
             .ToFrozenDictionary(role => role.Name, role => role.Id, StringComparer.Ordinal);
         _signedIn = new(SignedInRoles, NamesOf(SignedInRoles));
+        (ChainFaults, ChildRoleWarnings, MissingSecurityRoles) = ReviewChains();
         TooWideTables = FindTooWideTables();
         Version = Hash();
     }
@@ -132,6 +133,15 @@ internal sealed class SiteModel
     /// Hosted sites drop the joins, which can give every row, so the baseline is refused for them.
     /// </summary>
     public FrozenDictionary<string, string> TooWideTables { get; }
+
+    /// <summary>Broken active permission chains, keyed by their leaf. Advice must refuse when any chain is broken.</summary>
+    public FrozenDictionary<Guid, string> ChainFaults { get; }
+
+    /// <summary>One advisory per child and root table pair, shared by the check command and staff notices.</summary>
+    public IReadOnlyList<(string Table, string Text)> ChildRoleWarnings { get; }
+
+    /// <summary>Only root roles grant access. A missing security role also affects all the tables reached through its children.</summary>
+    public IReadOnlyList<(WebRole Role, string[] Tables)> MissingSecurityRoles { get; }
 
     /// <summary>Changes with every role and permission. For the record of a decision.</summary>
     public string Version { get; }
@@ -167,15 +177,80 @@ internal sealed class SiteModel
 
     private static string Normalize(string name) => name.Trim().ToUpperInvariant();
 
+    private (FrozenDictionary<Guid, string>, IReadOnlyList<(string, string)>, IReadOnlyList<(WebRole, string[])>) ReviewChains()
+    {
+        var missing = MissingRoles();
+
+        Dictionary<Guid, string> faults = [];
+        HashSet<(string Child, string Root)> differences = [];
+        foreach (var permission in Permissions.Values)
+        {
+            if (!permission.Counts) continue;
+            var (root, fault) = InspectChain(permission);
+            if (fault is not null) faults.Add(permission.Id, fault);
+            if (root is null) continue;
+            if (missing.Count > 0) RecordAffectedTables(missing, root, permission.Table);
+            if (permission.Scope is PermissionScope.Parent && permission.Roles.Count > 0 && !permission.Roles.SetEquals(root.Roles))
+                differences.Add((permission.Table, root.Table));
+        }
+
+        // Do not include role names, IDs or free text from the portal.
+        var policy = Site.Settings.RequireChildPermissionRoles
+            ? "RequireChildPermissionRoles also requires a matching role on each child that lists roles."
+            : "The child inherits the root's web roles. Edit the roles on the root permission.";
+        var warnings = differences.OrderBy(pair => pair.Child, StringComparer.Ordinal).ThenBy(pair => pair.Root, StringComparer.Ordinal)
+            .Select(pair => (pair.Child, $"The child permission on '{pair.Child}' lists different web roles from the root permission on '{pair.Root}'. {policy}"));
+        var affected = missing.Where(pair => pair.Value.Count > 0).OrderBy(pair => pair.Key).Select(pair => (Roles[pair.Key], pair.Value.ToArray()));
+        return (faults.ToFrozenDictionary(), [.. warnings], [.. affected]);
+    }
+
+    private Dictionary<Guid, HashSet<string>> MissingRoles()
+    {
+        if (Site.Model is not PermissionModel.Enhanced) return [];
+        return Roles.Values.Where(role => role is { IsActive: true, IsForAnonymous: false, SecurityRole: null })
+            .ToDictionary(role => role.Id, _ => new HashSet<string>(StringComparer.Ordinal));
+    }
+
+    private static void RecordAffectedTables(Dictionary<Guid, HashSet<string>> missing, TablePermission root, string table)
+    {
+        foreach (var id in root.Roles)
+        {
+            if (missing.TryGetValue(id, out var tables)) tables.Add(table);
+        }
+    }
+
+    private (TablePermission? Root, string? Fault) InspectChain(TablePermission leaf)
+    {
+        Span<Guid> seen = stackalloc Guid[BaselineCompiler.MostLevels];
+        var depth = 0;
+        var current = leaf;
+        while (true)
+        {
+            if (seen[..depth].Contains(current.Id)) return (null, "its parents form a circle.");
+            if (depth == seen.Length) return (null, $"it has more than {seen.Length} levels.");
+            seen[depth++] = current.Id;
+            if (current.Scope is not PermissionScope.Parent) break;
+            if (current.Parent is not { } id || !Permissions.TryGetValue(id, out var parent)) return (null, $"the parent of '{current.Name}' does not exist on this site.");
+            if (!parent.IsActive) return (null, $"its parent '{parent.Name}' is inactive.");
+            if (parent.Fault is not null) return (null, $"its parent '{parent.Name}' is ignored.");
+            current = parent;
+        }
+
+        return current.Roles.Count == 0 ? (null, $"'{current.Name}' has no web role.") : (current, null);
+    }
+
     private FrozenDictionary<string, string> FindTooWideTables()
     {
+        static bool TooWide(TablePermission permission) => permission.Scope is PermissionScope.Custom && (permission.QueryColumns is null || permission.QueryJoins);
+
+        if (!Permissions.Values.Any(TooWide)) return FrozenDictionary<string, string>.Empty;
         var tables = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var permission in Permissions.Values.Where(permission => permission.Counts))
         {
             var seen = new HashSet<Guid>();
             for (var current = permission; current is not null && seen.Add(current.Id); current = current.Parent is { } parent ? Permissions.GetValueOrDefault(parent) : null)
             {
-                if (current.Scope is PermissionScope.Custom && (current.QueryColumns is null || current.QueryJoins)) tables.TryAdd(permission.Table, current.Name);
+                if (TooWide(current)) tables.TryAdd(permission.Table, current.Name);
                 if (current.Scope is not PermissionScope.Parent) break;
             }
         }
