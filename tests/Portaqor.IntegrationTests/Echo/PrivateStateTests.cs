@@ -194,6 +194,36 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Only_the_last_tab_of_a_silent_counts_only_scope_ends_the_authors_entries()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+        {
+            p.Scope("desk").WithoutRecord("A desk.").Allow(Rule.SignedIn()).TrackPresence().LeaveAfter(TimeSpan.FromSeconds(2));
+            p.State<Presence>("while", "desk", durable: false).EndsWithPresence();
+        });
+        var second = await world.AddInstanceAsync();
+        object[] desk = [new { name = "desk", key = "a" }];
+        var ada = Guid.NewGuid();
+        var state = world.Call(ada).State;
+        Assert.False(await state.TrySetAsync("while", "a", "lock", new Presence("absent"), Token));
+        var one = await world.OpenAsync(ada, desk);
+        var other = await world.OpenAsync(ada, desk, on: second);
+        await one.UntilAsync("ready");
+        await other.UntilAsync("ready");
+        await Eventually.PassesAsync(async () => Assert.Equal(2L, await world.ScalarAsync("SELECT count(*) FROM portaqor.live_presence WHERE scope = 'desk'")));
+        await state.AppendAsync("while", "a", new Presence("first"), 2, Token);
+        Assert.True(await state.TrySetAsync("while", "a", "lock", new Presence("second"), Token));
+        await one.DisposeAsync();
+        await Task.Delay(2500, Token);
+        Assert.Equal(2, (await state.GetAsync<Presence>("while", "a", Token)).Count);
+        await other.DisposeAsync();
+        await Eventually.TrueAsync(async () => (await state.GetAsync<Presence>("while", "a", Token)).Count == 0, TimeSpan.FromSeconds(6));
+        await world.SweepAsync();
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.ephemeral_state WHERE name = 'while'"));
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE kind = 'presence' AND subject = 'desk'"));
+    }
+
+    [Fact]
     public async Task Unlogged_state_survives_neither_a_base_backup_nor_a_database_crash()
     {
         if (!await PostgresServer.IsDockerAvailableAsync()) Requirement.Missing("Docker is required.");
@@ -224,6 +254,12 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         await state.AppendAsync("note", "a", new Presence("again"), 1, Token);
         Assert.Single(await state.GetAsync<Presence>("note", "a", Token));
 
-        Task<string> FindAsync(string text) => server.RunAsync("sh", "-c", $"grep -arlzF '{text}' /tmp/*.sql /tmp/backup \"$PGDATA/pg_wal\"");
+        // BusyBox grep stops at embedded zeroes. Split binary pages there before looking for the marker.
+        Task<string> FindAsync(string text) => server.RunAsync("sh", "-c", $$"""
+            for path in /tmp/default.sql /tmp/excluded.sql /tmp/backup/base/ /tmp/backup/pg_wal/ "$PGDATA/pg_wal/"
+            do
+                if find "$path" -type f -exec cat {} + | tr '\000' '\n' | grep -qF '{{text}}'; then echo "$path"; fi
+            done
+            """);
     }
 }

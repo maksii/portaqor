@@ -52,7 +52,7 @@ public sealed class StateTests(EchoFixture fixture) : IClassFixture<EchoFixture>
         await World.SweepAsync();
 
         await there.UntilAsync(() => there.Events.Count(received => received.Event == "state") == 2, "the announcement of the end");
-        Assert.Equal(0L, await World.ScalarAsync($"SELECT count(*) FROM portaqor.shared_state WHERE scope_key = '{_key}'"));
+        Assert.Equal(0L, await World.ScalarAsync($"SELECT count(*) FROM portaqor.shared_state WHERE scope_key = 'topic/{_key}'"));
     }
 
     [Fact]
