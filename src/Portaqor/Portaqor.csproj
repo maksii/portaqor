@@ -30,7 +30,7 @@
     <None Update="buildTransitive/Portaqor.targets" Pack="true" PackagePath="buildTransitive/Portaqor.targets" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../docs/images/mark.png" Pack="true" PackagePath="icon.png" />
-    <EmbeddedResource Include="Storage/Migrations/*.sql" />
+    <EmbeddedResource Include="Storage/Migrations/*.sql" LogicalName="Portaqor.Storage.Migrations.%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="Portaqor.Admin" />
     <InternalsVisibleTo Include="Portaqor.IntegrationTests" />
     <InternalsVisibleTo Include="Portaqor.JobHost" />

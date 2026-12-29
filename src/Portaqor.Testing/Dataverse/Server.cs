@@ -228,24 +228,8 @@ internal sealed class Server(FakeDataverse d)
     /// </summary>
     public static Principal? Impersonate(FakeDataverse d, DataverseApplication application, IReadOnlyDictionary<string, string> headers, bool inBatch, out ApiResponse? refused)
     {
-        refused = null;
         var own = new Principal(d, application.UserId, null);
-        DataverseRow? user = null;
-        // Observed: "CallerObjectId" wins when both are sent.
-        if (headers.GetValueOrDefault("CallerObjectId") is { Length: > 0 } entra)
-        {
-            user = Guid.TryParse(entra, out var id) ? d.Store.All("systemuser").FirstOrDefault(u => u["azureactivedirectoryobjectid"] is Guid other && other == id) : null;
-            if (user is null && !inBatch) refused = ApiResponse.Html(403);
-        }
-        else if (headers.GetValueOrDefault("MSCRMCallerID") is { Length: > 0 } caller)
-        {
-            if (Guid.TryParse(caller, out var id))
-            {
-                user = d.Store.Find("systemuser", id);
-                if (user is null && !inBatch) refused = UnknownUser(id);
-            }
-            else if (!inBatch) refused = ApiResponse.Html(403);
-        }
+        var user = Caller(d, headers, inBatch, out refused);
         if (refused is not null) return null;
         if (user is null || user.Id == application.UserId) return own;
         if (!own.Has("prvActOnBehalfOfAnotherUser")) throw DataverseError.NoActingPrivilege(user.Id);
@@ -254,6 +238,29 @@ internal sealed class Server(FakeDataverse d)
         if (user["isdisabled"] is true)
             throw new DataverseError(403, "0x80040225", $"The specified user(Id = {user.Id}) is disabled. Consider enabling this user. Additional Details: ");
         return new Principal(d, user.Id, own);
+    }
+
+    private static DataverseRow? Caller(FakeDataverse d, IReadOnlyDictionary<string, string> headers, bool inBatch, out ApiResponse? refused)
+    {
+        refused = null;
+        // Observed: "CallerObjectId" wins when both are sent.
+        if (headers.GetValueOrDefault("CallerObjectId") is { Length: > 0 } entra)
+        {
+            var user = Guid.TryParse(entra, out var objectId)
+                ? d.Store.All("systemuser").FirstOrDefault(u => u["azureactivedirectoryobjectid"] is Guid other && other == objectId)
+                : null;
+            if (user is null && !inBatch) refused = ApiResponse.Html(403);
+            return user;
+        }
+        if (headers.GetValueOrDefault("MSCRMCallerID") is not { Length: > 0 } caller) return null;
+        if (!Guid.TryParse(caller, out var id))
+        {
+            if (!inBatch) refused = ApiResponse.Html(403);
+            return null;
+        }
+        var found = d.Store.Find("systemuser", id);
+        if (found is null && !inBatch) refused = UnknownUser(id);
+        return found;
     }
 
     private static ApiResponse UnknownUser(Guid id)

@@ -8,6 +8,30 @@ namespace Portaqor.Tests.Storage;
 public sealed partial class MigrationTests
 {
     [Fact]
+    public void The_build_embeds_every_migration_under_its_stable_name()
+    {
+        var files = Directory.EnumerateFiles(Repository.PathOf("src", "Portaqor", "Storage", "Migrations"), "*.sql")
+            .Select(path => "Portaqor.Storage.Migrations." + Path.GetFileName(path));
+        var resources = typeof(Migration).Assembly.GetManifestResourceNames().Where(name => name.EndsWith(".sql", StringComparison.Ordinal));
+        Assert.Equal(files.Order(StringComparer.Ordinal), resources.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Reading_no_resources_names_the_missing_files()
+    {
+        var read = Assert.Throws<InvalidOperationException>(() => Migration.Read([]));
+        Assert.Contains("Portaqor.Storage.Migrations.", read.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Missing_migrations_are_reported_before_opening_a_database()
+    {
+        var migrator = new Migrator(null!, TimeProvider.System);
+        var run = await Assert.ThrowsAsync<InvalidOperationException>(() => migrator.RunAsync([], null, _ => { }, TestContext.Current.CancellationToken));
+        Assert.Contains("Portaqor.Storage.Migrations.", run.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Every_file_only_adds()
     {
         Assert.NotEmpty(Migration.All);
