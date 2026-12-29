@@ -115,8 +115,7 @@ internal sealed class AdminQueries(IDatabase database)
     private const string DeliveryState =
         "coalesce(j.state, CASE WHEN d.last_try_at IS NULL THEN NULL WHEN d.last_error IS NULL THEN 'succeeded' ELSE 'failed' END)";
 
-    /// <summary>Incoming events. <see cref="ListFilter.Before"/> is the ID of a job, because it is in the order of arrival.</summary>
-    public Task<ListPage> IncomingAsync(ListFilter filter, CancellationToken cancellationToken, int size = PageSize) => ListAsync(
+    internal const string IncomingSql =
         """
         SELECT i.job_id, i.environment, i.site, i.caller, i.event, i.event_id, i.contact_id,
                -- A repetition under another ID is counted where the content is remembered, in the row without an event name.
@@ -133,7 +132,11 @@ internal sealed class AdminQueries(IDatabase database)
            AND ($8::text IS NULL OR i.reference = $8)
          ORDER BY i.job_id DESC
          LIMIT $2
-        """,
+        """;
+
+    /// <summary>Incoming events. <see cref="ListFilter.Before"/> is the ID of a job, because it is in the order of arrival.</summary>
+    public Task<ListPage> IncomingAsync(ListFilter filter, CancellationToken cancellationToken, int size = PageSize) => ListAsync(
+        IncomingSql,
         filter,
         [Text(filter.Environment), Text(filter.Kind), Text(filter.Name), Id(filter.Contact), Text(filter.State), Text(filter.Reference)],
         cancellationToken,
@@ -251,15 +254,7 @@ internal sealed class AdminQueries(IDatabase database)
                        now() - min(run_after) FILTER (WHERE run_after <= now() AND (NOT $1 OR released)) AS oldest_ready
                   FROM portaqor.job WHERE state = 'queued' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
                 """) { Parameters = { new() { Value = paused, NpgsqlDbType = NpgsqlDbType.Boolean } } },
-            new("""
-                SELECT j.environment, j.site, j.job_type, j.job_version, count(*) AS jobs, min(j.created_at) AS oldest
-                  FROM portaqor.job j
-                 WHERE j.state = 'queued'
-                   AND NOT EXISTS (SELECT 1 FROM portaqor.instance i
-                                    WHERE i.stopped_at IS NULL AND i.seen_at > now() - interval '1 minute'
-                                      AND (j.job_type || ':' || j.job_version) = ANY (i.job_types))
-                 GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4
-                """),
+            new(EngineSql.NobodyKnows),
             new("""
                 SELECT environment, site, state, count(*) AS jobs, count(*) FILTER (WHERE job_type LIKE 'webhook:%') AS webhooks,
                        -- Another worker takes over within seconds, so a minute is not normal.

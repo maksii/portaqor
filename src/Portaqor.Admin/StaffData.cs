@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -65,7 +66,7 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
     {
         var results = await queries.JobAsync(id, cancellationToken);
         if (results[0] is not [var job]) return null;
-        var answer = ToJson(job, JobFields.Where(field => field.Item1 != "released").Append(Is("released")).Append(Json("first_failed_items")).Append(Number("failed_items")));
+        var answer = ToJson(job, JsonColumns(JobFields.Where(field => field.Item1 != "released").Append(Is("released")).Append(Json("first_failed_items")).Append(Number("failed_items"))));
         answer["timeline"] = ToJson(results[1], [Time("at"), Text("kind"), Number("attempt"), Number("duration_ms"), ("detail", Detail)]);
         answer["steps"] = ToJson(results[2], [Text("name"), Number("attempt"), Number("duration_ms"), Time("finished_at"), Number("result_bytes")]);
         answer["inputs"] = ToJson(results[3], [Text("name"), .. Who, Time("received_at"), Number("value_bytes")]);
@@ -76,8 +77,38 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
         return answer;
     }
 
-    public static JsonArray ToJson(IEnumerable<AdminRow> rows, IReadOnlyList<(string Name, Func<AdminRow, object?> Value)> fields) =>
-        new([.. rows.Select(row => (JsonNode)ToJson(row, fields))]);
+    public static JsonArray ToJson(IEnumerable<AdminRow> rows, IReadOnlyList<(string Name, Func<AdminRow, object?> Value)> fields)
+    {
+        var columns = JsonColumns(fields);
+        return new([.. rows.Select(row => (JsonNode)ToJson(row, columns))]);
+    }
+
+    /// <summary>Write a whole export without keeping a second tree of up to 10,000 rows. Use the same names and redaction as the data API.</summary>
+    public static string JsonFile(IEnumerable<AdminRow> rows, IReadOnlyList<(string Name, Func<AdminRow, object?> Value)> fields)
+    {
+        var columns = JsonColumns(fields);
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+        {
+            writer.WriteStartArray();
+            foreach (var row in rows)
+            {
+                writer.WriteStartObject();
+                foreach (var (name, value) in columns)
+                {
+                    writer.WritePropertyName(name);
+                    if (Node(value(row)) is { } node) node.WriteTo(writer);
+                    else writer.WriteNullValue();
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
 
     /// <summary>For a spreadsheet: with a mark for UTF-8, and no cell that would run as a formula.</summary>
     public static string ToCsv(IEnumerable<AdminRow> rows, IReadOnlyList<(string Name, Func<AdminRow, object?> Value)> fields)
@@ -87,8 +118,11 @@ internal sealed class StaffData(AdminQueries queries, IEnumerable<StaffPage> pag
         return text.ToString();
     }
 
-    private static JsonObject ToJson(AdminRow row, IEnumerable<(string Name, Func<AdminRow, object?> Value)> fields) =>
-        new(fields.Select(field => KeyValuePair.Create(JsonNamingPolicy.CamelCase.ConvertName(string.Concat(field.Name.Split('_').Select((part, index) => index == 0 ? part : char.ToUpperInvariant(part[0]) + part[1..]))), Node(field.Value(row)))));
+    private static (string Name, Func<AdminRow, object?> Value)[] JsonColumns(IEnumerable<(string Name, Func<AdminRow, object?> Value)> fields) =>
+        [.. fields.Select(field => (string.Concat(field.Name.Split('_').Select((part, index) => index == 0 ? part : char.ToUpperInvariant(part[0]) + part[1..])), field.Value))];
+
+    private static JsonObject ToJson(AdminRow row, IEnumerable<(string Name, Func<AdminRow, object?> Value)> columns) =>
+        new(columns.Select(column => KeyValuePair.Create(column.Name, Node(column.Value(row)))));
 
     private static JsonNode? Node(object? value) => value switch
     {

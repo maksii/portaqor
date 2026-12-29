@@ -21,17 +21,29 @@ internal sealed class PortalCheck(SiteRegistry sites, SiteSettingReader settings
     /// <returns>What is wrong, and what could not be checked.</returns>
     public async Task<(IReadOnlyList<string> Faults, IReadOnlyList<string> Unchecked)> RunAsync(Uri publicUrl, CancellationToken cancellationToken)
     {
-        var (faults, open) = (new List<string>(), new List<string>());
-        foreach (var site in sites.Sites)
+        // A slow site should not keep the others waiting. Keep within the initial Dataverse budget and report in site order.
+        var readings = new (IReadOnlyList<SiteSetting> Found, ErrorCode? Error)[sites.Sites.Count];
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken };
+        await Parallel.ForEachAsync(sites.Sites.Index(), options, async (entry, token) =>
         {
-            IReadOnlyList<SiteSetting> found;
+            var (index, site) = entry;
             try
             {
-                found = await settings.ReadAsync(site, [GrantSetting, ClientSetting, PolicySetting], DataversePurpose.Pages, cancellationToken);
+                readings[index] = (await settings.ReadAsync(site, [GrantSetting, ClientSetting, PolicySetting], DataversePurpose.Pages, token), null);
             }
             catch (PortaqorException exception)
             {
-                open.Add($"{site.Name}: The settings of the portal were not checked. Dataverse did not give them to the application user for pages ({exception.Code}).");
+                readings[index] = ([], exception.Code);
+            }
+        });
+
+        var (faults, open) = (new List<string>(), new List<string>());
+        foreach (var (index, site) in sites.Sites.Index())
+        {
+            var (found, error) = readings[index];
+            if (error is not null)
+            {
+                open.Add($"{site.Name}: The settings of the portal were not checked. Dataverse did not give them to the application user for pages ({error}).");
                 continue;
             }
 

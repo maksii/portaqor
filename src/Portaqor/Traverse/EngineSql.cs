@@ -371,14 +371,17 @@ internal static class EngineSql
         SELECT {EndedJob.Columns} FROM j
         """;
 
-    /// <summary>Jobs of a type or version that no living instance can run.</summary>
+    /// <summary>
+    /// Jobs of a type or version that no living instance can run. Compare the supported versions once per group,
+    /// even if a large backlog has built up before a worker can take over.
+    /// </summary>
     public const string NobodyKnows = """
-        SELECT j.environment, j.site, j.job_type, j.job_version, count(*) AS jobs, min(j.created_at) AS oldest
-          FROM portaqor.job j
-         WHERE j.state = 'queued'
-           AND NOT EXISTS (SELECT 1 FROM portaqor.instance i
+        SELECT j.environment, j.site, j.job_type, j.job_version, j.jobs, j.oldest
+          FROM (SELECT environment, site, job_type, job_version, count(*) AS jobs, min(created_at) AS oldest
+                  FROM portaqor.job WHERE state = 'queued' GROUP BY 1, 2, 3, 4) j
+         WHERE NOT EXISTS (SELECT 1 FROM portaqor.instance i
                             WHERE i.stopped_at IS NULL AND i.seen_at > now() - interval '1 minute'
                               AND (j.job_type || ':' || j.job_version) = ANY (i.job_types))
-         GROUP BY 1, 2, 3, 4
+         ORDER BY 1, 2, 3, 4
         """;
 }
