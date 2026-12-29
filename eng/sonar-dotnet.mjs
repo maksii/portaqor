@@ -109,9 +109,10 @@ function git(...args) {
 function analyze(folder, diff) {
   console.log('Reading the solution diagnostics for ' + diff.size + ' changed C# files.');
   // Compiler warnings must reach SARIF even when they concern old code.
-  // The ordinary release build independently treats warnings as errors.
+  // Use fresh output so the normal warnings-as-errors build cannot reuse these binaries.
   execFileSync(tool('dotnet'), ['build', 'Portaqor.slnx', '-m:2', '-c', 'Release', '--no-incremental',
-    '-p:RestoreLockedMode=true', '-p:TreatWarningsAsErrors=false', '-clp:ErrorsOnly;NoSummary', '-tl:off',
+    '--artifacts-path', join(folder, 'build'), '-p:RestoreLockedMode=true', '-p:TreatWarningsAsErrors=false',
+    '-p:ExamplesDirectory=' + join(folder, 'examples'), '-clp:ErrorsOnly',
     '-p:CustomAfterMicrosoftCommonTargets=' + resolve('eng/sonar-dotnet.targets'),
     '-p:PortaqorSonarDirectory=' + folder], { stdio: 'inherit' });
   const projects = readFileSync('Portaqor.slnx', 'utf8').matchAll(/<Project Path="([^"]+)\.csproj"/g);
