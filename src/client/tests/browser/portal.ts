@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fakePortaqor, type FakePortaqor } from '../../testing/index.ts';
 
 const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-const files = ['', '.classic', '.browser', '.browser.classic'].map(suffix => `portaqor-client-${version}${suffix}.js`);
+const files = ['', '.classic', '.core', '.core.classic', '.browser', '.browser.classic'].map(suffix => `portaqor-client-${version}${suffix}.js`);
 
 /** Microsoft's default for sites created since November 2025, with the nonce of this page. */
 const policy =

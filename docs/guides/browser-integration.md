@@ -10,7 +10,7 @@ the editor, what to render and what happens to an unsaved draft.
 
 Use Portaqor 1.1.0 or later for `client.mount` and the matching sample host. For a bundled app,
 install [portaqor from npm](https://www.npmjs.com/package/portaqor). Run `npm install portaqor`
-for the latest release or `npm install portaqor@1.1.2` for this guide. Both entry points come
+for the latest release or `npm install portaqor@1.1.2` for this guide. The entry points come
 from one package. If you already have the [backend](installation.md#6-your-host), skip the local build.
 
 To test a local build, build the client and host from the same checkout. Run these commands
@@ -35,15 +35,19 @@ on their own Power Pages origin. Importing the module in an app on another host 
 
 ## CDN or self-hosting
 
-Use the four files in [`cdn/`](../../cdn/README.md) from the **same revision**. Choose one format.
+Choose one client and one format from the [CDN files](../../cdn/README.md) at the **same revision**.
 
-| Page | Core | Optional [browser notifications](../../src/client/README.md#browser-notifications) |
-| --- | --- | --- |
-| Classic scripts | `client.classic.js` exposes `Portaqor` | `browser.classic.js` exposes `PortaqorBrowser` |
-| Native modules | Import from `client.js` | Import from `browser.js` |
-| Typed app with a bundler | Import from `portaqor` | Import from `portaqor/browser` |
+| Page | Full client | Core client | Optional [browser notifications](../../src/client/README.md#browser-notifications) |
+| --- | --- | --- | --- |
+| Classic scripts | `client.classic.js` exposes `Portaqor` | `core.classic.js` exposes `PortaqorCore` | `browser.classic.js` exposes `PortaqorBrowser` |
+| Native modules | Import from `client.js` | Import from `core.js` | Import from `browser.js` |
+| Typed app with a bundler | Import from `portaqor` | Import from `portaqor/core` | Import from `portaqor/browser` |
 
-**Self-hosting.** Copy the selected files to your own origin. The npm package has the same four files with versioned names and their hashes in `dist/web`. Give each revision a new directory or
+The [core client](../../src/client/README.md#choose-a-client) keeps operations, files, jobs, ordinary
+messages and presence with `follow` within 15 KiB after gzip. The form examples below use the full client
+for `mount`. Choose it also for conversations, active-tab notification claims and tab storage or recovery.
+
+**Self-hosting.** Copy the selected files to your own origin. The npm package has the same six files with versioned names and their hashes in `dist/web`. Give each revision a new directory or
 file name so cached pages keep working during upgrades. The client makes no requests to a CDN.
 For an offline deployment, host all the page scripts locally.
 

@@ -93,9 +93,9 @@ export type Download<TContract> = TContract extends { operations: infer O }
   : (name: string, input?: unknown, options?: CallOptions) => Promise<File>;
 
 /** Type of {@link Client.startJob}. */
-export type StartJob<TContract> = TContract extends { jobs: infer J }
-  ? <TName extends Names<J>>(type: TName, ...work: Arguments<Member<J[TName], 'input'>, JobOptions>) => Promise<JobOf<J[TName]>>
-  : <TResult = unknown>(type: string, input?: unknown, options?: JobOptions) => Promise<Job<TResult>>;
+export type StartJob<TContract, TOptions = JobOptions> = TContract extends { jobs: infer J }
+  ? <TName extends Names<J>>(type: TName, ...work: Arguments<Member<J[TName], 'input'>, TOptions>) => Promise<JobOf<J[TName]>>
+  : <TResult = unknown>(type: string, input?: unknown, options?: TOptions) => Promise<Job<TResult>>;
 
 /** Type of {@link Client.resumeJob}. The name of a saved job says nothing about its type, so name the type: `resumeJob<'order.copy'>('copy')`. */
 export type ResumeJob<TContract> = TContract extends { jobs: infer J }

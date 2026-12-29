@@ -68,3 +68,26 @@ test('loading either format respects page-owned bindings and named elements', as
     expect(await page.title()).toBe(version);
   }
 });
+
+test('both core clients work under the portal policy without loading the full client', async ({ portal, page }) => {
+  portal.fake.operations['read'] = () => ({ json: true });
+  const script = `<script src="/portaqor-client-${version}.core.classic.js"></script>`;
+  await portal.open(`
+    ${script}
+    <script>const first = PortaqorCore;</script>
+    ${script}
+    <script type="module">
+      import * as core from '/portaqor-client-${version}.core.js';
+      const options = { url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' };
+      const answers = [first === PortaqorCore, 'Portaqor' in window];
+      for (const api of [core, PortaqorCore]) {
+        const client = api.createClient(options);
+        answers.push(await client.run('read'), 'mount' in client);
+        client.close();
+      }
+      document.title = JSON.stringify(answers);
+    </script>`);
+  await expect(page).toHaveTitle('[true,false,true,false,true,false]');
+  expect(portal.problems).toEqual([]);
+  expect(portal.addresses.filter(url => url.includes('portaqor-client-')).every(url => url.includes('.core.'))).toBe(true);
+});

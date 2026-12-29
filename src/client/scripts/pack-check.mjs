@@ -6,6 +6,7 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -20,8 +21,8 @@ try {
   assert.equal(packed.version, version);
   const names = packed.files.map(file => file.path);
   const base = `portaqor-client-${version}`;
-  const files = [base, base + '.browser'].flatMap(entry => [`${entry}.js`, `${entry}.classic.js`]);
-  const declarations = ['dist/types/index.d.ts', 'dist/types/browser.d.ts', 'dist/testing/index.d.ts', 'dist/testing/index.js'];
+  const files = [base, base + '.core', base + '.browser'].flatMap(entry => [`${entry}.js`, `${entry}.classic.js`]);
+  const declarations = ['dist/types/index.d.ts', 'dist/types/core.d.ts', 'dist/types/browser.d.ts', 'dist/testing/index.d.ts', 'dist/testing/index.js'];
   for (const name of ['LICENSE', 'README.md', ...declarations, 'dist/web-file.js', 'dist/web/integrity.json',
     ...files.flatMap(file => [`dist/${file}`, `dist/${file}.map`, `dist/web/${file}`])]) {
     assert.ok(names.includes(name), `${name} is missing in the package.`);
@@ -116,6 +117,33 @@ client.follow({ scopes: [{ name: 'order', key: '1' }], notifications: ['job.ende
 });
 function show(ended: JobEnded) { console.log(title, ended.record?.table); }
 `);
+  await writeFile(join(folder, 'core.ts'), `
+import { createClient, type Client } from 'portaqor/core';
+interface Contract {
+  operations: { read: { input: { id: string }; result: { title: string } } };
+  jobs: { report: { input: { id: string }; result: { rows: number } } };
+  scopes: 'order';
+}
+const options = { url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' };
+const client: Client<Contract> = createClient<Contract>({ ...options, liveTransport: 'poll' });
+const title: string | undefined = (await client.run('read', { id: '1' }))?.title;
+const job = await client.startJob('report', { id: '1' }, { retry: false });
+const rows: number | undefined = (await job.state()).result?.rows;
+client.follow({ scopes: [{ name: 'order', key: '1' }], jobs: [job] }, { onPresence: change => change.key.trim() }).close();
+// @ts-expect-error The same contract protects core calls.
+await client.run('read', { key: '1' });
+// @ts-expect-error The core has no persistent storage.
+createClient({ ...options, jobStorage: () => sessionStorage });
+// @ts-expect-error Remembered starts require the full client.
+await client.startJob('report', { id: '1' }, { remember: 'result' });
+// @ts-expect-error No active-tab leases.
+client.follow({ notifications: ['job.ended'] }, { onMessage() {} });
+// @ts-expect-error No mounted views.
+client.mount({ messages: true }, {});
+// @ts-expect-error No queue.
+client.queue('read', { id: '1' });
+client.close();
+`);
   await writeFile(join(folder, 'fake.ts'), `
 import { createClient } from 'portaqor';
 import { fakePortaqor, once, problem, type FakePortaqor } from 'portaqor/testing';
@@ -130,6 +158,8 @@ await fake.stop();
 `);
   await writeFile(join(folder, 'classic.ts'), `
 declare const Portaqor: typeof import('portaqor');
+declare const PortaqorCore: typeof import('portaqor/core');
+PortaqorCore.createClient({ url: 'https://api.example.com', site: 'customers' }).close();
 declare const PortaqorBrowser: typeof import('portaqor/browser');
 const client = Portaqor.createClient({ url: 'https://api.example.com', site: 'customers' });
 PortaqorBrowser.browserCapabilities();
@@ -144,7 +174,7 @@ installNotificationClicks();
   for (const [module, moduleResolution] of [['ESNext', 'Bundler'], ['NodeNext', 'NodeNext']]) {
     const tsc = join(root, 'node_modules/typescript/bin/tsc');
     const flags = ['--noEmit', '--strict', '--target', 'ES2022', '--types', '', '--module', module, '--moduleResolution', moduleResolution];
-    node(tsc, [...flags, '--lib', 'ES2022,DOM', 'page.ts', 'contract.ts', 'fake.ts', 'classic.ts', 'case-editor.ts', 'case-board-app.ts']);
+    node(tsc, [...flags, '--lib', 'ES2022,DOM', 'page.ts', 'contract.ts', 'core.ts', 'fake.ts', 'classic.ts', 'case-editor.ts', 'case-board-app.ts']);
     node(tsc, [...flags, '--lib', 'ES2022,WebWorker', 'worker.ts']);
   }
   // Server-rendered apps import before there is a page. Only constructing a client should start work.
@@ -155,6 +185,8 @@ for (const name of ['fetch', 'BroadcastChannel', 'setTimeout', 'setInterval']) {
 }
 const globals = Object.getOwnPropertyNames(globalThis);
 const client = await import('portaqor');
+const core = await import('portaqor/core');
+assert.deepEqual(Object.keys(core), Object.keys(client));
 const browser = await import('portaqor/browser');
 assert.equal(client, await import('portaqor'));
 assert.equal(browser, await import('portaqor/browser'));
@@ -169,6 +201,7 @@ async function checkClassic(file, global, api) {
   assert.equal(globalThis[global], classic);
 }
 await checkClassic('${base}.browser.classic.js', 'PortaqorBrowser', browser);
+await checkClassic('${base}.core.classic.js', 'PortaqorCore', core);
 assert.equal('Portaqor' in globalThis, false);
 await checkClassic('${base}.classic.js', 'Portaqor', client);
 assert.equal(globalThis.Portaqor.version, client.version);
@@ -187,7 +220,12 @@ console.log(Object.keys(client).sort().join());
     const content = await readFile(join(installed, 'web', file), 'utf8');
     assert.ok(!content.includes('sourceMappingURL'), `web/${file} refers to a source map.`);
     assert.equal(content, (await readFile(join(installed, file), 'utf8')).replace(/\/\/# sourceMappingURL=.*\n$/, ''));
-    const short = file.replace(`${base}.browser`, 'browser').replace(base, 'client');
+    const short = file.replace(`${base}.browser`, 'browser').replace(`${base}.core`, 'core').replace(base, 'client');
+    if (short.startsWith('core.')) {
+      for (const path of [file, 'web/' + file]) {
+        assert.ok(gzipSync(await readFile(join(installed, path)), { level: 9 }).length <= 15 * 1024, path + ' over core budget.');
+      }
+    }
     assert.equal(web.files[file], 'sha384-' + createHash('sha384').update(content).digest('base64'));
     assert.equal(web.files[file], published.files[short], `cdn/${short} differs. Run node scripts/cdn.mjs --write.`);
   }
@@ -201,8 +239,16 @@ console.log(Object.keys(client).sort().join());
   assert.deepEqual(await readFile(join(site, `${base}.classic.js`)), await readFile(join(installed, `web/${base}.classic.js`)));
   assert.match(await readFile(join(site, `${base}.classic.js.webfile.yml`), 'utf8'), new RegExp(`adx_parentpageid: ${guid}1`));
 
+  npm(['exec', '--offline', '--', 'portaqor-web-file', '--site', 'site', 'core', 'core.classic']);
+  for (const suffix of ['.core.js', '.core.classic.js']) {
+    assert.deepEqual(await readFile(join(site, base + suffix)), await readFile(join(installed, 'web', base + suffix)));
+    assert.match(await readFile(join(site, base + suffix + '.webfile.yml'), 'utf8'), /adx_parentpageid:/);
+  }
+
   // The fake of the package, and not only its source, must pass the tests of the client. The tests ask for the source, so this answers.
   assert.equal(node('fake.ts', []).trim(), 'A');
+  await writeFile(join(folder, 'fake-core.ts'), (await readFile(join(folder, 'fake.ts'), 'utf8')).replace("from 'portaqor'", "from 'portaqor/core'"));
+  assert.equal(node('fake-core.ts', []).trim(), 'A');
   await writeFile(join(folder, 'fake-hook.mjs'), `
 import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
