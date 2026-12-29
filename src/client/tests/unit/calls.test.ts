@@ -601,3 +601,26 @@ test('a late successful body cannot bypass the deadline while the page clock is 
   await assert.rejects(connect({ clientId: undefined }).run('x', {}, { timeout: 1 }), fails('network', { outcome: 'unknown' }));
   assert.equal(fake.calls.length, 1);
 });
+
+test('a broken download cannot remove the default deadline for the next attempt', async t => {
+  times.call = 160;
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++requests > 1) return new Promise<Response>(() => {});
+    const body = new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } });
+    return new Response(body, { headers: { 'Content-Disposition': 'attachment; filename="a.txt"' } });
+  });
+  const client = connect({ clientId: undefined });
+  await assert.rejects(client.download('x', {}, { signal: AbortSignal.timeout(600) }), fails('network'));
+  assert.equal(requests, 2);
+});
+
+test('a successful download can finish beyond the default deadline', async t => {
+  times.call = 80;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const body = new ReadableStream({ start(controller) { setTimeout(() => controller.close(), 140); } });
+    return new Response(body, { headers: { 'Content-Disposition': 'attachment; filename="a.txt"' } });
+  });
+  const file = await connect({ clientId: undefined }).download('x');
+  assert.equal(file.name, 'a.txt');
+});
