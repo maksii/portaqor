@@ -773,6 +773,29 @@ public sealed class EngineDoubleTests
         Assert.Empty(engine.State<Note>("phone", "a"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_missing_viewer_aborts_every_staged_change(bool append)
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).TrackPresence();
+            p.State<Note>("phone", "order", durable: false).EndsWithPresence();
+            p.State<Note>("saved", "order");
+            p.Operation<None, None>("write").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, _, cancel) =>
+            {
+                await context.State.SetAsync("saved", "a", "one", new Note("first"), cancel);
+                if (append) await context.State.AppendAsync("phone", "a", new Note("second"), 2, cancel);
+                else await context.State.SetAsync("phone", "a", "one", new Note("second"), cancel);
+                return None.Value;
+            });
+        });
+        var error = await Assert.ThrowsAsync<PortaqorException>(() => engine.CallAsync<None>("write", cancellationToken: Cancel));
+        Assert.Equal(ErrorCode.Conflict, error.Code);
+        Assert.Empty(engine.State<Note>("saved", "a"));
+    }
+
     private sealed class Circle
     {
         public Circle Self => this;

@@ -339,7 +339,7 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
     {
         await OpenAsync(name, key, cancellationToken, isChange: true);
         var json = engine.ContentOf(name, entry, value);
-        engine.Stage.Add(() => engine.Store(name, key, entry, json, OriginatorText.Of(call)));
+        engine.StageStore(name, key, entry, json, OriginatorText.Of(call));
     }
 
     public async Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience audience, CancellationToken cancellationToken) where TValue : class
@@ -348,7 +348,7 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
         await OpenAsync(name, key, cancellationToken, isChange: true);
         SharedState.Recipients(call, engine.StateOf(name), audience);
         var json = engine.ContentOf(name, entry, value);
-        engine.Stage.Add(() => engine.Store(name, key, entry, json, OriginatorText.Of(call), audience: audience));
+        engine.StageStore(name, key, entry, json, OriginatorText.Of(call), audience);
     }
 
     public async Task<bool> TrySetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class
@@ -376,7 +376,7 @@ internal sealed class MemoryState(EngineDouble engine, CallState call) : IShared
         SharedState.CheckKept(keep);
         await OpenAsync(name, key, cancellationToken, isChange: true);
         var json = engine.ContentOf(name, "new", value);
-        engine.Stage.Add(() => engine.Append(name, key, json, OriginatorText.Of(call), keep));
+        engine.StageStore(name, key, "new", json, OriginatorText.Of(call), keep: keep);
     }
 
     public async Task<TValue?> UpdateAsync<TValue>(string name, ScopeKey key, string entry, Func<TValue?, TValue?> change, CancellationToken cancellationToken) where TValue : class

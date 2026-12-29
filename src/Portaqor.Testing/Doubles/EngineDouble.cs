@@ -344,28 +344,56 @@ public sealed partial class EngineDouble : IAsyncDisposable
         return EventPublisher.Limited(StateOf(name, typeof(TValue)).Content.Write(value), name);
     }
 
+    /// <summary>Validate all visits before applying any changes of this operation or step.</summary>
+    internal void StageStore(string name, ScopeKey key, string entry, byte[] json, string owner, LiveAudience? audience = null, int keep = 0)
+    {
+        MemoryEntry? prepared = null;
+        Stage.Add(Apply, take: () => prepared = Prepare(name, key, json, owner, audience, keep > 0));
+
+        void Apply()
+        {
+            lock (_lock)
+            {
+                var value = prepared!;
+                // A concurrent departure after the guards ran means this entry has already ended.
+                if (value.Visits is { } visits && !visits.IsSubsetOf(ViewersOf(StateOf(name).Scope!.Name, key.Value).Select(viewer => viewer.Ref))) return;
+                if (keep > 0) Append(name, key, value, keep);
+                else _state[(name, key.Value, entry)] = value;
+            }
+        }
+    }
+
+    private MemoryEntry Prepare(string name, ScopeKey key, byte[] json, string owner, LiveAudience? audience, bool appended)
+    {
+        var state = StateOf(name);
+        HashSet<Guid>? visits = null;
+        if (state.EndsWithPresence)
+        {
+            HashSet<Guid> contacts = [.. audience?.Contacts ?? []];
+            if (owner.StartsWith("contact:", StringComparison.Ordinal)) contacts.Add(Guid.Parse(owner[8..]));
+            visits = [.. ViewersOf(state.Scope!.Name, key.Value).Where(viewer => contacts.Contains(viewer.Contact)).Select(viewer => viewer.Ref)];
+            if (visits.Count == 0 || visits.Count != contacts.Count) throw new PortaqorException(ErrorCode.Conflict, "A viewer is missing.");
+        }
+
+        return new MemoryEntry(json, owner, Now + state.ExpiresAfter, audience, visits, appended);
+    }
+
     /// <returns>False when somebody else holds the entry and only a free one was wanted.</returns>
-    internal bool Store(string name, ScopeKey key, string entry, byte[] json, string owner, bool onlyWhenFree = false, LiveAudience? audience = null, bool appended = false)
+    internal bool Store(string name, ScopeKey key, string entry, byte[] json, string owner, bool onlyWhenFree = false)
     {
         var place = (name, key.Value, entry);
         lock (_lock)
         {
             if (onlyWhenFree && _state.TryGetValue(place, out var held) && (held.Owner != owner || held.Audience is not null) && held.ExpiresAt > Now) return false;
-            var state = StateOf(name);
-            HashSet<Guid>? visits = null;
-            if (state.EndsWithPresence)
+            try
             {
-                visits = [.. audience?.Contacts ?? []];
-                if (owner.StartsWith("contact:", StringComparison.Ordinal)) visits.Add(Guid.Parse(owner[8..]));
-                if (visits.Count == 0 || !visits.IsSubsetOf(ViewersOf(state.Scope!.Name, key.Value).Select(viewer => viewer.Contact)))
-                {
-                    if (onlyWhenFree) return false;
-                    throw new PortaqorException(ErrorCode.Conflict, "A viewer is missing.");
-                }
+                _state[place] = Prepare(name, key, json, owner, null, false);
+                return true;
             }
-
-            _state[place] = new MemoryEntry(json, owner, Now + state.ExpiresAfter, audience, visits, appended);
-            return true;
+            catch (PortaqorException exception) when (onlyWhenFree && exception.Code is ErrorCode.Conflict)
+            {
+                return false;
+            }
         }
     }
 
@@ -402,16 +430,13 @@ public sealed partial class EngineDouble : IAsyncDisposable
     }
 
     /// <summary>The names sort as those of the host: by a time that never goes back.</summary>
-    internal void Append(string name, ScopeKey key, byte[] json, string owner, int keep)
+    private void Append(string name, ScopeKey key, MemoryEntry value, int keep)
     {
-        lock (_lock)
-        {
-            var known = _state.Where(entry => entry.Key.Name == name && entry.Key.Key == key.Value && entry.Value.Appended)
-                .OrderByDescending(entry => entry.Value.ExpiresAt > Now).ThenByDescending(entry => entry.Key.Entry, StringComparer.Ordinal).Select(entry => entry.Key).ToList();
-            var number = known.Select(place => long.Parse(place.Entry.AsSpan(0, 16), CultureInfo.InvariantCulture) + 1).Append((Now - DateTimeOffset.UnixEpoch).Ticks / TimeSpan.TicksPerMicrosecond).Max();
-            Store(name, key, $"{number.ToString("D16", CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}", json, owner, appended: true);
-            foreach (var place in known.Skip(keep - 1)) _state.Remove(place);
-        }
+        var known = _state.Where(entry => entry.Key.Name == name && entry.Key.Key == key.Value && entry.Value.Appended)
+            .OrderByDescending(entry => entry.Value.ExpiresAt > Now).ThenByDescending(entry => entry.Key.Entry, StringComparer.Ordinal).Select(entry => entry.Key).ToList();
+        var number = known.Select(place => long.Parse(place.Entry.AsSpan(0, 16), CultureInfo.InvariantCulture) + 1).Append((Now - DateTimeOffset.UnixEpoch).Ticks / TimeSpan.TicksPerMicrosecond).Max();
+        _state[(name, key.Value, $"{number.ToString("D16", CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}")] = value;
+        foreach (var place in known.Skip(keep - 1)) _state.Remove(place);
     }
 
     internal IReadOnlyDictionary<Guid, Row> ContactsOf(IEnumerable<Guid> ids)
@@ -463,7 +488,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
                 ? viewer with { Ref = old.Ref } : viewer).ToArray();
             _viewers[(scope.Name, key.Value)] = active;
             foreach (var (place, entry) in _state)
-                if (place.Key == key.Value && entry.Visits is { } visits && StateOf(place.Name).Scope == scope && !visits.IsSubsetOf(active.Select(viewer => viewer.Contact)))
+                if (place.Key == key.Value && entry.Visits is { } visits && StateOf(place.Name).Scope == scope && !visits.IsSubsetOf(active.Select(viewer => viewer.Ref)))
                     _state.Remove(place);
         }
     }
