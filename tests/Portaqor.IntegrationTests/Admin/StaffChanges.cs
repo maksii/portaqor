@@ -29,6 +29,9 @@ internal static class StaffChanges
         ("/admin/api/problems/export?format=json", new { }, "problem.export"),
     ];
 
+    /// <summary>Those that are too late the second time. The log can be switched on twice, and a list exported again.</summary>
+    public static IEnumerable<(string Address, object? Body, string Name)> Once => All.Where(change => change.Name is not ("log.detail" or "audit.export" or "problem.export"));
+
     /// <summary>An administrator does each of them once.</summary>
     public static async Task SucceedAsync(IServiceProvider services, NpgsqlDataSource source, StaffBrowser browser, Guid person)
     {
@@ -42,10 +45,10 @@ internal static class StaffChanges
         }
     }
 
-    /// <summary>The same again is too late for all of them. Only the log can be switched on twice, and a list exported again.</summary>
+    /// <summary>The same again is too late.</summary>
     public static async Task ConflictAsync(NpgsqlDataSource source, StaffBrowser browser, Guid person)
     {
-        foreach (var (address, body, name) in All.Where(change => change.Name is not ("log.detail" or "audit.export" or "problem.export")))
+        foreach (var (address, body, name) in Once)
         {
             var before = await source.ScalarAsync<long>("SELECT count(*) FROM portaqor.audit_entry");
             var (status, message) = await browser.PostAsync(address, body);
