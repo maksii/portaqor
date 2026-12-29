@@ -2,6 +2,16 @@ using System.Text.Json.Nodes;
 
 namespace Portaqor.Definitions;
 
+internal readonly record struct AuditLimits(int Count, int Characters)
+{
+    public static readonly AuditLimits Default = new(20, 500);
+
+    public bool Valid => Count >= 0 && Count <= Default.Count && Characters >= 8 && Characters <= Default.Characters;
+
+    public AuditLimits Tighten(AuditLimits? limit) => limit is { } other
+        ? new(Math.Min(Count, other.Count), Math.Min(Characters, other.Characters)) : this;
+}
+
 internal enum DraftKind
 {
     Operation,
@@ -61,6 +71,13 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
     public int? PerMinute { get; set; }
 
     public TimeSpan? TimeLimit { get; set; }
+
+    public AuditLimits? NoteLimits { get; set; }
+
+    public TimeSpan? ReplayFor => Owner.ResultLifetime is { } limit && (ResultLifetime is null || limit < ResultLifetime)
+        ? limit : ResultLifetime;
+
+    public TimeSpan? ResultLifetime { get; set; }
 
     public bool AuditRequired { get; set; }
 

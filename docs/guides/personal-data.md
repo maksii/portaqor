@@ -139,6 +139,28 @@ Results that were stored before you added the option are no longer returned and 
   the first result, such as the ID of a new row. Empty results are always repeated.
 - `<your host> check` lists the operations whose results are stored.
 
+Use separate lifetimes for the response and for protection against a second execution. For example, leave
+`Retention:RequestKeys` at one day, set `p.LimitResultRetention(TimeSpan.FromMinutes(10))` on the host and add
+`.KeepResultFor(TimeSpan.FromMinutes(2))` to an operation or file registration. The page has two minutes from the
+original claim to recover that answer. Later retries get `already_done` until the key expires. The first caller still
+receives the original result, even if the operation itself took longer than two minutes.
+
+- Both intervals must be at least one second and no longer than `Retention:RequestKeys`. The shorter interval wins.
+  `KeepResultFor` opts a registration into keeping results even when the host uses `DiscardResults`.
+- For a choice that depends on a particular request, call `context.DiscardResult()` inside the operation handler.
+  This can only reduce what is stored. The server still checks authorization and refuses changed inputs and uploads.
+- A response with a stored deadline stops being available for replay and contact export at that deadline. The request-key
+  sweep clears expired responses in batches every ten seconds while the service is running. Existing backups
+  follow their own retention schedule. A shorter setting restricts replay of earlier rows at once, but it does not
+  rewrite their original deadlines.
+
+### Audit notes
+
+Call `p.LimitAuditNotes(0)` to suppress optional text from handlers across the host while keeping the audit record.
+For example, set `p.LimitAuditNotes(5, 120)` and use `.LimitAuditNotes(2, 80)` on a sensitive job. Choose 0–20 notes
+and 8–500 characters per note. The smaller of the two limits applies separately to the count and length.
+Redaction runs before truncation. When notes are enabled, a final line counts any that did not fit.
+
 ### Data of jobs
 
 A job keeps its input, result and messages for `Retention:Jobs`, 30 days by default, because pages and staff read them there.

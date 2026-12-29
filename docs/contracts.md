@@ -194,6 +194,8 @@ Call `Allow` and the other options in any order. Finish with `Handle`.
 | `ExpectsVersion(input => version)` | The call is a `conflict` when the row has changed since the page read this version. Null or empty skips the check. Use an input field marked `[Required]` to require a version |
 | `RequiresAlso(privileges)` | The caller also needs these rights on the row, or on every row of a list. The handler gets nothing from them. See [reading for editors](guides/permissions.md#read-only-for-people-who-may-write) |
 | `ReadOnly()` | The handler changes nothing and needs no idempotency key. It can send a service only GET, HEAD and [marked questions](#questions-by-post). Signed-in calls can run without PostgreSQL unless you use `RequireAudit` |
+| `KeepResultFor(lifetime)` | Store an answer to a write for a shorter period than its request key. Available on operations and file registrations. The host can set an upper bound with `p.LimitResultRetention(maximum)` |
+| `LimitAuditNotes(maxNotes, maxCharacters)` | Restrict optional notes for this operation, job or file registration. The stricter value of each host and registration limit applies. Set `maxNotes` to zero to suppress notes |
 | `DiscardResult()` | Store only that the call succeeded. Without this, the result of an operation that writes is [kept for a retry](guides/personal-data.md#results-of-operations). `KeepResult()` is the exception when the host calls `p.DiscardResults()` |
 | `AcceptsFile(maxMb, extensions)` | The call needs one file, found in `context.File` |
 | `ChecksFile<T>()` | Your class decides [whether the file fits](guides/files.md#check-uploads) this call. A refusal is `invalid` before the handler runs or the job exists |
@@ -312,7 +314,8 @@ Every handler of an operation, job or event has these members:
 | `Contacts` | `DescribeAsync(ids)` reads the [registered columns](#names-of-contacts) of contacts, **without a permission check** |
 | `Service(name)` | An `HttpClient` for a registered [service](#outgoing-calls) |
 | `AsApplication(reason)` | Dataverse with all rights of the application user and **without a permission check**. Each use is logged |
-| `AddAuditNote(text)` | Adds a line to the audit. Use no names or other personal data. An entry keeps 20 notes of 500 characters: a longer one ends in `[cut]`, and a last line counts the notes that were left out |
+| `DiscardResult()` | An operation handler can omit the response from storage for this call. The original caller still gets the answer |
+| `AddAuditNote(text)` | Adds a line to the audit. Use no names or other personal data. By default an entry keeps 20 notes of 500 characters. A longer one ends in `[cut]`, and a last line counts the notes that were left out |
 
 Portaqor commits changes from `Jobs`, `Live`, `State` and `Webhooks` with the operation result. They are
 discarded if the operation fails. The exceptions are `State.TrySetAsync` and `State.UpdateAsync`, which take effect immediately.
@@ -1919,7 +1922,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Retention:Problems` | `30.00:00:00` | Denied and failed calls |
 | `Retention:Deliveries` | `30.00:00:00` | Deliveries of webhooks. One that is still being tried stays |
 | `Retention:EventKeys` | `30.00:00:00` | How long a repeated event is recognized |
-| `Retention:RequestKeys` | `1.00:00:00` | How long a repeated call gets the first result, and how long that result is stored |
+| `Retention:RequestKeys` | `1.00:00:00` | How long the receipt protects against duplicate execution. The stored result may [expire sooner](guides/personal-data.md#results-of-operations) |
 | `Retention:StreamEvents` | `00:10:00` | How long a page can replay missed live events |
 | `Retention:Notifications` | `1.00:00:00` | How long a `OneActiveTab` notification remains available for a claim, from 1 second to 3,650 days |
 | `Retention:TemporaryFiles` | `1.00:00:00` | Longest life of a temporary file. Cannot be longer |

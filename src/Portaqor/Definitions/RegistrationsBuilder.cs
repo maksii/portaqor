@@ -46,6 +46,11 @@ internal sealed partial class RegistrationsBuilder
 
     private Registrations Build()
     {
+        const string noteError = "LimitAuditNotes expects 0 to 20 notes and 8 to 500 characters per note.";
+        if (_registered.Notes is { Valid: false }) _problems.Add(noteError);
+        if (_registered.ResultLifetime is { } maximum && (maximum < TimeSpan.FromSeconds(1) || maximum > _settings.Retention.RequestKeys))
+            _problems.Add("LimitResultRetention expects at least one second and no more than Retention:RequestKeys.");
+
         if (_registered.TokenSources.Count != 1) _problems.Add("DataverseToken must be called exactly once: it supplies the sign-in to Dataverse.");
         if (_registered.HasAdmin && _settings.Admin is null) _problems.Add("Portaqor:Admin is required, because the staff page was added with AddAdmin.");
         foreach (var stamp in _registered.Stamps) Stamp(stamp);
@@ -67,6 +72,10 @@ internal sealed partial class RegistrationsBuilder
             var before = _problems.Count;
             Name(draft.Label, draft.Name);
             Report(draft.Label, draft.Problems);
+            if (draft.NoteLimits is { Valid: false }) _problems.Add($"{draft.Label}: {noteError}");
+            if (draft.ResultLifetime is { } lifetime && (lifetime < TimeSpan.FromSeconds(1) || lifetime > _settings.Retention.RequestKeys))
+                _problems.Add($"{draft.Label}: KeepResultFor expects at least one second and no more than Retention:RequestKeys.");
+
             switch (draft.Kind)
             {
                 case DraftKind.Operation when Operation(draft) is { } operation && _problems.Count == before:
@@ -132,6 +141,7 @@ internal sealed partial class RegistrationsBuilder
             Information = Freeze(information),
             Stamps = Freeze(_stamps),
             ContactCards = contactCards,
+            HandlerNotes = _registered.Notes ?? AuditLimits.Default,
             GetDataverseToken = _registered.TokenSources.FirstOrDefault() ?? ((_, _) => throw new InvalidOperationException("DataverseToken was not called.")),
         };
     }
@@ -169,6 +179,8 @@ internal sealed partial class RegistrationsBuilder
         if (draft.ReadOnly && (draft.Writes.Count + draft.Lookups.Count + draft.Links.Count > 0
             || (draft.Privilege & (Privilege.Create | Privilege.Write | Privilege.Delete)) != 0))
             _problems.Add($"{label}: ReadOnly does not fit columns, links or privileges that change something. To ask only whether the caller has such a privilege, name it in RequiresAlso.");
+        if (draft.ResultLifetime is not null && parts.Result.Type == typeof(None))
+            _problems.Add($"{label}: KeepResultFor requires an operation with a result.");
         if (draft.ReadOnly && draft.DiscardsResult is not null) _problems.Add($"{label}: the result of a ReadOnly operation is never stored. Remove DiscardResult or KeepResult.");
         if (draft.ExpectsVersion is not null && draft.Target is not TargetKind.Record) _problems.Add($"{label}: ExpectsVersion needs OnRecord with the field that holds the ID.");
         if (draft.PublicLimits is not null && draft.TimeLimit is not null) _problems.Add($"{label}: a public operation takes its time limit from PublicLimits. Remove TimeLimit.");
@@ -183,6 +195,7 @@ internal sealed partial class RegistrationsBuilder
             PerMinute = draft.PerMinute ?? _settings.Limits.PerMinute,
             TimeLimit = draft.PublicLimits is { } limits ? TimeSpan.FromSeconds(limits.Seconds) : draft.TimeLimit ?? _settings.Limits.Duration,
             AuditRequired = draft.AuditRequired,
+            Notes = (draft.Owner.Notes ?? AuditLimits.Default).Tighten(draft.NoteLimits),
             Public = parts.Public,
             File = parts.File,
             Logs = draft.Logs,
@@ -191,6 +204,7 @@ internal sealed partial class RegistrationsBuilder
             Handler = draft.Handler!,
             Exclusive = draft.Exclusive,
             ReadOnly = draft.ReadOnly,
+            ResultLifetime = parts.Result.Type == typeof(None) ? null : draft.ReplayFor,
             DiscardsResult = Discards(draft, parts.Result.Type),
             ExpectsVersion = draft.ExpectsVersion,
         };
@@ -246,6 +260,7 @@ internal sealed partial class RegistrationsBuilder
             PerMinute = draft.PerMinute ?? _settings.Limits.PerMinute,
             TimeLimit = draft.TimeLimit ?? OneHour,
             AuditRequired = draft.AuditRequired,
+            Notes = (draft.Owner.Notes ?? AuditLimits.Default).Tighten(draft.NoteLimits),
             Public = parts.Public,
             File = parts.File,
             Logs = draft.Logs,

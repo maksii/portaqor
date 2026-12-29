@@ -39,6 +39,8 @@ internal abstract class CallDefinition
 
     public required bool AuditRequired { get; init; }
 
+    public AuditLimits Notes { get; init; } = AuditLimits.Default;
+
     /// <summary>Null when a signed-in contact is needed.</summary>
     public required PublicRule? Public { get; init; }
 
@@ -84,6 +86,8 @@ internal sealed class OperationDefinition : CallDefinition
 
     /// <summary>Only the success is stored for a repeated call, never the result.</summary>
     public bool DiscardsResult { get; init; }
+
+    public TimeSpan? ResultLifetime { get; init; }
 
     /// <summary>The result of a call is stored until its key expires, and there is something in it.</summary>
     public bool StoresResult => !ReadOnly && !DiscardsResult && !ReturnsFile && Result.Type != typeof(None);

@@ -4,6 +4,10 @@
 
 ### New
 
+- [Limit response retention](docs/guides/personal-data.md#results-of-operations) separately from duplicate protection.
+  Set limits for the whole host, shorten them per operation or file registration, and omit a single response from storage.
+  Host and registration limits also apply to [optional audit notes](docs/guides/personal-data.md#audit-notes).
+
 - [Test your application](docs/guides/testing.md) with the new package `Portaqor.Testing`. It runs your registrations in the real host
   against a fake Dataverse and portal, with a page client for operations, jobs and live updates, and with or without Docker.
 - [Tell pages when somebody opens or leaves a form](docs/guides/presence.md#keep-the-count-current) with
@@ -186,7 +190,7 @@
 
 ### Before you upgrade
 
-- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0053](docs/guides/upgrade.md#check-compatibility).
+- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0055](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
 - Review which operations and jobs hold personal data or data that depends on roles, and add `DiscardResult` or `DiscardData` to them.
   `check` lists those that keep it.

@@ -49,8 +49,10 @@ internal enum CallKind
 /// </remarks>
 internal sealed class CallState
 {
-    private const int MostAuditNotes = 20;
-    private const int LongestAuditNote = 500;
+    private AuditLimits NoteLimits => Definition?.Notes ?? _factory.HandlerNotes;
+
+    public bool OmitResult { get; set; }
+
     private const string CutMark = " [cut]";
 
     private readonly CallFactory _factory;
@@ -233,7 +235,7 @@ internal sealed class CallState
             lock (_auditNotes)
             {
                 return _auditNotesLeftOut == 0 ? [.. _auditNotes]
-                    : [.. _auditNotes, string.Create(CultureInfo.InvariantCulture, $"[left out: {_auditNotesLeftOut} more, because an entry has at most {MostAuditNotes} notes]")];
+                    : [.. _auditNotes, string.Create(CultureInfo.InvariantCulture, $"[left out: {_auditNotesLeftOut} more, because an entry has at most {NoteLimits.Count} notes]")];
             }
         }
     }
@@ -256,9 +258,11 @@ internal sealed class CallState
     public void AddAuditNote(string text)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        var limits = NoteLimits;
+        if (limits.Count == 0) return;
         lock (_auditNotes)
         {
-            if (_auditNotes.Count >= MostAuditNotes)
+            if (_auditNotes.Count >= limits.Count)
             {
                 _auditNotesLeftOut++;
                 return;
@@ -266,9 +270,9 @@ internal sealed class CallState
 
             // After a cut the audit writer could no longer recognize a configured secret spanning the boundary.
             var clean = _factory.Redactor?.Redact(text) ?? text;
-            if (clean.Length > LongestAuditNote)
+            if (clean.Length > limits.Characters)
             {
-                var end = LongestAuditNote - CutMark.Length;
+                var end = limits.Characters - CutMark.Length;
                 clean = clean[..(char.IsHighSurrogate(clean[end - 1]) ? end - 1 : end)] + CutMark;
             }
 

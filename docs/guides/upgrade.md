@@ -9,7 +9,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
    Keep the old packages and page files for rollback. Download each release into an empty folder before
    verifying it. To build from source, use the upgrade guide from the tag of the release you want.
    To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
-   The 1.0.0 release predates migrations 0004 through 0053, job resubmission, site notices, form presence
+   The 1.0.0 release predates migrations 0004 through 0055, job resubmission, site notices, form presence
    and notifications for one active tab.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
@@ -134,6 +134,9 @@ use the browser filename from that checkout's `src/client/dist`.
 - Migration 0045 records when each [application cleanup task](../contracts.md#clean-up-application-data) finished.
   All instances running the same task must use the same name.
 - Migrations 0051 through 0053 build indexes concurrently for presence checks and staff searches by operation and event reference.
+- Migrations 0054 and 0055 add an optional expiration time and a partial index for stored responses. Upgrade all readers
+  before using [short response lifetimes](personal-data.md#results-of-operations). Older versions ignore the deadline.
+  Before rollback, let affected responses expire and verify the sweep has cleared them.
 - Migrations 0026 and 0027 add the table `created_row` with an index. It holds the
   [IDs that jobs chose for new rows](../contracts.md#choose-the-id-of-a-new-row). Older hosts do not use it.
 - If you copied the health check of the [container image](../../deploy/README.md), let it ask `/health/started`. With `/health/ready` the
@@ -263,7 +266,7 @@ saved note can duplicate it.
 Disable the new notification senders. If pending notifications still matter, keep their registrations,
 upgraded hosts and clients available through the retention window. Rolling back sooner can leave
 unclaimed notifications unavailable until you upgrade again. Restore the old page scripts before
-rolling back the hosts. Keep migrations 0004 through 0053 in place if applied. Older staff pages hide replacement links.
+rolling back the hosts. Keep migrations 0004 through 0055 in place if applied. Older staff pages hide replacement links.
 Check for replacements and active runs before allowing staff to retry jobs.
 
 Replace the instances one at a time. If the service says that it is too old for the database,

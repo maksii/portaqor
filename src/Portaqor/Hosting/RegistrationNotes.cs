@@ -27,8 +27,9 @@ internal static class RegistrationNotes
             yield return $"Every handler can read {string.Join(", ", cards.Columns.Order(StringComparer.Ordinal))} of every contact with Contacts.DescribeAsync. Each one decides what a caller may see.";
 
         // One line for all: most hosts want this, but whoever is responsible for personal data has to know it.
-        if (model.Registrations.Operations.Values.Where(operation => operation.StoresResult).Select(operation => operation.Name).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } stored)
-            yield return $"PostgreSQL keeps the results of these operations for {model.Settings.Retention.RequestKeys}, for repeated calls: {string.Join(", ", stored)}. Add DiscardResult where a result has personal data.";
+        foreach (var stored in model.Registrations.Operations.Values.Where(operation => operation.StoresResult)
+            .GroupBy(operation => operation.ResultLifetime ?? model.Settings.Retention.RequestKeys).OrderBy(group => group.Key))
+            yield return $"PostgreSQL keeps the results of these operations for {stored.Key}, for repeated calls: {string.Join(", ", stored.Select(operation => operation.Name).Order(StringComparer.Ordinal))}. Add DiscardResult where a result has personal data.";
 
         if (model.Registrations.Jobs.Values.Where(job => job.Discards is null).Select(job => job.Name).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } kept)
             yield return $"PostgreSQL keeps the input and result of these jobs for {model.Settings.Retention.Jobs} after they end: {string.Join(", ", kept)}. Add DiscardData where they have personal data.";

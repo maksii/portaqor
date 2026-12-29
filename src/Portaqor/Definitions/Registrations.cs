@@ -50,6 +50,8 @@ internal sealed class Registrations
     /// <summary>By table.</summary>
     public required FrozenDictionary<string, StampDefinition> Stamps { get; init; }
 
+    public AuditLimits HandlerNotes { get; init; } = AuditLimits.Default;
+
     /// <summary>Null when no handler may describe contacts.</summary>
     public required ContactCardDefinition? ContactCards { get; init; }
 

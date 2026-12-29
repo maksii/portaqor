@@ -83,7 +83,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
         var modules = new MemoryModules(this);
         // Every member that writes to the database is replaced, so no unit of work is ever stored.
         var units = new WorkUnits(null!, null!, NullLogger<UnitOfWork>.Instance);
-        Calls = new CallFactory(modules, modules, modules, modules, modules, modules, units, _time, NullLoggerFactory.Instance);
+        Calls = new CallFactory(modules, modules, modules, modules, modules, modules, units, _time, NullLoggerFactory.Instance, registrations: Registrations);
     }
 
     /// <summary>The time of the engine and of every handler that asks a <see cref="TimeProvider"/>.</summary>

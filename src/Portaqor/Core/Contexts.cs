@@ -105,6 +105,12 @@ public class OperationContext : PortaqorContext
     /// <summary>For Portaqor and for tests.</summary>
     protected internal OperationContext() { }
 
+    /// <summary>
+    /// Omits this result from storage even if the registration keeps results. The first caller still receives it.
+    /// A duplicate write receives the usual success acknowledgement without the result.
+    /// </summary>
+    public virtual void DiscardResult() => Call.OmitResult = true;
+
     internal OperationContext(CallState call) : base(call) { }
 
     /// <summary>

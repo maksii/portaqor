@@ -16,6 +16,15 @@ public abstract class RuleBuilder<TSelf> where TSelf : RuleBuilder<TSelf>
 
     private protected TSelf Self => (TSelf)this;
 
+    /// <summary>
+    /// Tightens the limits for handler notes on this registration. The host limits still apply. Use zero notes to keep only the audit record.
+    /// </summary>
+    public TSelf LimitAuditNotes(int maxNotes, int maxCharacters = 500)
+    {
+        Draft.Once(nameof(LimitAuditNotes)).NoteLimits = new AuditLimits(maxNotes, maxCharacters);
+        return Self;
+    }
+
     /// <summary>Required. Who may do this. For a job: who may start it.</summary>
     public TSelf Allow(Rule rule)
     {
@@ -348,6 +357,16 @@ public sealed class OperationBuilder<TContext, TInput, TResult> : CallBuilder<Op
     {
         Draft.Once("DiscardResult or KeepResult").DiscardsResult = false;
         return this;
+    }
+
+    /// <summary>
+    /// Keeps the response for repeated writes for at most this long after the request starts. The key itself still prevents
+    /// another execution for its full retention period. Only nonempty JSON answers of at most 64 KiB can be kept.
+    /// </summary>
+    public OperationBuilder<TContext, TInput, TResult> KeepResultFor(TimeSpan lifetime)
+    {
+        Draft.ResultLifetime = lifetime;
+        return KeepResult();
     }
 
     /// <summary>The code to run.</summary>
@@ -745,6 +764,16 @@ public sealed class FilesBuilder : RuleBuilder<FilesBuilder>
     {
         Draft.Once("DiscardResult or KeepResult").DiscardsResult = false;
         return this;
+    }
+
+    /// <summary>
+    /// Keeps the response for repeated writes for at most this long after the request starts. The key itself still prevents
+    /// another execution for its full retention period. Only nonempty JSON answers of at most 64 KiB can be kept.
+    /// </summary>
+    public FilesBuilder KeepResultFor(TimeSpan lifetime)
+    {
+        Draft.ResultLifetime = lifetime;
+        return KeepResult();
     }
 
     /// <summary>Required for upload and replace: largest file and accepted types, such as <c>.pdf</c>.</summary>

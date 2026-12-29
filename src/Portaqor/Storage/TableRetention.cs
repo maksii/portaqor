@@ -52,6 +52,13 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
         DELETE FROM portaqor.incoming_event WHERE ctid = ANY (ARRAY(SELECT ctid FROM expired))
         """;
 
+    // Clear just the optional body. Reusing the key still checks the content and cannot run the write again.
+    private const string ClearResults = """
+        UPDATE portaqor.request_key SET result = NULL, result_until = NULL WHERE ctid = ANY (ARRAY(
+            SELECT ctid FROM portaqor.request_key WHERE result_until <= now()
+             ORDER BY result_until LIMIT 1000 FOR UPDATE SKIP LOCKED))
+        """;
+
     private readonly string _delete = table.Name == "incoming_event" ? ExpireEvents : $"""
         DELETE FROM portaqor.{table.Name} WHERE ctid = ANY (ARRAY(
             SELECT ctid FROM portaqor.{table.Name} t WHERE t.{table.Column} < now() - $1 AND {table.OnlyIf} ORDER BY t.{table.Column} LIMIT $2 FOR UPDATE SKIP LOCKED))
@@ -80,8 +87,10 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
                 },
             },
         };
+        if (table.Name == "request_key") batch.BatchCommands.Add(new NpgsqlBatchCommand(ClearResults));
         var isElected = (bool)(await batch.ExecuteScalarAsync(cancellationToken))!;
-        return isElected && batch.BatchCommands[1].RecordsAffected == Rows;
+        return isElected && (batch.BatchCommands[1].RecordsAffected == Rows
+            || batch.BatchCommands.Count == 3 && batch.BatchCommands[2].RecordsAffected == Rows);
     }
 }
 

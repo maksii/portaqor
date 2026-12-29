@@ -82,7 +82,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
              WHERE job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) OR (environment = $1 AND row_table = 'contact' AND row_id = $2) ORDER BY claimed_at, row_id
             """),
         ("requests", """
-            SELECT site, operation, state, status, result, record_deleted, job_id, reference, created_at
+            SELECT site, operation, state, status, CASE WHEN result_until <= statement_timestamp() THEN NULL ELSE result END AS result,
+                   record_deleted, job_id, reference, created_at
               FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2 ORDER BY created_at
             """),
         ("events", EventExport),

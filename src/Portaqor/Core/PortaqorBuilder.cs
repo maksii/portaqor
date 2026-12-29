@@ -55,6 +55,32 @@ public sealed class PortaqorBuilder
 
     internal List<Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>>> TokenSources { get; } = [];
 
+    internal TimeSpan? ResultLifetime { get; private set; }
+
+    /// <summary>
+    /// Limits how long a stored response may be replayed, independently of the time the request key prevents duplicate work.
+    /// A registration can use a shorter period or discard the answer entirely.
+    /// </summary>
+    public PortaqorBuilder LimitResultRetention(TimeSpan maximum)
+    {
+        if (ResultLifetime is not null) throw new InvalidOperationException("LimitResultRetention was called twice for this host.");
+        ResultLifetime = maximum;
+        return this;
+    }
+
+    internal AuditLimits? Notes { get; private set; }
+
+    /// <summary>
+    /// Limits the optional lines supplied by handlers. Set maxNotes to zero to omit them. Audit records and redaction remain mandatory.
+    /// Each limit can only tighten the default of 20 lines of 500 characters each.
+    /// </summary>
+    public PortaqorBuilder LimitAuditNotes(int maxNotes, int maxCharacters = 500)
+    {
+        if (Notes is not null) throw new InvalidOperationException("LimitAuditNotes was called twice for this host.");
+        Notes = new AuditLimits(maxNotes, maxCharacters);
+        return this;
+    }
+
     internal bool DiscardsResults { get; set; }
 
     /// <summary>Set by the administration package. Its settings are then required.</summary>

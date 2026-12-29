@@ -66,6 +66,8 @@ internal interface IRequestKeys
 /// <param name="ProofKey">Derived from the original header and scoped to this caller and registration. Never stored.</param>
 internal sealed record RequestKey(byte[] Hash, byte[] Content, Guid Owner, byte[] ProofKey)
 {
+    public TimeSpan? ResultLifetime { get; init; }
+
     // One byte distinguishes these digests from the unkeyed SHA-256 values written by earlier instances.
     public byte[] Protect(byte[] digest)
     {

@@ -195,7 +195,7 @@ internal sealed partial class OperationRun(PageServices services, PageCaller cal
     private async Task FinishAsync(UnitOfWork? work, byte[]? json)
     {
         _stage = Stage.Commit;
-        if (work is not null) Services.Keys.Finish(work, Key!, new StoredAnswer(StatusCodes.Status200OK, operation.DiscardsResult ? null : json, RecordDeleted: Call.RecordDeleted, FileHash: _file?.Hash));
+        if (work is not null) Services.Keys.Finish(work, Key!, new StoredAnswer(StatusCodes.Status200OK, operation.DiscardsResult || Call.OmitResult ? null : json, RecordDeleted: Call.RecordDeleted, FileHash: _file?.Hash));
         else if (_intention is not null)
         {
             work = Services.Units.Begin();

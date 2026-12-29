@@ -1038,6 +1038,34 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Optional_response_and_note_storage_can_be_narrowed_without_shortening_the_request_key_window()
+    {
+        static void Register(PortaqorBuilder p)
+        {
+            p.Operation<CaseInput, Guid>("save").WithoutRecord("test").Allow(Rule.SignedIn())
+                .KeepResultFor(TimeSpan.FromMinutes(1)).LimitAuditNotes(5, 80).Handle((_, _, _) => Task.FromResult(Guid.Empty));
+            p.Files("files", "smp_case").Allow(Rule.Baseline()).Notes(Rule.Baseline()).Can(FileActions.All)
+                .Accepts(1, ".pdf").KeepResultFor(TimeSpan.FromMinutes(30));
+            p.LimitResultRetention(TimeSpan.FromMinutes(10)).LimitAuditNotes(2, 100);
+        }
+
+        var model = TestModel.Create(Register).Require();
+        var operations = model.Registrations.Operations;
+        Assert.Equal(TimeSpan.FromMinutes(1), operations["save"].ResultLifetime);
+        Assert.Equal(TimeSpan.FromMinutes(10), operations["files.upload"].ResultLifetime);
+        Assert.Equal(TimeSpan.FromMinutes(10), operations["files.replace"].ResultLifetime);
+        Assert.Equal(new AuditLimits(2, 80), operations["save"].Notes);
+        Assert.Equal(new AuditLimits(2, 100), operations["files.upload"].Notes);
+        Assert.Equal(TimeSpan.FromDays(1), model.Settings.Retention.RequestKeys);
+        Assert.Contains(Hosting.RegistrationNotes.Of(model), line => line.Contains("00:01:00, for repeated calls: save.", StringComparison.Ordinal));
+        Assert.Contains("LimitAuditNotes", TestModel.OneProblem(p => p.LimitAuditNotes(-1)), StringComparison.Ordinal);
+        Assert.Contains("LimitAuditNotes", TestModel.OneProblem(p => p.LimitAuditNotes(1, 501)), StringComparison.Ordinal);
+        Assert.Contains("LimitResultRetention", TestModel.OneProblem(p => p.LimitResultRetention(TimeSpan.FromDays(2))), StringComparison.Ordinal);
+        Assert.Contains("KeepResultFor", TestModel.OneProblem(p => p.Operation<CaseInput, Guid>("a").WithoutRecord("test")
+            .Allow(Rule.SignedIn()).KeepResultFor(TimeSpan.Zero).Handle((_, _, _) => Task.FromResult(Guid.Empty))), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void An_operation_or_the_whole_host_discards_results_and_the_rest_is_listed_for_reviewers()
     {
         static void Register(PortaqorBuilder p)
