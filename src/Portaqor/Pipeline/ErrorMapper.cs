@@ -92,7 +92,8 @@ internal static class ErrorMapper
     /// <summary>The names of fields and the messages can repeat what the sender sent, so their length and their number have a bound here.</summary>
     public static ReadOnlyMemory<byte> Compose(int status, string code, string title, string reference, IReadOnlyDictionary<string, string[]>? fields, PageFailure? failure = null)
     {
-        var body = new ArrayBufferWriter<byte>(256);
+        if (status is not (>= 400 and < 500)) failure = null;
+        var body = new ArrayBufferWriter<byte>(256 + (failure?.Details?.Length ?? 0) + 64 * Math.Min(fields?.Count ?? 0, MostFields));
         using (var writer = new Utf8JsonWriter(body))
         {
             writer.WriteStartObject();
@@ -107,7 +108,7 @@ internal static class ErrorMapper
                 WriteFields(writer, fields, static text => text);
             }
 
-            if (status is >= 400 and < 500) failure?.WriteTo(writer);
+            failure?.WriteTo(writer);
             writer.WriteEndObject();
         }
 
@@ -121,11 +122,13 @@ internal static class ErrorMapper
     public static void WriteFields(Utf8JsonWriter writer, IReadOnlyDictionary<string, string[]> fields, Func<string, string> change)
     {
         writer.WriteStartObject();
-        foreach (var (field, messages) in fields.Take(MostFields))
+        var written = 0;
+        foreach (var (field, messages) in fields)
         {
             writer.WriteStartArray(Cut(change(field), InputContract.LongestName));
-            foreach (var message in messages.Take(MostMessages)) writer.WriteStringValue(Cut(change(message), LongestMessage));
+            foreach (var message in messages.AsSpan(0, Math.Min(messages.Length, MostMessages))) writer.WriteStringValue(Cut(change(message), LongestMessage));
             writer.WriteEndArray();
+            if (++written == MostFields) break;
         }
 
         writer.WriteEndObject();

@@ -8,6 +8,7 @@ namespace Portaqor.Files;
 internal static class FileNames
 {
     private const int MaxLength = 200;
+    private static readonly char[] Trailing = [' ', '.'];
 
     // Windows opens a device for these, whatever the extension is.
     private static readonly FrozenSet<string> Devices = FrozenSet.ToFrozenSet(
@@ -22,18 +23,26 @@ internal static class FileNames
     /// </summary>
     public static string? Clean(string name)
     {
-        var text = new StringBuilder(name.Length);
-        // An incomplete surrogate pair arrives here as U+FFFD.
-        foreach (var rune in name.AsSpan(name.LastIndexOfAny(['/', '\\']) + 1).EnumerateRunes())
+        var start = name.AsSpan().LastIndexOfAny('/', '\\') + 1;
+        var leaf = name.AsSpan(start);
+        StringBuilder? text = null;
+        var offset = 0;
+        // An incomplete surrogate pair arrives here as U+FFFD. Ordinary names need no copy.
+        foreach (var rune in leaf.EnumerateRunes())
         {
-            if (IsHarmless(rune)) text.Append(rune);
+            var keep = IsHarmless(rune);
+            if (text is null && (!keep || rune == Rune.ReplacementChar))
+                text = new StringBuilder(leaf.Length).Append(leaf[..offset]);
+            if (text is not null && keep) text.Append(rune);
+            offset += rune.Utf16SequenceLength;
         }
 
-        var clean = Shorten(text.ToString().TrimStart().TrimEnd(' ', '.'));
+        var clean = Shorten((text?.ToString() ?? name[start..]).TrimStart().TrimEnd(Trailing));
         if (string.IsNullOrEmpty(clean)) return null;
         // A cut just before the extension can itself leave a device name.
         var first = clean.IndexOf('.');
-        return Devices.Contains((first < 0 ? clean : clean[..first]).TrimEnd()) ? Shorten("_" + clean) : clean;
+        var stem = (first < 0 ? clean.AsSpan() : clean.AsSpan(0, first)).TrimEnd();
+        return stem.Length is 3 or 4 && Devices.Contains(stem.ToString()) ? Shorten("_" + clean) : clean;
     }
 
     private static string? Shorten(string name)
@@ -41,11 +50,11 @@ internal static class FileNames
         if (name.Length <= MaxLength) return name;
         // Dropping a long extension could make an earlier one pass an upload rule.
         var dot = name.LastIndexOf('.');
-        var extension = dot < 0 ? "" : name[dot..];
+        var extension = dot < 0 ? ReadOnlySpan<char>.Empty : name.AsSpan(dot);
         var end = MaxLength - extension.Length;
         if (end <= 0) return null;
         if (char.IsHighSurrogate(name[end - 1])) end--;
-        return name[..end].TrimEnd(' ') + extension;
+        return string.Concat(name.AsSpan(0, end).TrimEnd(' '), extension);
     }
 
     private static bool IsHarmless(Rune rune) =>

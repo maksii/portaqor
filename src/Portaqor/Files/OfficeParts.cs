@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 
@@ -16,7 +15,8 @@ internal sealed class OfficeParts(string mainPart)
 
     private readonly byte[] _mainPart = Encoding.ASCII.GetBytes(mainPart);
     private readonly bool _isWorkbook = mainPart == "xl/workbook";
-    private readonly byte[] _rest = new byte[EntryLength + Math.Max(ContentTypes.Length, mainPart.Length + SuffixLength) - 1];
+    // Only the last incomplete header and its continuation can span two reads.
+    private readonly byte[] _rest = new byte[2 * (EntryLength + Math.Max(ContentTypes.Length, mainPart.Length + SuffixLength) - 1)];
     private int _restLength;
     private long _position;
 
@@ -29,23 +29,38 @@ internal sealed class OfficeParts(string mainPart)
 
     public void Append(ReadOnlySpan<byte> data)
     {
-        var window = ArrayPool<byte>.Shared.Rent(_restLength + data.Length);
-        try
+        var overlap = _rest.Length / 2;
+        if (_restLength > 0)
         {
-            _rest.AsSpan(0, _restLength).CopyTo(window);
-            data.CopyTo(window.AsSpan(_restLength));
-            var all = window.AsSpan(0, _restLength + data.Length);
-            // What starts in the last bytes can be incomplete. It is looked at with the next data.
-            var ready = Math.Max(all.Length - _rest.Length, 0);
-            Scan(all, ready);
-            all[ready..].CopyTo(_rest);
-            _restLength = all.Length - ready;
+            // Complete entries that started in the previous read without copying the entire next block.
+            var head = Math.Min(data.Length, overlap);
+            data[..head].CopyTo(_rest.AsSpan(_restLength));
+            var joined = _rest.AsSpan(0, _restLength + head);
+            var ready = Math.Max(0, joined.Length - overlap);
+            Scan(joined, ready);
             _position += ready;
+            if (head == data.Length)
+            {
+                joined[ready..].CopyTo(_rest);
+                _restLength = joined.Length - ready;
+                return;
+            }
         }
-        finally
+
+        var complete = Math.Max(0, data.Length - overlap);
+        Scan(data, complete);
+        _position += complete;
+        // Nothing can start in a tail without the first byte of a ZIP signature.
+        var tail = data[complete..];
+        if (!tail.Contains((byte)'P'))
         {
-            ArrayPool<byte>.Shared.Return(window);
+            _position += tail.Length;
+            _restLength = 0;
+            return;
         }
+
+        tail.CopyTo(_rest);
+        _restLength = tail.Length;
     }
 
     /// <summary>Call it once, after the last byte.</summary>

@@ -19,10 +19,15 @@ internal static class NullCharacters
     /// <summary>Position of the backslash. A backslash that is itself escaped starts nothing.</summary>
     private static int Find(ReadOnlySpan<byte> json)
     {
-        for (var position = 0; json[position..].IndexOf((byte)'\\') is >= 0 and var next; position += 2)
+        // A single-byte search is cheaper for ordinary JSON with no escapes.
+        var slash = json.IndexOf((byte)'\\');
+        if (slash < 0) return -1;
+        for (var start = slash; json[start..].IndexOf("\\u0000"u8) is >= 0 and var next; start += next + 6)
         {
-            position += next;
-            if (json[(position + 1)..].StartsWith("u0000"u8)) return position;
+            var at = start + next;
+            var first = at;
+            while (first > start && json[first - 1] == (byte)'\\') first--;
+            if ((at - first) % 2 == 0) return at;
         }
 
         return -1;
