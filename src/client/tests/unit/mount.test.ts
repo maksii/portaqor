@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PortaqorError } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
-import { ada, problem } from '../fake-server.ts';
+import { ada, problem } from '../../testing/index.ts';
 import { connect, fake, reported, setup, until, wait } from './page.ts';
 
 setup();

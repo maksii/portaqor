@@ -103,7 +103,17 @@ for (const format of ['esm', 'iife']) {
   for (const file of helpers.files) check(!core.files.includes(file), `The browser helpers and client both include ${file}.`);
 }
 
-execFileSync(process.execPath, [`${root}node_modules/typescript/bin/tsc`, '-p', `${root}tsconfig.types.json`], { stdio: 'inherit' });
+// The fake for the tests of a page runs in Node only, so it is neither minified nor a file of the portal.
+await build({
+  entryPoints: [`${root}testing/index.ts`], outfile: `${root}dist/testing/index.js`, banner: { js: banner },
+  bundle: true, format: 'esm', platform: 'node', target: 'node24', legalComments: 'none', logLevel: 'warning',
+});
+
+for (const config of ['types', 'testing']) {
+  execFileSync(process.execPath, [`${root}node_modules/typescript/bin/tsc`, '-p', `${root}tsconfig.${config}.json`], { stdio: 'inherit' });
+}
+// Whoever writes a browser test need not have the types of Node.
+check(!/node:|\bBuffer\b|reference types/.test(await readFile(`${root}dist/testing/index.d.ts`, 'utf8')), 'The types of portaqor/testing need the types of Node.');
 
 const shown = await readFile(`${root}src/index.ts`, 'utf8');
 for (const [, file] of shown.matchAll(/ from '\.\/(\w+)\.ts'/g)) {

@@ -2,7 +2,7 @@
 import { after, afterEach, beforeEach } from 'node:test';
 import { createClient, type Client, type ClientOptions } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
-import { Fake } from '../fake-server.ts';
+import { fakePortaqor, type FakePortaqor } from '../../testing/index.ts';
 
 const events = new EventTarget();
 export const page = Object.assign(new EventTarget(), { visibilityState: 'visible', hasFocus: () => true });
@@ -25,7 +25,7 @@ export function show(state: 'visible' | 'hidden'): void {
   page.dispatchEvent(new Event('visibilitychange'));
 }
 
-export let fake: Fake;
+export let fake: FakePortaqor;
 const clients: Client[] = [];
 const originalTimes = { ...times };
 const originalRandom = Math.random;
@@ -33,7 +33,7 @@ const originalRandom = Math.random;
 /** Starts a new server before every test and closes everything after it. */
 export function setup(): void {
   beforeEach(async () => {
-    fake = await new Fake().start();
+    fake = await fakePortaqor();
     Object.assign(location, { origin: fake.portalUrl });
     page.visibilityState = 'visible';
     reported.length = 0;

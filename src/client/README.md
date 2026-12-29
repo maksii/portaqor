@@ -31,6 +31,7 @@ The following steps use self-hosted files.
 | `portaqor-client-1.1.2.browser.js` | Optional module for [browser notifications](#browser-notifications) |
 | `portaqor-client-1.1.2.browser.classic.js` | Optional classic script with the same functions on `PortaqorBrowser` |
 | `types/` | TypeScript declarations |
+| `testing/` | [A fake Portaqor](#test-a-page) for the tests of your page, in Node only |
 
 Load the classic script once. It leaves an existing `Portaqor` binding alone, including one created by
 another version or a named page element. If that name is taken, use the module and import
@@ -883,12 +884,63 @@ app. Supply a [`tokenProvider`](#sign-in-from-a-host-app) or call as a visitor w
 never hidden or idle and does not talk to other tabs. `saveFile` and the [browser notifications](#browser-notifications) need a page.
 Call `client.close()` at the end, so that the program can stop.
 
+## Test a page
+
+`portaqor/testing` is a fake portal and a fake Portaqor for the tests of your page. The client's own tests run against it, so it changes together with the
+protocol. It needs Node 24 or later and no container.
+
+```ts
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createClient } from 'portaqor';
+import { fakePortaqor, once, problem } from 'portaqor/testing';
+
+test('an order can be exported', async () => {
+  const fake = await fakePortaqor();
+  try {
+    fake.operations['order.read'] = call => call.json.orderId ? { json: { title: 'Chairs' } } : problem(400, 'invalid');
+    fake.operations['order.note'] = once(() => ({ json: null }));   // a repeated key gets the first answer
+    const client = createClient({ url: fake.apiUrl, site: 'customers', clientId: 'portaqor', tokenProvider: fake.tokenProvider });
+
+    const job = await client.startJob('order.export', { orderId: '1' });
+    fake.updateJob(job.id, { state: 'succeeded', result: { rows: 3 } });
+    assert.deepEqual((await job.finished()).result, { rows: 3 });
+    client.close();
+  } finally {
+    await fake.stop();
+  }
+});
+```
+
+In a browser test, for example with Playwright, the page keeps its real addresses:
+
+```ts
+await page.route(url => url.hostname === 'api.example.com' || url.pathname === '/_services/auth/token', fake.route);
+await page.goto('https://portal.example.com/orders');
+fake.publish('changed', { scope: 'order', key: orderId });
+```
+
+| Member | Use |
+| --- | --- |
+| `operations[name]` | Answers an operation with `{ json }`, `{ bytes, headers }` for a file, `problem(status, code)`, `{ drop: true }` or `{ hang: true }`. Any other operation is `denied` |
+| `updateJob(id, change)`, `jobs` | Move a job on and tell the pages |
+| `publish(event, data)` | `changed`, `state`, `presence` or `message`, to the pages that follow it |
+| `calls`, `callsTo(path)` | What the page has sent, such as `callsTo('operations/order.read')` |
+| `user`, `expireTokens()` | The signed-in contact, `null` for nobody, and a token that has ended |
+| `mayFollow(topic)`, `onStart`, `onAction`, `onPoll` | Refuse a topic, or answer the start, the cancellation and the input of a job or a question for events yourself |
+
+- A caught request cannot stream. The page gets `onReady` at once and then asks every 5 seconds, so allow for that in the test. A page that uses
+  `fake.apiUrl` as its address gets the live stream.
+- The fake checks neither access nor input, and a `message` reaches every tab. Test the rules of your host with the .NET package
+  [`Portaqor.Testing`](../Portaqor.Testing/README.md).
+- It listens only on this computer. Do not put it, or its tokens, before real users.
+
 ## Develop
 
 ```bash
 npm ci
 npm run build           # type check, modules, classic scripts, declarations. Prints the sizes and a notice above the aim of 15 KiB (core) and 3 KiB (helper) after gzip
-npm test                # Node, with a small fake server
+npm test                # Node, against the fake of testing/index.ts
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript
 ```

@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import type { Client } from '../../src/index.ts';
-import { ada, bram, type Fake } from '../fake-server.ts';
+import { ada, bram, type FakePortaqor } from '../../testing/index.ts';
 import { clientPage, expect, readLog, test } from './portal.ts';
 
 declare const portaqor: Client;
@@ -9,7 +9,7 @@ declare const log: string[];
 
 const scope = { scopes: [{ name: 'case', key: ada }] };
 const twoDays = 48 * 60 * 60 * 1_000;
-const connections = (fake: Fake) => fake.streams.filter(stream => !stream.closed).length;
+const connections = (fake: FakePortaqor) => fake.streams.filter(stream => !stream.closed).length;
 
 async function subscribe(page: Page) {
   await page.evaluate(topics => void follow(topics), scope);

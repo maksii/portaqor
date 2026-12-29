@@ -89,6 +89,8 @@
   user sends it again with the same key until it expires, so the work is done once.
 - Let TypeScript check the names, inputs, results and messages of a page with
   [`createClient<Contract>()`](src/client/README.md#check-names-and-data-with-typescript). The data of the message `job.ended` has the type `JobEnded`.
+- Test a page without a host, a database or a container: [`portaqor/testing`](src/client/README.md#test-a-page) is the fake portal and Portaqor of the
+  client's own tests, for Node and for the routes of a browser test.
 
 ### Fixed
 

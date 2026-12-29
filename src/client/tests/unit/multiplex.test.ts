@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { times } from '../../src/time.ts';
-import { ada } from '../fake-server.ts';
+import { ada } from '../../testing/index.ts';
 import { connect, fake, navigation, reported, setup, until, wait } from './page.ts';
 
 setup();

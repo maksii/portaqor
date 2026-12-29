@@ -219,6 +219,8 @@ browser later than another tab. See [tabs, browsers and long absences](../../src
 
 ## How to verify it
 
+To test your page without a host, use [`portaqor/testing`](../../src/client/README.md#test-a-page). The rest of this section checks the sample with a host.
+
 Open the same case as two authorized contacts. Each editor follows `case` for changes and `case-form`
 for [form presence](presence.md). Reload after both are connected. The count is a snapshot of distinct
 contacts. Two components for one contact still count as one. A list following only `case` doesn't count.

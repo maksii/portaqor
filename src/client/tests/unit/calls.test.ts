@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { newKey, PortaqorError, version } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
 import { Transport } from '../../src/transport.ts';
-import { ada, problem, type Answer } from '../fake-server.ts';
+import { ada, problem, type Answer } from '../../testing/index.ts';
 import { connect, fake, setup, until, wait } from './page.ts';
 
 setup();

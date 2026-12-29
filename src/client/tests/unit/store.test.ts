@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TabStorage } from '../../src/index.ts';
-import { ada, bram, problem } from '../fake-server.ts';
+import { ada, bram, problem } from '../../testing/index.ts';
 import { connect, fake, setup, until, wait } from './page.ts';
 
 setup();

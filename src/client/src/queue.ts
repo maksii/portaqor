@@ -42,6 +42,8 @@ export class Queue {
   /** Something has changed since the running delivery has looked. */
   #again = false;
   #wait = new AbortController();
+  /** The last write that waits for the user to be known. */
+  #adding: Promise<void> | undefined;
 
   constructor(host: QueueHost, store: TabStore<Entry[]>, onResult: ClientOptions['onQueueResult']) {
     this.#host = host;
@@ -55,9 +57,14 @@ export class Queue {
     if (!(expiresIn > 0 && expiresIn <= 86_400)) throw invalid('Invalid expiresIn.');
     const entry: Entry = { name, input, key: newKey(), at: Date.now(), lasts: expiresIn * 1000 };
     const keep = () => this.#store.update((entries = []) => [...entries, entry]);
-    if (!keep()) {
-      await this.#store.get();
-      if (!keep()) throw new PortaqorError('sign_in', 'Session ended.', { status: 401 });
+    if (this.#adding || !keep()) {
+      // Before the user is known, the writes of one page wait in line, so that they keep their order.
+      const turn = (this.#adding ?? Promise.resolve()).catch(() => undefined).then(async () => {
+        await this.#store.get();
+        if (!keep()) throw new PortaqorError('sign_in', 'Session ended.', { status: 401 });
+      }).finally(() => { if (this.#adding === turn) this.#adding = undefined; });
+      this.#adding = turn;
+      await turn;
     }
     this.wake(true);
   }

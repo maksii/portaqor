@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SavedJobs } from '../../src/saved.ts';
 import { times } from '../../src/time.ts';
-import { ada, bram, problem } from '../fake-server.ts';
+import { ada, bram, problem } from '../../testing/index.ts';
 import { connect, fake, setup, until, wait } from './page.ts';
 
 setup();

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { PortaqorError, QueuedWrite, TabStorage } from '../../src/index.ts';
 import { times } from '../../src/time.ts';
-import { bram, problem, type Answer } from '../fake-server.ts';
+import { bram, problem, type Answer } from '../../testing/index.ts';
 import { connect, fake, setup, show, signIn, until, wait } from './page.ts';
 
 setup();

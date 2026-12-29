@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { followNotifications } from '../../src/browser.ts';
 import { createClient, type Client, type Job, type JobEnded, type JobState } from '../../src/index.ts';
-import { ada, problem } from '../fake-server.ts';
+import { ada, problem } from '../../testing/index.ts';
 import { connect, fake, setup, until } from './page.ts';
 
 setup();

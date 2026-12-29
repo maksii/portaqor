@@ -1,5 +1,5 @@
 import type { Client, JobState } from '../../src/index.ts';
-import { ada, bram, problem } from '../fake-server.ts';
+import { ada, bram, problem } from '../../testing/index.ts';
 import { clientPage, expect, readLog, test, version } from './portal.ts';
 
 declare const portaqor: Client;
