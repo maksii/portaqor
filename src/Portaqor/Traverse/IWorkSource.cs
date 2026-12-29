@@ -27,6 +27,9 @@ internal sealed record WorkType
     /// <summary>Sets <see cref="CallState.Definition"/>. Only for a consumer's job.</summary>
     public Definitions.JobDefinition? Definition { get; init; }
 
+    /// <summary>For event work, which has no job registration.</summary>
+    public FailureDisclosure FailureDisclosure { get; init; }
+
     /// <summary>Running at once for each site. Null: no limit of its own.</summary>
     public int? AtMostPerSite { get; init; }
 

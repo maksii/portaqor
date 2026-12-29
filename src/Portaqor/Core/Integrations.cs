@@ -183,6 +183,23 @@ public sealed class EventBuilder<TEvent> where TEvent : class
         return this;
     }
 
+    /// <summary>After authentication, limit the body of this event to 1 to 102400 KB. The caller limit still applies while reading.</summary>
+    public EventBuilder<TEvent> MaxBodyKb(int bodyKb)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(bodyKb, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(bodyKb, 102400);
+        _draft.Once(nameof(MaxBodyKb)).BodyKb = bodyKb;
+        return this;
+    }
+
+    /// <summary>Limit validation information returned to this sender and failure information stored by its event worker.</summary>
+    public EventBuilder<TEvent> FailureDisclosure(FailureDisclosure value)
+    {
+        if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        _draft.Once(nameof(FailureDisclosure)).FailureDisclosure = value;
+        return this;
+    }
+
     /// <summary>Attempts before the event fails. Default 5.</summary>
     public EventBuilder<TEvent> Attempts(int count)
     {

@@ -38,7 +38,7 @@ internal sealed class Webhooks(CallState call, Registrations registrations, IJob
             foreach (var (endpoint, site) in deliveries)
             {
                 var id = Guid.CreateVersion7();
-                var start = WebhookJob.Create(id, endpoint.Name, site, call.Reference);
+                var start = WebhookJob.Create(id, endpoint, site, call.Reference);
                 work.Add(WorkPhase.Write, Add,
                 [
                     DbValue.Of(id), DbValue.Of(site.Environment.Name), DbValue.Of(site.Name), DbValue.Of(endpoint.Name), DbValue.Of(webhook.Type),
@@ -75,12 +75,12 @@ internal sealed record WebhookJob(Guid Delivery)
     /// <summary>
     /// The originator is Portaqor itself, also when a contact caused it: deliveries that wait for days would fill the contact's limit of unfinished jobs.
     /// </summary>
-    public static JobStart Create(Guid delivery, string endpoint, SiteRuntime site, string reference) => new()
+    public static JobStart Create(Guid delivery, WebhookEndpointSettings endpoint, SiteRuntime site, string reference) => new()
     {
         Id = Guid.CreateVersion7(),
-        Type = WorkNames.Webhook(endpoint),
+        Type = WorkNames.Webhook(endpoint.Name),
         Version = 1,
-        MaxFailures = WebhookWork.Attempts,
+        MaxFailures = endpoint.Attempts,
         Sites = [site],
         Originator = new Originator(OriginatorKind.System, Name: WorkNames.WebhookOriginator),
         Reference = reference,

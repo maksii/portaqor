@@ -61,7 +61,7 @@ internal sealed class DeliveryControl(IDatabase database, IJobStarter jobs, Site
         if (sites.Find(delivery.Site) is not { } site || site.Environment.Name != delivery.Environment
             || !settings.WebhookEndpoints.TryGetValue(delivery.Endpoint, out var endpoint) || !endpoint.Accepts(site.Name, delivery.Type))
             throw new PortaqorException(ErrorCode.Conflict, $"The endpoint '{delivery.Endpoint}' or the site '{delivery.Site}' is no longer configured.");
-        var start = WebhookJob.Create(deliveryId, delivery.Endpoint, site, delivery.Reference ?? Calls.Reference.New());
+        var start = WebhookJob.Create(deliveryId, endpoint, site, delivery.Reference ?? Calls.Reference.New());
         work.Add(WorkPhase.JobRow, Lock, [DbValue.Of(deliveryId)]);
         work.Add(WorkPhase.JobRow, Again, [DbValue.Of(deliveryId), DbValue.Of(start.Id)]);
         jobs.Add(work, start);

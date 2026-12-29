@@ -56,10 +56,10 @@ internal sealed partial class HookEndpoints : IEndpointModule
     {
         var reference = Reference.New();
         PageHeaders.Protect(http.Response.Headers);
-        using var limit = new CancellationTokenSource(Patience, _time);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, limit.Token);
         // Who is called for is known from the address. So every line and every refusal names the caller and its site, also when nothing is proven.
         var caller = http.Request.RouteValues["caller"] is string name ? _registrations.Callers.GetValueOrDefault(name) : null;
+        using var limit = new CancellationTokenSource(caller?.Settings.ReceiveTimeout ?? Patience, _time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, limit.Token);
         var site = caller?.Sites[0];
         using var scope = Scope(
             _logger, reference, site?.Environment.Name ?? "-", site?.Name ?? "-", caller?.Name ?? "unknown",
@@ -79,7 +79,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
         catch (HookRefusedException exception)
         {
             _journal.Refused(site, reference, exception.Reason, exception.Message, http.Connection.RemoteIpAddress, caller?.Name);
-            await AnswerAsync(http, reference, exception.Answer);
+            await AnswerAsync(http, reference, exception.Answer, reading.Disclosure);
         }
         catch (Exception exception) when (reading.IsOfAnybody)
         {
@@ -87,7 +87,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
             // then take for the sender, and it is no news for the log either.
             var failure = Meaning(exception);
             LogFailed(_logger, LogLevel.Information, reference, failure.Message);
-            await AnswerAsync(http, reference, failure);
+            await AnswerAsync(http, reference, failure, reading.Disclosure);
         }
         catch (Exception exception)
         {
@@ -101,7 +101,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
 
             var text = _redactor.Describe(failure);
             LogFailed(_logger, failure.Code == ErrorCode.Failed ? LogLevel.Error : LogLevel.Warning, reference, text);
-            await AnswerAsync(http, reference, failure);
+            await AnswerAsync(http, reference, failure, reading.Disclosure);
         }
     }
 
@@ -136,16 +136,19 @@ internal sealed partial class HookEndpoints : IEndpointModule
             var proof = checkBody(body);
             if (request.RouteValues["event"] is not string @event || caller?.Events.GetValueOrDefault(@event) is not { } definition)
                 throw new CallerRefusedException("The credential is right, and the event is not registered for this caller.");
+            // Only a proven caller can learn that one event has stricter validation.
+            reading.Disclosure = definition.FailureDisclosure;
             _paces[caller.Name].Count();
+            if (definition.BodyLimit is { } limit && body.Length > limit) throw HookBodies.TooLarge(limit);
             var received = definition.IsDataverse ? await ReadDataverseAsync(caller, definition, body, request.HttpContext.RequestServices, cancellationToken) : ReadEvent(definition, request, body, proof);
             if (received is null)
             {
-                LogOwnChange(_logger, caller.Name, definition.Name, reference);
+                if (caller.Settings.LogReceipts) LogOwnChange(_logger, caller.Name, definition.Name, reference);
                 return reference;
             }
 
             var (first, isNew, takenBy) = await _store.StoreAsync(caller, received, reference, cancellationToken);
-            LogReceived(_logger, caller.Name, definition.Name, first, isNew);
+            if (caller.Settings.LogReceipts) LogReceived(_logger, caller.Name, definition.Name, first, isNew);
             if (takenBy is not null) LogOtherEvent(_logger, caller.Name, definition.Name, takenBy, first);
             return first;
         }, cancellationToken);
@@ -205,10 +208,11 @@ internal sealed partial class HookEndpoints : IEndpointModule
         return new IncomingEvent(definition, message.EventId, definition.Input.Write(input), message.Change?.Row is { Table: "contact", Id: var contact } ? contact : null);
     }
 
-    private static async Task AnswerAsync(HttpContext http, string reference, PortaqorException exception)
+    private static async Task AnswerAsync(HttpContext http, string reference, PortaqorException exception, FailureDisclosure disclosure)
     {
         if (http.Response.HasStarted || http.RequestAborted.IsCancellationRequested) return;
-        var error = new PageError(exception.Code, exception.Fields, exception.Code == ErrorCode.Unavailable ? exception.RetryAfter ?? Pause : null, PageFailure.Of(exception));
+        var error = new PageError(exception.Code, disclosure == FailureDisclosure.Full ? exception.Fields : null,
+            exception.Code == ErrorCode.Unavailable ? exception.RetryAfter ?? Pause : null, PageFailure.Of(exception, disclosure));
         await ErrorMapper.WriteAsync(http.Response, error, reference, http.RequestAborted);
     }
 
@@ -232,6 +236,8 @@ internal sealed partial class HookEndpoints : IEndpointModule
     {
         /// <summary>The body is being read, and only it could prove who sends it.</summary>
         public bool IsOfAnybody { get; set; }
+
+        public FailureDisclosure Disclosure { get; set; }
     }
 
     /// <remarks><c>Reference</c>: The same for a repeated event, so that a sender and staff speak of the same job.</remarks>

@@ -91,6 +91,10 @@ internal sealed record DataverseActionDefinition(string Message, FrozenSet<strin
 /// <summary>An incoming event. It runs as the job <see cref="JobType"/>.</summary>
 internal sealed class EventDefinition
 {
+    public int? BodyLimit { get; init; }
+
+    public FailureDisclosure FailureDisclosure { get; init; }
+
     public required string Name { get; init; }
 
     public required string Caller { get; init; }

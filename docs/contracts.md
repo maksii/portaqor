@@ -1557,7 +1557,12 @@ public sealed class ShopPayment : IHandler<EventContext, OrderPaid>
 - **With `HmacSha256`, an ID header counts only when `SignedPrefix` holds its value.** Otherwise the signed content is the
   ID, and a sender that signs each retry anew starts the handler again.
 - A signed message counts once for a caller, even when sent to two events.
-- Signatures with a time are refused after 5 minutes.
+- Signatures with a time are refused when the clocks differ by more than five minutes. A caller can set a shorter `SignatureWindow`.
+- To accept a smaller body on one event add `.MaxBodyKb(64)`, with a value from 1 to 102400 KB. The host enforces the caller's
+  `BodyKb` as it reads. Only after verifying the caller does it check the event's limit, before parsing or storing the event.
+- Add `.FailureDisclosure(FailureDisclosure.CodeOnly)` to an event to withhold validation fields and handler failure information.
+  `ReasonOnly` allows a machine-readable reason. The default `Full` includes the usual validation fields.
+  The event worker applies this choice to new failure entries. A job started by the event has its own policy.
 - End an event registration with `Handle` for custom work or `Starts("order.review")` to queue a named job
   with the event as input. Use `Starts("review", change => new Review(change.Row.Id))` to map the input.
   Keep the mapping free of side effects. Portaqor checks the destination, input type, caller sites and
@@ -1814,8 +1819,9 @@ public sealed record OrderSent(Guid OrderId);
 
 `context.Webhooks.SendAsync(payload)` sends to every endpoint in the [settings](#webhook-endpoints) that lists this
 type. The body is `{ "type", "timestamp", "data" }` with at most 1 MB, signed in the format of Standard Webhooks. A
-status of 2xx counts as received. Otherwise there are up to 10 attempts over about three days. An endpoint that fails 20
-times in a row over at least an hour is paused until staff resume it.
+status of 2xx counts as received. By default there are up to 10 attempts over about three days. An endpoint that fails 20
+times in a row over at least an hour is paused until staff resume it. Adjust those thresholds and the delay per
+[webhook endpoint](#webhook-endpoints).
 
 ## Configuration
 
@@ -2039,6 +2045,9 @@ and `Portaqor:Services:erp:Key`. The browser calls your operation and never need
 | `TenantId` | From the issuer | For `OAuth` with Entra ID, when the issuer does not contain it. Case-sensitive except for GUIDs |
 | `PublicKeys` | From the issuer | For `OAuth` without access to the issuer |
 | `BodyKb` | 1024 | Largest body |
+| `ReceiveTimeout` | `00:00:30` | Time to accept the event, one second to five minutes. The worker has a separate time limit |
+| `SignatureWindow` | `00:05:00` | Maximum difference from a signed timestamp, one second to five minutes |
+| `LogReceipts` | `true` | Write a line for each accepted event. Turn this off to omit receipt logs. Warnings and refusal counts remain active |
 | `PerMinute` | 6000 | Calls for each instance |
 
 All configured `KeyHashes` or `Secrets` work at once during [rotation](guides/certificate-replacement.md). Hash a key
@@ -2059,6 +2068,11 @@ Behind a proxy set [`Proxy`](#proxy), or all senders count as one address.
 | `Secrets` | Required, secret | `whsec_` and Base64 of 24 to 64 bytes. With several values, each message has a signature for each |
 | `AllowedNetworks` | Empty | Private networks that the receiver can be in |
 | `Timeout` | `00:00:30` | For each attempt, at most 5 minutes |
+| `Attempts` | 10 | Number of attempts for each new delivery or manual resend, 1 to 10 |
+| `RetryDelay` | Increasing waits | A fixed delay between attempts, one second to one day |
+| `MaxAge` | `3.00:00:00` | Stop automatic delivery after this age of the job, one second to three days. This also applies to paused deliveries when they resume |
+| `PauseAfterFailures` | 20 | Consecutive failures before pausing this receiver, 2 to 1000 |
+| `PauseAfter` | `01:00:00` | Minimum time since the first consecutive failure, zero to three days. A pause requires both thresholds |
 
 ```json
 {

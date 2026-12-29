@@ -249,6 +249,10 @@ internal sealed class EventDraft(CallerDraft caller, string name, Type type) : D
 {
     public CallerDraft Caller { get; } = caller;
 
+    public int? BodyKb { get; set; }
+
+    public FailureDisclosure FailureDisclosure { get; set; }
+
     public string Name { get; } = name;
 
     public Type Type { get; } = type;

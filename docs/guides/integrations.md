@@ -319,6 +319,8 @@ used to [request prices](#read-an-order-price).
 ## Outgoing webhooks
 
 Register [message types](../contracts.md#outgoing-webhooks) and set the [receivers](../contracts.md#webhook-endpoints).
-Messages are signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) and tried up to 10
-times over about three days, with the same ID. A receiver that keeps failing is paused until staff resume it on the
+Messages are signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) and by default tried up to 10
+times over about three days, with the same ID. For a receiver that must never get an automatic retry, set `Attempts` to 1.
+For short-lived notifications, set `MaxAge` and choose a `RetryDelay` that fits inside that time.
+A receiver that keeps failing is paused until staff resume it on the
 [staff page](operations.md#the-staff-page).
