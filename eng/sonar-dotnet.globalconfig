@@ -1,0 +1,12 @@
+# Parameterized Sonar Way rules disabled by default in the standalone NuGet analyzer.
+is_global = true
+global_level = 200
+dotnet_diagnostic.S107.severity = warning
+dotnet_diagnostic.S110.severity = warning
+dotnet_diagnostic.S1192.severity = warning
+dotnet_diagnostic.S1479.severity = warning
+dotnet_diagnostic.S2342.severity = warning
+dotnet_diagnostic.S2436.severity = warning
+dotnet_diagnostic.S3776.severity = warning
+dotnet_diagnostic.S6664.severity = warning
+dotnet_diagnostic.S6669.severity = warning
