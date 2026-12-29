@@ -172,7 +172,7 @@ public sealed class PresenceTests(PostgresFixture postgres)
         Assert.Equal(200, (await world.AskAsync(viewer, [Form("a"), Form("hidden")], polling: true)).Status);
         Assert.Equal(1, await presence.CountAsync("form", "a", Token));
         Assert.Equal(0, await presence.CountAsync("form", "hidden", Token));
-        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '15 seconds' FROM portaqor.live_presence"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT expires_at <= now() + interval '15 seconds' FROM portaqor.live_presence")));
         await using (var stream = await world.OpenAsync(viewer, [Form("a")]))
         {
             await stream.UntilAsync("ready");
@@ -219,11 +219,11 @@ public sealed class PresenceTests(PostgresFixture postgres)
         Assert.False(reply.Body.TryGetProperty("shortLease", out _));
         Assert.Equal(1, await presence.CountAsync("form", "a", Token));
         const string Between = "SELECT expires_at BETWEEN now() + interval '65 seconds' AND now() + interval '90 seconds' FROM portaqor.live_presence";
-        Assert.Equal(true, await world.ScalarAsync(Between));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync(Between)));
 
         // A visible tab of the same contact does not shorten it.
         await world.AskAsync(viewer, [Form("a")], polling: true);
-        Assert.Equal(true, await world.ScalarAsync(Between));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync(Between)));
 
         static bool IsPresent(JsonElement data) => data.TryGetProperty("present", out var present) && present.GetBoolean();
     }
@@ -239,7 +239,7 @@ public sealed class PresenceTests(PostgresFixture postgres)
         Assert.Equal(200, (await world.AskAsync(viewer, [Form("a")], polling: true)).Status);
         Assert.Equal(200, (await world.AskAsync(viewer, [Form("b")], polling: true)).Status);
         Assert.Equal(new ActiveScope("a", 1), Assert.Single((await presence.ActiveAsync("form", new(), Token)).Items));
-        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '10 seconds' FROM portaqor.live_presence"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT expires_at <= now() + interval '10 seconds' FROM portaqor.live_presence")));
 
         world.Rules.Refuse(viewer);
         Assert.Equal(403, (await world.AskAsync(viewer, [Form("b")], polling: true)).Status);

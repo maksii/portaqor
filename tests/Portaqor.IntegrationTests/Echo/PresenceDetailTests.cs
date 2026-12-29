@@ -222,7 +222,7 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
         var visible = (await world.AskAsync(ben, Order, polling: true)).Body;
         Assert.False(visible.TryGetProperty("present", out _));
         Assert.True(visible.TryGetProperty("page", out _));
-        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '8 seconds' FROM portaqor.live_presence WHERE scope = 'order'"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT expires_at <= now() + interval '8 seconds' FROM portaqor.live_presence WHERE scope = 'order'")));
     }
 
     [Fact]
@@ -234,7 +234,7 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
         Assert.True(reply.GetProperty("shortLease").GetBoolean());
         var page = reply.GetProperty("page").GetGuid();
         Assert.Equal(204, (await SetAsync(world, ada, page, new { part = "address" })).Status);
-        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '30 seconds' FROM portaqor.live_presence_detail"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT expires_at <= now() + interval '30 seconds' FROM portaqor.live_presence_detail")));
     }
 
     [Fact]
@@ -248,7 +248,7 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
         await world.ExecuteAsync("UPDATE portaqor.live_presence_detail SET expires_at = now() + interval '3 seconds'");
 
         Assert.Equal(page, await PollAsync(page));
-        await Eventually.PassesAsync(async () => Assert.Equal(true, await world.ScalarAsync("SELECT expires_at > now() + interval '5 seconds' FROM portaqor.live_presence_detail")));
+        await Eventually.PassesAsync(async () => Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT expires_at > now() + interval '5 seconds' FROM portaqor.live_presence_detail"))));
         Assert.Equal("address", (await DetailsAsync(world, ada))?.Part);
 
         async Task<Guid> PollAsync(Guid? known)
@@ -270,7 +270,7 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
         await using var stream = await world.OpenAsync(ada, Order);
         await SetAsync(world, ada, await PageAsync(stream), new { part = "address" });
         // No lease outlasts 30 seconds, so nobody is left when the instance is.
-        Assert.Equal(true, await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '30 seconds') FROM (SELECT expires_at FROM portaqor.live_presence WHERE scope = 'order' UNION ALL SELECT expires_at FROM portaqor.live_presence_detail) l"));
+        Assert.True(Assert.IsType<bool>(await world.ScalarAsync("SELECT bool_and(expires_at <= now() + interval '30 seconds') FROM (SELECT expires_at FROM portaqor.live_presence WHERE scope = 'order' UNION ALL SELECT expires_at FROM portaqor.live_presence_detail) l")));
         await world.ExecuteAsync("DELETE FROM portaqor.live_presence_detail");
 
         await Task.Delay(4000, Token);
