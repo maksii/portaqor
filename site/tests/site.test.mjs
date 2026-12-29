@@ -115,6 +115,14 @@ test('anchors are those of GitHub', () => {
 
 const built = (body, head = '') => `<html><head><title>T | Portaqor</title><meta name="description" content="About">${head}</head><body>${body}</body></html>`;
 
+test('a comment never conceals a following resource or joins two fragments into a new tag', () => {
+  const check = body => checkOutput({ dist: folder({ 'index.html': built(body) }), base: '/base/', routes: ['index'] });
+  const image = '<img src="https://example.com/image.png">';
+  assert.deepEqual(check(`<!-- ${image} -->`), []);
+  assert.deepEqual(check('<im<!-- note -->g src="https://example.com/image.png">'), []);
+  assert.match(check(`<!-- note --!>${image}<!-- end -->`).join(), /from elsewhere/);
+});
+
 test('the built site: everything in it exists, and nothing is loaded from elsewhere', () => {
   const good = folder({ 'index.html': built('<h2 id="x">x</h2><a href="/base/#x">x</a><a href="https://example.com">out</a><img src="data:image/png;base64,">') });
   assert.deepEqual(checkOutput({ dist: good, base: '/base/', routes: ['index'] }), []);
