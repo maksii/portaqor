@@ -42,7 +42,8 @@ export class EventParser {
   #field(line: string): void {
     const colon = line.indexOf(':');
     const name = colon < 0 ? line : line.slice(0, colon);
-    const value = colon < 0 ? '' : line.slice(colon + (line[colon + 1] === ' ' ? 2 : 1));
+    const offset = line[colon + 1] === ' ' ? 2 : 1;
+    const value = colon < 0 ? '' : line.slice(colon + offset);
     if (name === 'id') {
       this.#id = value;
     } else if (name === 'event') {
