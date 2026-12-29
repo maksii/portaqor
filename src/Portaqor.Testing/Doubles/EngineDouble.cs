@@ -550,12 +550,20 @@ public sealed partial class EngineDouble : IAsyncDisposable
         lock (_lock)
         {
             var known = ViewersOf(scope.Name, key.Value).ToDictionary(viewer => viewer.Contact);
-            var active = viewers.OrderBy(viewer => viewer.Contact).Select(viewer => known.TryGetValue(viewer.Contact, out var old)
-                ? viewer with { Ref = old.Ref } : viewer).ToArray();
+            var active = viewers.OrderBy(viewer => viewer.Contact).ToArray();
+            for (var i = 0; i < active.Length; i++)
+                if (known.Remove(active[i].Contact, out var old)) active[i] = active[i] with { Ref = old.Ref };
             _viewers[(scope.Name, key.Value)] = active;
+
+            // Only departed visits remain in known. A refresh with no departures cannot end state.
+            if (known.Count == 0) return;
+            HashSet<Guid>? departed = null;
             foreach (var (place, entry) in _state)
-                if (place.Key == key.Value && entry.Visits is { } visits && StateOf(place.Name).Scope == scope && !visits.IsSubsetOf(active.Select(viewer => viewer.Ref)))
-                    _state.Remove(place);
+            {
+                if (place.Key != key.Value || entry.Visits is null || StateOf(place.Name).Scope != scope) continue;
+                departed ??= known.Values.Select(viewer => viewer.Ref).ToHashSet();
+                if (departed.Overlaps(entry.Visits)) _state.Remove(place);
+            }
         }
     }
 

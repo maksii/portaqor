@@ -1304,6 +1304,28 @@ public sealed class EngineDoubleTests
     }
 
     [Fact]
+    public async Task A_new_viewer_list_ends_only_the_entries_of_departed_visits_on_that_key()
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).TrackPresence();
+            p.State<Note>("phone", "order", durable: false).EndsWithPresence();
+        });
+        var viewers = Enumerable.Range(0, 100).Select(_ => Guid.NewGuid()).ToArray();
+        foreach (var key in new[] { "a", "b" })
+        {
+            engine.SetViewers("order", key, viewers);
+            foreach (var id in viewers)
+                engine.SetState("phone", key, id.ToString("N"), new Note("here"), new Originator(OriginatorKind.Contact, id));
+        }
+
+        engine.SetViewers("order", "a", viewers[50..]);
+        engine.SetViewers("order", "a", viewers);
+        Assert.Equal(viewers[50..].Select(id => id.ToString("N")).Order(StringComparer.Ordinal), engine.State<Note>("phone", "a").Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(100, engine.State<Note>("phone", "b").Count);
+    }
+
+    [Fact]
     public async Task Updates_in_the_double_need_and_keep_each_writers_visit()
     {
         var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
