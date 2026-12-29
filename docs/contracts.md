@@ -1974,6 +1974,7 @@ For multiple portals or environments, replace `Dataverse` and `Site` with named 
 | `Environment` | The only one | Required with several environments |
 | `WebsiteId` | Required | ID of the website record |
 | `PermissionModel` | Required | `Standard` or `Enhanced`. A value that does not match the portal [blocks the baseline](architecture.md#authorization), and the start and `check` warn about it |
+| `RequireChildPermissionRoles` | `false` | Inherit the root's web roles for [child table permissions](guides/permissions.md#web-roles-on-child-permissions). Set to `true` to require a matching role on every child that lists roles as well |
 | `ActAs` | `Application` | Who asks Dataverse for a contact: the application users, or, with `PortalUser` and only on `Enhanced`, the contact's user. See [enhanced sites](guides/permissions.md#the-permission-model) |
 | `Issuer` | Required | Host name that the portal writes into its tokens, without `https://` |
 | `Origin` | Required | Page origin without a trailing slash. Use HTTPS except for local HTTP development |
@@ -2308,6 +2309,9 @@ Exit codes are 0 for success, 1 for failure and 2 for invalid command syntax.
 | `work discard --site NAME --type TYPE --before TIME` | Cancels unreleased, unfinished jobs created before the [restore cutoff](guides/backup-and-restore.md#after-a-restore) |
 | `log detail contact\|operation\|job VALUE [--hours N] [--dataverse-environment NAME]` | Detailed logs for one hour, or up to `Diagnostics:MaxDetailHours` |
 | `log detail end ID` | Ends them early |
+
+Review warnings about [child permissions](guides/permissions.md#web-roles-on-child-permissions) even when `check` succeeds.
+They identify sites and tables where explicit child roles differ from the root's roles.
 
 Select Dataverse with `--dataverse-environment`. Commands reject `--environment` after the command name
 because the .NET host interprets it as its runtime environment. Run [`upgrade`](guides/upgrade.md)

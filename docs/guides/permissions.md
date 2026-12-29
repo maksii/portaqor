@@ -293,6 +293,40 @@ On an `Enhanced` site, choose which identity queries Dataverse with `ActAs`.
 On these sites, Power Pages lets contacts read their own contact and account. For `Rule.Baseline()`, add an
 explicit table permission for each.
 
+## Web roles on child permissions
+
+When a table permission has `Parent` access, `Rule.Baseline()` follows the chain to the first permission
+whose access type differs from `Parent`. This is the root. The contact must have at least one of the
+root's web roles. By default, children inherit those roles, as described in
+[Configure child permissions](https://learn.microsoft.com/en-us/power-pages/security/table-permissions#configure-child-permissions).
+A role linked only to a child grants nothing through that chain. A root without roles grants nothing.
+
+Each permission in the chain must be active. The row must match the root's scope and every relationship
+along the chain. The child permission specifies the rights on the child table. A parent can grant access
+to its children even without Read on its own table. To hide child rows, change the child permission.
+On an `Enhanced` site the generated record filters and rights still apply.
+
+For example, a membership permission with Contact access lists Member and Reviewer. Its child permission
+allows Read and Write on orders. An older export still lists only Member on that child.
+Assume the order belongs to the contact's membership and no other permission grants access.
+
+| Contact's role | Default | `RequireChildPermissionRoles` set to `true` |
+| --- | --- | --- |
+| Member | Read and Write | Read and Write |
+| Reviewer only | Read and Write | Denied |
+| Neither | Denied | Denied |
+
+To keep the stricter behavior of 1.1.1, set `RequireChildPermissionRoles` to `true` on that site.
+In addition to a root role, the contact needs a matching role at **each** child that lists roles.
+Different roles can satisfy different levels. A child with an empty list adds no requirement.
+The setting affects Portaqor only. It applies wherever the site uses the baseline, including operations,
+jobs, files and live scopes.
+
+Run [`check`](../contracts.md#commands-and-health) and review **Notices** on the staff page.
+For a valid, active chain, a warning names the site and tables when the child and root
+both list roles and their lists differ. Compare the permissions in Power Pages and manage inherited roles
+on the root. Review the [upgrade steps](upgrade.md#review-child-permissions) before changing an existing site's policy.
+
 ## Table permission rights
 
 For `Rule.Baseline()`, grant the rights in the row and linked row columns. On enhanced sites, add the rights in the last column.
@@ -322,9 +356,6 @@ the link requirements for uploads on either model.
 For `Standard`, operations that create or move `annotation` rows directly follow the first table.
 For `Enhanced`, every new note requires Append and Append To on both rows.
 An [access path](#access-paths) that decides about the record of an upload has to allow `read` and `append`.
-
-A `Parent` permission reaches child rows even if the parent permission has no Read. To hide child rows, change the child
-permission.
 
 Column permissions of the portal do not apply. List in `Reads` and `Writes` only what the contact may see and change. A
 column that decides access, such as the owner or `parentcustomerid`, needs `ChangesAccess`.
@@ -445,7 +476,7 @@ A missing row and a row outside the rule both return `denied` and a reference.
 | The reason says | Do this |
 | --- | --- |
 | `No table permission of the contact gives …` | Check the table privileges of the contact's web roles |
-| `No row with this ID fits the rules.` | Check the row's lookup against the access type |
+| `No row with this ID fits the rules.` | Check the row's lookup against the access type and [web roles on child permissions](#web-roles-on-child-permissions) |
 | `The caller has none of the web roles …` | Check the role assignment on the contact |
 | `The contact is not active …` | Confirm whether the contact should still have access before reactivating it |
 | `The baseline is refused: …` | Correct `PermissionModel` |
