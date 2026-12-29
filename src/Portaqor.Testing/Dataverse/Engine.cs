@@ -425,8 +425,25 @@ internal sealed partial class Engine(FakeDataverse d)
         d.Linked("Disassociate", relationship, first, second, user, fromSecond);
     }
 
-    private DataverseRow? LinkRow(ManyToMany relationship, Guid first, Guid second) =>
-        d.Store.Where(d.Tables[relationship.Intersect], relationship.FirstColumn, first).FirstOrDefault(r => (Guid)r[relationship.SecondColumn]! == second);
+    private DataverseRow? LinkRow(ManyToMany relationship, Guid first, Guid second)
+    {
+        var table = d.Tables[relationship.Intersect];
+        var links = d.Store.Where(table, relationship.FirstColumn, first);
+        // A web role can have thousands of members while each contact holds only a few roles.
+        if (links.Count > 1)
+        {
+            var reverse = d.Store.Where(table, relationship.SecondColumn, second);
+            if (reverse.Count < links.Count) return Find(reverse, relationship.FirstColumn, first);
+        }
+        return Find(links, relationship.SecondColumn, second);
+
+        static DataverseRow? Find(IReadOnlyList<DataverseRow> rows, string column, Guid id)
+        {
+            for (var i = 0; i < rows.Count; i++)
+                if ((Guid)rows[i][column]! == id) return rows[i];
+            return null;
+        }
+    }
 
     [GeneratedRegex("^W/\"[0-9]+\"$")]
     private static partial Regex RowVersion();
