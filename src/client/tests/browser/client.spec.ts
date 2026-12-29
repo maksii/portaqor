@@ -260,11 +260,13 @@ test('typing only in a frame of the same site keeps the page active, and a frame
     await page.clock.fastForward(20 * 60_000);
     await field.press('a');
   }
+  // A connection that goes on at its position tells the page nothing, so the server counts. An idle page opens no other one.
+  const connections = fake.callsTo('events').length;
   fake.lastStream.end('time');
   await expect.poll(async () => {
     await page.clock.runFor(1_000);
-    return (await readLog(page)).filter(entry => entry === 'ready' || entry === 'reset').length;
-  }).toBeGreaterThan(1);
+    return fake.callsTo('events').length;
+  }).toBeGreaterThan(connections);
   expect(await page.evaluate(() => portaqor.run('x'))).toBe(1);
   expect(await readLog(page)).not.toContain('idle');
 
