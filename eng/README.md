@@ -116,7 +116,7 @@ Logs for each step are in `artifacts/checks/logs`.
 | `image` | An image fails its contents, licence, vulnerability or signing check |
 | `leaks` | A log or output of the run holds a token, a secret or an invented person's name |
 
-On GitHub, `checks.yml` runs the steps in four groups. Add a new step to one group. Require the job `checks` for your branch.
+On GitHub, `checks.yml` runs the steps in five groups. The Windows job also runs the development tool against an installed PostgreSQL server. Add a new step to one group. Require the job `checks` for your branch.
 
 The long tests run only when named: `bash eng/check.sh build outages-long` or `bash eng/check.sh build live-long`.
 
