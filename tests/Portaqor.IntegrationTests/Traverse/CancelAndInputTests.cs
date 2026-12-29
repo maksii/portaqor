@@ -77,7 +77,7 @@ public sealed class CancelAndInputTests(PostgresFixture postgres)
         Assert.Equal("cancelled", await lab.StateAsync(job));
         Assert.Equal(["started", "cancel_requested", "cancelled"], await lab.TimelineAsync(job));
         Assert.Equal(["cancelled - -"], await lab.ListAsync("SELECT state, wait_name, wait_deadline FROM portaqor.job WHERE id = $1 AND finished_at IS NOT NULL", job));
-        if (loseAnswer) Assert.True(cut.HasCut);
+        if (loseAnswer) await Eventually.TrueAsync(() => cut.HasCut);
     }
 
     [Theory]
@@ -246,7 +246,7 @@ public sealed class CancelAndInputTests(PostgresFixture postgres)
         var sender = await instance.StartJobAsync("approve", new RowInput(order), Ada);
         await lab.WaitForAsync(sender, "succeeded");
 
-        Assert.True(cut.HasCut);
+        await Eventually.TrueAsync(() => cut.HasCut);
         Assert.Equal(1, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job_input WHERE job_id = $1", order));
         // The second wait still has nothing to take.
         await lab.WaitForAsync(order, "waiting");

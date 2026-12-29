@@ -9,7 +9,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
    Keep the old packages and page files for rollback. Download each release into an empty folder before
    verifying it. To build from source, use the upgrade guide from the tag of the release you want.
    To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
-   The 1.0.0 release predates migrations 0004 through 0036, job resubmission, site notices, form presence
+   The 1.0.0 release predates migrations 0004 through 0040, job resubmission, site notices, form presence
    and notifications for one active tab.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
@@ -115,9 +115,9 @@ use the browser filename from that checkout's `src/client/dist`.
 - Migration 0036 is for [`DisallowCancelAsync`](../contracts.md#when-it-is-too-late-to-cancel). Older hosts cannot cancel such a job either.
 - A scope with [`announceChanges`](presence.md#keep-the-count-current) works during the rollout as well: updated hosts tell their pages who
   comes and goes on the older ones. A page that is still connected to an older host hears it after it has moved.
-- Migration 0050 adds the arrival to the presence table and a transient table for its [details](presence.md#show-who-does-what), and 0051 builds an index concurrently.
+- Migration 0037 adds the arrival to the presence table and a transient table for its [details](presence.md#show-who-does-what), and 0038 builds an index concurrently.
   Older hosts do not take details, so a page that is connected to one shows none until it has moved, and `Since` can begin again with that move.
-- Migrations 0052 and 0053 are for [`ShownOn`](jobs.md#show-a-running-job-to-others): two columns and a trigger on the job table, and an index that is built concurrently.
+- Migrations 0039 and 0040 are for [`ShownOn`](jobs.md#show-a-running-job-to-others): two columns and a trigger on the job table, and an index that is built concurrently.
   The end and progress of a shown job arrive also when an older host runs it. A job that an older host stores is not shown, and a page that is connected
   to an older host sees no such jobs until it has moved. Use the filters of `client.jobs` after all hosts are replaced, because older ones refuse them.
 - Migrations 0026 and 0027 add the table `created_row` with an index. It holds the
@@ -245,7 +245,7 @@ saved note can duplicate it.
 Disable the new notification senders. If pending notifications still matter, keep their registrations,
 upgraded hosts and clients available through the retention window. Rolling back sooner can leave
 unclaimed notifications unavailable until you upgrade again. Restore the old page scripts before
-rolling back the hosts. Keep migrations 0004 through 0036 in place if applied. Older staff pages hide replacement links.
+rolling back the hosts. Keep migrations 0004 through 0040 in place if applied. Older staff pages hide replacement links.
 Check for replacements and active runs before allowing staff to retry jobs.
 
 Replace the instances one at a time. If the service says that it is too old for the database,
