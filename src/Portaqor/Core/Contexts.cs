@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Portaqor.Calls;
 
@@ -429,4 +430,9 @@ public sealed record JobInput<TValue>(TValue Value, Originator From) where TValu
 /// A text by the consumer. When Portaqor reports it, an error code: <c>denied</c>, <c>invalid</c>, <c>failed</c>, or <c>conflict</c> when a row
 /// with the same key exists already. Details are only in the logs.
 /// </param>
-public sealed record ItemFailure(int Index, string Reason);
+public sealed record ItemFailure(int Index, string Reason)
+{
+    /// <summary>The ID or another name of the item, when its position says nothing to the page.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Key { get; init; }
+}

@@ -30,12 +30,16 @@ export interface ErrorDetails {
   fields?: Record<string, string[]>;
   /** Seconds to wait before the next attempt. */
   retryAfter?: number | undefined;
+  /** Reason that your backend chose. */
+  reason?: string | undefined;
+  /** Data that your backend added to the reason. */
+  details?: unknown;
 }
 
 /**
  * The error of every failed call.
  *
- * Decide by `code`, never by `message`. All texts come from outside the page: show them with `textContent`.
+ * Decide by `code` and `reason`, never by `message`. All texts come from outside the page: show them with `textContent`.
  */
 export class PortaqorError extends Error {
   /** Why the call failed. A newer server may send a code that is not in the list. */
@@ -48,6 +52,10 @@ export class PortaqorError extends Error {
   readonly fields: Readonly<Record<string, string[]>>;
   /** Seconds to wait before the next attempt, when the server gave a time. */
   readonly retryAfter: number | undefined;
+  /** Reason that your backend chose, such as `lines_closed`. */
+  readonly reason: string | undefined;
+  /** Data that your backend added to the reason. Missing above 4 KB. */
+  readonly details: unknown;
 
   /** Creates an error. Pages only read errors; tests of a page may create them. */
   constructor(code: ErrorCode | (string & {}), message: string = code, details: ErrorDetails = {}) {
@@ -58,6 +66,8 @@ export class PortaqorError extends Error {
     this.reference = details.reference;
     this.fields = details.fields ?? {};
     this.retryAfter = details.retryAfter;
+    this.reason = details.reason;
+    this.details = details.details;
   }
 }
 
@@ -93,7 +103,7 @@ export async function readError(response: Response): Promise<PortaqorError> {
 }
 
 export function problemError(problem: Record<string, unknown>, response: Response): PortaqorError {
-  const { code, title, reference, errors } = problem;
+  const { code, title, reference, errors, reason, details } = problem;
   return new PortaqorError(
     typeof code === 'string' ? code : (codeOfStatus[response.status] ?? 'failed'),
     typeof title === 'string' ? title : undefined,
@@ -102,6 +112,8 @@ export function problemError(problem: Record<string, unknown>, response: Respons
       reference: typeof reference === 'string' ? reference : undefined,
       fields: readFields(errors),
       retryAfter: retryAfter(response),
+      reason: typeof reason === 'string' ? reason : undefined,
+      details,
     },
   );
 }

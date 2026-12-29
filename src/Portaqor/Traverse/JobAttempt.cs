@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Portaqor.Calls;
 using Portaqor.Configuration;
 using Portaqor.Definitions;
+using Portaqor.Pipeline;
 using Portaqor.Scry;
 using Portaqor.Storage;
 using Portaqor.Vestige;
@@ -391,9 +392,9 @@ internal sealed partial class JobAttempt : IDisposable
     private AttemptEnd Fail(Exception error) => error switch
     {
         JobLostException => IsLeaseOver ? new AttemptEnd.GivenBack("database", TimeSpan.Zero) { Error = error } : new AttemptEnd.Lost { Error = error },
-        PermanentJobException => new AttemptEnd.Finished("failed", "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor)) { Error = error },
+        PermanentJobException => new AttemptEnd.Finished("failed", "failed", Detail: AttemptEnd.Explain("message", error.Message, _services.Redactor, PageFailure.Of(error))) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid, Fields: { Count: > 0 } fields } refused =>
-            new AttemptEnd.Finished("failed", "invalid", Detail: AttemptEnd.Refuse(Explain(refused), fields, _services.Redactor)) { Error = error },
+            new AttemptEnd.Finished("failed", "invalid", Detail: AttemptEnd.Refuse(Explain(refused), fields, _services.Redactor, PageFailure.Of(refused))) { Error = error },
         PortaqorException { Code: ErrorCode.Invalid } => new AttemptEnd.Finished("failed", "invalid", Detail: Describe(error)) { Error = error },
         PortaqorException { Code: ErrorCode.Denied } => Denied(error.Message, error),
         PortaqorException { Code: ErrorCode.Unavailable } unavailable => new AttemptEnd.GivenBack("unavailable", Pause(unavailable.RetryAfter)) { Error = error },
@@ -411,9 +412,9 @@ internal sealed partial class JobAttempt : IDisposable
         new(code, detail, _job.Failures + 1 >= _job.MaxFailures, finish) { Error = error };
 
     private AttemptEnd.Finished Denied(string? reason, Exception? error) =>
-        new("denied", "denied", Detail: AttemptEnd.Explain("reason", reason ?? "The access of the originator has ended.", _services.Redactor)) { Error = error };
+        new("denied", "denied", Detail: AttemptEnd.Explain("reason", reason ?? "The access of the originator has ended.", _services.Redactor, PageFailure.Of(error))) { Error = error };
 
-    private byte[] Describe(Exception error) => AttemptEnd.Explain("error", _services.Redactor.Describe(error), _services.Redactor);
+    private byte[] Describe(Exception error) => AttemptEnd.Explain("error", _services.Redactor.Describe(error), _services.Redactor, PageFailure.Of(error));
 
     /// <summary>
     /// Before the next attempt of a job that has to wait for something else: what the other side asks for, or 5 seconds that double up to 45 seconds,

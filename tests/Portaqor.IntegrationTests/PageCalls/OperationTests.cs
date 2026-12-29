@@ -249,6 +249,28 @@ public sealed class OperationTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_reason_and_details_of_a_handler_reach_the_page_beside_the_code()
+    {
+        await using var world = await StartAsync();
+        _cases.Work = (_, input, _) => throw new PortaqorException(ErrorCode.Conflict, "server42 said no")
+        {
+            Reason = "lines_closed",
+            Details = new { LineIds = new[] { 1, 2 }, Text = new string('x', input.Text == "large" ? 5000 : 1) },
+        };
+
+        var answer = await world.RunAsync(Ada, "case.save", new Save(Case, "one"), NewKey());
+
+        Assert.Equal(("409 conflict", "lines_closed"), (answer.Outcome, answer.Json.GetProperty("reason").GetString()));
+        Assert.Equal("""{"lineIds":[1,2],"text":"x"}""", answer.Json.GetProperty("details").GetRawText());
+        Assert.DoesNotContain("server42", answer.Text, StringComparison.Ordinal);
+
+        var large = await world.RunAsync(Ada, "case.save", new Save(Case, "large"), NewKey());
+        Assert.Equal("lines_closed", large.Json.GetProperty("reason").GetString());
+        Assert.True(large.Json.GetProperty("detailsOmitted").GetBoolean());
+        Assert.False(large.Json.TryGetProperty("details", out _));
+    }
+
+    [Fact]
     public async Task A_result_over_64_KB_is_not_repeated()
     {
         await using var world = await StartAsync();

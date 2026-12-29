@@ -25,7 +25,7 @@ public sealed class DiscardedDataTests(PostgresFixture postgres)
             await context.StepAsync("read", (_, _) => Task.FromResult(note.Text), stop);
             await context.ReportAsync(new JobProgress(50, note.Text, new Note(note.Text)), stop);
             if (note.Text.StartsWith("denied", StringComparison.Ordinal)) throw new PortaqorException(ErrorCode.Denied, note.Text + " may not read this.");
-            if (note.Text.StartsWith("fail", StringComparison.Ordinal)) throw new PermanentJobException("No letter for " + note.Text);
+            if (note.Text.StartsWith("fail", StringComparison.Ordinal)) throw new PermanentJobException("No letter for " + note.Text) { Reason = "no_letter", Details = note };
             return new Answer(note.Text);
         }
     }

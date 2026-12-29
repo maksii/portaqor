@@ -205,6 +205,25 @@ Staff read the messages too, with `[entered value]` in place of each value that 
 Numbers and dates count in other formats too. A single digit or letter and a short word such as `no` stay. The host log gets only the names of the fields. Keep internal details and data from other places out of these messages. Other exception messages stay on the server. A job that throws one ends, and the page finds the
 messages in `fields` of the [job state](#job-states).
 
+Give the page a `Reason` when it has to decide something, and `Details` with the data for its own texts:
+
+```csharp
+p.Operation<CloseLines, None>("order.close-lines")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Write)
+    .Allow(Rule.Baseline())
+    .Handle((_, input, _) => throw new PortaqorException(ErrorCode.Conflict, "Some lines are closed already.")
+    {
+        Reason = "lines_closed",
+        Details = new { input.LineIds }
+    });
+
+public sealed record CloseLines(Guid OrderId, Guid[] LineIds);
+```
+
+The answer then has `"reason": "lines_closed"` and `"details": { "lineIds": [ … ] }` beside its `code`. `PermanentJobException` has both too, and
+the [job state](#job-states) shows them. A reason has up to 100 letters, digits, `_`, `-` and dots. Details above 4 KB of JSON are
+replaced by `"detailsOmitted": true`. Everybody who may see the job sees them.
+
 ```csharp
 p.Operation<ShipOrder, None>("order.ship")
     .OnRecord("smp_order", input => input.OrderId, Privilege.Write)
@@ -1011,7 +1030,7 @@ public sealed record ScanInput([StringLength(200)] string Title);
 | The handler | The job |
 | --- | --- |
 | Returns | `succeeded` or `partly_succeeded` |
-| Throws `PermanentJobException` | `failed` at once. The page sees the message |
+| Throws `PermanentJobException` | `failed` at once. The page sees the message, `Reason` and `Details` |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once. The page sees the messages of `InvalidField` and `InvalidFields` |
 | Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes, then `failed` |
@@ -1076,7 +1095,8 @@ Here is the state of an import with one rejected row. Empty members are omitted.
 | `code` | Reason the job did not succeed. Possible values include an [error code](#errors), `time_limit`, `worker_lost`, `input_deadline` or `discarded_after_restore` |
 | `message` | The text of `PermanentJobException` |
 | `fields` | The messages of `InvalidField` or `InvalidFields` by field, with the code `invalid` |
-| `discarded` | `true` when the data of the ended job was [removed](guides/personal-data.md#data-of-jobs). Then `step`, `data`, `result`, `failures`, `message` and `fields` are missing |
+| `reason`, `details` | What the handler named with `Reason` and `Details` of its exception. `detailsOmitted` is `true` when the details were larger than 4 KB. The reason is `file_gone` when the uploaded file of the job was lost |
+| `discarded` | `true` when the data of the ended job was [removed](guides/personal-data.md#data-of-jobs). Then `step`, `data`, `result`, `failures`, `message`, `fields`, `reason` and `details` are missing |
 
 ### Schedules
 
@@ -2033,7 +2053,7 @@ Errors have the [problem format](https://www.rfc-editor.org/rfc/rfc9457.html), w
 | 500 | `failed` | Something went wrong in the handler |
 | 503 | `unavailable` | A dependency is unavailable or Dataverse is overloaded. When `Retry-After` is present, wait and resend the same request |
 
-Pages receive validation messages you expose with `InvalidField` or `InvalidFields`, also from a [job](#job-states). Other exception messages and Dataverse
+Pages receive validation messages you expose with `InvalidField` or `InvalidFields`, and the `reason` and `details` that a handler names, also from a [job](#job-states). Other exception messages and Dataverse
 details stay out of the response. Staff can [trace the reference](guides/operations.md#logs-and-the-reference-number).
 
 An instance with no memory for another connection answers it with `503` and `Retry-After`, without CORS headers, and

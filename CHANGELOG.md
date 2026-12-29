@@ -18,6 +18,8 @@
 - Remove all entries of a shared state with `State.ClearAsync`, which sends one event.
 - Report several refused fields at once with `PortaqorException.InvalidFields`, and read them in `Fields`. When a job refuses
   them, the page gets them as `fields` of the [job state](docs/contracts.md#job-states).
+- Tell a page why something failed with `Reason` and `Details` of [`PortaqorException` and `PermanentJobException`](docs/contracts.md#input-and-result), so
+  that it never has to read a text. Failed items can have a `Key`.
 - Get the progress data of a running job with the live update, without another request. Data above 1 KB is left out
   and marked with [`dataOmitted`](docs/contracts.md#live-updates).
 - Ask a service by POST in a read-only operation. Mark the path with [`p.Service("name").Asks("path")`](docs/contracts.md#questions-by-post).

@@ -105,7 +105,7 @@ export interface JobState<TResult = unknown, TData = unknown> {
   /** Result of a finished job. */
   result?: TResult;
   /** Items that failed in a job that partly succeeded. */
-  failures?: { index: number; reason: string }[];
+  failures?: { index: number; reason: string; key?: string }[];
   /** Name of the input that the job waits for. */
   waitingFor?: string;
   /** When waiting ends, as an ISO 8601 time. */
@@ -116,6 +116,12 @@ export interface JobState<TResult = unknown, TData = unknown> {
   message?: string;
   /** Input fields that the job refused, each with its messages. Only with the code `invalid`. */
   fields?: Record<string, string[]>;
+  /** Reason that your backend chose for the failure, such as `lines_closed`. Decide by it, never by `message`. */
+  reason?: string;
+  /** Data that your backend added to the reason. */
+  details?: unknown;
+  /** The backend gave more than the 4 KB of details that are kept. */
+  detailsOmitted?: true;
   /** The backend has removed the result, progress data and messages of this ended job. Read the record instead. */
   discarded?: true;
   /** Reference that staff can search for. */

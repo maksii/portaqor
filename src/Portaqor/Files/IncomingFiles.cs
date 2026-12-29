@@ -43,7 +43,7 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         // The handler should not begin with a file that is gone.
         await using (await file.OpenReadAsync(cancellationToken)) return file;
 
-        static Exception Lost() => new PermanentJobException("The file is no longer available. Please upload the file again.");
+        static Exception Lost() => new PermanentJobException("The file is no longer available. Please upload the file again.") { Reason = "file_gone" };
     }
 
     public Task DeleteAsync(Guid fileId, CancellationToken cancellationToken) => temporary.DeleteAsync(fileId);

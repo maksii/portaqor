@@ -208,7 +208,8 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 - Pass the cancellation token to each call so a running job can stop when asked.
 - Report progress with `context.ReportAsync`. Keep its data below 1 KB of JSON, and pages get it with the live update.
   With more, `state.dataOmitted` is `true` and the page reads the data with `job.state()`.
-- Throw `PermanentJobException` when another attempt cannot help. The page sees its message.
+- Throw `PermanentJobException` when another attempt cannot help. The page sees its message. Set `Reason` and `Details` when the
+  page must decide something, such as going on without two closed lines. Name failed items with `Key` of `ItemFailure`.
 - Throw `PortaqorException.InvalidField` or `InvalidFields` when a field of the input is wrong. The job ends, and the page
   shows the messages of `end.fields` beside its fields.
 

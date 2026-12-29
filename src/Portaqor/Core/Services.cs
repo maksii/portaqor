@@ -1,3 +1,4 @@
+using Portaqor.Pipeline;
 namespace Portaqor;
 
 /// <summary>Jobs, seen from a handler. The rules of the job are checked for the current originator.</summary>
@@ -286,6 +287,28 @@ public sealed class PortaqorException : Exception
     }
 
     /// <summary>
+    /// Why the call failed, for the script of the page: a name of your choice such as <c>lines_closed</c>, with at most 100 letters, digits, <c>_</c>,
+    /// <c>-</c> and dots. The page gets it beside the code, so it never has to read a text.
+    /// </summary>
+    public string? Reason
+    {
+        get;
+        init => field = PageFailure.CheckReason(value);
+    }
+
+    /// <summary>
+    /// Data for the page that belongs to <see cref="Reason"/>, such as the IDs of the closed lines. It is written as JSON at once. Above 4 KB the page
+    /// gets <c>detailsOmitted</c> in its place. Everybody who may see the job sees it, so it holds nothing secret.
+    /// </summary>
+    public object? Details
+    {
+        get;
+        init => (field, DetailsJson) = (value, PageFailure.Write(value));
+    }
+
+    internal byte[]? DetailsJson { get; private init; }
+
+    /// <summary>
     /// Refuses the input as <see cref="ErrorCode.Invalid"/> because of one field.
     /// </summary>
     /// <param name="field">Name of the field as the page sends it.</param>
@@ -326,4 +349,27 @@ public sealed class PortaqorException : Exception
 /// <summary>Fails a job without another attempt.</summary>
 /// <param name="message">Stored with the job and shown to everybody who may watch it.</param>
 /// <param name="innerException">The cause, only for the logs.</param>
-public sealed class PermanentJobException(string message, Exception? innerException = null) : Exception(message, innerException);
+public sealed class PermanentJobException(string message, Exception? innerException = null) : Exception(message, innerException)
+{
+    /// <summary>
+    /// Why the call failed, for the script of the page: a name of your choice such as <c>lines_closed</c>, with at most 100 letters, digits, <c>_</c>,
+    /// <c>-</c> and dots. The page gets it beside the code, so it never has to read a text.
+    /// </summary>
+    public string? Reason
+    {
+        get;
+        init => field = PageFailure.CheckReason(value);
+    }
+
+    /// <summary>
+    /// Data for the page that belongs to <see cref="Reason"/>, such as the IDs of the closed lines. It is written as JSON at once. Above 4 KB the page
+    /// gets <c>detailsOmitted</c> in its place. Everybody who may see the job sees it, so it holds nothing secret.
+    /// </summary>
+    public object? Details
+    {
+        get;
+        init => (field, DetailsJson) = (value, PageFailure.Write(value));
+    }
+
+    internal byte[]? DetailsJson { get; private init; }
+}

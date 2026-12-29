@@ -80,20 +80,34 @@ internal abstract record AttemptEnd
         public override string Outcome => "lost";
     }
 
-    /// <summary>One text as the detail of a timeline entry. Only <c>message</c>, and the fields of <see cref="Refuse"/>, are ever shown on a page.</summary>
-    public static byte[] Explain(string name, string text, IRedactor redactor) =>
-        NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { [name] = redactor.Redact(text) }, PortaqorJson.Plain));
+    /// <summary>
+    /// One text as the detail of a timeline entry. Only <c>message</c>, the fields of <see cref="Refuse"/> and <c>failure</c> are ever shown on a page.
+    /// </summary>
+    public static byte[] Explain(string name, string text, IRedactor redactor, PageFailure? failure = null) =>
+        Write(writer => writer.WriteString(name, redactor.Redact(text)), failure);
 
     /// <summary>The same with the refused fields, which the page can show beside its own.</summary>
-    public static byte[] Refuse(string text, IReadOnlyDictionary<string, string[]> fields, IRedactor redactor)
+    public static byte[] Refuse(string text, IReadOnlyDictionary<string, string[]> fields, IRedactor redactor, PageFailure? failure = null) => Write(writer =>
+    {
+        writer.WriteString("error"u8, redactor.Redact(text));
+        writer.WritePropertyName("fields"u8);
+        ErrorMapper.WriteFields(writer, fields, redactor.Redact);
+    }, failure);
+
+    private static byte[] Write(Action<Utf8JsonWriter> write, PageFailure? failure)
     {
         var detail = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(detail))
         {
             writer.WriteStartObject();
-            writer.WriteString("error"u8, redactor.Redact(text));
-            writer.WritePropertyName("fields"u8);
-            ErrorMapper.WriteFields(writer, fields, redactor.Redact);
+            write(writer);
+            if (failure is not null)
+            {
+                writer.WriteStartObject("failure"u8);
+                failure.WriteTo(writer);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
         }
 

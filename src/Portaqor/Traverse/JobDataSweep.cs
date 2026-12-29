@@ -32,8 +32,8 @@ internal sealed class JobDataSweep(IDatabase database, Registrations registratio
         ), inputs AS (
             DELETE FROM portaqor.job_input WHERE job_id = ANY (ARRAY(SELECT id FROM due))
         ), lines AS (
-            UPDATE portaqor.job_timeline SET detail = detail - ARRAY['message', 'error', 'fields'] - CASE kind WHEN 'denied' THEN 'reason' ELSE '' END
-             WHERE job_id = ANY (ARRAY(SELECT id FROM due)) AND (detail ?| ARRAY['message', 'error', 'fields'] OR kind = 'denied' AND detail ? 'reason')
+            UPDATE portaqor.job_timeline SET detail = detail - ARRAY['message', 'error', 'fields', 'failure'] - CASE kind WHEN 'denied' THEN 'reason' ELSE '' END
+             WHERE job_id = ANY (ARRAY(SELECT id FROM due)) AND (detail ?| ARRAY['message', 'error', 'fields', 'failure'] OR kind = 'denied' AND detail ? 'reason')
         ), logs AS (
             DELETE FROM portaqor.log_entry WHERE job_id = ANY (ARRAY(SELECT id FROM due))
         )

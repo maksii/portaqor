@@ -271,6 +271,7 @@ abstract class Portaqor.IncomingFile
 sealed class Portaqor.ItemFailure : IEquatable<ItemFailure>
     Int32 Index { get; init; }
     String Reason { get; init; }
+    String? Key { get; init; }
     new(Int32 Index, String Reason)
 sealed class Portaqor.JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuilder<TContext, TInput, TResult>, TInput>
     JobBuilder<TContext, TInput, TResult?> AtMost(Int32 runningPerSite)
@@ -373,6 +374,8 @@ sealed class Portaqor.Page<T> : IEquatable<Page<T>>
     String? NextToken { get; init; }
     new(IReadOnlyList<T?> Items, String? NextToken)
 sealed class Portaqor.PermanentJobException : Exception, ISerializable
+    Object? Details { get; init; }
+    String? Reason { get; init; }
     new(String message, Exception? innerException = null)
 sealed class Portaqor.PortalIdentity
     DateTimeOffset ExpiresAt { get; }
@@ -421,7 +424,9 @@ abstract class Portaqor.PortaqorContext
 sealed class Portaqor.PortaqorException : Exception, ISerializable
     ErrorCode Code { get; }
     IReadOnlyDictionary<String, String[]>? Fields { get; }
+    Object? Details { get; init; }
     String? PlugInMessage { get; }
+    String? Reason { get; init; }
     TimeSpan? RetryAfter { get; init; }
     new(ErrorCode code, String logMessage, Exception? innerException = null)
     static PortaqorException InvalidField(String field, String message)

@@ -16,12 +16,13 @@ internal sealed record StoredJob
         """;
 
     /// <summary>
-    /// Only a page read or list needs the progress, result and timeline. The text of a <see cref="PermanentJobException"/> and the messages
-    /// of refused fields are the only texts of an exception that a page sees, so they have names of their own in the timeline.
+    /// Only a page read or list needs the progress, result and timeline. The text of a <see cref="PermanentJobException"/>, the messages of refused
+    /// fields, and the reason and details that a handler names are all that a page sees of an exception, so they have names of their own in the timeline.
     /// </summary>
     private const string Columns = $"""
         {AccessColumns}, revision, percent, step, progress, result, item_failures, wait_name, {WaitsUntil} AS wait_deadline, error_code, reference,
-        ended.detail->>'message' AS message, ended.detail->'fields' AS fields, discarded_at IS NOT NULL AS discarded
+        ended.detail->>'message' AS message, ended.detail->'fields' AS fields, discarded_at IS NOT NULL AS discarded,
+        ended.detail->'failure'->>'reason' AS reason, ended.detail->'failure'->'details' AS details, ended.detail->'failure' ? 'detailsOmitted' AS details_omitted
         """;
 
     /// <summary>When a wait ends, whether the job then fails or goes on.</summary>
@@ -31,7 +32,7 @@ internal sealed record StoredJob
     private const string Ended = """
         LEFT JOIN LATERAL (
             SELECT t.detail FROM portaqor.job_timeline t
-             WHERE job.state = 'failed' AND t.job_id = job.id AND t.kind <> 'resubmitted' ORDER BY t.seq DESC LIMIT 1) ended ON true
+             WHERE job.state IN ('failed', 'denied') AND t.job_id = job.id AND t.kind <> 'resubmitted' ORDER BY t.seq DESC LIMIT 1) ended ON true
         """;
 
     /// <summary>$2 job IDs, $3 environment.</summary>
@@ -143,6 +144,9 @@ internal sealed record StoredJob
             Text("message", AccessColumnCount + 10);
             Json("fields", AccessColumnCount + 11);
             if (reader.GetBoolean(AccessColumnCount + 12)) writer.WriteBoolean("discarded", true);
+            Text("reason", AccessColumnCount + 13);
+            Json("details", AccessColumnCount + 14);
+            if (!reader.IsDBNull(AccessColumnCount + 15) && reader.GetBoolean(AccessColumnCount + 15)) writer.WriteBoolean("detailsOmitted", true);
             writer.WriteString("reference", reader.GetString(AccessColumnCount + 9));
             writer.WriteEndObject();
 

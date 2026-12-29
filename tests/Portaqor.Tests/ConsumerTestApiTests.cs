@@ -5,6 +5,19 @@ namespace Portaqor.Tests;
 /// <summary>What an application needs to test its own code without a host: rows, answers of evaluators, and refusals of several fields.</summary>
 public sealed class ConsumerTestApiTests
 {
+    [Fact]
+    public void A_reason_is_a_name_and_details_are_JSON()
+    {
+        Assert.Equal("lines_closed", new PermanentJobException("Closed.") { Reason = "lines_closed" }.Reason);
+        foreach (var wrong in new[] { "", "two words", "geschloßen", new string('x', 101) })
+        {
+            Assert.Throws<ArgumentException>(() => new PermanentJobException("Closed.") { Reason = wrong });
+            Assert.Throws<ArgumentException>(() => new PortaqorException(ErrorCode.Invalid, "Closed.") { Reason = wrong });
+        }
+
+        Assert.ThrowsAny<Exception>(() => new PermanentJobException("Closed.") { Details = new { Type = typeof(string) } });
+    }
+
     private enum Status
     {
         Open = 1,

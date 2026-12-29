@@ -687,6 +687,7 @@ with `textContent`. Replace `case.close` and its input below with a write operat
 | `status` | HTTP status, or 0 without an answer |
 | `reference` | Staff find the request with it |
 | `fields` | For `invalid`: messages for each input field |
+| `reason`, `details` | What your handler [named](../../docs/contracts.md#input-and-result), such as `lines_closed` and its lines. Decide by them, never by `message` |
 | `retryAfter` | Seconds to wait, if the server gave a time |
 
 | Code of the client | Meaning |

@@ -202,7 +202,7 @@ internal sealed partial class HookEndpoints : IEndpointModule
     private static async Task AnswerAsync(HttpContext http, string reference, PortaqorException exception)
     {
         if (http.Response.HasStarted || http.RequestAborted.IsCancellationRequested) return;
-        var error = new PageError(exception.Code, exception.Fields, exception.Code == ErrorCode.Unavailable ? exception.RetryAfter ?? Pause : null);
+        var error = new PageError(exception.Code, exception.Fields, exception.Code == ErrorCode.Unavailable ? exception.RetryAfter ?? Pause : null, PageFailure.Of(exception));
         await ErrorMapper.WriteAsync(http.Response, error, reference, http.RequestAborted);
     }
 

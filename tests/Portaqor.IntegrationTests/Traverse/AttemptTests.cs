@@ -224,6 +224,35 @@ public sealed class AttemptTests(PostgresFixture postgres)
         Assert.Equal(["started", "denied"], await lab.TimelineAsync(denied));
     }
 
+    [Theory]
+    [InlineData("permanent", "failed", "failed")]
+    [InlineData("invalid", "failed", "invalid")]
+    [InlineData("denied", "denied", "denied")]
+    [InlineData("repeated", "failed", "conflict")]
+    public async Task The_reason_and_details_of_a_failed_job_reach_its_page(string kind, string state, string code)
+    {
+        var closed = new { LineIds = new[] { 1, 2 }, Name = "a\0b" };
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("copy").WithoutRecord("test").Allow(Rule.SignedIn())
+            .Attempts(1)
+            .Handle((_, input, _) => throw (input.Text switch
+            {
+                "permanent" => new PermanentJobException("Two lines are closed.") { Reason = "lines_closed", Details = closed },
+                "invalid" => new PortaqorException(ErrorCode.Invalid, "server42") { Reason = "lines_closed", Details = closed },
+                "denied" => new PortaqorException(ErrorCode.Denied, "server42") { Reason = "lines_closed", Details = closed },
+                _ => (Exception)new PortaqorException(ErrorCode.Conflict, "server42") { Reason = "lines_closed", Details = closed },
+            })));
+        var instance = await lab.StartAsync();
+        var id = await instance.StartJobAsync("copy", new Note(kind), Ada);
+        await lab.WaitForAsync(id, state);
+
+        var page = await WireAsync(instance, id);
+
+        Assert.Equal((state, code, "lines_closed"), (page.GetProperty("state").GetString(), page.GetProperty("code").GetString(), page.GetProperty("reason").GetString()));
+        Assert.Equal([1, 2], page.GetProperty("details").GetProperty("lineIds").EnumerateArray().Select(line => line.GetInt32()));
+        Assert.Equal("a\uFFFDb", page.GetProperty("details").GetProperty("name").GetString());
+        Assert.DoesNotContain("server42", page.GetRawText(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Staff_do_not_read_what_somebody_answered_to_a_waiting_job()
     {
