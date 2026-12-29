@@ -1894,7 +1894,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `ConnectionStrings:Portaqor` | Required, secret | PostgreSQL database |
-| `Database:DirectConnectionString` | The one above, secret | A connection without a pooler, for notifications |
+| `Database:DirectConnectionString` | The one above, secret | A connection without a pooler, for notifications and application retention tasks |
 | `Database:AutoUpgrade` | `false` | Updates the database at the start. Only in .NET's `Development` |
 | `Limits:BodyKb` | 1024 | Largest JSON of a call |
 | `Limits:Duration` | `00:00:30` | Longest operation, unless it has its own `TimeLimit`. Also the longest call of a page that lists, reads, cancels or answers a job |
@@ -1917,6 +1917,20 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | `Retention:VisitorJobKeys` | `1.00:00:00` | How long a visitor can open a finished job |
 | `Paused` | `false` | Pauses automatic schedules. Workers process only [released jobs](guides/backup-and-restore.md#after-a-restore), including webhook deliveries |
 | `Disabled` | None | Names of operations, jobs and files registrations that this deployment does not offer. See [switch something off](guides/operations.md#switch-an-operation-or-job-off) |
+
+#### Clean up application data
+
+Register a callback with `p.Retention("expired-locks", TimeSpan.FromMinutes(5), DeleteBatchAsync)`.
+The callback takes an `IServiceProvider` and a `CancellationToken` and returns a `Task<bool>`.
+Resolve services from the fresh scope that each batch receives. Delete a bounded number of expired rows in your own
+transaction. Return `true` for a full batch to request another after a short pause. Return `false` to end the round.
+
+Use a unique, stable name and an interval from 100 milliseconds to 3,650 days. The first check runs after that interval
+or one minute, whichever comes first. Instances sharing the database use its clock and a PostgreSQL session lock per name.
+Only one instance runs a batch at a time. Each attempt uses a direct connection while the batch runs.
+A failure logs the task name and exception type and waits for the next round. Other cleanup continues.
+Honor cancellation on shutdown or loss of the lock connection. Another instance can take over as soon as PostgreSQL
+releases the lock. Make batches safe to repeat if the previous instance stopped before recording completion.
 
 ### Proxy
 
@@ -2185,7 +2199,7 @@ Use [separate probes](guides/operations.md#health) for restarts, traffic and dep
 | --- | --- |
 | `/health/live` | 200 while the process runs |
 | `/health/started` | 503 until startup checks complete, for 90 seconds at most once PostgreSQL has answered. After that an environment that does not answer no longer matters. The [container image](../deploy/README.md) and whatever waits for the container use it |
-| `/health/ready` | 503 until startup checks complete. With several Dataverse environments the host reports 200 after 90 seconds if at least one is checked. Without any checked environment it stays at 503. The unchecked ones are named at `/health/dependencies` |
+| `/health/ready` | 503 until startup checks complete and, for an API instance, the event reader has its first position and the database knows any job types with end work. With several Dataverse environments the host reports 200 after 90 seconds if at least one is checked. Without any checked environment it stays at 503. The unchecked ones are named at `/health/dependencies` |
 | `/health/dependencies` | 200 or 503, and `{ "dataverse": "available", "postgresql": "unavailable" }`, with `staff-sign-in` when the staff page uses a certificate. Dataverse counts as unavailable if either application user gets no response to `WhoAmI`. A throttling response still counts as a response. While startup checks are open, the answer has `"checks": "waiting"`, or `"checks.<environment>": "waiting"` for each unchecked environment if there are several. It becomes 503 when they are still open 90 seconds after the start, so an ordinary start causes no alert. The entry disappears when the checks succeed. Use only for monitoring |
 
 ## HTTP API

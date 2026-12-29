@@ -22,6 +22,7 @@ public sealed class FullInstanceTests(PostgresFixture postgres)
         };
         await using var product = await Product.StartAsync(postgres, _ => { }, options);
 
+        await Echo.EchoWorld.IsReadingAsync(product);
         // 7 are served, of which 5 leave room for calls, and the usual limit is 5,000.
         Assert.Contains(product.Services.GetRequiredService<Notices>().Current, notice =>
             notice.Text.Contains("StreamsPerInstance is 5000", StringComparison.Ordinal) && notice.Text.Contains("that is 5 streams", StringComparison.Ordinal));

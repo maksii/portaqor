@@ -273,7 +273,11 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
     [Fact]
     public async Task Problems_and_the_audit_find_a_bare_name_a_record_a_period_a_person_and_leave_out_what_is_frequent()
     {
-        await using var site = await StaffSite.StartAsync(postgres);
+        // The fixed dates below must survive cleanup, even in a slow run.
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?>
+        {
+            ["Portaqor:Retention:Problems"] = "3650.00:00:00", ["Portaqor:Retention:Audit"] = "3650.00:00:00",
+        });
         var record = StoredWorld.Case;
         await site.Source.ExecuteAsync(
             """
@@ -314,6 +318,18 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
         await WrongAsync("/admin/audit", "staff=5aff");
         // One click from a row.
         Assert.Contains($"href=\"/admin/audit?staff={StoredWorld.Colleague}\"", await TextAsync(browser, "/admin/audit?staff=" + StoredWorld.Colleague), StringComparison.Ordinal);
+
+        // A job that is no longer registered can have the same name as a current operation.
+        await site.Source.ExecuteAsync("""
+            UPDATE portaqor.request_problem SET operation = 'job case.archive' WHERE reference = 'P001-0000';
+            UPDATE portaqor.audit_entry SET operation = 'job case.archive' WHERE reference = 'P001-0000'
+            """);
+        foreach (var list in new[] { "/admin/problems", "/admin/audit" })
+        {
+            await CountsAsync(list, "operation=case.archive", 2);
+            await CountsAsync(list, "operation=operation+case.archive", 1);
+            await CountsAsync(list, "not_operation=case.archive,case.update,import&to=2026-06-01", 0);
+        }
 
         async Task CountsAsync(string list, string query, int count)
         {
@@ -377,11 +393,12 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
     {
         await using var site = await StaffSite.StartAsync(postgres);
         var record = Guid.NewGuid();
+        // Keep even the oldest rows inside the 30 days of retention. Cleanup may run while we measure the lists.
         await site.Source.ExecuteAsync(
             """
             INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, state, created_at, finished_at, reference, record_table, record_id)
             SELECT ('01900000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, 'main', CASE WHEN n <= 3 THEN 'field' ELSE 'customers' END, 'import', 1, 'visitor', 'succeeded',
-                   now() - (100000 - n) * interval '1 minute', now(), 'AAAA-0001', 'smp_case', CASE WHEN n = 5 THEN $1 ELSE gen_random_uuid() END FROM generate_series(1, 100000) n
+                   now() - (100000 - n) * interval '10 seconds', now(), 'AAAA-0001', 'smp_case', CASE WHEN n = 5 THEN $1 ELSE gen_random_uuid() END FROM generate_series(1, 100000) n
             """,
             record);
         await site.Source.ExecuteAsync(
@@ -395,12 +412,13 @@ public sealed partial class StaffListTests(PostgresFixture postgres)
             """);
         await site.Source.ExecuteAsync("ANALYZE portaqor.job; ANALYZE portaqor.audit_entry; ANALYZE portaqor.request_problem; ANALYZE portaqor.webhook_delivery");
         var browser = await site.SignInAsync(StaffSite.Vik);
-        var hour = DateTime.UtcNow.AddMinutes(-60000).ToString("yyyy-MM-ddTHH:mmZ", System.Globalization.CultureInfo.InvariantCulture);
-        var next = DateTime.UtcNow.AddMinutes(-59990).ToString("yyyy-MM-ddTHH:mmZ", System.Globalization.CultureInfo.InvariantCulture);
+        var period = DateTime.UtcNow.AddMinutes(-10000);
+        var from = period.ToString("yyyy-MM-ddTHH:mmZ", System.Globalization.CultureInfo.InvariantCulture);
+        var next = period.AddMinutes(2).ToString("yyyy-MM-ddTHH:mmZ", System.Globalization.CultureInfo.InvariantCulture);
         foreach (var (table, address) in new[] { ("job", "/admin/jobs"), ("audit_entry", "/admin/audit"), ("request_problem", "/admin/problems"), ("webhook_delivery", "/admin/webhooks") })
         {
             var queries = table == "webhook_delivery" ? ["site=field", "environment=main&site=field"]
-                : new[] { "site=field", "environment=main&site=field", $"record={record}", $"from={hour}&to={next}" };
+                : new[] { "site=field", "environment=main&site=field", $"record={record}", $"from={from}&to={next}" };
             foreach (var query in queries)
             {
                 // The product counts its jobs now and then, which reads the whole table. The page alone never does.

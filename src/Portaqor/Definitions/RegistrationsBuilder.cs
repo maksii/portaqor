@@ -49,6 +49,14 @@ internal sealed partial class RegistrationsBuilder
         if (_registered.TokenSources.Count != 1) _problems.Add("DataverseToken must be called exactly once: it supplies the sign-in to Dataverse.");
         if (_registered.HasAdmin && _settings.Admin is null) _problems.Add("Portaqor:Admin is required, because the staff page was added with AddAdmin.");
         foreach (var stamp in _registered.Stamps) Stamp(stamp);
+        foreach (var group in _registered.RetentionTasks.GroupBy(task => task.Name, StringComparer.Ordinal))
+        {
+            var label = $"retention task {group.Key}";
+            Name(label, group.Key);
+            if (group.Count() > 1) _problems.Add($"{label} is registered {group.Count()} times.");
+            if (group.Any(task => task.Every < TimeSpan.FromMilliseconds(100) || task.Every > TimeSpan.FromDays(3650)))
+                _problems.Add($"{label}: use an interval from 100 milliseconds to 3,650 days.");
+        }
 
         var scopes = Collect(_registered.Scopes, Scope, scope => scope.Name, "scope");
         var operations = new Dictionary<string, OperationDefinition>(StringComparer.Ordinal);

@@ -30,6 +30,26 @@ public sealed class HostingTests
         Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Before_taking_calls_an_instance_with_end_work_must_announce_its_job_types(bool notify)
+    {
+        await using var app = Create([], _ => { }, register: p =>
+        {
+            var job = p.Job<None, None>("report").WithoutRecord("Report for one contact.").Allow(Rule.SignedIn());
+            if (notify) job.NotifyStarter();
+            else job.OnEnded((_, _, _) => Task.CompletedTask);
+            job.Handle((_, _, _) => Task.FromResult(None.Value));
+        });
+        await app.StartAsync(Token);
+
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/started"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        app.Services.GetRequiredService<Instance>().SetAnnounced();
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+    }
+
     [Fact]
     public async Task A_check_that_waits_is_repeated_and_blocks_only_what_it_names()
     {
@@ -440,10 +460,14 @@ public sealed class HostingTests
     private static WebApplication Create(IStartupCheck[] checks, Action<IServiceCollection> add, Dictionary<string, string?>? settings = null, Action<PortaqorBuilder>? register = null)
     {
         var builder = Builder(settings);
-        builder.AddPortaqor(p => p.DataverseToken((_, _) => throw new InvalidOperationException()));
+        builder.AddPortaqor(p =>
+        {
+            p.DataverseToken((_, _) => throw new InvalidOperationException());
+            register?.Invoke(p);
+        });
         foreach (var service in builder.Services.Where(service => IsOfModule(service)).ToList()) builder.Services.Remove(service);
+        builder.Services.AddHostedService<Reader>();
         foreach (var check in checks) builder.Services.AddSingleton(check);
-        register?.Invoke(new PortaqorBuilder(builder.Services));
         add(builder.Services);
         var app = builder.Build();
         HealthEndpoints.Map(app);
@@ -454,9 +478,17 @@ public sealed class HostingTests
     /// These tests are about the host, so the checks, routes and background work of the modules stay out.
     /// </summary>
     private static bool IsOfModule(ServiceDescriptor service) =>
-        service.ServiceType == typeof(IStartupCheck) || service.ServiceType == typeof(IEnvironmentCheck) || service.ServiceType == typeof(IEndpointModule) || service.ServiceType == typeof(IDependencyHealth)
+        (service.ServiceType == typeof(IStartupCheck) && service.ImplementationFactory is null) || service.ServiceType == typeof(IEnvironmentCheck) || service.ServiceType == typeof(IEndpointModule) || service.ServiceType == typeof(IDependencyHealth)
         || (service.ServiceType == typeof(IHostedService) && service.ImplementationType?.Namespace is { } name
             && name.StartsWith("Portaqor.", StringComparison.Ordinal));
+
+    /// <summary>Give the API a first position without asking PostgreSQL.</summary>
+    private sealed class Reader(Portaqor.Echo.LiveStreams streams) : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => streams.RestartAsync("test", default, cancellationToken);
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
 
     private static WebApplicationBuilder Builder(Dictionary<string, string?>? settings = null)
     {

@@ -1,10 +1,13 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
+using Portaqor.Echo;
 using Portaqor.Hosting;
+using Portaqor.IntegrationTests.Echo;
 using Portaqor.Storage;
 using Portaqor.TestKit;
 
@@ -14,6 +17,42 @@ namespace Portaqor.IntegrationTests.Storage;
 public sealed class InstanceTests(PostgresFixture postgres)
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task The_first_stream_after_ready_opens_even_when_the_reader_started_late()
+    {
+        // Keep the reader off the CPU until the host has finished every other startup check.
+        await using var product = await Product.StartAsync(postgres, _ => { }, new() { Without = [typeof(EventReader)] });
+        using var client = product.Client(product.Dataverse.Add("contact", new { fullname = "Test contact" }));
+        Assert.Equal(HttpStatusCode.OK, await StatusAsync(client, "/health/started"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await StatusAsync(client, "/health/ready"));
+
+        using var reader = ActivatorUtilities.CreateInstance<EventReader>(product.Services);
+        await reader.StartAsync(Token);
+        try
+        {
+            await Eventually.TrueAsync(async () => await StatusAsync(client, "/health/ready") == HttpStatusCode.OK);
+            await using var stream = await PageStream.OpenAsync(client, "customers", new { });
+            Assert.Equal(HttpStatusCode.OK, stream.Status);
+            await stream.UntilAsync("ready");
+        }
+        finally
+        {
+            await reader.StopAsync(Token);
+        }
+    }
+
+    [Fact]
+    public async Task A_worker_is_ready_without_an_event_reader()
+    {
+        await using var product = await Product.StartAsync(postgres, _ => { }, new()
+        {
+            Settings = new Dictionary<string, string?> { ["Portaqor:Workers:Roles:0"] = "Worker" },
+        });
+        using var client = product.Client();
+        Assert.Null(product.Services.GetRequiredService<LiveStreams>().State);
+        Assert.Equal(HttpStatusCode.OK, await StatusAsync(client, "/health/ready"));
+    }
 
     [Fact]
     public async Task Each_instance_has_a_row_and_knows_the_slots_of_all()
@@ -60,11 +99,12 @@ public sealed class InstanceTests(PostgresFixture postgres)
     {
         var direct = new NpgsqlConnectionStringBuilder(await Schema.CreateDatabaseAsync(postgres));
         await using var proxy = new CutConnection(direct.Port) { IsDown = true };
-        await using var product = await Product.StartAsync(postgres, _ => { }, new()
+        await using var product = await Product.StartAsync(postgres, p =>
+            p.Operation<Greeting, Greeting>("echo").WithoutRecord("Only returns its input.").Allow(Rule.SignedIn()).ReadOnly().Handle((_, input, _) => Task.FromResult(input)), new()
         {
             Database = new NpgsqlConnectionStringBuilder(direct.ConnectionString) { Port = proxy.Port, Timeout = 2 }.ConnectionString,
         });
-        using var client = product.Client();
+        using var client = product.Client(product.Dataverse.Add("contact", new { fullname = "Test contact" }));
 
         Assert.Equal(HttpStatusCode.OK, await StatusAsync(client, "/health/live"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await StatusAsync(client, "/health/ready"));
@@ -84,6 +124,8 @@ public sealed class InstanceTests(PostgresFixture postgres)
             Assert.Equal("""{"dataverse":"available","postgresql":"unavailable"}""", await answer.Content.ReadAsStringAsync(Token));
         Assert.Equal(HttpStatusCode.OK, await StatusAsync(client, "/health/ready"));
         Assert.Equal(HttpStatusCode.OK, await StatusAsync(client, "/health/live"));
+        using (var read = await client.PostAsJsonAsync("/v1/customers/operations/echo", new Greeting("hello"), Token))
+            Assert.Equal(HttpStatusCode.OK, read.StatusCode);
         proxy.IsDown = false;
         // Nobody calls, and still the instance notices it.
         await Eventually.TrueAsync(() => product.Services.GetRequiredService<IDatabase>().IsAvailable);
@@ -126,7 +168,7 @@ public sealed class InstanceTests(PostgresFixture postgres)
         });
         using var client = product.Client();
 
-        Assert.Equal(HttpStatusCode.OK, await StatusAsync(client, "/health/ready"));
+        await Eventually.TrueAsync(async () => await StatusAsync(client, "/health/ready") == HttpStatusCode.OK);
     }
 
     [Fact]

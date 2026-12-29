@@ -30,6 +30,8 @@ public sealed class PortaqorBuilder
 
     internal List<ScheduleDraft> Schedules { get; } = [];
 
+    internal List<(string Name, TimeSpan Every, Func<IServiceProvider, CancellationToken, Task<bool>> Run)> RetentionTasks { get; } = [];
+
     internal List<CallerDraft> Callers { get; } = [];
 
     internal List<CatchUpDraft> CatchUps { get; } = [];
@@ -338,6 +340,23 @@ public sealed class PortaqorBuilder
         ArgumentNullException.ThrowIfNull(signIn);
         signIn.Register?.Invoke(Services);
         OutsideServices.Add((name, signIn, limits));
+        return this;
+    }
+
+    /// <summary>
+    /// Cleans up application data alongside the built-in retention tasks. Instances sharing a database elect one at a time for each name.
+    /// Keep a batch short and safe to repeat after a crash. A failure is logged and ends this round.
+    /// </summary>
+    /// <param name="name">A unique registration name. Keep it stable across versions.</param>
+    /// <param name="every">Time between rounds, from 100 milliseconds to 3,650 days. The first check is within a minute of startup.</param>
+    /// <param name="runBatchAsync">
+    /// Runs one batch in a fresh service scope. Honor cancellation on shutdown or loss of the lock. Return true for a full batch to ask for another
+    /// after a short pause, false to wait for the next round.
+    /// </param>
+    public PortaqorBuilder Retention(string name, TimeSpan every, Func<IServiceProvider, CancellationToken, Task<bool>> runBatchAsync)
+    {
+        ArgumentNullException.ThrowIfNull(runBatchAsync);
+        RetentionTasks.Add((name, every, runBatchAsync));
         return this;
     }
 
