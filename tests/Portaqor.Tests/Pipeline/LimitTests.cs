@@ -115,6 +115,21 @@ public sealed class LimitTests
         foreach (var wrong in new[] { null, "", "0123456789abcde", new string('a', 129), "0123456789abcdef ", "0123456789abcd%f" }) Assert.False(RequestKeys.IsKey(wrong, ofVisitor: false), wrong);
     }
 
+    // Existing request keys, scheduled work and exclusive locks must still match after an upgrade.
+    [Theory]
+    [InlineData(0, "5D3394A1CCB0BD648667354CD6BF3701448D6F7C81E4CCE512A173808451F9B0")]
+    [InlineData(498, "A73B9EF5076FC6E378397FEE1BE1D403ED9B3546897029CF8F4F92295F47B7B2")]
+    [InlineData(499, "99B3AB816B48565F7FBFB26331156CA6D7240B72D2DD7541184DCFA18F00C89C")]
+    [InlineData(500, "9FB99E91693CB6556FCD9C8D44907D59CA5363322036595B1247E93A2EF19B9E")]
+    [InlineData(4096, "299C4F64F1F4DCFB45BE5C5409C28BFC4A3D30ED19C80619D4BEDCE3170887BA")]
+    public void Small_and_large_keys_keep_the_same_framing(int count, string expected)
+    {
+        string[] fields = ["é", "", new string('A', count)];
+        var bytes = Array.ConvertAll(fields, System.Text.Encoding.UTF8.GetBytes);
+        Assert.Equal(expected, Convert.ToHexString(KeyHash.Of(fields)));
+        Assert.Equal(expected, Convert.ToHexString(KeyHash.Of(bytes)));
+    }
+
     [Fact]
     public void Moved_borders_give_another_hash()
     {

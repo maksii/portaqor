@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using Portaqor.Calls;
@@ -92,25 +93,66 @@ internal sealed record StoredAnswer(int Status, byte[]? Result, Guid? JobId = nu
 /// <summary>Hashes for keys and contents.</summary>
 internal static class KeyHash
 {
+    // Most keys and content digests fit in a small buffer. Keep the same length prefixes on both paths.
+    private const int Capacity = 512;
+
     /// <summary>SHA-256 over the parts, each with its length first, so that moved borders give another hash.</summary>
     public static byte[] Of(params ReadOnlySpan<byte[]> parts)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Span<byte> length = stackalloc byte[4];
+        Span<byte> buffer = stackalloc byte[Capacity];
+        var used = 0;
         foreach (var part in parts)
         {
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(length, part.Length);
+            if (part.Length > Capacity - used - sizeof(int)) return Large(parts);
+            BinaryPrimitives.WriteInt32BigEndian(buffer[used..], part.Length);
+            part.CopyTo(buffer[(used + sizeof(int))..]);
+            used += sizeof(int) + part.Length;
+        }
+
+        return SHA256.HashData(buffer[..used]);
+    }
+
+    public static byte[] Of(params ReadOnlySpan<string> parts)
+    {
+        Span<byte> buffer = stackalloc byte[Capacity];
+        var used = 0;
+        try
+        {
+            foreach (var part in parts)
+            {
+                var length = Encoding.UTF8.GetByteCount(part);
+                if (length > Capacity - used - sizeof(int))
+                {
+                    var bytes = new byte[parts.Length][];
+                    for (var index = 0; index < parts.Length; index++) bytes[index] = Encoding.UTF8.GetBytes(parts[index]);
+                    return Large(bytes);
+                }
+
+                BinaryPrimitives.WriteInt32BigEndian(buffer[used..], length);
+                used += sizeof(int);
+                used += Encoding.UTF8.GetBytes(part, buffer[used..]);
+            }
+
+            return SHA256.HashData(buffer[..used]);
+        }
+        finally
+        {
+            // The original idempotency key may have been one of the parts.
+            CryptographicOperations.ZeroMemory(buffer[..used]);
+        }
+    }
+
+    private static byte[] Large(ReadOnlySpan<byte[]> parts)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> length = stackalloc byte[sizeof(int)];
+        foreach (var part in parts)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(length, part.Length);
             hash.AppendData(length);
             hash.AppendData(part);
         }
 
         return hash.GetHashAndReset();
-    }
-
-    public static byte[] Of(params ReadOnlySpan<string> parts)
-    {
-        var bytes = new byte[parts.Length][];
-        for (var index = 0; index < parts.Length; index++) bytes[index] = Encoding.UTF8.GetBytes(parts[index]);
-        return Of(bytes);
     }
 }
