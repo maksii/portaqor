@@ -114,7 +114,8 @@ internal sealed record PublicKeySettings(string Path, string File, DateOnly? Exp
 /// <param name="Connection">Always <c>ConnectionStrings:Portaqor</c>.</param>
 /// <param name="DirectConnection">For LISTEN and the upgrade when <paramref name="Connection"/> leads to a pooler. Can be unset.</param>
 /// <param name="AutoUpgrade">Only read in Development.</param>
-internal sealed record DatabaseSettings(Secret Connection, Secret DirectConnection, bool AutoUpgrade);
+/// <param name="RequirePrivateLogs">Verify that new connections cannot log bind parameters.</param>
+internal sealed record DatabaseSettings(Secret Connection, Secret DirectConnection, bool AutoUpgrade, bool RequirePrivateLogs);
 
 internal sealed record LimitSettings
 {

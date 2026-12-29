@@ -1278,7 +1278,7 @@ public sealed record ScanInput([StringLength(200)] string Title);
 | --- | --- |
 | Returns | `succeeded` or `partly_succeeded` |
 | Throws `PermanentJobException` | `failed` at once. The page sees the message, `Reason` and `Details` |
-| Cannot confirm the work of `StartOnceAsync` | `failed` at once with the code `outcome_unknown` |
+| Cannot confirm the work of `StartOnceAsync` | The [confirmation window](guides/jobs.md#work-with-systems-that-know-no-request-keys) starts with the first probe and persists across retries. If no probe finds the work, `PermanentJobException.Code` is `outcome_unknown` and an uncaught exception ends the job |
 | Throws `PortaqorException` with `Invalid` or `Denied` | `failed` or `denied` at once. The page sees the messages of `InvalidField` and `InvalidFields` |
 | Loses a dependency or throws `PortaqorException` with `Unavailable`, or stops during shutdown | Queued again. This does not count as an attempt. After an outage it waits as long as the other side asks, or else 5 seconds that double up to 45 seconds by default |
 | Throws anything else, or reaches the time limit | Runs again after 10 seconds, 30 seconds, 2 minutes and 10 minutes by default, then `failed` |
@@ -1974,6 +1974,7 @@ Portaqor detects the site's data model. See [matching the portal, page and API s
 | --- | --- | --- |
 | `ConnectionStrings:Portaqor` | Required, secret | PostgreSQL database |
 | `Database:DirectConnectionString` | The one above, secret | A connection without a pooler, for notifications and application retention tasks |
+| `Database:RequirePrivateLogs` | `false` | [Require private PostgreSQL parameter logging](guides/personal-data.md#postgresql-statement-logs) on each new physical connection, including direct connections |
 | `Database:AutoUpgrade` | `false` | Updates the database at the start. Only in .NET's `Development` |
 | `Limits:BodyKb` | 1024 | Largest JSON of a call |
 | `Limits:Duration` | `00:00:30` | Longest operation, unless it has its own `TimeLimit`. Also the longest call of a page that lists, reads, cancels or answers a job |

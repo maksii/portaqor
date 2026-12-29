@@ -102,9 +102,9 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
     /// <param name="cancellationToken">Ends the question.</param>
     public async Task<StaffSession?> FindAsync(HttpContext http, StaffUse use, CancellationToken cancellationToken)
     {
-        if (HashOf(http) is not { } hash || await ReadAsync(hash, cancellationToken) is not (var session, var age, var checkedAt, var asked)) return null;
+        if (HashOf(http) is not { } hash || await ReadAsync(hash, cancellationToken) is not (var session, var age, var checkedAt, var asked, var needsTouch)) return null;
         // An open overview refreshes itself for hours, also when nobody is there.
-        if (use is not StaffUse.Refresh) await SeeAsync(hash, cancellationToken);
+        if (use is not StaffUse.Refresh && needsTouch) await SeeAsync(hash, cancellationToken);
         // A role that was taken away must not change anything any more, so an older answer is only good for looking.
         if (use is not StaffUse.Change && _confirmed > TimeSpan.Zero && age <= _confirmed) return session;
         StaffRole? role;
@@ -115,7 +115,7 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
         catch (PortaqorException exception) when (exception.Code is ErrorCode.Unavailable)
         {
             // While waiting, offline access may have expired or another instance may have changed the role.
-            if (await ReadAsync(hash, cancellationToken) is not (var current, var currentAge, _, _) || current.ObjectId != session.ObjectId) return null;
+            if (await ReadAsync(hash, cancellationToken) is not (var current, var currentAge, _, _, _) || current.ObjectId != session.ObjectId) return null;
             if (_viewing == TimeSpan.Zero || currentAge > _viewing) throw;
             return current with { IsConfirmed = false, RoleAge = currentAge };
         }
@@ -145,24 +145,25 @@ internal sealed class StaffSessions(IDatabase database, StaffRoles roles, Portaq
             cancellationToken);
         if (renewed.Count == 1) return session with { Role = role.Value };
 
-        if (await ReadAsync(hash, cancellationToken) is not (var latest, var latestAge, var confirmedAt, _)
+        if (await ReadAsync(hash, cancellationToken) is not (var latest, var latestAge, var confirmedAt, _, _)
             || latest.ObjectId != session.ObjectId || (_confirmed == TimeSpan.Zero ? confirmedAt < asked : latestAge > _confirmed)) return null;
         return role is StaffRole.Viewer ? latest with { Role = StaffRole.Viewer } : latest;
     }
 
-    private async Task<(StaffSession Session, TimeSpan Age, DateTime CheckedAt, DateTime Now)?> ReadAsync(byte[] hash, CancellationToken cancellationToken)
+    private async Task<(StaffSession Session, TimeSpan Age, DateTime CheckedAt, DateTime Now, bool NeedsTouch)?> ReadAsync(byte[] hash, CancellationToken cancellationToken)
     {
         var rows = await RunAsync(
             [
                 new("""
-                    SELECT object_id, display_name, role, role_checked_at, clock_timestamp() - role_checked_at AS role_age, clock_timestamp() AS asked_at
+                    SELECT object_id, display_name, role, role_checked_at, clock_timestamp() - role_checked_at AS role_age, clock_timestamp() AS asked_at,
+                           seen_at < clock_timestamp() - interval '1 minute' AS needs_touch
                       FROM portaqor.staff_session WHERE
                     """ + " " + IsAlive) { Parameters = { Hash(hash), Tenant(), Idle(), Lifetime() } },
             ],
             cancellationToken);
         if (rows is not [var row]) return null;
         var session = new StaffSession(row.Id("object_id")!.Value, row.Text("display_name")!, Enum.Parse<StaffRole>(row.Text("role")!, ignoreCase: true), IsConfirmed: true);
-        return (session, row.Duration("role_age")!.Value, row.Time("role_checked_at")!.Value, row.Time("asked_at")!.Value);
+        return (session, row.Duration("role_age")!.Value, row.Time("role_checked_at")!.Value, row.Time("asked_at")!.Value, row.Is("needs_touch"));
     }
 
     /// <summary>Whose session the request shows, without renewing or checking it.</summary>

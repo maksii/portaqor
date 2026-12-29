@@ -326,9 +326,15 @@ public sealed record ShipOrder(Guid OrderId);
 public sealed record Shipment(string Number, bool IsSent);
 ```
 
-`StartOnceAsync` stores that it starts before `start` runs. After a lost answer or a lost worker no attempt starts the work again: `confirm` looks for
-it, at least once and until `confirmFor` has passed since the start. What it finds is the result of the step. When it finds nothing, the job fails with
-the code `outcome_unknown` and is not repeated. [Retry](#retry-or-submit-again) then only looks again, and a fresh job starts the work anew.
+`StartOnceAsync` stores `ship/started` before running `start` for a step named `ship`. If the answer or the worker is lost, the next
+attempt looks for the work with `confirm`. Immediately before the first probe it stores `ship/confirming`. The `confirmFor` window
+begins then, even if a slow start or worker recovery already took a minute. A later crash or retry keeps that deadline.
+Portaqor always probes at least once. Reserve both mark names for the step.
+
+What `confirm` finds is the result of the step. If it finds nothing by the deadline, `StartOnceAsync` throws
+`PermanentJobException` with `Code` equal to `"outcome_unknown"`. A handler can use
+`catch (PermanentJobException error) when (error.Code == "outcome_unknown")` to record partial progress.
+An uncaught exception ends the job. [Retry](#retry-or-submit-again) then only looks again, and a fresh job starts the work anew.
 
 - Set `every` separately for each step. Omit it for a first pause of one second that doubles up to ten seconds. The first check is immediate.
 - Do one thing in `start`. It runs again only after a failure before anything was sent. Portaqor knows that for `context.Service` and Dataverse, for

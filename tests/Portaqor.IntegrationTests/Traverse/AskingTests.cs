@@ -92,6 +92,41 @@ public sealed class AskingTests(PostgresFixture postgres)
         Assert.InRange(atQuestion, 1, 256 * 1024);
     }
 
+    [Theory]
+    [InlineData(false, "S-1", 2)]
+    [InlineData(true, "outcome_unknown", 1)]
+    public async Task Confirmation_has_its_own_durable_deadline_after_a_lost_worker(bool alreadyConfirming, string expected, int probes)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => Start(p, async (context, stop) =>
+        {
+            try
+            {
+                return await ShipAsync(context, () => throw new InvalidOperationException("Already started."),
+                    () => Task.FromResult(Count("confirm") < 2 ? null : "S-1"), TimeSpan.FromSeconds(5), stop);
+            }
+            catch (PermanentJobException exception)
+            {
+                return exception.Code ?? "no specific code";
+            }
+        }));
+        var id = await lab.Add().StartJobAsync("ship", new Note(""), Ada);
+        await lab.ExecuteAsync("UPDATE portaqor.job SET attempt = $2 WHERE id = $1", id, alreadyConfirming ? 2 : 1);
+        await lab.ExecuteAsync("""
+            INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms, finished_at)
+            VALUES ($1, 'ship/started', 1, 'true', 1, now() - interval '65 seconds')
+            """, id);
+        if (alreadyConfirming)
+            await lab.ExecuteAsync("""
+                INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms, finished_at)
+                VALUES ($1, 'ship/confirming', 2, 'true', 1, now() - interval '10 seconds')
+                """, id);
+        await lab.StartAsync();
+        await lab.WaitForAsync(id, "succeeded");
+        Assert.Equal([$"{expected} -"], await ResultAsync(lab, id));
+        Assert.Equal((0, probes), (Count("start"), Count("confirm")));
+        Assert.Equal(1L, await lab.ScalarAsync<long>("SELECT count(*) FROM portaqor.job_step WHERE job_id = $1 AND name = 'ship/confirming'", id));
+    }
+
     [Fact]
     public async Task A_hundred_questions_keep_one_summary_and_no_synthetic_inputs()
     {

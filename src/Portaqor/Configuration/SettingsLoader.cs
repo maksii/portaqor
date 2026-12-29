@@ -174,7 +174,7 @@ internal static partial class SettingsLoader
         var connection = new Secret(configuration, ConnectionPath);
         secrets.Add(connection);
         if (!connection.IsSet) problems.Add($"{ConnectionPath} is required: the connection string of the PostgreSQL database.");
-        var settings = new DatabaseSettings(connection, section.Secret("DirectConnectionString"), section.Flag("AutoUpgrade"));
+        var settings = new DatabaseSettings(connection, section.Secret("DirectConnectionString"), section.Flag("AutoUpgrade"), section.Flag("RequirePrivateLogs"));
         section.Finish();
         return settings;
     }

@@ -52,6 +52,7 @@ public sealed class ProcessTests(PostgresFixture postgres)
 
     [Theory]
     [InlineData("once found", "succeeded", "found")]
+    [InlineData("once delayed", "succeeded", "found")]
     [InlineData("once", "failed", "outcome_unknown")]
     public async Task A_killed_process_does_not_start_work_in_another_system_twice(string text, string state, string end)
     {
@@ -63,11 +64,20 @@ public sealed class ProcessTests(PostgresFixture postgres)
         await world.ReachedAsync("effect", attempt: 1);
         await using var second = await world.StartHostAsync();
         await first.KillAsync();
+        if (text == "once delayed")
+        {
+            // The test host uses a short lease. Reproduce the time spent waiting for a full production lease.
+            Assert.Equal("ship/started", await world.ScalarAsync("""
+                UPDATE portaqor.job_step SET finished_at = now() - interval '65 seconds'
+                 WHERE job_id = $1 AND name = 'ship/started' RETURNING name
+                """, job));
+        }
         await world.LostAsync(job);
         await world.WaitForAsync(job, state);
 
         Assert.Equal(1, world.Service.Requests.Count(request => request.Address == "/effect"));
         Assert.Contains("confirm 2", world.Points);
+        if (text == "once delayed") Assert.Equal(2, world.Points.Count(point => point == "confirm 2"));
         Assert.Equal(end, await world.ScalarAsync("SELECT COALESCE(error_code, result->>'text') FROM portaqor.job"));
     }
 

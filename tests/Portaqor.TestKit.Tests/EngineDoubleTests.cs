@@ -434,6 +434,29 @@ public sealed class EngineDoubleTests
     }
 
     [Fact]
+    public async Task A_slow_start_leaves_the_full_confirmation_period()
+    {
+        var probes = 0;
+        EngineDouble? clock = null;
+        await using var engine = Copying(async (context, cancel) =>
+        {
+            var id = await context.StartOnceAsync(
+                "ship", (_, _) =>
+                {
+                    clock!.Advance(TimeSpan.FromSeconds(65));
+                    throw new IOException("No answer.");
+                }, (_, _) => Task.FromResult(++probes < 2 ? null : "S-1"), TimeSpan.FromSeconds(5), cancel);
+            return new Copied(id);
+        });
+        clock = engine;
+        var job = engine.StartJob("copy");
+        Assert.Equal(JobState.Succeeded, await job.RunAsync(Cancel));
+        Assert.Equal("S-1", job.Result<Copied>()!.Name);
+        Assert.Equal(2, probes);
+        Assert.Contains("ship/confirming", job.Steps);
+    }
+
+    [Fact]
     public async Task Work_in_another_system_starts_once_and_is_asked_for()
     {
         var (starts, asks) = (0, 0);

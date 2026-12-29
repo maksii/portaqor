@@ -513,6 +513,9 @@ public sealed class PermanentJobException(string message, Exception? innerExcept
 
     internal byte[]? DetailsJson { get; private init; }
 
-    /// <summary>The code of the job when it is not <c>failed</c>.</summary>
-    internal string? Code { get; init; }
+    /// <summary>
+    /// The job's specific error code, or null for an ordinary failure. An unconfirmed <c>StartOnceAsync</c> step has
+    /// <c>outcome_unknown</c>, so a handler can identify uncertain work without parsing the message.
+    /// </summary>
+    public string? Code { get; internal init; }
 }
