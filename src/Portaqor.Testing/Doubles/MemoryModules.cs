@@ -22,7 +22,11 @@ internal sealed class MemoryModules(EngineDouble engine) : IJobsFactory, ILiveFa
 
     public IContacts CreateContacts(CallState call) => new MemoryContacts(engine, call);
 
-    public ILive CreateLive(CallState call) => new MemoryLive(engine, call) { Presence = new MemoryPresence(engine, call) };
+    public ILive CreateLive(CallState call) => new MemoryLive(engine, call)
+    {
+        Presence = new MemoryPresence(engine, call),
+        Conversations = new MemoryConversations(engine, call),
+    };
 
     public ISharedState CreateState(CallState call) => new MemoryState(engine, call);
 
