@@ -17,6 +17,10 @@ public abstract class Rule
 {
     private protected Rule() { }
 
+    // Rules are immutable. Reuse the same description in the journal and on each record key.
+    private string? _description;
+    internal string Description => _description ??= ToString()!;
+
     /// <summary>The portal's web roles and table permissions, in the permission model named for the site.</summary>
     public static Rule Baseline() => new BaselineRule();
 

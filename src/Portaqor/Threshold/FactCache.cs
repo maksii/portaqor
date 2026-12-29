@@ -19,13 +19,15 @@ internal readonly record struct Known<T>(T Value, long AsOf);
 /// </summary>
 /// <remarks>
 /// <c>capacity</c>: Sum of <c>weigh</c> over all facts. Beyond it those that nobody has asked for the longest time go.<br/>
-/// <c>load</c>: Reads several facts with one request. A key that is missing in the answer fails.
+/// <c>load</c>: Reads several facts with one request. A key that is missing in the answer fails.<br/>
+/// <c>index</c>: Optional secondary indexes. Called under the same lock on insertion (true) and removal (false).
 /// </remarks>
 internal sealed class FactCache<TKey, T>(
     TimeProvider time,
     long capacity,
     Func<T, int> weigh,
-    Func<IReadOnlyList<TKey>, DataversePurpose, CancellationToken, Task<IReadOnlyDictionary<TKey, Fact<T>>>> load) where TKey : notnull
+    Func<IReadOnlyList<TKey>, DataversePurpose, CancellationToken, Task<IReadOnlyDictionary<TKey, Fact<T>>>> load,
+    Action<TKey, bool>? index = null) where TKey : notnull
 {
     /// <summary>A fact is kept fresh as long as somebody asked for it within this time.</summary>
     public static readonly TimeSpan ActiveFor = TimeSpan.FromMinutes(1);
@@ -52,7 +54,7 @@ internal sealed class FactCache<TKey, T>(
             bool joined;
             lock (_lock)
             {
-                if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
+                var entry = EntryOf(key);
                 Remember(entry, maxAge);
                 if (IsFresh(entry, maxAge)) return new Known<T>(entry.Fact!.Value.Value, entry.AsOf);
                 joined = CanJoin(entry, maxAge);
@@ -90,7 +92,7 @@ internal sealed class FactCache<TKey, T>(
                 var missing = new List<TKey>();
                 foreach (var key in keys.Where(key => !found.ContainsKey(key)))
                 {
-                    if (!_entries.TryGetValue(key, out var entry)) _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
+                    var entry = EntryOf(key);
                     observed[key] = (entry, _sequence);
                     Remember(entry, maxAge);
                     if (IsFresh(entry, maxAge)) found.Add(key, entry.Fact!.Value.Value);
@@ -161,6 +163,16 @@ internal sealed class FactCache<TKey, T>(
         }
     }
 
+    /// <summary>A group in an index. Also covers entries still waiting for their first load.</summary>
+    public void ClearIndexed<TGroup>(Dictionary<TGroup, HashSet<TKey>> groups, TGroup group) where TGroup : notnull
+    {
+        lock (_lock)
+        {
+            if (!groups.TryGetValue(group, out var keys)) return;
+            foreach (var key in keys) _entries[key].Cleared = ++_sequence;
+        }
+    }
+
     public void ClearWhere(Func<TKey, bool> isMeant)
     {
         lock (_lock)
@@ -194,13 +206,27 @@ internal sealed class FactCache<TKey, T>(
         }
     }
 
+    private Entry EntryOf(TKey key)
+    {
+        if (_entries.TryGetValue(key, out var entry)) return entry;
+        _entries.Add(key, entry = new Entry { Cleared = ++_sequence });
+        index?.Invoke(key, true);
+        return entry;
+    }
+
+    private void RemoveEntry(TKey key)
+    {
+        _entries.Remove(key);
+        index?.Invoke(key, false);
+    }
+
     private void Forget(TKey key, Entry entry)
     {
         entry.Cleared = ++_sequence;
         _weight -= entry.Fact is { } fact ? weigh(fact.Value) : 0;
         entry.Fact = null;
         // A request that runs has to find out that its answer is not used.
-        if (entry.Loading is null) _entries.Remove(key);
+        if (entry.Loading is null) RemoveEntry(key);
     }
 
     private static PortaqorException ChangedAgain() => new(ErrorCode.Unavailable, "Facts from Dataverse changed again and again while they were read.");
@@ -313,7 +339,7 @@ internal sealed class FactCache<TKey, T>(
         {
             if (!_entries.TryGetValue(key, out var entry) || entry.Loading != loading) continue;
             entry.Loading = null;
-            if (entry.Fact is null) _entries.Remove(key);
+            if (entry.Fact is null) RemoveEntry(key);
         }
     }
 
@@ -332,7 +358,7 @@ internal sealed class FactCache<TKey, T>(
         {
             if (_weight <= capacity / 10 * 9) return;
             _weight -= entry.Fact is { } fact ? weigh(fact.Value) : 0;
-            _entries.Remove(key);
+            RemoveEntry(key);
         }
     }
 

@@ -189,17 +189,24 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
             return visible;
         }
 
-        var questions = new Dictionary<Guid, RuleQuestion>();
+        var questions = reasons is null ? null : new Dictionary<Guid, RuleQuestion>(ids.Count);
         PortaqorException? outage = null;
         var asksEach = data.Rule.AsksEachRow;
         RuleAnswer? shared = null;
-        var asked = new List<(Guid Id, RowPredicate Where)>();
+        var asked = new List<(Guid Id, RowPredicate Where)>(ids.Count);
         foreach (var id in ids)
         {
-            var question = new RuleQuestion { Caller = caller, Rule = data.Rule, Kind = TargetKind.Record, Table = table.Name, Privileges = data.Required, RecordId = id };
-            var answer = asksEach ? await rules.AskAsync(question, cancellationToken) : shared ??= await rules.AskAsync(question, cancellationToken);
-            outage ??= question.Evaluations.Outage;
-            questions[id] = question;
+            RuleAnswer answer;
+            if (shared is { } known && questions is null) answer = known;
+            else
+            {
+                var question = new RuleQuestion { Caller = caller, Rule = data.Rule, Kind = TargetKind.Record, Table = table.Name, Privileges = data.Required, RecordId = id };
+                answer = shared ?? await rules.AskAsync(question, cancellationToken);
+                if (!asksEach) shared = answer;
+                outage ??= question.Evaluations.Outage;
+                questions?.Add(id, question);
+            }
+
             if (answer.IsNothing) reasons?.TryAdd(id, answer.Reason!);
             if (answer.Where.Given(table.PrimaryKey, id) is var where and not NoRow) asked.Add((id, where));
         }
@@ -223,7 +230,7 @@ internal sealed class RowDecisions(RuleReader rules, RowAccessMaker accesses, Qu
         // The rows that are missing now may be missing only because an evaluator could not ask.
         if (outage is not null && visible.Count < ids.Count) throw new PortaqorException(ErrorCode.Unavailable, outage.Message, outage);
         if (reasons is null) return visible;
-        foreach (var id in ids.Where(id => !visible.Contains(id) && !reasons.ContainsKey(id))) reasons[id] = await RefusingPartAsync(questions[id], table, id, cancellationToken) ?? NoRowFits;
+        foreach (var id in ids.Where(id => !visible.Contains(id) && !reasons.ContainsKey(id))) reasons[id] = await RefusingPartAsync(questions![id], table, id, cancellationToken) ?? NoRowFits;
         return visible;
     }
 

@@ -70,13 +70,24 @@ internal static class PredicateExtensions
     }
 
     /// <summary>What is left to ask when the value of an ID column is known already.</summary>
-    public static RowPredicate Given(this RowPredicate predicate, string column, Guid id) => predicate switch
+    public static RowPredicate Given(this RowPredicate predicate, string column, Guid id)
     {
-        And and => AllOf(and.Items.Select(item => item.Given(column, id))),
-        Or or => AnyOf(or.Items.Select(item => item.Given(column, id))),
-        Compare compare when compare.Column == column => LocalCompare.Holds(compare, id) ? Everything : Nothing,
-        _ => predicate,
-    };
+        if (predicate is Compare compare && compare.Column == column)
+            return LocalCompare.Holds(compare, id) ? Everything : Nothing;
+        var items = predicate switch { And all => all.Items, Or any => any.Items, _ => null };
+        if (items is null) return predicate;
+
+        // A scope often uses one filter for hundreds of IDs. Preserve its cached key until a part actually changes.
+        RowPredicate[]? changed = null;
+        for (var i = 0; i < items.Count; i++)
+        {
+            var part = items[i].Given(column, id);
+            if (!ReferenceEquals(part, items[i])) (changed ??= [.. items])[i] = part;
+        }
+
+        if (changed is null) return predicate;
+        return predicate is And ? AllOf(changed) : AnyOf(changed);
+    }
 
     /// <summary>
     /// True when <paramref name="asked"/> certainly holds for every row that <paramref name="known"/> allows. It only compares texts, so it can
