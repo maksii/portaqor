@@ -30,7 +30,8 @@ recorded zero failed calls but dropped 17 of the 120,000 planned calls, missing 
 
 See [the 1.1.2 pull request](https://github.com/maksii/portaqor/pull/6) for the changes and current check results.
 These tests used one signed-in browser at a time. They measure two different parts of a request.
-Use the figures to plan a test of your own workload. They do not establish a capacity limit.
+Both tables use nearest-rank percentiles. For 30 calls ordered by duration, p50 is the 15th and
+p95 is the 29th. Use the figures to plan your own test. They do not establish a capacity limit.
 
 ### Reading an order list from Power Pages
 
@@ -39,7 +40,7 @@ The handler queried online Dataverse for orders through a custom membership tabl
 belonged to the contact's branch and one belonged to a different branch. The operation returned
 only the first order on all 60 calls.
 
-| Authorization | Calls | Median | p95 | Maximum |
+| Authorization | Calls | p50 | p95 | Maximum |
 | --- | ---: | ---: | ---: | ---: |
 | Standard | 30 | 343 ms | 381 ms | 409 ms |
 | Enhanced | 30 | 354 ms | 500 ms | 549 ms |
@@ -55,7 +56,7 @@ One Chromium tab followed a record and timed each operation from the call to its
 The .NET 11 host and PostgreSQL 18 ran locally with a simulated portal and Dataverse. The Azure
 test used a live Azure SignalR Service instance in Default mode through the [host relay](guides/signalr.md).
 
-| Live transport | First connection | Median change | p95 change | Maximum change |
+| Live transport | First connection | p50 change | p95 change | Maximum change |
 | --- | ---: | ---: | ---: | ---: |
 | HTTP stream (default) | 127 ms | 30.9 ms | 32.1 ms | 32.3 ms |
 | Self-hosted SignalR | 120 ms | 30.8 ms | 32.7 ms | 33.5 ms |
