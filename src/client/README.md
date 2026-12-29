@@ -567,7 +567,7 @@ Handle each notice in one place on the page. On reconnect a notice can arrive ag
 | `onChanged({ scope, key })` | The record has changed. Read it |
 | `onState({ name, scope, key })` | Shared state has changed, for example who is typing. Read it |
 | `onPresence({ scope, key })` | A contact came, left or [does something else](../../docs/guides/presence.md#show-who-does-what), in a scope that [announces this](../../docs/guides/presence.md#keep-the-count-current). Read who is there |
-| `onShownJobs({ scope, key, jobs })` | Jobs that the server [shows on the record](../../docs/guides/jobs.md#show-a-running-job-to-others) have started, gone on or ended, whoever started them. `jobs` is the complete list of `{ id, type, state, percent, startedBy }`. Also called after the start if there are any |
+| `onShownJobs({ scope, key, jobs })` | Jobs that the server [shows on the record](../../docs/guides/jobs.md#show-a-running-job-to-others) have started, gone on or ended, whoever started them. Replace the previous list with `jobs`, an array of `{ id, type, state, percent, startedBy }`. The server sends up to 50 unfinished jobs per type and scope key in each snapshot. Also called after the start if there are any |
 | `onMessage({ type, scope, key, data })` | The server has sent a message. Contact messages and site broadcasts omit `scope` and `key` |
 | `onJob(state)` | At the start and after every change of a job |
 | `onMode(mode, error)` | `live`, `polling` (every 5 seconds), `connecting` or `paused`. `connecting` means that updates are interrupted, and comes once per outage with its `error`, also if the first connection fails. When updates work again, `live` or `polling` follows |
