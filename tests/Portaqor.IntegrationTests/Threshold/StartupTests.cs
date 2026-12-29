@@ -139,10 +139,15 @@ public sealed partial class StartupTests
         // The number of requests does not depend on how busy the computer is. One for each table would be more than a hundred.
         Assert.InRange(world.Dataverse.Requests.All.Count, 1, 30);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(25), $"The check took {watch.Elapsed}.");
+        Assert.Contains(world.Dataverse.Requests.All, request => InBatch(request, "contact", "powerpagesite", "adx_website"));
+        Assert.Contains(world.Dataverse.Requests.All, request => InBatch(request, "adx_webrole", "adx_entitypermission", "adx_entitypermission_webrole"));
         Assert.Contains("operation move", Assert.Single(errors), StringComparison.Ordinal);
         Assert.Contains("'smp_caseid'", errors[0], StringComparison.Ordinal);
         Assert.Equal(Others, TablesAsked(world).Count(table => table.StartsWith("smp_other", StringComparison.Ordinal)));
     }
+
+    private static bool InBatch(DataverseRequest request, params string[] tables) =>
+        tables.All(table => request.Parts.Any(part => TablePattern().Match(part.DecodedAddress).Groups[1].Value == table));
 
     /// <summary>A gateway in front of Dataverse can refuse a large batch, and one table can fail alone. Neither may hide the others.</summary>
     [Fact]

@@ -59,33 +59,23 @@ internal sealed class Metadata(FakeDataverse d)
         var tables = root == "EntityDefinitions";
         IEnumerable<JsonObject> items = tables ? d.Tables.Values.Select(Table) : d.OneToManyList.Select(Relationship).Concat(d.ManyToManyList.Select(Relationship));
         var type = tables ? "EntityMetadata" : "RelationshipMetadataBase";
-        var name = tables ? "LogicalName" : "SchemaName";
-        var index = 1;
-        JsonObject? one = null;
+        var one = key is null ? null : Keyed(items, type, key);
         var cast = false;
-        for (; ; index++)
+        for (var index = 1; index < segments.Count; index++)
         {
-            if (key is not null)
-            {
-                var wanted = Guid.TryParse(key, out var id) ? ("MetadataId", id.ToString("D")) : key.Split('=', 2) is [var column, var literal] && column == name
-                    ? (name, ODataFilter.Text(literal)) : throw DataverseError.Syntax();
-                one = items.FirstOrDefault(i => (string?)i[wanted.Item1] == wanted.Item2)
-                    ?? throw new DataverseError(404, "0x80060888", $"{type} With Id = {key} does not exist.");
-                key = null;
-            }
-            if (index == segments.Count) break;
             var segment = segments[index];
             if (segment.StartsWith(Crm, StringComparison.Ordinal))
             {
                 cast = true;
-                items = one is not null ? [one] : items.Where(i => Is(i, segment[Crm.Length..])).ToList();
-                if (one is not null && !Is(one, segment[Crm.Length..])) throw DataverseError.NoSegment(segment);
+                items = Cast(items, one, segment);
                 continue;
             }
-            (var child, key) = Engine.Segment(segment);
+
+            var (child, childKey) = Engine.Segment(segment);
             if (one is null || !Collections.Contains(child)) throw DataverseError.NoSegment(segment);
-            items = ((JsonArray)one[child]!).OfType<JsonObject>().ToList();
-            (one, cast, name, type) = (null, false, child.EndsWith("Relationships", StringComparison.Ordinal) ? "SchemaName" : "LogicalName", child);
+            items = ((JsonArray)one[child]!).OfType<JsonObject>();
+            one = childKey is null ? null : Keyed(items, child, childKey);
+            cast = false;
         }
 
         if (one is not null)
@@ -96,6 +86,38 @@ internal sealed class Metadata(FakeDataverse d)
         }
         return new JsonObject { ["@odata.context"] = $"{d.Api}$metadata#{root}", ["value"] = Shape(items, request.Query, cast) };
     }
+
+    private static IEnumerable<JsonObject> Cast(IEnumerable<JsonObject> items, JsonObject? one, string segment)
+    {
+        var type = segment[Crm.Length..];
+        if (one is null) return items.Where(item => Is(item, type));
+        if (!Is(one, type)) throw DataverseError.NoSegment(segment);
+        return [one];
+    }
+
+    private JsonObject Keyed(IEnumerable<JsonObject> items, string type, string key)
+    {
+        var byId = Guid.TryParse(key, out var id);
+        var name = type == "RelationshipMetadataBase" || type.EndsWith("Relationships", StringComparison.Ordinal) ? "SchemaName" : "LogicalName";
+        var value = byId ? id.ToString("D") : KeyValue(key, name);
+        JsonObject? found;
+        if (type == "EntityMetadata")
+        {
+            // A startup can ask three times for each of hundreds of tables. Only build the document it asked for.
+            var table = byId ? d.Tables.Values.FirstOrDefault(candidate => candidate.MetadataId == id) : d.Tables.GetValueOrDefault(value);
+            found = table is null ? null : Table(table);
+        }
+        else
+        {
+            var property = byId ? "MetadataId" : name;
+            found = items.FirstOrDefault(item => (string?)item[property] == value);
+        }
+
+        return found ?? throw new DataverseError(404, "0x80060888", $"{type} With Id = {key} does not exist.");
+    }
+
+    private static string KeyValue(string key, string name) =>
+        key.Split('=', 2) is [var column, var literal] && column == name ? ODataFilter.Text(literal) : throw DataverseError.Syntax();
 
     private static bool Is(JsonObject item, string type) => ((string?)item["@odata.type"])?.EndsWith("." + type, StringComparison.Ordinal) == true;
 
