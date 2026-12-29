@@ -294,12 +294,21 @@ public sealed class JobDouble
         return registered.Input.Write(value);
     }
 
+    /// <summary>A commit that touches several jobs takes these locks in order of ID.</summary>
+    internal Lock RowLock => _lock;
+
+    internal void CheckRoom(int count)
+    {
+        if (HasEnded) throw new PortaqorException(ErrorCode.Conflict, $"Job {Id} has ended.");
+        if (_inputs.Count(stored => stored.UsedBy is null) + count > MostOpenInputs)
+            throw new PortaqorException(ErrorCode.Limited, $"Job {Id} has room for only {MostOpenInputs} unread answers.");
+    }
+
     internal void Add(string input, byte[] json, Originator from)
     {
         lock (_lock)
         {
-            if (HasEnded) throw new PortaqorException(ErrorCode.Conflict, $"Job {Id} has ended.");
-            if (_inputs.Count(stored => stored.UsedBy is null) >= MostOpenInputs) throw new PortaqorException(ErrorCode.Limited, $"Job {Id} has {MostOpenInputs} answers that nobody has read.");
+            CheckRoom(1);
             _inputs.Add(new StoredInput(input, json, from));
             if (_wait?.Input != input) return;
             _wait = null;
