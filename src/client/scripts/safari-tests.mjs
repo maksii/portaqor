@@ -80,6 +80,7 @@ async function until(read, expected, timeout = 15_000) {
 }
 
 const log = () => run(() => window.log);
+const followCase = () => run(topics => void globalThis.follow(topics), scope);
 
 before(async () => {
   if (!address) {
@@ -243,7 +244,7 @@ test('a file is uploaded, and a download arrives as a file with its name', async
 test('a stream delivers at once and continues after every kind of end', async () => {
   await open(clientPage());
   await run(shortReconnectDelays);
-  await run(topics => void window.follow(topics), scope);
+  await followCase();
   await until(log, ['live', 'ready']);
   let count = 0;
   for (const end of ['time', 'closed', 'dropped']) {
@@ -279,7 +280,7 @@ test('a proxy that holds the stream back: the page asks every 5 seconds', async 
     },
   });
   await open(clientPage());
-  await run(topics => void window.follow(topics), scope);
+  await followCase();
   await until(log, ['polling', 'ready'], 20_000);
   await until(async () => (await log()).includes(`changed ${ada}`), true);
 });
@@ -291,7 +292,7 @@ test('a hidden tab closes its stream after 30 seconds and continues when it is s
       document.dispatchEvent(new Event('visibilitychange'));
     }, state);
   await open(clientPage());
-  await run(topics => void window.follow(topics), scope);
+  await followCase();
   await until(log, ['live', 'ready']);
   await show('hidden');
   await until(() => fake.lastStream.closed, true, 45_000);
@@ -304,7 +305,7 @@ test('a hidden tab closes its stream after 30 seconds and continues when it is s
 test('a second tab with another user stops the first one', async () => {
   fake.operations['x'] = () => ({ json: 1 });
   await open(clientPage());
-  await run(topics => void window.follow(topics), scope);
+  await followCase();
   await until(log, ['live', 'ready']);
   const firstStream = fake.lastStream;
   const first = await command('GET', '/window');
