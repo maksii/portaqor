@@ -561,7 +561,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
             foreach (var (place, entry) in _state)
             {
                 if (place.Key != key.Value || entry.Visits is null || StateOf(place.Name).Scope != scope) continue;
-                departed ??= known.Values.Select(viewer => viewer.Ref).ToHashSet();
+                departed ??= [.. known.Values.Select(viewer => viewer.Ref)];
                 if (departed.Overlaps(entry.Visits)) _state.Remove(place);
             }
         }

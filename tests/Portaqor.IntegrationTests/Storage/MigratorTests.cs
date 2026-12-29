@@ -130,14 +130,14 @@ public sealed class MigratorTests(PostgresFixture postgres)
         await RunAsync(test, Migration.All);
         foreach (var job in new[] { existing, duringRollout })
         {
-            Assert.Equal(true, await test.ScalarAsync($"""
+            Assert.True(await test.ScalarAsync($"""
                 SELECT j.state = 'queued' AND NOT j.lock_checked AND s.value ->> 'number' = '17'
                        AND s.audience IS NULL AND s.viewers IS NULL AND r.result_until IS NULL
                        AND r.state = 'done' AND r.result ->> 'accepted' = 'true' AND r.content_hash = sha256('input')
                   FROM portaqor.job j JOIN portaqor.request_key r ON r.job_id = j.id
                   JOIN portaqor.shared_state s ON s.entry_key = j.id::text
                  WHERE j.id = '{job}' AND r.key_hash = sha256(uuid_send(j.id))
-                """));
+                """) is true);
         }
     }
 

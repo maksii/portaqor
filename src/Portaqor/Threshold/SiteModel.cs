@@ -85,7 +85,7 @@ internal sealed class SiteModel
 
     // Both inputs are immutable snapshots. A refresh of either one must resolve the roles again.
     // Evicting a contact releases its entry even if this site model stays warm.
-    private readonly ConditionalWeakTable<ContactFacts, ContactRoles> _contactRoles = new();
+    private readonly ConditionalWeakTable<ContactFacts, ContactRoles> _contactRoles = [];
     private readonly ContactRoles _signedIn;
     private static readonly ContactRoles Inactive = new([], []);
 
