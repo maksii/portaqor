@@ -1,6 +1,7 @@
 // Builds the client and the optional browser helpers as modules and classic scripts.
 import { execFileSync } from 'node:child_process';
-import { readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
@@ -102,6 +103,21 @@ for (const format of ['esm', 'iife']) {
   // The helpers receive the page's client. They must never ship another copy, even in a worker.
   for (const file of helpers.files) check(!core.files.includes(file), `The browser helpers and client both include ${file}.`);
 }
+
+// A portal does not have the source maps, so the files for it end without the reference. Everything else is the same, and the CDN has these bytes too.
+await mkdir(`${root}dist/web`);
+const hashes = {};
+for (const name of ['.classic.js', '.browser.classic.js', '.js', '.browser.js'].map(suffix => base + suffix)) {
+  const text = await readFile(`${root}dist/${name}`, 'utf8');
+  const reference = `//# sourceMappingURL=${name}.map\n`;
+  check(text.endsWith(reference), `Unexpected source map in ${name}.`);
+  const content = text.slice(0, -reference.length);
+  await writeFile(`${root}dist/web/${name}`, content);
+  hashes[name] = 'sha384-' + createHash('sha384').update(content).digest('base64');
+}
+await writeFile(`${root}dist/web/integrity.json`, JSON.stringify({ version, files: hashes }, null, 2) + '\n');
+await copyFile(`${root}scripts/web-file.mjs`, `${root}dist/web-file.js`);
+await chmod(`${root}dist/web-file.js`, 0o755);
 
 // The fake for the tests of a page runs in Node only, so it is neither minified nor a file of the portal.
 await build({

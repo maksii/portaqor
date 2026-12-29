@@ -13,9 +13,9 @@ For a bundled app, run `npm install portaqor` and import `createClient` from `po
 For a plain page, choose [self-hosted files or jsDelivr](../../docs/guides/browser-integration.md#cdn-or-self-hosting).
 The following steps use self-hosted files.
 
-1. Use the module in `package/dist/` from the [release archive](https://github.com/maksii/portaqor/releases).
+1. Use the module in `package/dist/web/` from the [release archive](https://github.com/maksii/portaqor/releases).
    Use its actual filename in the examples below. For this checkout, `npm ci && npm run build` produces
-   `dist/portaqor-client-1.1.2.js`.
+   `dist/web/portaqor-client-1.1.2.js`. Upload it unchanged.
 2. Add it to the site as a [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files). Dataverse blocks
    `.js` attachments by default:
    [allow them](https://learn.microsoft.com/en-us/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
@@ -30,8 +30,27 @@ The following steps use self-hosted files.
 | `portaqor-client-1.1.2.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
 | `portaqor-client-1.1.2.browser.js` | Optional module for [browser notifications](#browser-notifications) |
 | `portaqor-client-1.1.2.browser.classic.js` | Optional classic script with the same functions on `PortaqorBrowser` |
+| `web/` | The four scripts above for a portal, without the reference to a source map, and `integrity.json` with their hashes |
 | `types/` | TypeScript declarations |
 | `testing/` | [A fake Portaqor](#test-a-page) for the tests of your page, in Node only |
+
+The files of `web/` have the same bytes and hashes as the [CDN files](../../cdn/README.md) of this version. The files beside `web/` are for a bundler or a
+server that also has the `.map` files.
+
+### Keep the web file in source control
+
+If you download the site with [`pac pages download`](https://learn.microsoft.com/power-platform/alm/power-pages/source-control-developer-tools), the
+package writes the file and its record into that folder:
+
+```bash
+npm install --save-dev portaqor
+npx portaqor-web-file --site ./site client.classic browser.classic
+```
+
+- Without names it writes `client`, the module. The others are `client.classic`, `browser` and `browser.classic`.
+- The new `web-files/<file>.webfile.yml` has the same fields, parent page and publishing state as a web file that the site has already:
+  `bootstrap.min.css` or `theme.css`, or the one that you name with `--like`.
+- A second run writes only the script and leaves its record as it is. Review the change, commit it and upload the site with `pac pages upload`.
 
 Load the classic script once. It leaves an existing `Portaqor` binding alone, including one created by
 another version or a named page element. If that name is taken, use the module and import

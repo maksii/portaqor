@@ -43,7 +43,7 @@ Use the four files in [`cdn/`](../../cdn/README.md) from the **same revision**. 
 | Native modules | Import from `client.js` | Import from `browser.js` |
 | Typed app with a bundler | Import from `portaqor` | Import from `portaqor/browser` |
 
-**Self-hosting.** Copy the selected files to your own origin. Give each revision a new directory or
+**Self-hosting.** Copy the selected files to your own origin. The npm package has the same four files with versioned names and their hashes in `dist/web`. Give each revision a new directory or
 file name so cached pages keep working during upgrades. The client makes no requests to a CDN.
 For an offline deployment, host all the page scripts locally.
 
@@ -64,8 +64,8 @@ requires integrity checks on every script, prefer the classic tags or bundle the
 Allow the chosen script source in the page's content security policy. The API still needs its own
 `connect-src` entry. Choose self-hosting when the page cannot reach external scripts.
 
-The [hashes](../../cdn/integrity.json) refer to the CDN files, which omit the package's source map
-comments. Keep the scripts, URLs and hashes together when changing versions. No npm registry
+The [hashes](../../cdn/integrity.json) belong to the CDN files and to the same files in `dist/web` of the package. The files in `dist` itself end
+with a source map comment and have other hashes. Keep the scripts, URLs and hashes together when changing versions. No npm registry
 publication is required for these URLs.
 
 ## Plain Power Pages

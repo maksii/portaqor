@@ -91,6 +91,8 @@
   [`createClient<Contract>()`](src/client/README.md#check-names-and-data-with-typescript). The data of the message `job.ended` has the type `JobEnded`.
 - Test a page without a host, a database or a container: [`portaqor/testing`](src/client/README.md#test-a-page) is the fake portal and Portaqor of the
   client's own tests, for Node and for the routes of a browser test.
+- Upload the browser client to a portal unchanged: the package has [files without a source map reference](src/client/README.md#add-it-to-a-portal) in
+  `dist/web`, with their hashes, and `npx portaqor-web-file` writes one with its record into the source of a site.
 
 ### Fixed
 
