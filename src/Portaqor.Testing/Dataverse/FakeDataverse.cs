@@ -245,7 +245,8 @@ public sealed partial class FakeDataverse : IAsyncDisposable
         }
     }
 
-    /// <summary>Adds a contact who can sign in to the portals, and returns the ID.</summary>
+    /// <summary>Adds a contact who can sign in to the portals, with one mapped user for each site using enhanced authorization.
+    /// To make a contact without mappings, use <see cref="Add(string, object)"/> on the contact table.</summary>
     /// <param name="name">Full name. What comes after the last space is the last name.</param>
     /// <param name="role">Name of a web role that the contact gets on every site that has it.</param>
     /// <param name="values">More columns of the row, as in <see cref="Add(string, object)"/>.</param>
@@ -254,16 +255,17 @@ public sealed partial class FakeDataverse : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         lock (Store.Gate)
         {
-            var roles = _sites.Select(site => (Site: site, Roles: site.Roles())).ToList();
-            var holders = role is null ? [] : roles.Where(entry => entry.Roles.ContainsKey(role)).ToList();
+            var holders = role is null ? [] : _sites.Select(site => (Site: site, Id: site.RoleId(role))).Where(entry => entry.Id is not null).ToList();
             if (role is not null && holders.Count == 0)
-                throw new ArgumentException($"No site has the web role '{role}'. There are: {string.Join(", ", roles.SelectMany(entry => entry.Roles.Keys).Distinct())}.", nameof(role));
+                throw new ArgumentException($"No site has the web role '{role}'. There are: {string.Join(", ", _sites.SelectMany(site => site.Roles().Keys).Distinct())}.", nameof(role));
             var last = name.LastIndexOf(' ');
             var row = new Dictionary<string, object?> { ["fullname"] = name, ["lastname"] = name[(last + 1)..] };
             if (last > 0) row["firstname"] = name[..last];
             foreach (var property in values?.GetType().GetProperties() ?? []) row[property.Name] = property.GetValue(values);
             var id = Add("contact", row);
-            foreach (var (site, known) in holders) site.Assign(id, known[role!]);
+            foreach (var (site, known) in holders) site.Assign(id, known!.Value);
+            foreach (var site in _sites)
+                if (site.Model == DataModel.Enhanced && Store.Find("powerpagesite", site.WebsiteId)?["enhancedauthorization"] is 3) site.MapUser(id);
             return id;
         }
     }

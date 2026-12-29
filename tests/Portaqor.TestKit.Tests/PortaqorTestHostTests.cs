@@ -62,6 +62,77 @@ public sealed class PortaqorTestHostTests
     }
 
     [Fact]
+    public async Task Enhanced_storage_uses_standard_permissions_by_default() =>
+        await CheckTablePermissionsAsync(new PortaqorTestOptions { DataModel = DataModel.Enhanced });
+
+    [Fact]
+    public async Task Enhanced_authorization_enables_baseline_and_creation_without_extra_settings() =>
+        await CheckTablePermissionsAsync(new PortaqorTestOptions { EnhancedAuthorization = true });
+
+    [Fact]
+    public async Task Enhanced_authorization_can_act_as_the_mapped_user() =>
+        await CheckTablePermissionsAsync(new PortaqorTestOptions
+        {
+            DataModel = DataModel.Enhanced, EnhancedAuthorization = true,
+            Settings = new Dictionary<string, string?> { ["Portaqor:Sites:customers:ActAs"] = "PortalUser" },
+        });
+
+    [Fact]
+    public async Task An_explicit_standard_site_cannot_enable_enhanced_authorization()
+    {
+        var options = new PortaqorTestOptions { DataModel = DataModel.Standard, EnhancedAuthorization = true };
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PortaqorTestHost.StartAsync(_ => { }, options, Cancel));
+        Assert.Contains("DataModel.Enhanced", error.Message, StringComparison.Ordinal);
+    }
+
+    private static async Task CheckTablePermissionsAsync(PortaqorTestOptions options)
+    {
+        await using var env = await PortaqorTestHost.StartAsync(p =>
+        {
+            p.Operation<CopyOrder, None>("read").OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+                .Allow(Rule.Baseline()).Reads("smp_name").ReadOnly().Handle(async (context, _, token) =>
+                {
+                    await context.Record.ReadAsync<OrderName>(token);
+                    return None.Value;
+                });
+            p.Operation<CopyOrder, None>("preview").OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+                .Allow(Rule.All(Rule.Baseline(), Rule.MayCreate("smp_task"))).ReadOnly().Handle((_, _, _) => Task.FromResult(None.Value));
+        }, options with
+        {
+            Prepare = (dataverse, site) =>
+            {
+                dataverse.Table("smp_Order", _ => { }, name: "smp_Name");
+                dataverse.Table("smp_Task", _ => { }, name: "smp_Name");
+                var editor = site.Role("Editor");
+                var creator = site.Role("Creator");
+                site.Permission("Read orders", "smp_order", Scope.Global, Rights.Read, [site.Role("Reader"), editor, creator]);
+                site.Permission("Create tasks", "smp_task", Scope.Global, Rights.Create, [editor, creator]);
+                site.Permission("Read tasks", "smp_task", Scope.Global, Rights.Read, [editor]);
+            },
+        }, Cancel);
+        var input = new CopyOrder(env.Dataverse.Add("smp_order", new { smp_name = "O-1" }));
+        var editor = env.PageClient(env.Dataverse.Contact("Ada", "Editor"));
+        var reader = env.PageClient(env.Dataverse.Contact("Bob", "Reader"));
+        var stranger = env.PageClient(env.Dataverse.Contact("Eve"));
+        var creator = env.PageClient(env.Dataverse.Contact("Zoe", "Creator"));
+        Assert.Equal(DataModel.Enhanced, env.Site.Model);
+        Assert.Equal(options.EnhancedAuthorization ? 4 : 0, env.Dataverse.Rows("powerpagesusermapping").Count);
+        await reader.CallAsync<None>("read", input, Cancel);
+        await editor.CallAsync<None>("preview", input, Cancel);
+        var noRead = await Assert.ThrowsAsync<PageException>(() => stranger.CallAsync<None>("read", input, Cancel));
+        var noCreate = await Assert.ThrowsAsync<PageException>(() => reader.CallAsync<None>("preview", input, Cancel));
+        Assert.Equal(HttpStatusCode.Forbidden, noRead.Status);
+        Assert.Equal(HttpStatusCode.Forbidden, noCreate.Status);
+        // Enhanced authorization also requires Read on the new row.
+        if (options.EnhancedAuthorization)
+            Assert.Equal(HttpStatusCode.Forbidden, (await Assert.ThrowsAsync<PageException>(() => creator.CallAsync<None>("preview", input, Cancel))).Status);
+        else await creator.CallAsync<None>("preview", input, Cancel);
+        if (options.Settings.Count != 0)
+            Assert.Contains(env.Dataverse.Requests.For("smp_order"), request =>
+                env.Dataverse.Rows("powerpagesusermapping").Any(mapping => mapping.LookupId("systemuser") == request.ActingUser));
+    }
+
+    [Fact]
     public async Task A_job_that_ends_differently_says_how()
     {
         await using var env = await PortaqorTestHost.StartAsync(p => p.Add<OrderModule>(), Orders, Cancel);

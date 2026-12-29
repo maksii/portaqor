@@ -371,6 +371,22 @@ public sealed class FakeDataverseTests : IAsyncLifetime
     // ------------------------------------------------------------------------------------------------ log and faults
 
     [Fact]
+    public void The_contact_helper_maps_only_sites_with_enhanced_authorization()
+    {
+        _d.Site("standard", DataModel.Standard);
+        _d.Site("enhanced", DataModel.Enhanced);
+        var first = _d.Site("one", DataModel.Enhanced, enhancedAuthorization: 3);
+        var second = _d.Site("two", DataModel.Enhanced, enhancedAuthorization: 3);
+        var person = _d.Contact("Ada");
+        var mappings = _d.Rows("powerpagesusermapping");
+        Assert.Equal([first.WebsiteId, second.WebsiteId], mappings.Select(mapping => mapping.LookupId("siteid")));
+        Assert.All(mappings, mapping => Assert.Equal(person, mapping.LookupId("contact")));
+        Assert.Equal(2, mappings.Select(mapping => mapping.LookupId("systemuser")).Distinct().Count());
+        _d.Add("contact", new { lastname = "Unmapped" });
+        Assert.Equal(2, _d.Rows("powerpagesusermapping").Count);
+    }
+
+    [Fact]
     public async Task Keeping_only_selected_requests_does_not_change_their_execution_or_total()
     {
         using var client = _d.Client();
