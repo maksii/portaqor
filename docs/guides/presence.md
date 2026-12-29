@@ -131,6 +131,7 @@ form.addEventListener('focusin', event => visitors.setPresence({ part: event.tar
   seconds with `.LeaveAfter(TimeSpan.FromSeconds(10))`. Set `.LeaveAfter(TimeSpan.Zero)` for immediate departure on a normal close.
   A reload can then end shared data and start a new visit. Planned stream renewals and host restarts keep their reconnect windows.
   The setting also applies to announcing scopes (default 1.2 seconds), conversations and state tied to presence (both default 5 seconds).
+  A [conversation scope](#return-after-navigation) can wait longer for a return.
 - Details are for people. Never decide access or a save by them, and leave out what the readers of the scope must not know.
 
 ## Find active pages and viewers
@@ -221,9 +222,10 @@ Use the client's hidden-tab settings to stop following while hidden. Never autho
   Overlapping polls and streams still count once. Older clients that poll without the signal are omitted.
   Each instance tracks polling for up to `Live.StreamsPerInstance` site and contact pairs, with
   up to `Live.TopicsPerContact` keys each. Extra keys can still receive events while absent from counts.
-- A lease ends no later than token expiry or 30 seconds from its authorization check. If the scope announces changes,
+- An open stream renews its lease up to token expiry or 30 seconds from its authorization check. If the scope announces changes,
   it lasts up to 2.5 seconds longer, so a slow check is not taken for a departure. With details or state tied to presence it does not. If a host
-  crashes, reads ignore expired rows immediately. Database failover can temporarily clear presence.
+  crashes, reads ignore expired rows immediately. A separate [wait after closing](#return-after-navigation) can keep
+  a conversation participant listed for longer. Database failover can temporarily clear presence.
   [Personal data](personal-data.md) describes retention, export and erasure.
 
 A subscription shows interest in a page. It cannot prove that a person is looking at it.
@@ -364,6 +366,29 @@ The returned dictionary maps sending visits to contacts for the life of that roo
 entry falls out of the retained list. Keep the mapping on the server. Both actions are disabled by
 default and require access to the scope.
 
+### Return after navigation
+
+The default five-second wait covers a quick reload. If people often leave for three minutes to check another record,
+allow them five minutes to return to this conversation scope.
+
+```csharp
+p.Scope("desk-chat").OnRecord("smp_order").Allow(Rule.Baseline())
+    .Conversations<DeskMessage>(keep: 20, idle: TimeSpan.FromMinutes(15))
+    .LeaveAfter(TimeSpan.FromMinutes(5));
+
+public sealed record DeskMessage(string Text);
+```
+
+- Only conversation scopes allow more than 30 seconds, up to five minutes. Each instance waits after its last
+  stream for this contact and key disconnects. It does not extend an open stream, a polling lease, a server restart window or a permission grant.
+  A return needs a fresh access check on the same site, scope and key, even on a different instance.
+- During the wait, a contact still counts as present with the same reference. A private send can reach their conversation
+  during this time. Presence-based cleanup of conversations and state also waits. Keep the default or choose zero
+  if that tradeoff is unsuitable. The wait can outlast the previous token. Page details expire within 30 seconds
+  of disconnection.
+- A wait never extends a conversation's idle limit. Choose an idle limit longer than the expected time between sends.
+  An explicit end or erasure still applies. After the last lease expires, a new visit has a new reference.
+
 ### Follow the conversation on a page
 
 ```js
@@ -400,7 +425,7 @@ await chat.send({ text: 'Can we review the delivery date?' });
 - Conversations end below the configured participation minimum or when the chosen idle time passes.
   Neither reads nor read marks extend the idle time. Even with the stream open, a hidden or idle page
   skips automatic conversation reads. The default leave delay is five seconds. A crashed instance
-  leaves leases for at most 30 seconds.
+  leaves open-stream leases for at most 30 seconds. An already closed stream can have a longer return window.
   A database crash or failover loses the conversations. Exclude unlogged tables from
   [dumps](backup-and-restore.md).
 

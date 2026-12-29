@@ -483,6 +483,67 @@ public sealed class FactCacheTests
     }
 
     [Fact]
+    public async Task Two_uncached_contact_requests_finishing_in_reverse_order_each_need_one_query()
+    {
+        var cache = Cache();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _source = async (keys, token) =>
+        {
+            if (started.TrySetResult()) await release.Task.WaitAsync(token);
+            return keys.ToDictionary(key => key, _ => new Fact<int>(1, Keep: false));
+        };
+
+        var first = ReadAsync();
+        await started.Task.WaitAsync(Token);
+        Assert.Equal(1, (await ReadAsync())["a"]);
+        release.SetResult();
+        Assert.Equal(1, (await first)["a"]);
+        Assert.Equal(2, _loads.Count);
+        Assert.Empty(cache.Active());
+
+        Task<Dictionary<string, int>> ReadAsync() => cache.GetManyAsync(["a"], 1, TimeSpan.Zero, DataversePurpose.Pages, Token);
+    }
+
+    [Fact]
+    public async Task An_evicted_contact_erased_while_another_is_loading_does_not_return_in_the_batch()
+    {
+        var cache = Cache(capacity: 1);
+        await GetAsync(cache, key: "a");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _source = async (keys, token) =>
+        {
+            var facts = Truth(keys);
+            if (started.TrySetResult()) await release.Task.WaitAsync(token);
+            return facts;
+        };
+
+        var reading = ManyAsync(cache, 10, "a", "b");
+        await started.Task.WaitAsync(Token);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await GetAsync(cache, key: "c");
+        Assert.DoesNotContain(cache.Active(), item => item.Key == "a");
+        _truth = 2;
+        cache.Forget("a");
+        release.SetResult();
+        Assert.Equal([2, 1], (await reading).OrderBy(fact => fact.Key).Select(fact => fact.Value));
+        Assert.Equal(4, _loads.Count);
+    }
+
+    [Fact]
+    public async Task A_one_card_budget_keeps_the_newest_contact_after_eviction()
+    {
+        var cache = Cache(capacity: 1);
+        await GetAsync(cache, key: "a");
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await GetAsync(cache, key: "b");
+        await GetAsync(cache, key: "b");
+        Assert.Equal(2, _loads.Count);
+        Assert.Equal("b", Assert.Single(cache.Active()).Key);
+    }
+
+    [Fact]
     public async Task Forgotten_facts_leave_room_for_others()
     {
         var cache = Cache(capacity: 10);

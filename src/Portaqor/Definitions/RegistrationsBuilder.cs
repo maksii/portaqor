@@ -754,7 +754,8 @@ internal sealed partial class RegistrationsBuilder
         if (draft.LeaveAfter is { } leave)
         {
             if (!announces && !continuity) _problems.Add($"{label}: LeaveAfter needs TrackPresence(announceChanges: true), Details, Conversations or state tied to presence. Without them a closed page is gone at once.");
-            if (!ValidPoll(leave, 30)) _problems.Add($"{label}: LeaveAfter takes zero or 1 to 30 seconds.");
+            var limit = conversation is null ? 30 : 300;
+            if (!ValidPoll(leave, limit)) _problems.Add($"{label}: LeaveAfter takes zero or 1 to {limit} seconds.");
         }
 
         if (draft.Rule is null) return null;

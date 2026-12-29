@@ -1454,7 +1454,7 @@ public sealed record Editing(Guid? Contact);
 | `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Announces changes by default |
 | `Details<T>(announceChanges, maxBytes)` | Silence detail changes or lower their limit to 1–1,024 bytes. Join and leave announcements can stay on independently |
 | `PollPresenceFor(foreground, hidden)` | [Limit poll leases](guides/presence.md#when-counts-change) to 1–15 and 1–90 seconds respectively. Zero disables renewal by that kind of poll |
-| `LeaveAfter(time)` | How long a contact still counts after the last page was closed, zero or 1 to 30 seconds. Default 1.2 seconds when announcing changes, 5 with `Details`, `Conversations` or `EndsWithPresence` |
+| `LeaveAfter(time)` | How long a contact still counts after the last stream closed. Zero or 1 to 30 seconds, up to 5 minutes with [conversations](guides/presence.md#return-after-navigation). Default 1.2 seconds when announcing changes, 5 with `Details`, `Conversations` or `EndsWithPresence` |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
 | `Broadcast<T>(name, includeVisitors: false)` | Broadcast to signed-in contacts only |
 | `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |

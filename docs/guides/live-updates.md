@@ -257,7 +257,8 @@ public sealed record ReviewNote(string Text);
 - With `EndsWithPresence`, the author and every addressed contact must be present. The entry ends when
   any of them leaves the key on this site, or when the lifetime runs out. With no explicit lifetime the limit
   is one day. A reload has five seconds by default, configurable with `LeaveAfter`. A lost host stops counting
-  within 30 seconds. Other tabs keep the visit alive. The handler still decides who may share what.
+  open streams within 30 seconds. If the host already recorded a [longer return window](presence.md#return-after-navigation)
+  for a closed conversation tab, that wait can last up to five minutes. Other tabs keep the visit alive. The handler still decides who may share what.
 - Without `EndsWithPresence`, an audience can include both contacts and web roles. Both options require
   a scope without `SharedWith`. `GetAsync` returns unaddressed entries and those matching the caller.
   System and schedule calls can read all. Only matching subscribers receive change hints, including on replay.
