@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Pace } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
 import { ada, bram, problem } from '../../testing/index.ts';
 import { connect, fake, input, navigation, page, setup, show, until, wait } from './page.ts';
@@ -16,6 +17,7 @@ for (const seconds of [1, 120]) {
     let elapsed = 0;
     t.mock.method(Date, 'now', () => clock() + elapsed);
     const calls: number[] = [];
+    const deferred = t.mock.method(Pace.prototype, 'defer');
     const client = connect();
     fake.jobs.set(bram, { id: bram, state: 'running', version: 1 });
     fake.onRead = call => {
@@ -28,8 +30,9 @@ for (const seconds of [1, 120]) {
     client.follow({ jobs: [ada, bram] }, {
       onJob: job => { if (job.state === 'succeeded') completed.push(job.id); },
     });
-    await until(() => calls.length === 1);
-    await wait(50);
+    // The request can reach the server well before a slow reply reaches the client.
+    await until(() => deferred.mock.calls.some(({ arguments: [line, delay] }) => line === 'job ' + ada && delay === seconds));
+    assert.equal(calls.length, 1);
     navigation('pagehide');
     await until(() => fake.lastStream.closed);
     fake.jobs.set(bram, { id: bram, state: 'succeeded', version: 2 });
@@ -230,8 +233,10 @@ test('one poll on restore with replayed changes requests one current snapshot', 
   show('hidden');
   await until(() => modes.at(-1) === 'paused');
   show('visible');
-  await until(() => polls === 2);
+  await until(() => modes.at(-1) === 'polling' && reads === 2);
+  // The replayed changes belong to that same response and must not schedule an extra read.
   await wait(35);
+  assert.equal(polls, 2);
   assert.equal(modes.at(-1), 'polling');
   assert.equal(reads, 2);
 });
