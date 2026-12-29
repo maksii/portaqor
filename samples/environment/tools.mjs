@@ -427,5 +427,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (commands.has(name)) {
     const result = await commands.get(name)[1](...values);
     if (result !== undefined) console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
-  } else console.log(`Commands (SAMPLE_PORTS or SAMPLE_ENVIRONMENT selects the environment, default 81):\n${[...commands].map(([key, [usage]]) => `  ${key} ${usage}`).join('\n')}`);
+  } else {
+    const help = [...commands].map(([key, [usage]]) => `  ${key} ${usage}`).join('\n');
+    console.log(`Commands (SAMPLE_PORTS or SAMPLE_ENVIRONMENT selects the environment, default 81):\n${help}`);
+  }
 }
