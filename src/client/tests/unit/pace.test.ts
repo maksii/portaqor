@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { jitter, Pace, pause } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
-import { shortReconnectDelays } from '../reconnect.ts';
+import { shortReconnectDelays } from '../browser-fixtures.ts';
 
 test('the browser fixture controls even a third reconnect without changing nonce bytes', t => {
   // The third drop can otherwise take longer than the 15 second WebDriver wait.

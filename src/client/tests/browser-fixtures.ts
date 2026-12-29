@@ -9,3 +9,12 @@ export function shortReconnectDelays(): void {
     return random(words);
   };
 }
+
+/** Leave the test page and shut down both local servers. */
+export async function leavePage(navigate: () => Promise<unknown>, portal: { stop(): Promise<void> }): Promise<void> {
+  try {
+    await navigate();
+  } finally {
+    await portal.stop();
+  }
+}

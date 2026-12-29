@@ -9,7 +9,7 @@ import net from 'node:net';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ada, bram, fakePortaqor, problem } from '../testing/index.ts';
-import { shortReconnectDelays } from '../tests/reconnect.ts';
+import { leavePage, shortReconnectDelays } from '../tests/browser-fixtures.ts';
 
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const files = await Promise.all(
@@ -30,13 +30,22 @@ let driver;
 let session;
 let address = process.env.WEBDRIVER_URL;
 
+// Do not reuse an idle WebDriver socket across a long-running browser command.
+const headers = { Connection: 'close' };
+
 async function wire(method, path, body) {
-  const response = await fetch(address + path, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(90_000) });
-  const { value } = await response.json();
-  if (!response.ok) {
-    throw new Error(`${method} ${path}: ${value?.error} ${value?.message}`);
+  const signal = AbortSignal.timeout(90_000);
+  try {
+    const response = await fetch(address + path, { method, headers, body: body && JSON.stringify(body), signal });
+    const { value } = await response.json();
+    if (!response.ok) {
+      throw new Error(`${method} ${path}: ${value?.error} ${value?.message}`);
+    }
+    return value;
+  } finally {
+    // A stalled local driver cannot navigate away or close its own session.
+    if (signal.aborted && driver) driver.kill();
   }
-  return value;
 }
 
 const command = (method, path, body) => wire(method, `/session/${session}${path}`, body);
@@ -82,7 +91,7 @@ before(async () => {
     });
     driver = spawn('/usr/bin/safaridriver', ['-p', String(port)], { stdio: 'inherit' });
     address = `http://127.0.0.1:${port}`;
-    for (let end = Date.now() + 20_000; !(await fetch(`${address}/status`).catch(() => null)); await sleep(200)) {
+    for (let end = Date.now() + 20_000; !(await fetch(`${address}/status`, { headers }).catch(() => null)); await sleep(200)) {
       assert.ok(Date.now() < end && driver.exitCode === null, 'safaridriver does not answer.');
     }
   }
@@ -97,7 +106,7 @@ before(async () => {
 
 after(async () => {
   try {
-    if (session) {
+    if (session && !driver?.killed) {
       await command('DELETE', '');
     }
   } finally {
@@ -110,6 +119,7 @@ after(async () => {
 let fake;
 
 beforeEach(async () => {
+  assert.ok(!driver?.killed, 'Safari WebDriver stopped responding');
   fake = await fakePortaqor();
   for (const [path, text] of files) {
     fake.pages[path] = { headers: { 'Content-Type': 'text/javascript' }, text };
@@ -118,8 +128,10 @@ beforeEach(async () => {
 
 afterEach(async () => {
   // Leaving the page closes its streams.
-  await command('POST', '/url', { url: 'about:blank' });
-  await fake.stop();
+  if (!fake) return;
+  const portal = fake;
+  fake = undefined;
+  await leavePage(() => driver?.killed ? Promise.resolve() : command('POST', '/url', { url: 'about:blank' }), portal);
 });
 
 /** Serves the HTML as a page of the portal and opens it. The page notes script errors and violations of the policy in `problems`. */

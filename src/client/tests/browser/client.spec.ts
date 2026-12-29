@@ -1,6 +1,6 @@
 import type { Client, JobState } from '../../src/index.ts';
 import { ada, bram, problem } from '../../testing/index.ts';
-import { shortReconnectDelays } from '../reconnect.ts';
+import { shortReconnectDelays } from '../browser-fixtures.ts';
 import { clientPage, expect, readLog, test, version } from './portal.ts';
 
 declare const portaqor: Client;
