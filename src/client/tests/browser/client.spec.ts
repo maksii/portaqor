@@ -1,5 +1,5 @@
 import type { Client, JobState } from '../../src/index.ts';
-import { ada, bram, problem } from '../fake-server.ts';
+import { ada, bram, problem } from '../../testing/index.ts';
 import { clientPage, expect, readLog, test, version } from './portal.ts';
 
 declare const portaqor: Client;
@@ -87,6 +87,51 @@ test('files travel in both directions and are saved, never shown', async ({ page
   await page.evaluate(async () => Portaqor.saveFile(await portaqor.download('case.files.download', {})));
   expect((await saved).suggestedFilename()).toBe('über_1.html');
   expect(await page.title()).toBe('Portal');
+  expect(portal.problems).toEqual([]);
+});
+
+test('a large file tells how much has left, and the sign of an upload goes off after success, failure and abort', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.operations['upload'] = call => call.json.fail ? problem(413, 'too_large', {}, { 'Retry-After': '7' })
+    : call.json.wait ? { hang: true } : call.json.empty ? { status: 204 } : { json: { parts: call.parts, size: call.body.length } };
+  await portal.open(clientPage());
+  const size = 24 * 1024 * 1024;
+  fake.uploadDelay = 2;
+  const results = await page.evaluate(async size => {
+    const file = new File(['x'.repeat(size)], 'big.txt');
+    const upload = async (input: object, signal?: AbortSignal) => {
+      const values: number[] = [];
+      let total = 0;
+      const call = portaqor.run<{ size: number; parts: string[] }>('upload', input, {
+        file, signal, onUploadProgress: (sent, all) => { values.push(sent); total = all; },
+      });
+      const during = portaqor.uploading;
+      const outcome = await call.then(value => value, error => ({ code: error.code, name: error.name, retryAfter: error.retryAfter }));
+      return { values, total, during, after: portaqor.uploading, outcome };
+    };
+    const controller = new AbortController();
+    const done = await upload({});
+    const empty = await upload({ empty: true });
+    const failed = await upload({ fail: true });
+    const waiting = upload({ wait: true }, controller.signal);
+    setTimeout(() => controller.abort(), 1000);
+    return { done, empty, failed, aborted: await waiting };
+  }, size);
+  const { done, empty, failed, aborted } = results;
+  for (const { during, after } of [done, empty, failed, aborted]) expect([during, after]).toEqual([true, false]);
+  expect(done.total).toBe(size);
+  expect(new Set(done.values).size).toBeGreaterThan(3);
+  expect(done.values).toEqual([...done.values].sort((a, b) => a - b));
+  expect(done.values.at(-1)).toBe(size);
+  expect(done.outcome).toMatchObject({ parts: ['input', 'file'] });
+  expect((done.outcome as { size: number }).size).toBeGreaterThan(size);
+  expect(empty.outcome).toBeUndefined();
+  expect(failed.outcome).toMatchObject({ code: 'too_large', retryAfter: 7 });
+  expect(aborted.outcome).toMatchObject({ name: 'AbortError' });
+  // Like every other call it carries the token and no cookie.
+  const [call] = fake.callsTo('operations/upload');
+  expect(call?.headers['authorization']).toMatch(/^Bearer /);
+  expect(call?.headers['cookie']).toBeUndefined();
   expect(portal.problems).toEqual([]);
 });
 
@@ -215,11 +260,13 @@ test('typing only in a frame of the same site keeps the page active, and a frame
     await page.clock.fastForward(20 * 60_000);
     await field.press('a');
   }
+  // A connection that goes on at its position tells the page nothing, so the server counts. An idle page opens no other one.
+  const connections = fake.callsTo('events').length;
   fake.lastStream.end('time');
   await expect.poll(async () => {
     await page.clock.runFor(1_000);
-    return (await readLog(page)).filter(entry => entry === 'ready' || entry === 'reset').length;
-  }).toBeGreaterThan(1);
+    return fake.callsTo('events').length;
+  }).toBeGreaterThan(connections);
   expect(await page.evaluate(() => portaqor.run('x'))).toBe(1);
   expect(await readLog(page)).not.toContain('idle');
 

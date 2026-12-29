@@ -4,7 +4,7 @@ import { PortaqorError } from '../../src/errors.ts';
 import type { Client, FollowHandlers, Topics } from '../../src/index.ts';
 import { pause } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
-import { ada, bram, Fake, problem } from '../fake-server.ts';
+import { ada, bram, fakePortaqor, problem } from '../../testing/index.ts';
 import { connect, fake, input, page, reported, setup, show, until, wait } from './page.ts';
 
 setup();
@@ -371,6 +371,32 @@ test('a job can be followed to its end with one call', async () => {
   assert.deepEqual((await finished).result, { rows: 3 });
   assert.deepEqual(seen, ['queued ', 'waiting approval', 'running ', 'succeeded ']);
   await until(() => fake.lastStream.closed);
+});
+
+test('a page always knows whether its user may cancel a job', async () => {
+  const client = connect();
+  const { id } = await client.startJob('case.import');
+  const seen: string[] = [];
+  const read = () => fake.callsTo(`jobs/${id}`).length;
+  fake.jobs.set(id, { id, type: 'case.import', state: 'running', version: 1, can: { cancel: true } });
+  const subscription = client.follow({ jobs: [id] }, { onJob: state => seen.push(`${state.state} ${state.can?.cancel}`) });
+  await until(() => seen.length === 1);
+  // An event is the same for everybody, so it says only when nobody can cancel any more.
+  fake.lastStream.send('job', { id, state: 'running', version: 2 }, '2');
+  await until(() => seen.length === 2);
+  fake.lastStream.send('job', { id, state: 'running', version: 3, can: { cancel: false } }, '3');
+  await until(() => seen.length === 3);
+  fake.jobs.set(id, { id, type: 'case.import', state: 'failed', version: 5, can: { cancel: false } });
+  fake.lastStream.send('job', { id, state: 'failed', version: 5, can: { cancel: false } }, '4');
+  await until(() => seen.length === 4);
+  // Staff start it again: only a read knows the right of this user.
+  const before = read();
+  fake.jobs.set(id, { id, type: 'case.import', state: 'queued', version: 6, can: { cancel: true } });
+  fake.lastStream.send('job', { id, state: 'queued', version: 6 }, '5');
+  await until(() => seen.length === 5);
+  assert.deepEqual(seen, ['running true', 'running true', 'running false', 'failed false', 'queued true']);
+  assert.equal(read(), before + 1);
+  subscription.close();
 });
 
 test('a visitor receives broadcasts on the stream that follows a job to its end', async () => {
@@ -925,7 +951,7 @@ test('visitor unsubscribe releases a stream and preserves Retry-After on remount
 });
 
 test('passing a job from another client never sends its key to a different backend', async () => {
-  const other = await new Fake().start();
+  const other = await fakePortaqor();
   const visitor = connect({ clientId: undefined });
   const job = await visitor.startJob('case.report');
   const second = connect({ clientId: undefined, url: other.apiUrl });

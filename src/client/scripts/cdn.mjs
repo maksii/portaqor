@@ -24,11 +24,9 @@ function synchronize(write) {
   const hashes = {};
   for (const [file, suffix] of Object.entries(files)) {
     const name = `portaqor-client-${version}${suffix}`;
-    const bundle = readFileSync(join(client, 'dist', name), 'utf8');
-    // Keep the license. The CDN does not host maps, so omit only the final map reference.
-    const reference = `//# sourceMappingURL=${name}.map\n`;
-    if (!bundle.endsWith(reference)) throw new Error(`Unexpected source map in ${name}`);
-    output[file] = bundle.slice(0, -reference.length);
+    // The files for a portal. The CDN does not host maps either.
+    output[file] = readFileSync(join(client, 'dist/web', name), 'utf8');
+    if (output[file].includes('sourceMappingURL')) throw new Error(`Unexpected source map in ${name}`);
     hashes[file] = integrity(output[file]);
   }
   output['integrity.json'] = JSON.stringify({ version, files: hashes }, null, 2) + '\n';

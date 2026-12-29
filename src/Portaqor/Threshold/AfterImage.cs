@@ -50,6 +50,8 @@ internal sealed class AfterImage(TableInfo table, Unset unset, IReadOnlyDictiona
                 return AllOf(and.Items.Select(item => Reduce(item, isTrue)));
             case Or or:
                 return AnyOf(or.Items.Select(item => Reduce(item, isTrue)));
+            case AsStored stored:
+                return stored.Where;
             case Compare compare:
                 if (TryGet(compare.Column, out var value)) return LocalCompare.HoldsAfterWrite(compare, value) ? Everything : Nothing;
                 return IfUnset(compare.Column, predicate);

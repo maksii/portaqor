@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { browserCapabilities, followNotifications, installNotificationClicks, requestNotificationPermission } from '../../src/browser.ts';
-import { bram } from '../fake-server.ts';
+import { bram } from '../../testing/index.ts';
 import { connect, fake, navigation, reported, setup, until, wait } from './page.ts';
 
 setup();

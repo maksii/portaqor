@@ -26,7 +26,7 @@ internal sealed class ExplainEndpoint(IPageEdge edge, IAccessControl access, Reg
             return edge.RunAsync(http, new PageRoute(CallKind.Operation, name, site => definition?.Sites.Contains(site) == true ? definition : null, Hint: unknown.OfOperation(operation)), async (caller, cancellationToken) =>
             {
                 var input = await caller.ReadAsync(definition!.Input, cancellationToken);
-                var request = AccessRequest.For(caller.Call, definition, input);
+                var request = AccessRequest.ForStart(caller.Call, definition, input);
                 var notes = Notes(definition, request, input);
                 var lines = await access.ExplainOperationAsync(request, notes, NotAsked(definition), Updates(definition), cancellationToken);
                 await http.Response.WriteAsJsonAsync(new { explanation = lines }, cancellationToken);

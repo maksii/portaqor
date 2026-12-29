@@ -130,6 +130,9 @@ internal sealed class CallState
     /// <summary>The bound input. Null until it is read.</summary>
     public object? Input { get; set; }
 
+    /// <summary>Of an operation that holds its lock from <c>Exclusive</c>. A job that it starts with the same lock goes on with it.</summary>
+    public Guid? LockId { get; set; }
+
     /// <summary>What a job got from its waits. With <see cref="Input"/>, all that people entered for this call.</summary>
     public ConcurrentQueue<object> Answers { get; } = new();
 

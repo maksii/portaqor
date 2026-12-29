@@ -2,7 +2,7 @@
 
 Use the [Portaqor browser client](https://www.npmjs.com/package/portaqor) on Microsoft Power Pages
 to call backend operations, follow jobs, transfer files and receive live updates. The client keeps the
-portal token in memory and renews it when needed. The core has no runtime dependencies and is under 15 KiB gzipped.
+portal token in memory and renews it when needed. The core has no runtime dependencies.
 
 The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optionally
 [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). See the [setup guide](../../docs/guides/installation.md#6-your-host).
@@ -13,9 +13,9 @@ For a bundled app, run `npm install portaqor` and import `createClient` from `po
 For a plain page, choose [self-hosted files or jsDelivr](../../docs/guides/browser-integration.md#cdn-or-self-hosting).
 The following steps use self-hosted files.
 
-1. Use the module in `package/dist/` from the [release archive](https://github.com/maksii/portaqor/releases).
+1. Use the module in `package/dist/web/` from the [release archive](https://github.com/maksii/portaqor/releases).
    Use its actual filename in the examples below. For this checkout, `npm ci && npm run build` produces
-   `dist/portaqor-client-1.1.2.js`.
+   `dist/web/portaqor-client-1.1.2.js`. Upload it unchanged.
 2. Add it to the site as a [web file](https://learn.microsoft.com/en-us/power-pages/configure/web-files). Dataverse blocks
    `.js` attachments by default:
    [allow them](https://learn.microsoft.com/en-us/power-pages/configure/create-code-sites#allow-javascript-file-uploads)
@@ -30,7 +30,27 @@ The following steps use self-hosted files.
 | `portaqor-client-1.1.2.classic.js` | Classic script: `<script src="...">`, then `Portaqor.createClient(...)` |
 | `portaqor-client-1.1.2.browser.js` | Optional module for [browser notifications](#browser-notifications) |
 | `portaqor-client-1.1.2.browser.classic.js` | Optional classic script with the same functions on `PortaqorBrowser` |
+| `web/` | The four scripts above for a portal, without the reference to a source map, and `integrity.json` with their hashes |
 | `types/` | TypeScript declarations |
+| `testing/` | [A fake Portaqor](#test-a-page) for the tests of your page, in Node only |
+
+The files of `web/` have the same bytes and hashes as the [CDN files](../../cdn/README.md) of this version. The files beside `web/` are for a bundler or a
+server that also has the `.map` files.
+
+### Keep the web file in source control
+
+If you download the site with [`pac pages download`](https://learn.microsoft.com/power-platform/alm/power-pages/source-control-developer-tools), the
+package writes the file and its record into that folder:
+
+```bash
+npm install --save-dev portaqor
+npx portaqor-web-file --site ./site client.classic browser.classic
+```
+
+- Without names it writes `client`, the module. The others are `client.classic`, `browser` and `browser.classic`.
+- The new `web-files/<file>.webfile.yml` has the same fields, parent page and publishing state as a web file that the site has already:
+  `bootstrap.min.css` or `theme.css`, or the one that you name with `--like`.
+- A second run writes only the script and leaves its record as it is. Review the change, commit it and upload the site with `pac pages upload`.
 
 Load the classic script once. It leaves an existing `Portaqor` binding alone, including one created by
 another version or a named page element. If that name is taken, use the module and import
@@ -105,10 +125,23 @@ function save({ title, description }, version) {
 - `shouldRead(change)` decides which event starts a read. By default every `changed` does and `state` does not. A `state` has a
   `name`, so `change => 'name' in change ? change.name === 'draft' : true` also reads after a change of the shared state `draft`.
   To skip the event of the page's own call, return `false` only while that call runs, and call `view.refresh()` after it.
+- `retryRead: true` reads again after `network`, `unavailable` and `limited`, with growing delays and never before `retryAfter`, so the view
+  recovers without a new event. `onError` gets each failure. A refusal such as `denied` is not repeated.
+- `minInterval: 3` leaves at least 3 seconds between the starts of two reads. Events meanwhile share one read at the end, so the view always
+  shows the last state. It can be a function, which the view asks before each read, for example
+  `() => Math.min(10, viewers)` when many people have the record open. `view.refresh()` does not wait.
 - The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
   automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.
 - `view.once(name, work)` shares one promise until it settles. Use a distinct name per action and result type.
   Keep the action's side effects inside `work` and handle its rejection in the caller.
+- `view.latest(name, value, work)` is for a draft that saves itself, or for "is typing". It runs one call at a time and then one with the
+  newest value. Values in between are left out, and their callers get the result of the call that replaced them:
+
+  ```js
+  input.addEventListener('input', () => {
+    view.latest('draft', input.value, (text, signal) => client.run('case.draft', { caseId, text }, { signal })).catch(showError);
+  });
+  ```
 - For notices alone, use `client.mount({ messages: true }, { onMessage })`. Supply `messageKey` when events have
   stable unique IDs. A view remembers its last 256 distinct keys across reconnects. Return `undefined` to deliver
   every occurrence. Two messages can legitimately have the same text.
@@ -172,14 +205,17 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `clientId` | Client ID of the portal, in the same letter case as in the configuration. Leave it out for visitors |
 | `tokenProvider` | Optional [host function](#sign-in-from-a-host-app) that supplies a Power Pages token. Requires `clientId` |
 | `sessionScope` | Optional stable, nonempty name for [separate apps on one origin](#tabs-browsers-and-long-absences). Use a public name such as `case-editor` |
-| `jobStorage`, `onStorageError` | Optional tab storage for [named jobs](#resume-a-job) and [drafts](#keep-a-draft), and a callback if saving a job fails |
+| `jobStorage`, `onStorageError` | Optional tab storage for [named jobs](#resume-a-job), [drafts](#keep-a-draft) and [queued writes](#queue-a-write), and a callback if saving a job fails |
+| `onQueueResult` | Optional function that hears how each [queued write](#queue-a-write) ended |
 | `information` | [Declared fields](../../docs/contracts.md#context) sent with every call, as text values. At most 2 KB, not trusted by the server |
 
 | Method | Result |
 | --- | --- |
-| `run(name, input, { file, key, signal, timeout })` | Result of the operation |
+| `run(name, input, { file, key, signal, timeout, onUploadProgress })` | Result of the operation |
 | `download(name, input, { signal, timeout })` | A `File` for `saveFile(file)` |
-| `startJob(type, input, { file, key, signal, timeout, remember })` | A [`Job`](#jobs) |
+| `startJob(type, input, { file, key, signal, timeout, onUploadProgress, remember })` | A [`Job`](#jobs) |
+| `queue(name, input, { expiresIn })` | [A write that outlives the page](#queue-a-write) |
+| `uploading` | True while a call [sends a file](#show-the-progress-of-an-upload) or waits for its answer |
 | `job(id, key)` | A job that was started before. Sends nothing |
 | `resumeJob(name, { wait, signal, onPending })`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
 | `rememberedJobs()` | Names of the jobs that this tab remembers. Sends nothing |
@@ -201,6 +237,48 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 - For a retry delay over 30 seconds, the call rejects and `error.retryAfter` gives the delay in seconds.
   Live subscriptions and automatic job reads wait for the full delay.
 - To continue the same work after a reload, pass `key: newKey()` and keep it.
+
+## Check names and data with TypeScript
+
+Give `createClient` the types of your host. A renamed property, a wrong name or a missing input then fails the type check of the page, before anybody opens it.
+
+```ts
+import { createClient } from 'portaqor';
+
+interface Contract {
+  operations: {
+    'order.read': { input: { orderId: string }; result: { title: string } };
+    'order.print': { input: { orderId: string }; result: Blob };
+  };
+  jobs: {
+    'order.export': {
+      input: { orderId: string };
+      result: { rows: number };
+      progress: { step: string };
+      inputs: { approval: { approved: boolean } };
+    };
+  };
+  scopes: 'order' | 'region';
+  messages: { 'order.changed': { orderId: string } };
+  states: { editing: { name: string } };
+}
+
+const client = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+
+const order = await client.run('order.read', { orderId });   // { title: string } | undefined
+const job = await client.startJob('order.export', { orderId }, { remember: 'export' });
+await job.sendInput('approval', { approved: true });
+const same = await client.resumeJob<'order.export'>('export');
+```
+
+- `run`, `queue`, `download`, `startJob`, `sendInput`, `follow` and `mount` check their names and data. `download` accepts only operations whose result is
+  a `Blob`.
+- A saved job or an ID says nothing about its type, so name it: `resumeJob<'order.export'>(name)` and `job<'order.export'>(id)`.
+- In `onMessage`, compare `message.type` first. TypeScript then knows `message.data`. The message `job.ended` of
+  [`NotifyStarter`](../../docs/guides/jobs.md#clean-up-after-the-end) is always known, and its data has the type `JobEnded`.
+- A section that you leave out stays unchecked. Without a contract every name is accepted, and `run<Result>(name, input)` still gives the result a type.
+- The types are gone after the build. The server checks every input again.
+- A function that takes such a client declares it as `Client<Contract>`.
 
 ## Jobs
 
@@ -261,7 +339,7 @@ job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { fi
 | `state()` | Current [state](../../docs/contracts.md#job-states), progress, data and result, or `discarded` when the backend no longer keeps them |
 | `finished(onState, { signal, onMessage, onMode })` | Follows the job and returns its final state, also when it failed. Optional `onMessage` receives messages on that stream, and `onMode` tells about [outages](#live-updates) |
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |
-| `cancel()` | Asks the job to stop |
+| `cancel()` | Asks the job to stop. Show the button while `state.can?.cancel` is true. A `conflict` with the reason `too_late` means that the job goes on |
 
 `state.data` holds the last progress data of the job, also in `onState` and `onJob`. A live update carries up to 1 KB of it.
 If there is more, `state.dataOmitted` is `true`: call `job.state()` when the page needs the data.
@@ -341,6 +419,35 @@ Reuse slot names. A slow earlier start cannot replace a newer start in the same 
 The client drops an unreadable slot on a definitive access refusal. A job can wait for input for days,
 so elapsed time alone does not remove its handle.
 
+## Queue a write
+
+A browser cancels a running call when the user opens another page. `queue` keeps the write in the tab until it has an answer. If this page
+does not get one, the next page of the same user in this tab sends it again with the same key, so the work is done once.
+
+```js
+const client = createClient({
+  url: 'https://api.example.com', site: 'customers', clientId: 'portaqor',
+  jobStorage: () => sessionStorage,
+  onQueueResult(write, error) {
+    if (error) explain(`${write.name} was not done (${error.code}).`);
+  },
+});
+
+await client.queue('order.note', { orderId, text }, { expiresIn: 600 });
+location.href = '/orders';
+```
+
+- The promise resolves when the write is kept, which is before it is done. After the first call of a page the client knows the user, and then `queue` keeps
+  the write at once, even without `await`. Before that it has to ask the portal first, so wait for the promise before you leave.
+- Every page that should deliver such writes creates its client with the same `jobStorage`, `clientId` and `sessionScope`.
+- Writes go out in order, one at a time. After `network`, `unavailable`, `limited` and `in_progress` the write stays and is repeated, with
+  growing delays, until `expiresIn` seconds have passed: 600 by default, at most one day, because the server keeps the keys for a day by default.
+- Any other error, such as `denied` or `invalid`, drops the write. `onQueueResult` gets it with the error, and `error.outcome` tells whether an
+  earlier attempt may have done the work.
+- The storage holds the name, the input and a random key, but no token. Another user's client removes the writes unread, and a sign-out removes them too.
+  Do not queue input that must not stay in the tab.
+- Use `run` when the user has to correct a refused input on this page. For a lasting task start a [job](#jobs).
+
 ## Keep a draft
 
 `tabStore` keeps a value in the tab, so an unsaved form survives a reload. Only the user who stored it gets it back.
@@ -362,7 +469,9 @@ async function save() {
 - Leave the second argument out if the client has `jobStorage`.
 - At sign-out, and when the client meets a different user, all values are removed. The storage holds a hash in place of the user's ID
   and no token. The values themselves are readable for every script on the page, so keep secrets out.
-- Each method first confirms the session. It rejects with `sign_in` when nobody is signed in and with `unavailable` when the
+- `update(value => next)` changes the value at once, without a promise, for example in `pagehide`. Return `undefined` to remove it. It does nothing and
+  returns `false` until another method has confirmed the session.
+- Each other method first confirms the session. It rejects with `sign_in` when nobody is signed in and with `unavailable` when the
   browser blocks the storage or it is full.
 
 ## Live updates
@@ -657,6 +766,30 @@ tells pages following the case when its files change. Each page reads the list w
 </script>
 ```
 
+### Show the progress of an upload
+
+```js
+const progress = document.querySelector('progress');
+await client.run('case.files.upload', { caseId }, {
+  file,
+  onUploadProgress(sent, total) {
+    progress.max = total;
+    progress.value = sent;
+  },
+});
+```
+
+The values count the bytes of the file that have left the browser. The server still has to check and store them after the last one. A lost connection
+sends the file again, so the values start again. In Node, and on a page with the same origin as Portaqor, only the end is told.
+
+`client.uploading` is true from the start of a call with a file until it has succeeded, failed or been aborted. Use it to warn before the page is left:
+
+```js
+addEventListener('beforeunload', event => {
+  if (client.uploading) event.preventDefault();
+});
+```
+
 Downloads arrive as `application/octet-stream`. Do not show a file's content in the page or a frame, or it runs with the rights of
 your portal.
 
@@ -721,6 +854,7 @@ texts with `textContent`. Replace `case.close` and its input below with a write 
 | `other_user` | Somebody else has signed in. Reload the page |
 | `idle` | No input for 30 minutes, so no new token is requested. Any input ends this, also in a frame of the same origin. Input in a frame of another origin is not visible to the page |
 | `closed` | `close()` was called |
+| `expired` | A [queued write](#queue-a-write) could not be delivered in time |
 | `already_done` | From `download` and `startJob`: an earlier attempt did the work, but its result is not kept |
 
 ## Sign-out
@@ -769,12 +903,63 @@ app. Supply a [`tokenProvider`](#sign-in-from-a-host-app) or call as a visitor w
 never hidden or idle and does not talk to other tabs. `saveFile` and the [browser notifications](#browser-notifications) need a page.
 Call `client.close()` at the end, so that the program can stop.
 
+## Test a page
+
+`portaqor/testing` is a fake portal and a fake Portaqor for the tests of your page. The client's own tests run against it, so it changes together with the
+protocol. It needs Node 24 or later and no container.
+
+```ts
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createClient } from 'portaqor';
+import { fakePortaqor, once, problem } from 'portaqor/testing';
+
+test('an order can be exported', async () => {
+  const fake = await fakePortaqor();
+  try {
+    fake.operations['order.read'] = call => call.json.orderId ? { json: { title: 'Chairs' } } : problem(400, 'invalid');
+    fake.operations['order.note'] = once(() => ({ json: null }));   // a repeated key gets the first answer
+    const client = createClient({ url: fake.apiUrl, site: 'customers', clientId: 'portaqor', tokenProvider: fake.tokenProvider });
+
+    const job = await client.startJob('order.export', { orderId: '1' });
+    fake.updateJob(job.id, { state: 'succeeded', result: { rows: 3 } });
+    assert.deepEqual((await job.finished()).result, { rows: 3 });
+    client.close();
+  } finally {
+    await fake.stop();
+  }
+});
+```
+
+In a browser test, for example with Playwright, the page keeps its real addresses:
+
+```ts
+await page.route(url => url.hostname === 'api.example.com' || url.pathname === '/_services/auth/token', fake.route);
+await page.goto('https://portal.example.com/orders');
+fake.publish('changed', { scope: 'order', key: orderId });
+```
+
+| Member | Use |
+| --- | --- |
+| `operations[name]` | Answers an operation with `{ json }`, `{ bytes, headers }` for a file, `problem(status, code)`, `{ drop: true }` or `{ hang: true }`. Any other operation is `denied` |
+| `updateJob(id, change)`, `jobs` | Move a job on and tell the pages |
+| `publish(event, data)` | `changed`, `state`, `presence` or `message`, to the pages that follow it |
+| `calls`, `callsTo(path)` | What the page has sent, such as `callsTo('operations/order.read')` |
+| `user`, `expireTokens()` | The signed-in contact, `null` for nobody, and a token that has ended |
+| `mayFollow(topic)`, `onStart`, `onAction`, `onPoll` | Refuse a topic, or answer the start, the cancellation and the input of a job or a question for events yourself |
+
+- A caught request cannot stream. The page gets `onReady` at once and then asks every 5 seconds, so allow for that in the test. A page that uses
+  `fake.apiUrl` as its address gets the live stream.
+- The fake checks neither access nor input, and a `message` reaches every tab. Test the rules of your host with the .NET package
+  [`Portaqor.Testing`](../Portaqor.Testing/README.md).
+- It listens only on this computer. Do not put it, or its tokens, before real users.
+
 ## Develop
 
 ```bash
 npm ci
-npm run build           # type check, modules, classic scripts, declarations, gzip limits of 15 KiB (core) and 3 KiB (helper)
-npm test                # Node, with a small fake server
+npm run build           # type check, modules, classic scripts, declarations. Prints the sizes and a notice above the aim of 15 KiB (core) and 3 KiB (helper) after gzip
+npm test                # Node, against the fake of testing/index.ts
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript
 ```

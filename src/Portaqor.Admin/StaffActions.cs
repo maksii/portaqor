@@ -72,7 +72,7 @@ internal sealed partial class StaffActions(
 
     public IReadOnlyList<StaffAction> All =>
     [
-        new("/api/jobs/{id:guid}/cancel", "job.cancel", FindCancelAsync, "Nothing was changed. The job changed state or someone already requested cancellation. Refresh to see its status.", IsStop: true),
+        new("/api/jobs/{id:guid}/cancel", "job.cancel", FindCancelAsync, "Nothing was changed. The job changed state, someone already requested cancellation, or it can no longer be cancelled. Refresh to see its status.", IsStop: true),
         new("/api/jobs/{id:guid}/retry", "job.retry", FindRetryAsync, "Nothing was changed. Refresh the job and check whether it can still be retried and has its data. A scheduled job must wait for any active run to finish, and a job that runs one at a time for the other one."),
         new("/api/jobs/{id:guid}/resubmit", "job.resubmit", FindResubmitAsync, "Nothing was started. Refresh the job to check eligibility and whether another administrator already resubmitted it. A job that runs one at a time must wait for the other one."),
         new("/api/jobs/{id:guid}/release", "job.release", FindReleaseAsync, "Nothing was changed. The job is released already or is no longer queued. Refresh to see its status."),

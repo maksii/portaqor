@@ -1,5 +1,5 @@
 import type { Client } from '../../src/index.ts';
-import { ada } from '../fake-server.ts';
+import { ada } from '../../testing/index.ts';
 import { Inbox, listen } from './inbox.ts';
 import { clientPage, expect, readLog, test } from './portal.ts';
 

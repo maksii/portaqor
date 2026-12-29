@@ -10,7 +10,7 @@ namespace Portaqor.Traverse;
 
 /// <summary>What <see cref="PortaqorContext.Jobs"/> needs, the same for every call.</summary>
 internal sealed class JobsFactory(
-    Registrations registrations, PortaqorSettings settings, IAccessControl access, IJobAccess jobAccess, IIncomingFiles files, JobStarter starter, EndedJobLog endedJobs) : IJobsFactory
+    Registrations registrations, PortaqorSettings settings, IAccessControl access, IJobAccess jobAccess, IIncomingFiles files, JobStarter starter, EndedJobLog endedJobs, ExclusiveLocks locks) : IJobsFactory
 {
     public IJobs Create(CallState call) => new Jobs(this, call);
 
@@ -24,6 +24,9 @@ internal sealed class JobsFactory(
         /// second start in the same unit of work would make the whole commit fail.
         /// </summary>
         private readonly ConcurrentDictionary<string, (UnitOfWork Work, Guid Id)> _single = new(StringComparer.Ordinal);
+
+        /// <summary>The locks that new jobs take with the unit of work that stores them.</summary>
+        private readonly ConcurrentDictionary<(UnitOfWork Work, string Hash), Guid> _locks = new();
 
         private TimeSpan MaxAge => call.Definition?.MaxDecisionAge ?? modules.Settings.MaxDecisionAge;
 
@@ -55,6 +58,8 @@ internal sealed class JobsFactory(
             await call.Gate.PassAsync(cancellationToken);
             var job = await modules.JobAccess.FindAsync(call, jobId, JobAction.Cancel, null, MaxAge, cancellationToken);
             if (job.IsFinished) return;
+            // Now, and not at the end of the handler, when its commit would fail.
+            if (job.IsTooLateToCancel) throw new PortaqorException(ErrorCode.Conflict, $"Job {jobId} cannot be cancelled any more.") { Reason = JobControl.TooLate };
             var ended = new List<EndedJob>();
             await call.SaveAsync(
                 "cancellation of a job",
@@ -83,7 +88,7 @@ internal sealed class JobsFactory(
             job.Input.Validate(input, call.Services);
             // Only a job that says so may work for somebody nobody knows.
             if (call.IsPublic && job.Public is null) throw new PortaqorException(ErrorCode.Denied, $"{job.Label} is not public.");
-            var decision = await modules.Access.DecideAsync(AccessRequest.For(call, job, input), cancellationToken);
+            var decision = await modules.Access.DecideAsync(AccessRequest.ForStart(call, job, input), cancellationToken);
             if (!decision.IsAllowed) throw new PortaqorException(ErrorCode.Denied, $"{job.Label}: {decision.Reason}");
             var single = job.SingleKeyOf(input) is { } key ? $"{job.Name}/{Convert.ToHexStringLower(key)}" : null;
             // Nobody else sees it before the commit. Asked before the limit, which counts it already.
@@ -125,6 +130,7 @@ internal sealed class JobsFactory(
             {
                 // Before the handler changes something in Dataverse: at the end the limit would undo the record of finished work.
                 await modules.Starter.CheckLimitAsync(call, unsaved - 1, cancellationToken);
+                if (job.LockOf(input) is { } wanted) await modules.Locks.PrepareAsync(call, job, wanted, isInHandler: true, cancellationToken);
                 if (file is not null) stored = await modules.Files.CopyAsync(call, job.File!, file, cancellationToken);
                 var start = JobStart.For(call, job, input, stored?.Id);
                 if (decision.Row is { } row) start = start with { Record = new RowReference(row.Table, row.Id) };
@@ -144,6 +150,8 @@ internal sealed class JobsFactory(
                             }
                         }
 
+                        // Two jobs of one unit of work cannot both have the lock, and the commit would fail after everything else is done.
+                        if (start is { Lock: { } taken, NeedsLockNow: true } && !_locks.TryAdd((work, Convert.ToHexStringLower(taken.Hash)), start.Id)) throw ExclusiveLocks.IsBusy(job);
                         modules.Starter.Add(work, start);
                         if (stored is not null) modules.Files.Attach(work, stored.Id, start.Id);
                         work.OnCommitted(() => Interlocked.Decrement(ref _unsaved));
@@ -183,4 +191,6 @@ internal sealed class JobsFactory(
     private JobStarter Starter { get; } = starter;
 
     private EndedJobLog EndedJobs { get; } = endedJobs;
+
+    private ExclusiveLocks Locks { get; } = locks;
 }

@@ -13,13 +13,17 @@ namespace Portaqor.Traverse;
 internal sealed class AttemptAccess(IAccessControl access, ITableCatalog tables, IDataverseConnection dataverse, EngineTimes times)
 {
     /// <summary>The decision that starts an attempt.</summary>
-    /// <remarks><c>record</c>: The row that was stored when the job was started.</remarks>
-    public async Task<Decision> DecideAsync(CallState call, JobDefinition job, object input, RowReference? record, bool fresh, CancellationToken cancellationToken)
+    /// <remarks>
+    /// <c>record</c>: The row that was stored when the job was started.<br/>
+    /// <c>isStart</c>: The input becomes a new job, so <c>AllowStart</c> is asked too.
+    /// </remarks>
+    public async Task<Decision> DecideAsync(CallState call, JobDefinition job, object input, RowReference? record, bool fresh, CancellationToken cancellationToken, bool isStart = false)
     {
         // A converter or a changed registration may read another ID out of the same input. Nobody has checked that one.
         if (!job.MatchesTarget(record) || job.RecordId is { } id && record?.Id != id(input)) return Refused(job, "the input or registration no longer matches the original row");
         if (UsedPublicRule(call, job)) return await DecidePublicAsync(call, job, record, cancellationToken);
-        return Same(job, record, await access.DecideAsync(AccessRequest.For(call, job, input) with { MaxAge = fresh ? TimeSpan.Zero : MaxAge(job) }, cancellationToken));
+        var request = isStart ? AccessRequest.ForStart(call, job, input) : AccessRequest.For(call, job, input);
+        return Same(job, record, await access.DecideAsync(request with { MaxAge = fresh ? TimeSpan.Zero : MaxAge(job) }, cancellationToken));
     }
 
     /// <summary>The same question for a job that runs. Its answer replaces the decision of the call.</summary>
@@ -41,8 +45,8 @@ internal sealed class AttemptAccess(IAccessControl access, ITableCatalog tables,
     {
         switch (rule)
         {
-            // A custom rule decides about rows: asked without one, or for a deleted one, it could only refuse.
-            case BaselineRule or PathRule or CustomRule:
+            // These decide about rows: asked without one, or for a deleted one, they could only refuse.
+            case BaselineRule or PathRule or CustomRule or MayCreateRule or WhereRule or WhereRowRule:
                 return null;
             case AllRule all:
                 Rule[] required = [.. all.Parts.Select(WithoutRow).OfType<Rule>()];

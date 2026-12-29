@@ -275,6 +275,18 @@ public class JobContext : WorkContext
     public virtual IncomingFile File => Call.File;
 
     /// <summary>
+    /// From now on nobody can cancel the job. Call it directly before work that cannot be undone, such as the step that sends an order. A page then gets
+    /// <c>can.cancel: false</c>, a later cancellation is a <see cref="ErrorCode.Conflict"/> with the reason <c>too_late</c>, and the job goes on to its own
+    /// end, also after a shutdown or a lost worker.
+    /// </summary>
+    /// <remarks>
+    /// It counts at once, also in a step, and for all later attempts. When somebody has cancelled the job before, it throws an
+    /// <see cref="OperationCanceledException"/> and the job ends as cancelled. A second call does nothing.
+    /// </remarks>
+    /// <param name="cancellationToken">Ends with the attempt.</param>
+    public virtual Task DisallowCancelAsync(CancellationToken cancellationToken) => Call.Run.DisallowCancelAsync(cancellationToken);
+
+    /// <summary>
     /// Gives the file up when the job has finished with it, for example after a step has copied it. The content is deleted within seconds. The job
     /// can then wait longer than files are kept, and later attempts run without the file.
     /// </summary>

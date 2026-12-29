@@ -83,7 +83,7 @@ internal sealed class JobEndpoints(
         {
             writer.WriteStartObject();
             writer.WriteStartArray("items");
-            foreach (var job in jobs) job.Wire.WriteTo(writer);
+            foreach (var job in jobs) Write(writer, job);
             writer.WriteEndArray();
             writer.WriteEndObject();
         }
@@ -94,7 +94,24 @@ internal sealed class JobEndpoints(
     private async Task ReadAsync(PageCaller caller, CancellationToken cancellationToken)
     {
         var job = await access.FindAsync(caller.Call, ReadId(caller), JobAction.Watch, null, settings.MaxDecisionAge, cancellationToken);
-        await WriteAsync(caller, StatusCodes.Status200OK, JsonSerializer.SerializeToUtf8Bytes(job.Wire), cancellationToken);
+        using var body = new MemoryStream();
+        await using (var writer = new Utf8JsonWriter(body)) Write(writer, job);
+        await WriteAsync(caller, StatusCodes.Status200OK, body.ToArray(), cancellationToken);
+    }
+
+    /// <summary>What is stored, and what the caller may do with it.</summary>
+    private static void Write(Utf8JsonWriter writer, JobView job)
+    {
+        writer.WriteStartObject();
+        foreach (var member in job.Wire.EnumerateObject()) member.WriteTo(writer);
+        if (job.CanCancel is { } canCancel)
+        {
+            writer.WriteStartObject("can");
+            writer.WriteBoolean("cancel", canCancel);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndObject();
     }
 
     private async Task CancelAsync(PageCaller caller, CancellationToken cancellationToken)

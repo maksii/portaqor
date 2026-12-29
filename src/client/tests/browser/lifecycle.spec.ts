@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import type { Client } from '../../src/index.ts';
-import { ada, bram, type Fake } from '../fake-server.ts';
+import { ada, bram, type FakePortaqor } from '../../testing/index.ts';
 import { clientPage, expect, readLog, test } from './portal.ts';
 
 declare const portaqor: Client;
@@ -9,7 +9,7 @@ declare const log: string[];
 
 const scope = { scopes: [{ name: 'case', key: ada }] };
 const twoDays = 48 * 60 * 60 * 1_000;
-const connections = (fake: Fake) => fake.streams.filter(stream => !stream.closed).length;
+const connections = (fake: FakePortaqor) => fake.streams.filter(stream => !stream.closed).length;
 
 async function subscribe(page: Page) {
   await page.evaluate(topics => void follow(topics), scope);
@@ -247,5 +247,35 @@ test('reloading during an accepted upload restores its job without sending the i
   expect(fake.callsTo('jobs/case.import').length).toBe(1);
   expect(fake.callsTo('job-starts/case.import').length).toBe(1);
   expect(fake.refusedTokens).toBe(0);
+  expect(portal.problems).toEqual([]);
+});
+
+test('a write that is queued while the page is left is done exactly once by the next page', async ({ page, portal }) => {
+  const { fake } = portal;
+  const done = new Map<string, unknown>();
+  let answers = false;
+  fake.operations['order.read'] = () => ({ json: {} });
+  fake.operations['order.note'] = ({ headers, json }) => {
+    const key = headers['idempotency-key']!;
+    if (!done.has(key)) done.set(key, json);
+    return answers ? { json: {} } : { hang: true };
+  };
+  const html = clientPage(`clientId: 'portaqor', jobStorage: () => sessionStorage,
+    onQueueResult: (write, error) => (window.results ??= []).push([write.name, write.input, error?.code])`);
+  await portal.open('<p>Another page</p>', { address: '/other' });
+  await portal.open(html);
+  await page.evaluate(() => portaqor.run('order.read'));
+  await page.evaluate(() => {
+    void portaqor.queue('order.note', { text: 'from the first page' });
+    location.href = '/other';
+  });
+  await page.waitForURL('**/other');
+  await expect(page.getByText('Another page')).toBeVisible();
+  answers = true;
+  await portal.open(html);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { results?: unknown[] }).results))
+    .toEqual([['order.note', { text: 'from the first page' }, undefined]]);
+  expect([...done.values()]).toEqual([{ text: 'from the first page' }]);
+  expect(await page.evaluate(() => sessionStorage.length)).toBe(0);
   expect(portal.problems).toEqual([]);
 });

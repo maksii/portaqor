@@ -1,10 +1,11 @@
 // Installs the package like a consumer does, and checks its files, its types and that it loads. Run it with npm run pack:check.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -20,9 +21,16 @@ try {
   const names = packed.files.map(file => file.path);
   const base = `portaqor-client-${version}`;
   const files = [base, base + '.browser'].flatMap(entry => [`${entry}.js`, `${entry}.classic.js`]);
-  const declarations = ['dist/types/index.d.ts', 'dist/types/browser.d.ts'];
-  for (const name of ['LICENSE', 'README.md', ...declarations, ...files.flatMap(file => [`dist/${file}`, `dist/${file}.map`])]) {
+  const declarations = ['dist/types/index.d.ts', 'dist/types/browser.d.ts', 'dist/testing/index.d.ts', 'dist/testing/index.js'];
+  for (const name of ['LICENSE', 'README.md', ...declarations, 'dist/web-file.js', 'dist/web/integrity.json',
+    ...files.flatMap(file => [`dist/${file}`, `dist/${file}.map`, `dist/web/${file}`])]) {
     assert.ok(names.includes(name), `${name} is missing in the package.`);
+  }
+  // Whoever copies one file must get the whole licence with it.
+  const licence = (await readFile(join(root, 'LICENSE'), 'utf8')).trim().replaceAll(/\s+/g, ' ');
+  for (const file of [...files, ...files.map(name => `web/${name}`), 'testing/index.js']) {
+    const text = (await readFile(join(root, 'dist', file), 'utf8')).replaceAll(/\s+/g, ' ');
+    assert.ok(text.startsWith(`/*! portaqor ${version} ${licence} */`), `${file} does not start with the full licence.`);
   }
   assert.deepEqual(names.filter(name => !/^(LICENSE|README\.md|package\.json|dist\/.*)$/.test(name)), []);
 
@@ -77,6 +85,46 @@ portaqor.close();
 if (new PortaqorError('denied').code === 'denied') console.log(title, rows);
 `,
   );
+  // A renamed property must fail here, so an expected error that does not come fails this check.
+  await writeFile(join(folder, 'contract.ts'), `
+import { createClient, type Client, type JobEnded } from 'portaqor';
+interface Contract {
+  operations: { 'order.read': { input: { orderId: string }; result: { title: string } } };
+  jobs: { 'order.export': { input: { orderId: string }; result: { rows: number }; progress: unknown; inputs: { approval: { approved: boolean } } } };
+  scopes: 'order';
+  messages: { 'order.changed': { orderId: string } };
+  states: {};
+}
+const client: Client<Contract> = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+const title: string | undefined = (await client.run('order.read', { orderId: '1' }))?.title;
+// @ts-expect-error
+await client.run('order.read', { id: '1' });
+// @ts-expect-error
+await client.run('order.raed', { orderId: '1' });
+const job = await client.startJob('order.export', { orderId: '1' });
+await job.sendInput('approval', { approved: true });
+// @ts-expect-error
+await job.sendInput('approval', { approve: true });
+client.follow({ scopes: [{ name: 'order', key: '1' }], notifications: ['job.ended'] }, {
+  onMessage(message) {
+    if (message.type === 'job.ended') show(message.data);
+    else message.data.orderId.trim();
+  },
+});
+function show(ended: JobEnded) { console.log(title, ended.record?.table); }
+`);
+  await writeFile(join(folder, 'fake.ts'), `
+import { createClient } from 'portaqor';
+import { fakePortaqor, once, problem, type FakePortaqor } from 'portaqor/testing';
+const fake: FakePortaqor = await fakePortaqor();
+fake.operations['order.read'] = call => call.json.orderId ? { json: { title: 'A' } } : problem(400, 'invalid');
+fake.operations['order.note'] = once(() => ({ json: null }));
+const client = createClient({ url: fake.apiUrl, site: 'customers', clientId: 'portaqor', tokenProvider: fake.tokenProvider });
+const order = await client.run<{ title: string }>('order.read', { orderId: '1' });
+console.log(order?.title);
+client.close();
+await fake.stop();
+`);
   await writeFile(join(folder, 'classic.ts'), `
 declare const Portaqor: typeof import('portaqor');
 declare const PortaqorBrowser: typeof import('portaqor/browser');
@@ -93,7 +141,7 @@ installNotificationClicks();
   for (const [module, moduleResolution] of [['ESNext', 'Bundler'], ['NodeNext', 'NodeNext']]) {
     const tsc = join(root, 'node_modules/typescript/bin/tsc');
     const flags = ['--noEmit', '--strict', '--target', 'ES2022', '--types', '', '--module', module, '--moduleResolution', moduleResolution];
-    node(tsc, [...flags, '--lib', 'ES2022,DOM', 'page.ts', 'classic.ts', 'case-editor.ts', 'case-board-app.ts']);
+    node(tsc, [...flags, '--lib', 'ES2022,DOM', 'page.ts', 'contract.ts', 'fake.ts', 'classic.ts', 'case-editor.ts', 'case-board-app.ts']);
     node(tsc, [...flags, '--lib', 'ES2022,WebWorker', 'worker.ts']);
   }
   // Server-rendered apps import before there is a page. Only constructing a client should start work.
@@ -127,6 +175,50 @@ assert.deepEqual(Object.keys(browser).sort(), [
 console.log(Object.keys(client).sort().join());
 `);
   assert.equal(node('load.js', []).trim(), 'PortaqorError,createClient,isFinal,newKey,saveFile,version');
+  // The files for a portal can be uploaded unchanged, and their hashes are those that the CDN publishes.
+  const installed = join(folder, 'node_modules/portaqor/dist');
+  const web = JSON.parse(await readFile(join(installed, 'web/integrity.json'), 'utf8'));
+  const published = JSON.parse(await readFile(join(root, '../../cdn/integrity.json'), 'utf8'));
+  assert.deepEqual(Object.keys(web.files).sort(), [...files].sort());
+  for (const file of files) {
+    const content = await readFile(join(installed, 'web', file), 'utf8');
+    assert.ok(!content.includes('sourceMappingURL'), `web/${file} refers to a source map.`);
+    assert.equal(content, (await readFile(join(installed, file), 'utf8')).replace(/\/\/# sourceMappingURL=.*\n$/, ''));
+    const short = file.replace(`${base}.browser`, 'browser').replace(base, 'client');
+    assert.equal(web.files[file], 'sha384-' + createHash('sha384').update(content).digest('base64'));
+    assert.equal(web.files[file], published.files[short], `cdn/${short} differs. Run node scripts/cdn.mjs --write.`);
+  }
+  // npm can start the command, and it puts the very same file into the source of a site.
+  const site = join(folder, 'site/web-files');
+  await mkdir(site, { recursive: true });
+  const guid = '0c000000-0000-4000-8000-00000000000';
+  await writeFile(join(site, 'theme.css.webfile.yml'),
+    `adx_name: theme.css\nadx_parentpageid: ${guid}1\nadx_partialurl: theme.css\nadx_publishingstateid: ${guid}2\nadx_webfileid: ${guid}3\n`);
+  npm(['exec', '--offline', '--', 'portaqor-web-file', '--site', 'site', 'client.classic']);
+  assert.deepEqual(await readFile(join(site, `${base}.classic.js`)), await readFile(join(installed, `web/${base}.classic.js`)));
+  assert.match(await readFile(join(site, `${base}.classic.js.webfile.yml`), 'utf8'), new RegExp(`adx_parentpageid: ${guid}1`));
+
+  // The fake of the package, and not only its source, must pass the tests of the client. The tests ask for the source, so this answers.
+  assert.equal(node('fake.ts', []).trim(), 'A');
+  await writeFile(join(folder, 'fake-hook.mjs'), `
+import { registerHooks } from 'node:module';
+import { pathToFileURL } from 'node:url';
+const source = pathToFileURL(${JSON.stringify(join(root, 'testing/index.ts'))}).href;
+const published = pathToFileURL(${JSON.stringify(join(folder, 'node_modules/portaqor/dist/testing/index.js'))}).href;
+let used = false;
+registerHooks({
+  resolve(specifier, context, next) {
+    const found = next(specifier, context);
+    if (found.url !== source) return found;
+    used = true;
+    return { ...found, url: published, format: 'module' };
+  },
+});
+process.on('exit', () => { if (used) console.log('uses the published fake'); });
+`);
+  const tests = (await readdir(join(root, 'tests/unit'))).filter(name => name.endsWith('.test.ts')).map(name => join('tests/unit', name));
+  const report = execFileSync(process.execPath, ['--import', pathToFileURL(join(folder, 'fake-hook.mjs')).href, '--test', ...tests], { cwd: root, encoding: 'utf8' });
+  assert.ok(report.includes('uses the published fake'), 'The tests of the client did not use the fake of the package.');
   // Importing helpers alone should leave the transport, token, storage and live code out of an app.
   const { outputFiles: [helpers] } = await build({
     stdin: {

@@ -31,7 +31,7 @@ internal sealed record RuleOnRows(string Table, Rule Rule, DataRules Data, IRead
     /// <summary>All rules of all registrations, with the sites on which each is used.</summary>
     public static IEnumerable<(DataRules Data, IEnumerable<SiteRuntime> Sites)> Everywhere(Registrations registrations)
     {
-        var calls = registrations.Calls.SelectMany(call => (call is JobDefinition job ? [job.Data, job.Watch, job.Cancel, .. job.Inputs.Values.Select(input => input.Rules)] : new[] { call.Data })
+        var calls = registrations.Calls.SelectMany(call => (call is JobDefinition job ? [job.Start, job.Watch, job.Cancel, .. job.Inputs.Values.Select(input => input.Rules)] : new[] { call.Data })
             .Select(data => (Data: data, Sites: call.Sites.AsEnumerable())));
         var scopes = registrations.Scopes.Values.Select(scope => (scope.Data, Sites: scope.Sites.Union(scope.SharedWith)));
         // The rules for notes run on the sites of the operations that were made for them.

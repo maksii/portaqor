@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import type { Client } from '../../src/index.ts';
-import { ada, bram } from '../fake-server.ts';
+import { ada, bram } from '../../testing/index.ts';
 import { Inbox, listen } from './inbox.ts';
 import { clientPage, expect, readLog, test } from './portal.ts';
 

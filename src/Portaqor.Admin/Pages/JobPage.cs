@@ -54,6 +54,8 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ("Job ID", Html.Of($"""<span class="code id">{id}</span>""")),
                 ("Original job", Related(job.Id("resubmitted_from"), job.Is("source_kept"))),
                 ("Resubmitted as", Related(job.Id("resubmitted_as"), job.Is("child_kept"))),
+                ("Works on the end of", Related(job.Id("ends"), job.Is("ended_kept"))),
+                ("Work after the end", Related(job.Id("end_work"), true)),
                 ("Started by", Parts.Originator(job, "/admin/jobs")),
                 ("Record", job.Text("record_table") is null ? null : Parts.Record(job, "/admin/jobs", settings.Admin!)),
                 ("Created", Parts.Time(job.Time("created_at"))),
@@ -68,6 +70,8 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
                 ("Error", job.Text("error_code") is null ? null : Parts.Code(job.Text("error_code"))),
                 ("Waits for", job.Text("wait_name") is null ? null : Html.Of($"{job.Text("wait_name")}, until {Parts.Time(job.Time("wait_deadline"))}{(job.Is("wait_continues") ? ", then goes on without it" : "")}")),
                 ("Cancellation requested by", job.Text("cancel_requested_by") is not { } by ? null : Html.Of($"{Parts.By(by)}, {Parts.Time(job.Time("cancel_requested_at"))}")),
+                ("Not cancellable since", job.Time("cancel_closed_at") is { } closed ? Parts.Time(closed) : null),
+                ("Exclusive lock", !isFinished && job.Text("lock_name") is { } held ? Lock(job, id, held) : null),
                 ("Runs on", running ? Html.Of($"""{job.Text("worker_name")} <span class="code id">{job.Id("worker_id")!.Value}</span>""") : null),
                 ("Worker lease until", running ? Parts.Time(job.Time("lease_until")) : null),
                 ("Failed items", job.Number("failed_items") is { } failed ? Parts.Number(failed) : null),
@@ -157,6 +161,13 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
         && definition.Version == job.Number("job_version") && definition.File is null && definition.Public is null
         && definition.Sites.Any(site => site.Name == job.Text("site") && site.Environment.Name == job.Text("environment"));
 
+    /// <summary>A job that has the lock already has nothing to wait for, whatever it does now.</summary>
+    private static Html Lock(AdminRow job, Guid id, string name) =>
+        !job.Is("lock_taken") ? Html.Of($"{name}, free")
+        : job.Id("lock_job") is not { } holder ? Html.Of($"{name}, waits for an operation")
+        : holder == id ? Html.Of($"{name}, held by this job")
+        : Html.Of($"{name}, waits for {Parts.Job(holder, Html.Of($"""<span class="code id">{holder}</span>"""))}");
+
     private static Html? Related(Guid? job, bool kept) => job is not { } id ? null : kept
         ? Parts.Job(id, Html.Of($"""<span class="code id">{id}</span>"""))
         : Html.Of($"""<span class="code id">{id}</span> (no longer stored)""");
@@ -165,7 +176,7 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
         $"""
         {Html.If(canChange && Parts.IsHeld(job, paused) && job.Time("cancel_requested_at") is null, () => Parts.Button(
             "Release job", $"/admin/api/jobs/{id:D}/release", $"Let {job.Text("job_type")} ({job.Text("reference")}) run although the service is paused? After a restore, check first that its work was not done before.", "Confirm release", "primary", job: job))}
-        {Html.If(!isFinished && job.Time("cancel_requested_at") is null, () => Parts.Button(
+        {Html.If(!isFinished && job.Time("cancel_requested_at") is null && job.Time("cancel_closed_at") is null, () => Parts.Button(
             "Cancel job", $"/admin/api/jobs/{id:D}/cancel", $"Cancel this job? Changes made by {job.Text("job_type")} ({job.Text("reference")}) will remain. A running job may still finish.", "Confirm cancellation", "danger", job: job))}
         {Html.If(canRetry, () => Parts.Button(
             "Retry failed job", $"/admin/api/jobs/{id:D}/retry", $"Retry {job.Text("job_type")} ({job.Text("reference")}) with its original input? The job keeps its ID and skips finished steps. Check for changes outside those steps before retrying.{(paused && !job.Is("released") ? " " + Parts.HeldText : "")}", "Confirm retry", "primary", job: job))}

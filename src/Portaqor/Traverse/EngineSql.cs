@@ -33,6 +33,10 @@ internal static class EngineSql
     /// ranks is the kind that did not start last. <c>job_turn</c> keeps that in a second row, whose name with a colon no site can have: it has the
     /// time of the last claim that took only work of systems.
     /// </para>
+    /// <para>
+    /// A job that waits for a lock of <c>Exclusive</c> is no candidate, so it keeps no other one back. The trigger <c>job_lock</c> decides: of two
+    /// candidates with one lock it leaves the second in the queue.
+    /// </para>
     /// </remarks>
     public const string Claim = $"""
         WITH RECURSIVE
@@ -107,6 +111,10 @@ internal static class EngineSql
                    AND j.job_type = o.job_type AND j.job_version = o.job_version
                    AND j.run_after <= statement_timestamp()
                    AND (j.contact_id IS NULL OR j.contact_id <> ALL (o.full_contacts))
+                   AND NOT EXISTS (
+                        SELECT 1 FROM portaqor.exclusive_lock x
+                         WHERE x.environment = j.environment AND x.key_hash = j.lock_hash AND x.job_id IS DISTINCT FROM j.id
+                           AND (x.until IS NULL OR x.until >= statement_timestamp()))
                  ORDER BY j.run_after, j.id
                  LIMIT (SELECT n FROM take)) c
         ),
@@ -201,6 +209,10 @@ internal static class EngineSql
               JOIN unnest($3::text[], $4::int[], $5::int[]) AS t (job_type, min_version, max_version)
                 ON t.job_type = j.job_type AND j.job_version BETWEEN t.min_version AND t.max_version
              WHERE j.state = 'queued' AND j.released AND j.run_after <= statement_timestamp()
+               AND NOT EXISTS (
+                  SELECT 1 FROM portaqor.exclusive_lock x
+                   WHERE x.environment = j.environment AND x.key_hash = j.lock_hash AND x.job_id IS DISTINCT FROM j.id
+                     AND (x.until IS NULL OR x.until >= statement_timestamp()))
              ORDER BY j.run_after, j.id LIMIT $1
                FOR NO KEY UPDATE OF j SKIP LOCKED
         ), claimed AS (
@@ -268,7 +280,7 @@ internal static class EngineSql
               FROM lost
              WHERE t.id = lost.id
          RETURNING t.id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, revision, attempt, worker_id
+                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, worker_id
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'worker_lost', attempt, jsonb_build_object('worker', worker_id, 'next', state) FROM j
@@ -297,7 +309,7 @@ internal static class EngineSql
                SET state = 'queued', wait_name = NULL, wait_deadline = NULL, wait_continue = NULL, wait_continue_at = NULL, revision = revision + 1
               FROM late
              WHERE t.id = late.id
-         RETURNING t.id, environment, site, contact_id, state, percent, step, progress, revision, attempt, waited, wait
+         RETURNING t.id, environment, site, contact_id, state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt, waited, wait
         ), nobody AS (
             INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, used_by) SELECT id, waited, 'null', 'deadline', wait FROM j
                 ON CONFLICT DO NOTHING
@@ -323,7 +335,7 @@ internal static class EngineSql
               FROM late
              WHERE t.id = late.id
          RETURNING t.id, environment, site, job_type, originator_kind, contact_id, originator_name, record_table, record_id, reference,
-                   state, percent, step, progress, revision, attempt
+                   state, percent, step, progress, cancel_requested_at, cancel_closed_at, revision, attempt
         ), line AS (
             INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail)
             SELECT id, 'failed', attempt, jsonb_build_object('reason', 'input_deadline') FROM j
