@@ -278,7 +278,8 @@ export interface FollowHandlers<TContract = unknown> {
   onPresence?: (change: Change<ScopeName<TContract>>) => void;
   /**
    * The unfinished jobs that a scope shows have changed: one was started, has gone on or has ended. Also called soon after the start when there are
-   * any already. Only for job types that the server registers with `ShownOn` for this scope. Each call has the complete list, so show it instead of the last one.
+   * any already. Only for job types that the server registers with `ShownOn` for this scope. Each call replaces the previous list.
+   * Each server snapshot includes up to 50 unfinished jobs per type and scope key.
    */
   onShownJobs?: (shown: ShownJobs<ScopeName<TContract>, JobName<TContract>>) => void;
   /** Return a promise for asynchronous handling. Only successful OneActiveTab deliveries are acknowledged. */
