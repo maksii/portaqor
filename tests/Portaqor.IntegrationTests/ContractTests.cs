@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Portaqor.Hosting;
 using Portaqor.IntegrationTests.PageCalls;
 using Portaqor.TestKit;
 
@@ -200,9 +201,8 @@ public sealed class ContractTests(PostgresFixture postgres)
         await using var product = await Product.BuildAsync(postgres, p =>
             p.ServerState<Progress>("secret", new StateOptions { ExportValueType = true }));
         var file = folder.PathOf("contract.d.ts");
-        var (code, output) = await product.RunAsync("contract", "--out", file);
-        Assert.NotEqual(0, code);
-        Assert.Contains("ExportValueType", output, StringComparison.Ordinal);
+        var error = await Assert.ThrowsAsync<PortaqorStartupException>(() => product.RunAsync("contract", "--out", file));
+        Assert.Contains("ExportValueType", Assert.Single(error.Problems), StringComparison.Ordinal);
         Assert.False(File.Exists(file));
     }
 
