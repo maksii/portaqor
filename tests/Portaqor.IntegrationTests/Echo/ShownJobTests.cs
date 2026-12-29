@@ -199,6 +199,27 @@ public sealed class ShownJobTests(PostgresFixture postgres) : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_job_that_waits_for_an_answer_is_shown_until_it_is_cancelled()
+    {
+        await using var product = await StartAsync();
+        await using var cleo = await OpenAsync(product, _cleo, "plain");
+        await cleo.UntilAsync("shown");
+        var job = await StartJobAsync(product, _ada, type: "ask");
+        await cleo.UntilAsync(() => States(cleo).LastOrDefault() == "waiting", "the question");
+        await using var late = await OpenAsync(product, _cleo, "plain");
+        await late.UntilAsync("shown");
+        Assert.Contains($"\"id\":\"{job}\",\"state\":\"waiting\"", late.Raw, StringComparison.Ordinal);
+
+        using var client = product.Client(_ada);
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/customers/jobs/{job}/cancel") { Content = JsonContent.Create(new { }) };
+        request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
+        using var response = await client.SendAsync(request, Token);
+        Assert.Equal(202, (int)response.StatusCode);
+        await cleo.UntilAsync(() => HasEnded(cleo), "the end");
+        Assert.DoesNotContain("answer", cleo.Raw, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task The_browser_client_keeps_the_list_of_shown_jobs()
     {
         await using var product = await StartAsync();
@@ -338,6 +359,9 @@ public sealed class ShownJobTests(PostgresFixture postgres) : IAsyncDisposable
         p.Job<CaseInput, Exported>("night").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Systems()).OnSites("customers")
             .ShownOn("case", Rule.Roles("Editor")).Handle(ExportAsync);
         p.Job<CaseInput, Exported>("count").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn()).StartableByPages().OnSites("customers").Handle(ExportAsync);
+        p.Job<CaseInput, Exported>("ask").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline()).StartableByPages().OnSites("customers")
+            .Input<Exported>("answer").ShownOn("plain", Rule.Baseline())
+            .Handle(async (context, _, cancellationToken) => (await context.WaitForAsync<Exported>("answer", TimeSpan.FromHours(1), cancellationToken)).Value);
         p.Schedule("nightly", "0 3 * * *", "Etc/UTC").OnSites("customers").Starts("night", new CaseInput(_case));
     }
 

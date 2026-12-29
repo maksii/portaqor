@@ -803,6 +803,44 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void A_job_is_shown_only_on_scopes_of_its_own_table_and_with_a_rule_for_followers()
+    {
+        var registered = TestModel.Valid(p =>
+        {
+            p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
+            Job(p, job => job.ShownOn("case", Rule.Roles("Editor")));
+        });
+        var shown = Assert.Single(registered.Scopes["case"].ShownJobs);
+        Assert.Equal(("export", "smp_case"), (shown.Shown!.Job, shown.Data.Table));
+        Assert.Same(shown, Assert.Single(registered.Jobs["export"].ShownOn));
+
+        Assert.Contains("no such scope", Problem(job => job.ShownOn("other", Rule.Baseline())), StringComparison.Ordinal);
+        Assert.Contains("called twice", Problem(job => job.ShownOn("case", Rule.Baseline()).ShownOn("case", Rule.SignedIn())), StringComparison.Ordinal);
+        Assert.Contains("about a row of 'smp_case', and the scope about one of 'smp_order'", Problem(job => job.ShownOn("order", Rule.Baseline())), StringComparison.Ordinal);
+        Assert.Contains("the scope has no table", Problem(job => job.ShownOn("free", Rule.SignedIn())), StringComparison.Ordinal);
+        Assert.Contains("Owner is only", Problem(job => job.ShownOn("case", Rule.Owner())), StringComparison.Ordinal);
+        Assert.Contains("about no record", TestModel.OneProblem(p =>
+        {
+            p.Scope("free").WithoutRecord("r").Allow(Rule.SignedIn());
+            p.Job<CaseInput, None>("export").WithoutRecord("r").Allow(Rule.SignedIn()).ShownOn("free", Rule.SignedIn()).Handle((_, _, _) => Task.FromResult(None.Value));
+        }), StringComparison.Ordinal);
+
+        static string Problem(Action<JobBuilder<RecordJobContext, CaseInput, None>> more) => TestModel.OneProblem(p =>
+        {
+            p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline());
+            p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline());
+            p.Scope("free").WithoutRecord("r").Allow(Rule.SignedIn());
+            Job(p, more);
+        });
+        static void Job(PortaqorBuilder p, Action<JobBuilder<RecordJobContext, CaseInput, None>> more)
+        {
+            var job = p.Job<CaseInput, None>("export").OnRecord("smp_case", input => input.CaseId, Privilege.Read).Allow(Rule.Baseline());
+            more(job);
+            job.Handle((_, _, _) => Task.FromResult(None.Value));
+        }
+    }
+
+    [Fact]
     public void Messages_and_broadcasts_keep_their_delivery_mode_and_original_registration_constraints()
     {
         var defaults = TestModel.Valid(p => p.Message<Approval>("old", []).Broadcast<CaseResult>("public")).Messages;

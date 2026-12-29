@@ -102,6 +102,12 @@
   client's own tests, for Node and for the routes of a browser test.
 - Upload the browser client to a portal unchanged: the package has [files without a source map reference](src/client/README.md#add-it-to-a-portal) in
   `dist/web`, with their hashes, and `npx portaqor-web-file` writes one with its record into the source of a site.
+- Show who has a form open, since when and [what they do there](docs/guides/presence.md#show-who-does-what). Declare it with `Details<T>()` on a scope with
+  presence, set it in the page with `view.setPresence(value)`, and read it with `ViewersAsync<T>`. It ends with the page and needs no timer.
+  `LeaveAfter` sets how long a contact counts after the last page was closed.
+- Show everybody who has a record open that [a job runs for it](docs/guides/jobs.md#show-a-running-job-to-others), whoever started it. Name the scope and who
+  may see it with `ShownOn("order", rule)`, and handle `onShownJobs` in the page. Start, percentage and end arrive by themselves, without input or result.
+- Find the own job of a record again with `client.jobs({ type, record, unfinished })`. The state of a job names its `record`.
 
 ### Fixed
 
@@ -145,9 +151,6 @@
   and that erasing a contact does not remove a name from the results of other people. `check` lists these operations.
 - Typing only in a [frame of the same origin](docs/guides/browser-integration.md#dialogs-in-frames), such as a dialog, counts as input. Before, the page became idle
   after 30 minutes and its live updates and calls stopped.
-- Show who has a form open, since when and [what they do there](docs/guides/presence.md#show-who-does-what). Declare it with `Details<T>()` on a scope with
-  presence, set it in the page with `view.setPresence(value)`, and read it with `ViewersAsync<T>`. It ends with the page and needs no timer.
-  `LeaveAfter` sets how long a contact counts after the last page was closed.
 
 ### Before you upgrade
 

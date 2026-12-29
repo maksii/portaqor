@@ -222,7 +222,7 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `job(id, key)` | A job that was started before. Sends nothing |
 | `resumeJob(name, { wait, signal, onPending })`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
 | `rememberedJobs()` | Names of the jobs that this tab remembers. Sends nothing |
-| `jobs()` | The user's unfinished jobs and those of the last 24 hours |
+| `jobs({ type, record, unfinished })` | The user's unfinished jobs and those of the last 24 hours. Each filter is optional. `record` is `{ table, id }` |
 | `tabStore(name, storage?)` | [A value kept in this tab](#keep-a-draft) for the signed-in user |
 | `mount(topics, options)` | A [view](#mount-a-page-or-component) with automatic reads and teardown |
 | `follow(topics, handlers)` | [Live updates](#live-updates) |
@@ -347,7 +347,7 @@ job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { fi
 `state.data` holds the last progress data of the job, also in `onState` and `onJob`. A live update carries up to 1 KB of it.
 If there is more, `state.dataOmitted` is `true`: call `job.state()` when the page needs the data.
 
-To show a running job after a reload, find it with `portaqor.jobs()` and open it with `portaqor.job(id)`.
+To show a running job after a reload, find it with `portaqor.jobs({ type: 'case.import', unfinished: true })` and open it with `portaqor.job(id)`.
 
 ## Resume a job
 
@@ -543,6 +543,7 @@ Handle each notice in one place on the page. On reconnect a notice can arrive ag
 | `onChanged({ scope, key })` | The record has changed. Read it |
 | `onState({ name, scope, key })` | Shared state has changed, for example who is typing. Read it |
 | `onPresence({ scope, key })` | A contact came, left or [does something else](../../docs/guides/presence.md#show-who-does-what), in a scope that [announces this](../../docs/guides/presence.md#keep-the-count-current). Read who is there |
+| `onShownJobs({ scope, key, jobs })` | Jobs that the server [shows on the record](../../docs/guides/jobs.md#show-a-running-job-to-others) have started, gone on or ended, whoever started them. `jobs` is the complete list of `{ id, type, state, percent, startedBy }`. Also called after the start if there are any |
 | `onMessage({ type, scope, key, data })` | The server has sent a message. Contact messages and site broadcasts omit `scope` and `key` |
 | `onJob(state)` | At the start and after every change of a job |
 | `onMode(mode, error)` | `live`, `polling` (every 5 seconds), `connecting` or `paused`. `connecting` means that updates are interrupted, and comes once per outage with its `error`, also if the first connection fails. When updates work again, `live` or `polling` follows |
@@ -946,6 +947,7 @@ fake.publish('changed', { scope: 'order', key: orderId });
 | --- | --- |
 | `operations[name]` | Answers an operation with `{ json }`, `{ bytes, headers }` for a file, `problem(status, code)`, `{ drop: true }` or `{ hang: true }`. Any other operation is `denied` |
 | `updateJob(id, change)`, `jobs` | Move a job on and tell the pages |
+| `showJobs(scope, key, jobs)` | Set the list that `onShownJobs` gets |
 | `publish(event, data)` | `changed`, `state`, `presence` or `message`, to the pages that follow it |
 | `calls`, `callsTo(path)` | What the page has sent, such as `callsTo('operations/order.read')` |
 | `user`, `expireTokens()` | The signed-in contact, `null` for nobody, and a token that has ended |

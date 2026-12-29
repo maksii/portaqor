@@ -922,6 +922,7 @@ Choose a target and rule as for [operations](#operations). Jobs support most ope
 | `StartableByPages()` | Pages can start it. Without this, only handlers and schedules can |
 | `Resubmittable()` | Staff can [start a fresh job](guides/jobs.md#retry-or-submit-again) for the original contact. Cannot be combined with `Public` or `AcceptsFile` |
 | `Watch(rule)`, `Cancel(rule)` | Who can see and who can cancel it. Default: `Rule.Owner()` |
+| `ShownOn(scope, rule)` | Show the unfinished jobs of a record to the [followers of its scope](guides/jobs.md#show-a-running-job-to-others) who pass this rule, without input or result. Once for each scope |
 | `Input<T>(name, rule)` | An input that the job can wait for. Default rule: `Rule.Owner()` |
 | `Attempts(count)` | Attempts before it fails. Default: 5 |
 | `TimeLimit(time)` | For each attempt. Default: one hour |
@@ -1250,6 +1251,7 @@ Here is the state of an import with one rejected row. Empty members are omitted.
 {
   "id": "0197a3c2-5b1e-7c44-9d3a-2f6b8e0c1a57",
   "type": "case.import",
+  "record": { "table": "smp_case", "id": "0197a3c2-77d0-7e02-b1c4-90e5d2a8f613" },
   "state": "partly_succeeded",
   "version": 9,
   "percent": 100,
@@ -1262,6 +1264,7 @@ Here is the state of an import with one rejected row. Empty members are omitted.
 
 | Member | Content |
 | --- | --- |
+| `record` | Table and ID of the row that the job is about. Missing in a job without one |
 | `version` | Increases on each state change. This is separate from the registered input version |
 | `percent`, `step`, `data` | The last progress. A [live event](#live-updates) carries `data` up to 1 KB |
 | `result`, `failures` | After success |
@@ -2147,7 +2150,7 @@ use the configured site name in the path. See [idempotency keys](#repeated-reque
 | `POST /v1/{site}/operations/{name}` | Runs an operation. Answers 200 with the result |
 | `POST /v1/{site}/jobs/{name}` | Starts a job. Answers 202 with `{ "id": "…" }`, or 200 with the job that [runs already](#one-job-at-a-time) |
 | `POST /v1/{site}/job-starts/{type}` | [Looks up an earlier start](#recover-a-job-start) by its original key without starting another job |
-| `GET /v1/{site}/jobs` | Jobs of the contact as `{ "items": [ … ] }`: unfinished ones and those of the last 24 hours, newest first, at most 50 |
+| `GET /v1/{site}/jobs` | Jobs of the contact as `{ "items": [ … ] }`: unfinished ones and those of the last 24 hours, newest first, at most 50. Takes [filters](#find-own-jobs) |
 | `GET /v1/{site}/jobs/{id}` | [State](#job-states) of a job |
 | `POST /v1/{site}/jobs/{id}/cancel` | Asks a job to stop. The body is `{}`. Answers 202, also when it has ended |
 | `POST /v1/{site}/jobs/{id}/input` | Sends `{ "name": "approval", "value": { … } }` to a job. Answers 202, or `conflict` when it has ended |
@@ -2155,6 +2158,17 @@ use the configured site name in the path. See [idempotency keys](#repeated-reque
 | `POST /v1/{site}/notifications` | [Claims notifications or settles leases](#claim-and-acknowledge-notifications) for the signed-in contact |
 | `POST /v1/{site}/presence` | Sets the [details](#details-of-presence) of the signed-in contact in scopes that the page follows. Answers 204 |
 | `POST /v1/hooks/{caller}/{event}` | [Incoming call](#incoming-calls) of a system |
+
+### Find own jobs
+
+`GET /v1/{site}/jobs` is the only request with a query. Each parameter is optional, can occur once and leaves out the jobs that do not fit.
+Any other parameter or form is `invalid`.
+
+| Parameter | Jobs |
+| --- | --- |
+| `type=order.export` | Of this type. A type that does not exist finds none |
+| `record=smp_order:0197a3c2-77d0-7e02-b1c4-90e5d2a8f613` | About this row: logical name of the table, colon, ID |
+| `unfinished=true` | That have not ended |
 
 ### Request headers and body
 
@@ -2187,7 +2201,7 @@ Content-Type: application/json
 | Time | JSON must arrive within `Limits:Duration` or the request returns 503 |
 | Memory | The server reads up to 64 MB of JSON bodies concurrently. Individual callers and visitors have smaller shares. Exceeding a limit returns 429 or 503 |
 | Visitors | On `events` and `cancel` at most 4 KB |
-| Address | A query string is refused |
+| Address | A query string is refused, except the [filters](#find-own-jobs) of the job list |
 | Origin | Use an origin configured for the site. Same-origin requests may omit `Origin`. Send no cookies. An incorrect origin or unknown site returns 403 |
 | Unknown names | 401 without a token, 403 with one |
 | Answers | `Cache-Control: no-store`. A page can read `Retry-After` and `Content-Disposition` |
@@ -2302,12 +2316,13 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 
 | Event | Data | Meaning |
 | --- | --- | --- |
-| `ready` | `refused`, `present`, `page` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes. `present: true` says that the contact [counts](guides/presence.md) in a followed scope, so keep the stream open while the tab is hidden. `page` names this page for its [details](#details-of-presence), if a followed scope takes them |
+| `ready` | `refused`, `present`, `page` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes. `present: true` says that the contact [counts](guides/presence.md) in a followed scope, so keep the stream open while the tab is hidden. `page` names this page for its [details](#details-of-presence), if a followed scope takes them. `shown: true` says that [lists of shown jobs](#shown-jobs) follow |
 | `reset` | `reason`: `position` or `delayed` | Events may be missing. Read the current state |
 | `job` | `id`, `state`, `version`, `percent`, `step`, `data`, `dataOmitted`, `can` | A job has changed. `can` is there only when nobody can cancel any more. Ignore an older `version`. `data` is the last progress data. If its JSON is larger than 1 KB, the event has `dataOmitted: true` instead, and the [state of the job](#job-states) has the data. Without either there is no data |
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
 | `presence` | `scope`, `key` | A contact came to the key, left it or shows other details, in a scope that [announces this](guides/presence.md#keep-the-count-current). Read the count |
+| `shown` | `scope`, `key`, `type`, `job`, or `lists` | A job that a scope [shows](#shown-jobs) has changed |
 | `message` | `type`, `scope`, `key`, `data` | A registered message. Contact messages and site broadcasts omit `scope` and `key` |
 | `notice` | `{}` | Check for [pending notifications](#claim-and-acknowledge-notifications). The hint contains no message or audience data |
 | `end` | `reason`: `time`, `permission` or `restart` | The stream ends. Open the next one with the last position |
@@ -2336,6 +2351,30 @@ If a proxy buffers the stream, send `Accept: application/json` for an immediate 
 
 The answer also has `"present": true` when the contact can count in a followed scope. A page that keeps asking says so with
 [`presence=1` or `presence=2`](guides/presence.md#when-counts-change).
+
+### Shown jobs
+
+A scope with [`ShownOn`](guides/jobs.md#show-a-running-job-to-others) tells its followers about the unfinished jobs of the record.
+Soon after `ready` with `shown: true`, one `shown` event has the complete `lists`, also the empty ones. They replace everything that the page knew. Later lists
+replace only the topics and types that they name, and each change of a job is an event of its own.
+
+```json
+{ "lists": [ { "scope": "order", "key": "0197a3c2-77d0-7e02-b1c4-90e5d2a8f613", "type": "order.export", "jobs": [] } ] }
+```
+
+```json
+{
+  "scope": "order", "key": "0197a3c2-77d0-7e02-b1c4-90e5d2a8f613", "type": "order.export",
+  "job": { "id": "0197a3c2-5b1e-7c44-9d3a-2f6b8e0c1a57", "state": "running", "version": 3, "percent": 40, "startedBy": "0197a3c2-1111-7e02-b1c4-90e5d2a8f613" }
+}
+```
+
+- `state` is `queued`, `running`, `waiting` or `ended`. Remove an ended job, and ignore an older `version`. How it ended is not told.
+- `percent` is missing before the first report. `startedBy` is a contact ID, only in a scope with `TrackPresence(includeContactIds: true)` and
+  only for a job that a contact started.
+- A list has at most the 50 oldest jobs of its type.
+- A JSON answer has the same complete lists in `shown`, and no `shown` events.
+- A follower without the right to the jobs gets none and is not told so. When the right ends, the stream ends with `permission`, and the page opens the next one without them.
 
 ### Details of presence
 

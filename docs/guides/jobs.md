@@ -341,6 +341,60 @@ receives it with `follow({ notifications: ['job.ended'] }, { onMessage })`, and 
 `code`, `reason` and `record` can be null and `record` is `{ table, id }`. See
 [messages to contacts](../contracts.md#live-updates).
 
+## Show a running job to others
+
+A page follows its own jobs by ID. To let everybody who has the order open see that an export runs, whoever started it, name the scope of the
+order and who may see its jobs:
+
+```csharp
+p.Scope("order").OnRecord("smp_order").Allow(Rule.Baseline())
+    .TrackPresence(includeContactIds: true);
+
+p.Job<OrderExport, OrderRows>("order.export")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+    .Allow(Rule.Baseline()).StartableByPages()
+    .ShownOn("order", Rule.Roles("Editor"))
+    .Handle(async (context, input, cancel) =>
+    {
+        await context.ReportAsync(new JobProgress(40, "Reading rows"), cancel);
+        return new OrderRows(12);
+    });
+
+public sealed record OrderExport(Guid OrderId);
+public sealed record OrderRows(int Rows);
+```
+
+```js
+client.mount({ scopes: [{ name: 'order', key: orderId }] }, {
+  onShownJobs: ({ jobs }) => {
+    const running = jobs.find(job => job.type === 'order.export');
+    exportNote.textContent = running ? `Export is running: ${running.percent ?? 0} %` : '';
+    exportButton.disabled = running !== undefined;
+  }
+});
+```
+
+`onShownJobs` gets the complete list after each start, progress and end, and soon after the page opens if there are any jobs. You send nothing yourself.
+
+- Followers see the job's ID, type, percentage and state (`queued`, `running` or `waiting`), never its input, result, step text, messages or
+  progress data. A job that has ended is gone from the list, and the list does not say how it ended.
+- `startedBy` is the ID of the contact who started it, only if the scope has `includeContactIds: true`. Jobs of systems, schedules and
+  visitors have none. Portaqor knows no names, so read the name in an operation that checks what this caller may see.
+- The rule of the scope and this rule must both allow the follower. Portaqor asks both again while the page is open, and shared sites ask their own.
+- The job and the scope must be about the same table, which the host checks at the start. How the job was started does not matter: by a page, a handler, a
+  schedule, an incoming event or staff.
+- A job whose worker is lost is `queued` again when another worker notices it, within about 65 seconds. If no worker is left, it disappears within about 75 seconds
+  and returns when one goes on with it.
+- A page is told about progress at most once a second for each job, and only when the percentage or state changes.
+- The list helps people. It does not prevent a second start: use [`OneAtATime`](#run-one-job-at-a-time) for that.
+
+To find the own job of a record after a reload, on any computer, ask for it:
+
+```js
+const [job] = await client.jobs({ type: 'order.export', record: { table: 'smp_order', id: orderId }, unfinished: true });
+if (job) client.follow({ jobs: [job.id] }, { onJob: showExport });
+```
+
 ## Waiting, files and visitors
 
 | You need | Use |
@@ -355,6 +409,7 @@ receives it with `follow({ notifications: ['job.ended'] }, { onMessage })`, and 
 | No other job or operation on the same record meanwhile | [`Exclusive`](../contracts.md#work-that-must-not-overlap) |
 | No cancellation after a step that cannot be undone | [`context.DisallowCancelAsync`](../contracts.md#when-it-is-too-late-to-cancel). The page hides its button by `state.can.cancel` |
 | Let another user watch, cancel or answer | `Watch`, `Cancel` and `Input` with a rule |
+| Tell others on the record that a job runs | [`ShownOn`](#show-a-running-job-to-others) |
 | Read older jobs after changing the input type | A higher version and [`FromVersion`](../contracts.md#versions-of-a-job) |
 
 ## Retry or submit again
