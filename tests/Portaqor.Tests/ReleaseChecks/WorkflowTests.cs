@@ -225,6 +225,10 @@ public sealed partial class WorkflowTests
         Assert.All(groups, group => Assert.Equal(["client-build", "build", "leaks"], [group[0], group[1], group[^1]]));
         Assert.Equal(steps.Except(everywhere).Order(StringComparer.Ordinal), groups.SelectMany(group => group.Except(everywhere)).Order(StringComparer.Ordinal));
 
+        // Keep the delayed metadata checks and Compose cluster off the live-stream stress runner.
+        Assert.Single(groups, group => group.SequenceEqual(["client-build", "build", "threshold", "leaks"]));
+        Assert.Single(groups, group => group.SequenceEqual(["client-build", "build", "baseline", "deploy", "leaks"]));
+
         // The worker stress tests and their databases need a runner to themselves.
         var workers = Assert.Single(groups, group => group.Contains("jobs"));
         Assert.Equal(["jobs"], workers.Except(everywhere));

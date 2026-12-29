@@ -36,8 +36,13 @@ jobs:
             steps: client-build build licences vulnerabilities private bicep azure-smoke azure-metrics dataverse-plugin power-platform compose site site-browser paqvilo unit kit client-unit browser packages sign image leaks
           - group: pages
             steps: client-build build pages pages-slow leaks
+          # Keep the Compose cluster and the delayed metadata checks off the stream stress runner.
+          - group: deployment
+            steps: client-build build baseline deploy leaks
+          - group: access
+            steps: client-build build threshold leaks
           - group: live
-            steps: client-build build baseline deploy flows echo threshold tether leaks
+            steps: client-build build flows echo tether leaks
           # The staff suite seeds large history tables. Keep its databases off the worker stress-test runner.
           - group: staff
             steps: client-build build staff leaks
