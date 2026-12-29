@@ -372,7 +372,7 @@ test('20 events in five units of time with an interval of three give at most thr
   let state = 0, reads = 0;
   const shown: number[] = [];
   connect().mount(form, {
-    minInterval: () => 3 * unit,
+    minInterval: () => 3 * unit / 1000,
     read: async () => { reads++; return state; },
     onData: value => shown.push(value),
   });
@@ -460,11 +460,11 @@ test('state and presence both refresh a mounted snapshot and can be filtered sep
   await until(() => heard && reads === 3 && filtered === 2);
 });
 
-test('the interval callback gets the number of changes and returns milliseconds', async () => {
+test('the interval callback gets the number of changes and returns seconds', async () => {
   const counts: number[] = [];
   let reads = 0;
   connect().mount(form, {
-    minInterval: count => { counts.push(count); return 100; },
+    minInterval: count => { counts.push(count); return 0.1; },
     read: async () => ++reads,
   });
   await until(() => reads);
@@ -503,4 +503,17 @@ test('a burst of latest calls keeps the first and newest even in the same turn',
   const results = await Promise.all([1, 2, 3].map(value => view.latest('draft', value, save)));
   assert.deepEqual(ran, [1, 3]);
   assert.deepEqual(results, [1, 3, 3]);
+});
+
+test('a constant and a callback use the same fractional seconds between read starts', async () => {
+  const starts = [[], []] as [number[], number[]];
+  const client = connect();
+  [0.4, () => 0.4].forEach((minInterval, i) => client.mount(form, {
+    minInterval, read: async () => starts[i]!.push(performance.now()),
+  }));
+  await until(() => starts.every(times => times.length === 1));
+  await wait(150);
+  changed();
+  await until(() => starts.every(times => times.length === 2));
+  for (const [first, second] of starts) assert.ok(second! - first! >= 395, `only ${second! - first!}ms between starts`);
 });

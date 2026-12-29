@@ -130,7 +130,7 @@ function save({ title, description }, version) {
   recovers without a new event. `onError` gets each failure. A refusal such as `denied` is not repeated.
 - `minInterval: 3` leaves at least 3 seconds between the starts of two reads. Events meanwhile share one read at the end, so the view always
   shows the last state. For a varying interval, a callback receives the number of matching events since the previous read
-  (zero on the first read) and returns **milliseconds**. For example, `minInterval: n => n > 10 ? 3000 : 500` slows down
+  (zero on the first read) and returns **seconds**, just like the constant. For example, `minInterval: n => n > 10 ? 3 : 0.5` slows down
   during bursts. A reconnect keeps the delay, including any `Retry-After`. An explicit `view.refresh()` does not wait.
 - The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
   automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.

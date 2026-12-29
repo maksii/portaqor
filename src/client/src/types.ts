@@ -425,7 +425,7 @@ export interface MountOptions<T, TContract = unknown> extends FollowHandlers<TCo
   retryRead?: boolean;
   /**
    * Seconds between read starts. For dynamic pacing a callback receives the number of matching events since the previous
-   * read and returns milliseconds until the next one may start. The last event always leads to a read. `refresh()` does not wait.
+   * read and returns seconds until the next one may start. The last event always leads to a read. `refresh()` does not wait.
    */
   minInterval?: number | ((changes: number) => number);
   /** Reads arrive in order, never after close. */
