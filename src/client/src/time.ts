@@ -1,7 +1,10 @@
+import { invalid } from './errors.ts';
+
 /** Every waiting time in milliseconds. Tests shorten them; pages cannot reach this object. */
 export const times = {
-  /** Time without an answer after which a call without a file counts as lost. */
+  /** Total deadline for ordinary calls. */
   call: 60_000,
+  slow: 5_000,
   tokenRequest: 15_000,
   /** A token with less time left than this is renewed before a call. */
   tokenForCall: 60_000,
@@ -102,4 +105,10 @@ export async function sleepUntil(deadline: number, signal: AbortSignal): Promise
   while (performance.now() < deadline) {
     await sleep(deadline - performance.now(), signal);
   }
+}
+
+export function seconds(value: number | undefined, min = 0.001, max = 2_147_483): number | undefined {
+  if (value === undefined) return;
+  if (!Number.isFinite(value) || value < min || value > max) throw invalid('Invalid interval.');
+  return value * 1000;
 }

@@ -5,7 +5,7 @@ import { Live, type LiveHost, type LivePolicy } from './live.ts';
 import { Pace } from './pace.ts';
 import { hasPage, PageWatch } from './page.ts';
 import { Tabs } from './tabs.ts';
-import { times } from './time.ts';
+import { seconds, times } from './time.ts';
 import { TokenSource } from './token.ts';
 import { encodeInput, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
 import type { CallOptions, ClientOptions, FollowHandlers, Following, JobOptions, JobsOptions, JobState, Scope, Topics, WorkOptions } from './types.ts';
@@ -50,7 +50,7 @@ export class BaseClient extends EventTarget {
   /** @internal */
   constructor(options: ClientOptions, extend?: (connection: Connection) => Extensions) {
     super();
-    const { clientId, tokenProvider, shareUserId = true } = options;
+    const { clientId, tokenProvider, tabSyncUserId = true } = options;
     this.#policy = livePolicy(options);
     this.#jobKeepsActive = options.jobKeepsActive ?? true;
     validateIdentity(options);
@@ -64,17 +64,17 @@ export class BaseClient extends EventTarget {
         // The answer to the last token request can arrive after `close`.
         known: async user => {
           if (!this.#ended) {
-            this.#tabs?.announce(shareUserId ? user : null);
+            this.#tabs?.announce(tabSyncUserId ? user : null);
             await this.#extra?.known?.(user);
           }
         },
         lost: (error, notify) => this.#lose(error, false, notify),
       }, tokenProvider);
-      if (hasPage()) this.#tabs = new Tabs(base, options, user => {
-        if (this.#tokens?.compare(user)) this.#lives.get('')?.wake(true);
-      });
     }
-    this.#transport = new Transport(base, information, this.#tokens, options.retry);
+    this.#transport = new Transport(base, information, this.#tokens, options);
+    if (clientId !== undefined && hasPage()) this.#tabs = new Tabs(base, options, user => {
+      if (this.#tokens?.compare(user)) this.#lives.get('')?.wake(true);
+    });
     this.#page = new PageWatch({
       active: () => {
         if (this.#idle) {
@@ -295,8 +295,8 @@ export class BaseClient extends EventTarget {
 }
 
 function livePolicy(options: ClientOptions): LivePolicy {
-  const { shareUserId, liveTransport } = options;
-  const flags = [options.frameInput, options.presenceDetails, options.keepPresenceWhenHidden, options.jobKeepsActive, options.retry, shareUserId];
+  const { tabSyncUserId, liveTransport } = options;
+  const flags = [options.frameInput, options.presenceDetails, options.keepPresenceWhenHidden, options.jobKeepsActive, options.retry, tabSyncUserId];
   if (flags.some(value => value !== undefined && typeof value !== 'boolean') ||
       (liveTransport !== undefined && !['auto', 'poll', 'stream'].includes(liveTransport))) throw invalid('Invalid client options.');
   seconds(options.idleAfter, 0.001);
@@ -318,12 +318,6 @@ function validateIdentity({ clientId, sessionScope, tokenProvider }: ClientOptio
   if (tokenProvider !== undefined && (!clientId || typeof tokenProvider !== 'function')) {
     throw invalid('Token provider without client ID.');
   }
-}
-
-function seconds(value: number | undefined, min: number, max = 2_147_483): number | undefined {
-  if (value === undefined) return;
-  if (!Number.isFinite(value) || value < min || value > max) throw invalid('Invalid interval.');
-  return value * 1000;
 }
 
 function baseAddress({ url, site }: ClientOptions): string {

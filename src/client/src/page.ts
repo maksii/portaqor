@@ -32,7 +32,7 @@ export class PageWatch {
   /** 1 keeps counted scopes connected while hidden. 2 pauses even counted scopes, including on browser suspension. */
   hidden = 0;
 
-  constructor(hooks: PageHooks, { idleAfter, hiddenAfter, frameInput = true, keepPresenceWhenHidden = true }: ClientOptions) {
+  constructor(hooks: PageHooks, { idleAfter, hiddenAfter, frameInput = true, keepPresenceWhenHidden = hiddenAfter !== 0 }: ClientOptions) {
     this.#hooks = hooks;
     this.#idleAfter = idleAfter && idleAfter * 1000;
     this.#hiddenAfter = hiddenAfter && hiddenAfter * 1000;

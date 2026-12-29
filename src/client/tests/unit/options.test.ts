@@ -67,9 +67,9 @@ test('an explicit queue store does not expose a draft to the queue store or a qu
   assert.equal(jobs.values.size + queue.values.size, 0);
 });
 
-test('strict listing keeps names private before sign-in and still allows explicit lookup by the owner', async () => {
+test('the default keeps saved names private before sign-in and still allows explicit lookup by the owner', async () => {
   const { storage: jobStorage } = tab();
-  const options = { jobStorage, hideJobNamesUntilSignIn: true };
+  const options = { jobStorage };
   const first = connect(options);
   const job = await first.startJob('report', {}, { remember: 'name' });
   first.close();
@@ -90,12 +90,12 @@ test('strict listing keeps names private before sign-in and still allows explici
 
 test('anonymous sign-in hints trigger a cross-tab recheck without publishing a subject or looping', async t => {
   const messages = t.mock.method(BroadcastChannel.prototype, 'postMessage');
-  const first = connect({ shareUserId: false });
+  const first = connect({ tabSyncUserId: false });
   let changed = false;
   first.addEventListener('otheruser', () => { changed = true; });
   await signIn(first);
   fake.user = bram;
-  await signIn(connect({ shareUserId: false }));
+  await signIn(connect({ tabSyncUserId: false }));
   await until(() => changed);
   assert.deepEqual(messages.mock.calls.map(call => call.arguments[0]), [{ user: null }, { user: null }]);
   assert.equal(fake.tokenRequests.length, 3);
@@ -107,7 +107,7 @@ test('anonymous invalidation during initial sign-in cannot retarget an outstandi
     { clientId: 'portaqor', site: 'customers', url: fake.apiUrl, tokenProvider: fake.tokenProvider }));
   t.after(() => channel.close());
   let finish = () => {}, attempts = 0;
-  const client = connect({ shareUserId: false, tokenProvider: async () => {
+  const client = connect({ tabSyncUserId: false, tokenProvider: async () => {
     if (++attempts === 1) return new Promise<string>(resolve => { finish = () => resolve(fake.token(ada, new URLSearchParams({ client_id: 'portaqor' }))); });
     return fake.token(bram, new URLSearchParams({ client_id: 'portaqor' }));
   } });
@@ -128,7 +128,7 @@ test('a later anonymous hint supersedes an account check already in flight', asy
   t.after(() => channel.close());
   let stale: AbortSignal | undefined;
   let attempts = 0;
-  const client = connect({ shareUserId: false, tokenProvider: async ({ signal }) => {
+  const client = connect({ tabSyncUserId: false, tokenProvider: async ({ signal }) => {
     if (++attempts === 2) {
       stale = signal;
       return new Promise<string>(() => {});
@@ -182,7 +182,7 @@ test('a private page can leave even a counted scope immediately when hidden and 
   fake.onStream = stream => stream.send('ready', { present: true, refused: [] }, '1');
   const modes: string[] = [];
   let reads = 0;
-  connect({ hiddenAfter: 0, keepPresenceWhenHidden: false }).mount(scope, {
+  connect({ hiddenAfter: 0 }).mount(scope, {
     onMode: mode => modes.push(mode), read: async () => ++reads,
   });
   await until(() => reads === 1);
@@ -211,7 +211,7 @@ test('a polling client starts without a stream and uses separate visible and hid
   const timers = t.mock.method(globalThis, 'setTimeout');
   fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [], present: true } });
   const modes: string[] = [];
-  const client = connect({ liveTransport: 'poll', pollInterval: 4, hiddenPollInterval: 9, hiddenAfter: 0 });
+  const client = connect({ liveTransport: 'poll', pollInterval: 4, hiddenPollInterval: 9, hiddenAfter: 0, keepPresenceWhenHidden: true });
   client.follow(scope, { onMode: mode => modes.push(mode) });
   await until(() => modes.length);
   assert.deepEqual(modes, ['polling']);
@@ -228,7 +228,7 @@ test('short leases limit even a long custom background polling interval', async 
   const timers = t.mock.method(globalThis, 'setTimeout');
   fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [], present: true, shortLease: true } });
   let ready = false;
-  const client = connect({ liveTransport: 'poll', hiddenPollInterval: 60, hiddenAfter: 0 });
+  const client = connect({ liveTransport: 'poll', hiddenPollInterval: 60, hiddenAfter: 0, keepPresenceWhenHidden: true });
   client.follow(scope, { onReady: () => { ready = true; } });
   await until(() => ready);
   show('hidden');
@@ -270,7 +270,7 @@ test('a stream-only client reports an unavailable stream without opening a poll'
 test('invalid delivery, activity or privacy choices fail before connecting', () => {
   for (const option of [{ hiddenAfter: -1 }, { idleAfter: 0 }, { pollInterval: NaN }, { pollInterval: 0.01 },
     { pollInterval: 11 }, { hiddenPollInterval: 61 }, { pollInterval: 8, hiddenPollInterval: 5 },
-    { frameInput: 'no' }, { liveTransport: 'undecided' }, { queueStorage: true }]) {
+    { tabSyncUserId: 1 }, { revealJobNamesBeforeSignIn: 'yes' }, { frameInput: 'no' }, { liveTransport: 'undecided' }, { queueStorage: true }]) {
     assert.throws(() => connect(option as Partial<ClientOptions>), { code: 'invalid' });
   }
 });

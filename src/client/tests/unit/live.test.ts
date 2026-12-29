@@ -1297,7 +1297,7 @@ test('removing a duplicate polling subscriber leaves the poll timer and remainin
 });
 
 test('a hidden poll pauses at once when the server no longer grants a hidden lease', async () => {
-  const client = connect({ liveTransport: 'poll', hiddenAfter: 0, hiddenPollInterval: 60 });
+  const client = connect({ liveTransport: 'poll', hiddenAfter: 0, keepPresenceWhenHidden: true, hiddenPollInterval: 60 });
   let active = true;
   fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [], present: active } });
   const first = record(client, { scopes });

@@ -622,9 +622,9 @@ test('waiting for a start ends with the signal, the session, a refusal or a forg
   assert.deepEqual(refused.rememberedJobs(), []);
 });
 
-test('an empty slot and the list of names send nothing, not even for a token', async () => {
+test('with name disclosure enabled an empty slot and the list of names send nothing, not even for a token', async () => {
   const { jobStorage } = tab();
-  const client = connect({ jobStorage });
+  const client = connect({ jobStorage, revealJobNamesBeforeSignIn: true });
   assert.equal(await client.resumeJob('upload'), undefined);
   assert.equal(await client.resumeJob('upload', { wait: true }), undefined);
   assert.deepEqual(client.rememberedJobs(), []);
@@ -635,13 +635,13 @@ test('an empty slot and the list of names send nothing, not even for a token', a
   client.close();
   assert.deepEqual(client.rememberedJobs(), []);
   const [calls, tokens] = [fake.calls.length, fake.tokenRequests.length];
-  const next = connect({ jobStorage });
+  const next = connect({ jobStorage, revealJobNamesBeforeSignIn: true });
   assert.deepEqual(next.rememberedJobs().sort(), ['report', 'upload']);
   assert.deepEqual([fake.calls.length, fake.tokenRequests.length], [calls, tokens]);
 
   // The names of an earlier user go as soon as somebody else is known, and open nothing.
   fake.user = bram;
-  const other = connect({ jobStorage });
+  const other = connect({ jobStorage, revealJobNamesBeforeSignIn: true });
   assert.equal(await other.resumeJob('upload'), undefined);
   assert.deepEqual(other.rememberedJobs(), []);
 });
