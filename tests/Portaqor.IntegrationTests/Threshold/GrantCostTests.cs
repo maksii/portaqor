@@ -104,6 +104,36 @@ public sealed class GrantCostTests(ITestOutputHelper output)
         Assert.Equal(3, world.Dataverse.Requests.For("smp_case").Count);
     }
 
+    [Fact]
+    public async Task Repeated_changes_in_one_joined_table_do_not_keep_revisiting_invalid_grants()
+    {
+        await using var world = await AccessWorld.StartAsync(time: new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var token = AccessWorld.Token;
+        var grants = world.Get<AccessFacts>().Records;
+        var env = world.Environment();
+        var data = Ask.Rules(Rule.SignedIn(), Privilege.Read);
+        var table = (await world.Get<ITableCatalog>().FindAsync(env, "smp_case", token))!;
+        var account = world.Dataverse.Add("account", new { name = "North" });
+        var ids = Enumerable.Range(0, 200).Select(_ => world.Dataverse.Add("smp_case", new { smp_accountid = account })).ToArray();
+        var joined = RowPredicate.Related("account", "accountid", "smp_accountid", RowPredicate.Equal("name", "North"));
+        var people = new List<Caller>();
+        for (var i = 0; i < 32; i++)
+        {
+            var call = world.Call(null, world.Contact()).ForCheck();
+            var caller = await world.Get<CallerReader>().ReadAsync(call, TimeSpan.FromMinutes(1), token);
+            people.Add(caller);
+            Assert.Equal(200, (await grants.VisibleAsync(caller, data, table, joined, null, ids, token)).Count());
+        }
+        Assert.Equal(32, world.Dataverse.Requests.For("smp_case").Count);
+        world.Dataverse.Update("account", account, new { name = "West" });
+        var started = Stopwatch.GetTimestamp();
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++) grants.Clear(env, "account", account);
+        Report("1,000 joined table changes after 6,400 grants", started, bytes);
+        foreach (var caller in people) Assert.Empty(await grants.VisibleAsync(caller, data, table, joined, null, ids, token));
+        Assert.Equal(64, world.Dataverse.Requests.For("smp_case").Count);
+    }
+
     private void Report(string workload, long started, long bytes) =>
         output.WriteLine($"{workload} took {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.00} ms and {GC.GetAllocatedBytesForCurrentThread() - bytes} bytes.");
 }
