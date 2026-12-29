@@ -10,7 +10,7 @@ namespace Portaqor.Threshold;
 
 /// <summary>Every permission decision. It hands the work to the classes for each kind of question, and measures and records it.</summary>
 internal sealed partial class AccessControl(
-    CallerReader callers, RuleReader rules, RowDecisions rows, CreateChecks creates, ChangeChecks changes, WriteRules write, Explainer explainer, AccessFacts facts, IRedactor redactor, ILogger<AccessControl> logger) : IAccessControl
+    CallerReader callers, RuleReader rules, RowDecisions rows, CreateChecks creates, ChangeChecks changes, WriteRules write, Explainer explainer, AccessFacts facts, ContactCards cards, IRedactor redactor, ILogger<AccessControl> logger) : IAccessControl
 {
     public async Task<Decision> DecideAsync(AccessRequest request, CancellationToken cancellationToken)
     {
@@ -115,11 +115,13 @@ internal sealed partial class AccessControl(
         try
         {
             facts.Changed(environment, table, id, names);
+            cards.Changed(environment, table, id, names);
         }
         catch (Exception exception)
         {
             // The write has happened and must not look failed. Forgetting everything is always right.
             facts.ClearAll();
+            cards.ForgetAll();
             LogClearFailed(logger, redactor.Describe(exception));
         }
     }
@@ -242,17 +244,26 @@ internal sealed partial class AccessControl(
     private static partial void LogClearFailed(ILogger logger, string reason);
 }
 
-/// <summary>Makes <see cref="PortaqorContext.Access"/>.</summary>
-internal sealed class AccessCacheFactory(AccessFacts facts) : IAccessCacheFactory
+/// <summary>Makes <see cref="PortaqorContext.Access"/> and <see cref="PortaqorContext.Contacts"/>.</summary>
+internal sealed class AccessCacheFactory(AccessFacts facts, ContactCards cards) : IAccessCacheFactory
 {
-    public IAccessCache Create(CallState call) => new AccessCache(facts, call.Site.Environment);
+    public IAccessCache Create(CallState call) => new AccessCache(facts, cards, call.Site.Environment);
 
-    private sealed class AccessCache(AccessFacts facts, EnvironmentRuntime environment) : IAccessCache
+    public IContacts CreateContacts(CallState call) => new Contacts(cards, call);
+
+    private sealed class Contacts(ContactCards cards, CallState call) : IContacts
+    {
+        public Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken) => cards.DescribeAsync(call, ids, cancellationToken);
+    }
+
+    private sealed class AccessCache(AccessFacts facts, ContactCards cards, EnvironmentRuntime environment) : IAccessCache
     {
         public ValueTask ClearContactAsync(Guid contactId, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (contactId == Guid.Empty) throw new ArgumentException("An empty ID is no contact.", nameof(contactId));
+            // The signal would do it a moment later, and the handler can ask for the contact next.
+            cards.Forget(environment, contactId);
             facts.ClearContact(environment, contactId);
             return ValueTask.CompletedTask;
         }

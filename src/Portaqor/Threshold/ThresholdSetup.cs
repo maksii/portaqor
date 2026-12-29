@@ -9,6 +9,7 @@ internal static class ThresholdSetup
     public static void Add(IServiceCollection services)
     {
         services.AddSingleton<AccessFacts>();
+        services.AddSingleton<ContactCards>();
         services.AddSingleton<CallerReader>();
         services.AddSingleton<BaselineCompiler>();
         services.AddSingleton<RecordFilterParser>();

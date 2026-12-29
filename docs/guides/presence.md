@@ -94,6 +94,31 @@ Both methods accept pages of 1 to 100. Read `Items` and pass `NextToken` with th
 until the token is null. A page may be empty when none of its keys passed the check. Tokens are
 protected and bound to the caller, operation, site and query. People can enter and leave between pages.
 
+## Show who is there
+
+To show names, register the columns of the contact that people may see. `Contacts.DescribeAsync` reads all viewers with one
+request and keeps the names [in memory for a short time](../contracts.md#names-of-contacts).
+
+```csharp
+p.ContactCards("fullname");
+p.Scope("case-desk").OnRecord("smp_case").Allow(Rule.Roles("Case Worker")).TrackPresence(includeContactIds: true);
+
+p.Operation<DeskKey, DeskViewers>("case.desk.viewers")
+    .OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+    .Allow(Rule.All(Rule.Roles("Case Worker"), Rule.Baseline())).ReadOnly()
+    .Handle(async (context, input, cancel) =>
+    {
+        var viewers = await context.Live.Presence.ViewersAsync("case-desk", input.CaseId, new PageRequest(Size: 25), cancel);
+        var contacts = await context.Contacts.DescribeAsync(viewers.Items, cancel);
+        return new DeskViewers([.. contacts.Values.Select(contact => contact.Get<string>("fullname") ?? "").Order()]);
+    });
+
+public sealed record DeskKey(Guid CaseId);
+public sealed record DeskViewers(string[] Names);
+```
+
+`DescribeAsync` checks no permission. Here the web role decides who sees names, so visitors and other contacts get none.
+
 ## When counts change
 
 - A stream counts after the contact and the scope pass their checks. Portaqor normally publishes

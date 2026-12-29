@@ -100,6 +100,7 @@ internal sealed partial class RegistrationsBuilder
         var catchUps = Collect(_registered.CatchUps, catchUp => CatchUp(catchUp, schedules), catchUp => catchUp.Name, "catch-up");
         var information = Collect(_registered.InformationFields, field => Information(field.Name, field.MaxLength, field.Pattern, field.MayContainIds), field => field.Name, "additional information");
         AccessPaths();
+        var contactCards = ContactCards();
 
         return new Registrations
         {
@@ -120,6 +121,7 @@ internal sealed partial class RegistrationsBuilder
             AccessPaths = _settings.AccessPaths.ToFrozenDictionary(StringComparer.Ordinal),
             Information = Freeze(information),
             Stamps = Freeze(_stamps),
+            ContactCards = contactCards,
             GetDataverseToken = _registered.TokenSources.FirstOrDefault() ?? ((_, _) => throw new InvalidOperationException("DataverseToken was not called.")),
         };
     }
@@ -937,6 +939,18 @@ internal sealed partial class RegistrationsBuilder
         if (stamp.OnCreate is null && stamp.OnUpdate is null) _problems.Add($"{label}: name at least one column.");
         foreach (var column in new[] { stamp.OnCreate, stamp.OnUpdate }.OfType<string>()) Column(label, stamp.Table, column);
         Add(_stamps, stamp.Table, stamp, label);
+    }
+
+    private ContactCardDefinition? ContactCards()
+    {
+        const string label = "ContactCards";
+        if (_registered.ContactColumns.Count == 0) return null;
+        if (_registered.ContactColumns.Count > 1) _problems.Add($"{label} is registered {_registered.ContactColumns.Count} times. Name all columns at once.");
+        var (columns, maxAge) = _registered.ContactColumns[0];
+        if (columns.Length == 0) _problems.Add($"{label}: name at least one column.");
+        foreach (var column in columns) Column(label, "contact", column);
+        if (maxAge < TimeSpan.FromSeconds(1) || maxAge > OneHour) _problems.Add($"{label}: the age must be from one second to one hour.");
+        return new ContactCardDefinition(Set(columns), maxAge);
     }
 
     private void AccessPaths()

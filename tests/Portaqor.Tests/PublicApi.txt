@@ -199,6 +199,8 @@ interface Portaqor.IAccessEvaluator
     abstract Task<AccessAnswer> EvaluateAsync(AccessQuestion question, CancellationToken cancellationToken)
 interface Portaqor.IBotCheck
     abstract Task<Boolean> PassesAsync(String answer, AccessQuestion question, CancellationToken cancellationToken)
+interface Portaqor.IContacts
+    abstract Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken)
 interface Portaqor.IDataverse
     abstract IAsyncEnumerable<T> QueryAllAsync<T>(FetchQuery query, CancellationToken cancellationToken)
     abstract Task DeleteAsync(String table, Guid id, CancellationToken cancellationToken)
@@ -443,6 +445,8 @@ sealed class Portaqor.PortaqorBuilder
     PortaqorBuilder AdditionalInformation(String name, Int32 maxLength, String? pattern = null, Boolean mayContainIds = False)
     PortaqorBuilder Broadcast<TMessage>(String name)
     PortaqorBuilder Broadcast<TMessage>(String name, LiveDelivery delivery)
+    PortaqorBuilder ContactCards(String[] columns)
+    PortaqorBuilder ContactCards(TimeSpan maxAge, String[] columns)
     PortaqorBuilder DataverseToken(Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
     PortaqorBuilder DiscardResults()
     PortaqorBuilder Message<TMessage>(String name, LiveDelivery delivery, String[] scopes)
@@ -461,6 +465,7 @@ abstract class Portaqor.PortaqorContext
     virtual AuthorizationInfo Authorization { get; }
     virtual HttpClient Service(String name)
     virtual IAccessCache Access { get; }
+    virtual IContacts Contacts { get; }
     virtual IDataverse AsApplication(String reason)
     virtual IJobs Jobs { get; }
     virtual ILive Live { get; }

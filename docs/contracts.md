@@ -311,6 +311,7 @@ Every handler of an operation, job or event has these members:
 | `Logger` | Adds site, originator, operation, job and reference to each line |
 | `Jobs`, `Live`, `State`, `Webhooks` | See [jobs](#jobs), [live updates](#live-updates) and [webhooks](#outgoing-webhooks) |
 | `Access` | `ClearContactAsync` and `ClearSiteAsync` forget cached permissions on every instance |
+| `Contacts` | `DescribeAsync(ids)` reads the [registered columns](#names-of-contacts) of contacts, **without a permission check** |
 | `Service(name)` | An `HttpClient` for a registered [service](#outgoing-calls) |
 | `AsApplication(reason)` | Dataverse with all rights of the application user and **without a permission check**. Each use is logged |
 | `AddAuditNote(text)` | Adds a line to the audit. Use no names or other personal data. An entry keeps 20 notes of 500 characters: a longer one ends in `[cut]`, and a last line counts the notes that were left out |
@@ -330,6 +331,24 @@ p.StampOriginator("smp_case", onCreate: "smp_requestedbyid", onUpdate: "smp_last
 ```
 
 For unit tests, derive from the context classes and `AccessQuestion`: their members are virtual.
+
+### Names of contacts
+
+Register the columns once, then `Contacts.DescribeAsync(ids, cancel)` turns contact IDs into rows with these columns.
+See the [example](guides/presence.md#show-who-is-there).
+
+```csharp
+p.ContactCards("fullname");
+```
+
+- Portaqor reads them as the application user and checks **no permission**. Your handler decides which IDs it asks for and what
+  the caller may see. `check` names the columns that every handler can read.
+- One call takes up to 5,000 contacts of the environment. Contacts that are not in memory are read with one request for each 400.
+- A contact that does not exist is missing in the answer. An inactive one is included.
+- Values stay in the memory of each instance, about 10,000 contacts for each environment, and never reach PostgreSQL. They are at most
+  5 minutes old. `p.ContactCards(TimeSpan.FromMinutes(1), "fullname")` changes this, from one second to one hour.
+- `contact erase`, `Access.ClearContactAsync` and `Access.ClearSiteAsync` remove them on every instance, and so does a change of a registered
+  column through Portaqor. For changes made elsewhere, call `ClearContactAsync` from a [Dataverse webhook](#incoming-calls) or wait for the age.
 
 ## Rules
 

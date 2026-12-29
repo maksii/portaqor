@@ -48,6 +48,9 @@ recipient lists. When other contacts or roles remain, they can still claim the n
 its `notice` event was removed. Erasure deletes the whole notification when the contact is the sole
 target, the sender or the excluded contact, or when their GUID appears in the scope key.
 
+Erasure removes the [names of the contact](../contracts.md#names-of-contacts) from the memory of every instance. A handler that asks again
+reads them from Dataverse, so erase or anonymize the contact there first.
+
 Erasure deletes the [stored results](#results-of-operations) of the contact's own calls. A name that another person's
 call returned stays in that person's stored results until they expire. Neither command searches for mentions in another
 person's job or results, or covers Dataverse, backups or telemetry.

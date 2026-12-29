@@ -392,10 +392,26 @@ public sealed class RegistrationTests
             p => p.Operation<CaseInput, None>("a").OnCreate("contact").Allow(Rule.Baseline()).Under(column, "account", input => input.CaseId).Handle((_, _, _) => Task.FromResult(None.Value)),
             p => p.CatchUp("a", "contact").Reads(column).Every("0 3 * * *").Handle((_, _, _) => Task.CompletedTask),
             p => p.StampOriginator("contact", onUpdate: column),
+            p => p.ContactCards(column),
         })
         {
             Assert.Contains(TestModel.Create(register).Problems, problem => problem.Contains($"'{column}'", StringComparison.Ordinal));
         }
+    }
+
+    [Fact]
+    public void Contacts_are_described_with_registered_columns_only()
+    {
+        Assert.Null(TestModel.Create(_ => { }).Registrations!.ContactCards);
+        var cards = TestModel.Create(p => p.ContactCards("fullname", "emailaddress1")).Registrations!.ContactCards!;
+        Assert.Equal(["emailaddress1", "fullname"], cards.Columns.Order());
+        Assert.Equal(TimeSpan.FromMinutes(5), cards.MaxAge);
+
+        Assert.Contains("at least one column", TestModel.OneProblem(p => p.ContactCards()), StringComparison.Ordinal);
+        Assert.Contains("not the logical name", TestModel.OneProblem(p => p.ContactCards("Full Name")), StringComparison.Ordinal);
+        Assert.Contains("registered 2 times", TestModel.OneProblem(p => p.ContactCards("fullname").ContactCards("lastname")), StringComparison.Ordinal);
+        Assert.Contains("from one second to one hour", TestModel.OneProblem(p => p.ContactCards(TimeSpan.Zero, "fullname")), StringComparison.Ordinal);
+        Assert.Contains("from one second to one hour", TestModel.OneProblem(p => p.ContactCards(TimeSpan.FromHours(2), "fullname")), StringComparison.Ordinal);
     }
 
     [Fact]

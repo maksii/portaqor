@@ -77,6 +77,11 @@ internal sealed class NamesCheck(ITableCatalog catalog, Registrations registrati
             if (!table.TracksChanges) mistakes.Add($"{label}: change tracking is off for '{table.Name}'. Switch it on in Dataverse.");
         }
 
+        if (registrations.ContactCards is { } cards && await TableAsync("ContactCards", "contact") is { } contacts)
+        {
+            foreach (var column in cards.Columns.Order(StringComparer.Ordinal)) Readable("ContactCards", contacts, column);
+        }
+
         foreach (var mistake in mistakes.Distinct(StringComparer.Ordinal)) report.Error(mistake);
         // No mistake: Dataverse refuses every change with a version when the table has none.
         if (unknown.Count > 0) report.Warning($"The metadata does not say whether the rows of these tables have versions: {string.Join(", ", unknown)}. If they have none, Dataverse refuses to change them.");

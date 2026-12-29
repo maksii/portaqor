@@ -49,6 +49,9 @@ internal sealed class Registrations
     /// <summary>By table.</summary>
     public required FrozenDictionary<string, StampDefinition> Stamps { get; init; }
 
+    /// <summary>Null when no handler may describe contacts.</summary>
+    public required ContactCardDefinition? ContactCards { get; init; }
+
     public required Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> GetDataverseToken { get; init; }
 
     /// <summary>With those that are switched off, for work on jobs that are stored already.</summary>
@@ -57,3 +60,8 @@ internal sealed class Registrations
     /// <summary>Every operation and job that is not switched off.</summary>
     public IEnumerable<CallDefinition> Calls => Operations.Values.Concat<CallDefinition>(Jobs.Values);
 }
+
+/// <summary>What <see cref="IContacts"/> tells about a contact.</summary>
+/// <param name="Columns">Columns of the table <c>contact</c>.</param>
+/// <param name="MaxAge">How long an instance keeps them.</param>
+internal sealed record ContactCardDefinition(FrozenSet<string> Columns, TimeSpan MaxAge);

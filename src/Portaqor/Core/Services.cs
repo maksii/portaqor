@@ -169,6 +169,22 @@ public interface IAccessCache
     ValueTask ClearSiteAsync(string site, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Turns IDs of contacts into something that people can read, for example for a list of viewers. The values are read as the application and kept in
+/// the memory of each instance for a short time. They are never stored.
+/// </summary>
+public interface IContacts
+{
+    /// <summary>
+    /// Reads the registered columns of these contacts, with one request to Dataverse for up to 400 that are not in memory.
+    /// <b>No permission is checked</b>: ask only for contacts that the caller may know, and return only what the caller may see.
+    /// </summary>
+    /// <param name="ids">At most 5,000 contacts of the environment of the call. The same one can come several times.</param>
+    /// <param name="cancellationToken">Ends with the call.</param>
+    /// <returns>A row for each contact. One that does not exist is missing here. An inactive one is included.</returns>
+    Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken);
+}
+
 /// <summary>Outgoing webhooks.</summary>
 public interface IWebhooks
 {
