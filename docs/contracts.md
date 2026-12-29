@@ -362,8 +362,8 @@ p.ContactCards("fullname");
 - One call takes up to 5,000 contacts of the environment. Contacts that are not in memory are read with one request for each 400.
   Use [ContactCardOptions](guides/presence.md#show-who-is-there) to lower these limits or turn off caching.
   Passing a maximum age before the cancellation token in `DescribeAsync` requests fresher cards. Zero forces a refresh.
-- A contact that does not exist is missing in the answer. An inactive one is included by default.
-  `IncludeInactive = false` filters it out in Dataverse, even if `statecode` is absent from the registration.
+- Missing and inactive contacts are omitted by default. Dataverse filters inactive contacts even when
+  `statecode` is absent from the registration. Set `IncludeInactive = true` to include their cards.
 - Values stay in the memory of each instance, about 10,000 contacts for each environment, and never reach PostgreSQL. They are at most
   5 minutes old. `p.ContactCards(TimeSpan.FromMinutes(1), "fullname")` changes this, from one second to one hour.
 - `contact erase`, `Access.ClearContactAsync` and `Access.ClearSiteAsync` remove them on every instance, and so does a change of

@@ -199,12 +199,13 @@ For a directory that needs current names of active contacts, register only the f
 Use this registration in place of the earlier `ContactCards` call.
 
 ```csharp
-p.ContactCards(new ContactCardOptions { IncludeInactive = false, Cache = false, MaxContacts = 50, BatchSize = 25 }, "fullname");
+p.ContactCards(new ContactCardOptions { Cache = false, MaxContacts = 50, BatchSize = 25 }, "fullname");
 ```
 
-- `IncludeInactive` defaults to true. False asks Dataverse for active contacts only. If you also cache cards,
-  a status change made outside Portaqor can take up to `MaxAge` to appear. Call `Access.ClearContactAsync`
-  from a webhook to invalidate a card sooner.
+- By default Dataverse returns active contacts only. Set `IncludeInactive = true` if a handler needs
+  historical names and may disclose them. Inactive contacts have no verified viewer roles with either setting.
+  When cards are cached, a status change made outside Portaqor can take up to `MaxAge` to appear.
+  Call `Access.ClearContactAsync` from a webhook to invalidate a card sooner.
 - `Cache` defaults to true. False asks Dataverse on every call and retains no positive or negative answer between calls.
   `MaxAge` defaults to five minutes, configurable from one second to one hour.
 - `Capacity` limits cache weight per environment to 1–10,000, default 10,000. A card costs one plus one per

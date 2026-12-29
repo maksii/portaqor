@@ -20,6 +20,7 @@ public sealed class ViewerRoleTests(PostgresFixture postgres)
         Guid manager = default;
         await using var product = await Product.StartAsync(postgres, p =>
         {
+            p.ContactCards(new ContactCardOptions { IncludeInactive = true }, "fullname");
             foreach (var name in ViewerScopes)
             {
                 var scope = p.Scope(name).WithoutRecord("An editing room.").Allow(Rule.SignedIn())
@@ -71,5 +72,7 @@ public sealed class ViewerRoleTests(PostgresFixture postgres)
         team = await ReadAsync("team");
         Assert.Equal(["Member"], team[ada].Roles);
         Assert.Empty(team[ben].Roles);
+        // Opting in to inactive cards does not grant inactive viewers any role.
+        Assert.Equal("Example", (await system.Contacts.DescribeAsync([ben], Token))[ben].Get<string>("fullname"));
     }
 }

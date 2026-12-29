@@ -158,7 +158,7 @@ public sealed class PortaqorBuilder
     }
 
     /// <summary>
-    /// Lets handlers turn IDs of contacts into names with <see cref="PortaqorContext.Contacts"/>. Portaqor reads these columns as the application,
+    /// Lets handlers turn IDs of active contacts into names with <see cref="PortaqorContext.Contacts"/>. Portaqor reads these columns as the application,
     /// <b>without any permission check</b>, and keeps them in memory for at most five minutes.
     /// </summary>
     /// <param name="columns">Columns of the table <c>contact</c>, such as <c>fullname</c>. Name only what people see.</param>
@@ -173,7 +173,7 @@ public sealed class PortaqorBuilder
     public PortaqorBuilder ContactCards(TimeSpan maxAge, params string[] columns) =>
         ContactCards(new ContactCardOptions { MaxAge = maxAge }, columns);
 
-    /// <summary>Choose cache and request limits for the registered columns. Reads as the application without a permission check.</summary>
+    /// <summary>Choose whether to include inactive contacts and set cache and request limits for the registered columns. Reads as the application without a permission check.</summary>
     public PortaqorBuilder ContactCards(ContactCardOptions options, params string[] columns)
     {
         ArgumentNullException.ThrowIfNull(options);

@@ -227,7 +227,7 @@ public interface IContacts
     /// </summary>
     /// <param name="ids">At most 5,000 contacts of the environment of the call. The same one can come several times.</param>
     /// <param name="cancellationToken">Ends with the call.</param>
-    /// <returns>A row for each contact. One that does not exist is missing here. An inactive one is included by default.</returns>
+    /// <returns>Missing contacts are omitted. Inactive contacts are omitted unless the host sets <see cref="ContactCardOptions.IncludeInactive"/>.</returns>
     Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken);
 
     /// <summary>Ask for cards no older than the shorter of the registered age and this age. Zero forces a refresh.</summary>
@@ -238,8 +238,8 @@ public interface IContacts
 /// <summary>Limits of contact reads as the application, per host.</summary>
 public sealed record ContactCardOptions
 {
-    /// <summary>Include inactive contacts. False selects only active contacts in Dataverse.</summary>
-    public bool IncludeInactive { get; init; } = true;
+    /// <summary>Include inactive contacts. By default Dataverse returns active contacts only.</summary>
+    public bool IncludeInactive { get; init; }
 
     /// <summary>Keep cards in memory between requests. False always asks Dataverse and retains no answer in the cache.</summary>
     public bool Cache { get; init; } = true;
