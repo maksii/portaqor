@@ -14,5 +14,6 @@ Compose pulls the published image. For Node.js, the installer uses `paqvilo@1.0.
 | `mirage/model.mjs` | People, roles, permissions, tables and rows. Start here |
 | `mirage/sources.mjs`, `mirage/pack.mjs` | Turn the model into portal exports, a Solution and data |
 | `mirage/plugins.mjs` | The plug-in of the sample |
-| `mirage/start.mjs`, `mirage/environment.mjs`, `mirage/baseline.mjs` | Start; ports, addresses and ids; reset |
+| `mirage/start.mjs`, `mirage/environment.mjs`, `mirage/keys.mjs`, `mirage/baseline.mjs` | Startup, generated addresses and IDs, signing keys and reset |
+| `tools.test.mjs` | Run `node --test tools.test.mjs` to check the commands and fixtures without starting Mirage |
 | `pages/` | The portal pages and their scripts |

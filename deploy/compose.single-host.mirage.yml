@@ -42,6 +42,7 @@ services:
     entrypoint: []
     environment:
       SAMPLE_PORTS: ${SAMPLE_PORTS:-81}
+      SAMPLE_BACKEND_URL: ${SAMPLE_BACKEND_URL:-}
       SAMPLE_ENVIRONMENT: /workspace/demo/environment.json
     command: [node, /rehearsal/register.mjs, /certificates]
     volumes:

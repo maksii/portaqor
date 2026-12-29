@@ -2,7 +2,6 @@
 // prepares the first visitors and then answers on the control address. The same file runs in the container and on the
 // host. See ../README.md.
 import { spawn } from 'node:child_process';
-import { createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -10,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { claimPrefix, describe, local, portsOf } from './environment.mjs';
+import { portalKey } from './keys.mjs';
 import { organizations, portals, signingKeys } from './model.mjs';
 import { readClient, writePortal, writeSolution } from './sources.mjs';
 
@@ -53,13 +53,7 @@ const page = args.page ? fs.readFileSync(args.page, 'utf8') : null;
 
 /** The private keys of a portal are made at the first start and kept. Returns the public ones. */
 function makeKeys(portal) {
-  return Object.fromEntries(Object.keys(signingKeys).map((name) => {
-    const file = keyFile(portal, name);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (!fs.existsSync(file))
-      fs.writeFileSync(file, generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
-    return [name, createPublicKey(fs.readFileSync(file)).export({ type: 'spki', format: 'pem' })];
-  }));
+  return Object.fromEntries(Object.keys(signingKeys).map((name) => [name, portalKey(keyFile(portal, name))]));
 }
 
 /** Writes everything Mirage reads for one organization and returns the arguments that start it. */

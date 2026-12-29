@@ -91,6 +91,7 @@ compose() { local copy file line name args other count=0
   [ $count -gt 0 ]; }
 # Install and run the locked CLI with the npm bundled with each Node version, independent of any local installation.
 paqvilo() { local folder=$PWD/eng image result=0
+  node --test samples/environment/tools.test.mjs deploy/rehearsal/certificate.test.mjs || return 1
   if [ -n "$exe" ]; then folder=$(cygpath -m "$folder"); fi
   for image in node:26.13.1-slim node:26-slim; do
     echo "$image: bash eng/install-paqvilo.sh"
