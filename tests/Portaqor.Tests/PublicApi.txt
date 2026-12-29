@@ -466,7 +466,6 @@ sealed class Portaqor.PortaqorBuilder
     PortaqorBuilder ContactCards(String[] columns)
     PortaqorBuilder ContactCards(TimeSpan maxAge, String[] columns)
     PortaqorBuilder DataverseToken(Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
-    PortaqorBuilder DataverseToken(TokenCredential pages, TokenCredential? jobs = null)
     PortaqorBuilder DiscardResults()
     PortaqorBuilder KeptFor(TimeSpan lifetime)
     PortaqorBuilder Message<TMessage>(String name, LiveDelivery delivery, String[] scopes)

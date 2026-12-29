@@ -73,7 +73,8 @@
   with `ServiceLimits`. Settings still win.
 - Check your own settings and dependencies at the start and in `check` with [`p.StartCheck<T>()`](docs/contracts.md#check-your-own-settings).
 - See each outgoing call in the log with its service, method, status and time, without its address.
-- Read when a job was started with `context.CreatedAt`, and pass Azure credentials directly to `p.DataverseToken(pages, jobs)`.
+- Read when a job was started with `context.CreatedAt`, and opt into the [Azure credential adapter](docs/contracts.md#configuration)
+  with `PortaqorAzureCredentials` to call `p.DataverseToken(pages, jobs)`.
 - Decide what a page offers after a failed call with [`error.outcome` and `error.action`](src/client/README.md#errors). `not_done` is certain, also when
   the token could not be read, and a lost answer stays `unknown` when a repetition is refused.
 - Wait for the ID of a job whose start got no answer with [`resumeJob(name, { wait: true, signal })`](src/client/README.md#resume-a-job), and list
