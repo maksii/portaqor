@@ -5,7 +5,7 @@ using Portaqor.Definitions;
 using Portaqor.Tether;
 using Portaqor.TestKit;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 
@@ -49,7 +49,7 @@ public sealed class ActingTests : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _world.DisposeAsync();
 
-    private IEnumerable<Portaqor.TestKit.DataverseRequest> RowRequests(int after = 0) => _d.Requests.Operations.Where(request =>
+    private IEnumerable<Portaqor.Testing.DataverseRequest> RowRequests(int after = 0) => _d.Requests.Operations.Where(request =>
         request.Number > after && (request.Table == "smp_case" || request.Address.Contains("RetrievePrincipalAccess", StringComparison.Ordinal))
         && !request.Address.StartsWith("EntityDefinitions", StringComparison.Ordinal));
 

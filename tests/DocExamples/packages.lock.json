@@ -203,7 +203,13 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.AspNetCore.Authentication.OpenIdConnect": "[11.0.1, )",
-          "Portaqor": "[1.0.0, )"
+          "Portaqor": "[1.1.2, )"
+        }
+      },
+      "portaqor.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Portaqor": "[1.1.2, )"
         }
       },
       "Cronos": {

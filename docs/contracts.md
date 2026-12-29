@@ -2250,6 +2250,39 @@ affect a new claim. If a response is lost, the lease can expire and the same not
 can return with a new lease. Check for duplicate effects in the application. Notifications expire
 independently of stream replay, after 24 hours by default.
 
+## Test host
+
+The package `Portaqor.Testing` runs your registrations in the real host, in the process of a test. See the
+[testing guide](guides/testing.md). It needs exactly its own version of `Portaqor`. Don't deploy it.
+
+`PortaqorTestHost.StartAsync(register, options, cancel)` registers the tokens for Dataverse, adds the web roles named by
+`Rule.Roles`, and starts one site `customers`.
+
+| Member of the host | Meaning |
+| --- | --- |
+| `Dataverse` | Tables, rows, contacts, faults and received requests. `Contact(name, role)` adds a contact who can sign in |
+| `Site`, `Portal` | Web roles and table permissions, and the portal that signs the tokens |
+| `PageClient(contactId)` | A page of a contact, or of a visitor without an ID |
+| `AssertNotStored(text)` | Fails when the text is in any table, whatever its case. Bytes are read as UTF-8. The message names tables and columns |
+| `Url`, `Services`, `Logs`, `ConnectionString` | The running host and its database, which goes with it |
+
+| Option | Meaning |
+| --- | --- |
+| `Prepare` | Adds tables, permissions and people before the start |
+| `Settings`, `Services`, `Map` | Added after those of the test host, so they win |
+| `Postgres` | Connection string, folder with programs or image. The default is `PORTAQOR_TESTING_POSTGRES`, then installed programs, then Docker |
+| `DataModel` | `Standard` or `Enhanced` |
+
+| Member of the page | Meaning |
+| --- | --- |
+| `CallAsync<T>(operation, input)` | The result of an operation |
+| `StartJobAsync(job, input)` | A job with `ReadAsync`, `WaitAsync(state)`, `ResultAsync<T>`, `SendAsync(input, value)`, `CancelAsync` and `FollowAsync` |
+| `FollowAsync(scope, key)` | A stream. `IsRefused` tells whether the contact may follow, and `NextAsync(name)` returns the next [event](#live-updates) |
+
+Each request has a new token and counts against the [limits](#configuration), except `WaitAsync`, which reads the database. A refusal
+throws `PageException` with `Status`, `Code` and the whole `Problem`. A job that ends in another state than the expected one, and an event
+that doesn't come within 30 seconds, throw `PortaqorTestException`.
+
 ## Large answers
 
 Responses stay in memory until the client reads them. These limits also apply to endpoints you add to the

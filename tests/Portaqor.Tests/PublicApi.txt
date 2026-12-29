@@ -619,3 +619,410 @@ class Portaqor.WorkContext : PortaqorContext
     virtual Task<TValue?> StepAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue?>> run, CancellationToken cancellationToken)
 static class Portaqor.Admin.AdminExtensions
     static Void AddAdmin(PortaqorBuilder portaqor)
+sealed class Portaqor.Testing.ColumnModel
+    Boolean Secured { get; }
+    Boolean Writable { get; }
+    ColumnType Type { get; }
+    IReadOnlyDictionary<Int32, String> Labels { get; }
+    IReadOnlyList<String> Targets { get; }
+    Int32 MaxLength { get; }
+    Int32 Precision { get; }
+    String Name { get; }
+    String SchemaName { get; }
+enum Portaqor.Testing.ColumnType
+    BigInt = 3
+    Boolean = 6
+    Choice = 9
+    Choices = 10
+    DateOnly = 8
+    DateTime = 7
+    Decimal = 4
+    Double = 5
+    Guid = 13
+    Integer = 2
+    Lookup = 14
+    Memo = 1
+    State = 11
+    Status = 12
+    Text = 0
+enum Portaqor.Testing.DataModel
+    Enhanced = 1
+    Standard = 0
+sealed class Portaqor.Testing.DataverseApplication : IEquatable<DataverseApplication>
+    Guid ClientId { get; init; }
+    Guid UserId { get; init; }
+    String Name { get; init; }
+    new(String Name, Guid ClientId, Guid UserId)
+sealed class Portaqor.Testing.DataverseRequest
+    Boolean Aborted { get; }
+    Guid ActingUser { get; }
+    IReadOnlyDictionary<String, String> Headers { get; }
+    IReadOnlyList<DataverseRequest> Parts { get; }
+    Int32 Number { get; }
+    Int32 Status { get; }
+    Int64 ArrivedAt { get; }
+    String Address { get; }
+    String Body { get; }
+    String Caller { get; }
+    String DecodedAddress { get; }
+    String Method { get; }
+    String Table { get; }
+    Task Finished { get; }
+    virtual String ToString()
+sealed class Portaqor.Testing.DataverseRow
+    Guid Id { get; }
+    Guid? LookupId(String column)
+    IReadOnlyDictionary<String, Object?> Values { get; }
+    Int64 Version { get; }
+    Object? Item { get; }
+    String ETag { get; }
+    TableModel Table { get; }
+sealed class Portaqor.Testing.FakeDataverse : IAsyncDisposable
+    Boolean Available { get; set; }
+    Boolean RepeatReads { get; set; }
+    DataverseApplication Application(String name, Guid clientId, SecurityRole[] roles)
+    DataverseApplication Application(String name, SecurityRole[] roles)
+    DataverseRow? Find(String table, Guid id)
+    FaultPlan Faults { get; }
+    Guid Add(String table, Guid id, Object values)
+    Guid Add(String table, Object values)
+    Guid AddWebhook(String? table, String message, Uri url, String? header = null, String? value = null)
+    Guid BusinessUnitId { get; }
+    Guid Contact(String name, String? role = null, Object? values = null)
+    Guid OrganizationId { get; set; }
+    Guid SystemUserId { get; }
+    Guid Team(String name, IEnumerable<Guid> members, SecurityRole[] roles)
+    Guid TenantId { get; }
+    Guid User(String fullName, Guid objectId, SecurityRole[] roles)
+    HttpClient Client(String application = app)
+    IReadOnlyDictionary<String, TableModel> Tables { get; }
+    IReadOnlyList<DataverseApplication> Applications { get; }
+    IReadOnlyList<DataverseRow> Rows(String table)
+    IReadOnlyList<WebhookDelivery> WebhookDeliveries { get; }
+    ManyToMany ManyToMany(String schemaName, String first, String second, String? intersect = null, String? set = null)
+    PowerPagesSite Site(String name, DataModel model, Guid? websiteId = null, Int32? enhancedAuthorization = 0)
+    RequestLog Requests { get; }
+    SecurityRole AddRole(String name, Guid? id = null)
+    SecurityRole Administrator { get; }
+    SecurityRole Role(String name)
+    ServiceLimits Limits { get; }
+    String Name { get; }
+    String Token(String application = app)
+    TableModel Table(String schemaName, Action<TableModel> configure, String? set = null, String? name = null, Boolean organizationOwned = False, String? id = null, Int32 nameLength = 200)
+    Task WebhooksSentAsync()
+    Task<FakeDataverse> StartAsync()
+    Task<FakeDataverse> StartAsync(IPEndPoint listen, Uri url, X509Certificate2 certificate)
+    TimeProvider Time { get; set; }
+    TimeSpan Latency { get; set; }
+    Uri Api { get; }
+    Uri ManagedIdentity { get; }
+    Uri Url { get; }
+    ValueTask DisposeAsync()
+    Void Action(String name, Func<JsonObject, JsonObject?> run)
+    Void Delete(String table, Guid id)
+    Void ExpireChangeTracking()
+    Void Link(String relationship, Guid first, Guid second)
+    Void RevokeTokens()
+    Void Unlink(String relationship, Guid first, Guid second)
+    Void Update(String table, Guid id, Object values)
+    new(String name = fake)
+sealed class Portaqor.Testing.FakePortal : IAsyncDisposable
+    Boolean HasCertificate { get; set; }
+    FaultScript Faults { get; }
+    Guid PortalId { get; }
+    IReadOnlyList<HostileToken> HostileTokens(PortalContact contact)
+    IReadOnlyList<PortalKey> Keys { get; }
+    IReadOnlyList<ReceivedRequest> Requests { get; }
+    PortalKey Key { get; }
+    PortalKey Rotate()
+    PortalToken Create(PortalContact contact, String nonce = )
+    String ClientId { get; }
+    String Issuer { get; }
+    String SignIn(PortalContact contact)
+    String Token(Guid contact)
+    Task<FakePortal> StartAsync()
+    TimeProvider Time { get; set; }
+    TimeSpan TokenLifetime { get; set; }
+    Uri HostileKeys { get; set; }
+    Uri PublicKeyUrl { get; }
+    Uri TokenUrl { get; }
+    Uri Url { get; }
+    ValueTask DisposeAsync()
+    Void SignOutAll()
+    new(String clientId = portal-client, String? issuer = null)
+sealed class Portaqor.Testing.FakeService : IAsyncDisposable
+    FakeService On(String method, String path, Func<ReceivedRequest, JsonNode?> handle)
+    FaultScript Script { get; }
+    IReadOnlyList<ReceivedRequest> Requests { get; }
+    Int32 Effects { get; }
+    Int32 TokenLifetime { get; set; }
+    Int32 TokensIssued { get; }
+    Uri TokenUrl { get; }
+    Uri Url { get; }
+    ValueTask DisposeAsync()
+    ValueTuple<String, String>? ApiKey { get; set; }
+    ValueTuple<String, String>? Basic { get; set; }
+    ValueTuple<String, String>? Client { get; set; }
+    Void RevokeTokens()
+    static Task<FakeService> StartAsync()
+sealed class Portaqor.Testing.Fault
+    static Fault BrokenJson()
+    static Fault ChangedBody(Func<String, String> change)
+    static Fault Delay(TimeSpan time)
+    static Fault DropAfterwards()
+    static Fault DropBefore()
+    static Fault Error(Int32 status, String code, String message, TimeSpan? retryAfter = null, Boolean asDate = False)
+    static Fault PartialBatch(Int32 parts)
+    static Fault Raw(Int32 status, String body, String contentType = text/html)
+    static Fault SwappedBatchParts()
+    static Fault Throttled(TimeSpan? retryAfter = null, Boolean asDate = False)
+    static Fault Unavailable(TimeSpan? retryAfter = null, Boolean asDate = False)
+    static Fault Until(Task task)
+    static Fault VersionConflict()
+sealed class Portaqor.Testing.FaultPlan
+    FaultPlan Add(Fault fault, Func<DataverseRequest, Boolean> when, Int32 times = 2147483647)
+    FaultPlan Next(Fault fault)
+    FaultPlan On(String table, Fault fault, Int32 times = 2147483647)
+    Void Clear()
+    new()
+sealed class Portaqor.Testing.FaultScript
+    FaultScript Always(Reply reply, Func<ReceivedRequest, Boolean>? when = null)
+    FaultScript Next(Reply[] replies)
+    Void Clear()
+    new()
+sealed class Portaqor.Testing.HostileToken : IEquatable<HostileToken>
+    String Name { get; init; }
+    String Text { get; init; }
+    new(String Name, String Text)
+    virtual String ToString()
+enum Portaqor.Testing.JobState
+    Cancelled = 6
+    Denied = 7
+    Failed = 5
+    PartlySucceeded = 4
+    Queued = 0
+    Running = 1
+    Succeeded = 3
+    Waiting = 2
+sealed class Portaqor.Testing.KeyModel : IEquatable<KeyModel>
+    IReadOnlyList<String> Columns { get; init; }
+    String SchemaName { get; init; }
+    new(String SchemaName, IReadOnlyList<String> Columns)
+sealed class Portaqor.Testing.LiveEvent : IEquatable<LiveEvent>
+    JsonElement Data { get; init; }
+    String Name { get; init; }
+    new(String Name, JsonElement Data)
+sealed class Portaqor.Testing.LiveUpdates : IAsyncDisposable
+    Boolean IsRefused { get; }
+    Task<LiveEvent> NextAsync(String name, CancellationToken cancellationToken = null)
+    ValueTask DisposeAsync()
+sealed class Portaqor.Testing.ManyToMany : IEquatable<ManyToMany>
+    String First { get; init; }
+    String FirstColumn { get; init; }
+    String Intersect { get; init; }
+    String SchemaName { get; init; }
+    String Second { get; init; }
+    String SecondColumn { get; init; }
+    new(String SchemaName, String First, String Second, String Intersect, String FirstColumn, String SecondColumn)
+enum Portaqor.Testing.OnDelete
+    Cascade = 1
+    RemoveLink = 0
+    Restrict = 2
+sealed class Portaqor.Testing.OneToMany : IEquatable<OneToMany>
+    Boolean Hierarchical { get; init; }
+    OnDelete OnDelete { get; init; }
+    String CollectionNavigation { get; init; }
+    String Column { get; init; }
+    String Navigation { get; init; }
+    String Referenced { get; init; }
+    String Referencing { get; init; }
+    String SchemaName { get; init; }
+    new(String SchemaName, String Referencing, String Column, String Referenced, String Navigation, String CollectionNavigation, OnDelete OnDelete, Boolean Hierarchical)
+sealed class Portaqor.Testing.PageClient
+    Task<LiveUpdates> FollowAsync(String scope, ScopeKey key, CancellationToken cancellationToken = null)
+    Task<PageJob> StartJobAsync(String job, Object? input = null, CancellationToken cancellationToken = null)
+    Task<TOutput?> CallAsync<TOutput>(String operation, Object? input = null, CancellationToken cancellationToken = null)
+sealed class Portaqor.Testing.PageException : Exception, ISerializable
+    HttpStatusCode Status { get; }
+    JsonElement Problem { get; }
+    String? Code { get; }
+sealed class Portaqor.Testing.PageJob
+    Guid Id { get; }
+    Task CancelAsync(CancellationToken cancellationToken = null)
+    Task SendAsync(String input, Object value, CancellationToken cancellationToken = null)
+    Task WaitAsync(JobState state, CancellationToken cancellationToken)
+    Task<JsonElement> ReadAsync(CancellationToken cancellationToken = null)
+    Task<LiveUpdates> FollowAsync(CancellationToken cancellationToken = null)
+    Task<TResult?> ResultAsync<TResult>(CancellationToken cancellationToken)
+sealed class Portaqor.Testing.PortalContact : IEquatable<PortalContact>
+    Guid Id { get; init; }
+    String Email { get; init; }
+    String FamilyName { get; init; }
+    String GivenName { get; init; }
+    String Phone { get; init; }
+    String UserName { get; init; }
+    new(Guid Id, String GivenName = Test, String FamilyName = Contact, String Email = contact@example.test, String UserName = contact, String Phone = )
+sealed class Portaqor.Testing.PortalKey : IDisposable
+    RSA Rsa { get; }
+    String CertificatePem(TimeSpan? lifetime = null)
+    String PublicPem { get; }
+    Void Dispose()
+    new(Int32 bits = 2048)
+sealed class Portaqor.Testing.PortalToken
+    JsonObject Claims { get; }
+    JsonObject Header { get; }
+    PortalToken With(Action<PortalToken> change)
+    String Sign()
+    String Sign(RSA key, HashAlgorithmName? hash = null, RSASignaturePadding? padding = null)
+    String SignText(String header, String claims)
+sealed class Portaqor.Testing.PortaqorTestException : Exception, ISerializable
+    new()
+    new(String message)
+    new(String message, Exception? innerException)
+sealed class Portaqor.Testing.PortaqorTestHost : IAsyncDisposable
+    FakeDataverse Dataverse { get; }
+    FakePortal Portal { get; }
+    IReadOnlyCollection<String> Logs { get; }
+    IServiceProvider Services { get; }
+    PageClient PageClient(Guid? contactId = null)
+    PowerPagesSite Site { get; }
+    String ConnectionString { get; }
+    Uri Url { get; }
+    ValueTask DisposeAsync()
+    Void AssertNotStored(String text)
+    static Task<PortaqorTestHost> StartAsync(Action<PortaqorBuilder> register, PortaqorTestOptions? options = null, CancellationToken cancellationToken = null)
+sealed class Portaqor.Testing.PortaqorTestOptions : IEquatable<PortaqorTestOptions>
+    Action<FakeDataverse, PowerPagesSite> Prepare { get; init; }
+    Action<IServiceCollection> Services { get; init; }
+    Action<WebApplication> Map { get; init; }
+    DataModel DataModel { get; init; }
+    IReadOnlyDictionary<String, String?> Settings { get; init; }
+    String? Postgres { get; init; }
+    new()
+sealed class Portaqor.Testing.PowerPagesSite
+    DataModel Model { get; }
+    Guid AnonymousUsers { get; }
+    Guid AuthenticatedUsers { get; }
+    Guid MapUser(Guid contact, Boolean withSite = True, Int32 userType = 1, Boolean disabled = False, Boolean active = True)
+    Guid Permission(String name, String? table, Scope scope, Rights rights, IEnumerable<Guid> roles, String? relationship = null, Guid? parent = null, Boolean active = True, Guid? id = null, String? fetchXml = null)
+    Guid Role(String name, Guid? id = null, Boolean active = True, Boolean authenticated = False, Boolean anonymous = False)
+    Guid Setting(String name, String? value, Boolean active = True, Boolean fromVariable = False)
+    Guid WebsiteId { get; }
+    PowerPagesSite Assign(Guid contact, Guid[] roles)
+    PowerPagesSite Unassign(Guid contact, Guid[] roles)
+    String Name { get; }
+    Void SetActive(Guid roleOrPermission, Boolean active)
+    Void SetRights(Guid permission, Rights rights)
+sealed class Portaqor.Testing.ReceivedRequest
+    Boolean Aborted { get; }
+    Byte[] Body { get; }
+    DateTimeOffset At { get; }
+    IReadOnlyDictionary<String, String> Headers { get; }
+    Int32 Number { get; }
+    Int32 Status { get; }
+    String Address { get; }
+    String Method { get; }
+    String Text { get; }
+    virtual String ToString()
+struct Portaqor.Testing.Reference : IEquatable<Reference>
+    Guid Id { get; init; }
+    String Table { get; init; }
+    new(String Table, Guid Id)
+sealed class Portaqor.Testing.Reply
+    static Reply After(TimeSpan delay)
+    static Reply Busy(Int32 status, Int32 retryAfterSeconds)
+    static Reply CutBody(Int32 announced, Int32 sent)
+    static Reply Drop()
+    static Reply Normal()
+    static Reply Redirect(String location, Int32 status = 302)
+    static Reply SlowBody(Int32 chunks, Int32 size, TimeSpan pause)
+    static Reply Status(Int32 status, String body = , String contentType = text/plain, ValueTuple<String, String>[] headers)
+    static Reply Until(Task task)
+sealed class Portaqor.Testing.RequestLog
+    IReadOnlyList<DataverseRequest> All { get; }
+    IReadOnlyList<DataverseRequest> For(String table)
+    IReadOnlyList<DataverseRequest> Operations { get; }
+    IReadOnlyList<DataverseRequest> Take()
+    IReadOnlyList<DataverseRequest> Writes { get; }
+    Int32 Count { get; }
+    Task<Int32> CountDuringAsync(Func<Task> action)
+    Void Clear()
+    new()
+enum Portaqor.Testing.Rights
+    All = 63
+    Append = 16
+    AppendTo = 32
+    Create = 2
+    Delete = 8
+    None = 0
+    Read = 1
+    Write = 4
+enum Portaqor.Testing.Scope
+    Account = 756150002
+    Contact = 756150001
+    Custom = 756150005
+    Global = 756150000
+    Parent = 756150003
+    Self = 756150004
+sealed class Portaqor.Testing.SecurityRole
+    Guid Id { get; }
+    SecurityRole Grant(Rights rights, String[] tables)
+    SecurityRole Grant(String[] privileges)
+    SecurityRole GrantActForContacts()
+    SecurityRole GrantServiceUser()
+    SecurityRole Revoke(Rights rights, String[] tables)
+    SecurityRole Revoke(String[] privileges)
+    String Name { get; }
+sealed class Portaqor.Testing.ServiceLimits
+    Int32 AddressLength { get; set; }
+    Int32 BatchAddressLength { get; set; }
+    Int32 ConcurrentRequests { get; set; }
+    Int32 Conditions { get; set; }
+    Int32 Links { get; set; }
+    Int32 PageSize { get; set; }
+    Int32 RecommendedRequests { get; set; }
+    Int32 RequestsPerFiveMinutes { get; set; }
+    new()
+sealed class Portaqor.Testing.TableModel
+    Boolean ChangeTrackingEnabled { get; }
+    Boolean HasNotes { get; }
+    Boolean IsIntersect { get; }
+    Boolean OptimisticConcurrencyEnabled { get; }
+    Boolean UserOwned { get; }
+    IReadOnlyDictionary<String, ColumnModel> Columns { get; }
+    IReadOnlyList<KeyModel> Keys { get; }
+    String Id { get; }
+    String Kind { get; }
+    String Name { get; }
+    String SchemaName { get; }
+    String SetName { get; }
+    String? PrimaryName { get; }
+    TableModel Activity()
+    TableModel BigInt(String name)
+    TableModel Boolean(String name, String no = No, String yes = Yes)
+    TableModel ChangeTracking(Boolean enabled = True)
+    TableModel Choice(String name, ValueTuple<Int32, String>[] options)
+    TableModel Choices(String name, ValueTuple<Int32, String>[] options)
+    TableModel DateOnly(String name)
+    TableModel DateTime(String name)
+    TableModel Decimal(String name, Int32 precision = 2)
+    TableModel Double(String name)
+    TableModel Guid(String name)
+    TableModel Integer(String name)
+    TableModel Key(String schemaName, String[] columns)
+    TableModel Lookup(String name, String target, String? relationship = null, String? navigation = null, String? collection = null, OnDelete onDelete = RemoveLink, Boolean hierarchical = False)
+    TableModel Memo(String name, Int32 maxLength = 4000)
+    TableModel Notes(String? relationship = null)
+    TableModel OfKind(String tableType)
+    TableModel OptimisticConcurrency(Boolean enabled)
+    TableModel PrivilegesNamed(String? name)
+    TableModel Secured(String column)
+    TableModel Text(String name, Int32 maxLength = 100)
+    TableModel VagueMetadata()
+    TableModel WithoutBulkMessages()
+sealed class Portaqor.Testing.WebhookDelivery : IEquatable<WebhookDelivery>
+    Guid Row { get; init; }
+    Int32 Status { get; init; }
+    String Body { get; init; }
+    String Message { get; init; }
+    new(String Message, Guid Row, String Body, Int32 Status)

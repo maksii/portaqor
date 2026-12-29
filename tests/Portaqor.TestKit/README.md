@@ -1,7 +1,7 @@
 # Portaqor test kit
 
-The fakes and fixtures that the tests of Portaqor use. The library does not reference the product and is not a published
-package.
+The fixtures that the tests of Portaqor use. It is not a published package. The fakes and `FreePort` are in the published
+package [Portaqor.Testing](../../src/Portaqor.Testing/README.md), which this library references.
 
 | Part | What it is |
 | --- | --- |
@@ -12,7 +12,7 @@ package.
 | `PostgresFixture`, `PostgresServer` | One PostgreSQL for all tests with a new database each, or a separate server that a test can kill and pause |
 | `MirageFixture` | The [sample environment](../../docs/guides/paqvilo.md) on free ports |
 | `ProductProcess` | A built host as its own process: stop, kill, freeze |
-| `Eventually`, `FreePort`, `Requirement` | Small helpers |
+| `Eventually`, `Requirement` | Small helpers |
 
 ## Dataverse
 

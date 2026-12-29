@@ -4,6 +4,8 @@
 
 ### New
 
+- [Test your application](docs/guides/testing.md) with the new package `Portaqor.Testing`. It runs your registrations in the real host
+  against a fake Dataverse and portal, with a page client for operations, jobs and live updates, and with or without Docker.
 - [Tell pages when somebody opens or leaves a form](docs/guides/presence.md#keep-the-count-current) with
   `TrackPresence(announceChanges: true)` and the client handler `onPresence`. Tabs, reconnects and planned stream ends stay silent.
 - Register reads for people who may write with [`RequiresAlso`](docs/guides/permissions.md#read-only-for-people-who-may-write).

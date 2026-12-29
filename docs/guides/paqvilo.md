@@ -3,6 +3,8 @@
 [Paqvilo Mirage](https://github.com/maksii/paqvilo) is a separate AGPL-3.0 program that simulates Power Pages portals and
 Dataverse, so you can run and test your backend on your computer.
 
+To test handlers and jobs in your own test project, use the [test host](testing.md), which needs no simulator.
+
 The [sample environment](../../samples/environment/README.md) gives it four invented portals, two organizations, people,
 rights and data.
 

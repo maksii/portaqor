@@ -582,24 +582,32 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.AspNetCore.Authentication.OpenIdConnect": "[11.0.1, )",
-          "Portaqor": "[1.0.0, )"
+          "Portaqor": "[1.1.2, )"
         }
       },
       "portaqor.performance": {
         "type": "Project",
         "dependencies": {
-          "Portaqor": "[1.0.0, )",
-          "Portaqor.TestKit": "[1.0.0, )"
+          "Portaqor": "[1.1.2, )",
+          "Portaqor.TestKit": "[1.1.2, )",
+          "Portaqor.Testing": "[1.1.2, )"
         }
       },
       "Portaqor.Release": {
         "type": "Project"
+      },
+      "portaqor.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Portaqor": "[1.1.2, )"
+        }
       },
       "portaqor.testkit": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "Npgsql": "[11.0.0, )",
+          "Portaqor.Testing": "[1.1.2, )",
           "Testcontainers.PostgreSql": "[4.17.0, )",
           "xunit.v3.assert": "[4.0.4, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"

@@ -33,6 +33,7 @@
     <InternalsVisibleTo Include="Portaqor.JobHost" />
     <InternalsVisibleTo Include="Portaqor.JobHostNext" />
     <InternalsVisibleTo Include="Portaqor.Performance" />
+    <InternalsVisibleTo Include="Portaqor.Testing" />
     <InternalsVisibleTo Include="Portaqor.TestKit" />
     <InternalsVisibleTo Include="Portaqor.Tests" />
   </ItemGroup>

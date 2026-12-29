@@ -12,6 +12,7 @@ public sealed class PackageTests
     [Theory]
     [InlineData("Portaqor", "Cronos", "Microsoft.Bcl.Cryptography", "Microsoft.Extensions.Http.Resilience", "Microsoft.IdentityModel.JsonWebTokens", "Microsoft.IdentityModel.Protocols.OpenIdConnect", "Npgsql")]
     [InlineData("Portaqor.Admin", "Microsoft.AspNetCore.Authentication.OpenIdConnect")]
+    [InlineData("Portaqor.Testing")]
     public void Product_packages_need_no_cloud_and_only_the_agreed_libraries(string project, params string[] agreed)
     {
         using var file = JsonDocument.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(SourceFile())!, "..", "..", "src", project, "packages.lock.json")));

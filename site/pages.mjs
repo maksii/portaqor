@@ -101,10 +101,12 @@ export const sections = [
     ],
   },
   {
-    text: 'Local testing with Paqvilo',
+    text: 'Testing',
     pages: [
       page('testing/paqvilo', 'docs/guides/paqvilo.md', 'Testing with Paqvilo', 'Local testing with Paqvilo',
         'Set up a simulated portal and Dataverse and use them in your tests.'),
+      page('guides/testing', 'docs/guides/testing.md', 'Test your application', 'Test a Power Pages backend in .NET',
+        'Run operations, jobs and live updates against a fake portal and Dataverse in your own .NET tests.'),
     ],
   },
   {

@@ -4,7 +4,7 @@ using Portaqor.Definitions;
 using Portaqor.TestKit;
 using Portaqor.Tether;
 using Portaqor.Threshold;
-using Reference = Portaqor.TestKit.Reference;
+using Reference = Portaqor.Testing.Reference;
 
 namespace Portaqor.IntegrationTests.Threshold;
 
@@ -78,7 +78,7 @@ public sealed class WriteTests : IAsyncLifetime
         var (id, refusal) = await world.CreateAsync(rules, ada, values, "enhanced", input: new object());
 
         Assert.Null(refusal?.Message);
-        Assert.Equal(ada, ((Portaqor.TestKit.Reference)d.Find(table, id!.Value)!["smp_contactid"]!).Id);
+        Assert.Equal(ada, ((Portaqor.Testing.Reference)d.Find(table, id!.Value)!["smp_contactid"]!).Id);
     }
 
     [Fact]

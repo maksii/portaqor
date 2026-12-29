@@ -181,7 +181,7 @@ Set up trusted publishing once per repository.
 1. Limit the GitHub environment `registries` to the `main` branch. Set its variable `NUGET_USER`
    to the NuGet.org username that owns the publishing policy.
 2. In [NuGet.org trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing),
-   select the package owner and allow publishing `Portaqor` and `Portaqor.Admin`.
+   select the package owner and allow publishing `Portaqor`, `Portaqor.Admin` and `Portaqor.Testing`.
 3. For [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), configure
    the unscoped package `portaqor` for GitHub Actions and allow direct publishing.
 4. On both registries use the GitHub owner and repository of this project, workflow filename
