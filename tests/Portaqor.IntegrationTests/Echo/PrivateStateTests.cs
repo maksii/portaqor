@@ -39,7 +39,7 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
         var audience = new LiveAudience(["A"], [ada]);
         await state.SetAsync(name, "a", "one", new Presence("secret"), audience, Token);
         // Even a row with a null payload transfers the entry name and incurs a visit check for a hidden recipient.
-        var sql = name == "stored" ? SharedState.Read : SharedState.Read.Replace("portaqor.shared_state", "portaqor.ephemeral_state", StringComparison.Ordinal);
+        var sql = name == "stored" ? SharedState.Read.Durable : SharedState.Read.Temporary;
         Assert.Equal(0L, await world.ScalarAsync($"SELECT count(*) FROM ({sql}) rows",
             Parameters.Text("main"), Parameters.Texts(["customers"]), Parameters.Text(name), Parameters.Text("order/a"),
             new NpgsqlParameter<bool> { TypedValue = false }, Parameters.Id(third), Parameters.Texts(["a"]), new NpgsqlParameter<bool> { TypedValue = false }));
@@ -71,6 +71,26 @@ public sealed class PrivateStateTests(PostgresFixture postgres)
 
         async Task<int> ReplayAsync(Guid who) => (await world.AskAsync(who, Order, after: before, on: second)).Body.GetProperty("events").EnumerateArray()
             .Count(item => item.GetProperty("data").TryGetProperty("name", out _));
+    }
+
+    [Fact]
+    public async Task Unlogged_statements_stay_on_the_same_storage_across_multi_site_claims_updates_and_removals()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        var state = world.System("customers", "partners").State;
+        var note = new Presence("one");
+        Assert.True(await state.TrySetAsync("note", "a", "lock", note, Token));
+        await state.UpdateAsync<Presence>("note", "a", "added", _ => note, Token);
+        await state.UpdateAsync<Presence>("note", "a", "added", old => new(old!.Status + "!"), Token);
+        await state.AppendAsync("note", "a", note, 2, Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.shared_state"));
+        Assert.Equal(6L, await world.ScalarAsync("SELECT count(*) FROM portaqor.ephemeral_state"));
+        Assert.Equal("one!", (await world.System("partners").State.GetAsync<Presence>("note", "a", Token))["added"].Status);
+        await state.UpdateAsync<Presence>("note", "a", "added", _ => null, Token);
+        await state.RemoveAsync("note", "a", "lock", Token);
+        Assert.Equal(2L, await world.ScalarAsync("SELECT count(*) FROM portaqor.ephemeral_state"));
+        await state.ClearAsync("note", "a", Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.ephemeral_state"));
     }
 
     [Fact]

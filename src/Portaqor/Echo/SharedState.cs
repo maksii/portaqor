@@ -13,7 +13,14 @@ namespace Portaqor.Echo;
 /// </remarks>
 internal sealed class SharedState(CallState call, Registrations registrations, CallScopes scopes, IDatabase database, WorkUnits units) : ISharedState
 {
-    // Inline the visit check for list reads and maintenance. These can touch thousands of rows together.
+    // A prepared command can run on either table. Build the two fixed texts only once.
+    internal sealed class Statement(string sql)
+    {
+        public string Durable { get; } = sql;
+        public string Temporary { get; } = sql.Replace("portaqor.shared_state", "portaqor.ephemeral_state", StringComparison.Ordinal);
+    }
+
+    // Inline the visit check for reads, updates and maintenance. Even one entry may depend on many visits.
     internal const string MissingVisit = """
         EXISTS (SELECT 1 FROM unnest(s.viewers) AS v(id)
                 WHERE NOT EXISTS (
@@ -36,13 +43,13 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
 
     // Filter hidden entries before checking their visits or transferring their names. Only an update must
     // distinguish an absent entry from a denied one, to avoid creating a replacement for a hidden value.
-    internal const string Read = $"""
+    internal static readonly Statement Read = new($"""
         SELECT site, entry_key, value {AtKey} AND {Accessible}
-        """;
+        """);
 
-    private const string Find = $"""
+    private static readonly Statement Find = new($"""
         SELECT CASE WHEN {Accessible} THEN value END, xmin::text {AtKey} AND entry_key = $9
-        """;
+        """);
 
     /// <summary>A heartbeat with the same value, owner and audience is silent. Recompute the expiry after a row lock wait.</summary>
     private const string Upsert = """
@@ -74,34 +81,34 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         SELECT 1 FROM s
         """;
 
-    private const string Set = Upsert + AnnounceWrite;
-    private const string TrySet = Upsert + " WHERE (t.owner = excluded.owner AND t.audience IS NULL) OR " + Expired + AnnounceWrite;
-    private const string AddOnly = Upsert + " WHERE " + Expired + AnnounceWrite;
+    private static readonly Statement Set = new(Upsert + AnnounceWrite);
+    private static readonly Statement TrySet = new(Upsert + " WHERE (t.owner = excluded.owner AND t.audience IS NULL) OR " + Expired + AnnounceWrite);
+    private static readonly Statement AddOnly = new(Upsert + " WHERE " + Expired + AnnounceWrite);
 
     /// <summary>Compare the row version. A change of audience or visit must force a fresh permission check.</summary>
-    private const string Replace = """
+    private static readonly Statement Replace = new($"""
         WITH s AS (
-            UPDATE portaqor.shared_state
+            UPDATE portaqor.shared_state AS s
                SET value = $8, contact_id = $6, owner = $7, expires_at = clock_timestamp() + $9,
                    -- An update can carry forward the earlier authors' data. Keep every visit that still protects it.
                    viewers = CASE WHEN viewers IS NULL OR $6::uuid IS NULL OR contact_id = $6 THEN viewers
                                   ELSE ARRAY(SELECT DISTINCT unnest(viewers || portaqor.state_viewers(environment, site, scope_key, $6, NULL))) END,
                    changed_at = CASE WHEN value IS DISTINCT FROM $8 OR owner IS DISTINCT FROM $7 THEN now() ELSE changed_at END
              WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $5 AND xmin::text = $11 AND expires_at > clock_timestamp()
-               AND (viewers IS NULL OR portaqor.state_present(environment, site, scope_key, viewers))
-        """ + AnnounceWrite;
+               AND (viewers IS NULL OR NOT {MissingVisit})
+        """ + AnnounceWrite);
 
-    private const string RemoveValue = """
+    private static readonly Statement RemoveValue = new($"""
         WITH gone AS (
-            DELETE FROM portaqor.shared_state
+            DELETE FROM portaqor.shared_state AS s
              WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $6 AND xmin::text = $7 AND expires_at > clock_timestamp()
-               AND (viewers IS NULL OR portaqor.state_present(environment, site, scope_key, viewers))
+               AND (viewers IS NULL OR NOT {MissingVisit})
          RETURNING audience
         ), told AS (
         """ + AnnounceRemoval + """
         )
         SELECT 1 FROM gone
-        """;
+        """);
 
     /// <summary>One hint per distinct audience. A server-only registration has no topic.</summary>
     private const string AnnounceRemoval = """
@@ -126,7 +133,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     /// The name of an entry is a number that only grows, and the ID of the addition, so that a repeated statement finds what it has stored already. The number is the
     /// time, or one more than the last number when a clock has gone back. All sites get the same name.
     /// </summary>
-    private const string Append = """
+    private static readonly Statement Append = new("""
         WITH known AS (
             SELECT site, entry_key, expires_at FROM portaqor.shared_state
              WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND coalesce(appended, entry_key ~ '^[0-9]{16}-[0-9a-f]{32}$')
@@ -147,33 +154,33 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         DELETE FROM portaqor.shared_state old USING placed, added
          WHERE old.environment = $1 AND old.name = $3 AND ltrim(old.scope_key, '!') = $4 AND old.site = placed.site AND old.entry_key = placed.entry_key
            AND added.site = placed.site AND placed.place >= $11 AND coalesce(old.appended, true)
-        """;
+        """);
 
     /// <summary>For a system that works for several sites: all of them or none.</summary>
-    private const string HoldsAll = """
+    private static readonly Statement HoldsAll = new("""
         SELECT portaqor.require((
             SELECT count(*) FROM portaqor.shared_state
              WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $5 AND owner = $6 AND audience IS NULL) = $7, 'PQ004')
-        """;
+        """);
 
     // A conflicting DELETE can leave INSERT with a timestamp calculated before the wait. An earlier site may
     // also have waited on a later one. Repair those leases in the same batch, without rewriting normal heartbeats.
-    private const string RenewAfterWait = """
+    private static readonly Statement RenewAfterWait = new("""
         UPDATE portaqor.shared_state SET expires_at = clock_timestamp() + $7
          WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $5 AND owner = $6 AND audience IS NOT DISTINCT FROM $8
            AND expires_at < clock_timestamp() + $7 - interval '10 milliseconds'
-        """;
+        """);
 
-    private const string Remove = """
+    private static readonly Statement Remove = new("""
         WITH gone AS (
             DELETE FROM portaqor.shared_state
              WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key = $6
          RETURNING audience
         )
-        """ + AnnounceRemoval;
+        """ + AnnounceRemoval);
 
     /// <summary>One event for all entries, and none without an entry. Locked in one order, so two of them cannot wait for each other.</summary>
-    private const string Clear = """
+    private static readonly Statement Clear = new("""
         WITH entries AS (
             SELECT entry_key FROM portaqor.shared_state
              WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4
@@ -183,7 +190,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
              WHERE environment = $1 AND site = $2 AND name = $3 AND ltrim(scope_key, '!') = $4 AND entry_key IN (SELECT entry_key FROM entries)
          RETURNING audience
         )
-        """ + AnnounceRemoval;
+        """ + AnnounceRemoval);
 
     public async Task<IReadOnlyDictionary<string, TValue>> GetAsync<TValue>(string name, ScopeKey key, CancellationToken cancellationToken) where TValue : class
     {
@@ -559,6 +566,6 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
 
         public string? TopicOf(SiteRuntime site) => Announces && Definition.Scope is { } scope ? Topics.Scope(site, scope.SharedWith.Count > 0, scope.Name, Key) : null;
 
-        public string Sql(string statement) => Definition.Durable ? statement : statement.Replace("portaqor.shared_state", "portaqor.ephemeral_state", StringComparison.Ordinal);
+        public string Sql(Statement statement) => Definition.Durable ? statement.Durable : statement.Temporary;
     }
 }
