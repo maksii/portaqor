@@ -46,7 +46,7 @@ internal sealed class OverviewPage(
         return new PageContent("Overview", Html.Of(
             $"""
             {Scope(environment, site)}
-            <div id="dashboard" data-confirmed="{(request.Staff.IsConfirmed ? "yes" : "no")}">
+            <div id="dashboard" data-confirmed="{(request.Staff.IsConfirmed ? "yes" : "no")}" data-environment="{environment}" data-site="{site}">
             {Summary(data.At, environment, site, signals, found.Count)}
             <section aria-labelledby="now"><h2 class="visually-hidden" id="now">Current activity</h2>
             <dl class="tiles">
