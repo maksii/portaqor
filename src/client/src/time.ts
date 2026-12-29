@@ -68,25 +68,33 @@ export function touch(moment: Moment): number {
   return elapsed;
 }
 
+export function onAbort(signal: AbortSignal, abort: () => void): void {
+  if (signal.aborted) abort();
+  else signal.addEventListener('abort', abort, { once: true });
+}
+
 /** Rejects with the signal's reason as soon as it is aborted, otherwise settles like the promise. */
 export function orAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
-    if (signal.aborted) {
-      abort();
-    }
-    signal.addEventListener('abort', abort, { once: true });
+    onAbort(signal, abort);
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
 }
 
 export function sleep(milliseconds: number, signal: AbortSignal): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const elapsed = new Promise<void>(resolve => {
+  return new Promise<void>((resolve, reject) => {
     // A browser timer ends at once above this limit. Whoever waits for longer has to look again.
-    timer = setTimeout(resolve, Math.min(2_147_483_647, Math.ceil(milliseconds)));
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, Math.min(2_147_483_647, Math.ceil(milliseconds)));
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    onAbort(signal, abort);
   });
-  return orAborted(elapsed, signal).finally(() => clearTimeout(timer));
 }
 
 /** Retry-After can exceed the largest delay a browser timer accepts. */

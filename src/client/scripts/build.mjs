@@ -33,6 +33,7 @@ function classic(entry, global, names) {
 // Longer names of members that only the client itself uses. They are shortened in the bundles. The check below refuses a name
 // that the types show to a page. Never add a name of the browser or of the server's JSON.
 const internal = [
+  'turn', 'checkExpiry', 'uploads', 'notify',
   'jobKey', 'sending', 'uncertain', 'defer', 'validateKey', 'recovered', 'mayRenew', 'known', 'compare', 'check', 'discard',
   'prepare', 'accepted', 'unused', 'readJob', 'interrupt', 'wake', 'busy', 'steady', 'wall', 'requested', 'lifetime', 'touched',
   'retryAt', 'belongsTo', 'rememberedAs', 'announce', 'subscribe', 'tasks', 'resolved', 'starting', 'explicit', 'pending',

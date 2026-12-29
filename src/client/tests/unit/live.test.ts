@@ -1236,3 +1236,27 @@ test('a fresh read after reset updates cancellation rights even when the version
   await until(() => seen.length === 2);
   assert.deepEqual(seen, [true, false]);
 });
+
+test('closing a stream releases its reader even when fetch ignores abort, preserving split UTF-8 before close', async t => {
+  let cancelled = false;
+  const text = 'event: ready\ndata: {}\n\nevent: message\ndata: {"type":"job.note","data":"🌊"}\n\n';
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(controller) {
+      for (const byte of new TextEncoder().encode(text)) controller.enqueue(Uint8Array.of(byte));
+    },
+    cancel() { cancelled = true; },
+  }), { headers: { 'Content-Type': 'text/event-stream' } }));
+  const { close, log } = record(connect({ tokenProvider: fake.tokenProvider }), { messages: true });
+  await until(() => log.some(line => line.includes('🌊')));
+  close();
+  await wait(10);
+  assert.equal(cancelled, true);
+});
+
+test('resource loads do not reinstall input listeners for every frame', t => {
+  const add = t.mock.method(globalThis, 'addEventListener');
+  connect();
+  const initial = add.mock.callCount();
+  for (let i = 0; i < 50; i++) page.dispatchEvent(new Event('load'));
+  assert.equal(add.mock.callCount(), initial);
+});
