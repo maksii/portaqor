@@ -28,14 +28,20 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
     // Custom scope keys can embed the contact ID with or without dashes. Keep other separators in the key significant.
     private const string EventMatch = """
         contact_id = $2 OR message_sender = 'contact:' || $2::uuid::text OR strpos(topic, $2::uuid::text) > 0
-        OR (kind IN ('audience', 'notice', 'private-state') AND ((state_audience->'contacts') ? $2::uuid::text OR (payload->'contacts') ? $2::uuid::text OR strpos(lower(topic), $2::uuid::text) > 0
+        OR (kind IN ('audience', 'notice', 'private-state', 'state', 'presence') AND ((state_audience->'contacts') ? $2::uuid::text OR (payload->'contacts') ? $2::uuid::text OR strpos(lower(topic), $2::uuid::text) > 0
             OR strpos(lower(split_part(topic, '/', 5)), replace($2::uuid::text, '-', '')) > 0))
         """;
 
-    private const string NotificationMatch = """
-        contact_id = $2 OR exclude_contact_id = $2 OR $2 = ANY(contacts) OR strpos(lower(scope_key), $2::uuid::text) > 0
-        OR strpos(lower(scope_key), replace($2::uuid::text, '-', '')) > 0
+    private const string ContactKey = """
+        strpos(lower(scope_key), $2::uuid::text) > 0 OR strpos(lower(scope_key), replace($2::uuid::text, '-', '')) > 0
         """;
+
+    private const string StateMatch = $"""
+        contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR (audience->'contacts') ? $2::uuid::text OR {ContactKey}
+        OR strpos(lower(entry_key), $2::uuid::text) > 0 OR strpos(lower(entry_key), replace($2::uuid::text, '-', '')) > 0
+        """;
+
+    private const string NotificationMatch = $"contact_id = $2 OR exclude_contact_id = $2 OR $2 = ANY(contacts) OR {ContactKey}";
 
     // A named recipient may never have had permission to follow the scope. Notice wake-ups carry routing data only.
     internal const string EventExport = $"""
@@ -100,11 +106,12 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
             SELECT site, scope, scope_key, details, set_at, expires_at FROM portaqor.live_presence_detail
              WHERE environment = $1 AND contact_id = $2 ORDER BY 1, 2, 3, 5
             """),
-        ("sharedState", """
-            SELECT site, name, ltrim(scope_key, '!') AS scope_key, entry_key, CASE WHEN audience IS NULL OR contact_id = $2 THEN value END AS value, changed_at, expires_at
+        ("sharedState", $"""
+            SELECT site, CASE WHEN visible THEN name END AS name, CASE WHEN visible THEN ltrim(scope_key, '!') END AS scope_key,
+                   CASE WHEN visible THEN entry_key END AS entry_key, CASE WHEN visible THEN value END AS value, changed_at, expires_at
               FROM (SELECT * FROM portaqor.shared_state UNION ALL SELECT * FROM portaqor.ephemeral_state) entries
-             WHERE environment = $1 AND (contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR entry_key = $2::uuid::text
-                                         OR strpos(scope_key, $2::uuid::text) > 0 OR (audience->'contacts') ? $2::uuid::text) ORDER BY 1, 2, 3, 4
+             CROSS JOIN LATERAL (SELECT contact_id = $2 OR owner = 'contact:' || $2::uuid::text AS visible) access
+             WHERE environment = $1 AND ({StateMatch}) ORDER BY 1, 2, 3, 4
             """),
         ("incomingEvents", """
             SELECT site, caller, event, event_id, job_id, reference, received_at
@@ -205,24 +212,22 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
            AND (jsonb_array_length(audience->'contacts') > 1 OR jsonb_array_length(audience->'roles') > 0)
         """,
         $"""
-        DELETE FROM {table}
-         WHERE environment = $1 AND (contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR entry_key = $2::uuid::text
-                                     OR strpos(scope_key, $2::uuid::text) > 0 OR (audience->'contacts') ? $2::uuid::text)
+        DELETE FROM {table} WHERE environment = $1 AND ({StateMatch})
         """,
     ];
 
     // An open page only extends the row that it has, so it does not come back before the page sets something again.
-    private const string EraseDetails = "DELETE FROM portaqor.live_presence_detail WHERE environment = $1 AND (contact_id = $2 OR strpos(scope_key, $2::uuid::text) > 0)";
+    private const string EraseDetails = $"DELETE FROM portaqor.live_presence_detail WHERE environment = $1 AND (contact_id = $2 OR {ContactKey})";
 
     /// <summary>Under the lock of <see cref="PresenceWriter"/>. $3 has the scopes that tell who comes and goes. A key that names the contact gets no event.</summary>
-    private const string ErasePresence = """
+    private const string ErasePresence = $"""
         WITH gone AS (
-            DELETE FROM portaqor.live_presence WHERE environment = $1 AND (contact_id = $2 OR strpos(scope_key, $2::uuid::text) > 0)
+            DELETE FROM portaqor.live_presence WHERE environment = $1 AND (contact_id = $2 OR {ContactKey})
          RETURNING environment, site, scope, scope_key, expires_at
         )
         INSERT INTO portaqor.event (environment, site, topic, kind, subject)
         SELECT DISTINCT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope FROM gone
-         WHERE scope = ANY ($3) AND expires_at > now() AND strpos(scope_key, $2::uuid::text) = 0
+         WHERE scope = ANY ($3) AND expires_at > now() AND NOT ({ContactKey})
         """;
 
     /// <summary>Writes one JSON object with a list for each kind of data. File contents are not in it, only their names.</summary>
