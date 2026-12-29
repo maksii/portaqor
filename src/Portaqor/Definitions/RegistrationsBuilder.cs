@@ -783,7 +783,7 @@ internal sealed partial class RegistrationsBuilder
             }
         }
 
-        var changes = new HashSet<string>(StringComparer.Ordinal);
+        var changes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (_, paths) in _registered.ChangingPaths.Where(change => change.Service == name))
         {
             if (paths.Length == 0) _problems.Add($"{label}: Changes needs at least one path.");
@@ -796,7 +796,7 @@ internal sealed partial class RegistrationsBuilder
 
         foreach (var both in questions.Where(question => changes.Contains(ServiceTarget.Change(question.Split('?')[0]))))
             _problems.Add($"{label}: '{both}' is in Asks and in Changes.");
-        return new ServiceDefinition(name, signIn, settings, questions.ToFrozenSet(StringComparer.Ordinal), changes.ToFrozenSet(StringComparer.Ordinal));
+        return new ServiceDefinition(name, signIn, settings, questions.ToFrozenSet(StringComparer.Ordinal), changes.ToFrozenSet(StringComparer.OrdinalIgnoreCase));
 
         void Missing(string key) => _problems.Add($"{settings.Path}:{key} is required for the sign-in of the {label}.");
     }

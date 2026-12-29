@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Portaqor.Pipeline;
 
 namespace Portaqor.Tests;
 
@@ -16,6 +17,39 @@ public sealed class ConsumerTestApiTests
         }
 
         Assert.ThrowsAny<Exception>(() => new PermanentJobException("Closed.") { Details = new { Type = typeof(string) } });
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(256)]
+    [InlineData(4094)]
+    public void Failure_details_include_exactly_the_JSON_bytes(int length)
+    {
+        var value = new string('a', length);
+        var call = new PortaqorException(ErrorCode.Conflict, "closed") { Details = value };
+        Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(value), call.DetailsJson);
+    }
+
+    [Fact]
+    public void Omitted_details_leave_no_second_copy_on_the_exception()
+    {
+        foreach (var value in new object[] { new string('x', 4095), new byte[4096], new { Lines = Enumerable.Range(1, 20000).ToArray() } })
+        {
+            var call = new PortaqorException(ErrorCode.Conflict, "closed") { Details = value };
+            var job = new PermanentJobException("closed") { Details = value };
+            Assert.Null(call.DetailsJson);
+            Assert.Null(job.DetailsJson);
+            Assert.True(PageFailure.Of(call)!.DetailsOmitted);
+            Assert.True(PageFailure.Of(job)!.DetailsOmitted);
+        }
+    }
+
+    [Fact]
+    public void Oversized_details_are_still_checked_for_invalid_values()
+    {
+        var large = Enumerable.Range(1, 20000).ToArray();
+        Assert.Throws<NotSupportedException>(() => new PermanentJobException("closed") { Details = new { Lines = large, Invalid = typeof(int) } });
     }
 
     private enum Status

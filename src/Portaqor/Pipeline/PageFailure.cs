@@ -16,8 +16,10 @@ internal sealed record PageFailure(string? Reason, byte[]? Details, bool Details
     /// <summary>Null when the exception names neither.</summary>
     public static PageFailure? Of(Exception? exception) => exception switch
     {
-        PortaqorException { Reason: var reason, DetailsJson: var details } when reason is not null || details is not null => Create(reason, details),
-        PermanentJobException { Reason: var reason, DetailsJson: var details } when reason is not null || details is not null => Create(reason, details),
+        PortaqorException { Reason: var reason, Details: var value, DetailsJson: var json } when reason is not null || value is not null =>
+            new(reason, json, value is not null && json is null),
+        PermanentJobException { Reason: var reason, Details: var value, DetailsJson: var json } when reason is not null || value is not null =>
+            new(reason, json, value is not null && json is null),
         _ => null,
     };
 
@@ -31,8 +33,14 @@ internal sealed record PageFailure(string? Reason, byte[]? Details, bool Details
     }
 
     /// <summary>Written where the exception is made: the object can change afterwards, and what is no JSON shows its mistake there.</summary>
-    public static byte[]? Write(object? details) =>
-        details is null ? null : NullCharacters.Replace(JsonSerializer.SerializeToUtf8Bytes(details, details.GetType(), PortaqorJson.Plain));
+    public static byte[]? Write(object? details)
+    {
+        // Even before escaping, a string needs its quotes and binary data needs Base64.
+        if (details is null or string { Length: > LargestDetails - 2 } or byte[] { Length: > (LargestDetails - 2) / 4 * 3 }) return null;
+        using var buffer = new DetailsBuffer();
+        JsonSerializer.Serialize(buffer, details, details.GetType(), PortaqorJson.Plain);
+        return buffer.Omitted ? null : NullCharacters.Replace(buffer.GetBuffer());
+    }
 
     /// <summary>The members <c>reason</c>, <c>details</c> and <c>detailsOmitted</c>, as far as they exist.</summary>
     public void WriteTo(Utf8JsonWriter writer)
@@ -47,6 +55,28 @@ internal sealed record PageFailure(string? Reason, byte[]? Details, bool Details
         if (DetailsOmitted) writer.WriteBoolean("detailsOmitted"u8, true);
     }
 
-    private static PageFailure Create(string? reason, byte[]? details) =>
-        details?.Length > LargestDetails ? new(reason, null, true) : new(reason, details, false);
+    // Finish serialization to catch invalid data, but do not collect a large object in a second copy.
+    private sealed class DetailsBuffer : MemoryStream
+    {
+        public bool Omitted { get; private set; }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (Keep(count)) base.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (Keep(buffer.Length)) base.Write(buffer);
+        }
+
+        private bool Keep(int count)
+        {
+            if (Length + count > LargestDetails) Omitted = true;
+            if (Omitted) return false;
+            // Small answers arrive in one write. Keep exactly their bytes and return that array directly.
+            Capacity = (int)Length + count;
+            return true;
+        }
+    }
 }
