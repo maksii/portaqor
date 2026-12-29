@@ -12,8 +12,8 @@ public static class ServiceAnswer
     /// Returns the answer when the service accepted the request. Otherwise it disposes the answer and throws what fits the status, so that a job does not
     /// send again what the service will never accept:
     /// <list type="bullet">
-    /// <item>408, 425, 429, 502, 503 and 504 are temporary. The job tries again later, and this counts as no failure.</item>
-    /// <item>401, 500 and the other codes from 505 count as a failure. The job runs again until its attempts are used up.</item>
+    /// <item>408, 429, 502, 503 and 504 are temporary. The job tries again later, and this counts as no failure.</item>
+    /// <item>500 and the codes from 505 count as a failure. The job runs again until its attempts are used up.</item>
     /// <item>3xx, 501 and every other 4xx end the job at once.</item>
     /// </list>
     /// The exception has only <paramref name="action"/> and the status code. What the service wrote, its address and the request stay out of the log and
@@ -35,9 +35,7 @@ public static class ServiceAnswer
         {
             // A client of Portaqor reports 429, 502, 503 and 504 itself, so these get here only from another client.
             HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
-                or HttpStatusCode.RequestTimeout or (HttpStatusCode)425 => new PortaqorException(ErrorCode.Unavailable, message) { RetryAfter = retryAfter },
-            // The credential of the host is wrong or has ended. A replaced one works at once, but nobody may wait for that for ever.
-            HttpStatusCode.Unauthorized => new PortaqorException(ErrorCode.Failed, message),
+                or HttpStatusCode.RequestTimeout => new PortaqorException(ErrorCode.Unavailable, message) { RetryAfter = retryAfter },
             HttpStatusCode.NotImplemented => new PermanentJobException(message),
             >= HttpStatusCode.InternalServerError => new PortaqorException(ErrorCode.Failed, message),
             _ => new PermanentJobException(message),

@@ -270,6 +270,25 @@ public sealed class OperationTests(PostgresFixture postgres)
         Assert.False(large.Json.TryGetProperty("details", out _));
     }
 
+    [Theory]
+    [InlineData(ErrorCode.Failed, "500 failed")]
+    [InlineData(ErrorCode.Unavailable, "503 unavailable")]
+    public async Task A_server_failure_keeps_the_handlers_data_out_of_problem_details(ErrorCode code, string outcome)
+    {
+        await using var world = await StartAsync();
+        _cases.Work = (_, _, _) => throw new PortaqorException(code, "server42")
+        {
+            Reason = "internal",
+            Details = new { Host = "server42" },
+        };
+
+        var answer = await world.RunAsync(Ada, "case.save", new Save(Case, "one"), NewKey());
+
+        Assert.Equal(outcome, answer.Outcome);
+        Assert.DoesNotContain("internal", answer.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("server42", answer.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_result_over_64_KB_is_not_repeated()
     {

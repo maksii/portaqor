@@ -68,7 +68,7 @@ internal sealed partial class ServiceHandler(ServiceChannel channel, CallState c
             if (effect.HasNoCredential) failed = true;
             if (failed is { } outcome) channel.Health.Record(began, outcome);
             var milliseconds = (long)time.GetElapsedTime(began).TotalMilliseconds;
-            if (status is { } known) LogAnswered(logger, channel.Name, request.Method.Method, (int)known, milliseconds);
+            if ((status ?? effect.Answer) is { } known) LogAnswered(logger, channel.Name, request.Method.Method, (int)known, milliseconds);
             else if (effect.WasTried) LogUnanswered(logger, channel.Name, request.Method.Method, milliseconds);
         }
     }
@@ -94,6 +94,7 @@ internal sealed class ServiceEffect
 {
     private readonly CallEffects? _effects;
     private readonly HttpMethod _method;
+    private readonly ServiceTarget? _readTarget;
     private readonly string? _question;
     private readonly string? _retryKey;
     private string? _retryPath;
@@ -104,10 +105,11 @@ internal sealed class ServiceEffect
     {
         _method = request.Method;
         var changes = target.Changes(request);
-        if (!changes && target.Asks(request)) _question = request.RequestUri!.AbsolutePath;
+        if (!changes && target.Asks(request)) _question = request.RequestUri!.PathAndQuery;
         var reads = !changes && (_method == HttpMethod.Get || _method == HttpMethod.Head || _question is not null);
         // A rule can ask a question by POST, for example of a CAPTCHA provider.
-        if (!reads && !call.IsCheck) _effects = call.Effects;
+        if (reads) _readTarget = target;
+        else if (!call.IsCheck) _effects = call.Effects;
         if (!reads) _retryKey = RetryKey(request);
         CanRepeat = ServiceHandler.HasLastingBody(request) && (reads || _retryKey is not null);
     }
@@ -122,12 +124,17 @@ internal sealed class ServiceEffect
     /// <summary>At least one attempt left this service, or tried to connect.</summary>
     public bool WasTried { get; private set; }
 
+    /// <summary>A size limit can reject the body after the service has answered.</summary>
+    public HttpStatusCode? Answer { get; set; }
+
     // A sign-in handler runs after the choice of retry policy, before each attempt.
     public void Check(HttpRequestMessage request)
     {
         if (request.Method != _method) throw new InvalidOperationException("The sign-in handler changed the HTTP method.");
-        // The host has said only of this path that it changes nothing.
-        if (_question is not null && request.RequestUri!.AbsolutePath != _question) throw new InvalidOperationException("The sign-in handler changed the path of a question.");
+        if (_readTarget?.Changes(request) is true) throw new InvalidOperationException("The sign-in handler turned a read into a change.");
+        // A signature may add a query to a plain path. A question registered with a query must keep it.
+        if (_question is not null && request.RequestUri!.PathAndQuery != _question && request.RequestUri.AbsolutePath != _question)
+            throw new InvalidOperationException("The sign-in handler changed the path or registered query of a question.");
         // A worker can rerun a step even when this client can send its stream only once.
         if (_retryKey is not null && RetryKey(request) != _retryKey) throw new InvalidOperationException("The sign-in handler changed the Idempotency-Key.");
         if (!CanRepeat)
@@ -166,6 +173,7 @@ internal sealed class ServiceEffect
         }
 
         WasTried = true;
+        Answer = null;
     }
 
     /// <summary>
@@ -184,6 +192,15 @@ internal sealed class ServiceEffect
 /// <summary>Adds the credential to every attempt, and gets a new token when the service refuses the old one.</summary>
 internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState call, ServiceConnection connection) : DelegatingHandler(connection)
 {
+    internal static bool AcceptsHeader(string header)
+    {
+        if (header.Equals("Host", StringComparison.OrdinalIgnoreCase) || header.Equals("Idempotency-Key", StringComparison.OrdinalIgnoreCase)) return false;
+        using var request = new HttpRequestMessage();
+        return request.Headers.TryAddWithoutValidation(header, "key");
+    }
+
+    internal static bool AcceptsKey(string value) => !string.IsNullOrWhiteSpace(value) && value.All(letter => letter is >= ' ' and <= '~');
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (channel.SignIn.Header is { } header)
@@ -191,7 +208,7 @@ internal sealed class ServiceSignInHandler(ServiceChannel channel, CallState cal
             request.Headers.Remove(header);
             // Read again for each request, so a replaced key works at once.
             var value = channel.Settings.Key.Value;
-            if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsControl) || !request.Headers.TryAddWithoutValidation(header, value))
+            if (!AcceptsKey(value) || !request.Headers.TryAddWithoutValidation(header, value))
             {
                 connection.Current.Value?.MissCredential();
                 throw new InvalidOperationException($"{channel.Settings.Key.Path} cannot be sent in the header '{header}'.");
@@ -248,6 +265,7 @@ internal sealed class ServiceConnection(ServiceChannel channel, CallState call, 
             effect.Begin(channel.Name);
             HttpResponseMessage response;
             using (call.Timings.Measure(CallPart.Service)) response = await channel.Connections.SendAsync(request, exchange.Token);
+            effect.Answer = response.StatusCode;
             effect.Sent(request, null);
             return await LimitAsync(request, response, exchange, cancellationToken);
         }

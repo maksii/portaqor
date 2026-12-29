@@ -107,7 +107,7 @@ internal static class ErrorMapper
                 WriteFields(writer, fields, static text => text);
             }
 
-            failure?.WriteTo(writer);
+            if (status is >= 400 and < 500) failure?.WriteTo(writer);
             writer.WriteEndObject();
         }
 

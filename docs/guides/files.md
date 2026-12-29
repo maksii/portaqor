@@ -69,6 +69,9 @@ A job that has copied its file can [release it](../contracts.md#release-the-file
 Portaqor checks extensions and, for common types, the first bytes. To scan every upload, register an
 `IFileScanner` and set `Files:RequireScanner` to `true` so the host refuses to start without it. Portaqor
 does no malware scanning on its own. If your code opens ZIP or Office files, limit the unpacked size too.
+The scanner and the registration check each get up to `Files:Scan`. A scanner refusal returns 415. A scanner
+error or timeout returns 503. In either case the registration check never runs. Honour the cancellation token
+in both checks, because the host can stop waiting but cannot interrupt your code.
 See [file limits and scan timeout](../contracts.md#workers-live-updates-and-files).
 
 The scanner sees the files of the whole host. To ask whether a file is the right one for a single operation, job or
