@@ -42,7 +42,8 @@ interface Clock {
   started: Moment;
   limit: number;
   attempt: number | undefined;
-  download: () => void;
+  allowLongDownload: boolean;
+  downloading: boolean;
 }
 
 function timing({ timeout, attemptTimeout, slowAfter, onSlow }: CallOptions) {
@@ -186,14 +187,12 @@ export class Transport {
       started: now(),
       limit: total ?? (request.file ? Infinity : times.call),
       attempt,
-      download: () => {
-        if (total === undefined) {
-          clock.limit = Infinity;
-          clearTimeout(timer);
-        }
-      },
+      allowLongDownload: total === undefined,
+      downloading: false,
     };
-    const timer = Number.isFinite(clock.limit) ? setTimeout(() => deadline.abort(unreachable()), clock.limit) : undefined;
+    const timer = Number.isFinite(clock.limit) ? setTimeout(() => {
+      if (!clock.downloading) deadline.abort(unreachable());
+    }, clock.limit) : undefined;
     const warning = onSlow ? setTimeout(() => { void Promise.resolve().then(onSlow).catch(report); }, slow) : undefined;
     try {
       return await this.#repeat(request, limits, read, clock);
@@ -261,10 +260,10 @@ export class Transport {
     const exchange = async () => {
       const response = await this.send(request, signal, checkTime);
       signal.throwIfAborted();
-      if (isFile(response)) clock.download();
+      clock.downloading = clock.allowLongDownload && isFile(response);
       const result = await read(response, request.key);
       signal.throwIfAborted();
-      if (since(clock.started) >= clock.limit) throw unreachable();
+      if (!clock.downloading && since(clock.started) >= clock.limit) throw unreachable();
       return result;
     };
     try {
@@ -273,6 +272,7 @@ export class Transport {
     } catch (error) {
       throw error instanceof PortaqorError ? error : unreachable();
     } finally {
+      clock.downloading = false;
       clearTimeout(timer);
     }
   }
