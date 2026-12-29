@@ -43,8 +43,9 @@ public sealed class ConversationUnreadTests(PostgresFixture postgres)
             await RequestAsync(first, "send", group, id);
         }
 
-        Assert.Equal(0, (await UnreadAsync(first)).GetProperty("all").GetInt32());
-        var summary = await UnreadAsync(other);
+        var summaries = await ReadDuringExpiryAsync(world, first, other, rooms.Count);
+        Assert.Equal(0, summaries[0].GetProperty("all").GetInt32());
+        var summary = summaries[1];
         Assert.Equal(["all", "private"], summary.EnumerateObject().Select(field => field.Name));
         Assert.Equal(1, summary.GetProperty("all").GetInt32());
         var chats = summary.GetProperty("private").EnumerateArray().ToArray();
@@ -159,6 +160,20 @@ public sealed class ConversationUnreadTests(PostgresFixture postgres)
         await a.UntilAsync("ready");
         using var first = world.Client(ada);
         await UnreadAsync(first, expected: 403);
+    }
+
+    private static async Task<JsonElement[]> ReadDuringExpiryAsync(EchoWorld world, HttpClient first, HttpClient other, int roomCount)
+    {
+        // Hold both room and entry row locks. Both hosts must return the last committed counts before rollback.
+        await using var connection = new Npgsql.NpgsqlConnection(world.Database);
+        await connection.OpenAsync(Token);
+        await using var transaction = await connection.BeginTransactionAsync(Token);
+        await using var command = new Npgsql.NpgsqlCommand("""
+            UPDATE portaqor.conversation SET expires_at = now();
+            DELETE FROM portaqor.conversation_entry;
+            """, connection);
+        Assert.Equal(roomCount * 2, await command.ExecuteNonQueryAsync(Token));
+        return await Task.WhenAll(UnreadAsync(first), UnreadAsync(other)).WaitAsync(TimeSpan.FromSeconds(5), Token);
     }
 
     private static async Task<JsonElement> RequestAsync(HttpClient client, string action = "read", Guid[]? viewers = null, Guid? id = null, long? through = null)
