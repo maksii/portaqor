@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Portaqor.Configuration;
@@ -82,6 +83,14 @@ internal sealed class SiteModel
     private readonly FrozenSet<string> _repeatedNames;
     private readonly FrozenDictionary<string, Guid> _rolesByName;
 
+    // Both inputs are immutable snapshots. A refresh of either one must resolve the roles again.
+    // Evicting a contact releases its entry even if this site model stays warm.
+    private readonly ConditionalWeakTable<ContactFacts, ContactRoles> _contactRoles = new();
+    private readonly ContactRoles _signedIn;
+    private static readonly ContactRoles Inactive = new([], []);
+
+    internal sealed record ContactRoles(FrozenSet<Guid> Ids, IReadOnlyList<string> Names);
+
     public SiteModel(SiteRuntime site, SiteStorage storage, string? refusal, IReadOnlyCollection<WebRole> roles, IReadOnlyCollection<TablePermission> permissions, bool isOnlyEnhancedSite)
     {
         Site = site;
@@ -96,6 +105,7 @@ internal sealed class SiteModel
         _repeatedNames = roles.Where(role => role.IsActive).GroupBy(role => Normalize(role.Name)).Where(group => group.Count() > 1).Select(group => group.Key).ToFrozenSet(StringComparer.Ordinal);
         _rolesByName = roles.Where(role => role.IsActive && !role.IsUnreadable && !string.IsNullOrWhiteSpace(role.Name) && !_repeatedNames.Contains(Normalize(role.Name)))
             .ToFrozenDictionary(role => role.Name, role => role.Id, StringComparer.Ordinal);
+        _signedIn = new(SignedInRoles, NamesOf(SignedInRoles));
         TooWideTables = FindTooWideTables();
         Version = Hash();
     }
@@ -131,6 +141,17 @@ internal sealed class SiteModel
 
     /// <summary>Permissions that count, on this table.</summary>
     public IReadOnlyList<TablePermission> On(string table) => _byTable.TryGetValue(table, out var permissions) ? permissions : [];
+
+    public ContactRoles Resolve(ContactFacts contact)
+    {
+        if (!contact.IsActive) return Inactive;
+        if (contact.AssignedRoles.Count == 0) return _signedIn;
+        return _contactRoles.GetOrAdd(contact, static (facts, model) =>
+        {
+            var ids = model.RolesOf(facts.AssignedRoles);
+            return new ContactRoles(ids, model.NamesOf(ids));
+        }, this);
+    }
 
     /// <summary>The roles that count for a contact: assigned directly and active, or for everybody who is signed in.</summary>
     public FrozenSet<Guid> RolesOf(IReadOnlyCollection<Guid> assigned) =>

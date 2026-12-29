@@ -95,14 +95,14 @@ internal sealed class RecordFacts
 
     public void Clear(ContactKey contact) => _rows.ClearIndexed(_contacts, contact);
 
-    public void Clear(SiteRuntime site) => _rows.ClearWhere(key => key.Contact.Site == site);
+    public void Clear(SiteRuntime site) => _rows.ForgetGroups(_contacts, key => key.Site == site);
 
-    public void Clear(EnvironmentRuntime environment) => _rows.ClearWhere(key => key.Contact.Site.Environment == environment);
+    public void Clear(EnvironmentRuntime environment) => _rows.ForgetGroups(_contacts, key => key.Site.Environment == environment);
 
     public void Clear(EnvironmentRuntime environment, string table, Guid? id)
     {
         if (id.HasValue) _rows.ClearIndexed(_dependencies, (environment, table, id));
-        else _rows.ClearWhere(key => key.Contact.Site.Environment == environment && key.Table.Name == table);
+        else _rows.ForgetGroups(_dependencies, group => group.Environment == environment && group.Table == table && group.Id.HasValue);
         _rows.ForgetIndexed(_dependencies, (environment, table, null));
     }
 

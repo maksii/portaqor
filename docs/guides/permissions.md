@@ -332,6 +332,8 @@ column that decides access, such as the owner or `parentcustomerid`, needs `Chan
 ## How long permissions last
 
 By default, an operation can use roles and permissions up to 60 seconds old (`Decisions:MaxAge`).
+Portaqor reuses the active role IDs and names for that contact on that site. Refreshing either the
+site permissions or the contact's assignments resolves the roles again.
 Set `.MaxDecisionAge(TimeSpan.Zero)` on a registration to ask Dataverse every time.
 
 To keep the role and permission caches while asking for the record every time, set
