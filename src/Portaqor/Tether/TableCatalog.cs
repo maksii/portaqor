@@ -247,6 +247,7 @@ internal sealed class TableCatalog(DataverseClient client, TimeProvider time) : 
             HasVersions = table.GetProperty("IsOptimisticConcurrencyEnabled").ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null },
             TracksChanges = table.GetProperty("ChangeTrackingEnabled").GetBoolean(),
             IsVirtual = Text(table, "TableType") == "Virtual",
+            IsElastic = Text(table, "TableType") == "Elastic",
             IsActivity = table.TryGetProperty("IsActivity", out var activity) && activity.ValueKind is JsonValueKind.True,
             Privileges = Privileges(table),
             Columns = Items(table, "Attributes").Select(Column).ToFrozenDictionary(column => column.Name, StringComparer.Ordinal),

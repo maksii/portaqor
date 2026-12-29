@@ -65,6 +65,10 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
             SELECT job_id, at, kind, attempt, duration_ms, detail FROM portaqor.job_timeline
              WHERE job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) ORDER BY job_id, seq
             """),
+        ("createdRows", """
+            SELECT job_id, row_table, row_id, claimed_at FROM portaqor.created_row
+             WHERE job_id = ANY (ARRAY(SELECT portaqor.contact_jobs($1, $2))) OR (environment = $1 AND row_table = 'contact' AND row_id = $2) ORDER BY claimed_at, row_id
+            """),
         ("requests", """
             SELECT site, operation, state, status, result, record_deleted, job_id, reference, created_at
               FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2 ORDER BY created_at
@@ -155,6 +159,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         UPDATE portaqor.job_input i SET originator_kind = 'erased', contact_id = NULL, value = '{}'
           FROM portaqor.job j WHERE j.id = i.job_id AND j.environment = $1 AND i.contact_id = $2
         """,
+        // Those of the contact's own jobs went with the jobs.
+        "DELETE FROM portaqor.created_row WHERE environment = $1 AND row_table = 'contact' AND row_id = $2",
         "DELETE FROM portaqor.request_key WHERE environment = $1 AND contact_id = $2",
         """
         DELETE FROM portaqor.shared_state

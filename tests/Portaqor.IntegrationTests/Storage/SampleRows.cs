@@ -12,6 +12,7 @@ internal static class SampleRows
         INSERT INTO portaqor.job (id, environment, site, job_type, job_version, originator_kind, contact_id, state, finished_at, reference, context, input, result, progress)
         VALUES ($1, $2, 'site', 'type', 1, 'contact', $3, 'succeeded', now(), $4, to_jsonb($4::text), to_jsonb($4::text), to_jsonb($4::text), to_jsonb($4::text));
         INSERT INTO portaqor.job_step (job_id, name, attempt, result, duration_ms) VALUES ($1, 'step', 1, to_jsonb($4::text), 1);
+        INSERT INTO portaqor.created_row (environment, row_table, row_id, job_id) VALUES ($2, 'smp_case', $1, $1), ($2, 'contact', $3, $1);
         INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, contact_id) VALUES ($1, 'input', to_jsonb($4::text), 'contact', $3);
         INSERT INTO portaqor.job_timeline (job_id, kind, attempt, detail) VALUES ($1, 'started', 1, to_jsonb($4::text));
         INSERT INTO portaqor.schedule_run (environment, site, name, due_at, outcome) VALUES ($2, 'site', $1::text, now(), 'started');

@@ -104,11 +104,12 @@ internal sealed record CheckedUpdate(CheckedRow Row, IReadOnlyDictionary<string,
 
 /// <summary>A new row that passed. Only <see cref="IAccessControl"/> makes one, and Files for a note under a rule of the consumer.</summary>
 /// <remarks>
-/// <c>Id</c>: Made by Portaqor.<br/>
+/// <c>Id</c>: Made by Portaqor, unless the handler chose one.<br/>
 /// <c>Values</c>: By column, with the parent, the contact or account lookup and the stamp of the originator.<br/>
-/// <c>Access</c>: As whom it is created.
+/// <c>Access</c>: As whom it is created.<br/>
+/// <c>IsChosen</c>: The handler chose the ID.
 /// </remarks>
-internal sealed record CheckedCreate(string Table, Guid Id, IReadOnlyDictionary<string, object?> Values, RowAccess Access);
+internal sealed record CheckedCreate(string Table, Guid Id, IReadOnlyDictionary<string, object?> Values, RowAccess Access, bool IsChosen = false);
 
 /// <summary>The answer for one row of several. Exactly one member is set.</summary>
 internal readonly record struct CreateAnswer(CheckedCreate? Create, PortaqorException? Refusal);

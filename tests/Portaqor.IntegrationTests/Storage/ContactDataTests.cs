@@ -28,6 +28,8 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         // An answer in the job of somebody else.
         await test.ExecuteAsync(
             "INSERT INTO portaqor.job_input (job_id, name, value, originator_kind, contact_id) VALUES ($1, 'approval', '\"marker-anna-main\"', 'contact', $2)", Uuid(borisJob), Uuid(anna));
+        // Their job has created the contact.
+        await test.ExecuteAsync("UPDATE portaqor.created_row SET job_id = $1 WHERE environment = 'main' AND row_table = 'contact' AND row_id = $2", Uuid(borisJob), Uuid(anna));
         var before = await CountAsync(test, "marker-boris", "marker-anna-other");
         Assert.True(await CountOfAsync(test, "main", anna, "marker-anna-main") > 20);
         var data = Create(test);
@@ -37,6 +39,8 @@ public sealed class ContactDataTests(PostgresFixture postgres)
 
         Assert.Equal(0, await CountOfAsync(test, "main", anna, "marker-anna-main"));
         Assert.Equal(before, await CountAsync(test, "marker-boris", "marker-anna-other"));
+        Assert.Equal(6L, await test.ScalarAsync("SELECT count(*) FROM portaqor.created_row"));
+        Assert.Equal(0L, await test.ScalarAsync("SELECT count(*) FROM portaqor.created_row WHERE environment = 'main' AND row_id = $1", Uuid(anna)));
         // What stays is that something happened.
         Assert.Equal(2L, await test.ScalarAsync("SELECT count(*) FROM portaqor.audit_entry WHERE erased_at IS NOT NULL AND contact_id IS NULL AND record_id IS NULL AND detail IS NULL"));
         Assert.Equal("erased {}", await test.ScalarAsync("SELECT originator_kind || ' ' || value FROM portaqor.job_input WHERE job_id = $1 AND name = 'approval'", Uuid(borisJob)));
@@ -146,7 +150,7 @@ public sealed class ContactDataTests(PostgresFixture postgres)
         Assert.Equal(
             new Dictionary<string, int>
             {
-                ["jobs"] = 4, ["jobSteps"] = 1, ["jobInputs"] = 1, ["jobTimeline"] = 1, ["requests"] = 1, ["events"] = 2, ["sharedState"] = 3, ["incomingEvents"] = 1,
+                ["jobs"] = 4, ["jobSteps"] = 1, ["jobInputs"] = 1, ["jobTimeline"] = 1, ["createdRows"] = 2, ["requests"] = 1, ["events"] = 2, ["sharedState"] = 3, ["incomingEvents"] = 1,
                 ["webhookDeliveries"] = 1, ["temporaryFiles"] = 1, ["audit"] = 2, ["requestProblems"] = 2, ["logEntries"] = 2, ["logSwitches"] = 1, ["presence"] = 1,
                 ["notifications"] = 1, ["notificationReceipts"] = 1,
             },

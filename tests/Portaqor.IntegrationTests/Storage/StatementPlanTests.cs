@@ -21,7 +21,7 @@ public sealed partial class StatementPlanTests(PostgresFixture postgres)
     private static readonly string[] Growing =
         [
             "job", "job_step", "job_input", "job_timeline", "audit_entry", "event", "webhook_delivery", "incoming_event", "request_key", "request_problem",
-            "log_entry", "schedule_run", "notification", "notification_receipt",
+            "log_entry", "schedule_run", "notification", "notification_receipt", "created_row",
         ];
 
     /// <summary>The start of a statement that may read a whole table, and why.</summary>

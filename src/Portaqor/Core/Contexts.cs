@@ -158,6 +158,13 @@ public class WorkContext : PortaqorContext
     public virtual int Attempt => Call.Run.Attempt;
 
     /// <summary>
+    /// An ID for a new row that is the same in every attempt of this job and different in every other job. Create the row with it, so that a step that is
+    /// interrupted after its effect finds the row instead of creating a second one.
+    /// </summary>
+    /// <param name="name">Unique for each row within the job. Include a number in a loop. It can be the name of a step.</param>
+    public virtual Guid StepId(string name) => Call.Run.StepId(name);
+
+    /// <summary>
     /// Runs a named step once and saves its result. When the handler runs again, after an error, a restart or a wait, it starts
     /// from the top, and a finished step returns its saved result without running.
     /// </summary>

@@ -199,6 +199,8 @@ interface Portaqor.IDataverse
     abstract Task<T?> ReadAsync<T>(String table, Guid id, CancellationToken cancellationToken)
     abstract Task<TResult> ExecuteAsync<TResult>(String message, Object? parameters, CancellationToken cancellationToken)
     abstract Uri Url { get; }
+    virtual Task<BulkResult> CreateManyAsync(String table, IReadOnlyList<RowCreate> rows, CancellationToken cancellationToken)
+    virtual Task<Guid> CreateAsync(String table, Guid id, Object values, CancellationToken cancellationToken)
 interface Portaqor.IDataversePluginEvent
     abstract Guid InitiatingUserId { get; }
     abstract Guid OrganizationId { get; }
@@ -231,6 +233,8 @@ interface Portaqor.ILivePresence
 interface Portaqor.INewRecords
     abstract Task<BulkResult> CreateManyAsync(IReadOnlyList<Object> rows, CancellationToken cancellationToken)
     abstract Task<Guid> CreateAsync(Object values, CancellationToken cancellationToken)
+    virtual Task<BulkResult> CreateManyAsync(IReadOnlyList<RowCreate> rows, CancellationToken cancellationToken)
+    virtual Task<Guid> CreateAsync(Guid id, Object values, CancellationToken cancellationToken)
 interface Portaqor.IPortalIdentityVerifier
     abstract ValueTask<PortalIdentity?> VerifyAsync(String site, HttpRequest request)
 interface Portaqor.IPortaqorModule
@@ -447,6 +451,10 @@ sealed class Portaqor.Row
     String Table { get; }
     T? Get<T>(String column)
     static Row Create(String table, Guid id, IReadOnlyDictionary<String, Object?> values)
+sealed class Portaqor.RowCreate : IEquatable<RowCreate>
+    Guid Id { get; init; }
+    Object Values { get; init; }
+    new(Guid Id, Object Values)
 struct Portaqor.RowReference : IEquatable<RowReference>
     Guid Id { get; init; }
     String Table { get; init; }
@@ -529,6 +537,7 @@ sealed class Portaqor.StepContext : IEquatable<StepContext>
 class Portaqor.WorkContext : PortaqorContext
     new()
     virtual Guid JobId { get; }
+    virtual Guid StepId(String name)
     virtual Int32 Attempt { get; }
     virtual Task StepAsync(String name, Func<StepContext, CancellationToken, Task> run, CancellationToken cancellationToken)
     virtual Task<TValue?> StepAsync<TValue>(String name, Func<StepContext, CancellationToken, Task<TValue?>> run, CancellationToken cancellationToken)

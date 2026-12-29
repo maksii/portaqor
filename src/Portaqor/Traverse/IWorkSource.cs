@@ -107,6 +107,9 @@ internal interface IJobRun
     /// </summary>
     Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken);
 
+    /// <summary>The ID that <see cref="WorkContext.StepId"/> describes. It belongs to the current part, as the name of a step does.</summary>
+    Guid StepId(string name);
+
     /// <summary>
     /// Everything after this is another part of the work with step names of its own: steps are stored as <c>{key}/{name}</c>, also in
     /// <see cref="StepContext.IdempotencyKey"/>. A catch-up calls it before each page. The handler does not run while it is called.

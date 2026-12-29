@@ -75,12 +75,24 @@ public interface INewRecords
     /// <summary>Creates one row and returns its ID.</summary>
     Task<Guid> CreateAsync(object values, CancellationToken cancellationToken);
 
+    /// <summary>Creates one row with an ID that the handler chose, such as <see cref="WorkContext.StepId"/>, and returns that ID.</summary>
+    /// <remarks>
+    /// When the row exists because the same job created it, that counts as done and nothing is changed. Any other row with this ID is a
+    /// <see cref="ErrorCode.Conflict"/>, and so is every existing row outside a job.
+    /// </remarks>
+    Task<Guid> CreateAsync(Guid id, object values, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This implementation cannot create a row with a chosen ID.");
+
     /// <summary>Creates many rows with Dataverse's bulk messages. A failed row does not stop the others.</summary>
     /// <remarks>
     /// With an alternate key on a column that holds <see cref="StepContext.IdempotencyKey"/> and the row number, a step that was interrupted and runs
     /// again gets <c>conflict</c> for the rows it had already created. Count them as created.
     /// </remarks>
     Task<BulkResult> CreateManyAsync(IReadOnlyList<object> rows, CancellationToken cancellationToken);
+
+    /// <summary>Creates many rows with chosen IDs. Each is treated as in <see cref="CreateAsync(Guid, object, CancellationToken)"/>.</summary>
+    Task<BulkResult> CreateManyAsync(IReadOnlyList<RowCreate> rows, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This implementation cannot create rows with chosen IDs.");
 }
 
 /// <summary>
@@ -112,6 +124,13 @@ public interface IDataverse
 
     /// <summary>Creates a row and returns its ID. It is not repeated when the answer is lost; see <see cref="UpsertAsync"/>.</summary>
     Task<Guid> CreateAsync(string table, object values, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Creates a row with an ID that the handler chose, such as <see cref="WorkContext.StepId"/>, as
+    /// <see cref="INewRecords.CreateAsync(Guid, object, CancellationToken)"/> does.
+    /// </summary>
+    Task<Guid> CreateAsync(string table, Guid id, object values, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This implementation cannot create a row with a chosen ID.");
 
     /// <summary>Updates an existing row. Never creates one.</summary>
     Task UpdateAsync(string table, Guid id, object values, CancellationToken cancellationToken);
@@ -146,6 +165,10 @@ public interface IDataverse
     /// <summary>Creates many rows with Dataverse's bulk messages. A failed row does not stop the others.</summary>
     Task<BulkResult> CreateManyAsync(string table, IReadOnlyList<object> rows, CancellationToken cancellationToken);
 
+    /// <summary>Creates many rows with chosen IDs. Each is treated as in <see cref="CreateAsync(string, Guid, object, CancellationToken)"/>.</summary>
+    Task<BulkResult> CreateManyAsync(string table, IReadOnlyList<RowCreate> rows, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This implementation cannot create rows with chosen IDs.");
+
     /// <summary>Updates many rows with Dataverse's bulk messages. A failed row does not stop the others.</summary>
     Task<BulkResult> UpdateManyAsync(string table, IReadOnlyList<RowUpdate> rows, CancellationToken cancellationToken);
 
@@ -157,6 +180,11 @@ public interface IDataverse
 /// <param name="Table">Logical name of the table.</param>
 /// <param name="Id">ID of the row.</param>
 public readonly record struct RowReference(string Table, Guid Id);
+
+/// <summary>A new row with an ID that the handler chose.</summary>
+/// <param name="Id">ID of the row, such as <see cref="WorkContext.StepId"/>. Not from a page.</param>
+/// <param name="Values">The values.</param>
+public sealed record RowCreate(Guid Id, object Values);
 
 /// <summary>New values for one row.</summary>
 /// <param name="Id">ID of the row.</param>

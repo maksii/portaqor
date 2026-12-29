@@ -429,7 +429,7 @@ you supply. Use it only when your code enforces the necessary restrictions.
 | --- | --- |
 | `context.Record` | `Id`, `Table`, `Version`, `ReadAsync<T>`, `UpdateAsync`, `DeleteAsync`, `LinkAsync`, `UnlinkAsync` |
 | `context.List` | `QueryAsync<T>` for a page of rows, `QueryAllAsync<T>` for all, page after page |
-| `context.NewRecords` | `CreateAsync`, `CreateManyAsync` |
+| `context.NewRecords` | `CreateAsync`, `CreateManyAsync`, both also with [chosen IDs](#choose-the-id-of-a-new-row) |
 | `context.AsApplication(reason)` | The same for every table, and `UpsertAsync`, `UpdateManyAsync`, `UpsertManyAsync`, `ExecuteAsync` for actions, `Url` and `GetTokenAsync` for Microsoft's SDK |
 
 **Reading.** Each property of the type is a column, named by `[JsonPropertyName]` or in lower case. Use one type for
@@ -593,6 +593,51 @@ A note is a row like any other: created with `OnCreate("annotation")` on a site 
 
 `CreateManyAsync` returns a `BulkResult`: `Ids` with null for each failed row, and `Failures` with index and reason. One
 failed row does not stop the others.
+
+#### Choose the ID of a new row
+
+A worker can be lost after Dataverse stored a row and before the step was saved. The step then runs again. Give the row
+an ID that is the same in every attempt, and there is still only one row:
+
+```csharp
+p.Job<OpenTracking, Tracked>("order.track")
+    .OnCreate("smp_tracking")
+    .Allow(Rule.Baseline())
+    .Writes("smp_name")
+    .StartableByPages()
+    .Handle(async (context, input, cancel) =>
+        new Tracked(await context.StepAsync("tracking-row", (_, stop) =>
+            context.NewRecords.CreateAsync(context.StepId("tracking-row"), new { Smp_Name = input.Name }, stop), cancel)));
+
+public sealed record OpenTracking([StringLength(100, MinimumLength = 1)] string Name);
+public sealed record Tracked(Guid Id);
+```
+
+`context.StepId(name)` makes the ID from the job and the name. You can also choose any other ID. For many rows, pass a
+list of `RowCreate(id, values)` to `CreateManyAsync` and use one name for each row, such as `row-7`.
+`context.AsApplication(reason)` has the same overloads.
+
+| Dataverse has a row with this ID | Result |
+| --- | --- |
+| No | The row is created |
+| Yes, and this job created it | Its ID. Nothing is changed, also when the values differ now |
+| Yes, anything else | `conflict`, which tells nothing about the row |
+
+- Before it sends the row, the job claims the ID in PostgreSQL, and only while Dataverse has no such row. This claim and
+  not the row itself proves where the row is from, so nobody can fake it with a column.
+- A retry is the same job. A job that was submitted again is another one: it gets other step IDs, and the rows of the
+  first job are a conflict for it.
+- While a job is unfinished, no other job can create a row with an ID that it claimed. Afterwards the ID is free when
+  there is no row.
+- Claims are removed with their job. In an operation there is no claim, so every existing row is a conflict.
+- Access is checked first. Someone who may not create the row does not learn whether the ID is taken.
+- Each call asks Dataverse once for every 100 rows whether they exist. When Portaqor makes the ID, it does not ask.
+- When Dataverse refuses the row, the claim is given back.
+- Elastic tables have no transactions, so a bulk message can store some rows and still fail. Rows with chosen IDs go to such
+  tables one by one in a batch. This is slower, and each row gets its own answer.
+- One case stays open. An attempt can end without knowing whether its row arrived, because the worker or the answer was
+  lost. If it did not arrive, and somebody else creates a row with the same ID before the next attempt, that attempt takes
+  the row for its own. With `StepId` this cannot happen unless somebody copies the ID. Never take the ID from a page.
 
 ## Files
 
@@ -807,7 +852,8 @@ A unique index in PostgreSQL decides, so two starts at the same moment on two in
 - Within a step, Portaqor saves queued jobs, live events, shared state changes and webhooks with the step
   result. Outside a step, these changes take effect immediately and can repeat on the next attempt.
   `State.TrySetAsync` always takes effect immediately.
-- An interrupted step runs again. Give `step.IdempotencyKey` to the other system, or store it in a key column.
+- An interrupted step runs again. Create rows with [an ID from `context.StepId`](#choose-the-id-of-a-new-row). Give
+  `step.IdempotencyKey` to another system, or store it in a key column.
   The key includes the step name. To send it as an HTTP header, use step names made of ASCII letters,
   digits, hyphens and underscores. Recipients can trim trailing spaces or split values at commas.
 - `ReportAsync` stores progress at most once a second: percent, a text, and up to 4 KB of data. Up to 1 KB of data

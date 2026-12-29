@@ -9,7 +9,7 @@ With at least two instances, you can keep serving requests during a rolling upgr
    Keep the old packages and page files for rollback. Download each release into an empty folder before
    verifying it. To build from source, use the upgrade guide from the tag of the release you want.
    To test an unreleased change, replace the tag in the checkout command with the commit that contains it.
-   The 1.0.0 release predates migrations 0004 through 0025, job resubmission, site notices, form presence
+   The 1.0.0 release predates migrations 0004 through 0027, job resubmission, site notices, form presence
    and notifications for one active tab.
 
    If you use the staff page, update `Portaqor` and `Portaqor.Admin` together to the same exact version.
@@ -104,6 +104,8 @@ use the browser filename from that checkout's `src/client/dist`.
 - Migrations 0023 through 0025 are for [`OneAtATime`](../contracts.md#one-job-at-a-time) and
   [`TryWaitForAsync`](../contracts.md#waiting-for-input). Use either only after all hosts run 1.1.2. Before a rollback,
   let the jobs that wait in this way finish: an older host ends them as failed at the deadline.
+- Migrations 0026 and 0027 add the table `created_row` with an index. It holds the
+  [IDs that jobs chose for new rows](../contracts.md#choose-the-id-of-a-new-row). Older hosts do not use it.
 - Send staff to updated hosts during the rollout. An older host does not record the last action of a session, so somebody who
   worked there for an hour is signed out on an updated host.
 - Audit entries for the start of a job that older hosts wrote still read **Succeeded**. New ones read **Start accepted**.
@@ -227,7 +229,7 @@ saved note can duplicate it.
 Disable the new notification senders. If pending notifications still matter, keep their registrations,
 upgraded hosts and clients available through the retention window. Rolling back sooner can leave
 unclaimed notifications unavailable until you upgrade again. Restore the old page scripts before
-rolling back the hosts. Keep migrations 0004 through 0025 in place if applied. Older staff pages hide replacement links.
+rolling back the hosts. Keep migrations 0004 through 0027 in place if applied. Older staff pages hide replacement links.
 Check for replacements and active runs before allowing staff to retry jobs.
 
 Replace the instances one at a time. If the service says that it is too old for the database,

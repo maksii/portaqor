@@ -6,8 +6,8 @@ using Portaqor.Threshold;
 
 namespace Portaqor.Tether;
 
-/// <summary>A new row, or new values for one.</summary>
-internal readonly record struct RowToWrite(Guid Id, IReadOnlyDictionary<string, object?> Values);
+/// <summary>A new row, or new values for one. <c>IsChosen</c>: The handler made the ID, so a row with it can also be from somebody else.</summary>
+internal readonly record struct RowToWrite(Guid Id, IReadOnlyDictionary<string, object?> Values, bool IsChosen = false);
 
 /// <summary>
 /// Sends writes. A write whose answer was lost is never sent again. A create can be verified instead, because Portaqor makes the IDs. Who may write
@@ -78,6 +78,18 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
     /// </summary>
     public async Task<bool?> ExistsAsync(DataverseSender sender, string table, Guid id, CancellationToken cancellationToken) =>
         (await FindAsync(sender, await FindTableAsync(sender.Environment, table, cancellationToken), [id], cancellationToken))?.Contains(id);
+
+    /// <summary>Which of these rows exist, asked as in <see cref="ExistsAsync"/>. Throws when nobody can say.</summary>
+    public async Task<HashSet<Guid>> ExistingAsync(DataverseSender sender, string table, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
+    {
+        var info = await FindTableAsync(sender.Environment, table, cancellationToken);
+        var found = new ConcurrentBag<Guid>();
+        await Parallel.ForEachAsync(ids.Chunk(RowsInMessage), new ParallelOptions { MaxDegreeOfParallelism = ParallelMessages, CancellationToken = cancellationToken }, async (some, token) =>
+        {
+            foreach (var id in await ReadExistingAsync(sender, info, some, token)) found.Add(id);
+        });
+        return [.. found];
+    }
 
     public async Task DeleteAsync(DataverseSender sender, string table, Guid id, string version, CancellationToken cancellationToken)
     {
@@ -163,7 +175,10 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
     /// <summary>One bulk message. Dataverse refuses all of its rows because of one, so they are then sent one by one.</summary>
     private async Task<PortaqorException?[]> WriteSomeAsync(DataverseSender sender, TableInfo table, RowToWrite[] rows, Bulk bulk, CancellationToken cancellationToken)
     {
-        if (rows.Length > 1 && !_withoutBulk.ContainsKey((sender.Environment, table.Name)))
+        var isRepeated = false;
+        // After a refused message for an elastic table nobody could say whose a row with a chosen ID is.
+        var isOnlySingle = table.IsElastic && rows.Any(row => row.IsChosen);
+        if (rows.Length > 1 && !isOnlySingle && !_withoutBulk.ContainsKey((sender.Environment, table.Name)))
         {
             var body = await bodies.WriteManyAsync(sender.Environment, table, rows, bulk is Bulk.Create, cancellationToken);
             var request = DataverseRequest.Post($"{table.EntitySet}/Microsoft.Dynamics.CRM.{bulk}Multiple{Tag(sender)}", table.Name, body) with { Effect = Describe(bulk) };
@@ -175,11 +190,18 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
             catch (PortaqorException exception) when (exception.InnerException is DataverseException cause)
             {
                 if (cause.MayBeDone || exception.Code is ErrorCode.Unavailable) return await VerifyAsync(sender, table, rows, bulk, exception, cancellationToken);
+                isRepeated = bulk is Bulk.Create && table.IsElastic;
                 if (cause.Status is HttpStatusCode.MethodNotAllowed || (bulk is Bulk.Create && cause.Status is HttpStatusCode.NotFound)) _withoutBulk.TryAdd((sender.Environment, table.Name), true);
             }
         }
 
-        return await WriteBatchAsync(sender, table, rows, bulk, cancellationToken);
+        var results = await WriteBatchAsync(sender, table, rows, bulk, cancellationToken);
+        if (!isRepeated) return results;
+        // The good rows of the message are there, and the second request is refused for them. Portaqor made their IDs, so nobody else has them.
+        var refused = Enumerable.Range(0, rows.Length).Where(i => results[i] is { Code: not ErrorCode.Unavailable }).ToList();
+        if (refused.Count > 0 && await FindAsync(sender, table, [.. refused.Select(i => rows[i].Id)], cancellationToken) is { } found)
+            foreach (var i in refused.Where(i => found.Contains(rows[i].Id))) results[i] = null;
+        return results;
     }
 
     private async Task<PortaqorException?[]> WriteBatchAsync(DataverseSender sender, TableInfo table, RowToWrite[] rows, Bulk bulk, CancellationToken cancellationToken)
@@ -215,14 +237,19 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
     {
         try
         {
-            var plan = await compiler.CompileAsync(sender.Environment, table.Name, [], QueryUse.Internal, null, cancellationToken);
-            var asApplication = sender with { ActsAs = null };
-            return [.. (await reader.ReadAllAsync(asApplication, plan, RowPredicate.In(table.PrimaryKey, [.. ids.Cast<object>()]), cancellationToken)).Select(row => row.Id)];
+            return await ReadExistingAsync(sender, table, ids, cancellationToken);
         }
         catch (PortaqorException exception) when (exception.InnerException is DataverseException)
         {
             return null;
         }
+    }
+
+    private async Task<HashSet<Guid>> ReadExistingAsync(DataverseSender sender, TableInfo table, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
+    {
+        var plan = await compiler.CompileAsync(sender.Environment, table.Name, [], QueryUse.Internal, null, cancellationToken);
+        var asApplication = sender with { ActsAs = null };
+        return [.. (await reader.ReadAllAsync(asApplication, plan, RowPredicate.In(table.PrimaryKey, [.. ids.Cast<object>()]), cancellationToken)).Select(row => row.Id)];
     }
 
     private async Task<(string Link, string Target)> FindLinkAsync(EnvironmentRuntime environment, RowReference row, string relationship, RowReference other, CancellationToken cancellationToken)

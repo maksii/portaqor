@@ -22,7 +22,7 @@ internal sealed partial class DataverseFactory(DataverseTools tools, IDataverseC
 
     public IRecordList CreateList(CallState call) => new CheckedList(connection, tools.Access, time, call);
 
-    public INewRecords CreateNewRecords(CallState call) => new CheckedNewRows(connection, tools.Access, call);
+    public INewRecords CreateNewRecords(CallState call) => new CheckedNewRows(connection, tools.Access, tools.Chosen, call);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Work} for {Originator} uses Dataverse with all rights of the application: {Reason}")]
     private static partial void LogUse(ILogger logger, string work, string originator, string reason);

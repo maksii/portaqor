@@ -278,11 +278,16 @@ internal sealed class CallState
             return;
         }
 
-        var own = _factory.Units.Begin(Lease);
-        // Outside a step everything is stored again when the handler runs again, so after a lost answer it can as well be sent again.
-        own.VerifyWith(static (_, _) => Task.FromResult(false));
-        add(own);
-        await CommitAsync(own, cancellationToken);
+        await CommitNowAsync(add, cancellationToken);
+    }
+
+    /// <summary>
+    /// Stores something at once, also inside an operation or step: what has to be known when that is interrupted. Adding it again must change nothing.
+    /// </summary>
+    public async Task SaveNowAsync(Action<UnitOfWork> add, CancellationToken cancellationToken)
+    {
+        await Gate.PassAsync(cancellationToken);
+        await CommitNowAsync(add, cancellationToken);
     }
 
     /// <summary>
@@ -329,6 +334,15 @@ internal sealed class CallState
     /// Adds environment, site, originator and reference to every log entry until it is disposed. The contact is an ID, never a name.
     /// </summary>
     public IDisposable? BeginLogScope() => _factory.HandlerLogger.BeginScope(LogScope);
+
+    private Task CommitNowAsync(Action<UnitOfWork> add, CancellationToken cancellationToken)
+    {
+        var own = _factory.Units.Begin(Lease);
+        // Outside a step everything is stored again when the handler runs again, so after a lost answer it can as well be sent again.
+        own.VerifyWith(static (_, _) => Task.FromResult(false));
+        add(own);
+        return CommitAsync(own, cancellationToken);
+    }
 
     private async Task CommitAsync(Func<Task> commit)
     {

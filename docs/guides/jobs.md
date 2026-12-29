@@ -202,7 +202,9 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
 
 - Give each change a stable name in `context.StepAsync`. A finished step returns its saved result.
 - Plan for a crash between a successful external change and saving the step. The next attempt repeats that
-  step. Pass `step.IdempotencyKey` to the receiving system or use a unique key on the row.
+  step. Create a Dataverse row with `context.StepId("tracking-row")` as its ID: the next attempt
+  [finds the row](../contracts.md#choose-the-id-of-a-new-row) instead of creating a second one. Pass
+  `step.IdempotencyKey` to other systems, or use a unique key on the row.
 - Pass the cancellation token to each call so a running job can stop when asked.
 - Report progress with `context.ReportAsync`. Keep its data below 1 KB of JSON, and pages get it with the live update.
   With more, `state.dataOmitted` is `true` and the page reads the data with `job.state()`.

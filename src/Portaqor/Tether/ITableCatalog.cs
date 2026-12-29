@@ -43,6 +43,9 @@ internal sealed record TableInfo
     /// <summary>A virtual table. Refused for writing.</summary>
     public required bool IsVirtual { get; init; }
 
+    /// <summary>An elastic table. It has no transactions, so a bulk message that is refused can have stored some of its rows.</summary>
+    public bool IsElastic { get; init; }
+
     /// <summary>An activity table. Such tables share the privileges of <c>activitypointer</c>.</summary>
     public bool IsActivity { get; init; }
 

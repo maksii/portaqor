@@ -104,7 +104,7 @@ internal sealed class DataverseConnection(
         foreach (var same in creates.Index().GroupBy(create => (create.Item.Access as RowAccess.Mapped)?.User))
         {
             var rows = same.ToList();
-            var answers = await writer.CreateManyAsync(Sender(call, rows[0].Item.Access), table, [.. rows.Select(row => new RowToWrite(row.Item.Id, row.Item.Values))], cancellationToken);
+            var answers = await writer.CreateManyAsync(Sender(call, rows[0].Item.Access), table, [.. rows.Select(row => new RowToWrite(row.Item.Id, row.Item.Values, row.Item.IsChosen))], cancellationToken);
             for (var i = 0; i < rows.Count; i++) errors[rows[i].Index] = answers[i];
         }
 

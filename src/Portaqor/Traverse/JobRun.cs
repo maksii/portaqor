@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -72,13 +74,27 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease) : 
 
     public void BeginPart(string key) => _part = key;
 
-    public async Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken)
+    public Guid StepId(string name)
+    {
+        // Version 8: made by a rule of the application.
+        var id = SHA256.HashData(Encoding.UTF8.GetBytes($"{Lease.JobId:D}/{FullName(name)}")).AsSpan(0, 16);
+        id[6] = (byte)((id[6] & 0x0F) | 0x80);
+        id[8] = (byte)((id[8] & 0x3F) | 0x80);
+        return new Guid(id, bigEndian: true);
+    }
+
+    private string FullName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentNullException.ThrowIfNull(run);
         if (name.Length > LongestName || name.Any(char.IsControl)) throw new ArgumentException($"The name of a step has at most {LongestName} characters and no control characters.", nameof(name));
+        return _part is { } part ? $"{part}/{name}" : name;
+    }
+
+    public async Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        var fullName = FullName(name);
         await Call.Gate.PassAsync(cancellationToken);
-        var fullName = _part is { } part ? $"{part}/{name}" : name;
         lock (_lock)
         {
             // Two steps with one name would share one result, and the second would never run.

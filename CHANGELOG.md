@@ -26,6 +26,10 @@
 - Let a job [go on without an answer](docs/contracts.md#waiting-for-input) with `TryWaitForAsync`, which returns null at the
   deadline, or continue later with `DelayAsync`. Neither holds a worker or repeats finished steps.
 - Give a wait a [key](docs/contracts.md#waiting-for-input) when a job can skip an earlier one, so it never takes the old answer.
+- Create a row [with an ID of your choice](docs/contracts.md#choose-the-id-of-a-new-row), such as
+  `context.StepId("tracking-row")`, which is the same in every attempt of a job. A step that is interrupted after
+  Dataverse stored the row returns its ID instead of creating a second row. A foreign row with that ID is a `conflict`.
+  It works for one row and for many.
 - Test access evaluators and row mappings [without a host](docs/contracts.md#test-an-evaluator).
   `AccessAnswer` shows its `Kind`, `RecordIds` and `Reason`, and `Row.Create` builds a row. Tests can also create
   a `PortalIdentity` and read the recipients of a `LiveAudience`.
@@ -55,6 +59,8 @@
 - The audit no longer shows **Succeeded** for a job that has only started.
 - A write to a service without a body, such as a POST or DELETE, is no longer sent again by .NET when the service closes a
   reused connection without an answer. It now always has `Content-Length: 0`.
+- Rows that an elastic table kept from a bulk message that it refused now count as created. Before, `CreateManyAsync`
+  reported them as failed.
 - `FetchQuery.Parse` accepts [`intersect`](docs/contracts.md#lists) on a `link-entity`, as Dataverse tools write it for a
   many-to-many relationship.
 - Startup checks no longer ask Dataverse about every table that has a table permission. A host that only reads
@@ -78,7 +84,7 @@
   The container then stays unhealthy, and the proxy of the single-host Compose setup waits for it.
   See [how to find the reason](docs/guides/operations.md#health).
 - An alert on `/health/dependencies` can now fire during a start. Never use this address for restarts or traffic.
-- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0025](docs/guides/upgrade.md#check-compatibility).
+- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0027](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
 - Staff sessions now end after one hour without an action. Set `Admin:IdleTimeout` to keep them longer.
 - The messages of refused fields now reach staff and the host log. Check that your messages do not repeat what somebody entered.
