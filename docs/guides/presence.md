@@ -200,6 +200,7 @@ Set the lifetime of a polling grant on one scope with
 `.PollPresenceFor(TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(25))`. Foreground polls allow
 1–15 seconds, hidden polls 1–90 seconds. The defaults are 15 and 90. Other limits below still apply.
 Zero disables renewals from that kind of poll. An existing grant lasts until its own expiry.
+When none of the allowed scopes accepts hidden polls, the polling client pauses while hidden.
 Keep the client interval plus network delay below the chosen lifetime to avoid false departures.
 For example, poll every 5 seconds while visible and every 15 seconds while hidden for the lifetimes above.
 Disabling hidden polling presence does not disconnect a stream or prevent a client claiming to be visible.
