@@ -21,6 +21,26 @@ public sealed class SettingsTests
     }
 
     [Fact]
+    public void Child_permission_role_checks_can_be_tightened_per_site()
+    {
+        const string key = "Portaqor:Site:RequireChildPermissionRoles";
+        var shortForm = TestModel.Create(changes: (key, "true"));
+        Assert.Empty(shortForm.Problems);
+        Assert.True(Assert.Single(shortForm.Settings.Sites).RequireChildPermissionRoles);
+        Assert.StartsWith(key, TestModel.OneProblem(changes: (key, "sometimes")), StringComparison.Ordinal);
+
+        var model = TestModel.Create(settings: TestModel.Named(), changes:
+        [
+            ("Portaqor:Sites:partners:RequireChildPermissionRoles", "true"),
+            ("Portaqor:Sites:shop:RequireChildPermissionRoles", "false"),
+        ]);
+        Assert.Empty(model.Problems);
+        Assert.False(model.Sites.Find("customers")!.Settings.RequireChildPermissionRoles);
+        Assert.True(model.Sites.Find("partners")!.Settings.RequireChildPermissionRoles);
+        Assert.False(model.Sites.Find("shop")!.Settings.RequireChildPermissionRoles);
+    }
+
+    [Fact]
     public void Defaults_are_the_documented_ones()
     {
         var settings = TestModel.Create().Settings;

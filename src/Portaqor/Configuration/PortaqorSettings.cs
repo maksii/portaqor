@@ -103,7 +103,11 @@ internal sealed record SiteSettings(
     IReadOnlyList<string> Issuers,
     IReadOnlyList<string> Origins,
     string ClientId,
-    IReadOnlyList<PublicKeySettings> PublicKeys);
+    IReadOnlyList<PublicKeySettings> PublicKeys)
+{
+    /// <summary>Also require a matching role on each child that explicitly lists roles.</summary>
+    public bool RequireChildPermissionRoles { get; init; }
+}
 
 /// <summary>A pinned key of a portal. Sigil reads the file and reports a wrong one with <paramref name="Path"/>.</summary>
 /// <param name="Path">Key path, for messages.</param>

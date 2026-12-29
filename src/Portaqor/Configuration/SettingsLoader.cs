@@ -144,7 +144,10 @@ internal static partial class SettingsLoader
         var actAs = section.Choice("ActAs", ActAs.Application);
         if (actAs is ActAs.PortalUser && model is PermissionModel.Standard && section.Has("PermissionModel"))
             section.Problem("ActAs", "can be PortalUser only with PermissionModel Enhanced: with Standard a contact has no user in Dataverse.");
-        var settings = new SiteSettings(own, section.Path, environment, section.Id("WebsiteId"), model, actAs, issuers, origins, clientId, keys);
+        var settings = new SiteSettings(own, section.Path, environment, section.Id("WebsiteId"), model, actAs, issuers, origins, clientId, keys)
+        {
+            RequireChildPermissionRoles = section.Flag("RequireChildPermissionRoles"),
+        };
         section.Finish();
         return settings;
     }
