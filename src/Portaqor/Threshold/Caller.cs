@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using Portaqor.Calls;
 using Portaqor.Configuration;
+using Portaqor.Definitions;
 
 namespace Portaqor.Threshold;
 
@@ -14,6 +15,13 @@ internal sealed record Caller
 
     /// <summary>How old facts may be.</summary>
     public required TimeSpan MaxAge { get; init; }
+
+    /// <summary>Nested scope and job checks obey both registrations, including the calling handler.</summary>
+    public TimeSpan RecordAge(DataRules rules)
+    {
+        var age = rules.RecordAge(MaxAge);
+        return Call.Definition?.Data.RecordAge(age) ?? age;
+    }
 
     /// <summary>Only for a signed-in contact.</summary>
     public Guid? ContactId { get; init; }

@@ -65,6 +65,16 @@ public abstract class RuleBuilder<TSelf> where TSelf : RuleBuilder<TSelf>
     }
 
     /// <summary>
+    /// Tighten the age of successful record checks without refreshing roles or permissions more often.
+    /// Zero disables sharing. The host limit and <c>MaxDecisionAge</c> still apply.
+    /// </summary>
+    public TSelf MaxRecordAge(TimeSpan age)
+    {
+        Draft.Once(nameof(MaxRecordAge)).MaxRecordAge = age;
+        return Self;
+    }
+
+    /// <summary>
     /// Limits for signed-in callers. Defaults: 1024 KB without a file, and 60 calls a minute for each contact and instance. A
     /// public registration uses <see cref="PublicLimits"/> instead.
     /// </summary>
@@ -97,16 +107,6 @@ public abstract class RuleBuilder<TSelf> where TSelf : RuleBuilder<TSelf>
 public abstract class CallBuilder<TSelf, TInput> : RuleBuilder<TSelf> where TSelf : CallBuilder<TSelf, TInput>
 {
     private protected CallBuilder(CallDraft draft) : base(draft) { }
-
-    /// <summary>
-    /// Tighten the age of successful record checks without refreshing roles or permissions more often.
-    /// Zero disables sharing. The host limit and <c>MaxDecisionAge</c> still apply.
-    /// </summary>
-    public TSelf MaxRecordAge(TimeSpan age)
-    {
-        Draft.Once(nameof(MaxRecordAge)).MaxRecordAge = age;
-        return Self;
-    }
 
     /// <summary>
     /// Columns of the table that the handler may read, filter and sort by. The contact then also needs the Read privilege.

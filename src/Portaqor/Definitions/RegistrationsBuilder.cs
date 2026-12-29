@@ -397,12 +397,13 @@ internal sealed partial class RegistrationsBuilder
 
         if (table is null || draft.Rule is null || draft.Notes is null) return null;
         var actions = Enum.GetValues<FileActions>().Where(action => action is not (FileActions.None or FileActions.All) && draft.Actions.HasFlag(action)).ToList();
+        var age = RecordAge(draft.MaxRecordAge);
         var definition = new FilesDefinition
         {
             Name = draft.Name,
             Table = table,
             NotesByPortal = byPortal,
-            Notes = actions.ToFrozenDictionary(action => action, action => NoteRules($"{label}, Notes", action, draft.Notes, table, byPortal)),
+            Notes = actions.ToFrozenDictionary(action => action, action => NoteRules($"{label}, Notes", action, draft.Notes, table, byPortal, age)),
             File = file,
         };
         foreach (var action in actions)
@@ -415,14 +416,18 @@ internal sealed partial class RegistrationsBuilder
         return definition;
     }
 
-    private static DataRules NoteRules(string label, FileActions action, Rule rule, string table, bool byPortal)
+    private static DataRules NoteRules(string label, FileActions action, Rule rule, string table, bool byPortal, TimeSpan age)
     {
         var reads = action is FileActions.List or FileActions.Download;
-        if (!byPortal) return new DataRules { Label = label, Rule = rule, Target = TargetKind.Record, Table = table, Named = reads ? Privilege.Read : Privilege.Write };
+        if (!byPortal) return new DataRules
+        {
+            Label = label, Rule = rule, Target = TargetKind.Record, Table = table, Named = reads ? Privilege.Read : Privilege.Write, MaxRecordAge = age,
+        };
         return new DataRules
         {
             Label = label,
             Rule = rule,
+            MaxRecordAge = age,
             Target = action switch { FileActions.List => TargetKind.List, FileActions.Upload => TargetKind.Create, _ => TargetKind.Record },
             Table = DataRules.Notes,
             Reads = action is FileActions.Upload ? [] : NoteColumns.Reads,

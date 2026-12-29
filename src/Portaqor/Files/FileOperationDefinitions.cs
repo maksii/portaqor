@@ -54,6 +54,7 @@ internal static class FileOperationDefinitions
                 Rule = draft.Rule!,
                 Target = TargetKind.Record,
                 Table = files.Table,
+                MaxRecordAge = files.Notes[action].MaxRecordAge,
                 // A note is a child of the record, as a new row is of its parent, so the record needs Append. Rules without privileges ignore it.
                 Named = action is FileActions.Upload && (draft.Rule!.Contains<BaselineRule>() || draft.Rule.Contains<PathRule>())
                     ? Privilege.Read | Privilege.Append

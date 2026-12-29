@@ -147,7 +147,8 @@ internal sealed record AccessRequest
         IsJob = definition is JobDefinition,
         RecordId = definition.RecordId?.Invoke(input),
         Input = definition is OperationDefinition { IsFileAction: true } ? null : input,
-        MaxAge = definition.MaxDecisionAge,
+        // A handler can start another job. Its own freshness requirement still applies to that decision.
+        MaxAge = call.Definition is { } outer && outer.MaxDecisionAge < definition.MaxDecisionAge ? outer.MaxDecisionAge : definition.MaxDecisionAge,
     };
 
     /// <summary>The question before a job is stored. <see cref="For"/> is the one of its attempts.</summary>

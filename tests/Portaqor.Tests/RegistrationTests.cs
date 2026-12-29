@@ -75,14 +75,20 @@ public sealed class RegistrationTests
     public void A_record_age_can_only_shorten_the_host_and_decision_age_and_also_applies_to_job_rules()
     {
         var age = TimeSpan.FromSeconds(7);
-        var job = TestModel.Valid(p => p.Job<CaseInput, None>("job").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
-            .MaxRecordAge(TimeSpan.FromMinutes(1)).Allow(Rule.Baseline()).Handle((_, _, _) => Task.FromResult(None.Value)),
-            changes: [("Portaqor:Decisions:MaxRecordAge", "00:00:07")]).Jobs["job"];
-        foreach (var data in new[] { job.Start, job.Data, job.Watch, job.Cancel })
+        var job = TestModel.Valid(p =>
+        {
+            p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline()).MaxRecordAge(TimeSpan.FromSeconds(3));
+            p.Job<CaseInput, None>("job").OnRecord("smp_case", input => input.CaseId, Privilege.Read)
+                .MaxRecordAge(TimeSpan.FromMinutes(1)).Allow(Rule.Baseline()).AllowStart(Rule.SignedIn())
+                .Input<Approval>("approval", Rule.Baseline()).ShownOn("case", Rule.Baseline())
+                .Handle((_, _, _) => Task.FromResult(None.Value));
+        }, changes: [("Portaqor:Decisions:MaxRecordAge", "00:00:07")]).Jobs["job"];
+        foreach (var data in new[] { job.Start, job.Data, job.Watch, job.Cancel, job.Inputs["approval"].Rules })
         {
             Assert.Equal(age, data.MaxRecordAge);
             Assert.Equal(TimeSpan.Zero, data.RecordAge(TimeSpan.Zero));
         }
+        Assert.Equal(TimeSpan.FromSeconds(3), Assert.Single(job.ShownOn).Data.MaxRecordAge);
 
         Assert.Contains("MaxRecordAge", TestModel.OneProblem(p => p.Scope("case").OnRecord("smp_case").Allow(Rule.Baseline())
             .MaxRecordAge(TimeSpan.FromHours(2))), StringComparison.Ordinal);
@@ -731,6 +737,25 @@ public sealed class RegistrationTests
         Assert.Equal(Privilege.Read | Privilege.Delete, notes[FileActions.Delete].Required);
         // The note is a child of the record: Append To on itself, and Append is asked of the record.
         Assert.Equal(Privilege.Create | Privilege.AppendTo, notes[FileActions.Upload].Required);
+    }
+
+    [Theory]
+    [InlineData(true, "00:00:00", null, 0)]
+    [InlineData(false, "00:00:00", 30, 0)]
+    [InlineData(true, "00:00:30", 0, 0)]
+    [InlineData(false, "00:00:30", 5, 5)]
+    [InlineData(true, "00:00:05", 30, 5)]
+    public void Every_file_action_and_note_rule_uses_the_shorter_record_limit(bool byPortal, string host, int? requested, int expected)
+    {
+        var registrations = TestModel.Valid(p =>
+        {
+            var files = p.Files("case.files", "smp_case").Allow(Rule.Baseline()).Notes(byPortal ? Rule.Baseline() : Rule.SignedIn())
+                .Can(FileActions.All).Accepts(5, ".pdf");
+            if (requested is { } seconds) files.MaxRecordAge(TimeSpan.FromSeconds(seconds));
+        }, changes: [("Portaqor:Decisions:MaxRecordAge", host)]);
+        var rules = registrations.Operations.Values.Select(operation => operation.Data).Concat(registrations.Files["case.files"].Notes.Values).ToList();
+        Assert.Equal(10, rules.Count);
+        Assert.All(rules, rule => Assert.Equal(TimeSpan.FromSeconds(expected), rule.MaxRecordAge));
     }
 
     [Fact]
