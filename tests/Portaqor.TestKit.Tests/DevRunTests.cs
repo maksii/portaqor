@@ -20,28 +20,43 @@ public sealed class DevRunTests(ITestOutputHelper output)
 
     private static string Project => Repository.PathOf("tests", "Portaqor.TestKit.Tests", "DevHost");
 
+    public static TheoryData<string> Exits
+    {
+        get
+        {
+            var exits = new TheoryData<string> { "portal", "command", "input" };
+            if (!OperatingSystem.IsWindows())
+            {
+                // A Unix signal, the death of the parent alone, and a Linux container.
+                exits.Add("terminate");
+                exits.Add("kill");
+                exits.Add("container");
+            }
+            return exits;
+        }
+    }
+
     [Theory]
-    [InlineData("portal")]
-    [InlineData("command")]
-    [InlineData("input")]
-    [InlineData("terminate")]
-    [InlineData("kill")]
+    [MemberData(nameof(Exits))]
     public async Task One_command_reaches_ready_and_the_end_of_the_simulator_ends_everything(string end)
     {
-        // Its processes are ended with a signal, which Windows does not have.
-        if (OperatingSystem.IsWindows()) return;
+        if (end == "container" && !await PostgresServer.IsDockerAvailableAsync()) Requirement.Missing("Docker does not run.");
         await using var simulator = await PortaqorTestHost.StartAsync(_ => { }, null, Cancel);
         var port = FreePort.Next();
         var log = new StringBuilder();
-        using var program = Start(simulator, port, end == "command", log);
+        using var program = Start(simulator, port, end == "command", log, end == "container" ? ["--postgres", "postgres:18-alpine"] : []);
         try
         {
             using var http = new HttpClient();
             var watch = Stopwatch.StartNew();
-            while (!log.ToString().Contains("Ready: ", StringComparison.Ordinal))
+            while (true)
             {
-                Assert.False(program.HasExited, log.ToString());
-                Assert.True(watch.Elapsed < TimeSpan.FromMinutes(2), log.ToString());
+                lock (log)
+                {
+                    if (log.ToString().Contains("Ready: ", StringComparison.Ordinal)) break;
+                    Assert.False(program.HasExited, log.ToString());
+                    Assert.True(watch.Elapsed < TimeSpan.FromMinutes(2), log.ToString());
+                }
                 await Task.Delay(50, Cancel);
             }
 
@@ -59,7 +74,7 @@ public sealed class DevRunTests(ITestOutputHelper output)
 
             switch (end)
             {
-                case "portal": await simulator.Portal.DisposeAsync(); break;
+                case "portal" or "container": await simulator.Portal.DisposeAsync(); break;
                 case "command": await File.WriteAllTextAsync(Marker(port), "", Cancel); break;
                 case "input": program.StandardInput.Close(); break;
                 case "terminate": Process.Start("kill", ["-TERM", $"{program.Id}"]).WaitForExit(); break;
@@ -89,6 +104,17 @@ public sealed class DevRunTests(ITestOutputHelper output)
         await program.WaitForExitAsync(Cancel).WaitAsync(TimeSpan.FromMinutes(2), Cancel);
         Assert.Equal(2, program.ExitCode);
         Assert.Contains("The command 'upgrade' of the application ended with", log.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_application_that_ends_before_readiness_never_reports_ready()
+    {
+        await using var simulator = await PortaqorTestHost.StartAsync(_ => { }, null, Cancel);
+        var log = new StringBuilder();
+        using var program = Start(simulator, FreePort.Next(), false, log, "--set", "Dev:Start=exit");
+        await program.WaitForExitAsync(Cancel).WaitAsync(TimeSpan.FromMinutes(2), Cancel);
+        Assert.Equal(7, program.ExitCode);
+        Assert.DoesNotContain("Ready: ", log.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -127,6 +153,9 @@ public sealed class DevRunTests(ITestOutputHelper output)
 
     [Theory]
     [InlineData("Name the address of the simulator with --portal", "--dataverse", "http://127.0.0.1:1")]
+    [InlineData("Use only an origin", "--portal", "http://127.0.0.1:8101/page", "--dataverse", "http://127.0.0.1:8110")]
+    [InlineData("Use only an origin", "--portal", "http://127.0.0.1:8101", "--dataverse", "http://127.0.0.1:8110?value=1")]
+    [InlineData("Use only an origin", "--portal", "http://name@127.0.0.1:8101", "--dataverse", "http://127.0.0.1:8110")]
     [InlineData("is another computer", "--portal", "https://portal.example.com", "--dataverse", "http://127.0.0.1:1")]
     [InlineData("each needs its name", "--portal", "http://127.0.0.1:1", "--portal", "b=http://127.0.0.1:2", "--dataverse", "http://127.0.0.1:3")]
     [InlineData("has no address", "--portal", "customers", "--dataverse", "http://127.0.0.1:3")]
@@ -140,15 +169,22 @@ public sealed class DevRunTests(ITestOutputHelper output)
     private static Process Start(PortaqorTestHost simulator, int port, bool withCommand, StringBuilder log, params string[] more)
     {
         Guid Identity(string name) => simulator.Dataverse.Applications.Single(application => application.Name == name).ClientId;
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        var command = Repository.PathOf("tests", "Portaqor.TestKit.Tests", "SampleHost", "bin", folder.Parent!.Name, folder.Name, "SampleHost.dll");
         var start = new ProcessStartInfo("dotnet",
         [
-            Path.Combine(AppContext.BaseDirectory, "Portaqor.Tool.dll"), "dev", "--project", Project, "--configuration", new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name,
-            "--portal", simulator.Portal.Url.AbsoluteUri, "--dataverse", simulator.Dataverse.Url.AbsoluteUri, "--port", $"{port}",
+            Path.Combine(AppContext.BaseDirectory, "Portaqor.Tool.dll"), "dev", "--project", Project, "--configuration", folder.Parent!.Name,
             "--set", $"Portaqor:Site:WebsiteId={simulator.Site.WebsiteId}", "--set", $"Portaqor:Site:ClientId={simulator.Portal.ClientId}",
             "--set", $"Dev:Pages={Identity("pages")}", "--set", $"Dev:Jobs={Identity("jobs")}", .. more,
             // Stands for a simulator that the program starts.
-            .. withCommand ? ["--", "sh", "-c", $"while ! test -e '{Marker(port)}'; do sleep 0.1; done"] : Array.Empty<string>(),
+            .. withCommand ? ["--", "dotnet", command, "wait-for", Marker(port)] : Array.Empty<string>(),
         ]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        // Only the simulated Dataverse can supply an identity for this host.
+        start.Environment.Remove("IDENTITY_ENDPOINT");
+        start.Environment.Remove("AZURE_POD_IDENTITY_AUTHORITY_HOST");
+        start.Environment["MIRAGE_PORTAL_ORIGIN"] = simulator.Portal.Url.AbsoluteUri;
+        start.Environment["MIRAGE_DATAVERSE_ORIGIN"] = simulator.Dataverse.Url.AbsoluteUri;
+        start.Environment["PORT"] = $"{port}";
         var program = new Process { StartInfo = start };
         program.OutputDataReceived += Keep;
         program.ErrorDataReceived += Keep;
