@@ -87,7 +87,8 @@ public sealed record ExportOrder(Guid OrderId);
 While the first export is unfinished, `startJob` gives the second person the same job, and `job.existing` is true.
 Here everybody who can read the order may watch the export. With the default `Watch` rule only the person who
 started it can, and others get `conflict`. The rule also covers handlers, schedules and staff.
-See [all cases](../contracts.md#one-job-at-a-time).
+See [all cases](../contracts.md#one-job-at-a-time). When jobs of other types or operations change the same record, use
+[`Exclusive`](../contracts.md#work-that-must-not-overlap).
 
 ```js
 const job = await portaqor.startJob('order.export', { orderId });
@@ -349,6 +350,8 @@ code, reason and record, but no input or result. One active tab gets it; pass `L
 | To wait for days after the file was used | [`context.ReleaseFileAsync`](../contracts.md#release-the-file-of-a-job) |
 | Another attempt at a certain time | [`RetryAfter`](../contracts.md#how-an-attempt-ends) of the exception |
 | No second job for the same record | [`OneAtATime`](#run-one-job-at-a-time) |
+| No other job or operation on the same record meanwhile | [`Exclusive`](../contracts.md#work-that-must-not-overlap) |
+| No cancellation after a step that cannot be undone | [`context.DisallowCancelAsync`](../contracts.md#when-it-is-too-late-to-cancel). The page hides its button by `state.can.cancel` |
 | Let another user watch, cancel or answer | `Watch`, `Cancel` and `Input` with a rule |
 | Read older jobs after changing the input type | A higher version and [`FromVersion`](../contracts.md#versions-of-a-job) |
 

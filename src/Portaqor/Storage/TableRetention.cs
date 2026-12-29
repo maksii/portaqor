@@ -29,6 +29,8 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
         new(20, "log_switch", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
         new(21, "staff_session", "expires_at", TimeSpan.FromMinutes(1), _ => TimeSpan.Zero),
         new(22, "instance", "seen_at", TimeSpan.FromHours(1), _ => TimeSpan.FromDays(1)),
+        // Only those of operations have a time.
+        new(26, "exclusive_lock", "until", TimeSpan.FromMinutes(1), _ => TimeSpan.FromMinutes(1)),
         // Scopes that announce changes have their own task, which must see a lease that ran out before this one takes it.
         new(25, "live_presence", "expires_at", TimeSpan.FromSeconds(10), _ => TimeSpan.FromMinutes(1)),
     ];

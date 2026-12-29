@@ -39,8 +39,17 @@ public sealed class JobRouteTests(PostgresFixture postgres)
             await Task.Delay(TimeSpan.FromMinutes(1), cancellationToken);
             return new Answer("");
         });
+        p.Job<Note, Answer>("send").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().Watch(Rule.SignedIn()).Cancel(Rule.Owner()).Input<Note>("go").Handle(SendAsync);
         p.Job<Form, Answer>("form").WithoutRecord("test").Allow(Rule.Custom<CodeRule>()).StartableByPages().Input<Note>("more").Public(new PublicLimits(4, 10, 1000, 1000), input => input.Text)
             .Handle(async (c, input, cancellationToken) => new Answer($"{input.Text} {(await c.WaitForAsync<Note>("more", TimeSpan.FromHours(1), cancellationToken)).Value.Text}"));
+    }
+
+    private static async Task<Answer> SendAsync(JobContext context, Note input, CancellationToken stop)
+    {
+        await context.WaitForAsync<Note>("go", TimeSpan.FromHours(1), stop);
+        await context.DisallowCancelAsync(stop);
+        await context.WaitForAsync<Note>("go", TimeSpan.FromHours(1), stop);
+        return new Answer(input.Text);
     }
 
     private async Task<World> StartAsync()
@@ -207,6 +216,31 @@ public sealed class JobRouteTests(PostgresFixture postgres)
         Assert.Equal("400 invalid", (await world.PostAsync(Ada, $"jobs/{ids[0]}/cancel", new { more = 1 })).Outcome);
 
         static async Task<(int, string)> StatusAsync(Task<PageAnswer> request) => ((await request).Status, (await request).Text);
+    }
+
+    [Fact]
+    public async Task A_page_knows_whether_its_user_may_cancel()
+    {
+        await using var world = await StartAsync();
+        var id = (await world.PostAsync(Ada, "jobs/send", new Note("chairs"))).Json.GetProperty("id").GetGuid();
+        async Task<string> SeenAsync(Guid contact)
+        {
+            var job = (await world.GetAsync(contact, $"jobs/{id}")).Json;
+            return $"{job.GetProperty("state").GetString()} {job.GetProperty("can").GetProperty("cancel").GetBoolean()}";
+        }
+
+        await Eventually.PassesAsync(async () => Assert.Equal("waiting True", await SeenAsync(Ada)));
+        Assert.Equal("waiting False", await SeenAsync(Ben));
+        Assert.True(Assert.Single((await world.GetAsync(Ada, "jobs")).Json.GetProperty("items").EnumerateArray()).GetProperty("can").GetProperty("cancel").GetBoolean());
+        Assert.Equal("403 denied", (await world.PostAsync(Ben, $"jobs/{id}/cancel", new { })).Outcome);
+
+        Assert.Equal(202, (await world.PostAsync(Ada, $"jobs/{id}/input", new { name = "go", value = new Note("on") })).Status);
+        await Eventually.PassesAsync(async () => Assert.Equal("waiting False", await SeenAsync(Ada)));
+        var refused = await world.PostAsync(Ada, $"jobs/{id}/cancel", new { }, on: world.Second);
+        Assert.Equal(("409 conflict", "too_late"), (refused.Outcome, refused.Json.GetProperty("reason").GetString()));
+
+        Assert.Equal(202, (await world.PostAsync(Ada, $"jobs/{id}/input", new { name = "go", value = new Note("on") })).Status);
+        await Eventually.PassesAsync(async () => Assert.Equal("succeeded False", await SeenAsync(Ada)));
     }
 
     [Fact]

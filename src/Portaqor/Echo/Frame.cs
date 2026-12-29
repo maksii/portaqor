@@ -186,6 +186,11 @@ internal sealed class Frame : StreamItem
         }
 
         if (isOmitted) json.WriteBoolean("dataOmitted", true);
+        if (!job.TryGetProperty("cancelClosed", out var closed) || closed.ValueKind is not JsonValueKind.True) return;
+        // The only right that is the same for everybody. The page keeps the others from its last read.
+        json.WriteStartObject("can");
+        json.WriteBoolean("cancel", false);
+        json.WriteEndObject();
     }
 
     /// <summary>PostgreSQL writes a space after each colon and comma. The limit counts the JSON as the application knows it.</summary>

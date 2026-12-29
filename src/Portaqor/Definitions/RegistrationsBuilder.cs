@@ -149,6 +149,7 @@ internal sealed partial class RegistrationsBuilder
             Input = parts.Input,
             Result = parts.Result,
             Handler = draft.Handler!,
+            Exclusive = draft.Exclusive,
             ReadOnly = draft.ReadOnly,
             DiscardsResult = Discards(draft, parts.Result.Type),
             ExpectsVersion = draft.ExpectsVersion,
@@ -210,6 +211,7 @@ internal sealed partial class RegistrationsBuilder
             Input = parts.Input,
             Result = parts.Result,
             Handler = draft.Handler!,
+            Exclusive = draft.Exclusive,
             Version = draft.Version,
             Converters = draft.Converters.DistinctBy(converter => converter.Version).ToFrozenDictionary(converter => converter.Version, converter => converter.Convert),
             StartableByPages = draft.StartableByPages,
@@ -346,6 +348,13 @@ internal sealed partial class RegistrationsBuilder
         var publicRule = Public(draft);
         var file = File(label, "AcceptsFile", draft.File);
         Limits(label, draft);
+        if (draft.Exclusive is { } exclusive)
+        {
+            Name($"{label}, Exclusive", exclusive.Name);
+            if (!Enum.IsDefined(exclusive.WhenBusy)) _problems.Add($"{label}: Exclusive has an unknown value for whenBusy.");
+            if (draft.ReadOnly) _problems.Add($"{label}: a ReadOnly operation changes nothing and needs no Exclusive. Remove one of them.");
+        }
+
         var input = Input(label, draft.InputType);
         var result = Output(label, draft.ResultType);
         parts = null!;
@@ -853,8 +862,9 @@ internal sealed partial class RegistrationsBuilder
         {
             job.Input.Validate(draft.Input ?? throw new InvalidOperationException("The input is null."), _services);
             input = job.Input.Write(draft.Input);
-            // Refuses a key that is too long.
+            // Refuse a key that is too long.
             job.SingleKeyOf(draft.Input);
+            job.LockOf(draft.Input);
         }
         catch (Exception exception) when (exception is PortaqorException or InvalidOperationException)
         {

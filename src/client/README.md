@@ -261,7 +261,7 @@ job = await portaqor.startJob('orders.import', { accountId, dryRun: true }, { fi
 | `state()` | Current [state](../../docs/contracts.md#job-states), progress, data and result, or `discarded` when the backend no longer keeps them |
 | `finished(onState, { signal, onMessage, onMode })` | Follows the job and returns its final state, also when it failed. Optional `onMessage` receives messages on that stream, and `onMode` tells about [outages](#live-updates) |
 | `sendInput(name, value)` | Answers a job in state `waiting`; `state.waitingFor` names the input |
-| `cancel()` | Asks the job to stop |
+| `cancel()` | Asks the job to stop. Show the button while `state.can?.cancel` is true. A `conflict` with the reason `too_late` means that the job goes on |
 
 `state.data` holds the last progress data of the job, also in `onState` and `onJob`. A live update carries up to 1 KB of it.
 If there is more, `state.dataOmitted` is `true`: call `job.state()` when the page needs the data.

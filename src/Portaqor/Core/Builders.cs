@@ -212,6 +212,30 @@ public abstract class CallBuilder<TSelf, TInput> : RuleBuilder<TSelf> where TSel
         return Self;
     }
 
+    /// <summary>
+    /// Works alone: of all operations and jobs with the same <paramref name="name"/> only one at a time has a key, over all instances and all sites of the
+    /// environment. <c>.Exclusive("order", input => input.OrderId)</c> on each of them keeps them apart. A job keeps the key until it has ended, also
+    /// while it waits or tries again. Refused work gets <see cref="ErrorCode.Conflict"/> with the reason <c>busy</c>.
+    /// </summary>
+    /// <param name="name">What the key belongs to, such as <c>order</c>.</param>
+    /// <param name="key">
+    /// At most 200 characters, compared exactly. Null or empty takes no lock. Only a hash of it is stored. It must depend on the input alone.
+    /// </param>
+    /// <param name="whenBusy">What happens while other work has the key.</param>
+    public TSelf Exclusive(string name, Func<TInput, string?> key, WhenBusy whenBusy = WhenBusy.Refuse)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        Draft.Once(nameof(Exclusive)).Exclusive = new ExclusiveRule(name, input => key((TInput)input), whenBusy);
+        return Self;
+    }
+
+    /// <inheritdoc cref="Exclusive(string,Func{TInput,string},WhenBusy)"/>
+    public TSelf Exclusive(string name, Func<TInput, Guid> key, WhenBusy whenBusy = WhenBusy.Refuse)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return Exclusive(name, input => key(input).ToString("D"), whenBusy);
+    }
+
     private LinkDraft Link(string name, string table, Func<TInput, Guid?>? id, Rule? rule) =>
         new(name, table, id is null ? null : input => id((TInput)input), rule is null ? null : Draft.Owner.Use(rule));
 }
@@ -266,6 +290,18 @@ public sealed class OperationStart<TInput, TResult> where TInput : class
         _draft.Privilege = privilege;
         return new(_draft);
     }
+}
+
+/// <summary>What <c>Exclusive</c> does with work whose key is taken.</summary>
+public enum WhenBusy
+{
+    /// <summary>It ends with <see cref="ErrorCode.Conflict"/> and the reason <c>busy</c>. Nothing has happened.</summary>
+    Refuse,
+
+    /// <summary>
+    /// A job stays in the queue until the key is free. An operation waits for at most half of its time limit, then it is refused.
+    /// </summary>
+    Queue,
 }
 
 /// <summary>An operation. <c>Handle</c> ends the registration.</summary>

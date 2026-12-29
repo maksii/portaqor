@@ -56,7 +56,7 @@ internal sealed partial class JobAttempt : IDisposable
         _leaseSince = claimedAt;
         _startedAt = services.Time.GetTimestamp();
         Lease = new JobLease(job.Id, job.Attempt, instance);
-        _run = new JobRun(services, Lease, () => WhyStopped) { FileId = job.FileId, CreatedAt = job.CreatedAt };
+        _run = new JobRun(services, Lease, () => WhyStopped) { FileId = job.FileId, CreatedAt = job.CreatedAt, Cancelled = () => Stop(StopReason.Cancelled) };
         _gaveUp = new Bell(services.Time);
     }
 
@@ -556,6 +556,8 @@ internal sealed partial class JobAttempt : IDisposable
 
         if (end is not AttemptEnd.Waits)
         {
+            // Another job can wait for the lock of this one.
+            if (_type.Definition?.Exclusive is not null) work.Ring(Hints.Job);
             work.Ring(Hints.Event);
             work.VerifyWith((connection, token) => OwnedJob.IsReleasedAsync(connection, Lease, token));
         }

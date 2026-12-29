@@ -84,6 +84,10 @@
   ask the same about a row that the input names with `Rule.WhereRow`.
 - Ask whether a contact [may create a row](docs/contracts.md#ask-whether-a-row-may-be-created) in another table with `Rule.MayCreate`, or with
   `question.MayCreateAsync` in a custom rule. The answer equals a real create in both permission models.
+- Keep different jobs and operations from working on the same record at the same time with
+  [`Exclusive("order", input => input.OrderId)`](docs/contracts.md#work-that-must-not-overlap). A second one is refused as `busy` or waits its turn.
+- Say in a job that it is [too late to cancel](docs/contracts.md#when-it-is-too-late-to-cancel) with `DisallowCancelAsync`, and show the button only when
+  `state.can.cancel` is true for the user.
 - Require something only when a job starts with [`AllowStart`](docs/guides/jobs.md#a-job-that-closes-its-record), so that a job can close its own record.
 
 ### Fixed
@@ -132,7 +136,7 @@
 
 ### Before you upgrade
 
-- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0033](docs/guides/upgrade.md#check-compatibility).
+- Run `upgrade` before you replace the hosts. It applies [migrations 0013 through 0036](docs/guides/upgrade.md#check-compatibility).
   Older hosts of 1.1 keep working with them.
 - Review which operations and jobs hold personal data or data that depends on roles, and add `DiscardResult` or `DiscardData` to them.
   `check` lists those that keep it.

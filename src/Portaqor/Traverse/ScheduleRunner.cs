@@ -124,12 +124,14 @@ internal sealed partial class ScheduleRunner(
             [
                 .. name, DbValue.Bytes(_hashes[schedule.Name]), DbValue.Of(due), DbValue.Of(plan.Due), DbValue.Of(plan.Next), DbValue.Of(deadline),
                 DbValue.Of(job), DbValue.Of(earlier), .. control.JobOf(schedule, new ScheduleRun(plan.Due, earlier)),
+                DbValue.Of(control.NeedsLockNow(schedule)),
             ],
             async (reader, token) =>
             {
                 outcome = await reader.ReadAsync(token) ? reader.GetString(0) : null;
                 skipped = outcome is null ? 0 : reader.GetInt32(1);
             });
+        if (control.NeedsLockNow(schedule)) ExclusiveLocks.AddTake(work, job, null);
         // Sent again after a lost answer it changes nothing, because the due time that was read does not stand any more.
         work.VerifyWith(static (_, _) => Task.FromResult(false));
         work.Ring(Hints.Job);
@@ -137,9 +139,9 @@ internal sealed partial class ScheduleRunner(
         {
             await work.CommitAsync(cancellationToken);
         }
-        catch (PortaqorException exception) when (DatabaseErrors.IsSecondJob(exception))
+        catch (PortaqorException exception) when (DatabaseErrors.IsSecondJob(exception) || DatabaseErrors.IsLockBusy(exception))
         {
-            // Somebody else started a job with the same key in this moment. The next look sees it and stores an overlap.
+            // Somebody else started a job with the same key, or took its lock, in this moment. The next look sees it and stores an overlap.
             return false;
         }
 

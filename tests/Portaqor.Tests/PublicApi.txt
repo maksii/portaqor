@@ -56,6 +56,8 @@ abstract class Portaqor.CallBuilder<TSelf, TInput> : RuleBuilder<TSelf>
     TSelf BotCheck<TCheck>(Func<TInput?, String?> answer)
     TSelf ChangesAccess(String[] columns)
     TSelf DeletesChildRows()
+    TSelf Exclusive(String name, Func<TInput?, Guid> key, WhenBusy whenBusy = Refuse)
+    TSelf Exclusive(String name, Func<TInput?, String?> key, WhenBusy whenBusy = Refuse)
     TSelf ExpectsVersion(Func<TInput?, String?> version)
     TSelf Links(String relationship, String table, Func<TInput?, Guid?>? id = null, Rule? rule = null)
     TSelf Logs(Func<TInput?, Object?> fields)
@@ -319,6 +321,7 @@ class Portaqor.JobContext : WorkContext
     virtual ScheduleRun? Schedule { get; }
     virtual Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
     virtual Task DelayAsync(TimeSpan delay, String key, CancellationToken cancellationToken)
+    virtual Task DisallowCancelAsync(CancellationToken cancellationToken)
     virtual Task ReleaseFileAsync(CancellationToken cancellationToken)
     virtual Task ReportAsync(JobProgress progress, CancellationToken cancellationToken)
     virtual Task<JobInput<TValue>> WaitForAsync<TValue>(String input, TimeSpan deadline, CancellationToken cancellationToken)
@@ -612,6 +615,9 @@ sealed class Portaqor.StartCheckReport
 sealed class Portaqor.StepContext : IEquatable<StepContext>
     String IdempotencyKey { get; init; }
     new(String IdempotencyKey)
+enum Portaqor.WhenBusy
+    Queue = 1
+    Refuse = 0
 class Portaqor.WorkContext : PortaqorContext
     new()
     virtual DateTimeOffset CreatedAt { get; }

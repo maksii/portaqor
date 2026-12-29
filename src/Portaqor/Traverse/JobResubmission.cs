@@ -81,6 +81,7 @@ internal sealed class JobResubmission(
 
         call.Allow(await access.DecideAsync(call, job, call.Input, source.Record, fresh: true, cancellationToken, isStart: true));
         await singles.AdoptAsync(job, site, cancellationToken);
+        if (job.Exclusive is { } exclusive) await singles.AdoptLocksAsync(site, exclusive.Name, cancellationToken);
         var start = JobStart.For(call, job, call.Input) with { CheckLimit = true };
         work.Add(WorkPhase.JobRow, Reserve,
             [

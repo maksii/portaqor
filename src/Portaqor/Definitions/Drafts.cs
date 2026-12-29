@@ -92,6 +92,9 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public Func<object, string?>? ExpectsVersion { get; set; }
 
+    /// <summary>From <c>Exclusive</c>.</summary>
+    public ExclusiveRule? Exclusive { get; set; }
+
     public bool ReadOnly { get; set; }
 
     /// <summary>Null when neither <c>DiscardResult</c> nor <c>KeepResult</c> was called, nor their counterparts of a job. Then the host decides.</summary>

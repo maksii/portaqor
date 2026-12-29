@@ -85,6 +85,7 @@ internal sealed class JobStartRun(PageServices services, PageCaller caller, JobD
     private async Task<(StoredAnswer Stored, bool IsNew)> StartAsync(JobStart start, StoredFile? file, TimeSpan limit, CancellationToken cancellationToken)
     {
         var entry = AuditEntry.For(Call) with { JobId = start.Id, IsStart = true };
+        if (start.Lock is { } wanted) await Services.Locks.PrepareAsync(Call, job, wanted, isInHandler: false, cancellationToken);
         while (true)
         {
             // Before the commit, so that a contact with the largest number of unfinished jobs still gets the one that exists.

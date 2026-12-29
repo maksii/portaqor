@@ -124,6 +124,11 @@ export interface JobState<TResult = unknown, TData = unknown> {
   detailsOmitted?: true;
   /** The backend has removed the result, progress data and messages of this ended job. Read the record instead. */
   discarded?: true;
+  /**
+   * What this user may do with the job now. `cancel` is false without the right, after a cancellation, when it is too late and when the
+   * job has ended. Missing when nobody knows, for example during an outage.
+   */
+  can?: { cancel: boolean };
   /** Reference that staff can search for. */
   reference?: string;
 }
