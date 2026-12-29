@@ -1,5 +1,6 @@
 import type { Client, JobState } from '../../src/index.ts';
 import { ada, bram, problem } from '../../testing/index.ts';
+import { shortReconnectDelays } from '../reconnect.ts';
 import { clientPage, expect, readLog, test, version } from './portal.ts';
 
 declare const portaqor: Client;
@@ -138,15 +139,7 @@ test('a large file tells how much has left, and the sign of an upload goes off a
 test('a stream delivers at once and continues after every kind of end', async ({ page, portal }) => {
   const { fake } = portal;
   await portal.open(clientPage());
-  // Fix only the retry delays. The portal still receives fresh nonces and state.
-  await page.evaluate(() => {
-    const random = crypto.getRandomValues.bind(crypto);
-    crypto.getRandomValues = words => {
-      if (!(words instanceof Uint32Array)) return random(words);
-      words.fill(50);
-      return words;
-    };
-  });
+  await page.evaluate(shortReconnectDelays);
   await page.evaluate(topics => void follow(topics), scope);
   await expect.poll(() => readLog(page)).toEqual(['live', 'ready']);
   let count = 0;

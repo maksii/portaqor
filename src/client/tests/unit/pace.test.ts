@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { jitter, Pace } from '../../src/pace.ts';
+import { jitter, Pace, pause } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
+import { shortReconnectDelays } from '../reconnect.ts';
+
+test('the browser fixture controls even a third reconnect without changing nonce bytes', t => {
+  // The third drop can otherwise take longer than the 15 second WebDriver wait.
+  t.mock.method(crypto, 'getRandomValues', (words: Uint32Array | Uint8Array) => words.fill(15_001));
+  assert.equal(pause(3), 15_001);
+  shortReconnectDelays();
+  for (const lost of [1, 2, 3]) assert.equal(pause(lost), 50);
+  assert.deepEqual(crypto.getRandomValues(new Uint8Array(32)), new Uint8Array(32).fill(15_001));
+  assert.deepEqual(crypto.getRandomValues(new Uint32Array(2)), new Uint32Array(2).fill(15_001));
+});
 
 test('a return after two days releases expired retry and burst limits even if the steady clock slept', async t => {
   const pace = new Pace();

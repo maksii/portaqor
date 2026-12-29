@@ -9,6 +9,7 @@ import net from 'node:net';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ada, bram, fakePortaqor, problem } from '../testing/index.ts';
+import { shortReconnectDelays } from '../tests/reconnect.ts';
 
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const files = await Promise.all(
@@ -229,11 +230,8 @@ test('a file is uploaded, and a download arrives as a file with its name', async
 
 test('a stream delivers at once and continues after every kind of end', async () => {
   await open(clientPage());
-  // The delays are random and would make this test slow.
-  await run(topics => {
-    Math.random = () => 0.01;
-    window.follow(topics);
-  }, scope);
+  await run(shortReconnectDelays);
+  await run(topics => void window.follow(topics), scope);
   await until(log, ['live', 'ready']);
   let count = 0;
   for (const end of ['time', 'closed', 'dropped']) {
@@ -248,6 +246,8 @@ test('a stream delivers at once and continues after every kind of end', async ()
     await until(() => fake.streams.length, count + 1);
     assert.equal(fake.lastStream.call.json.after, `p${count}`);
   }
+  assert.equal((await log()).filter(line => line === 'ready').length, 1);
+  assert.deepStrictEqual(await problems(), []);
 });
 
 test('closing a subscription closes the connection', async () => {

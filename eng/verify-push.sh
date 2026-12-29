@@ -51,6 +51,9 @@ node eng/sonar-js.mjs "$base"
 node eng/sonar-dotnet.mjs "$base"
 # The same steps as the Linux matrix, with missing prerequisites treated as failures.
 bash eng/check.sh --release
+if [[ $(uname -s) == Darwin ]]; then
+  (cd src/client && npm run --silent test:safari)
+fi
 unchanged
 if [[ $hook == false ]]; then
   printf '%s %s %s\n' "$head" "$base" "$(( $(date +%s) + 900 ))" > "$receipt"

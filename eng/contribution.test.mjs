@@ -108,7 +108,8 @@ test('push validation runs the complete matrix and consumes only a matching succ
   git('config', 'commit.gpgSign', 'false');
   mkdirSync(join(cwd, 'eng/sonar-js'), { recursive: true });
   mkdirSync(join(cwd, 'src/client'), { recursive: true });
-  writeFileSync(join(cwd, 'src/client/package.json'), '{}');
+  writeFileSync(join(cwd, 'src/client/package.json'), JSON.stringify({ scripts: { 'test:safari': 'node safari.mjs' } }));
+  writeFileSync(join(cwd, 'src/client/safari.mjs'), 'console.log("native Safari"); process.exitCode = Number(process.env.SAFARI_EXIT_STATUS ?? 0);\n');
   writeFileSync(join(cwd, 'src/client/package-lock.json'), '{"lockfileVersion":3,"packages":{"":{}}}');
   writeFileSync(join(cwd, 'eng/sonar-dotnet.test.mjs'), '');
   writeFileSync(join(cwd, 'eng/sonar-js/changes.test.mjs'), '');
@@ -124,7 +125,7 @@ test('push validation runs the complete matrix and consumes only a matching succ
   const base = git('rev-parse', 'HEAD');
   const verify = (...args) => run('bash', 'eng/verify-push.sh', ...args);
   const push = () => verify('--hook', 'origin');
-  const full = `js ${base}\ndotnet ${base}\nchecks --release\n`;
+  const full = `js ${base}\ndotnet ${base}\nchecks --release\n` + (process.platform === 'darwin' ? 'native Safari\n' : '');
   const first = verify();
   assert.equal(first.status, 0, first.stderr);
   assert.ok(first.stdout.startsWith('lint\n'));
@@ -135,6 +136,12 @@ test('push validation runs the complete matrix and consumes only a matching succ
   assert.equal(verify().status, 19);
   assert.equal(push().status, 19);
   delete env.EXIT_STATUS;
+  if (process.platform === 'darwin') {
+    env.SAFARI_EXIT_STATUS = '18';
+    assert.equal(verify().status, 18);
+    assert.equal(push().status, 18);
+    delete env.SAFARI_EXIT_STATUS;
+  }
   assert.equal(verify().status, 0);
   git('switch', '-qc', 'feature');
   git('commit', '--allow-empty', '-qm', 'test: another revision');

@@ -14,7 +14,10 @@ Install the prerequisites below and put actionlint and ShellCheck on your path. 
 `main` branch. Run `bash eng/verify-push.sh` on a clean commit, passing the remote name if you use
 one other than `origin`. The command runs workflow lint, local analysis of
 [JavaScript and TypeScript](sonar-js/README.md) and [C#](sonar-dotnet.md) changes since the
-merge base, then `bash eng/check.sh --release`. A missing required tool
+merge base, then `bash eng/check.sh --release`. On macOS the hook also runs the built client
+in native Safari. Enable Safari WebDriver on the Mac before the first run with
+`sudo safaridriver --enable`. To repeat just that check, run `npm run test:safari`
+from `src/client` after building the client. A missing required tool
 or a failed step stops the push. These checks build and test local artifacts without publishing them.
 
 The hook accepts one successful run in this worktree for the same commit and merge base for 15 minutes.

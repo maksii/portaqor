@@ -36,7 +36,6 @@ export const fake = new Proxy({} as FakePortaqor, {
 });
 const clients: Client[] = [];
 const originalTimes = { ...times };
-const originalRandom = Math.random;
 
 /** Starts a new server before every test and closes everything after it. */
 export function setup(): void {
@@ -48,7 +47,6 @@ export function setup(): void {
     Object.assign(times, originalTimes, { retry: 10, reconnect: 20, reconnectMost: 60, gather: 5, refill: 5 });
   });
   afterEach(async () => {
-    Math.random = originalRandom;
     clients.splice(0).forEach(client => client.close());
     await server.stop();
   });
