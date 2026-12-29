@@ -42,6 +42,11 @@ export interface TabStore<T = unknown> {
   /** Stores a value that JSON can hold. */
   set(value: T): Promise<void>;
   remove(): Promise<void>;
+  /**
+   * Reads, changes and stores the value at once, for example in `pagehide`. Return undefined to remove it. Does nothing and
+   * returns false unless an earlier call has confirmed who is signed in.
+   */
+  update(change: (value: T | undefined) => T | undefined): boolean;
 }
 
 /** Request to the host's token provider. Return null if signed out and throw on a temporary failure. */
@@ -71,6 +76,26 @@ export interface WorkOptions extends CallOptions {
    * again; otherwise the client makes and keeps the key.
    */
   key?: string | undefined;
+  /** Tells how much of the file has been sent. Made by `trackUpload` of `portaqor/extras`. */
+  upload?: Upload | undefined;
+}
+
+/** An upload that a page can watch, from `trackUpload` of `portaqor/extras`. */
+export interface Upload {
+  /** True from the start of a call with a file to its end, also while it is repeated. */
+  readonly running: boolean;
+  /** The client calls this when a call starts, and the returned function when it ends. */
+  begin(): () => void;
+  /** The client calls this in place of `fetch`. */
+  send(url: string, init: RequestInit): Promise<Response>;
+}
+
+/** Decides when a view reads. Made by `readPace` of `portaqor/extras`, one for each view. */
+export interface ReadPace {
+  /** Resolves when the view may read. Changes that arrive meanwhile are part of that read. */
+  turn(signal: AbortSignal): Promise<void>;
+  /** A read has failed. True reads again without a new change. */
+  failed(error: unknown): boolean;
 }
 
 /** State of a job. The last five are final. */
@@ -246,6 +271,8 @@ export interface MountOptions<T> extends FollowHandlers {
    * the events of the page's own call only while it runs, and call `refresh()` after it: somebody else can change the record meanwhile.
    */
   shouldRead?: (change: Change | StateChange) => boolean;
+  /** Repeats failed reads and keeps a time between two reads. See `readPace` of `portaqor/extras`. */
+  pace?: ReadPace;
   /** Reads arrive in order, never after close. */
   onData?: (value: T) => void;
   /**

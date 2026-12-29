@@ -405,7 +405,7 @@ export class Client extends EventTarget {
   #stop(error: PortaqorError): void {
     const signedOut = error.code === 'sign_in' || error.code === 'other_user';
     this.#saved.clear(signedOut);
-    if (signedOut) this.#data?.clear();
+    this.#data?.clear(signedOut);
     // Signing out already discarded the token. Only a permanent end cancels the shared renewal.
     if (this.#ended) this.#tokens?.close(error);
     this.#notifications?.close();

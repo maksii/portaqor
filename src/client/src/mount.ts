@@ -8,7 +8,7 @@ import type { Change, MountOptions, StateChange, Subscription, Topics, View } fr
 
 /** A page, dialog or component owns its reads and actions, but shares the client's connections and token. */
 export function mount<T>(client: Client, topics: Topics, options: MountOptions<T>): View {
-  const { signal: parent, read, onData, onError, messageKey, shouldRead, ...handlers } = options;
+  const { signal: parent, read, onData, onError, messageKey, shouldRead, pace, ...handlers } = options;
   const controller = new AbortController();
   const { signal } = controller;
   const actions = new Map<string, Promise<unknown>>();
@@ -34,13 +34,15 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
     let followUp = false;
     try {
       while (dirty && !suspended && !signal.aborted) {
-        dirty = false;
         const request = (snapshot ??= new AbortController()).signal;
         try {
+          if (pace) await orAborted(pace.turn(request), request);
+          dirty = false;
           const value = await orAborted(read(request), request);
           if (onData && (!dirty || followUp) && !request.aborted) observe(onData(value), onError, request);
         } catch (error) {
           if (!request.aborted) {
+            dirty = !!pace?.failed(error) || dirty;
             try { observe((onError ?? report)(error)); }
             catch (failure) { report(failure); }
           }

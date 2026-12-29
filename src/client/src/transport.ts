@@ -1,6 +1,7 @@
 import { asRecord, codeOf, invalid, isJson, PortaqorError, problemError, readError } from './errors.ts';
 import { now, orAborted, since, sleep, times, type Moment } from './time.ts';
 import type { TokenSource } from './token.ts';
+import type { Upload } from './types.ts';
 import { randomText } from './token.ts';
 import { version } from './version.ts';
 
@@ -22,6 +23,8 @@ export interface Request {
   uncertain?: boolean;
   /** True from the send to the answer, false after a refusal, missing before the first send. */
   pending?: boolean;
+  /** Sends the file instead of `fetch`, which cannot tell how much has left. */
+  upload?: Upload | undefined;
 }
 
 /** Reads an answer. It also gets the key that the call was sent with. */
@@ -31,6 +34,7 @@ export interface CallLimits {
   signal?: AbortSignal | undefined;
   /** Seconds without an answer after which the call counts as lost. */
   timeout?: number | undefined;
+  upload?: Upload | undefined;
 }
 
 /** A call whose key is used again when the same content is sent once more before its end is known. */
@@ -75,6 +79,8 @@ export class Transport {
     limits.signal?.throwIfAborted();
     this.validateKey(request.key, request.jobKey);
     const open = request.json !== undefined && request.key === undefined ? this.#takeKey(request) : undefined;
+    if (request.file) request.upload = limits.upload;
+    const sent = request.upload?.begin();
     let keep = false;
     try {
       request.key ??= open?.key;
@@ -97,6 +103,7 @@ export class Transport {
       }
       throw error;
     } finally {
+      sent?.();
       if (open) {
         open.running--;
         if (keep) open.touched = now();
@@ -121,7 +128,7 @@ export class Transport {
           signal.throwIfAborted();
         }
         request.pending = true;
-        response = await fetch(this.#base + request.path, {
+        response = await (request.upload?.send ?? fetch)(this.#base + request.path, {
           ...content,
           mode: 'cors',
           // No `cache` here: Chromium would then also ask for permission (CORS) before every single call.
