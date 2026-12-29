@@ -21,8 +21,8 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
 
     private readonly Lock _lock = new();
     private readonly AsyncLocal<bool> _inStep = new();
-    private readonly HashSet<string> _used = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _waits = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _used = [];
+    private readonly Dictionary<string, int> _waits = [];
     private readonly List<ItemFailure> _failures = [];
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CallState? _call;
@@ -95,35 +95,13 @@ internal sealed class MemoryRun(JobDouble job, JobLease lease, CancellationToken
             {
                 // From here on the work may exist, whatever happens to the run.
                 job.Store(mark, "true"u8.ToArray());
-                var watch = new EffectWatch();
-                try
+                var attempt = await JobRun.TryStartAsync(Call, start, run => RunStepAsync(fullName, run, cancellationToken), () =>
                 {
-                    return await RunStepAsync(
-                        fullName,
-                        async (step, token) =>
-                        {
-                            try
-                            {
-                                return await Call.Effects.WatchAsync(watch, () => start(step, token));
-                            }
-                            catch (Exception exception)
-                            {
-                                failure = exception;
-                                throw;
-                            }
-                        },
-                        cancellationToken);
-                }
-                catch (Exception exception) when (ReferenceEquals(exception, failure))
-                {
-                    if (watch.ProvesNothingHappened(exception))
-                    {
-                        job.Forget(mark);
-                        throw;
-                    }
-
-                    if (cancellationToken.IsCancellationRequested || Call.Gate.IsClosed || exception is PermanentJobException or PortaqorException { Code: ErrorCode.Denied or ErrorCode.Invalid }) throw;
-                }
+                    job.Forget(mark);
+                    return Task.CompletedTask;
+                }, cancellationToken);
+                if (attempt.Failure is null) return attempt.Result;
+                failure = attempt.Failure;
             }
 
             if (!job.TryGetStep(clock, out _)) job.Store(clock, "true"u8.ToArray());
