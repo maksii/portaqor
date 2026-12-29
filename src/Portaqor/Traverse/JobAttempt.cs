@@ -56,7 +56,7 @@ internal sealed partial class JobAttempt : IDisposable
         _leaseSince = claimedAt;
         _startedAt = services.Time.GetTimestamp();
         Lease = new JobLease(job.Id, job.Attempt, instance);
-        _run = new JobRun(services, Lease, () => WhyStopped) { FileId = job.FileId };
+        _run = new JobRun(services, Lease, () => WhyStopped) { FileId = job.FileId, CreatedAt = job.CreatedAt };
         _gaveUp = new Bell(services.Time);
     }
 

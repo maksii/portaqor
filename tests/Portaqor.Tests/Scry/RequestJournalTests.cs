@@ -442,6 +442,8 @@ public sealed class RequestJournalTests : IDisposable
     {
         public JobStop Stop => JobStop.None;
 
+        public DateTimeOffset CreatedAt => DateTimeOffset.UnixEpoch;
+
         public JobLease Lease { get; } = new(Guid.CreateVersion7(), 1, Guid.NewGuid());
 
         public Task<TValue> StepAsync<TValue>(string name, Func<StepContext, CancellationToken, Task<TValue>> run, CancellationToken cancellationToken) => throw new NotSupportedException();

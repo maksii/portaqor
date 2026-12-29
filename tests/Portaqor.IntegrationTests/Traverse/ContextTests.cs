@@ -54,6 +54,33 @@ public sealed class ContextTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_time_of_the_start_stays_the_same_in_every_attempt()
+    {
+        var seen = new ConcurrentQueue<(int Attempt, DateTimeOffset CreatedAt)>();
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, None>("times").WithoutRecord("test").Allow(Rule.SignedIn()).Input<Note>("go")
+            .Handle(async (c, _, cancellationToken) =>
+            {
+                seen.Enqueue((c.Attempt, c.CreatedAt));
+                await c.WaitForAsync<Note>("go", TimeSpan.FromMinutes(1), cancellationToken);
+                return seen.Count < 3 ? throw new InvalidOperationException("Once more.") : None.Value;
+            }));
+        var instance = await lab.StartAsync();
+        var job = await instance.StartJobAsync("times", new Note("a"), Ada);
+        await lab.WaitForAsync(job, "waiting");
+        await lab.ExecuteAsync("UPDATE portaqor.job SET created_at = '2026-01-02 03:04:05.678Z' WHERE id = $1", job);
+        await instance.Call(Ada).Jobs.SendInputAsync(job, "go", new Note(""), JobLab.Token);
+        await Eventually.PassesAsync(async () =>
+        {
+            await HurryAsync(lab);
+            Assert.Equal("succeeded", await lab.StateAsync(job));
+        });
+
+        Assert.Equal(3, seen.Select(entry => entry.Attempt).Distinct().Count());
+        Assert.InRange(DateTimeOffset.UtcNow - seen.First().CreatedAt, TimeSpan.FromMinutes(-1), TimeSpan.FromMinutes(2));
+        Assert.All(seen.Skip(1), entry => Assert.Equal(DateTimeOffset.Parse("2026-01-02T03:04:05.678Z", System.Globalization.CultureInfo.InvariantCulture), entry.CreatedAt));
+    }
+
+    [Fact]
     public async Task Mistakes_with_steps_are_reported()
     {
         var errors = new ConcurrentQueue<string>();

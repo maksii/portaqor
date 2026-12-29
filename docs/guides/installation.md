@@ -324,8 +324,7 @@ builder.AddPortaqor(p =>
 {
     p.DataverseToken(async (request, cancel) =>
     {
-        var scope = new Uri(request.Url, ".default").AbsoluteUri;
-        var token = await Credential(request.Purpose).GetTokenAsync(new TokenRequestContext([scope]), cancel);
+        var token = await Credential(request.Purpose).GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
         return new DataverseToken(token.Token, token.ExpiresOn);
     });
     p.Add<FirstModule>();

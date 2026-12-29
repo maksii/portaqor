@@ -47,7 +47,7 @@ public interface IRecord
     /// <summary>Links another row through a relationship declared with <c>Links</c>.</summary>
     Task LinkAsync(string relationship, Guid id, CancellationToken cancellationToken);
 
-    /// <summary>Removes a link through a relationship declared with <c>Links</c>.</summary>
+    /// <summary>Removes a link through a relationship declared with <c>Links</c>. Succeeds when the link does not exist.</summary>
     Task UnlinkAsync(string relationship, Guid id, CancellationToken cancellationToken);
 }
 
@@ -150,7 +150,7 @@ public interface IDataverse
     /// <summary>Links two rows through a relationship.</summary>
     Task LinkAsync(RowReference row, string relationship, RowReference other, CancellationToken cancellationToken);
 
-    /// <summary>Removes a link.</summary>
+    /// <summary>Removes a link. Succeeds when it does not exist.</summary>
     Task UnlinkAsync(RowReference row, string relationship, RowReference other, CancellationToken cancellationToken);
 
     /// <summary>
