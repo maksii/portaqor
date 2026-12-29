@@ -130,7 +130,10 @@ use the browser filename from that checkout's `src/client/dist`.
 - Migration 0044 adds two unlogged tables for [conversations](presence.md#talk-on-a-record) and their send receipts.
   Upgrade all hosts before enabling conversations. A database crash or failover ends them.
   Migration 0050 adds a revision that changes whenever the content changes. A client with the current revision
-  can skip downloading the same history again. Older clients still receive the full history.
+  can skip downloading the same history again. Older clients still receive all entries visible to that viewer.
+  Use the same [history and invitation rules](presence.md#choose-who-sees-earlier-messages) on every host.
+  End active rooms or wait for expiry before changing how joins are recorded. An old instance can still
+  open a separate room with its previous rules.
 - Migration 0045 records when each [application cleanup task](../contracts.md#clean-up-application-data) finished.
   All instances running the same task must use the same name.
 - Migrations 0051 through 0053 build indexes concurrently for presence checks and staff searches by operation and event reference.

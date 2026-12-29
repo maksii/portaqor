@@ -4,6 +4,7 @@ Use this reference to connect a page, a .NET handler and the settings that contr
 
 | Task | Start here |
 | --- | --- |
+| Choose what to share or keep | [Privacy, security and behavior by feature](guides/personal-data.md#choose-policies-for-your-application) |
 | Register a backend | [Host](#host), [operations](#operations), [input validation](#input-and-result) |
 | Decide who can access data | [Rules](#rules), [rows and values](#rows-and-values), [public operations](#public-operations) |
 | Run background work | [Jobs](#jobs), [waiting for input](#waiting-for-input), [schedules](#schedules) |

@@ -4,6 +4,30 @@ Use the Dataverse contact GUID to find records across the sites in one environme
 environments, add `--dataverse-environment <name>` to each command. Set the .NET environment separately with
 `DOTNET_ENVIRONMENT`. The commands reject `--environment`.
 
+## Choose policies for your application
+
+Decide which data a feature needs, who may see it, and how long it may stay. Start with the host's limits.
+Use each registration to make a narrower choice. Where an option permits a choice at run time, enforce it
+on the server. A browser preference controls what that page does. A different page can send its own requests.
+
+| Decision | Where to make it |
+| --- | --- |
+| Should new participants see earlier messages? | [Choose per room](presence.md#choose-who-sees-earlier-messages) with `ConversationHistory.Retained` or `SinceJoin`. Set the audience, limits, end permission and unread tracking there too. Return null from the selector to refuse a key. |
+| May pages learn who is present? | [Register presence](presence.md) separately from contact IDs, arrival announcements and detail changes. Set the delay for departures and whether background polls extend a visit. Limit or disable the [contact card cache](../contracts.md#names-of-contacts). |
+| Who receives a hint? Can it arrive later? | [Choose per message](live-updates.md) whether to require named recipients, permit replay or deliver in one active tab. Use `KeptFor` to shorten its lifetime. Withdrawal cannot recall a message already delivered. |
+| Does shared data belong in backups? | [Choose storage](#shared-state-and-backups) per value type. Use server-only state for data pages should never see. Require an audience, silence change hints or tie expiry to presence. A write can set an earlier deadline. |
+| How recent must permission checks be? | Set [host limits](permissions.md) and reduce the age per operation, job or scope. Set `MaxRecordAge` to zero when every call must look up the record. Configure stream rechecks separately. |
+| Is the result safe to repeat? | [Omit or expire responses](#results-of-operations) across the host, per registration or for a sensitive call. Limit [audit notes](#audit-notes) separately. Duplicate protection and the audit record remain. |
+| Who sees a job and its outcome? | Choose [job visibility, progress data and notices](jobs.md) per job. Limit identity disclosure and choose which outcomes trigger cleanup or a notice. [Discard job data](#data-of-jobs) on separate success and failure schedules. |
+| How should a dependency failure be handled? | Set [job retry delays](jobs.md), service retry and sign-in policies, [file inspection](files.md) and failure disclosure on the registrations that need them. |
+| What may a browser keep? | In the [client](../../src/client/README.md), choose storage for job handles and queued writes separately. Control identity sharing between tabs, view restoration, activity, live transport and hidden-page behavior. |
+| What may staff see and change? | In [configuration](../contracts.md#configuration), limit viewer pages, staff actions, data lists and exports. Choose diagnostic detail, session limits and retention for each category of recorded data. |
+| What may a test record? | [Filter or cap test history](testing.md) independently for each simulated service. Use a zero limit to disable capture and choose the test host's log level and log limit. |
+
+Keep the same server policies on all instances serving a site. Follow the [upgrade guide](upgrade.md#check-compatibility)
+before tightening a policy on an existing installation. Test both a permitted request and a denied request,
+including a repeat on a second instance.
+
 ## Export a contact's data
 
 ```bash

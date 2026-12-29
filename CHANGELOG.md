@@ -4,6 +4,10 @@
 
 ### New
 
+- [Choose privacy, retention and delivery settings](docs/guides/personal-data.md#choose-policies-for-your-application)
+  per feature. Two rooms can use the same scope and give new participants different access to earlier messages.
+  Set server limits on record checks, state and presence. Choose browser storage, tab behavior and live transport separately.
+
 - [Limit response retention](docs/guides/personal-data.md#results-of-operations) separately from duplicate protection.
   Set limits for the whole host, shorten them per operation or file registration, and omit a single response from storage.
   Host and registration limits also apply to [optional audit notes](docs/guides/personal-data.md#audit-notes).
