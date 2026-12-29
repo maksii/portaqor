@@ -224,6 +224,7 @@ internal sealed partial class RegistrationsBuilder
             if (draft.PublicLimits is not null && KnowsContact(start)) _problems.Add($"{label}, AllowStart: {PublicRules}");
         }
 
+        if (draft.Progress == typeof(OutgoingFile)) _problems.Add($"{label}: progress data must be JSON. A file cannot be sent with a progress report.");
         JobRule($"{label}, Watch", draft.Watch, draft);
         JobRule($"{label}, Cancel", draft.Cancel, draft);
         return new JobDefinition
@@ -247,6 +248,7 @@ internal sealed partial class RegistrationsBuilder
             Version = draft.Version,
             Converters = draft.Converters.DistinctBy(converter => converter.Version).ToFrozenDictionary(converter => converter.Version, converter => converter.Convert),
             StartableByPages = draft.StartableByPages,
+            Progress = draft.Progress is { } progress ? Output($"{label}, Progress", progress) : null,
             Start = draft.Start is { } extra ? parts.Data with { Rule = Rule.All(parts.Data.Rule, extra) } : parts.Data,
             Resubmittable = draft.Resubmittable,
             Watch = parts.Data.For($"{label}, Watch", draft.Watch ?? Rule.Owner(), parts.Data.Table is null ? Privilege.None : Privilege.Read | parts.Data.Also),
@@ -726,7 +728,9 @@ internal sealed partial class RegistrationsBuilder
         {
             case ServiceSignInKind.ApiKey:
                 if (!Names.IsHeader(signIn.Header)) _problems.Add($"{label}: '{signIn.Header}' is not a header name.");
+                else if (!ServiceSignInHandler.AcceptsHeader(signIn.Header!)) _problems.Add($"{settings.Path}: the header '{signIn.Header}' cannot carry an API key.");
                 if (!settings.Key.IsSet) Missing("Key");
+                else if (!ServiceSignInHandler.AcceptsKey(settings.Key.Value)) _problems.Add($"{settings.Key.Path} must be a nonblank header value with printable ASCII characters.");
                 break;
             case ServiceSignInKind.ClientCredentials:
                 if (settings.TokenUrl is null) Missing("TokenUrl");

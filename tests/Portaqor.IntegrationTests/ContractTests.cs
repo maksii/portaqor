@@ -27,6 +27,7 @@ public sealed class ContractTests(PostgresFixture postgres)
         const job = await client.startJob('order.export', { orderId, format: 'Csv' });
         await job.sendInput('approval', { approved: true });
         export const count: number | undefined = (await job.finished()).result?.rows;
+        export const copied: number | undefined = (await job.state()).data?.copied;
         export const clean = client.job<'order.clean'>('b');
         client.follow({ scopes: [{ name: 'order', key: orderId }] }, {
           onMessage(message) {
@@ -66,6 +67,21 @@ public sealed class ContractTests(PostgresFixture postgres)
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    internal sealed record @default(string Name);
+
+    [Fact]
+    public async Task A_type_named_like_a_TypeScript_keyword_still_compiles()
+    {
+        using var folder = new Folder();
+        await folder.WriteAsync("page.ts", Page);
+
+        Assert.Equal((0, ""), await CheckAsync(folder, p =>
+        {
+            Register<OrderRead>(p);
+            p.Operation<@default, None>("other").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
+        }));
+    }
+
     [Fact]
     public async Task A_renamed_input_property_breaks_the_type_check_of_the_page()
     {
@@ -89,6 +105,7 @@ public sealed class ContractTests(PostgresFixture postgres)
     [InlineData("await client.download('order.close', { orderId });", "is not assignable to parameter of type '\"order.print\"'")]
     [InlineData("await client.startJob('order.export', { orderId, format: 'Pdf' });", "is not assignable to type 'Format'")]
     [InlineData("await client.startJob('order.clean', { orderId });", "is not assignable to parameter of type 'never'")]
+    [InlineData("export const old = (await job.state()).data?.sent;", "Property 'sent' does not exist on type 'Progress'")]
     [InlineData("await job.sendInput('refusal', { approved: true });", "is not assignable to parameter of type '\"approval\"'")]
     [InlineData("client.follow({ scopes: [{ name: 'region', key: 'a' }] }, {});", "is not assignable to type '\"order\"'")]
     public async Task Other_mistakes_of_a_page_are_found_too(string line, string expected)
@@ -220,7 +237,7 @@ public sealed class ContractTests(PostgresFixture postgres)
         p.Operation<TInput, OutgoingFile>("order.print").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
         p.Operation<TInput, None>("order.close").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
         p.Operation<None, Page<Order>>("order.list").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
-        p.Job<Export, Exported>("order.export").WithoutRecord("For a test.").Allow(Rule.SignedIn()).StartableByPages().Input<Approval>("approval").Handle((_, _, _) => throw new NotSupportedException());
+        p.Job<Export, Exported>("order.export").WithoutRecord("For a test.").Allow(Rule.SignedIn()).StartableByPages().Progress<Progress>().Input<Approval>("approval").Handle((_, _, _) => throw new NotSupportedException());
         p.Job<TInput, None>("order.clean").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
         p.Scope("order").WithoutRecord("For a test.").Allow(Rule.SignedIn());
         p.Message<Changed>("order.changed", "order");
@@ -295,6 +312,8 @@ public sealed class ContractTests(PostgresFixture postgres)
     internal sealed record Export(Guid OrderId, Format Format);
 
     internal sealed record Exported(int Rows);
+
+    internal sealed record Progress(int Copied);
 
     internal sealed record Approval(bool Approved);
 

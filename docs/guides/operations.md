@@ -220,7 +220,7 @@ settings and restart the instances:
 - Use the names of operations, jobs and files registrations. `order.files` switches off all its actions, and
   `order.files.delete` only that one. An operation and a job with the same name are both off.
 - A name that is switched off answers like one that does not exist, so a page cannot tell the difference.
-- A name that is not registered stops the start, so a typing mistake cannot leave something on.
+- A name that is not registered, a blank list entry or a nested object stops the start, so a mistake cannot leave something on.
 - Schedules, and events with `Starts`, are off together with the job that they start. The sender of such an event gets
   the same refusal as for an unknown event.
 - Settings of services stay valid. A service that is registered still needs its settings.

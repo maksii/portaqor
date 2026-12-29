@@ -112,6 +112,8 @@ internal sealed class JobDefinition : CallDefinition
 
     public required bool StartableByPages { get; init; }
 
+    public OutputContract? Progress { get; init; }
+
     public bool Resubmittable { get; init; }
 
     /// <summary>What a start asks: <see cref="CallDefinition.Data"/>, and with <c>AllowStart</c> also that rule. An attempt asks only the first.</summary>

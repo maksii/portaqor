@@ -35,6 +35,15 @@ public sealed class RegistrationTests
         Assert.Equal(new CaseResult(input.CaseId), await operation.Handler(new TestContextOf(), input, TestContext.Current.CancellationToken));
     }
 
+    [Theory]
+    [InlineData("Portaqor:Disabled:0:Name", "order.export")]
+    [InlineData("Portaqor:Disabled:0", " ")]
+    public void A_malformed_disabled_entry_must_not_silently_leave_a_call_enabled(string path, string value)
+    {
+        var problem = TestModel.OneProblem(p => p.Operation<None, None>("order.export").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(Nothing), null, (path, value));
+        Assert.Contains("Portaqor:Disabled:0", problem, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_registration_that_is_switched_off_is_judged_and_then_left_out()
     {
@@ -750,6 +759,22 @@ public sealed class RegistrationTests
             ("Portaqor:Services:erp:Url", "https://erp.example.com"), ("Portaqor:Services:erp:SignIn", signIn?.TrimEnd('+')), ("Portaqor:Services:erp:KeyHeader", signIn?.EndsWith('+') is true ? "X-Key" : null)).Problems;
 
         Assert.Equal(problem, Assert.Single(problems));
+    }
+
+    [Theory]
+    [InlineData("Host", "key")]
+    [InlineData("Content-Type", "key")]
+    [InlineData("Idempotency-Key", "key")]
+    [InlineData("X-Key", "  ")]
+    [InlineData("X-Key", "private\r\nvalue")]
+    public void A_key_that_cannot_be_sent_is_refused_at_startup(string header, string key)
+    {
+        var problem = TestModel.OneProblem(p => p.Service("erp", ServiceSignIn.FromSettings()), null,
+            ("Portaqor:Services:erp:Url", "https://erp.example.com"), ("Portaqor:Services:erp:SignIn", "ApiKey"),
+            ("Portaqor:Services:erp:KeyHeader", header), ("Portaqor:Services:erp:Key", key));
+
+        Assert.Contains("erp", problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", problem, StringComparison.Ordinal);
     }
 
     [Fact]
