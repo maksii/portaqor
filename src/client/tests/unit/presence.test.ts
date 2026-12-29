@@ -142,3 +142,20 @@ test('closing the page ends the attempts', async () => {
   assert.equal(sent().length, count);
   assert.deepEqual(reported, []);
 });
+
+test('when views change their details together, the last call wins even on a coarse clock', async t => {
+  named();
+  const client = connect();
+  const first = client.mount(form, {});
+  const second = client.mount(form, {});
+  await until(() => fake.streams.length);
+  const clock = performance.now();
+  t.mock.method(performance, 'now', () => clock);
+  const wall = Date.now();
+  t.mock.method(Date, 'now', () => wall);
+  second.setPresence({ part: 'a' });
+  first.setPresence({ part: 'b' });
+  t.mock.restoreAll();
+  await until(() => sent().length);
+  assert.deepEqual(sent(), [[[ada, { part: 'b' }]]]);
+});

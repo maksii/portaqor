@@ -9,7 +9,7 @@ export interface PageHooks {
   returned(stale: boolean): void;
 }
 
-const inputs = ['pointerdown', 'pointermove', 'touchstart', 'keydown', 'wheel'] as const;
+const inputs = ['pointerdown', 'pointermove', 'touchstart', 'keydown', 'input', 'wheel'] as const;
 
 /** False in Node and in workers. Without a page nobody is away, and there are no tabs to talk to. */
 export function hasPage(): boolean {

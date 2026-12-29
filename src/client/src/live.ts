@@ -62,7 +62,7 @@ interface Follower {
   /** The shown jobs that the page was told last, by scope, as JSON. */
   shown: Map<string, string>;
   /** From `setPresence`, as JSON. */
-  details?: { json: string; set: Moment };
+  details?: { json: string; set: Moment; order: number };
 }
 
 /** The topics of one request, in the order in which the server counts them. */
@@ -77,10 +77,11 @@ interface Said {
   scope: Scope;
   json: string;
   age: number;
+  order: number;
 }
 
 /** Shown jobs with the version that the server gave last. */
-type ShownList = Map<string, ShownJob & { version: number }>;
+type ShownList = Map<string, { version: number; job?: ShownJob }>;
 
 const topicsOf = ({ jobs, scopes }: Pick<Follower, 'jobs' | 'scopes'>) => [...jobs.keys(), ...scopes.keys()];
 const scopeId = (scope: Scope) => `${scope.name}\n${scope.key}`;
@@ -118,6 +119,7 @@ export class Live {
   /** Details that the server has for that name, by scope. */
   #told = new Map<string, string>();
   #telling = false;
+  #order = 0;
   /** Jobs that the followed scopes show, by scope and type. The server sends each list once and then the changes. */
   readonly #shown = new Map<string, Map<string, ShownList>>();
   /** The next lists are those of a new connection, and what they do not name is not shown any more. */
@@ -162,8 +164,9 @@ export class Live {
       close: () => this.#remove(follower),
       setPresence: value => {
         const json = encodeInput(value ?? null);
-        if (follower.closed.signal.aborted || json === follower.details?.json) return;
-        follower.details = { json, set: now() };
+        if (follower.closed.signal.aborted) return;
+        // Two editors may update the same scope in the same clock tick.
+        follower.details = { json, set: now(), order: ++this.#order };
         void this.#tellPresence();
       },
     };
@@ -225,15 +228,15 @@ export class Live {
       const age = Math.max(0, Math.round(since(details.set)));
       for (const [id, scope] of scopes) {
         const other = all.get(id);
-        if (this.#reached?.has(id) && (!other || other.json === 'null' || (details.json !== 'null' && age <= other.age))) {
-          all.set(id, { id, scope, json: details.json, age });
+        if (this.#reached?.has(id) && (!other || other.json === 'null' || (details.json !== 'null' && details.order > other.order))) {
+          all.set(id, { id, scope, json: details.json, age, order: details.order });
         }
       }
     }
     // Set by a view that is closed, while another one still follows the scope.
     for (const id of this.#told.keys()) {
       const [name, key] = id.split('\n') as [string, string];
-      if (!all.has(id) && this.#byTopic.has(id) && this.#reached?.has(id)) all.set(id, { id, scope: { name, key }, json: 'null', age: 0 });
+      if (!all.has(id) && this.#byTopic.has(id) && this.#reached?.has(id)) all.set(id, { id, scope: { name, key }, json: 'null', age: 0, order: 0 });
     }
     return [...all.values()];
   }
@@ -755,20 +758,22 @@ export class Live {
   #keepShown(list: ShownList, type: string, { id, state, version, percent, startedBy }: Record<string, unknown>): void {
     if (typeof id !== 'string' || typeof version !== 'number' || version < (list.get(id)?.version ?? 0)) return;
     if (state === 'queued' || state === 'running' || state === 'waiting') {
-      list.set(id, {
-        id, type, state, version,
+      const job = {
+        id, type, state,
         ...(typeof percent === 'number' && { percent }),
         ...(typeof startedBy === 'string' && { startedBy }),
-      });
+      } satisfies ShownJob;
+      list.set(id, { version, job });
     } else {
-      list.delete(id);
+      // Until the next snapshot, an older event must not bring a finished job back.
+      list.set(id, { version });
     }
   }
 
   /** Tells each page of a scope its list when it differs from what the page knows. */
   #tellShown(id: string): void {
     const jobs = [...(this.#shown.get(id)?.values() ?? [])].flatMap(list => [...list.values()])
-      .map(({ version, ...job }) => job).sort((one, other) => (one.id < other.id ? -1 : 1));
+      .flatMap(({ job }) => job ?? []).sort((one, other) => (one.id < other.id ? -1 : 1));
     const json = JSON.stringify(jobs);
     const [scope, key] = id.split('\n') as [string, string];
     for (const follower of [...(this.#byTopic.get(id) ?? [])]) {
@@ -786,7 +791,9 @@ export class Live {
     const recipients = [...group];
     for (const [index, follower] of recipients.entries()) {
       const seen = follower.jobs.get(id);
-      if (!follower.ready || !follower.jobs.has(id) || follower.closed.signal.aborted || version <= (seen?.version ?? -1)) continue;
+      if (!follower.ready || !follower.jobs.has(id) || follower.closed.signal.aborted) continue;
+      // A full read can supply a missing or changed permission without changing the job itself.
+      if (seen && (version < seen.version || (version === seen.version && (fromEvent || state.can?.cancel === seen.can?.cancel)))) continue;
       if (fromEvent && (isFinal(state.state) || state.state === 'waiting' || (seen && isFinal(seen.state)))) {
         // One read supplies the missing result, input name or rights after a retry to every interested component.
         void this.#readJob(id);
@@ -794,7 +801,7 @@ export class Live {
       }
       const type = state.type ?? seen?.type;
       // An event is the same for everybody, so it says only when nobody can cancel any more.
-      const can = state.can ?? seen?.can;
+      const can = fromEvent ? state.can ?? seen?.can : state.can;
       // Do not retain consumer-owned result objects or depend on a callback leaving them unmodified.
       follower.jobs.set(id, { state: state.state, version, ...(type === undefined ? {} : { type }), ...(can && { can }) });
       if (!('onJob' in follower.handlers)) continue;

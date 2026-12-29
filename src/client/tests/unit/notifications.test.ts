@@ -579,3 +579,23 @@ test('refusing one scope releases pending work for it without cancelling the oth
   assert.deepEqual(actions('acknowledge'), [allowed.lease]);
   assert.equal(started, 2);
 });
+
+test('job end notices arrive and are acknowledged once without following the jobs', async () => {
+  const type = 'job.ended';
+  const ends = ['succeeded', 'partly_succeeded', 'failed', 'cancelled', 'denied'].map(state => ({
+    ...make(), type, data: { jobId: crypto.randomUUID(), type: 'report', state, record: { table: 'order', id: ada },
+      code: state === 'failed' ? 'worker_lost' : null, reason: state === 'denied' ? 'access_lost' : null },
+  }));
+  const seen: unknown[] = [];
+  let sent = false;
+  fake.onNotifications = call => {
+    if (!call.json.subscriptions || sent) return reply();
+    sent = true;
+    return reply(ends);
+  };
+  connect().mount({ notifications: [type] }, { onMessage: message => seen.push(message.data) });
+  await until(() => actions('acknowledge').length === ends.length);
+  assert.deepEqual(seen, ends.map(item => item.data));
+  assert.deepEqual(actions('acknowledge').sort(), ends.map(item => item.lease).sort());
+  assert.deepEqual(fake.lastStream.call.json.jobs, []);
+});

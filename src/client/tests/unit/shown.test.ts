@@ -139,3 +139,14 @@ test('the own jobs can be filtered, and their record comes with them', async () 
   assert.deepEqual(await client.jobs({ type: 'other' }), []);
   await assert.rejects(client.jobs({ type: 'no name' }), { code: 'invalid' });
 });
+
+test('late progress cannot revive a finished job but a newer retry can', async () => {
+  starts(list('export', { id: job, state: 'running', version: 3 }));
+  const { told } = follow();
+  await until(() => told.length);
+  event(fake.lastStream, 'ended', 5);
+  event(fake.lastStream, 'running', 4, { percent: 60 });
+  event(fake.lastStream, 'queued', 6);
+  await until(() => told.at(-1)?.[0]?.state === 'queued');
+  assert.deepEqual(told.map(jobs => jobs[0]?.state), ['running', undefined, 'queued']);
+});

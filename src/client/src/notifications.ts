@@ -29,7 +29,7 @@ export class Notifications {
   readonly #seen = new WeakMap<Handler, Set<string>>();
   #request: AbortController | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #offline = navigator.onLine === false;
+  #offline = hasPage() && navigator.onLine === false;
   #paused = false;
   #next = 0;
   #remaining: string[] = [];
