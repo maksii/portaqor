@@ -57,8 +57,8 @@ export function now(): Moment {
 }
 
 /** Milliseconds since a moment. The larger of both clocks, so a token is never taken for younger than it is. */
-export function since(moment: Moment): number {
-  return Math.max(performance.now() - moment.steady, Date.now() - moment.wall);
+export function since(moment: Moment, current = now()): number {
+  return Math.max(current.steady - moment.steady, current.wall - moment.wall);
 }
 
 /** Milliseconds since a moment, which then becomes now. It changes in place, because the pointer can move hundreds of times a second. */
@@ -91,7 +91,8 @@ export function orAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
     onAbort(signal, abort);
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    // Both handlers settle the outer promise and return normally. No extra promise chain for finally.
+    void promise.then(resolve, reject).then(() => signal.removeEventListener('abort', abort));
   });
 }
 

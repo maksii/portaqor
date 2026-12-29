@@ -638,3 +638,31 @@ test('a long interior run of slashes is preserved when trimming the API prefix',
   assert.equal(await client.run('read'), 1);
   assert.equal(sent, prefix + '/v1/customers/operations/read');
 });
+
+test('checking retained keys samples both clocks once per sweep and expires keys after sleep', async t => {
+  const keys: string[] = [];
+  t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => {
+    keys.push(new Headers(init.headers).get('idempotency-key')!);
+    throw new Error('dropped');
+  });
+  const client = connect({ clientId: undefined, retry: false });
+  for (let i = 0; i < 100; i++) await assert.rejects(client.run('save', i), fails('network'));
+  const clock = Date.now;
+  const wall = t.mock.method(Date, 'now', () => clock());
+  const steady = t.mock.method(performance, 'now');
+  await assert.rejects(client.run('save', 0), fails('network'));
+  assert.equal(keys.at(-1), keys[0]);
+  assert.ok(wall.mock.callCount() < 10 && steady.mock.callCount() < 10, 'clock reads are independent of how many keys are retained');
+  wall.mock.mockImplementation(() => clock() + times.keepKey + 1);
+  await assert.rejects(client.run('save', 0), fails('network'));
+  assert.notEqual(keys.at(-1), keys[0]);
+});
+
+test('one cancellation signal covers the whole request even when a view owns the call', async t => {
+  const untilClosed = new AbortController();
+  const client = connect({ clientId: undefined });
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json(1)));
+  const combined = t.mock.method(AbortSignal, 'any');
+  assert.equal(await client.run('read', {}, { signal: untilClosed.signal }), 1);
+  assert.equal(combined.mock.callCount(), 1);
+});
