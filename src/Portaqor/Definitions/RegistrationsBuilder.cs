@@ -720,6 +720,13 @@ internal sealed partial class RegistrationsBuilder
         else Also(label, draft.Also, target, draft.Rule);
         var details = draft.Details is null ? null : Input($"{label}, Details", draft.Details);
         if (draft.Details is not null && draft.Presence is not PresenceMode.Viewers) _problems.Add($"{label}: Details needs TrackPresence(includeContactIds: true), because it says something about each contact.");
+        if (draft.ViewerRoles is { } roles)
+        {
+            if (draft.Details is null) _problems.Add($"{label}: ViewerRoles needs Details to read individual viewers.");
+            if (roles.MaxAge < TimeSpan.Zero || roles.MaxAge > OneHour) _problems.Add($"{label}: ViewerRoles takes a maximum age from zero to one hour.");
+            if (roles.Names.Length is < 1 or > 64 || roles.Names.Any(name => string.IsNullOrWhiteSpace(name) || name.Contains('\0')))
+                _problems.Add($"{label}: ViewerRoles takes 1 to 64 non-empty web role names.");
+        }
         ConversationDefinition? conversation = null;
         if (draft.Conversation is { } chat && Input($"{label}, Conversations", chat.Message) is { } message)
         {
@@ -766,6 +773,8 @@ internal sealed partial class RegistrationsBuilder
             HiddenPollLifetime = draft.PollPresence?.Hidden ?? TimeSpan.FromSeconds(90),
             NeedsContinuity = continuity,
             Details = details,
+            ViewerRoles = draft.ViewerRoles is { } selected ? [.. Set(selected.Names).Order(StringComparer.Ordinal)] : [],
+            ViewerRoleAge = draft.ViewerRoles?.MaxAge ?? TimeSpan.Zero,
             LeaveAfter = draft.LeaveAfter ?? (draft.Details is null && !continuity ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),
             Data = new DataRules
             {

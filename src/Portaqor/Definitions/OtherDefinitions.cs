@@ -38,6 +38,11 @@ internal sealed class ScopeDefinition
     /// <summary>What a page may say about its contact. Requires <see cref="PresenceMode.Viewers"/>.</summary>
     public InputContract? Details { get; init; }
 
+    /// <summary>Exact role names the server may reveal, in ordinal order. Never taken from a page.</summary>
+    public IReadOnlyList<string> ViewerRoles { get; init; } = [];
+
+    public TimeSpan ViewerRoleAge { get; init; }
+
     /// <summary>
     /// How long a closed page still counts in a scope that announces changes. A page that follows something else opens its stream again at once, one that
     /// handles these announcements within a second after its connection broke, and a reload can be as quick. The end of a closed tab is told within 2 seconds.

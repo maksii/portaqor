@@ -1433,6 +1433,7 @@ public sealed record Editing(Guid? Contact);
 | `Conversations<T>(keep, idle)`, optionally with [options or a selector](#conversation-requests) | [Temporary conversations](guides/presence.md#talk-on-a-record) among signed-in viewers. Enables presence with a five-second leave delay by default. Keeps 1 to 100 messages of at most 4 KiB each, for one second to 24 hours after the last send |
 | `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Announces changes by default |
 | `Details<T>(announceChanges, maxBytes)` | Silence detail changes or lower their limit to 1–1,024 bytes. Join and leave announcements can stay on independently |
+| `ViewerRoles(names)`, `ViewerRoles(maxAge, names)` | Opt into [verified web roles](guides/presence.md#show-a-verified-role-label) for a scope with `Details<T>()`. Choose 1 to 64 exact names. The optional age from zero to one hour can only shorten the scope and caller decision ages |
 | `PollPresenceFor(foreground, hidden)` | [Limit poll leases](guides/presence.md#when-counts-change) to 1–15 and 1–90 seconds respectively. Zero disables renewal by that kind of poll |
 | `LeaveAfter(time)` | How long a contact still counts after the last page was closed, zero or 1 to 30 seconds. Default 1.2 seconds when announcing changes, 5 with `Details`, `Conversations` or `EndsWithPresence` |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
@@ -1458,7 +1459,7 @@ public sealed record Editing(Guid? Contact);
 | `Live.Presence.CountAsync(scope, key)` | Counts distinct contacts following this key on the current site |
 | `Live.Presence.ActiveAsync(scope, page)` | Lists active keys visible to the caller with a contact count for each |
 | `Live.Presence.ViewersAsync(scope, key, page)` | Lists contact IDs for an authorized key when identity tracking is explicitly enabled |
-| `Live.Presence.ViewersAsync<T>(scope, key, page)` | The same as `PresentContact<T>` with `ContactId`, `Since` and the `Details` of its page, in a scope with `Details<T>()` |
+| `Live.Presence.ViewersAsync<T>(scope, key, page)` | The same as `PresentContact<T>` with `ContactId`, `Since` and the `Details` of its page, in a scope with `Details<T>()`. `Roles` is server-only and empty unless the scope selects names |
 | `Live.Presence.AudienceAsync(scope, key, references)` | Resolves the `Ref` of each current viewer to a `LiveAudience` for use in a handler |
 | `State.SetAsync(name, key, entry, value, options)` | `StateWriteOptions` sets a shorter lifetime and an optional audience for this write |
 | `State.SetAsync(name, key, entry, value, audience)` | Limits reads and hints to [selected recipients](guides/live-updates.md#share-a-value-with-selected-viewers) |
@@ -2729,7 +2730,7 @@ shared state, live messages and jobs. Access rules, declared columns, time limit
 | `StartJob(job, input, call)` | A job as a page starts it. It runs only with `RunAsync` |
 | `Now`, `Advance(time)` | The clock, also for handlers that ask a `TimeProvider`. Short pauses of `StartOnceAsync` and `PollAsync` move it too |
 | `Jobs`, `Messages`, `Webhooks`, `State<T>(name, key)` | What is stored. Nothing of an operation or step that failed or still runs |
-| `SetState(name, key, entry, value, owner)`, `SetViewers(scope, key, contacts)` | Shared state and presence that the handlers find. With `PresentContact<T>` also since when a contact is there and its details |
+| `SetState(name, key, entry, value, owner)`, `SetViewers(scope, key, contacts)` | Shared state and presence that the handlers find. With `PresentContact<T>` also since when a contact is there, details and the simulated web roles filtered by `ViewerRoles` |
 | `SetContact(id, columns)` | What `Contacts.DescribeAsync` says about a contact. Pass `active: false` for an inactive one. Any other one does not exist |
 
 | Member of the job | Meaning |

@@ -67,9 +67,32 @@ internal sealed record Caller
 /// <summary>Reads the facts about the caller.</summary>
 internal sealed class CallerReader(AccessFacts facts, TimeProvider time)
 {
+    private static DataversePurpose PurposeOf(CallState call) =>
+        call.Kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook or CallKind.Ended ? DataversePurpose.Jobs : DataversePurpose.Pages;
+
+    /// <summary>Verify only the names chosen for this site and scope. No role is inferred from a browser or presence lease.</summary>
+    public async Task<IReadOnlyList<string>[]> ViewerRolesAsync(CallState call, Guid[] viewers, IReadOnlyList<string> names, TimeSpan maxAge, CancellationToken token)
+    {
+        var purpose = PurposeOf(call);
+        var site = (await facts.SiteAsync(call.Site, maxAge, purpose, token)).Value;
+        ContactKey[] keys = [.. viewers.Select(id => new ContactKey(call.Site, id))];
+        var contacts = await facts.ContactsAsync(keys, maxAge, purpose, token);
+        var result = new IReadOnlyList<string>[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            var contact = contacts[keys[i]];
+            result[i] = [];
+            if (!contact.IsActive || site.Refusal is not null) continue;
+            var roles = site.RolesOf(contact.AssignedRoles);
+            result[i] = [.. names.Where(name => site.HasRole(roles, name))];
+        }
+
+        return result;
+    }
+
     public async ValueTask<Caller> ReadAsync(CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
     {
-        var purpose = call.Kind is CallKind.Job or CallKind.Event or CallKind.CatchUp or CallKind.Webhook or CallKind.Ended ? DataversePurpose.Jobs : DataversePurpose.Pages;
+        var purpose = PurposeOf(call);
         var caller = new Caller { Call = call, Purpose = purpose, MaxAge = maxAge };
         if (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: var id }) return caller;
         // An empty ID is a mistake of Portaqor and nobody's contact.

@@ -10,6 +10,7 @@ namespace Portaqor.TestKit.Tests;
 /// <summary>The doubles for unit tests. The last test compares them with the real engine.</summary>
 public sealed class EngineDoubleTests
 {
+    private static readonly string[] ViewerScopes = ["team", "private"];
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
     private static EngineDouble Copying(Func<JobContext, CancellationToken, Task<Copied>> run, Action<PortaqorBuilder>? more = null, EngineDoubleOptions? options = null) => new(
@@ -19,6 +20,29 @@ public sealed class EngineDoubleTests
                 .Handle((context, _, cancel) => run(context, cancel));
             more?.Invoke(p);
         }, options);
+
+    [Fact]
+    public async Task Viewer_roles_in_the_double_are_explicit_and_filtered_per_scope()
+    {
+        await using var engine = new EngineDouble(p =>
+        {
+            foreach (var name in ViewerScopes)
+            {
+                var scope = p.Scope(name).WithoutRecord("room").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true).Details<Note>();
+                if (name == "team") scope.ViewerRoles("Manager", "Editor");
+            }
+            p.Operation<Note, Copied>("roles").WithoutRecord("room").Allow(Rule.SignedIn()).ReadOnly().Handle(async (context, input, token) =>
+            {
+                var viewer = Assert.Single((await context.Live.Presence.ViewersAsync<Note>(input.Text, "room", new(), token)).Items);
+                return new Copied(string.Join(",", viewer.Roles));
+            });
+        });
+        var viewer = new PresentContact<Note>(Guid.NewGuid(), engine.Now, new Note("Manager")) { Roles = ["Private", "Editor", "editor", "Editor"] };
+        engine.SetViewers("team", "room", viewer);
+        engine.SetViewers("private", "room", viewer);
+        Assert.Equal("Editor", (await engine.CallAsync<Copied>("roles", new Note("team"), cancellationToken: Cancel))!.Name);
+        Assert.Empty((await engine.CallAsync<Copied>("roles", new Note("private"), cancellationToken: Cancel))!.Name);
+    }
 
     [Fact]
     public async Task One_at_a_time_reuses_only_active_jobs_and_preserves_start_order()

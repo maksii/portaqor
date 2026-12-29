@@ -264,7 +264,7 @@ internal sealed class MemoryPresence(EngineDouble engine, CallState call) : ILiv
         return Task.FromResult(PageOf<PresentContact<TDetails>>(
         [
             .. engine.ViewersOf(scope, key.Value).Select(viewer => new PresentContact<TDetails>(
-                viewer.Contact, viewer.Since, viewer.Details is { } json ? (TDetails)contract.Read(json, call.Services) : null) { Ref = viewer.Ref }),
+                viewer.Contact, viewer.Since, viewer.Details is { } json ? (TDetails)contract.Read(json, call.Services) : null) { Ref = viewer.Ref, Roles = viewer.Roles }),
         ], page));
     }
 

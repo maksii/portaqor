@@ -229,6 +229,8 @@ internal sealed class ScopeDraft(string name) : Draft<ScopeDraft>
 
     public Type? Details { get; set; }
 
+    public (TimeSpan MaxAge, string[] Names)? ViewerRoles { get; set; }
+
     public bool AnnouncesDetails { get; set; }
 
     public int MaxDetailBytes { get; set; } = 1024;

@@ -10,7 +10,7 @@ using Portaqor.Threshold;
 namespace Portaqor.Echo;
 
 /// <summary>Reads short leases on the primary site of a call. Even a shared scope has a separate audience on each site.</summary>
-internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessControl access, IDatabase database, IDataProtectionProvider protection) : ILivePresence
+internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessControl access, IDatabase database, IDataProtectionProvider protection, CallerReader callers) : ILivePresence
 {
     private const string Filter = """
         FROM portaqor.live_presence
@@ -71,6 +71,17 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
         {
             viewers.RemoveAt(page.Size);
             next = cursor.Protect(viewers[^1].ContactId.ToString("D"));
+        }
+
+        // Filter and page first. A disabled scope, an empty page and the continuation row need no role lookup.
+        if (definition.ViewerRoles.Count > 0 && viewers.Count > 0)
+        {
+            var age = scopes.AgeOf(definition);
+            if (definition.ViewerRoleAge < age) age = definition.ViewerRoleAge;
+            using var measurement = call.Timings.Measure(CallPart.Authorization);
+            var roles = await callers.ViewerRolesAsync(call, [.. viewers.Select(viewer => viewer.ContactId)], definition.ViewerRoles, age, cancellationToken);
+            for (var i = 0; i < viewers.Count; i++) viewers[i] = viewers[i] with { Roles = roles[i] };
+            await call.Gate.PassAsync(cancellationToken);
         }
 
         return new Page<PresentContact<TDetails>>(viewers, next);
