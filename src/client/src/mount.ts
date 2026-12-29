@@ -1,5 +1,5 @@
 import type { PortaqorClient } from './client.ts';
-import { conversation } from './conversation.ts';
+import { conversation, unread } from './conversation.ts';
 import { invalid, isPassing, PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
@@ -214,6 +214,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
   if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted || !restore) close(); }, { signal });
   return {
     signal, refresh, once, latest, close, setPresence: value => subscription.setPresence(value),
+    unread: (changed, options) => unread(client, scope, changed, onError, signal, opened, () => suspended, options),
     conversation: (audience, changed, options) => conversation(client, scope, audience, changed, onError, signal, opened, () => suspended, options),
   };
 }

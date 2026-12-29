@@ -3,7 +3,7 @@ import { codeOf, invalid, isPassing, PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { hasPage } from './page.ts';
 import { orAborted, sleep, times } from './time.ts';
-import type { Conversation, ConversationOptions, Scope } from './types.ts';
+import type { Conversation, ConversationOptions, ConversationUnread, Scope } from './types.ts';
 
 type Snapshot<T> = Pick<Conversation<T>, 'entries' | 'unread' | 'me' | 'viewers' | 'private'> & { id: string | null; revision?: string | null; unchanged?: boolean };
 
@@ -24,9 +24,7 @@ export function conversation<T>(
   parent.throwIfAborted();
   if (!scope) throw invalid('Follow one scope for a conversation.');
   if (audience !== 'all' && (!Array.isArray(audience) || !audience.length)) throw invalid('Choose the viewers.');
-  const interval = options?.pollInterval;
-  if (interval !== undefined && interval !== 0 && (!Number.isInteger(interval) || interval < 1000 || interval > 3600000))
-    throw invalid('Use 0 for manual reads or 1000 to 3600000 milliseconds.');
+  const interval = cadence(options);
   const address = { scope: scope.name, key: scope.key, viewers: audience === 'all' ? undefined : [...audience] };
   const controller = new AbortController();
   const signal = AbortSignal.any([parent, controller.signal]);
@@ -129,6 +127,19 @@ export function conversation<T>(
     close: () => controller.abort(),
   };
 
+  if (changed) watchReads(read, signal, suspended, onError, interval);
+  return chat;
+}
+
+function cadence(options: ConversationOptions | undefined): number {
+  const interval = options?.pollInterval;
+  if (interval !== undefined && interval !== 0 && (!Number.isInteger(interval) || interval < 1000 || interval > 3600000))
+    throw invalid('Use 0 for manual reads or 1000 to 3600000 milliseconds.');
+  return interval ?? times.poll;
+}
+
+function watchReads(read: (automatic: boolean) => Promise<void>, signal: AbortSignal, suspended: () => boolean,
+  onError: ((error: unknown) => void) | undefined, interval: number): void {
   async function watch(): Promise<void> {
     while (!signal.aborted) {
       if (!suspended() && (!hasPage() || document.visibilityState === 'visible')) {
@@ -139,9 +150,64 @@ export function conversation<T>(
           if (!isPassing(error) && !['idle', 'conflict'].includes(codeOf(error) ?? '')) return;
         }
       }
-      await sleep(interval ?? times.poll, signal);
+      await sleep(interval, signal);
     }
   }
-  if (changed && interval !== 0) void watch().catch(error => { if (!signal.aborted) report(error); });
-  return chat;
+  if (interval !== 0) void watch().catch(error => { if (!signal.aborted) report(error); });
+}
+
+/** @internal One subscription covers a whole record, including collapsed panels. */
+export function unread(
+  client: PortaqorClient, scope: Scope | undefined, changed: ((summary: ConversationUnread) => void) | undefined,
+  onError: ((error: unknown) => void) | undefined, parent: AbortSignal, opened: Promise<void>,
+  suspended: () => boolean, options?: ConversationOptions,
+): ConversationUnread {
+  parent.throwIfAborted();
+  if (!scope) throw invalid('Follow one scope for a conversation.');
+  const interval = cadence(options);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([parent, controller.signal]);
+  const address = { scope: scope.name, key: scope.key };
+  type Counts = Pick<ConversationUnread, 'all' | 'private'>;
+  let current: Counts | undefined;
+  let pending: Promise<void> | undefined;
+  signal.addEventListener('abort', () => { current = undefined; }, { once: true });
+
+  const count = (value: number) => Number.isSafeInteger(value) && value >= 0;
+  async function ask(automatic: boolean): Promise<void> {
+    await orAborted(opened, signal);
+    signal.throwIfAborted();
+    if (suspended()) throw new PortaqorError('idle', 'The view is paused.');
+    try {
+      const next = await client.conversation(address, signal, automatic, true) as Counts;
+      signal.throwIfAborted();
+      if (!count(next.all) || !Array.isArray(next.private) || !next.private.every(group =>
+        count(group?.unread) && Array.isArray(group.viewers) && group.viewers.every((v: unknown) => typeof v === 'string'))) {
+        throw new PortaqorError('failed', 'Invalid unread counts.');
+      }
+      const tell = changed && (current?.all !== next.all || current.private.length !== next.private.length ||
+        next.private.some((group, i) => group.unread !== current!.private[i]!.unread || !sameViewers(group.viewers, current!.private[i]!.viewers)));
+      current = next;
+      if (tell) {
+        try { observe(changed(summary), onError, signal); }
+        catch (error) { report(error); }
+      }
+    } catch (error) {
+      if (['denied', 'conflict', 'sign_in'].includes(codeOf(error) ?? '')) current = undefined;
+      throw error;
+    }
+  }
+
+  function read(automatic = false): Promise<void> {
+    return pending ??= ask(automatic).finally(() => { pending = undefined; });
+  }
+
+  const summary: ConversationUnread = {
+    get all() { return current?.all ?? 0; },
+    get private() { return current?.private ?? []; },
+    read: () => read(),
+    close: () => controller.abort(),
+  };
+  if (changed) watchReads(read, signal, suspended, onError, interval);
+  return summary;
 }

@@ -294,13 +294,14 @@ export class PortaqorClient extends BaseClient {
   }
 
   /** @internal Pass a key explicitly so the transport need not remember the text of an unanswered call. */
-  async conversation(body: unknown, signal: AbortSignal, automatic: boolean): Promise<Record<string, unknown>> {
+  async conversation(body: unknown, signal: AbortSignal, automatic: boolean, summary = false): Promise<Record<string, unknown>> {
+    const path = summary ? '/conversation/unread' : '/conversation';
     if (automatic) {
-      await this.#connection.pace.turn('conversation', signal);
+      await this.#connection.pace.turn(path, signal);
       if (this.#connection.page.idle || this.#connection.page.hidden) throw new PortaqorError('idle', 'The view is paused.');
     }
-    const defer = (seconds: number) => this.#connection.pace.defer('conversation', seconds);
-    return this.#connection.call({ path: '/conversation', key: newKey(), json: encodeInput(body), defer }, { signal }, readRecord);
+    const defer = (seconds: number) => this.#connection.pace.defer(path, seconds);
+    return this.#connection.call({ path, key: newKey(), json: encodeInput(body), defer }, { signal }, readRecord);
   }
 }
 

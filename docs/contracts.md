@@ -2642,6 +2642,20 @@ reads on the same handle until the next write. Every read checks access and pres
 A stale conversation ID or missing presence lease
 gives `conflict`. A refused contact or scope gives `denied`. See [the browser example](guides/presence.md#talk-on-a-record).
 
+### Unread conversations on one key
+
+Send only `scope` and `key` to `POST /v1/{site}/conversation/unread`. The response contains `all`,
+the unread count for everybody's room, and `private`, up to 100 active groups including you.
+Each group has `viewers` (the same opaque references a conversation read returns) and `unread`.
+An absent or disabled common room counts as zero. Only retained entries from others that you can
+read after your last mark count. With `SinceJoin`, an unjoined room or invitation counts as zero.
+
+This request checks the same contact, grant, site, visit and conversation policy as an ordinary
+read. It returns no entries, joins no room and leaves all marks and expiry times untouched.
+With `TrackUnread = false` it returns `denied`. It has its own `Limits:PerMinute` allowance per
+contact, site and instance, separate from reading, sending and marking. See
+[one summary per record](guides/presence.md#check-unread-counts-on-one-record).
+
 ### Details of presence
 
 In a scope with [`Details`](guides/presence.md#show-who-does-what), a page says more about its contact with `POST /v1/{site}/presence`. It needs the

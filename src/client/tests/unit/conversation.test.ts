@@ -304,3 +304,74 @@ test('the first participant can join before anyone sends and the next send uses 
   await chat.send({ text: 'first' });
   assert.deepEqual(calls, ['open', 'send']);
 });
+
+test('one summary watches all badges independently of opened chats and shares concurrent reads', async () => {
+  const view = connect().mount({ scopes: [scope] }, {});
+  const groups = Array.from({ length: 4 }, () => ({ viewers: [me, crypto.randomUUID()], unread: 2 }));
+  let reads = 0, changes = 0;
+  fake.onConversation = ({ path, json }) => {
+    assert.ok(path.endsWith('/conversation/unread'));
+    assert.deepEqual(json, { scope: scope.name, key: scope.key });
+    reads++;
+    return { json: { all: 1, private: groups } };
+  };
+  const badges = view.unread(() => changes++, { pollInterval: 0 });
+  await until(() => fake.streams.length);
+  assert.equal(reads, 0);
+  await Promise.all(Array.from({ length: 10 }, () => badges.read()));
+  assert.equal(reads, 1);
+  assert.equal(badges.all, 1);
+  assert.deepEqual(badges.private, groups);
+  await badges.read();
+  assert.equal(changes, 1);
+  groups[2]!.unread = 0;
+  await badges.read();
+  assert.equal(changes, 2);
+  assert.equal(badges.private[2]!.unread, 0);
+  view.close();
+  assert.equal(badges.all, 0);
+  assert.deepEqual(badges.private, []);
+  await assert.rejects(badges.read());
+});
+
+test('one active summary stops while hidden and clears on refusal', async () => {
+  times.poll = 15;
+  let reads = 0;
+  fake.onConversation = () => {
+    reads++;
+    return { json: { all: reads, private: [] } };
+  };
+  const errors: unknown[] = [];
+  const view = connect().mount({ scopes: [scope] }, { onError: e => errors.push(e) });
+  const badges = view.unread(() => {});
+  await until(() => badges.all > 0);
+  show('hidden');
+  const before = reads;
+  await wait(100);
+  assert.equal(reads, before);
+  fake.onConversation = () => problem(403, 'denied');
+  show('visible');
+  await until(() => errors.length > 0);
+  assert.equal(badges.all, 0);
+  assert.throws(() => view.unread(undefined, { pollInterval: 10 }));
+  assert.throws(() => connect().mount({ scopes: [scope, { ...scope, key: 'other' }] }, {}).unread());
+  view.close();
+});
+
+test('invalid counts and malformed private groups cannot replace a known summary', async () => {
+  const view = connect().mount({ scopes: [scope] }, {});
+  const badges = view.unread();
+  fake.onConversation = () => ({ json: { all: 3, private: [] } });
+  await badges.read();
+  for (const json of [{ all: -1, private: [] }, { all: 0, private: [null] },
+    { all: 1, private: [{ viewers: [null], unread: 1 }] }, { all: 2, private: [{ viewers: [me, other], unread: 0.5 }] }]) {
+    fake.onConversation = () => ({ json });
+    await assert.rejects(badges.read(), { code: 'failed' });
+    assert.equal(badges.all, 3);
+    assert.deepEqual(badges.private, []);
+  }
+  badges.close();
+  assert.equal(badges.all, 0);
+  await assert.rejects(badges.read());
+  view.close();
+});

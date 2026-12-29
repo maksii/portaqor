@@ -349,6 +349,16 @@ export interface ConversationOptions {
   pollInterval?: number;
 }
 
+/** Unread counts on one followed key. A summary never joins a conversation or marks a message. */
+export interface ConversationUnread extends Subscription {
+  /** Messages for everybody. */
+  readonly all: number;
+  /** Up to 100 groups. Pass viewers to view.conversation to open one. */
+  readonly private: readonly { readonly viewers: readonly string[]; readonly unread: number }[];
+  /** Refresh all counts in one request. */
+  read(): Promise<void>;
+}
+
 /** A message in an open conversation. */
 export interface ConversationEntry<T> {
   /** Increasing for this visit. A host that hides earlier history starts this visit at 1. */
@@ -391,6 +401,9 @@ export interface View<TContract = unknown, TScopes = unknown> extends Following 
    * With a callback the client reads on its own while the page is active and calls back on each change.
    */
   readonly conversation: OpenConversation<TContract, TScopes>;
+  /** One summary for the conversations on this key. With a callback it refreshes while the page is active. */
+  readonly unread: [OpenConversation<TContract, TScopes>] extends [never] ? never :
+    (onChange?: (summary: ConversationUnread) => void, options?: ConversationOptions) => ConversationUnread;
   /** Aborted on close, refusal, session loss or cancellation by the parent. */
   readonly signal: AbortSignal;
   /** Request a fresh read, also before `minInterval` is over. Repeated requests during a read share a single follow-up read. */
