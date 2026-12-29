@@ -1,0 +1,42 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { posix, win32 } from 'node:path';
+
+function installed(name, env, windows) {
+  if (windows) {
+    const programs = env.ProgramFiles ?? 'C:/Program Files';
+    if (name === 'git') return win32.join(programs, 'Git', 'cmd', name);
+    if (name === 'dotnet') return win32.join(programs, 'dotnet', name);
+    return win32.join(env.SystemRoot ?? 'C:/Windows', 'System32', name);
+  }
+  if (name === 'dotnet') {
+    const local = posix.join(homedir(), '.dotnet', name);
+    if (existsSync(local)) return local;
+    if (existsSync('/usr/local/bin/dotnet')) return '/usr/local/bin/dotnet';
+  }
+  return posix.join('/usr/bin', name);
+}
+
+// The hook resolves Git and the SDK before starting Node. Never invoke a bare
+// command name or a shell, including when a Windows installation path has spaces.
+export function tool(name, env = process.env, platform = process.platform) {
+  const windows = platform === 'win32';
+  const paths = windows ? win32 : posix;
+  const path = env['PORTAQOR_' + name.toUpperCase()] ?? installed(name, env, windows);
+  const executable = windows && !path.toLowerCase().endsWith('.exe') ? path + '.exe' : path;
+  const expected = windows ? name + '.exe' : name;
+  if (!paths.isAbsolute(executable) || paths.basename(executable).toLowerCase() !== expected) {
+    throw new Error('Expected an absolute path to ' + expected);
+  }
+  return executable;
+}
+
+// The system tar on Windows and macOS is libarchive and also reads zip files.
+export function extractZip(archive, folder, ...entries) {
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    execFileSync(tool('tar'), ['-xf', archive, ...entries], { cwd: folder });
+  } else {
+    execFileSync(tool('unzip'), ['-q', archive, ...entries], { cwd: folder });
+  }
+}
