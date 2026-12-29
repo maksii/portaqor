@@ -86,6 +86,7 @@ internal sealed class SiteModel
     // Both inputs are immutable snapshots. A refresh of either one must resolve the roles again.
     // Evicting a contact releases its entry even if this site model stays warm.
     private readonly ConditionalWeakTable<ContactFacts, ContactRoles> _contactRoles = [];
+    private readonly ConditionalWeakTable<TablePermission, BaselineCompiler.PermissionPath> _paths = [];
     private readonly ContactRoles _signedIn;
     private static readonly ContactRoles Inactive = new([], []);
 
@@ -141,6 +142,10 @@ internal sealed class SiteModel
 
     /// <summary>Permissions that count, on this table.</summary>
     public IReadOnlyList<TablePermission> On(string table) => _byTable.TryGetValue(table, out var permissions) ? permissions : [];
+
+    /// <summary>Reuse the verified links for this model only. A caller's roles never enter the path.</summary>
+    public BaselineCompiler.PermissionPath PathOf(TablePermission leaf) =>
+        _paths.GetOrAdd(leaf, static (permission, model) => BaselineCompiler.Trace(model, permission), this);
 
     public ContactRoles Resolve(ContactFacts contact)
     {

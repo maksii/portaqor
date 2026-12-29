@@ -165,7 +165,7 @@ internal sealed class CreateChecks(
         var found = new List<Candidate>();
         foreach (var permission in caller.Model is { Refusal: null } site ? site.On(table.Name) : [])
         {
-            if (!permission.Privileges.HasFlag(Privilege.Create) || BaselineCompiler.Chain(caller.Model!, permission, caller.Roles).Chain is null) continue;
+            if (!permission.Privileges.HasFlag(Privilege.Create) || BaselineCompiler.Chain(caller.Model!, permission, caller.Roles, explain: false).Chain is null) continue;
             RowReference? owner = permission.Scope switch
             {
                 PermissionScope.Contact => new RowReference("contact", caller.ContactId!.Value),

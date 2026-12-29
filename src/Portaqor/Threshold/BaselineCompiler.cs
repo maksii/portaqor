@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using Portaqor.Configuration;
 using Portaqor.Tether;
 
@@ -22,7 +23,7 @@ internal sealed class BaselineCompiler(ITableCatalog catalog, RecordFilterParser
         List<RowPredicate>? parts = null;
         foreach (var permission in site.On(table))
         {
-            if (!permission.Privileges.HasFlag(privilege) || Chain(site, permission, roles).Chain is not { } chain) continue;
+            if (!permission.Privileges.HasFlag(privilege) || Chain(site, permission, roles, explain: false).Chain is not { } chain) continue;
             var (where, fault) = await OneAsync(site, chain, contactId, parentAccount, mappedUser, cancellationToken);
             if (fault is not null) return (RowPredicate.Nothing, fault);
             if (where is not RowPredicate.NoRow) (parts ??= []).Add(where);
@@ -33,7 +34,7 @@ internal sealed class BaselineCompiler(ITableCatalog catalog, RecordFilterParser
 
     /// <summary>Whether a permission with Global access gives the contact the privilege.</summary>
     public static bool HasGlobal(SiteModel site, FrozenSet<Guid> roles, string table, Privilege privilege) =>
-        site.On(table).Any(permission => permission.Scope is PermissionScope.Global && permission.Privileges.HasFlag(privilege) && Chain(site, permission, roles).Chain is not null);
+        site.On(table).Any(permission => permission.Scope is PermissionScope.Global && permission.Privileges.HasFlag(privilege) && Chain(site, permission, roles, explain: false).Chain is not null);
 
     /// <summary>The rows that one permission gives, with the chain of <see cref="Chain"/>.</summary>
     /// <remarks>
@@ -75,23 +76,49 @@ internal sealed class BaselineCompiler(ITableCatalog catalog, RecordFilterParser
         return (where, null);
     }
 
+    internal sealed record PermissionPath(IReadOnlyList<TablePermission>? Levels, ImmutableArray<TablePermission> RoleChecks, string? Fault);
+
     /// <summary>
     /// The leaf supplies the privilege. The first permission that is not Parent supplies the scope and web roles.
     /// Each level must be active and supported. A site may additionally require a matching role on each
     /// child with stored role links. Such a link can never replace a role on the root.
     /// </summary>
-    public static (IReadOnlyList<TablePermission>? Chain, string? Reason) Chain(SiteModel site, TablePermission leaf, FrozenSet<Guid> roles)
+    public static (IReadOnlyList<TablePermission>? Chain, string? Reason) Chain(SiteModel site, TablePermission leaf, FrozenSet<Guid> roles, bool explain = true)
     {
+        var path = site.PathOf(leaf);
+        foreach (var level in path.RoleChecks)
+        {
+            if (!HasRole(roles, level.Roles)) return (null, explain ? $"The contact has no web role of '{level.Name}'." : null);
+        }
+        return (path.Levels, path.Fault);
+    }
+
+    private static bool HasRole(FrozenSet<Guid> roles, FrozenSet<Guid> required)
+    {
+        // Iterate the smaller set directly to avoid boxing an enumerator for every level.
+        if (roles.Count < required.Count) (roles, required) = (required, roles);
+        foreach (var id in required)
+        {
+            if (roles.Contains(id)) return true;
+        }
+        return false;
+    }
+
+    internal static PermissionPath Trace(SiteModel site, TablePermission leaf)
+    {
+        if (leaf is { Counts: true, Scope: not PermissionScope.Parent }) return new([leaf], [leaf], null);
+
         var chain = new List<TablePermission>(4);
+        List<TablePermission> checks = [];
         for (var current = leaf; ;)
         {
-            if (ChainFault(chain, current) is { } fault) return (null, fault);
+            if (ChainFault(chain, current) is { } fault) return new(null, [.. checks], fault);
             var isRoot = current.Scope is not PermissionScope.Parent;
-            var needsRole = isRoot || (site.Site.Settings.RequireChildPermissionRoles && current.Roles.Count > 0);
-            if (needsRole && !roles.Overlaps(current.Roles)) return (null, $"The contact has no web role of '{current.Name}'.");
+            if (isRoot || (site.Site.Settings.RequireChildPermissionRoles && current.Roles.Count > 0)) checks.Add(current);
             chain.Add(current);
-            if (isRoot) return (chain, null);
-            if (current.Parent is not { } id || !site.Permissions.TryGetValue(id, out var parent)) return (null, $"The parent of '{current.Name}' does not exist on this site.");
+            if (isRoot) return new(chain.AsReadOnly(), [.. checks], null);
+            if (current.Parent is not { } id || !site.Permissions.TryGetValue(id, out var parent))
+                return new(null, [.. checks], $"The parent of '{current.Name}' does not exist on this site.");
             current = parent;
         }
     }
