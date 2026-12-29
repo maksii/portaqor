@@ -1,4 +1,4 @@
-import type { Client } from './client.ts';
+import type { PortaqorClient } from './client.ts';
 import { isPassing, PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
@@ -13,8 +13,8 @@ interface Turn {
   result: Promise<unknown>;
 }
 
-/** A page, dialog or component owns its reads and actions, but shares the client's connections and token. */
-export function mount<T>(client: Client, topics: Topics, options: MountOptions<T>): View {
+/** @internal A page, dialog or component owns its reads and actions, but shares the client's connections and token. */
+export function mount<T>(client: PortaqorClient, topics: Topics, options: MountOptions<T>): View {
   const { signal: parent, read, onData, onError, messageKey, shouldRead, retryRead, minInterval, ...handlers } = options;
   const controller = new AbortController();
   const { signal } = controller;

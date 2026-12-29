@@ -1,4 +1,4 @@
-import type { Client } from './client.ts';
+import type { PortaqorClient } from './client.ts';
 import { asRecord, codeOf, invalid, PortaqorError } from './errors.ts';
 import type { CallLimits, Read, Request } from './transport.ts';
 import { encodeInput, isJobKey, readRecord } from './transport.ts';
@@ -24,7 +24,7 @@ export function isFinal(state: JobStateName): boolean {
 }
 
 /** One job. Creating it sends nothing. */
-export class Job<TResult = unknown> {
+export class Job<TResult = unknown, TInputs = Record<string, unknown>, TData = unknown> {
   /** ID of the job. */
   readonly id: string;
   /**
@@ -34,12 +34,12 @@ export class Job<TResult = unknown> {
   readonly key: string | undefined;
   /** True when `startJob` started nothing, because this job was running already. */
   readonly existing: boolean;
-  readonly #client: Client;
+  readonly #client: PortaqorClient;
   readonly #call: JobCall;
   #slot: string | undefined;
 
   /** @internal */
-  constructor(client: Client, call: JobCall, id: string, key: string | undefined, existing = false) {
+  constructor(client: PortaqorClient, call: JobCall, id: string, key: string | undefined, existing = false) {
     if (typeof id !== 'string' || !jobId.test(id)) {
       throw invalid('Invalid job ID.');
     }
@@ -54,7 +54,7 @@ export class Job<TResult = unknown> {
   }
 
   /** @internal A visitor's key must never be forwarded to another client's backend. */
-  belongsTo(client: Client): boolean {
+  belongsTo(client: PortaqorClient): boolean {
     return this.#client === client;
   }
 
@@ -69,7 +69,7 @@ export class Job<TResult = unknown> {
   }
 
   /** Reads the current state. */
-  async state(options: CallOptions = {}): Promise<JobState<TResult>> {
+  async state(options: CallOptions = {}): Promise<JobState<TResult, TData>> {
     let state: unknown;
     try {
       state = await this.#call({ path: `/jobs/${this.id}`, jobKey: this.key }, options, readRecord);
@@ -80,11 +80,11 @@ export class Job<TResult = unknown> {
     if (!isJobState(state) || state.id !== this.id) {
       throw new PortaqorError('failed', 'Unexpected job.');
     }
-    return state as JobState<TResult>;
+    return state as JobState<TResult, TData>;
   }
 
   /** Answers a job that waits for this input. An answer that comes early is kept. */
-  async sendInput(name: string, value: unknown, options: Omit<WorkOptions, 'file'> = {}): Promise<void> {
+  async sendInput<TName extends keyof TInputs & string>(name: TName, value: TInputs[TName], options: Omit<WorkOptions, 'file'> = {}): Promise<void> {
     await this.#send('input', { name, value }, options);
   }
 
@@ -99,11 +99,11 @@ export class Job<TResult = unknown> {
    * Rejects only when the page cannot follow the job any longer.
    */
   finished(
-    onState?: (state: JobState<TResult>) => void,
+    onState?: (state: JobState<TResult, TData>) => void,
     options: { signal?: AbortSignal | undefined; onMessage?: FollowHandlers['onMessage']; onMode?: FollowHandlers['onMode'] } = {},
-  ): Promise<JobState<TResult>> {
+  ): Promise<JobState<TResult, TData>> {
     const { signal, onMessage, onMode } = options;
-    return new Promise<JobState<TResult>>((resolve, reject) => {
+    return new Promise<JobState<TResult, TData>>((resolve, reject) => {
       signal?.throwIfAborted();
       const subscription = this.#client.follow(
         { jobs: [this] },
@@ -111,7 +111,7 @@ export class Job<TResult = unknown> {
           ...(onMessage && { onMessage }),
           ...(onMode && { onMode }),
           onJob: state => {
-            const current = state as JobState<TResult>;
+            const current = state as JobState<TResult, TData>;
             if (isFinal(current.state)) {
               end();
               resolve(current);

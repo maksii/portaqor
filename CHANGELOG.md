@@ -87,6 +87,8 @@
   `client.uploading` is true.
 - Keep a write that must not be lost when the user opens another page with [`client.queue`](src/client/README.md#queue-a-write). The next page of the same
   user sends it again with the same key until it expires, so the work is done once.
+- Let TypeScript check the names, inputs, results and messages of a page with
+  [`createClient<Contract>()`](src/client/README.md#check-names-and-data-with-typescript). The data of the message `job.ended` has the type `JobEnded`.
 
 ### Fixed
 

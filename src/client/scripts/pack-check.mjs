@@ -83,6 +83,34 @@ portaqor.close();
 if (new PortaqorError('denied').code === 'denied') console.log(title, rows);
 `,
   );
+  // A renamed property must fail here, so an expected error that does not come fails this check.
+  await writeFile(join(folder, 'contract.ts'), `
+import { createClient, type Client, type JobEnded } from 'portaqor';
+interface Contract {
+  operations: { 'order.read': { input: { orderId: string }; result: { title: string } } };
+  jobs: { 'order.export': { input: { orderId: string }; result: { rows: number }; progress: unknown; inputs: { approval: { approved: boolean } } } };
+  scopes: 'order';
+  messages: { 'order.changed': { orderId: string } };
+  states: {};
+}
+const client: Client<Contract> = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+const title: string | undefined = (await client.run('order.read', { orderId: '1' }))?.title;
+// @ts-expect-error
+await client.run('order.read', { id: '1' });
+// @ts-expect-error
+await client.run('order.raed', { orderId: '1' });
+const job = await client.startJob('order.export', { orderId: '1' });
+await job.sendInput('approval', { approved: true });
+// @ts-expect-error
+await job.sendInput('approval', { approve: true });
+client.follow({ scopes: [{ name: 'order', key: '1' }], notifications: ['job.ended'] }, {
+  onMessage(message) {
+    if (message.type === 'job.ended') show(message.data);
+    else message.data.orderId.trim();
+  },
+});
+function show(ended: JobEnded) { console.log(title, ended.record?.table); }
+`);
   await writeFile(join(folder, 'classic.ts'), `
 declare const Portaqor: typeof import('portaqor');
 declare const PortaqorBrowser: typeof import('portaqor/browser');
@@ -99,7 +127,7 @@ installNotificationClicks();
   for (const [module, moduleResolution] of [['ESNext', 'Bundler'], ['NodeNext', 'NodeNext']]) {
     const tsc = join(root, 'node_modules/typescript/bin/tsc');
     const flags = ['--noEmit', '--strict', '--target', 'ES2022', '--types', '', '--module', module, '--moduleResolution', moduleResolution];
-    node(tsc, [...flags, '--lib', 'ES2022,DOM', 'page.ts', 'classic.ts', 'case-editor.ts', 'case-board-app.ts']);
+    node(tsc, [...flags, '--lib', 'ES2022,DOM', 'page.ts', 'contract.ts', 'classic.ts', 'case-editor.ts', 'case-board-app.ts']);
     node(tsc, [...flags, '--lib', 'ES2022,WebWorker', 'worker.ts']);
   }
   // Server-rendered apps import before there is a page. Only constructing a client should start work.

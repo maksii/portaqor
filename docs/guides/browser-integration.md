@@ -101,6 +101,9 @@ npm install portaqor@1.1.2 &&
 cp "$repo/samples/browser/case-editor.ts" src/
 ```
 
+To let the type check find a renamed property or a wrong name, [give the client the types of your
+host](../../src/client/README.md#check-names-and-data-with-typescript).
+
 Create one client in the app. Each component owns its view. The following example uses your rendering
 functions to display a snapshot, report an edit and clear the component after a failure.
 

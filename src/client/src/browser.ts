@@ -1,4 +1,4 @@
-import type { Client, Message, MountOptions, Subscription, Topics } from './index.ts';
+import type { Client, Message, MessageOf, MountOptions, Subscription, Topics } from './index.ts';
 export { installNotificationClicks } from './clicks.ts';
 
 export interface BrowserCapabilities {
@@ -57,20 +57,20 @@ export interface BrowserNotice {
   dir?: NotificationDirection;
 }
 
-export interface BrowserNotificationOptions extends Pick<MountOptions<unknown>, 'signal' | 'onEnd' | 'onError' | 'onRefused'> {
-  describe(message: Message): BrowserNotice;
+export interface BrowserNotificationOptions<TContract = unknown> extends Pick<MountOptions<unknown>, 'signal' | 'onEnd' | 'onError' | 'onRefused'> {
+  describe(message: MessageOf<TContract>): BrowserNotice;
   /** Try an app-specific API first. Return true when handled, false to continue, or reject to fail the delivery. */
-  present?(message: Message, notice: BrowserNotice, signal: AbortSignal): boolean | Promise<boolean>;
+  present?(message: MessageOf<TContract>, notice: BrowserNotice, signal: AbortSignal): boolean | Promise<boolean>;
   /** Present in the page when native display is disabled, unavailable or fails. Return any asynchronous work. */
-  fallback(message: Message, notice: BrowserNotice): void;
+  fallback(message: MessageOf<TContract>, notice: BrowserNotice): void;
   /** Use existing permission by default. Supply a function to check an app preference on every message. */
   native?: boolean | (() => boolean);
   /** Only while this view is open. For worker notifications installNotificationClicks must run in that worker. */
-  onClick?: (message: Message) => void;
+  onClick?: (message: MessageOf<TContract>) => void;
   /** Opt in one owner per app. Show a dot after presentation and clear on click or close. */
   badge?: boolean;
   /** Stable, non-sensitive event ID for ordinary messages. Also used in the OS notification tag. */
-  messageKey?: (message: Message) => string | undefined;
+  messageKey?: (message: MessageOf<TContract>) => string | undefined;
 }
 
 export interface BrowserNotifications extends Subscription {
@@ -95,10 +95,13 @@ async function dismiss(registration: ServiceWorkerRegistration, ids: Set<string>
 }
 
 /** Bind signed-in notifications to the page's shared stream. No worker registration, push or permission prompt. */
+export function followNotifications<TContract = unknown>(
+  client: Client<TContract>,
+  topics: Pick<Topics<TContract>, 'notifications' | 'scopes'>,
+  options: BrowserNotificationOptions<TContract>,
+): BrowserNotifications;
 export function followNotifications(
-  client: Client,
-  topics: Pick<Topics, 'notifications' | 'scopes'>,
-  options: BrowserNotificationOptions,
+  client: Client, topics: Pick<Topics, 'notifications' | 'scopes'>, options: BrowserNotificationOptions,
 ): BrowserNotifications {
   if (!topics.notifications?.length || typeof options.describe !== 'function' || typeof options.fallback !== 'function') {
     throw new TypeError('Supply notification types, describe and fallback.');

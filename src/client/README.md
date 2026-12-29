@@ -218,6 +218,48 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
   Live subscriptions and automatic job reads wait for the full delay.
 - To continue the same work after a reload, pass `key: newKey()` and keep it.
 
+## Check names and data with TypeScript
+
+Give `createClient` the types of your host. A renamed property, a wrong name or a missing input then fails the type check of the page, before anybody opens it.
+
+```ts
+import { createClient } from 'portaqor';
+
+interface Contract {
+  operations: {
+    'order.read': { input: { orderId: string }; result: { title: string } };
+    'order.print': { input: { orderId: string }; result: Blob };
+  };
+  jobs: {
+    'order.export': {
+      input: { orderId: string };
+      result: { rows: number };
+      progress: { step: string };
+      inputs: { approval: { approved: boolean } };
+    };
+  };
+  scopes: 'order' | 'region';
+  messages: { 'order.changed': { orderId: string } };
+  states: { editing: { name: string } };
+}
+
+const client = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
+
+const order = await client.run('order.read', { orderId });   // { title: string } | undefined
+const job = await client.startJob('order.export', { orderId }, { remember: 'export' });
+await job.sendInput('approval', { approved: true });
+const same = await client.resumeJob<'order.export'>('export');
+```
+
+- `run`, `queue`, `download`, `startJob`, `sendInput`, `follow` and `mount` check their names and data. `download` accepts only operations whose result is
+  a `Blob`.
+- A saved job or an ID says nothing about its type, so name it: `resumeJob<'order.export'>(name)` and `job<'order.export'>(id)`.
+- In `onMessage`, compare `message.type` first. TypeScript then knows `message.data`. The message `job.ended` of
+  [`NotifyStarter`](../../docs/guides/jobs.md#clean-up-after-the-end) is always known, and its data has the type `JobEnded`.
+- A section that you leave out stays unchecked. Without a contract every name is accepted, and `run<Result>(name, input)` still gives the result a type.
+- The types are gone after the build. The server checks every input again.
+- A function that takes such a client declares it as `Client<Contract>`.
+
 ## Jobs
 
 The job continues on the server when the page closes. This example assumes your backend lets
