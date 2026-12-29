@@ -1,0 +1,134 @@
+import { codeOf, invalid, PortaqorError, report } from './errors.ts';
+import { pause } from './pace.ts';
+import { newKey } from './transport.ts';
+import type { ClientOptions, QueuedWrite, TabStore } from './types.ts';
+
+/** The name in the storage of the tab. */
+export const queueName = 'portaqor.queue';
+
+/** One write that waits. Its key stays the same after a reload, so the server does the work once however often it is sent. */
+interface Entry extends QueuedWrite {
+  key: string;
+  /** Wall clock, because the next page has a steady clock of its own. */
+  at: number;
+  /** Milliseconds. */
+  lasts: number;
+  /** An attempt may have reached the server, so a later refusal does not mean that nothing was done. */
+  sent?: true;
+}
+
+/** What the queue needs from the client. */
+export interface QueueHost {
+  /** Sends one write with this key. */
+  send(write: QueuedWrite, key: string): Promise<unknown>;
+  /** Waits. Rejects when the session or the client ends. */
+  rest(milliseconds: number, signal: AbortSignal): Promise<void>;
+  /** Nobody has looked at the page yet, or the browser has suspended it. */
+  hidden(): boolean;
+}
+
+/** These say nothing about the write itself. After every other error, the same write would fail again. */
+const passing = ['network', 'unavailable', 'limited', 'in_progress', 'idle', 'configuration'];
+
+/**
+ * Writes that outlive their page. They are kept in the tab for the signed-in user and sent one after the other, by this page or by the next one.
+ * Another user's client removes them unread, and a sign-out removes them too.
+ */
+export class Queue {
+  readonly #host: QueueHost;
+  readonly #store: TabStore<Entry[]>;
+  readonly #onResult: ClientOptions['onQueueResult'];
+  #running = false;
+  /** Something has changed since the running delivery has looked. */
+  #again = false;
+  #wait = new AbortController();
+
+  constructor(host: QueueHost, store: TabStore<Entry[]>, onResult: ClientOptions['onQueueResult']) {
+    this.#host = host;
+    this.#store = store;
+    this.#onResult = onResult;
+  }
+
+  /** Resolves when the write is kept. Keeps it at once when the user is known already, so a page can leave after the call. */
+  async add(name: string, input: unknown, expiresIn: number): Promise<void> {
+    // The server keeps the keys for a day by default. A later attempt could do the work again.
+    if (!(expiresIn > 0 && expiresIn <= 86_400)) throw invalid('Invalid expiresIn.');
+    const entry: Entry = { name, input, key: newKey(), at: Date.now(), lasts: expiresIn * 1000 };
+    const keep = () => this.#store.update((entries = []) => [...entries, entry]);
+    if (!keep()) {
+      await this.#store.get();
+      if (!keep()) throw new PortaqorError('sign_in', 'Session ended.', { status: 401 });
+    }
+    this.wake(true);
+  }
+
+  /** Sends what waits now, without the rest of a delay. A page that nobody has looked at starts nothing by itself. */
+  wake(asked = false): void {
+    this.#again = true;
+    this.#wait.abort();
+    if (this.#running || (!asked && this.#host.hidden())) return;
+    this.#running = true;
+    void this.#deliver().catch(error => {
+      // The end of the session or of the client. The writes of a user who comes back wait for the next page.
+      if (!codeOf(error)) report(error);
+    }).finally(() => {
+      this.#running = false;
+      if (this.#again) this.wake(true);
+    });
+  }
+
+  async #deliver(): Promise<void> {
+    for (let failures = 0; ; ) {
+      this.#wait = new AbortController();
+      this.#again = false;
+      try {
+        const [entry] = await this.#store.get() ?? [];
+        if (!entry) return;
+        const age = Date.now() - entry.at;
+        // A clock that was set back must not make a write live longer.
+        if (Math.abs(age) >= entry.lasts) {
+          this.#settle(entry, new PortaqorError('expired', 'Not delivered in time.', { outcome: entry.sent ? 'unknown' : 'not_done' }));
+          continue;
+        }
+        let refused: PortaqorError | undefined;
+        this.#mark(entry, true);
+        try {
+          await this.#host.send({ name: entry.name, input: entry.input }, entry.key);
+        } catch (error) {
+          const code = codeOf(error);
+          const { message, ...details } = error as PortaqorError;
+          if (!entry.sent && details.outcome === 'not_done') this.#mark(entry, undefined);
+          // The session has ended, and the storage was cleared if the user has left.
+          if (code === undefined || code === 'closed' || code === 'sign_in' || code === 'other_user' || passing.includes(code)) throw error;
+          refused = entry.sent ? new PortaqorError(code, message, { ...details, outcome: 'unknown' }) : error as PortaqorError;
+        }
+        failures = 0;
+        this.#settle(entry, refused);
+      } catch (error) {
+        if (!passing.includes(codeOf(error) ?? '')) throw error;
+        const told = ((error as PortaqorError).retryAfter ?? 0) * 1000;
+        const { signal } = this.#wait;
+        await this.#host.rest(Math.max(told, pause(++failures)), signal).catch(reason => {
+          if (!signal.aborted) throw reason;
+        });
+      }
+    }
+  }
+
+  #mark({ key }: Entry, sent: true | undefined): void {
+    this.#store.update(entries => entries?.map(entry => entry.key === key ? { ...entry, sent } as Entry : entry));
+  }
+
+  #settle(entry: Entry, error?: PortaqorError): void {
+    // Sent twice at the same time by two clients of a page, it was still done once. Only one of them reports it.
+    let mine = false;
+    this.#store.update(entries => {
+      const others = entries?.filter(({ key }) => key !== entry.key);
+      mine = others?.length !== entries?.length;
+      return others?.length ? others : undefined;
+    });
+    if (!mine) return;
+    try { this.#onResult?.({ name: entry.name, input: entry.input }, error); }
+    catch (failure) { report(failure); }
+  }
+}

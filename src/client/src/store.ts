@@ -54,6 +54,21 @@ export class TabData {
     };
   }
 
+  /** Whether a value of this name is stored, for whomever. Asks nobody who is signed in. */
+  has(name: string, storage: () => TabStorage): boolean {
+    try {
+      return !!parse(storage().getItem(this.#key) ?? '').values?.some(([stored]) => stored === name);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Lets later values be stored without waiting. */
+  prepare(): void {
+    // Without a session there is nothing to prepare, and the call that needs one reports it.
+    if (!this.#confirmed) void this.#confirm().catch(() => undefined);
+  }
+
   /** After a sign-out. An old client may hear of it when the next user has stored something already. */
   clear(signedOut: boolean): void {
     this.#confirmed = false;

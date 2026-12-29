@@ -85,6 +85,8 @@
 - Send only the newest value of a draft with [`view.latest`](src/client/README.md#mount-a-page-or-component), one call at a time.
 - Show [how much of a file has left](src/client/README.md#show-the-progress-of-an-upload) with `onUploadProgress`, and warn before a page is left while
   `client.uploading` is true.
+- Keep a write that must not be lost when the user opens another page with [`client.queue`](src/client/README.md#queue-a-write). The next page of the same
+  user sends it again with the same key until it expires, so the work is done once.
 
 ### Fixed
 

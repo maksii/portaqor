@@ -6,6 +6,7 @@ import { mount } from './mount.ts';
 import { Notifications } from './notifications.ts';
 import { Pace } from './pace.ts';
 import { hasPage, PageWatch } from './page.ts';
+import { Queue, queueName } from './queue.ts';
 import { SavedJobs } from './saved.ts';
 import { TabData } from './store.ts';
 import { sessionKey, Tabs } from './tabs.ts';
@@ -19,6 +20,7 @@ import type {
   JobOptions,
   JobState,
   MountOptions,
+  QueueOptions,
   ResumeOptions,
   Scope,
   Subscription,
@@ -63,6 +65,7 @@ export class Client extends EventTarget {
   readonly #tabs: Tabs | undefined;
   /** One connection for the signed-in user (`''`) and one per active visitor job and key. */
   readonly #lives = new Map<string, Live>();
+  readonly #queue: Queue | undefined;
   #notifications: Notifications | undefined;
   #idle = false;
   #endingSession = false;
@@ -101,6 +104,8 @@ export class Client extends EventTarget {
           if (!this.#ended) {
             this.#saved.owner = user;
             this.#tabs?.announce(user);
+            // The token arrives after this call. Then a queued write can be kept at once, before the page is left.
+            if (this.#storage) queueMicrotask(() => this.#data!.prepare());
           }
         },
         lost: (error, notify) => this.#lose(error, false, notify),
@@ -117,14 +122,25 @@ export class Client extends EventTarget {
           this.dispatchEvent(new Event('active'));
         }
         this.#lives.forEach(live => live.wake());
+        this.#queue?.wake();
       },
       hidden: () => this.#lives.forEach(live => live.interrupt()),
       returned: stale => {
         // The user may have signed out in another tab meanwhile.
         this.#tokens?.check(stale ? 0 : times.tokenOnReturn);
         this.#lives.forEach(live => live.wake(stale));
+        this.#queue?.wake();
       },
     });
+    if (this.#data && this.#storage) {
+      this.#queue = new Queue({
+        send: ({ name, input }, key) => this.run(name, input, { key }),
+        rest: (milliseconds, signal) => this.#transport.rest(milliseconds, signal),
+        hidden: () => this.#page.hidden > 0,
+      }, this.#data.store(queueName, this.#storage), options.onQueueResult);
+      // The page can still add its listeners before anything is sent.
+      if (this.#data.has(queueName, this.#storage)) queueMicrotask(() => { if (!this.#ended) this.#queue!.wake(); });
+    }
   }
 
   /**
@@ -136,6 +152,22 @@ export class Client extends EventTarget {
   async run<TResult = unknown>(name: string, input?: unknown, options: WorkOptions = {}): Promise<TResult | undefined> {
     const result = await this.#work(`/operations/${checkName(name)}`, input, options, readResult);
     return result as TResult | undefined;
+  }
+
+  /**
+   * Runs an operation that must not be lost when the page is left. The write is kept in `jobStorage` for the signed-in user, sent now and,
+   * if this page does not get an answer, by the next page of the same user in this tab. The work is done once.
+   *
+   * The promise resolves when the write is kept, which is before it is done. `onQueueResult` tells the end. Do not queue a write whose
+   * failure the user has to correct on this page.
+   */
+  async queue(name: string, input?: unknown, { expiresIn = 600 }: QueueOptions = {}): Promise<void> {
+    if (this.#ended) throw this.#ended;
+    checkName(name);
+    // What the page changes later is not part of the write.
+    const copy = JSON.parse(encodeInput(input ?? {}));
+    if (!this.#queue) throw invalid('Queue without jobStorage or client ID.');
+    return this.#queue.add(name, copy, expiresIn);
   }
 
   /** True while a call with a file runs, also while it is repeated. Warn in `beforeunload` when the user would lose it. */
@@ -423,7 +455,7 @@ export class Client extends EventTarget {
   }
 }
 
-/** Creates the client of a page. Nothing is sent before the first call. */
+/** Creates the client of a page. Nothing is sent before the first call, unless a queued write of an earlier page waits in `jobStorage`. */
 export function createClient(options: ClientOptions): Client {
   return new Client(options);
 }

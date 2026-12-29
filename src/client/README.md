@@ -185,7 +185,8 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `clientId` | Client ID of the portal, in the same letter case as in the configuration. Leave it out for visitors |
 | `tokenProvider` | Optional [host function](#sign-in-from-a-host-app) that supplies a Power Pages token. Requires `clientId` |
 | `sessionScope` | Optional stable, nonempty name for [separate apps on one origin](#tabs-browsers-and-long-absences). Use a public name such as `case-editor` |
-| `jobStorage`, `onStorageError` | Optional tab storage for [named jobs](#resume-a-job) and [drafts](#keep-a-draft), and a callback if saving a job fails |
+| `jobStorage`, `onStorageError` | Optional tab storage for [named jobs](#resume-a-job), [drafts](#keep-a-draft) and [queued writes](#queue-a-write), and a callback if saving a job fails |
+| `onQueueResult` | Optional function that hears how each [queued write](#queue-a-write) ended |
 | `information` | [Declared fields](../../docs/contracts.md#context) sent with every call, as text values. At most 2 KB, not trusted by the server |
 
 | Method | Result |
@@ -193,6 +194,7 @@ and `version`. For that host, use the [editor above](#mount-a-page-or-component)
 | `run(name, input, { file, key, signal, timeout, onUploadProgress })` | Result of the operation |
 | `download(name, input, { signal, timeout })` | A `File` for `saveFile(file)` |
 | `startJob(type, input, { file, key, signal, timeout, onUploadProgress, remember })` | A [`Job`](#jobs) |
+| `queue(name, input, { expiresIn })` | [A write that outlives the page](#queue-a-write) |
 | `uploading` | True while a call [sends a file](#show-the-progress-of-an-upload) or waits for its answer |
 | `job(id, key)` | A job that was started before. Sends nothing |
 | `resumeJob(name, { wait, signal, onPending })`, `forgetJob(name, job)` | [Recover a named job](#resume-a-job) or forget its handle |
@@ -355,6 +357,35 @@ Reuse slot names. A slow earlier start cannot replace a newer start in the same 
 The client drops an unreadable slot on a definitive access refusal. A job can wait for input for days,
 so elapsed time alone does not remove its handle.
 
+## Queue a write
+
+A browser cancels a running call when the user opens another page. `queue` keeps the write in the tab until it has an answer. If this page
+does not get one, the next page of the same user in this tab sends it again with the same key, so the work is done once.
+
+```js
+const client = createClient({
+  url: 'https://api.example.com', site: 'customers', clientId: 'portaqor',
+  jobStorage: () => sessionStorage,
+  onQueueResult(write, error) {
+    if (error) explain(`${write.name} was not done (${error.code}).`);
+  },
+});
+
+await client.queue('order.note', { orderId, text }, { expiresIn: 600 });
+location.href = '/orders';
+```
+
+- The promise resolves when the write is kept, which is before it is done. After the first call of a page the client knows the user, and then `queue` keeps
+  the write at once, even without `await`. Before that it has to ask the portal first, so wait for the promise before you leave.
+- Every page that should deliver such writes creates its client with the same `jobStorage`, `clientId` and `sessionScope`.
+- Writes go out in order, one at a time. After `network`, `unavailable`, `limited` and `in_progress` the write stays and is repeated, with
+  growing delays, until `expiresIn` seconds have passed: 600 by default, at most one day, because the server keeps the keys for a day by default.
+- Any other error, such as `denied` or `invalid`, drops the write. `onQueueResult` gets it with the error, and `error.outcome` tells whether an
+  earlier attempt may have done the work.
+- The storage holds the name, the input and a random key, but no token. Another user's client removes the writes unread, and a sign-out removes them too.
+  Do not queue input that must not stay in the tab.
+- Use `run` when the user has to correct a refused input on this page. For a lasting task start a [job](#jobs).
+
 ## Keep a draft
 
 `tabStore` keeps a value in the tab, so an unsaved form survives a reload. Only the user who stored it gets it back.
@@ -376,7 +407,9 @@ async function save() {
 - Leave the second argument out if the client has `jobStorage`.
 - At sign-out, and when the client meets a different user, all values are removed. The storage holds a hash in place of the user's ID
   and no token. The values themselves are readable for every script on the page, so keep secrets out.
-- Each method first confirms the session. It rejects with `sign_in` when nobody is signed in and with `unavailable` when the
+- `update(value => next)` changes the value at once, without a promise, for example in `pagehide`. Return `undefined` to remove it. It does nothing and
+  returns `false` until another method has confirmed the session.
+- Each other method first confirms the session. It rejects with `sign_in` when nobody is signed in and with `unavailable` when the
   browser blocks the storage or it is full.
 
 ## Live updates
@@ -759,6 +792,7 @@ texts with `textContent`. Replace `case.close` and its input below with a write 
 | `other_user` | Somebody else has signed in. Reload the page |
 | `idle` | No input for 30 minutes, so no new token is requested. Any input ends this, also in a frame of the same origin. Input in a frame of another origin is not visible to the page |
 | `closed` | `close()` was called |
+| `expired` | A [queued write](#queue-a-write) could not be delivered in time |
 | `already_done` | From `download` and `startJob`: an earlier attempt did the work, but its result is not kept |
 
 ## Sign-out

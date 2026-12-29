@@ -27,6 +27,8 @@ export interface ClientOptions {
   information?: Readonly<Record<string, string>> | undefined;
   /** Opt in to resuming named jobs in this tab after reload. By default handles stay in memory. */
   jobStorage?: (() => TabStorage) | undefined;
+  /** A write of {@link Client.queue} has ended, on this page or for an earlier one. Without an error it was done. */
+  onQueueResult?: (write: QueuedWrite, error?: PortaqorError) => void;
   /** The tab could not store jobs, or saved data was corrupt. The job still runs. */
   onStorageError?: (error: PortaqorError) => void;
 }
@@ -47,6 +49,19 @@ export interface TabStore<T = unknown> {
    * returns false unless an earlier call has confirmed who is signed in.
    */
   update(change: (value: T | undefined) => T | undefined): boolean;
+}
+
+/** A write that {@link Client.queue} has kept. */
+export interface QueuedWrite {
+  /** Registered name of the operation. */
+  name: string;
+  input: unknown;
+}
+
+/** Options of {@link Client.queue}. */
+export interface QueueOptions {
+  /** Seconds after which the write is dropped when it could not be delivered. 600 by default, at most 86400. */
+  expiresIn?: number | undefined;
 }
 
 /** Request to the host's token provider. Return null if signed out and throw on a temporary failure. */

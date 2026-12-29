@@ -128,3 +128,22 @@ test('a store needs a name, storage and a signed-in client', () => {
   assert.throws(() => connect({ clientId: undefined, jobStorage: storage }).tabStore('comment'), { code: 'invalid' });
   assert.throws(() => connect({ jobStorage: storage }).tabStore(undefined as never), { code: 'invalid' });
 });
+
+test('a value can be changed without waiting once the user is known, and never for the next user', async () => {
+  const { data, storage } = tab();
+  const client = connect();
+  const count = client.tabStore<number>('count', storage);
+  assert.equal(count.update(() => 1), false);
+  assert.equal(data.size, 0);
+  assert.equal(await count.get(), undefined);
+  assert.equal(count.update((value = 0) => value + 1), true);
+  assert.equal(count.update((value = 0) => value + 1), true);
+  assert.equal(await count.get(), 2);
+  assert.equal(count.update(() => undefined), true);
+  assert.equal(data.size, 0);
+  count.update(() => 5);
+  client.endSession();
+  assert.equal(data.size, 0);
+  assert.equal(count.update(() => 6), false);
+  assert.equal(data.size, 0);
+});
