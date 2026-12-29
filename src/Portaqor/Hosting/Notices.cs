@@ -10,8 +10,8 @@ namespace Portaqor.Hosting;
 internal sealed partial class Notices(ILogger<Notices> logger)
 {
     private readonly Lock _lock = new();
-    private readonly SortedDictionary<string, IReadOnlyList<string>> _texts = new(StringComparer.Ordinal);
-    private readonly SortedDictionary<string, IReadOnlyList<string>> _unused = new(StringComparer.Ordinal);
+    private readonly SortedDictionary<string, IReadOnlyList<string>> _texts = [with(StringComparer.Ordinal)];
+    private readonly SortedDictionary<string, IReadOnlyList<string>> _unused = [with(StringComparer.Ordinal)];
 
     /// <summary>Everything that still holds, by source.</summary>
     public IReadOnlyList<(string Source, string Text)> Current

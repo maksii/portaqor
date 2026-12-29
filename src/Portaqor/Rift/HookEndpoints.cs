@@ -63,12 +63,12 @@ internal sealed partial class HookEndpoints : IEndpointModule
         var site = caller?.Sites[0];
         using var scope = Scope(
             _logger, reference, site?.Environment.Name ?? "-", site?.Name ?? "-", caller?.Name ?? "unknown",
-            http.Request.RouteValues["event"] is string @event && caller?.Events.ContainsKey(@event) is true ? @event : "unknown",
+            KnownEvent(http.Request, caller),
             caller is null ? "unknown" : OriginatorText.Of(new Originator(OriginatorKind.System, Name: caller.Name)));
         var reading = new Reading();
         try
         {
-            var first = await ReceiveAsync(http.Request, caller, reference, reading, stop.Token);
+            var first = await AuthenticateAsync(http.Request, caller, reference, reading, stop.Token);
             http.Response.StatusCode = StatusCodes.Status202Accepted;
             await http.Response.WriteAsJsonAsync(new Accepted(first), PortaqorJson.Plain, http.RequestAborted);
         }
@@ -105,6 +105,9 @@ internal sealed partial class HookEndpoints : IEndpointModule
         }
     }
 
+    private static string KnownEvent(HttpRequest request, CallerDefinition? caller) =>
+        request.RouteValues["event"] is string name && caller?.Events.ContainsKey(name) is true ? name : "unknown";
+
     private static PortaqorException Meaning(Exception exception) => exception switch
     {
         PortaqorException known => known,
@@ -114,23 +117,16 @@ internal sealed partial class HookEndpoints : IEndpointModule
         _ => new PortaqorException(ErrorCode.Failed, "The event could not be stored.", exception),
     };
 
-    private async Task<string> ReceiveAsync(HttpRequest request, CallerDefinition? caller, string reference, Reading reading, CancellationToken cancellationToken)
+    private async Task<string> AuthenticateAsync(HttpRequest request, CallerDefinition? caller, string reference, Reading reading, CancellationToken cancellationToken)
     {
-        // A key in an address ends up in the logs of every proxy, so no address with a query works.
-        if (request.QueryString.HasValue) throw new HookRefusedException(RefusalReason.QueryString, new PortaqorException(ErrorCode.Invalid, "The address has a query string."));
-        if (!_startup.IsReady || (caller is not null && !_startup.IsChecked(caller.Sites[0].Environment)))
-            throw new PortaqorException(ErrorCode.Unavailable, "The service or the environment of the caller is not ready.");
-        if (request.Headers.ContentEncoding.Count > 0) throw new HookRefusedException(RefusalReason.ContentType, new PortaqorException(ErrorCode.WrongType, "The body has a Content-Encoding."));
-        var most = (caller?.Settings.BodyKb ?? UnknownBodyKb) * 1024;
-        if (request.ContentLength > most) throw HookBodies.TooLarge(most);
-
+        var most = BodyLimit(request, caller);
         var checkBody = await _verifier.CheckHeadersAsync(caller, request.Headers, cancellationToken);
         // A key or a token is checked by now. A signature is about the body, so until that is read the sender is anybody.
         (string, string)? stranger = caller?.SignIn.Kind is CallerSignInKind.ApiKey or CallerSignInKind.OAuth
             ? null
             : (caller!.Name, PublicCalls.Network(request.HttpContext.Connection.RemoteIpAddress));
         reading.IsOfAnybody = stranger is not null;
-        return await _bodies.UseAsync(request, most, stranger, async body =>
+        return await _bodies.UseAsync(request, most, stranger, body =>
         {
             reading.IsOfAnybody = false;
             var proof = checkBody(body);
@@ -140,24 +136,47 @@ internal sealed partial class HookEndpoints : IEndpointModule
             reading.Disclosure = definition.FailureDisclosure;
             _paces[caller.Name].Count();
             if (definition.BodyLimit is { } limit && body.Length > limit) throw HookBodies.TooLarge(limit);
-            var received = definition.IsDataverse ? await ReadDataverseAsync(caller, definition, body, request.HttpContext.RequestServices, cancellationToken) : ReadEvent(definition, request, body, proof);
-            if (received is null)
-            {
-                if (caller.Settings.LogReceipts) LogOwnChange(_logger, caller.Name, definition.Name, reference);
-                return reference;
-            }
-
-            var (first, isNew, takenBy) = await _store.StoreAsync(caller, received, reference, cancellationToken);
-            if (caller.Settings.LogReceipts) LogReceived(_logger, caller.Name, definition.Name, first, isNew);
-            if (takenBy is not null) LogOtherEvent(_logger, caller.Name, definition.Name, takenBy, first);
-            return first;
+            return AcceptAsync(caller, definition, request, body, proof, reference, cancellationToken);
         }, cancellationToken);
+    }
+
+    private int BodyLimit(HttpRequest request, CallerDefinition? caller)
+    {
+        // A key in an address ends up in the logs of every proxy, so no address with a query works.
+        if (request.QueryString.HasValue) throw new HookRefusedException(RefusalReason.QueryString, new PortaqorException(ErrorCode.Invalid, "The address has a query string."));
+        if (!_startup.IsReady || (caller is not null && !_startup.IsChecked(caller.Sites[0].Environment)))
+            throw new PortaqorException(ErrorCode.Unavailable, "The service or the environment of the caller is not ready.");
+        if (request.Headers.ContentEncoding.Count > 0) throw new HookRefusedException(RefusalReason.ContentType, new PortaqorException(ErrorCode.WrongType, "The body has a Content-Encoding."));
+        var most = (caller?.Settings.BodyKb ?? UnknownBodyKb) * 1024;
+        if (request.ContentLength > most) throw HookBodies.TooLarge(most);
+        return most;
+    }
+
+    private async Task<string> AcceptAsync(CallerDefinition caller, EventDefinition definition, HttpRequest request, ReadOnlyMemory<byte> body,
+        CallerProof proof, string reference, CancellationToken cancellationToken)
+    {
+        var received = definition.IsDataverse ? await ReadDataverseAsync(caller, definition, body, request.HttpContext.RequestServices, cancellationToken) : ReadEvent(definition, request, body, proof);
+        if (received is null)
+        {
+            if (caller.Settings.LogReceipts) LogOwnChange(_logger, caller.Name, definition.Name, reference);
+            return reference;
+        }
+
+        var (first, isNew, takenBy) = await _store.StoreAsync(caller, received, reference, cancellationToken);
+        if (caller.Settings.LogReceipts) LogReceived(_logger, caller.Name, definition.Name, first, isNew);
+        if (takenBy is not null) LogOtherEvent(_logger, caller.Name, definition.Name, takenBy, first);
+        return first;
     }
 
     private static IncomingEvent ReadEvent(EventDefinition definition, HttpRequest request, ReadOnlyMemory<byte> body, CallerProof proof)
     {
         var input = definition.Input.ReadLenient(body, request.HttpContext.RequestServices);
-        var id = definition.IdHeader is { } header ? CallerVerifier.Single(request.Headers, header) : definition.IdField is { } field ? field(input) : proof.MessageId;
+        var id = definition switch
+        {
+            { IdHeader: { } header } => CallerVerifier.Single(request.Headers, header),
+            { IdField: { } field } => field(input),
+            _ => proof.MessageId,
+        };
         if (id is null || id.Length is 0 or > LongestId || id.Any(char.IsControl)) throw new PortaqorException(ErrorCode.Invalid, "The event has no ID with 1 to 200 characters.");
         byte[]? content = null;
         string? message = null;

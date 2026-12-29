@@ -15,13 +15,14 @@ namespace Portaqor.Definitions;
 internal sealed partial class TypeScriptTypes
 {
     /// <summary>What the file itself uses, and what TypeScript does not take as the name of a type.</summary>
-    private static readonly HashSet<string> Taken = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> Taken =
+    [
+        with(StringComparer.Ordinal),
         "Contract", "Blob", "any", "bigint", "boolean", "never", "null", "number", "object", "string", "symbol", "undefined", "unknown", "void",
         "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends",
         "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "package", "private",
         "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "while", "with", "yield",
-    };
+    ];
 
     private static readonly HashSet<Type> Texts =
     [
@@ -176,21 +177,26 @@ internal sealed partial class TypeScriptTypes
                 continue;
             }
 
-            var isLeftOut = !isInput && property.ShouldSerialize is not null && ignored is not JsonIgnoreCondition.Never;
-            var isNeverNull = isInput
-                ? Attribute<RequiredAttribute>(property.AttributeProvider) is not null || Attribute<RequiredAttribute>(property.AssociatedParameter?.AttributeProvider) is not null
-                : ignored is JsonIgnoreCondition.WhenWritingNull or JsonIgnoreCondition.WhenWritingDefault;
-            var open = TypeParameterUse.Of(property.AttributeProvider as MemberInfo);
-            var canBeNull = !property.PropertyType.IsValueType && (open?.CanBeNull ?? (isInput ? property.AssociatedParameter?.IsNullable ?? property.IsSetNullable : property.IsGetNullable));
-            var type = isNeverNull ? Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType : property.PropertyType;
-            var text = HasOwnForm(property) ? "unknown" : Text(type, isInput, new Member(
-                NullabilityOf(property.AttributeProvider), property.NumberHandling ?? info.NumberHandling ?? info.Options.NumberHandling, open));
-            var mark = (isInput ? !property.IsRequired : isLeftOut) ? "?" : "";
-            members.Add($"{Key(property.Name)}{mark}: {(canBeNull && !isNeverNull ? OrNull(text) : text)};");
+            members.Add(Property(info, property, isInput, ignored));
         }
 
         var indent = separator == "\n" ? "  " : "";
         return members.Count == 0 ? "{}" : $"{{{separator}{string.Join(separator, members.Select(member => indent + member))}{separator}}}";
+    }
+
+    private string Property(JsonTypeInfo info, JsonPropertyInfo property, bool isInput, JsonIgnoreCondition? ignored)
+    {
+        var optional = isInput ? !property.IsRequired : property.ShouldSerialize is not null && ignored is not JsonIgnoreCondition.Never;
+        var isNeverNull = isInput
+            ? Attribute<RequiredAttribute>(property.AttributeProvider) is not null || Attribute<RequiredAttribute>(property.AssociatedParameter?.AttributeProvider) is not null
+            : ignored is JsonIgnoreCondition.WhenWritingNull or JsonIgnoreCondition.WhenWritingDefault;
+        var open = TypeParameterUse.Of(property.AttributeProvider as MemberInfo);
+        var canBeNull = !property.PropertyType.IsValueType && (open?.CanBeNull ?? (isInput ? property.AssociatedParameter?.IsNullable ?? property.IsSetNullable : property.IsGetNullable));
+        var type = isNeverNull ? Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType : property.PropertyType;
+        var text = HasOwnForm(property) ? "unknown" : Text(type, isInput, new Member(
+            NullabilityOf(property.AttributeProvider), property.NumberHandling ?? info.NumberHandling ?? info.Options.NumberHandling, open));
+        var mark = optional ? "?" : "";
+        return $"{Key(property.Name)}{mark}: {(canBeNull && !isNeverNull ? OrNull(text) : text)};";
     }
 
     /// <summary>A property without a setter is skipped when the service reads it.</summary>
@@ -227,17 +233,7 @@ internal sealed partial class TypeScriptTypes
     /// </summary>
     private Dictionary<Shape, string> Names()
     {
-        var bodies = _shapes.ToDictionary(shape => shape, shape => Body(shape).Text);
-        var different = _shapes.Where(shape => shape.IsInput && bodies.TryGetValue(shape with { IsInput = false }, out var output) && output != bodies[shape])
-            .Select(shape => shape.Type).ToHashSet();
-        // Whoever holds such a type is different too. Until now the types have their .NET names in the bodies.
-        for (var before = -1; before != different.Count;)
-        {
-            before = different.Count;
-            foreach (var shape in _shapes.Where(shape => shape.IsInput && bodies.ContainsKey(shape with { IsInput = false })))
-                if (different.Any(type => bodies[shape].Contains(Unnamed(type), StringComparison.Ordinal))) different.Add(shape.Type);
-        }
-
+        var different = DifferentInputs();
         var entries = _shapes.GroupBy(shape => (shape.Type, Suffix: shape.IsInput && different.Contains(shape.Type) ? "Input" : ""))
             .OrderBy(same => same.Key.Type.AssemblyQualifiedName, StringComparer.Ordinal).ThenBy(same => same.Key.Suffix, StringComparer.Ordinal)
             .Select(same => new Entity([.. same], [.. Segments(same.Key.Type)], same.Key.Suffix)).ToList();
@@ -247,12 +243,29 @@ internal sealed partial class TypeScriptTypes
             if (clashes.Count == 0) break;
             foreach (var (place, entry) in clashes)
             {
-                if (entry.Used < entry.Segments.Count) entry.Used++;
-                else entry.Number += place + 1;
+                if (entry.Used < entry.Parts.Count) entry.Used++;
+                else entry.Disambiguator += place + 1;
             }
         }
 
         return entries.SelectMany(entry => entry.Shapes.Select(shape => (shape, entry.Name))).ToDictionary(pair => pair.shape, pair => pair.Name);
+    }
+
+    private HashSet<Type> DifferentInputs()
+    {
+        var bodies = _shapes.ToDictionary(shape => shape, shape => Body(shape).Text);
+        var different = _shapes.Where(shape => shape.IsInput && bodies.TryGetValue(shape with { IsInput = false }, out var output) && output != bodies[shape])
+            .Select(shape => shape.Type).ToHashSet();
+        // Whoever holds such a type is different too. Until now the types have their .NET names in the bodies.
+        for (var before = -1; before != different.Count;)
+        {
+            before = different.Count;
+            foreach (var shape in _shapes.Where(shape => shape.IsInput && bodies.ContainsKey(shape with { IsInput = false })
+                && different.Any(type => bodies[shape].Contains(Unnamed(type), StringComparison.Ordinal))))
+                different.Add(shape.Type);
+        }
+
+        return different;
     }
 
     /// <summary>The namespace, the types around it and its own name.</summary>
@@ -286,13 +299,13 @@ internal sealed partial class TypeScriptTypes
     {
         public IReadOnlyList<Shape> Shapes { get; } = shapes;
 
-        public IReadOnlyList<string> Segments { get; } = segments;
+        public IReadOnlyList<string> Parts { get; } = segments;
 
-        /// <summary>Segments in the name, from the end.</summary>
+        /// <summary>Parts in the name, from the end.</summary>
         public int Used { get; set; } = 1;
 
-        public int Number { get; set; }
+        public int Disambiguator { get; set; }
 
-        public string Name => $"{string.Concat(Segments.Skip(Segments.Count - Used))}{suffix}{(Number == 0 ? "" : $"{Number}")}";
+        public string Name => $"{string.Concat(Parts.Skip(Parts.Count - Used))}{suffix}{(Disambiguator == 0 ? "" : $"{Disambiguator}")}";
     }
 }

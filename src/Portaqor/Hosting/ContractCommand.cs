@@ -62,17 +62,9 @@ internal sealed class ContractCommand(PortaqorModel model, PortaqorBuilder regis
         var states = Sorted(registrations.States).Where(state => state.Scope is not null && state.Options.AnnounceChanges && (site is null || state.Scope.IsOn(site))).ToList();
         var conversations = visibleScopes.Where(scope => scope.Conversation is not null)
             .Select(scope => (scope.Name, scope.Conversation!.Message.Type)).ToList();
-        foreach (var call in operations.Concat<CallDefinition>(jobs))
-        {
-            if (call is not JobDefinition job || Startable(job)) types.Add(call.Input.Type, isInput: true);
-            types.Add(call.Result.Type, isInput: false);
-            if (call is JobDefinition { Progress: { } progress }) types.Add(progress.Type, isInput: false);
-        }
-
-        foreach (var input in jobs.SelectMany(job => job.Inputs.Values)) types.Add(input.Input.Type, isInput: true);
+        AddCalls(types, operations, jobs, site);
         foreach (var message in messages) types.Add(message.Content.Type, isInput: false);
-        foreach (var state in states)
-            if (state.Options.ExportValueType) types.Add(state.Content.Type, isInput: false);
+        foreach (var state in states.Where(state => state.Options.ExportValueType)) types.Add(state.Content.Type, isInput: false);
 
         foreach (var (_, type) in conversations)
         {
@@ -86,7 +78,7 @@ internal sealed class ContractCommand(PortaqorModel model, PortaqorBuilder regis
         text.Append("export interface Contract {\n");
         Section("operations", operations.Select(operation =>
             (operation.Name, $"{{ input: {types.Text(operation.Input.Type, true)}; result: {types.Text(operation.Result.Type, false)} }}")));
-        Section("jobs", jobs.Select(job => (job.Name, Job(job))));
+        Section("jobs", jobs.Select(job => (job.Name, Job(types, job, site))));
         var scopes = visibleScopes.Select(scope => TypeScriptTypes.Quote(scope.Name)).ToList();
         text.Append("  scopes: ").Append(scopes.Count == 0 ? "never" : string.Join(" | ", scopes)).Append(";\n");
         Section("conversations", conversations.Select(chat => (chat.Name, $"{{ input: {types.Text(chat.Type, true)}; data: {types.Text(chat.Type, false)} }}")));
@@ -96,23 +88,36 @@ internal sealed class ContractCommand(PortaqorModel model, PortaqorBuilder regis
         if (declarations.Length > 0) text.Append('\n').Append(declarations.TrimEnd('\n')).Append('\n');
         return text.ToString();
 
-        // A page can follow a job that it cannot start, so the job is there, but nothing fits its input.
-        bool Startable(JobDefinition job) => job.StartableByPages && (site is null || job.Sites.Contains(site));
-
-        string Job(JobDefinition job)
-        {
-            var inputs = job.Inputs.Values.OrderBy(input => input.Name, StringComparer.Ordinal).Select(input => $"{TypeScriptTypes.Quote(input.Name)}: {types.Text(input.Input.Type, true)}").ToList();
-            var progress = job.Progress is null ? "unknown" : types.Text(job.Progress.Type, false);
-            return $"{{ input: {(Startable(job) ? types.Text(job.Input.Type, true) : "never")}; result: {types.Text(job.Result.Type, false)}; progress: {progress}; "
-                + $"inputs: {(inputs.Count == 0 ? "{}" : $"{{ {string.Join("; ", inputs)} }}")} }}";
-        }
-
         void Section(string name, IEnumerable<(string Name, string Type)> entries)
         {
             var lines = entries.Select(entry => $"    {TypeScriptTypes.Quote(entry.Name)}: {entry.Type};\n").ToList();
             text.Append(lines.Count == 0 ? $"  {name}: {{}};\n" : $"  {name}: {{\n{string.Concat(lines)}  }};\n");
         }
+    }
 
-        static List<T> Sorted<T>(IReadOnlyDictionary<string, T> all) => [.. all.OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Value)];
+    private static IEnumerable<T> Sorted<T>(IReadOnlyDictionary<string, T> all) =>
+        all.OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Value);
+
+    // A page can follow a job that it cannot start, so the job is there, but nothing fits its input.
+    private static bool Startable(JobDefinition job, SiteRuntime? site) => job.StartableByPages && (site is null || job.Sites.Contains(site));
+
+    private static void AddCalls(TypeScriptTypes types, List<OperationDefinition> operations, List<JobDefinition> jobs, SiteRuntime? site)
+    {
+        foreach (var call in operations.Concat<CallDefinition>(jobs))
+        {
+            if (call is not JobDefinition job || Startable(job, site)) types.Add(call.Input.Type, isInput: true);
+            types.Add(call.Result.Type, isInput: false);
+            if (call is JobDefinition { Progress: { } progress }) types.Add(progress.Type, isInput: false);
+        }
+
+        foreach (var input in jobs.SelectMany(job => job.Inputs.Values)) types.Add(input.Input.Type, isInput: true);
+    }
+
+    private static string Job(TypeScriptTypes types, JobDefinition job, SiteRuntime? site)
+    {
+        var inputs = job.Inputs.Values.OrderBy(input => input.Name, StringComparer.Ordinal).Select(input => $"{TypeScriptTypes.Quote(input.Name)}: {types.Text(input.Input.Type, true)}").ToList();
+        var progress = job.Progress is null ? "unknown" : types.Text(job.Progress.Type, false);
+        return $"{{ input: {(Startable(job, site) ? types.Text(job.Input.Type, true) : "never")}; result: {types.Text(job.Result.Type, false)}; progress: {progress}; "
+            + $"inputs: {(inputs.Count == 0 ? "{}" : $"{{ {string.Join("; ", inputs)} }}")} }}";
     }
 }
