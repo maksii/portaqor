@@ -273,6 +273,7 @@ interface Contract {
     };
   };
   scopes: 'order' | 'region';
+  conversations: { order: { input: { text: string; pinned?: boolean }; data: { text: string; pinned: boolean } } };
   messages: { 'order.changed': { orderId: string } };
   states: { editing: { name: string } };
 }
@@ -287,6 +288,9 @@ const same = await client.resumeJob<'order.export'>('export');
 
 - `run`, `queue`, `download`, `startJob`, `sendInput`, `follow` and `mount` check their names and data. `download` accepts only operations whose result is
   a `Blob`.
+- For [conversations](../../docs/guides/presence.md#talk-on-a-record), mount a single named scope.
+  In this example `client.mount({ scopes: [{ name: 'order', key: orderId }] }, {}).conversation('all')` accepts
+  `send({ text: 'Ready' })`. Every received entry includes `data.pinned`. The `region` scope has no conversation.
 - A saved job or an ID says nothing about its type, so name it: `resumeJob<'order.export'>(name)` and `job<'order.export'>(id)`.
 - In `onMessage`, compare `message.type` first. TypeScript then knows `message.data`. The message `job.ended` of
   [`NotifyStarter`](../../docs/guides/jobs.md#clean-up-after-the-end) is always known, and its data has the type `JobEnded`.

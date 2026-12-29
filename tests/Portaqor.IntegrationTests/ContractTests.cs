@@ -36,6 +36,9 @@ public sealed class ContractTests(PostgresFixture postgres)
           },
         });
         export type Name = Contract['states']['editing']['name'];
+        const chat = client.mount({ scopes: [{ name: 'order', key: orderId }] }, {}).conversation('all');
+        await chat.send({ text: 'ready' });
+        export const pinned: boolean | undefined = chat.entries[0]?.data.pinned;
         """;
 
     /// <summary>What the pages of the sample do.</summary>
@@ -97,6 +100,7 @@ public sealed class ContractTests(PostgresFixture postgres)
     }
 
     [Theory]
+    [InlineData("await chat.send({ message: 'ready' });", "'message' does not exist")]
     [InlineData("await client.run('order.raed', { orderId });", "'\"order.raed\"' is not assignable")]
     [InlineData("await client.run('order.read', {});", "Property 'orderId' is missing")]
     [InlineData("await client.run('order.read');", "Expected 2-3 arguments")]
@@ -239,7 +243,7 @@ public sealed class ContractTests(PostgresFixture postgres)
         p.Operation<None, Page<Order>>("order.list").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
         p.Job<Export, Exported>("order.export").WithoutRecord("For a test.").Allow(Rule.SignedIn()).StartableByPages().Progress<Progress>().Input<Approval>("approval").Handle((_, _, _) => throw new NotSupportedException());
         p.Job<TInput, None>("order.clean").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
-        p.Scope("order").WithoutRecord("For a test.").Allow(Rule.SignedIn());
+        p.Scope("order").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Conversations<Note>(20, TimeSpan.FromHours(1));
         p.Message<Changed>("order.changed", "order");
         p.State<Editing>("editing", "order", TimeSpan.FromMinutes(1));
     }
@@ -320,4 +324,6 @@ public sealed class ContractTests(PostgresFixture postgres)
     internal sealed record Changed(DateTimeOffset At);
 
     internal sealed record Editing(string Name);
+
+    internal sealed record Note(string Text, bool Pinned = false);
 }

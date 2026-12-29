@@ -1,4 +1,4 @@
-import type { JobName, MessageName, MessageOf, ScopeName, StateName } from './contract.ts';
+import type { JobName, MessageName, MessageOf, OpenConversation, ScopeName, StateName } from './contract.ts';
 import type { PortaqorError } from './errors.ts';
 import type { Job } from './job.ts';
 
@@ -323,7 +323,7 @@ export interface ConversationEntry<T> {
 }
 
 /** One site's temporary conversation on a followed key. Nothing is saved in browser storage. */
-export interface Conversation<T = unknown> extends Subscription {
+export interface Conversation<T = unknown, TInput = T> extends Subscription {
   /** Your reference after the first read. */
   readonly me: string | undefined;
   /** Current viewers, including you. */
@@ -337,7 +337,7 @@ export interface Conversation<T = unknown> extends Subscription {
   /** Refresh without marking anything read. */
   read(): Promise<void>;
   /** Start if needed. Pass the same UUID to retry a send in the same conversation. */
-  send(data: T, request?: string): Promise<void>;
+  send(data: TInput, request?: string): Promise<void>;
   /** Mark through the last entry you have seen. */
   markRead(): Promise<void>;
   /** Delete the current conversation for everybody in it. */
@@ -345,12 +345,12 @@ export interface Conversation<T = unknown> extends Subscription {
 }
 
 /** One screen's work. Each view shares the client but has its own lifecycle. */
-export interface View extends Following {
+export interface View<TContract = unknown, TScopes = unknown> extends Following {
   /**
    * On a view with one scope. Choose all viewers or give opaque references to the people to include.
    * With a callback the client reads on its own while the page is active and calls back on each change.
    */
-  conversation<T = unknown>(audience: 'all' | readonly string[], onChange?: (chat: Conversation<T>) => void): Conversation<T>;
+  readonly conversation: OpenConversation<TContract, TScopes>;
   /** Aborted on close, refusal, session loss or cancellation by the parent. */
   readonly signal: AbortSignal;
   /** Request a fresh read, also before `minInterval` is over. Repeated requests during a read share a single follow-up read. */

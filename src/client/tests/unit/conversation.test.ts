@@ -163,3 +163,14 @@ for (const [user, code] of [[null, 'sign_in'], [bram, 'other_user']] as const) {
     assert.equal(fake.calls.length, calls);
   });
 }
+
+test('the conversation fake allows only a signed-in POST to reach its handler', async () => {
+  const url = fake.apiUrl + '/v1/customers/conversation';
+  const authorization = 'Bearer ' + await fake.tokenProvider({ clientId: 'portaqor' });
+  let calls = 0;
+  fake.onConversation = () => ({ json: { count: ++calls } });
+  assert.equal((await fetch(url, { method: 'POST' })).status, 403);
+  assert.equal((await fetch(url, { headers: { authorization } })).status, 403);
+  assert.equal((await fetch(url, { method: 'POST', headers: { authorization } })).status, 200);
+  assert.equal(calls, 1);
+});
