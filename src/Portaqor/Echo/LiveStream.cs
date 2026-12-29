@@ -129,12 +129,13 @@ internal sealed class LiveStream
                 }
                 else if (item is Frame { Check: { } check } first)
                 {
-                    // Never carry an approval across a flush, a replay or another wait. Each write still checks its own audience.
+                    // Unchecked changes can sit between messages in a single write. Keep their order, but never carry
+                    // an approval across a flush, replay or another wait. Each write still checks its own audience.
                     batch ??= [];
                     batch.Add(first);
                     var bytes = _unflushed + first.Bytes.Length;
                     while (bytes < FlushAt && batch.Count < MostWaiting && _items.Reader.TryPeek(out var next)
-                        && next is Frame { Check: not null } frame && _items.Reader.TryRead(out _))
+                        && next is Frame frame && _items.Reader.TryRead(out _))
                     {
                         batch.Add(frame);
                         bytes += frame.Bytes.Length;
@@ -146,7 +147,7 @@ internal sealed class LiveStream
                         foreach (var ready in batch)
                         {
                             if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
-                            if (missing?.Contains(ready.Check!) != true) Write(ready);
+                            if (ready.Check is not { } key || missing?.Contains(key) != true) Write(ready);
                         }
                     }
                     catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })

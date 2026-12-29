@@ -291,6 +291,48 @@ public sealed class MessageTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Interleaved_changes_keep_their_order_and_share_one_check_per_write_batch()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        var services = world.First.Services;
+        var database = new CountOpens(services.GetRequiredService<IDatabase>());
+        using var store = new EventStore(database, services.GetRequiredService<global::Portaqor.Definitions.Registrations>());
+        var streams = services.GetRequiredService<LiveStreams>();
+        var before = streams.State!;
+        await world.ExecuteAsync("""
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject, payload, message_id)
+            SELECT 'main', 'customers', 'main/customers/scope/topic/a', CASE WHEN i % 2 = 1 THEN 'message' ELSE 'changed' END,
+                   CASE WHEN i % 2 = 1 THEN 'short' ELSE 'topic' END,
+                   CASE WHEN i % 2 = 1 THEN jsonb_build_object('text', i) END,
+                   CASE WHEN i % 2 = 1 THEN gen_random_uuid() END
+              FROM generate_series(1, 128) i
+            """);
+        await Eventually.TrueAsync(async () => (await store.ReadAsync(before.Position, Token)).Events.Count >= 128);
+        var read = (await store.ReadAsync(before.Position, Token)).Events;
+        var reader = world.Call(_other);
+        var http = new DefaultHttpContext();
+        await using var output = new MemoryStream();
+        http.Response.Body = output;
+        var stream = new LiveStream(streams, http, new Receiver(reader.Site, reader.Originator, null), [], null);
+        var expected = new StringBuilder();
+        var redactor = services.GetRequiredService<IRedactor>();
+        foreach (var stored in read)
+        {
+            var frame = Frame.Of(stored, before.Mark, NullLogger.Instance, redactor)!;
+            Assert.True(stream.TryAdd(frame));
+            if (stored != read[4]) expected.Append(Encoding.UTF8.GetString(frame.Bytes));
+        }
+
+        Assert.True(stream.TryEnd(Frame.EndOfTime));
+        expected.Append(Encoding.UTF8.GetString(Frame.EndOfTime.Bytes));
+        await world.ExecuteAsync("UPDATE portaqor.event SET expires_at = now() WHERE payload->>'text' = '5'");
+        var start = database.Count;
+        await stream.RunAsync([], (_, _) => throw new InvalidOperationException(), Token);
+        Assert.Equal(expected.ToString(), Encoding.UTF8.GetString(output.ToArray()));
+        Assert.Equal(1, database.Count - start);
+    }
+
+    [Fact]
     public async Task A_poll_that_already_read_its_events_rechecks_them_after_waiting_for_a_job_list()
     {
         await using var world = await EchoWorld.StartAsync(postgres, register: p =>

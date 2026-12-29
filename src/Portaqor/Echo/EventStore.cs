@@ -287,7 +287,8 @@ internal sealed class EventStore(IDatabase database, Registrations registrations
         lock (_messages)
         {
             if (_next is null || _next.Checks.Count + frames.Count > Most) _next = new LiveBatch();
-            foreach (var frame in frames) _next.Checks.Add(frame.Check!);
+            foreach (var frame in frames)
+                if (frame.Check is { } check) _next.Checks.Add(check);
             return _next.Result ??= CheckAsync(_next);
         }
     }
