@@ -72,6 +72,13 @@ does no malware scanning on its own. If your code opens ZIP or Office files, lim
 The scanner and the registration check each get up to `Files:Scan`. A scanner refusal returns 415. A scanner
 error or timeout returns 503. In either case the registration check never runs. Honour the cancellation token
 in both checks, because the host can stop waiting but cannot interrupt your code.
+
+An operation, job or `Files` registration can set stricter requirements. For example, add
+`.InspectFiles(new FileInspection { RequireScanner = true, CheckTimeout = TimeSpan.FromSeconds(5), HideCheckMessage = true })`.
+The host now refuses to start without a scanner for this upload. The page receives a fixed refusal instead of your check's text.
+Set `ScanTimeout` for the scanner and `CheckTimeout` for your check, each from one second to one hour.
+The shorter of that time and `Files:Scan` applies to each. Registered scanners still inspect every upload.
+Choose `.FailureDisclosure(FailureDisclosure.CodeOnly)` to omit field errors altogether.
 See [file limits and scan timeout](../contracts.md#workers-live-updates-and-files).
 
 The scanner sees the files of the whole host. To ask whether a file is the right one for a single operation, job or

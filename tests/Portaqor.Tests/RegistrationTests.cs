@@ -10,6 +10,42 @@ public sealed class RegistrationTests
     private static readonly PublicLimits Limits = new(16, 10, 5, 10);
 
     [Fact]
+    public void A_service_can_limit_the_sign_in_types_offered_by_configuration()
+    {
+        const string Path = "Portaqor:Services:erp:";
+        static void Register(PortaqorBuilder p) => p.Service("erp", ServiceSignIn.FromSettings(ConfiguredSignIn.ManagedIdentity, ConfiguredSignIn.ClientCredentials),
+            new ServiceLimits { MaxRetries = 0, RefreshOnUnauthorized = false, TokenReuse = TimeSpan.Zero, TokenTimeout = TimeSpan.FromSeconds(3), LogCalls = false });
+        var problem = TestModel.OneProblem(Register, null, (Path + "Url", "https://example.com/"), (Path + "SignIn", "None"));
+        Assert.Contains("not allowed", problem, StringComparison.Ordinal);
+
+        var valid = TestModel.Valid(Register, null, (Path + "Url", "https://example.com/"), (Path + "SignIn", "ManagedIdentity"), (Path + "Scope", "api://orders/.default"));
+        Assert.Equal(0, valid.Services["erp"].Settings.MaxRetries);
+        Assert.False(valid.Services["erp"].Settings.RefreshOnUnauthorized);
+        Assert.False(valid.Services["erp"].Settings.LogCalls);
+        Assert.Equal(TimeSpan.Zero, valid.Services["erp"].Settings.TokenReuse);
+        Assert.Equal(TimeSpan.FromSeconds(3), valid.Services["erp"].Settings.TokenTimeout);
+        var overridden = TestModel.Valid(Register, null, (Path + "Url", "https://example.com/"), (Path + "SignIn", "ManagedIdentity"),
+            (Path + "Scope", "api://orders/.default"), (Path + "MaxRetries", "1"), (Path + "RefreshOnUnauthorized", "true"),
+            (Path + "LogCalls", "true"), (Path + "TokenReuse", "00:02:00"), (Path + "TokenTimeout", "00:00:30")).Services["erp"].Settings;
+        Assert.Equal(1, overridden.MaxRetries);
+        Assert.True(overridden.RefreshOnUnauthorized);
+        Assert.True(overridden.LogCalls);
+        Assert.Equal(TimeSpan.FromMinutes(2), overridden.TokenReuse);
+        Assert.Equal(TimeSpan.FromSeconds(30), overridden.TokenTimeout);
+        Assert.Contains("MaxRetries", TestModel.OneProblem(p => p.Service("erp", ServiceSignIn.None(), new ServiceLimits { MaxRetries = -1 }), null,
+            (Path + "Url", "https://example.com/")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_file_policy_needs_a_file_and_valid_timeouts()
+    {
+        Assert.Contains("AcceptsFile", TestModel.OneProblem(p => p.Operation<None, None>("order").WithoutRecord("test").Allow(Rule.SignedIn())
+            .InspectFiles(new FileInspection { RequireScanner = true }).Handle(Nothing)), StringComparison.Ordinal);
+        Assert.Contains("ScanTimeout", TestModel.OneProblem(p => p.Job<None, None>("order").WithoutRecord("test").Allow(Rule.SignedIn())
+            .AcceptsFile(1, ".txt").InspectFiles(new FileInspection { ScanTimeout = TimeSpan.Zero }).Handle((_, _, _) => Task.FromResult(None.Value))), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_complete_operation_becomes_a_definition()
     {
         var operation = TestModel.Valid(p => p.Operation<CaseInput, CaseResult>("case.update")
@@ -81,6 +117,13 @@ public sealed class RegistrationTests
         // One text instead of a list, and a whole files registration.
         Assert.Equal(["both", "order.read"], TestModel.Valid(Register, null, ("Portaqor:Disabled", "files"), off[^1]).Operations.Keys.Order());
         Assert.Empty(TestModel.Valid(Register, null, off[^1]).Disabled);
+        var onlyJob = TestModel.Valid(Register, null, ("Portaqor:Disabled", "job both"), off[^1]);
+        Assert.Contains("both", onlyJob.Operations.Keys);
+        Assert.Contains("both", onlyJob.DisabledJobs.Keys);
+        var onlyOperation = TestModel.Valid(Register, null, ("Portaqor:Disabled", "operation both"), off[^1]);
+        Assert.DoesNotContain("both", onlyOperation.Operations.Keys);
+        Assert.Contains("both", onlyOperation.Jobs.Keys);
+        Assert.Equal(["both", "order.read"], TestModel.Valid(Register, null, ("Portaqor:Disabled", "files files"), off[^1]).Operations.Keys.Order());
         // Its own mistakes are still found, so that nobody meets them when they switch it on.
         Assert.StartsWith("operation bad: Allow is required", TestModel.OneProblem(p => p.Operation<None, None>("bad").WithoutRecord("reason").Handle(Nothing), null, ("Portaqor:Disabled:0", "bad")), StringComparison.Ordinal);
 
@@ -98,6 +141,7 @@ public sealed class RegistrationTests
 
     [Theory]
     [InlineData("order.raed")]
+    [InlineData("job order.read")]
     [InlineData("Order.Read")]
     [InlineData("erp")]
     [InlineData("nightly")]

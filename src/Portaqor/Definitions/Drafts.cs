@@ -83,6 +83,10 @@ internal sealed class CallDraft(PortaqorBuilder owner, DraftKind kind, string na
 
     public bool AuditRequired { get; set; }
 
+    public FailureDisclosure FailureDisclosure { get; set; }
+
+    public FileInspection? Inspection { get; set; }
+
     public List<string> Reads { get; } = [];
 
     public List<(string Table, string Column)> ReadsFrom { get; } = [];

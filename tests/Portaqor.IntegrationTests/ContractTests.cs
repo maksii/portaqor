@@ -153,6 +153,19 @@ public sealed class ContractTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_contract_can_be_restricted_to_one_known_site()
+    {
+        using var folder = new Folder();
+        await using var product = await Product.BuildAsync(postgres, Register<OrderRead>);
+        var file = folder.PathOf("contract.d.ts");
+        Assert.Equal(0, (await product.RunAsync("contract", "--site", "customers", "--out", file)).Code);
+        var text = await File.ReadAllTextAsync(file, Token);
+        Assert.Contains("order.read", text, StringComparison.Ordinal);
+        Assert.Equal(2, (await product.RunAsync("contract", "--site", "nonexistent", "--out", file)).Code);
+        Assert.Equal(text, await File.ReadAllTextAsync(file, Token));
+    }
+
+    [Fact]
     public async Task The_command_writes_the_same_file_again_and_says_when_it_cannot()
     {
         using var folder = new Folder();
@@ -220,7 +233,21 @@ public sealed class ContractTests(PostgresFixture postgres)
         static string Same(PageAnswer answer) => $"{answer.Status} {answer.Text.Replace(answer.Json.GetProperty("reference").GetString()!, "", StringComparison.Ordinal)}";
     }
 
-    private Task<Product> StartAsync(string environment) => Product.StartAsync(postgres, p =>
+    [Fact]
+    public async Task A_development_host_may_keep_names_private()
+    {
+        await using var product = await StartAsync("Development", hideHints: true);
+        var caller = product.Site.Portal.Token(Ada);
+        Assert.Equal((await SendAsync(product, "missing/order.read", caller)).Status, (await SendAsync(product, "explain/order.read", caller)).Status);
+        foreach (var token in new[] { product.Site.Portal.Token(Ada), null })
+        {
+            var answer = await SendAsync(product, "operations/order.old", token);
+            Assert.Equal(token is null ? 401 : 403, answer.Status);
+            Assert.DoesNotContain("order.old", answer.Text, StringComparison.Ordinal);
+        }
+    }
+
+    private Task<Product> StartAsync(string environment, bool hideHints = false) => Product.StartAsync(postgres, p =>
     {
         Register<OrderRead>(p);
         p.Operation<OrderRead, None>("order.old").WithoutRecord("For a test.").Allow(Rule.SignedIn()).Handle((_, _, _) => throw new NotSupportedException());
@@ -228,7 +255,7 @@ public sealed class ContractTests(PostgresFixture postgres)
     }, new()
     {
         EnvironmentName = environment,
-        Settings = new Dictionary<string, string?> { ["Portaqor:Disabled:0"] = "order.old", ["Portaqor:Disabled:1"] = "notes" },
+        Settings = new Dictionary<string, string?> { ["Portaqor:Disabled:0"] = "order.old", ["Portaqor:Disabled:1"] = "notes", ["Portaqor:HideDevelopmentHints"] = hideHints.ToString() },
         Prepare = site => site.Dataverse.Add("contact", Ada, new { fullname = "Ada" }),
     });
 

@@ -246,7 +246,9 @@ settings and restart the instances:
 ```
 
 - Use the names of operations, jobs and files registrations. `order.files` switches off all its actions, and
-  `order.files.delete` only that one. An operation and a job with the same name are both off.
+  `order.files.delete` only that one. A bare name switches off an operation and a job with the same name.
+  To switch off just one of them, use its full label, such as `operation order.export` or `job order.export`.
+  The label `files order.files` selects the files registration, and `operation order.files.delete` selects just its delete action.
 - A name that is switched off answers like one that does not exist, so a page cannot tell the difference.
 - A name that is not registered, a blank list entry or a nested object stops the start, so a mistake cannot leave something on.
 - Schedules, and events with `Starts`, are off together with the job that they start. The sender of such an event gets

@@ -13,9 +13,10 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         CallState call, FileRule rule, string? name, string? contentType, Stream content, CancellationToken cancellationToken)
     {
         var (safeName, type) = Identify(rule, name);
-        if (Scanner(call) is null && rule.Check is null) return new PassedFile(safeName, type.ContentType, await CheckedStream.StartAsync(content, rule.MaxBytes, type, cancellationToken));
+        var scanner = Scanner(call, rule);
+        if (scanner is null && rule.Check is null) return new PassedFile(safeName, type.ContentType, await CheckedStream.StartAsync(content, rule.MaxBytes, type, cancellationToken));
 
-        var stored = await StoreAsync(call, rule, safeName, type, content, cancellationToken);
+        var stored = await StoreAsync(call, rule, safeName, type, content, scanner, cancellationToken);
         return new StoredCopy(temporary, stored, Open(call, stored, Gone));
     }
 
@@ -23,7 +24,7 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         CallState call, FileRule rule, string? name, string? contentType, Stream content, CancellationToken cancellationToken)
     {
         var (safeName, type) = Identify(rule, name);
-        var stored = await StoreAsync(call, rule, safeName, type, content, cancellationToken);
+        var stored = await StoreAsync(call, rule, safeName, type, content, Scanner(call, rule), cancellationToken);
         return new StoredFile(stored.Id, stored.Name, stored.Hash);
     }
 
@@ -59,15 +60,22 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
             : throw new PortaqorException(ErrorCode.WrongType, $"Files of the type '{extension}' are not accepted.");
     }
 
-    private static IFileScanner? Scanner(CallState call) => call.Services.GetService<IFileScanner>();
+    private IFileScanner? Scanner(CallState call, FileRule rule)
+    {
+        var scanner = call.Services.GetService<IFileScanner>();
+        if (scanner is null && (settings.Files.RequireScanner || rule.Inspection?.RequireScanner is true))
+            throw new PortaqorException(ErrorCode.Unavailable, "A required file scanner is unavailable.");
+        return scanner;
+    }
+
+    private TimeSpan Duration(TimeSpan? requested) => requested < settings.Files.Scan ? requested.Value : settings.Files.Scan;
 
     private static PortaqorException Gone() => new(ErrorCode.Unavailable, "The temporary copy of a file was lost.");
 
     /// <summary>Stores, completes and scans a file. When one of them fails, nothing is left.</summary>
     private async Task<StoredContent> StoreAsync(
-        CallState call, FileRule rule, string name, FileType type, Stream content, CancellationToken cancellationToken)
+        CallState call, FileRule rule, string name, FileType type, Stream content, IFileScanner? scanner, CancellationToken cancellationToken)
     {
-        var scanner = Scanner(call);
         var isChecked = scanner is not null || rule.Check is not null;
         var maxBytes = Math.Min(rule.MaxBytes, settings.Files.MaxMb * 1024L * 1024L);
         // A file of the wrong type should not take a place first.
@@ -80,8 +88,8 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
             using (call.Timings.Measure(CallPart.Database)) await temporary.CompleteAsync(file.Id, slot, incoming.Size, hash, cancellationToken);
             var stored = new StoredContent(file.Id, name, type.ContentType, incoming.Size, hash, slot);
             // The scanner first: the check of the host's own code should not read a harmful file.
-            if (scanner is not null) await ScanAsync(scanner, Open(call, stored, Gone), cancellationToken);
-            if (rule.Check is { } check) await CheckAsync(call, check, Open(call, stored, Gone), cancellationToken);
+            if (scanner is not null) await ScanAsync(scanner, Open(call, stored, Gone), rule.Inspection, cancellationToken);
+            if (rule.Check is { } check) await CheckAsync(call, check, Open(call, stored, Gone), rule.Inspection, cancellationToken);
             if (isChecked) await temporary.MarkCleanAsync(stored.Id, cancellationToken);
             return stored;
         }
@@ -110,9 +118,9 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         return content.Hash ?? throw new InvalidOperationException("The store for temporary files has not read a file to its end.");
     }
 
-    private async Task ScanAsync(IFileScanner scanner, IncomingFile file, CancellationToken cancellationToken)
+    private async Task ScanAsync(IFileScanner scanner, IncomingFile file, FileInspection? inspection, CancellationToken cancellationToken)
     {
-        using var end = new CancellationTokenSource(settings.Files.Scan, time);
+        using var end = new CancellationTokenSource(Duration(inspection?.ScanTimeout), time);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, end.Token);
         bool isClean;
         try
@@ -128,9 +136,9 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
     }
 
     /// <summary>What the registration itself wants of its file.</summary>
-    private async Task CheckAsync(CallState call, FileCheckRule check, IncomingFile file, CancellationToken cancellationToken)
+    private async Task CheckAsync(CallState call, FileCheckRule check, IncomingFile file, FileInspection? inspection, CancellationToken cancellationToken)
     {
-        using var end = new CancellationTokenSource(settings.Files.Scan, time);
+        using var end = new CancellationTokenSource(Duration(inspection?.CheckTimeout), time);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, end.Token);
         string? problem;
         try
@@ -143,7 +151,7 @@ internal sealed class IncomingFiles(TemporaryFiles temporary, PortaqorSettings s
         }
 
         if (problem is null) return;
-        throw PortaqorException.InvalidField("file", string.IsNullOrWhiteSpace(problem) ? "The file is not accepted here." : problem);
+        throw PortaqorException.InvalidField("file", inspection?.HideCheckMessage is true || string.IsNullOrWhiteSpace(problem) ? "The file is not accepted here." : problem);
     }
 
     // A scanner or parser can block before its first await, or ignore cancellation and fail after the timeout.

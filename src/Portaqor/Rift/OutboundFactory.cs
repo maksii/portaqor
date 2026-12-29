@@ -33,8 +33,8 @@ internal sealed class OutboundFactory : IOutboundFactory, IDisposable
         ServiceTokens? Tokens(ServiceDefinition service, HttpMessageInvoker sender) => service.SignIn.Kind switch
         {
             ServiceSignInKind.ClientCredentials => new ServiceTokens(
-                service.Name, sender, () => TokenRequests.ClientCredentials(service.Settings, _ => certificates.CreateAssertion(service.Name, service.Settings)), time),
-            ServiceSignInKind.ManagedIdentity => new ServiceTokens(service.Name, _identity, () => TokenRequests.ManagedIdentity(service.Settings, name => configuration[name]), time),
+                service.Name, service.Settings, sender, () => TokenRequests.ClientCredentials(service.Settings, _ => certificates.CreateAssertion(service.Name, service.Settings)), time),
+            ServiceSignInKind.ManagedIdentity => new ServiceTokens(service.Name, service.Settings, _identity, () => TokenRequests.ManagedIdentity(service.Settings, name => configuration[name]), time),
             _ => null,
         };
     }

@@ -429,6 +429,20 @@ public sealed class HostingTests
     }
 
     [Fact]
+    public async Task A_host_can_set_the_timeout_of_its_own_check()
+    {
+        await using var app = Create([], _ => { }, register: p => p.StartCheck<SlowCheck>(TimeSpan.FromSeconds(1)));
+        using var output = new StringWriter();
+        Assert.Equal(1, await CommandLine.RunAsync(app.Services.GetServices<IPortaqorCommand>(), "check", [], output, output, Token));
+        Assert.Contains("SlowCheck did not finish within 1 second.", output.ToString(), StringComparison.Ordinal);
+    }
+
+    private sealed class SlowCheck : IStartCheck
+    {
+        public Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken) => Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+    }
+
+    [Fact]
     public async Task A_check_of_the_host_stops_the_start_and_shows_in_the_command()
     {
         await using var app = CreateWithOwnCheck(report =>

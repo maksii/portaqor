@@ -51,6 +51,8 @@ internal sealed record PortaqorSettings
     /// <summary>Names of operations, jobs and files registrations that this deployment does not offer.</summary>
     public IReadOnlyList<string> Disabled { get; init; } = [];
 
+    public bool HideDevelopmentHints { get; init; }
+
     /// <summary>Every configured secret, for the redactor.</summary>
     public required IReadOnlyList<Secret> Secrets { get; init; }
 
@@ -272,10 +274,20 @@ internal sealed record ServiceSettings
 
     public required int MaxResponseMb { get; init; }
 
+    public int MaxRetries { get; init; } = 2;
+
+    public bool RefreshOnUnauthorized { get; init; } = true;
+
+    public bool LogCalls { get; init; } = true;
+
+    public TimeSpan TokenTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    public TimeSpan? TokenReuse { get; init; }
+
     /// <summary>The names of the limits above that are written in the settings. The code of the host cannot change these.</summary>
     public required IReadOnlySet<string> StatedLimits { get; init; }
 
-    /// <summary>For <see cref="ServiceSignIn.FromSettings"/>, and only there. Null when it is not written.</summary>
+    /// <summary>For <see cref="ServiceSignIn.FromSettings(string)"/>, and only there. Null when it is not written.</summary>
     public required ConfiguredSignIn? SignIn { get; init; }
 
     /// <summary>The header for <see cref="Key"/>, when the settings choose the sign-in.</summary>

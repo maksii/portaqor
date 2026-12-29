@@ -13,10 +13,9 @@ namespace Portaqor.Rift;
 /// <c>createRequest</c>: Reads the secret or certificate each time, so a replaced one is used for the next token.<br/>
 /// <c>sender</c>: Not disposed here.
 /// </remarks>
-internal sealed partial class ServiceTokens(string service, HttpMessageInvoker sender, Func<HttpRequestMessage> createRequest, TimeProvider time)
+internal sealed partial class ServiceTokens(string service, ServiceSettings settings, HttpMessageInvoker sender, Func<HttpRequestMessage> createRequest, TimeProvider time)
 {
     private const int LargestAnswer = 64 * 1024;
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan Reserve = TimeSpan.FromMinutes(5);
 
     private readonly Lock _lock = new();
@@ -30,6 +29,7 @@ internal sealed partial class ServiceTokens(string service, HttpMessageInvoker s
         lock (_lock)
         {
             if (_token is { } token && token.Value != refused && time.GetElapsedTime(token.Since) < token.Usable) return token.Value;
+            _token = null;
             // One question for all who wait. It does not end when one of them goes away.
             asking = _asking is { IsCompleted: false } ? _asking : _asking = Task.Run(AskAsync, CancellationToken.None);
         }
@@ -39,8 +39,9 @@ internal sealed partial class ServiceTokens(string service, HttpMessageInvoker s
 
     private async Task<Token> AskAsync()
     {
+        Token? granted = null;
         var since = time.GetTimestamp();
-        using var limit = new CancellationTokenSource(Patience, time);
+        using var limit = new CancellationTokenSource(settings.TokenTimeout, time);
         try
         {
             using var request = createRequest();
@@ -49,14 +50,22 @@ internal sealed partial class ServiceTokens(string service, HttpMessageInvoker s
             var body = await response.Content.ReadAsByteArrayAsync(limit.Token);
             if (response.StatusCode is HttpStatusCode.TooManyRequests || response.StatusCode >= HttpStatusCode.InternalServerError)
                 throw new PortaqorException(ErrorCode.Unavailable, $"The token address of the service '{service}' answered {(int)response.StatusCode}.");
-            var token = Read(response, body, since);
-            lock (_lock) _token = token;
-            return token;
+            granted = Read(response, body, since);
+            return granted;
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or OperationCanceledException)
         {
             var reason = exception is OperationCanceledException ? "did not answer in time" : "cannot be reached";
             throw new PortaqorException(ErrorCode.Unavailable, $"The token address of the service '{service}' {reason}. {(exception.InnerException as AddressRefusedException)?.Message}".TrimEnd(), exception);
+        }
+        finally
+        {
+            // The completed task would retain the token even when reuse is disabled.
+            lock (_lock)
+            {
+                _token = granted?.Usable > TimeSpan.Zero ? granted : null;
+                _asking = null;
+            }
         }
     }
 
@@ -85,7 +94,8 @@ internal sealed partial class ServiceTokens(string service, HttpMessageInvoker s
         var lifetime = Seconds(answer, "expires_in") is { } seconds ? TimeSpan.FromSeconds(seconds)
             : Seconds(answer, "expires_on") is { } end ? DateTimeOffset.FromUnixTimeSeconds(end) - time.GetUtcNow()
             : TimeSpan.FromMinutes(5);
-        return lifetime - (lifetime > 2 * Reserve ? Reserve : lifetime / 2);
+        var usable = lifetime - (lifetime > 2 * Reserve ? Reserve : lifetime / 2);
+        return settings.TokenReuse is { } reuse && reuse < usable ? reuse : usable;
     }
 
     private static long? Seconds(JsonElement answer, string name) => !answer.TryGetProperty(name, out var value) ? null

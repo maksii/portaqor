@@ -253,6 +253,37 @@ public sealed class AttemptTests(PostgresFixture postgres)
         Assert.DoesNotContain("server42", page.GetRawText(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(FailureDisclosure.CodeOnly)]
+    [InlineData(FailureDisclosure.ReasonOnly)]
+    public async Task A_job_can_keep_failure_data_out_of_storage_and_page_answers(FailureDisclosure policy)
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("copy").WithoutRecord("test").Allow(Rule.SignedIn())
+            .FailureDisclosure(policy).Handle((context, input, _) =>
+            {
+                if (input.Text == "partial")
+                {
+                    context.PartlySucceeded([new ItemFailure(1, "private") { Key = "secret" }]);
+                    return Task.FromResult(new Answer("done"));
+                }
+
+                if (input.Text == "invalid") throw PortaqorException.InvalidField("line", "private");
+                if (input.Text == "denied") throw new PortaqorException(ErrorCode.Denied, "private");
+                throw new PermanentJobException("private") { Reason = "closed", Details = new { Secret = 42 } };
+            }));
+        var instance = await lab.StartAsync();
+        foreach (var kind in new[] { "permanent", "invalid", "denied", "partial" })
+        {
+            var id = await instance.StartJobAsync("copy", new Note(kind), Ada);
+            await lab.WaitForAsync(id, kind switch { "partial" => "partly_succeeded", "denied" => "denied", _ => "failed" });
+            var page = await WireAsync(instance, id);
+            foreach (var field in new[] { "message", "fields", "details", "failures", "detailsOmitted" }) Assert.False(page.TryGetProperty(field, out _), field);
+            Assert.Equal(kind == "permanent" && policy == FailureDisclosure.ReasonOnly, page.TryGetProperty("reason", out _));
+            Assert.True(await lab.ScalarAsync<bool>("SELECT item_failures IS NULL FROM portaqor.job WHERE id = $1", id));
+            Assert.False(await lab.ScalarAsync<bool>("SELECT EXISTS (SELECT FROM portaqor.job_timeline WHERE job_id = $1 AND detail::text LIKE '%private%')", id));
+        }
+    }
+
     [Fact]
     public async Task Only_a_watcher_gets_failure_details_after_a_reload_and_only_up_to_four_KB()
     {

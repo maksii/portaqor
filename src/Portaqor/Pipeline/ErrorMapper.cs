@@ -34,16 +34,17 @@ internal static class ErrorMapper
 
     /// <param name="exception">What ended the call.</param>
     /// <param name="mayRepeat">The same request can be sent again, because nothing can have happened yet.</param>
-    public static PageError Map(Exception exception, bool mayRepeat)
+    /// <param name="disclosure">The fields and failure data allowed by the registration.</param>
+    public static PageError Map(Exception exception, bool mayRepeat, FailureDisclosure disclosure = FailureDisclosure.Full)
     {
         switch (exception)
         {
             case PortaqorException { Code: ErrorCode.Limited } limited:
-                return new(ErrorCode.Limited, RetryAfter: limited.RetryAfter ?? UsualPause, Failure: PageFailure.Of(limited));
+                return new(ErrorCode.Limited, RetryAfter: limited.RetryAfter ?? UsualPause, Failure: PageFailure.Of(limited, disclosure));
             case PortaqorException { Code: ErrorCode.Unavailable } unavailable:
-                return new(ErrorCode.Unavailable, RetryAfter: mayRepeat && !unavailable.NeedsNewInput ? unavailable.RetryAfter ?? UsualPause : null, Failure: PageFailure.Of(unavailable));
+                return new(ErrorCode.Unavailable, RetryAfter: mayRepeat && !unavailable.NeedsNewInput ? unavailable.RetryAfter ?? UsualPause : null, Failure: PageFailure.Of(unavailable, disclosure));
             case PortaqorException known:
-                return new(known.Code, known.Fields, known.RetryAfter, PageFailure.Of(known));
+                return new(known.Code, disclosure == FailureDisclosure.Full ? known.Fields : null, known.RetryAfter, PageFailure.Of(known, disclosure));
             case BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge }:
                 return new(ErrorCode.TooLarge);
             case BadHttpRequestException:
@@ -53,7 +54,7 @@ internal static class ErrorMapper
             default:
                 // A database of the consumer uses the same driver, and its outage is one too.
                 return DatabaseErrors.TryTranslate(exception, out var translated) && translated is PortaqorException { Code: ErrorCode.Unavailable }
-                    ? Map(translated, mayRepeat)
+                    ? Map(translated, mayRepeat, disclosure)
                     : new(ErrorCode.Failed);
         }
     }

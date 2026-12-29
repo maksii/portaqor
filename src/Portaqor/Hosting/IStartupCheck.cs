@@ -15,12 +15,15 @@ internal interface IStartupCheck
     /// </summary>
     int Order { get; }
 
+    /// <summary>Null uses the common 30 seconds.</summary>
+    TimeSpan? TimeLimit => null;
+
     /// <summary>For messages and notices.</summary>
     string Name => GetType().Name;
 
     /// <summary>
     /// Reports what it finds. After <see cref="StartupReport.Waiting"/> it is called again every few seconds until it no longer reports it.
-    /// <see cref="ErrorCode.Unavailable"/> and no answer within 30 seconds count as waiting, every other exception as an error.
+    /// <see cref="ErrorCode.Unavailable"/> and no answer within the time limit count as waiting, every other exception as an error.
     /// </summary>
     Task CheckAsync(StartupReport report, CancellationToken cancellationToken);
 }

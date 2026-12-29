@@ -156,7 +156,7 @@ internal sealed partial class JobAccess(
 
     private async Task<List<StoredJob>> ReadAsync(CallState call, string sql, Npgsql.NpgsqlParameter[] parameters, CancellationToken cancellationToken)
     {
-        using (call.Timings.Measure(CallPart.Database)) return await _database.QueryAsync(sql, parameters, StoredJob.Read, cancellationToken);
+        using (call.Timings.Measure(CallPart.Database)) return await _database.QueryAsync(sql, parameters, reader => StoredJob.Read(reader, registrations), cancellationToken);
     }
 
     /// <summary>Null when the job or its type does not exist for the site of the call. Work of Portaqor itself has no rules, so nobody finds it here.</summary>

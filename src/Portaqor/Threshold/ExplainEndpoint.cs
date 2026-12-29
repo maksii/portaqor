@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Extensions.Hosting;
 using Portaqor.Calls;
 using Portaqor.Definitions;
 using Portaqor.Files;
@@ -14,11 +13,11 @@ namespace Portaqor.Threshold;
 /// <c>POST /v1/{site}/explain/{operation}</c>: why the caller may or may not run an operation with this input. It exists only in the environment
 /// "Development", because the answer names permissions and steps that a page must not know.
 /// </summary>
-internal sealed class ExplainEndpoint(IPageEdge edge, IAccessControl access, Registrations registrations, UnknownNames unknown, IHostEnvironment environment) : IEndpointModule
+internal sealed class ExplainEndpoint(IPageEdge edge, IAccessControl access, Registrations registrations, UnknownNames unknown) : IEndpointModule
 {
     public void Map(IEndpointRouteBuilder endpoints)
     {
-        if (!environment.IsDevelopment()) return;
+        if (!unknown.Enabled) return;
         endpoints.MapPost("/v1/{site}/explain/{operation}", (HttpContext http, string operation) =>
         {
             var definition = registrations.Operations.GetValueOrDefault(operation);
