@@ -232,6 +232,23 @@ then choose **Send an event**, caller `flow`, event `case.note`,
 and set **Event ID** under advanced options. Send `{"caseId":"<case GUID>","text":"Ready for collection"}`.
 The worker writes a comment and tells authorized pages to refresh.
 
+### Verify delivery from both systems
+
+A 202 response confirms that Portaqor accepted the event. Check the worker's effect separately.
+
+- **Dataverse**. Create a test row, change a filtered column twice, then delete the row. Check
+  the asynchronous system jobs and compare the message, row ID and changed columns in your
+  handler with the actions you took. The two updates are distinct events even if the values
+  match. A delete need not include changed columns.
+- **Power Automate**. In the flow run history, compare the connector's response reference with
+  the comment the worker saved. Repeat the same event ID and body during the retention period.
+  Expect the original reference and one comment. Use a fresh event ID for a new comment.
+
+In the [1.1.2 live checks](https://github.com/maksii/portaqor/pull/6), the four Dataverse messages
+produced four distinct references. Two runs of a cloud flow through the custom connector returned
+the same reference. The test handler saved the note once and the row version stayed unchanged on
+the second delivery.
+
 ### Order changes
 
 The [order alert sample](../../samples/Sample.Host/Integration/OrderAlerts.cs) lets three systems start

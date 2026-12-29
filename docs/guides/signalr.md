@@ -5,6 +5,8 @@ Enable the hub on the API host, then choose SignalR on each client that needs it
 on the same host continue to use the HTTP stream with polling fallback. Calls, uploads, reads
 and job submissions still use HTTP.
 
+[Compare HTTP streaming and SignalR](../performance.md#http-streaming-or-signalr) for measured setup and delivery times, fallback behavior and hosting costs.
+
 ## Choose where the hub runs
 
 | Option | What you run | When to use it |
