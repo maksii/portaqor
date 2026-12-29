@@ -18,10 +18,10 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
         await probe.RunAsync(environment, cancellationToken);
         // StartupReport is not made for several writers, so each site only collects.
         var found = await Task.WhenAll(environment.Sites.Select(site => SiteAsync(site, cancellationToken)));
-        foreach (var (error, refusal, warnings) in found)
+        foreach (var (error, known, warnings) in found)
         {
             if (error is not null) report.Error(error);
-            if (refusal is not null) report.KnownWarning(refusal);
+            foreach (var warning in known) report.KnownWarning(warning);
             foreach (var warning in warnings) report.Warning(warning);
         }
 
@@ -36,17 +36,19 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
         await review.NoteAsync(environment, snapshot, cancellationToken);
     }
 
-    private async Task<(string? Error, string? Refusal, List<string> Warnings)> SiteAsync(SiteRuntime site, CancellationToken cancellationToken)
+    private async Task<(string? Error, List<string> Known, List<string> Warnings)> SiteAsync(SiteRuntime site, CancellationToken cancellationToken)
     {
         List<string> warnings = [];
-        string? refusal;
+        List<string> known = [];
         try
         {
-            refusal = (await facts.SiteAsync(site, TimeSpan.Zero, DataversePurpose.Pages, cancellationToken)).Value.Refusal is { } reason ? $"The site '{site.Name}': {reason}" : null;
+            var model = (await facts.SiteAsync(site, TimeSpan.Zero, DataversePurpose.Pages, cancellationToken)).Value;
+            if (model.Refusal is { } reason) known.Add($"The site '{site.Name}': {reason}");
+            foreach (var warning in SiteModelReader.ChildRoleWarnings(model)) known.Add($"The site '{site.Name}': {warning}");
         }
         catch (Exception exception) when (CallerReader.IsRefusal(exception))
         {
-            return ($"The permissions of the site '{site.Name}' cannot be read: {exception.Message}", null, warnings);
+            return ($"The permissions of the site '{site.Name}' cannot be read: {exception.Message}", known, warnings);
         }
 
         try
@@ -59,7 +61,7 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
             warnings.Add($"The contacts of the site '{site.Name}' cannot be read, so nobody has access there: {exception.Message}");
         }
 
-        if (site.Model is not PermissionModel.Enhanced) return (null, refusal, warnings);
+        if (site.Model is not PermissionModel.Enhanced) return (null, known, warnings);
         try
         {
             await dataverse.QueryAsync(site.Environment, FetchQuery.From("recordfilter").Select("fetchxml").Where("recordfilterid", Comparison.Equal, Guid.CreateVersion7()), DataversePurpose.Pages, cancellationToken);
@@ -69,7 +71,7 @@ internal sealed class PermissionCheck(AccessFacts facts, RegistrationReview revi
             warnings.Add($"The record filters of the site '{site.Name}' cannot be read, so its table permissions refuse: {exception.Message}");
         }
 
-        return (null, refusal, warnings);
+        return (null, known, warnings);
     }
 }
 

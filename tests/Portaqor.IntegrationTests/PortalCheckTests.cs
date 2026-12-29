@@ -12,6 +12,23 @@ public sealed class PortalCheckTests(PostgresFixture postgres)
     private const string Url = "https://api.example.com";
 
     [Fact]
+    public async Task A_different_child_role_list_is_an_advisory_even_without_a_public_url()
+    {
+        await using var world = await StartAsync(DataModel.Standard);
+        var site = world.Site.Website;
+        var member = site.Role("private role");
+        var root = site.Permission("private root", "account", Scope.Contact, Rights.Read, [member, site.Role("private senior")], "account_primary_contact");
+        var child = site.Permission("private child", "contact", Scope.Parent, Rights.Read, [member], "contact_customer_accounts", root);
+
+        var (code, output) = await world.Product.RunAsync("check");
+
+        Assert.Equal(0, code);
+        var warning = Assert.Single(output.Split(Environment.NewLine), line => line.StartsWith("warning: ", StringComparison.Ordinal) && line.Contains("child permission", StringComparison.Ordinal));
+        foreach (var text in (string[])["customers", "'contact'", "'account'", "web roles", "root permission"]) Assert.Contains(text, warning, StringComparison.Ordinal);
+        foreach (var text in (string[])["private", member.ToString(), root.ToString(), child.ToString()]) Assert.DoesNotContain(text, warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_slow_portal_does_not_block_the_checks_of_the_other_sites()
     {
         await using var world = await Threshold.AccessWorld.StartAsync(portals: [new("customers"), new("partners"), new("sales")]);
