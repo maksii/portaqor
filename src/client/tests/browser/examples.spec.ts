@@ -315,3 +315,17 @@ test('the file example removes private names when a refresh is denied', async ({
   await expect(page.getByText('File list unavailable.')).toBeVisible();
   expect(portal.problems).toEqual([]);
 });
+
+test('jobs: a cancellation point hides Stop even while the job is running', async ({ page, portal }) => {
+  const { fake } = portal;
+  await portal.open(example('Jobs'));
+  await page.locator('#rows').setInputFiles({ name: 'rows.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b') });
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Waiting…');
+  const stop = page.getByRole('button', { name: 'Stop the import' });
+  await expect(stop).toBeVisible();
+  fake.updateJob([...fake.jobs.keys()][0]!, { state: 'running', can: { cancel: false }, step: 'Committing' });
+  await expect(page.getByRole('status')).toHaveText('Committing');
+  await expect(stop).toBeHidden();
+  expect(portal.problems).toEqual([]);
+});

@@ -147,3 +147,26 @@ test('a value can be changed without waiting once the user is known, and never f
   assert.equal(count.update(() => 6), false);
   assert.equal(data.size, 0);
 });
+
+test('an in-place change to a draft is stored, including nested fields', async () => {
+  const { storage } = tab();
+  const form = connect({ jobStorage: storage }).tabStore<{ values: string[] }>('form');
+  await form.set({ values: ['a'] });
+  assert.equal(form.update(value => {
+    value!.values.push('b');
+    return value;
+  }), true);
+  assert.deepEqual(await form.get(), { values: ['a', 'b'] });
+});
+
+test('signing out from an update cannot restore the cleared draft', async () => {
+  const { storage, data } = tab();
+  const client = connect({ jobStorage: storage });
+  const draft = client.tabStore('form');
+  await draft.set('old');
+  assert.equal(draft.update(() => {
+    client.endSession();
+    return 'new';
+  }), false);
+  assert.equal(data.size, 0);
+});

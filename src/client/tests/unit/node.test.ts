@@ -68,3 +68,29 @@ test('a closed client lets the program end by itself', async () => {
   `], { timeout: 10_000 });
   assert.equal(stdout.trim(), '1');
 });
+
+test('a Node worker without navigator can follow active-tab notifications', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Reflect.deleteProperty(globalThis, 'navigator');
+  const client = connect();
+  const notice = { type: 'job.ended', data: { state: 'failed' }, deliveryId: crypto.randomUUID(), lease: crypto.randomUUID() };
+  let sent = false;
+  fake.onNotifications = () => {
+    const notifications = sent ? [] : [notice];
+    sent = true;
+    return { json: { notifications, leaseSeconds: 30 } };
+  };
+  try {
+    const end = await new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('No message arrived.')), 3000);
+      client.follow({ notifications: [notice.type] }, {
+        onMessage: message => { clearTimeout(timer); resolve(message.data); },
+        onEnd: error => { clearTimeout(timer); reject(error); },
+      });
+    });
+    assert.deepEqual(end, notice.data);
+  } finally {
+    client.close();
+    if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor);
+  }
+});

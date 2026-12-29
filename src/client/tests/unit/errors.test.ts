@@ -98,3 +98,23 @@ test('tests of a page can create an error, and a page can choose its outcome', (
   assert.deepEqual([error.name, error.message, error.status, error.outcome, error.action], ['PortaqorError', 'network', 0, 'unknown', 'retry']);
   assert.equal(new PortaqorError('network', 'Offline.', { outcome: 'not_done' }).outcome, 'not_done');
 });
+
+test('a later refusal cannot settle a lost answer under the same caller-supplied key', async () => {
+  const client = connect();
+  const key = crypto.randomUUID();
+  fake.operations['x'] = () => ({ drop: true });
+  assert.equal((await failure(client.run('x', {}, { key }))).outcome, 'unknown');
+  fake.operations['x'] = () => problem(403, 'denied');
+  assert.equal((await failure(client.run('x', {}, { key }))).outcome, 'unknown');
+  assert.equal((await failure(client.run('x'))).outcome, 'not_done');
+  assert.equal((await failure(client.run('x', {}, { key: crypto.randomUUID() }))).outcome, 'not_done');
+});
+
+test('an unexpected server failure keeps its uncertainty and key for a later retry', async () => {
+  const client = connect();
+  fake.operations['x'] = () => problem(500, 'failed');
+  assert.equal((await failure(client.run('x'))).outcome, 'unknown');
+  fake.operations['x'] = () => problem(403, 'denied');
+  assert.equal((await failure(client.run('x'))).outcome, 'unknown');
+  assert.equal(new Set(fake.calls.map(call => call.headers['idempotency-key'])).size, 1);
+});

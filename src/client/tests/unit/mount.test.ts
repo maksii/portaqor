@@ -372,7 +372,7 @@ test('20 events in five units of time with an interval of three give at most thr
   let state = 0, reads = 0;
   const shown: number[] = [];
   connect().mount(form, {
-    minInterval: () => 3 * unit / 1000,
+    minInterval: () => 3 * unit,
     read: async () => { reads++; return state; },
     onData: value => shown.push(value),
   });
@@ -441,4 +441,66 @@ test('a failed call does not stop the latest value, and closing the view does', 
   await assert.rejects(view.latest('draft', 5, async () => { ran = true; }));
   assert.ok(signal!.aborted);
   assert.equal(ran, false);
+});
+
+test('state and presence both refresh a mounted snapshot and can be filtered separately', async () => {
+  let reads = 0, filtered = 0, heard = 0;
+  const client = connect();
+  client.mount(form, { read: async () => ++reads });
+  client.mount(form, {
+    read: async () => ++filtered,
+    shouldRead: (_, event) => event === 'presence',
+    onPresence: () => heard++,
+  });
+  await until(() => reads && filtered);
+  fake.publish('state', { scope: scope.name, key: ada, name: 'draft' });
+  await until(() => reads === 2);
+  assert.equal(filtered, 1);
+  fake.publish('presence', { scope: scope.name, key: ada });
+  await until(() => heard && reads === 3 && filtered === 2);
+});
+
+test('the interval callback gets the number of changes and returns milliseconds', async () => {
+  const counts: number[] = [];
+  let reads = 0;
+  connect().mount(form, {
+    minInterval: count => { counts.push(count); return 100; },
+    read: async () => ++reads,
+  });
+  await until(() => reads);
+  fake.lastStream.raw('event: changed\ndata: ' + JSON.stringify({ scope: scope.name, key: ada }) + '\n\n' +
+    'event: presence\ndata: ' + JSON.stringify({ scope: scope.name, key: ada }) + '\n\n');
+  await until(() => reads === 2);
+  assert.deepEqual(counts, [0, 2]);
+});
+
+test('a reset cannot ignore Retry-After on a mounted read', async () => {
+  let reads = 0, resets = 0;
+  const view = connect().mount(form, {
+    retryRead: true,
+    read: async () => {
+      if (++reads === 1) throw new PortaqorError('limited', 'Busy', { retryAfter: 60 });
+    },
+    onError: () => {},
+    onReset: () => resets++,
+  });
+  await until(() => reads);
+  fake.lastStream.send('reset', { reason: 'position' });
+  await until(() => resets);
+  await wait(25);
+  assert.equal(reads, 1);
+  view.close();
+});
+
+test('a burst of latest calls keeps the first and newest even in the same turn', async () => {
+  const view = connect().mount(form, {});
+  const ran: number[] = [];
+  const save = async (value: number) => {
+    ran.push(value);
+    await wait(5);
+    return value;
+  };
+  const results = await Promise.all([1, 2, 3].map(value => view.latest('draft', value, save)));
+  assert.deepEqual(ran, [1, 3]);
+  assert.deepEqual(results, [1, 3, 3]);
 });

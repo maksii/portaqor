@@ -1,10 +1,10 @@
 import { codeOf, invalid, PortaqorError, report } from './errors.ts';
 import { pause } from './pace.ts';
-import { newKey } from './transport.ts';
+import { isJobKey, newKey } from './transport.ts';
 import type { ClientOptions, QueuedWrite, TabStore } from './types.ts';
 
-/** The name in the storage of the tab. */
-export const queueName = 'portaqor.queue';
+/** A page can choose any string for a draft. Reserve a number for the queue. */
+export const queueName = 0;
 
 /** One write that waits. Its key stays the same after a reload, so the server does the work once however often it is sent. */
 interface Entry extends QueuedWrite {
@@ -15,12 +15,20 @@ interface Entry extends QueuedWrite {
   lasts: number;
   /** An attempt may have reached the server, so a later refusal does not mean that nothing was done. */
   sent?: true;
+  /** A delay requested by the server, also for the next page. */
+  after?: number;
+}
+
+/** Never generate a replacement key for a damaged write. The original may already have reached the server. */
+function intact(entry: Entry): boolean {
+  return !!entry && isJobKey(entry.key) && typeof entry.name === 'string' && entry.input !== undefined &&
+    Number.isFinite(entry.at) && Number.isFinite(entry.lasts) && entry.lasts > 0 && entry.lasts <= 86_400_000;
 }
 
 /** What the queue needs from the client. */
 export interface QueueHost {
   /** Sends one write with this key. */
-  send(write: QueuedWrite, key: string): Promise<unknown>;
+  send(write: QueuedWrite, key: string, checkExpiry: () => void): Promise<unknown>;
   /** Waits. Rejects when the session or the client ends. */
   rest(milliseconds: number, signal: AbortSignal): Promise<void>;
   /** Nobody has looked at the page yet, or the browser has suspended it. */
@@ -54,9 +62,9 @@ export class Queue {
   /** Resolves when the write is kept. Keeps it at once when the user is known already, so a page can leave after the call. */
   async add(name: string, input: unknown, expiresIn: number): Promise<void> {
     // The server keeps the keys for a day by default. A later attempt could do the work again.
-    if (!(expiresIn > 0 && expiresIn <= 86_400)) throw invalid('Invalid expiresIn.');
+    if (!Number.isFinite(expiresIn) || !(expiresIn > 0 && expiresIn <= 86_400)) throw invalid('Invalid expiresIn.');
     const entry: Entry = { name, input, key: newKey(), at: Date.now(), lasts: expiresIn * 1000 };
-    const keep = () => this.#store.update((entries = []) => [...entries, entry]);
+    const keep = () => this.#store.update(entries => Array.isArray(entries) ? [...entries, entry] : [entry]);
     if (this.#adding || !keep()) {
       // Before the user is known, the writes of one page wait in line, so that they keep their order.
       const turn = (this.#adding ?? Promise.resolve()).catch(() => undefined).then(async () => {
@@ -88,23 +96,39 @@ export class Queue {
     for (let failures = 0; ; ) {
       this.#wait = new AbortController();
       this.#again = false;
+      let remaining = Infinity;
       try {
-        const [entry] = await this.#store.get() ?? [];
-        if (!entry) return;
-        const age = Date.now() - entry.at;
-        // A clock that was set back must not make a write live longer.
-        if (Math.abs(age) >= entry.lasts) {
-          this.#settle(entry, new PortaqorError('expired', 'Not delivered in time.', { outcome: entry.sent ? 'unknown' : 'not_done' }));
+        const entries = await this.#store.get();
+        if (entries === undefined) return;
+        if (!Array.isArray(entries) || !entries.length || !entries.every(intact)) {
+          this.#store.update(current => {
+            const kept = Array.isArray(current) && current.filter(intact);
+            return kept && kept.length ? kept : undefined;
+          });
           continue;
         }
+        const entry = entries[0]!;
+        remaining = entry.lasts - Math.abs(Date.now() - entry.at);
+        const delay = (entry.after ?? 0) - Date.now();
+        if (delay > 0 && remaining > 0) {
+          await this.#rest(Math.min(delay, remaining));
+          continue;
+        }
+        // Check before every attempt, including a retry after the browser woke or renewed a token.
+        const checkExpiry = () => {
+          if (Math.abs(Date.now() - entry.at) >= entry.lasts) throw new PortaqorError('expired', 'Not delivered in time.');
+        };
         let refused: PortaqorError | undefined;
-        this.#mark(entry, true);
         try {
-          await this.#host.send({ name: entry.name, input: entry.input }, entry.key);
+          checkExpiry();
+          this.#mark(entry, true);
+          await this.#host.send({ name: entry.name, input: entry.input }, entry.key, checkExpiry);
         } catch (error) {
           const code = codeOf(error);
           const { message, ...details } = error as PortaqorError;
-          if (!entry.sent && details.outcome === 'not_done') this.#mark(entry, undefined);
+          const sent = entry.sent || details.outcome !== 'not_done' ? true : undefined;
+          if (!sent || details.retryAfter) this.#mark(entry, sent, details.retryAfter);
+          remaining = entry.lasts - Math.abs(Date.now() - entry.at);
           // The session has ended, and the storage was cleared if the user has left.
           if (code === undefined || code === 'closed' || code === 'sign_in' || code === 'other_user' || passing.includes(code)) throw error;
           refused = entry.sent ? new PortaqorError(code, message, { ...details, outcome: 'unknown' }) : error as PortaqorError;
@@ -114,16 +138,21 @@ export class Queue {
       } catch (error) {
         if (!passing.includes(codeOf(error) ?? '')) throw error;
         const told = ((error as PortaqorError).retryAfter ?? 0) * 1000;
-        const { signal } = this.#wait;
-        await this.#host.rest(Math.max(told, pause(++failures)), signal).catch(reason => {
-          if (!signal.aborted) throw reason;
-        });
+        if (remaining > 0) await this.#rest(Math.min(remaining, Math.max(told, pause(++failures))));
       }
     }
   }
 
-  #mark({ key }: Entry, sent: true | undefined): void {
-    this.#store.update(entries => entries?.map(entry => entry.key === key ? { ...entry, sent } as Entry : entry));
+  async #rest(delay: number): Promise<void> {
+    const { signal } = this.#wait;
+    await this.#host.rest(delay, signal).catch(reason => {
+      if (!signal.aborted) throw reason;
+    });
+  }
+
+  #mark({ key }: Entry, sent: true | undefined, delay = 0): void {
+    const after = delay > 0 ? Date.now() + delay * 1000 : undefined;
+    this.#store.update(entries => entries?.map(entry => entry.key === key ? { ...entry, sent, after } as Entry : entry));
   }
 
   #settle(entry: Entry, error?: PortaqorError): void {

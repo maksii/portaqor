@@ -197,3 +197,92 @@ test('a queue needs a user, storage, a registered name, JSON and a time that the
   fake.user = bram;
   await assert.rejects(full.queue('order.note'), { code: 'unavailable' });
 });
+
+test('returning to an empty queue does not request a token', async () => {
+  const { jobStorage } = tab();
+  connect({ jobStorage });
+  show('hidden');
+  show('visible');
+  await wait(50);
+  assert.equal(fake.tokenRequests.length, 0);
+});
+
+test('a write expiring during a transport retry is never sent late', async t => {
+  const { jobStorage } = tab();
+  const { list, onQueueResult } = results();
+  const clock = Date.now;
+  let later = false;
+  t.mock.method(Date, 'now', () => clock() + (later ? 61_000 : 0));
+  fake.operations['order.note'] = () => {
+    later = true;
+    return { drop: true };
+  };
+  await connect({ jobStorage, onQueueResult }).queue('order.note', {}, { expiresIn: 60 });
+  await until(() => list.length);
+  assert.deepEqual(list[0]!.slice(1), ['expired', 'unknown']);
+  assert.equal(fake.calls.length, 1);
+});
+
+test('an unrelated draft cannot replace a queued write', async () => {
+  const { jobStorage } = tab();
+  const client = connect({ jobStorage });
+  const draft = client.tabStore('portaqor.queue');
+  await draft.set('draft');
+  const { list, onQueueResult } = results();
+  fake.operations['note'] = () => ({ json: true });
+  const next = connect({ jobStorage, onQueueResult });
+  await next.queue('note', {});
+  await until(() => list.length);
+  assert.deepEqual(list, [[{ name: 'note', input: {} }, undefined, undefined]]);
+  assert.equal(await draft.get(), 'draft');
+});
+
+test('after the first operation resolves a write is saved synchronously even with slow owner hashing', async t => {
+  const { data, jobStorage } = tab();
+  const client = connect({ jobStorage });
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  t.mock.method(crypto.subtle, 'digest', async (...args: Parameters<typeof digest>) => {
+    await wait(100);
+    return digest(...args);
+  });
+  fake.operations['read'] = () => ({ json: true });
+  fake.operations['note'] = () => ({ hang: true });
+  await client.run('read');
+  const write = client.queue('note');
+  const kept = JSON.stringify([...data]).includes('note');
+  await write;
+  assert.ok(kept);
+});
+
+test('server delay does not make an expired write wait or allow a later write to send it early', async () => {
+  const { jobStorage } = tab();
+  const { list, onQueueResult } = results();
+  const client = connect({ jobStorage, onQueueResult });
+  fake.operations['old'] = () => problem(429, 'limited', {}, { 'Retry-After': '60' });
+  fake.operations['next'] = () => ({ json: true });
+  await client.queue('old', {}, { expiresIn: 0.3 });
+  await until(() => fake.callsTo('operations/old').length);
+  await wait(25);
+  await client.queue('next');
+  await until(() => list.length === 2);
+  assert.deepEqual(list.map(([, code]) => code), ['expired', undefined]);
+  assert.equal(fake.callsTo('operations/old').length, 1);
+});
+
+test('a damaged stored write cannot be resent with a fresh key or block the next write', async () => {
+  const { jobStorage, data } = tab();
+  const first = connect({ jobStorage });
+  await signIn(first);
+  const a = first.queue('note', { value: 'old' });
+  const b = first.queue('note', { value: 'next' });
+  first.close();
+  await Promise.all([a, b]);
+  const [key, text] = [...data][0]!;
+  const saved = JSON.parse(text);
+  delete saved.values[0][1][0].key;
+  data.set(key, JSON.stringify(saved));
+  fake.operations['note'] = () => ({ json: true });
+  connect({ jobStorage });
+  await until(() => data.size === 0);
+  assert.deepEqual(fake.calls.map(call => call.json), [{ value: 'next' }]);
+});

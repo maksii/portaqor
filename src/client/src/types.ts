@@ -334,20 +334,23 @@ export interface MountOptions<T, TContract = unknown> extends FollowHandlers<TCo
   /** Read application data on ready, change, reset and explicit refresh. Pass the signal to the call. */
   read?: (signal: AbortSignal) => Promise<T>;
   /**
-   * Decides which event starts a read. By default every `changed` does and `state` does not, which has a `name`. Return false for
+   * By default every change, state and presence event starts a read. Return false for
    * the events of the page's own call only while it runs, and call `refresh()` after it: somebody else can change the record meanwhile.
    */
-  shouldRead?: (change: Change<ScopeName<TContract>> | StateChange<ScopeName<TContract>, StateName<TContract>>) => boolean;
+  shouldRead?: (
+    change: Change<ScopeName<TContract>> | StateChange<ScopeName<TContract>, StateName<TContract>>,
+    event: 'changed' | 'state' | 'presence',
+  ) => boolean;
   /**
    * Read again after a failure that passes by itself, such as a lost connection or a busy server, with growing delays and without a
    * new event. `onError` still gets each failure. A refusal is never repeated.
    */
   retryRead?: boolean;
   /**
-   * Seconds between the starts of two reads, or a function that the view asks before each read, for example to wait longer when many
-   * people have the record open. The last event always leads to a read. `refresh()` does not wait.
+   * Seconds between read starts. For dynamic pacing a callback receives the number of matching events since the previous
+   * read and returns milliseconds until the next one may start. The last event always leads to a read. `refresh()` does not wait.
    */
-  minInterval?: number | (() => number);
+  minInterval?: number | ((changes: number) => number);
   /** Reads arrive in order, never after close. */
   onData?: (value: T) => void;
   /**

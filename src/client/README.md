@@ -122,14 +122,15 @@ function save({ title, description }, version) {
   trigger a single follow-up read. During sustained changes, `onData` receives successive snapshots in order.
   Pass the supplied signal to your calls. A pause cancels this read while keeping the view and pending
   actions alive. The app decides how to handle unsaved edits.
-- `shouldRead(change)` decides which event starts a read. By default every `changed` does and `state` does not. A `state` has a
-  `name`, so `change => 'name' in change ? change.name === 'draft' : true` also reads after a change of the shared state `draft`.
+- By default a mounted view reads after `changed`, `state` and `presence`. Filter these events with `shouldRead(change, event)`.
+  For example, `(_, event) => event === 'presence'` keeps a list of viewers current. A `state` change also has a `name`.
   To skip the event of the page's own call, return `false` only while that call runs, and call `view.refresh()` after it.
 - `retryRead: true` reads again after `network`, `unavailable` and `limited`, with growing delays and never before `retryAfter`, so the view
   recovers without a new event. `onError` gets each failure. A refusal such as `denied` is not repeated.
 - `minInterval: 3` leaves at least 3 seconds between the starts of two reads. Events meanwhile share one read at the end, so the view always
-  shows the last state. It can be a function, which the view asks before each read, for example
-  `() => Math.min(10, viewers)` when many people have the record open. `view.refresh()` does not wait.
+  shows the last state. For a varying interval, a callback receives the number of matching events since the previous read
+  (zero on the first read) and returns **milliseconds**. For example, `minInterval: n => n > 10 ? 3000 : 500` slows down
+  during bursts. A reconnect keeps the delay, including any `Retry-After`. An explicit `view.refresh()` does not wait.
 - The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
   automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.
 - `view.setPresence(value)` tells the others in the view's scopes [what the user does](../../docs/guides/presence.md#show-who-does-what), such as
@@ -317,8 +318,8 @@ pages start a `case.import` job that takes a CSV file and an empty input object.
     start.ariaDisabled = 'true';
     try {
       job = await portaqor.startJob('case.import', {}, { file });
-      stop.hidden = false;
       const end = await job.finished(state => {
+        stop.hidden = state.can?.cancel !== true;
         // Always textContent: the text comes from data.
         step.textContent = state.step ?? 'Waiting…';
         if (state.percent !== undefined) bar.value = state.percent;
@@ -331,7 +332,17 @@ pages start a `case.import` job that takes a CSV file and an empty input object.
       start.ariaDisabled = null;
     }
   });
-  stop.addEventListener('click', () => job.cancel());
+  stop.addEventListener('click', async () => {
+    const current = job;
+    stop.hidden = true;
+    try {
+      await current.cancel();
+    } catch (error) {
+      if (current === job && start.ariaDisabled === 'true') {
+        step.textContent = error.reason === 'too_late' ? 'The import must finish.' : 'Could not stop the import.';
+      }
+    }
+  });
 </script>
 ```
 
@@ -403,7 +414,8 @@ async function showReport(job) {
 Each slot belongs to one API address, site, portal client, token source (portal or provider) and `sessionScope`.
 Signed-in recovery checks the portal user. Once confirmed, a slot stores the job ID and its owner.
 A visitor's handle includes the job key. Tokens, files, inputs and results stay out of storage.
-With tab storage enabled, a named start temporarily saves the job type and request key before sending.
+A lost answer to a named start can be looked up on the same page. With tab storage enabled, the client also
+saves the job type and request key before sending.
 If the page reloads before the answer arrives, `resumeJob` can recover the ID without repeating the
 start or uploading the file again. The server checks current access.
 
@@ -454,9 +466,11 @@ location.href = '/orders';
   the write at once, even without `await`. Before that it has to ask the portal first, so wait for the promise before you leave.
 - Every page that should deliver such writes creates its client with the same `jobStorage`, `clientId` and `sessionScope`.
 - Writes go out in order, one at a time. After `network`, `unavailable`, `limited` and `in_progress` the write stays and is repeated, with
-  growing delays, until `expiresIn` seconds have passed: 600 by default, at most one day, because the server keeps the keys for a day by default.
+  growing delays, until `expiresIn` seconds have passed (600 by default, at most one day). A server delay applies across reloads.
+  An expired write is never sent again, even if a token renewal or retry was already underway. Set the expiry no longer than the
+  server keeps request keys, one day by default.
 - Any other error, such as `denied` or `invalid`, drops the write. `onQueueResult` gets it with the error, and `error.outcome` tells whether an
-  earlier attempt may have done the work.
+  earlier attempt may have done the work. Damaged entries without their original key are discarded to prevent duplicate work.
 - The storage holds the name, the input and a random key, but no token. Another user's client removes the writes unread, and a sign-out removes them too.
   Do not queue input that must not stay in the tab.
 - Use `run` when the user has to correct a refused input on this page. For a lasting task start a [job](#jobs).
@@ -855,7 +869,8 @@ texts with `textContent`. Replace `case.close` and its input below with a write 
 | `action` | What the page can offer: `retry`, `sign_in`, `reload`, `fix_input` or `none` |
 
 - `outcome` belongs to the call, not only to the code. A token that could not be read gives `network` with `not_done`, because nothing was
-  sent. When an answer was lost and the repetition is refused, `denied` has `unknown`. Reads always have `not_done`.
+  sent. When an answer was lost and the repetition is refused, `denied` has `unknown`. This also applies when you
+  supply a key and repeat the call on the same client within 10 minutes. Reads always have `not_done`.
 - `retry` means the same call with the same input. That is safe also when the outcome is unknown, because the client keeps the key
   of the call for 10 minutes. With other input it is a new call.
 - `reload` means that the page should read the current state before it offers anything else.
@@ -963,6 +978,11 @@ fake.publish('changed', { scope: 'order', key: orderId });
 | `user`, `expireTokens()` | The signed-in contact, `null` for nobody, and a token that has ended |
 | `mayFollow(topic)`, `onStart`, `onAction`, `onPoll` | Refuse a topic, or answer the start, the cancellation and the input of a job or a question for events yourself |
 
+- The fake remembers job starts by site, contact, type and key. A repeat gets the same ID. The default job starter and
+  `once` reject changed JSON or file bytes under the same key. `onLookup` can simulate a delayed confirmation.
+  `jobs()` lists the contact’s own starts at this site, newest first. Jobs inserted into `fake.jobs` by hand have no owner and are visible to all.
+  `fake.updateJob(id, { can: { cancel: false } })` closes cancellation. Further cancellation requests get `conflict` with reason `too_late`
+  while the job runs, unless you supply `onAction`.
 - A caught request cannot stream. The page gets `onReady` at once and then asks every 5 seconds, so allow for that in the test. A page that uses
   `fake.apiUrl` as its address gets the live stream.
 - The fake checks neither access nor input, and a `message` reaches every tab. Test the rules of your host with the .NET package

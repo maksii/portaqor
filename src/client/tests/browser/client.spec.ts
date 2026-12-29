@@ -364,3 +364,20 @@ test('a visitor follows a job with its key', async ({ page, portal }) => {
   expect(fake.lastStream.call.headers['portaqor-job-key']).toBe(key);
   expect(fake.tokenRequests).toEqual([]);
 });
+
+test('input without a key press in a nested dialog also counts as activity', async ({ page, portal }) => {
+  const { fake } = portal;
+  fake.pages['/dialog'] = { headers: { 'Content-Type': 'text/html' }, text: '<!doctype html><iframe src="/editor"></iframe>' };
+  fake.pages['/editor'] = { headers: { 'Content-Type': 'text/html' }, text: '<!doctype html><input>' };
+  fake.operations['read'] = () => ({ json: true });
+  await page.clock.install();
+  await portal.open(`<iframe src="/dialog"></iframe>${clientPage()}`);
+  const field = page.frameLocator('iframe').frameLocator('iframe').locator('input');
+  await field.focus();
+  await page.clock.fastForward(20 * 60_000);
+  // Dictation and some on-screen keyboards send only an input event.
+  await field.dispatchEvent('input', { bubbles: true });
+  await page.clock.fastForward(15 * 60_000);
+  expect(await page.evaluate(() => portaqor.run('read'))).toBe(true);
+  expect(portal.problems).toEqual([]);
+});

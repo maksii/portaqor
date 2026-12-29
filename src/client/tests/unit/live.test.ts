@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PortaqorError } from '../../src/errors.ts';
-import type { Client, FollowHandlers, Topics } from '../../src/index.ts';
+import type { Client, FollowHandlers, JobState, Topics } from '../../src/index.ts';
 import { pause } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
 import { ada, bram, fakePortaqor, problem } from '../../testing/index.ts';
@@ -1184,4 +1184,34 @@ test('a page that hears who comes and goes returns within a second after a lost 
   fake.streams[0]!.drop();
   await until(() => fake.callsTo('events').length === 2);
   assert.ok(Date.now() - lost < 1000);
+});
+
+test('a progress event racing the initial read cannot hide the cancellation right', async () => {
+  const client = connect();
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  fake.onRead = async () => {
+    await held;
+    return { json: { id: job, type: 'report', state: 'running', version: 2, percent: 40, can: { cancel: false } } };
+  };
+  const seen: JobState[] = [];
+  client.follow({ jobs: [job] }, { onJob: state => seen.push(state) });
+  await until(() => fake.callsTo('jobs/' + job).length);
+  fake.lastStream.send('job', { id: job, state: 'running', version: 2, percent: 40 }, '2');
+  await until(() => seen.length);
+  release();
+  await until(() => seen.at(-1)?.can?.cancel === false);
+  assert.equal(seen.at(-1)?.type, 'report');
+});
+
+test('a fresh read after reset updates cancellation rights even when the version has not changed', async () => {
+  const client = connect();
+  fake.jobs.set(job, { id: job, type: 'report', state: 'running', version: 1, can: { cancel: true } });
+  const seen: boolean[] = [];
+  client.follow({ jobs: [job] }, { onJob: state => seen.push(state.can!.cancel) });
+  await until(() => seen.length);
+  fake.jobs.set(job, { id: job, type: 'report', state: 'running', version: 1, can: { cancel: false } });
+  fake.lastStream.send('reset', { reason: 'position' });
+  await until(() => seen.length === 2);
+  assert.deepEqual(seen, [true, false]);
 });

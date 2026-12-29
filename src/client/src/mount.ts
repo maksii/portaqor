@@ -30,7 +30,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
   /** When the next read may start, on the steady clock, and what ends the wait for it early. */
   let nextRead = 0;
   let waiting: AbortController | undefined;
-  let failures = 0;
+  let failures = 0, changes = 0;
 
   function stop(reason?: unknown): void {
     if (signal.aborted) return;
@@ -56,8 +56,9 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
           }
           // Whatever has changed until now is part of this read.
           dirty = false;
-          const interval = typeof minInterval === 'function' ? minInterval() : minInterval;
-          nextRead = performance.now() + (Number(interval) || 0) * 1000;
+          const interval = typeof minInterval === 'function' ? minInterval(changes) : (minInterval ?? 0) * 1000;
+          changes = 0;
+          nextRead = performance.now() + interval;
           const value = await orAborted(read(request), request);
           failures = 0;
           // An overtaken answer is still the newest one for a while when the next read has to wait.
@@ -81,7 +82,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     }
   }
 
-  /** The page asks for a read, or the connection is back: neither has to wait. */
+  /** Only an explicit request by the page skips the wait. */
   function refresh(): void {
     nextRead = 0;
     waiting?.abort();
@@ -106,9 +107,10 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
       return next.result as Promise<R>;
     }
     const turn = { value, work } as Turn;
-    turns.set(name, turn);
-    const action = Promise.resolve(running.get(name)).catch(() => undefined).then(() => {
-      turns.delete(name);
+    const previous = running.get(name);
+    if (previous) turns.set(name, turn);
+    const action = Promise.resolve(previous).catch(() => undefined).then(() => {
+      if (previous) turns.delete(name);
       signal.throwIfAborted();
       return turn.work(turn.value, signal);
     });
@@ -134,6 +136,13 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     return result;
   }
 
+  function changed(change: Change | StateChange, event: 'changed' | 'presence' | 'state'): void {
+    if (read && (shouldRead?.(change, event) ?? true)) {
+      changes++;
+      schedule();
+    }
+  }
+
   parent?.throwIfAborted();
   const callbacks: Callbacks = {
     ...handlers,
@@ -151,26 +160,28 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     onReady() {
       ready = true;
       suspended = false;
-      if (failures) refresh();
-      else schedule();
+      schedule();
       if (!signal.aborted) return handlers.onReady?.();
     },
     onChanged(change) {
       if (!ready || suspended) return;
-      if (shouldRead?.(change) ?? true) schedule();
+      changed(change, 'changed');
       if (!signal.aborted) return handlers.onChanged?.(change);
     },
     onState(change: StateChange) {
       if (!ready || suspended) return;
-      if (shouldRead?.(change)) schedule();
+      changed(change, 'state');
       if (!signal.aborted) return handlers.onState?.(change);
     },
     // Following with this handler makes the page come back sooner after a lost connection.
-    ...(handlers.onPresence && { onPresence(change: Change) { if (ready && !suspended) return handlers.onPresence?.(change); } }),
+    ...((handlers.onPresence || read) && { onPresence(change: Change) {
+      if (!ready || suspended) return;
+      changed(change, 'presence');
+      if (!signal.aborted) return handlers.onPresence?.(change);
+    } }),
     onReset() {
       suspended = false;
-      if (failures) refresh();
-      else schedule();
+      schedule();
       if (!signal.aborted) return handlers.onReset?.();
     },
     onMessage(message) {

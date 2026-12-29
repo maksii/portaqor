@@ -56,7 +56,7 @@ export class SavedJobs {
     this.#starting.set(name, release);
     return (job, start) => {
       if (start) {
-        if (!shared || this.#blocked || shared.get(slot) !== turn) return;
+        if (this.#starting.get(name) !== release || (shared && shared.get(slot) !== turn)) return;
       } else if (!release() || !job) return;
       const other = this.#load();
       if (other !== undefined && other !== previous) return;

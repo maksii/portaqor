@@ -176,18 +176,19 @@ export class PortaqorClient extends EventTarget {
       this.#data = new TabData(sessionKey('portaqor.tab', base, options), async () => {
         if (this.#ended) throw this.#ended;
         await this.#tokens!.get(times.tokenForCall);
+        if (this.#ended) throw this.#ended;
         return this.#saved.owner!;
       });
       this.#tokens = new TokenSource(clientId, {
         mayRenew: () => this.#mayRenew(),
         turn: signal => this.#pace.turn('token', signal),
         // The answer to the last token request can arrive after `close`.
-        known: user => {
+        known: async user => {
           if (!this.#ended) {
             this.#saved.owner = user;
             this.#tabs?.announce(user);
-            // The token arrives after this call. Then a queued write can be kept at once, before the page is left.
-            if (this.#storage) queueMicrotask(() => this.#data!.prepare());
+            // A page can queue and leave synchronously as soon as the first call returns.
+            if (this.#storage) await this.#data!.prepare(user).catch(() => undefined);
           }
         },
         lost: (error, notify) => this.#lose(error, false, notify),
@@ -204,25 +205,30 @@ export class PortaqorClient extends EventTarget {
           this.dispatchEvent(new Event('active'));
         }
         this.#lives.forEach(live => live.wake());
-        this.#queue?.wake();
+        this.#wakeQueue();
       },
       hidden: () => this.#lives.forEach(live => live.interrupt()),
       returned: stale => {
         // The user may have signed out in another tab meanwhile.
         this.#tokens?.check(stale ? 0 : times.tokenOnReturn);
         this.#lives.forEach(live => live.wake(stale));
-        this.#queue?.wake();
+        this.#wakeQueue();
       },
     });
     if (this.#data && this.#storage) {
       this.#queue = new Queue({
-        send: ({ name, input }, key) => this.run(name, input, { key }),
+        send: ({ name, input }, key, checkExpiry) => this.#call(
+          { path: `/operations/${checkName(name)}`, json: encodeInput(input), key, checkExpiry }, {}, readResult),
         rest: (milliseconds, signal) => this.#transport.rest(milliseconds, signal),
         hidden: () => this.#page.hidden > 0,
       }, this.#data.store(queueName, this.#storage), options.onQueueResult);
       // The page can still add its listeners before anything is sent.
-      if (this.#data.has(queueName, this.#storage)) queueMicrotask(() => { if (!this.#ended) this.#queue!.wake(); });
+      queueMicrotask(() => this.#wakeQueue());
     }
+  }
+
+  #wakeQueue(): void {
+    if (!this.#ended && this.#queue && this.#data!.has(queueName, this.#storage!)) this.#queue.wake();
   }
 
   async run<TResult = unknown>(name: string, input?: unknown, options: WorkOptions = {}): Promise<TResult | undefined> {
@@ -255,7 +261,7 @@ export class PortaqorClient extends EventTarget {
     const request: Request = { path: `/jobs/${checkName(type)}`, json: encodeInput(input ?? {}), key, file };
     const save = remember === undefined ? undefined : this.#saved.starting(remember, key ? { type, key } : undefined);
     let refused: (() => void) | undefined;
-    if (save) request.sending = key => {
+    if (save && this.#storage) request.sending = key => {
       refused = save(undefined, { type, key });
     };
     let job: Job<TResult> | undefined;
@@ -266,6 +272,8 @@ export class PortaqorClient extends EventTarget {
       });
       return job;
     } catch (error) {
+      // A caller can still look up a lost answer on this page without enabling tab storage.
+      if (!this.#storage && request.uncertain && request.key && !limits.signal?.aborted) save?.(undefined, { type, key: request.key });
       if (!request.uncertain && !limits.signal?.aborted && error instanceof PortaqorError &&
           (error.code === 'conflict' || [400, 401, 403, 413, 415, 422, 429].includes(error.status))) {
         refused?.();

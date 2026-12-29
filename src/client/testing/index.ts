@@ -1,6 +1,6 @@
 // A small stand-in for one portal and one Portaqor, on two addresses like in reality. The client's own tests run against it, so it follows
 // the protocol. It checks neither access nor input, and its tokens have no valid signature: never serve a real page with it.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -11,6 +11,8 @@ export const bram = '0c000000-0000-4000-8000-000000000002';
 /** A request that has arrived. */
 export interface Call {
   method: string;
+  /** The fake contact whose token the service accepted. */
+  contact?: string;
   /** Without the query. */
   path: string;
   query: Record<string, string>;
@@ -47,13 +49,26 @@ export function problem(status: number, code: string, more: object = {}, headers
   };
 }
 
+const uploads = new WeakMap<Call, string>();
+
+function requestInput(call: Call): string {
+  return uploads.get(call) ?? JSON.stringify(call.json);
+}
+
+function requestKey(call: Call, path = call.path): string {
+  return JSON.stringify([path, call.contact, call.headers['idempotency-key']]);
+}
+
 /** Gives a repeated request the first answer, like the server does: the work runs once for each idempotency key. */
 export function once(work: Handler): Handler {
-  const answers = new Map<string, Answer | Promise<Answer>>();
+  const answers = new Map<string, { input: string; answer: Answer | Promise<Answer> }>();
   return call => {
-    const key = `${call.path} ${call.headers['idempotency-key']}`;
-    let answer = answers.get(key);
-    if (!answer) answers.set(key, answer = work(call));
+    const key = requestKey(call);
+    const input = requestInput(call);
+    const previous = answers.get(key);
+    if (previous) return previous.input === input ? previous.answer : problem(422, 'key_reused');
+    const answer = work(call);
+    answers.set(key, { input, answer });
     return answer;
   };
 }
@@ -191,7 +206,9 @@ export class FakePortaqor {
   readonly #log: { event: LiveEvent; data: Record<string, unknown>; id: string }[] = [];
   /** The entries of {@link showJobs}, by scope and key. */
   readonly #shown = new Map<string, { scope: string; key: string; jobs: FakeShownJob[]; version: number }>();
-  readonly #ends = new Map<string, number>();
+  readonly #tokens = new Map<string, { ends: number; user: string }>();
+  readonly #starts = new Map<string, { input: string; id: string }>();
+  readonly #owners = new Map<string, { contact?: string; site: string }>();
   readonly #portal = createServer((request, response) => void this.#handle(request, response, this.#servePortal));
   readonly #api = createServer((request, response) => void this.#handle(request, response, this.#serveApi));
 
@@ -250,8 +267,16 @@ export class FakePortaqor {
     const job = this.jobs.get(id);
     if (!job) throw new Error(`Job ${id} was not started.`);
     Object.assign(job, change, { version: Number(job['version']) + 1 });
+    if (!unfinished(job['state'])) job['can'] = { cancel: false };
     // A live event carries less than a read, as on the server.
-    this.publish('job', Object.fromEntries(['id', 'state', 'version', 'percent', 'step', 'data'].flatMap(name => name in job ? [[name, job[name]]] : [])));
+    const event = Object.fromEntries(['id', 'state', 'version', 'percent', 'step'].flatMap(name => name in job ? [[name, job[name]]] : []));
+    const data = job['data'];
+    if (data != null) {
+      if (Buffer.byteLength(JSON.stringify(data)) > 1024) event['dataOmitted'] = true;
+      else event['data'] = data;
+    }
+    if ((job['can'] as { cancel?: boolean } | undefined)?.cancel === false) event['can'] = { cancel: false };
+    this.publish('job', event);
   }
 
   /** Sets the jobs that a scope shows to everybody who follows it: `showJobs('order', key, [{ id, type: 'export', state: 'running', percent: 40 }])`. */
@@ -276,7 +301,7 @@ export class FakePortaqor {
 
   /** Lets every token that was given out end now. */
   expireTokens(): void {
-    this.#ends.clear();
+    this.#tokens.clear();
   }
 
   /** A token as the portal gives it, for the `client_id` and `nonce` of the form. */
@@ -295,7 +320,7 @@ export class FakePortaqor {
     };
     const header = { typ: 'JWT', alg: 'RS256', nonce: form.get('nonce') };
     const token = `${base64url(header)}.${base64url(claims)}.c2lnbmF0dXJl`;
-    this.#ends.set(token, performance.now() + this.lifetime * 1000);
+    this.#tokens.set(token, { user, ends: performance.now() + this.lifetime * 1000 });
     return token;
   }
 
@@ -422,13 +447,17 @@ export class FakePortaqor {
     }
     this.calls.push(call);
     const token = call.headers['authorization']?.replace(/^Bearer /, '');
-    if (token !== undefined && !((this.#ends.get(token) ?? 0) > performance.now())) {
-      this.refusedTokens++;
-      return problem(401, 'sign_in');
+    if (token !== undefined) {
+      const session = this.#tokens.get(token);
+      if (!session || session.ends <= performance.now()) {
+        this.refusedTokens++;
+        return problem(401, 'sign_in');
+      }
+      call.contact = session.user;
     }
     const [kind = '', name = '', action] = call.path.replace(site, '').split('/');
     if (kind === 'operations') {
-      return (this.operations[name] ?? (() => problem(403, 'denied')))(call);
+      return Object.hasOwn(this.operations, name) ? this.operations[name]!(call) : problem(403, 'denied');
     }
     if (kind === 'notifications') {
       if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
@@ -450,17 +479,40 @@ export class FakePortaqor {
       if (special) {
         return special;
       }
+      if (!name) {
+        const items = [...this.jobs].reverse().filter(([id, job]) => {
+          const owner = this.#owners.get(id);
+          return (!owner || (owner.contact === call.contact && owner.site === call.path)) && matches(job, call.query);
+        }).slice(0, 50).map(([, job]) => job);
+        return { json: { items } };
+      }
       const job = this.jobs.get(name);
-      return name === '' ? { json: { items: [...this.jobs.values()].filter(job => matches(job, call.query)) } } : job ? { json: job } : problem(403, 'denied');
+      return job ? { json: job } : problem(403, 'denied');
     }
-    if (kind === 'job-starts' && call.method === 'POST') return this.onLookup?.(call) ?? { status: 204 };
+    if (kind === 'job-starts' && call.method === 'POST') {
+      if (this.onLookup) return this.onLookup(call);
+      const id = this.#starts.get(requestKey(call, call.path.replace(/\/job-starts\/([^/]+)$/, '/jobs/$1')))?.id;
+      return id ? { json: { id } } : { status: 204 };
+    }
     if (kind === 'jobs' && action === undefined) {
       if (this.onStart) return this.onStart(call);
+      const key = requestKey(call);
+      const input = requestInput(call);
+      const previous = this.#starts.get(key);
+      if (previous) return previous.input === input ? { status: 202, json: { id: previous.id } } : problem(422, 'key_reused');
       const id = randomUUID();
-      this.jobs.set(id, { id, type: name, state: 'queued', version: 1 });
+      this.#starts.set(key, { id, input });
+      this.#owners.set(id, { site: call.path.slice(0, -name.length - 1), ...(call.contact && { contact: call.contact }) });
+      this.jobs.set(id, { id, type: name, state: 'queued', version: 1, can: { cancel: true } });
       return { status: 202, json: { id } };
     }
-    return kind === 'jobs' ? this.onAction?.(call) ?? { status: 202, json: {} } : problem(403, 'denied');
+    if (kind !== 'jobs') return problem(403, 'denied');
+    if (this.onAction) return this.onAction(call);
+    const job = this.jobs.get(name);
+    if (action === 'cancel' && job && unfinished(job['state']) && (job['can'] as { cancel?: boolean })?.cancel === false) {
+      return problem(409, 'conflict', { reason: 'too_late' });
+    }
+    return { status: 202, json: {} };
   };
 }
 
@@ -468,11 +520,15 @@ function frame(event: string, data: unknown, id?: string): string {
   return `${id === undefined ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
+function unfinished(state: unknown): boolean {
+  return state === 'queued' || state === 'running' || state === 'waiting';
+}
+
 /** The filters of `client.jobs()`. */
 function matches({ type, state, record }: Record<string, any>, query: Record<string, string>): boolean {
   return (!query['type'] || type === query['type'])
     && (!query['record'] || `${record?.table}:${record?.id}` === query['record'])
-    && (query['unfinished'] !== 'true' || ['queued', 'running', 'waiting'].includes(state));
+    && (query['unfinished'] !== 'true' || unfinished(state));
 }
 
 /** The server tells a page only what it follows. Contact messages and broadcasts have no scope. */
@@ -505,5 +561,21 @@ function parseCall(method: string, { pathname: path, searchParams }: URL, header
   const body = Buffer.from(content).toString('utf8');
   const parts = [...body.matchAll(/Content-Disposition: form-data; name="([^"]*)"/g)].map(match => match[1] ?? '');
   const json = parts.length > 0 ? /application\/json\r\n\r\n([^]*?)\r\n--/.exec(body)?.[1] : body;
-  return { method, path, query: Object.fromEntries(searchParams), headers, body, json: json?.startsWith('{') ? JSON.parse(json) : undefined, parts };
+  const input = json && (parts.length || headers['content-type']?.includes('json') || json.startsWith('{')) ? JSON.parse(json) : undefined;
+  const call = { method, path, query: Object.fromEntries(searchParams), headers, body, json: input, parts };
+  if (parts.length) {
+    // Multipart boundaries change on every attempt. Keep the bytes of each part, including binary file data.
+    const bytes = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+    const boundary = bytes.subarray(0, bytes.indexOf('\r\n'));
+    const hash = createHash('sha384');
+    if (boundary.length) {
+      let start = boundary.length;
+      for (let end = bytes.indexOf(boundary, start); end >= 0; end = bytes.indexOf(boundary, start)) {
+        hash.update(bytes.subarray(start, end));
+        start = end + boundary.length;
+      }
+    }
+    uploads.set(call, hash.digest('base64'));
+  }
+  return call;
 }
