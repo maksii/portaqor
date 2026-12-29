@@ -17,6 +17,8 @@ export interface Request {
   accept?: string | undefined;
   /** Automatic reads keep server pauses across cancellation and resubscription. */
   defer?: (seconds: number) => void;
+  /** Each attempt of a queued write must be within its delivery period. */
+  checkExpiry?: () => void;
   /** Once, after sign-in and before the first send. */
   sending?: (key: string) => void;
   /** An earlier attempt or an equal call may already have done this work despite a refusal. */
@@ -79,7 +81,7 @@ export class Transport {
   async call<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
     limits.signal?.throwIfAborted();
     this.validateKey(request.key, request.jobKey);
-    const open = request.json !== undefined && request.key === undefined ? this.#takeKey(request) : undefined;
+    const open = request.json !== undefined ? this.#takeKey(request) : undefined;
     if (request.file) {
       request.onUploadProgress = limits.onUploadProgress;
       this.uploads++;
@@ -92,7 +94,7 @@ export class Transport {
       const code = limits.signal?.aborted ? undefined : codeOf(error);
       const lost = isLost(request, error);
       if (open) {
-        if (lost && code !== 'failed') open.uncertain = true;
+        if (lost) open.uncertain = true;
         request.uncertain ||= open.uncertain || open.running > 1;
         // After these two the end is known. A rate limit keeps the key for a retry but cannot itself have started a job.
         keep = code !== 'outcome_unknown' && code !== 'already_done' &&
@@ -122,6 +124,7 @@ export class Transport {
       signal.throwIfAborted();
       const token = tokens && (await orAborted(tokens.get(times.tokenForCall), signal));
       checkTime?.();
+      request.checkExpiry?.();
       let response: Response;
       try {
         const content = this.#content(request, token);
@@ -189,7 +192,8 @@ export class Transport {
         if (error.retryAfter) request.defer?.(error.retryAfter);
         previous = error;
         checkTime();
-        const wait = retryDelay(error, failures);
+        // The queue owns retries so that a server delay and the expiry also survive navigation.
+        const wait = request.checkExpiry ? undefined : retryDelay(error, failures);
         if (wait === undefined) {
           throw error;
         }
@@ -270,11 +274,13 @@ export class Transport {
 
   /** A double click, or a second try after a lost connection, sends the same content: it gets the same key. */
   #takeKey(request: Request): OpenCall {
-    const id = `${request.path}\n${request.jobKey ?? ''}\n${request.json}`;
+    // Explicit keys identify work themselves, including after a file is selected again.
+    const id = `${request.path}\n${request.jobKey ?? ''}\n${request.key === undefined ? request.json : '#' + request.key}`;
+    const file = request.key === undefined ? request.file : undefined;
     this.#open = this.#open.filter(call => call.running > 0 || since(call.touched) < times.keepKey);
-    let call = this.#open.find(other => other.id === id && other.file === request.file);
+    let call = this.#open.find(other => other.id === id && other.file === file);
     if (!call) {
-      call = { id, file: request.file, key: newKey(), running: 0, uncertain: false, touched: now() };
+      call = { id, file, key: request.key ?? newKey(), running: 0, uncertain: false, touched: now() };
       this.#open.push(call);
     }
     call.running++;

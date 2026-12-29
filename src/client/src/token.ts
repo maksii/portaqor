@@ -16,7 +16,7 @@ export interface TokenHooks {
   /** Resolves when the portal may be asked again. */
   turn(signal: AbortSignal): Promise<void>;
   /** The visitor signed in, possibly after signing out. */
-  known(user: string): void;
+  known(user: string): Promise<void>;
   /** The visitor is signed out, or is somebody else now. */
   lost(error: PortaqorError, notify: boolean): void;
 }
@@ -117,7 +117,10 @@ export class TokenSource {
           this.#user = token.user;
           continue;
         }
-        return this.#accept(token);
+        await this.#accept(token);
+        if (attempt.signal.aborted) continue;
+        this.#closed.signal.throwIfAborted();
+        return token.value;
       } catch (error) {
         this.#closed.signal.throwIfAborted();
         if (!attempt.signal.aborted) throw error;
@@ -203,7 +206,7 @@ export class TokenSource {
     return { user, value, requested, lifetime };
   }
 
-  #accept(token: Token): string {
+  async #accept(token: Token): Promise<void> {
     const { user } = token;
     if (this.#user !== undefined && this.#user !== user) {
       throw this.#lose(new PortaqorError('other_user', 'Portal user changed.', { status: 401 }));
@@ -212,9 +215,8 @@ export class TokenSource {
     if (!this.#signedIn) {
       this.#user = user;
       this.#signedIn = true;
-      this.#hooks.known(user);
+      await this.#hooks.known(user);
     }
-    return token.value;
   }
 
   #lose(error: PortaqorError): PortaqorError {

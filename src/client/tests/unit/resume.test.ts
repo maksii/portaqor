@@ -645,3 +645,25 @@ test('an empty slot and the list of names send nothing, not even for a token', a
   assert.equal(await other.resumeJob('upload'), undefined);
   assert.deepEqual(other.rememberedJobs(), []);
 });
+
+test('a pending start can be recovered without opting in to tab storage', async () => {
+  const client = connect();
+  fake.onStart = () => ({ drop: true });
+  await assert.rejects(client.startJob('report', {}, { remember: 'slot' }), { code: 'network' });
+  assert.deepEqual(client.rememberedJobs(), ['slot']);
+  fake.onLookup = () => ({ json: { id: ada } });
+  assert.equal((await client.resumeJob('slot', { wait: true }))?.id, ada);
+});
+
+test('a resumed job reads reasons, structured details and failed item keys without storing them in the tab', async () => {
+  const { jobStorage, data } = tab();
+  const first = connect({ jobStorage });
+  const job = await first.startJob('import', {}, { remember: 'upload' });
+  first.close();
+  const issue = { reason: 'lines_closed', details: { lines: [2, 4] }, failures: [{ index: 1, reason: 'Closed', key: 'line_closed' }] };
+  fake.updateJob(job.id, { state: 'partly_succeeded', ...issue });
+  const resumed = await connect({ jobStorage }).resumeJob('upload');
+  const { reason, details, failures } = await resumed!.finished();
+  assert.deepEqual({ reason, details, failures }, issue);
+  assert.ok(!JSON.stringify([...data]).includes('closed'));
+});
