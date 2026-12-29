@@ -282,10 +282,9 @@ public sealed partial class PowerPagesSite
     // ------------------------------------------------------------------------------------------------ the oracle
 
     /// <summary>
-    /// Whether the table permissions of this site let a contact do something with an existing row. It follows the rules in Portaqor's documentation:
-    /// every level of a chain is active, a contact needs one role from every level that lists roles, and an inactive contact has nothing. The rights of an
-    /// ancestor, Read among them, say nothing about the rows below it.
-    /// A child without roles uses those of its parent. A permission at the top without roles grants nothing.
+    /// Whether the portal lets a contact act on an existing row. Every level of the chain and the contact must be active.
+    /// The leaf supplies the rights. The root supplies the roles for the entire chain, even if a child lists other roles.
+    /// A root without roles grants nothing.
     /// </summary>
     internal bool Allows(Guid contact, Rights right, string table, Guid id)
     {
@@ -345,12 +344,10 @@ public sealed partial class PowerPagesSite
             var chain = new List<Rule>();
             for (var current = leaf; ; current = permissions.Find(p => p.Id == chain[^1].Parent))
             {
-                if (current is null || !current.Active || chain.Contains(current) || chain.Count == 16
-                    || (current.Roles.Count > 0 || current.Scope != (int)Scope.Parent) && !current.Roles.Any(mine.Contains))
-                    break;
+                if (current is null || !current.Active || chain.Contains(current) || chain.Count == 16) break;
                 chain.Add(current);
                 if (current.Scope == (int)Scope.Parent) continue;
-                yield return chain;
+                if (current.Roles.Any(mine.Contains)) yield return chain;
                 break;
             }
         }

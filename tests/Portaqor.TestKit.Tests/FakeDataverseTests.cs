@@ -186,7 +186,7 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         Assert.Equal([_case], site.Allowed(_contact, Rights.Write, "smp_case"));
         Assert.Equal([deep], site.Allowed(_contact, Rights.Delete, "smp_case"));
 
-        // A parent needs no Read. Every level needs a role of the contact and to be active.
+        // A parent needs no Read. Every level must be active.
         site.SetRights(account, Rights.Append);
         Assert.Equal([deep], site.Allowed(_contact, Rights.Delete, "smp_case"));
         Assert.Empty(site.Allowed(_contact, Rights.Read, "account"));
@@ -206,7 +206,7 @@ public sealed class FakeDataverseTests : IAsyncLifetime
     [Theory]
     [InlineData(DataModel.Standard)]
     [InlineData(DataModel.Enhanced)]
-    public void The_oracle_wants_a_role_from_every_level_that_lists_roles(DataModel model)
+    public void Child_roles_neither_restrict_nor_grant_access_to_the_oracle(DataModel model)
     {
         var site = _d.Site("Portal", model);
         var (manager, other) = (site.Role("Manager"), site.Role("Other"));
@@ -218,10 +218,26 @@ public sealed class FakeDataverseTests : IAsyncLifetime
         site.Permission("Below nobody", "smp_case", Scope.Parent, Rights.Delete, [manager], "smp_contact_smp_case", open);
 
         Assert.Equal([_case], site.Allowed(_contact, Rights.Read, "smp_case"));
-        Assert.Empty(site.Allowed(_contact, Rights.Write, "smp_case"));
+        Assert.Equal([_case], site.Allowed(_contact, Rights.Write, "smp_case"));
         Assert.Empty(site.Allowed(_contact, Rights.Delete, "smp_case"));
         site.Assign(_contact, other);
         Assert.Equal([_case], site.Allowed(_contact, Rights.Write, "smp_case"));
+        site.Unassign(_contact, manager);
+        Assert.Empty(site.Allowed(_contact, Rights.Write, "smp_case"));
+    }
+
+    [Fact]
+    public void Generated_filters_use_the_root_roles_for_every_descendant()
+    {
+        var site = _d.Site("Portal", DataModel.Enhanced, enhancedAuthorization: 3);
+        var (manager, other) = (site.Role("Manager"), site.Role("Other"));
+        var user = site.MapUser(_contact);
+        var root = site.Permission("Contacts", "contact", Scope.Self, Rights.Read, [manager]);
+        site.Permission("Cases", "smp_case", Scope.Parent, Rights.Write, [other], "smp_contact_smp_case", root);
+        site.Assign(_contact, manager);
+        Assert.Equal([_case], site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
+        site.Unassign(_contact, manager).Assign(_contact, other);
+        Assert.Empty(site.SelectedByStoredFilters(user, Rights.Write, "smp_case"));
     }
 
     [Fact]

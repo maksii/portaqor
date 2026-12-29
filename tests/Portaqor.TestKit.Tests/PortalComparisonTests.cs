@@ -71,8 +71,8 @@ public sealed class PortalComparisonTests(MirageFixture mirage)
     }
 
     /// <summary>
-    /// Every contact reads every table through each portal. The oracle must see the same rows, except where Portaqor is stricter than Power Pages by design:
-    /// it wants a role from every level of a chain that lists roles. Bram has only the role of one level for comments, so there the oracle may see less but never more.
+    /// Every contact reads every table through each portal. Even when a child's role list omits a role of the parent,
+    /// the oracle must see the same rows as the portal.
     /// </summary>
     [Fact]
     public async Task The_oracle_sees_the_same_rows_as_the_portals()
@@ -96,8 +96,7 @@ public sealed class PortalComparisonTests(MirageFixture mirage)
                     var rows = response.IsSuccessStatusCode
                         ? JsonNode.Parse(await response.Content.ReadAsStringAsync())!["value"]!.AsArray().Select(row => (Guid)row![key]!).ToHashSet() : [];
                     var allowed = site.Allowed(id, Rights.Read, table);
-                    if ((portal, contact, table) is ("customers", "bram", "smp_comment")) Assert.Subset(rows, allowed.ToHashSet());
-                    else Assert.True(rows.SetEquals(allowed), $"{contact} on {portal}, {table}: Mirage {string.Join(' ', rows.Order())}, oracle {string.Join(' ', allowed.Order())}");
+                    Assert.True(rows.SetEquals(allowed), $"{contact} on {portal}, {table}: Mirage {string.Join(' ', rows.Order())}, oracle {string.Join(' ', allowed.Order())}");
                     compared += rows.Count;
                 }
             }
