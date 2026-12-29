@@ -20,6 +20,8 @@ internal sealed class ScopeChanges
 
     public void All() => Mark(ref _all);
 
+    public void Environment(EnvironmentRuntime environment) => Mark(ref _changed[Slot(environment)]);
+
     public void Site(SiteRuntime site) => Mark(ref _changed[Slot(site)]);
 
     public void Contact(SiteRuntime site, Guid contact) => Mark(ref _changed[Slot((site, contact))]);
@@ -30,7 +32,7 @@ internal sealed class ScopeChanges
         Mark(ref _changed[id.HasValue ? Slot((environment, table, id.Value)) : index]);
         // A join can depend on any row of the related table. Refresh retained scopes even if the
         // original predicate has since been evicted from the record cache.
-        if (Volatile.Read(ref _joined[index])) Mark(ref _changed[Slot(environment)]);
+        if (Volatile.Read(ref _joined[index])) Environment(environment);
     }
 
     public bool Changed(long version, SiteRuntime site, Guid? contact, string? table, ScopeKey key)

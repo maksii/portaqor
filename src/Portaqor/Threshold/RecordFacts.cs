@@ -97,6 +97,8 @@ internal sealed class RecordFacts
 
     public void Clear(SiteRuntime site) => _rows.ClearWhere(key => key.Contact.Site == site);
 
+    public void Clear(EnvironmentRuntime environment) => _rows.ClearWhere(key => key.Contact.Site.Environment == environment);
+
     public void Clear(EnvironmentRuntime environment, string table, Guid? id)
     {
         if (id.HasValue) _rows.ClearIndexed(_dependencies, (environment, table, id));
