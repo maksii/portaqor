@@ -1384,7 +1384,8 @@ public sealed record Editing(Guid? Contact);
 | `Scope(name).OnRecord(table)` | One row for each key. The rule is asked with Read, for each receiver |
 | `Scope(name).WithoutRecord(reason)` | Your own keys: 1 to 64 letters, digits, `_` or `-`. A custom rule finds the key in `ScopeKey` |
 | `OnSites`, `SharedWith` | Where the scope exists, and other sites of the environment that also get its events |
-| `Message<T>(name, scopes)` | A message for these scopes. Omit scopes to address signed-in contacts or web roles across the site. Register each type once |
+| `Message<T>(name, scopes)` | A message for these scopes. Omit scopes to address signed-in contacts or web roles across the site. Register each name once. Several names can use the same type |
+| `KeptFor(lifetime)` | After `Message` or `Broadcast`, set a [shorter retention](guides/live-updates.md#send-and-withdraw-a-named-message) for this name |
 | `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
 | `RequiresAlso(privileges)` | A follower also needs these rights on the row, for example Write in a scope for editors |
 | `TrackPresence(includeContactIds: false, announceChanges: false)` | Opt a scope into distinct contact counts and discovery. Set the first flag only if handlers need to list identities. Set the second to [tell pages](guides/presence.md#keep-the-count-current) when a contact comes or leaves |
@@ -1398,6 +1399,8 @@ public sealed record Editing(Guid? Contact);
 | --- | --- |
 | `Live.ChangedAsync(scope, key)` | Tells pages to read the row again. Usual after every save |
 | `Live.SendAsync(scope, key, message)` | Sends a message to the pages that follow the scope |
+| `Live.SendAsync(name, scope, key, message)` | Selects a registration by name and returns the message ID. Every message and broadcast method also accepts a name first |
+| `Live.WithdrawAsync(messageId)` | Removes a named send by the same sender on the same originating site from replay and pending notifications |
 | `Live.SendToOthersAsync(scope, key, message)` | As `SendAsync`, excluding every tab of the sending contact. Requires a contact |
 | `Live.SendToSelfAsync(scope, key, message)` | As `SendAsync`, limited to the sending contact's tabs that follow this key. Requires a contact |
 | `Live.BroadcastAsync(message)` | Sends a registered broadcast to all current streams of the sites of this call. Visitors cannot send |

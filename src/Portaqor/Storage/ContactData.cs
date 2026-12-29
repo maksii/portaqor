@@ -27,7 +27,7 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
 
     // Custom scope keys can embed the contact ID with or without dashes. Keep other separators in the key significant.
     private const string EventMatch = """
-        contact_id = $2 OR strpos(topic, $2::uuid::text) > 0
+        contact_id = $2 OR message_sender = 'contact:' || $2::uuid::text OR strpos(topic, $2::uuid::text) > 0
         OR (kind IN ('audience', 'notice') AND ((payload->'contacts') ? $2::uuid::text OR strpos(lower(topic), $2::uuid::text) > 0
             OR strpos(lower(split_part(topic, '/', 5)), replace($2::uuid::text, '-', '')) > 0))
         """;
@@ -39,7 +39,8 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
 
     // A named recipient may never have had permission to follow the scope. Notice wake-ups carry routing data only.
     internal const string EventExport = $"""
-        SELECT site, CASE WHEN kind NOT IN ('audience', 'notice') OR contact_id = $2 THEN topic END AS topic, kind,
+        SELECT site, CASE WHEN kind = 'message' AND split_part(topic, '/', 3) = 'contact' AND contact_id IS DISTINCT FROM $2 THEN NULL
+                          WHEN kind NOT IN ('audience', 'notice') OR contact_id = $2 THEN topic END AS topic, kind,
                CASE WHEN kind NOT IN ('audience', 'notice') OR contact_id = $2 THEN subject END AS subject,
                CASE WHEN kind NOT IN ('audience', 'notice') THEN payload WHEN kind = 'audience' AND contact_id = $2 THEN payload->'data' END AS payload, created_at
           FROM portaqor.event WHERE environment = $1 AND ({EventMatch}) ORDER BY tx, seq

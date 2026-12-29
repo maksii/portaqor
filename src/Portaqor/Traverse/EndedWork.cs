@@ -57,7 +57,7 @@ internal sealed class EndedWork(Registrations registrations, IDatabase database,
                 "portaqor/notice",
                 async (_, token) =>
                 {
-                    await call.Live.SendToContactAsync(starter, new JobEnded(ended.Id, job.Name, how.State, how.Code, ended.Reason, ended.Record), token);
+                    await call.Live.SendToContactAsync(JobEnded.MessageName, starter, new JobEnded(ended.Id, job.Name, how.State, how.Code, ended.Reason, ended.Record), token);
                     return None.Value;
                 },
                 cancellationToken);

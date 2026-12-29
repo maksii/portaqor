@@ -92,6 +92,40 @@ ID in the message when displaying it twice would matter.
 Upgrade every instance, including workers and staff tools, before sending to audiences.
 Older versions cannot deliver these events or handle the recipient list during contact export and erasure.
 
+## Send and withdraw a named message
+
+You can register several names with the same .NET type. Pass the name first to any send or broadcast method.
+The page receives that name in `type`. A send without a name works only when the type has one registration.
+An unknown name, mismatched type or ambiguous send raises `InvalidOperationException`.
+
+```csharp
+p.Message<CaseHint>("case.changed", "case");
+p.Message<CaseHint>("case.opened", "case").KeptFor(TimeSpan.FromMinutes(1));
+
+public sealed record CaseHint;
+
+public static class CaseHints
+{
+    public static Task<Guid> OpenAsync(ILive live, Guid caseId, CancellationToken cancel) =>
+        live.SendAsync("case.opened", "case", caseId, new CaseHint(), cancel);
+
+    public static Task WithdrawAsync(ILive live, Guid messageId, CancellationToken cancel) =>
+        live.WithdrawAsync(messageId, cancel);
+}
+```
+
+Keep the ID from the named send if you may need to withdraw it. It is separate from the stream position
+and the delivery ID of a notification. Only the original contact, system or schedule on the originating
+site can withdraw the send. Visitors cannot withdraw messages. A missing ID or another sender's ID has
+no effect. The withdrawal commits with the operation or job step and covers every destination site.
+It stops replay and new notification claims. It cannot recall data already sent or in transit.
+
+Call `KeptFor` immediately after the registration. Use at least one second and at most
+`Retention:StreamEvents` for all tabs or `Retention:Notifications` for one active tab.
+Expiry stops replay and claims even before cleanup. Other names and changes keep their usual lifetimes.
+Upgrade all instances before relying on these limits. For personal text, send a hint and
+[read the content separately](personal-data.md#what-portaqor-stores).
+
 ## Notify one active tab
 
 Use the default `LiveDelivery.AllTabs` to keep every open view up to date. Use `LiveDelivery.OneActiveTab`

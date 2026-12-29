@@ -82,11 +82,19 @@ public sealed class ShownJobTests(PostgresFixture postgres) : IAsyncDisposable
     public async Task A_queued_job_is_found_right_after_the_page_opens_by_stream_and_by_poll()
     {
         await using var api = await StartAsync(new() { ["Portaqor:Workers:Roles:0"] = "Api" });
+        // Keep the event reader behind the job list, so the start is guaranteed to follow the list that already has it.
+        await using var connection = await api.Services.GetRequiredService<IDatabase>().OpenAsync(Token);
+        await using var transaction = await connection.BeginTransactionAsync(Token);
+        await using (var command = new NpgsqlCommand("SELECT pg_current_xact_id()", connection, transaction)) await command.ExecuteScalarAsync(Token);
         var job = await StartJobAsync(api, _ada);
         await StartJobAsync(api, _ada, _other);
         await using var ben = await OpenAsync(api, _ben, "case");
         var entry = $$"""{"id":"{{job}}","state":"queued","version":1,"startedBy":"{{_ada}}"}""";
         await ben.ShowsAsync(Lists(entry));
+        await transaction.CommitAsync(Token);
+        await ben.UntilAsync(() => States(ben).Count > 0, "the queued start");
+        Assert.Equal(["queued"], States(ben));
+        Assert.Equal(entry, JsonElement.Parse(ben.Events.Last(e => e.Event == "shown").Data).GetProperty("job").GetRawText());
 
         Assert.Equal(Lists(entry), $$"""shown {"lists":{{(await PollAsync(api, _ben)).GetProperty("shown").GetRawText()}}}""");
         Assert.False((await PollAsync(api, _cleo)).TryGetProperty("shown", out _));
@@ -98,7 +106,8 @@ public sealed class ShownJobTests(PostgresFixture postgres) : IAsyncDisposable
         await ben.UntilAsync(() => States(ben).LastOrDefault() == "ended", "the end");
         await using var again = await OpenAsync(api, _ben, "case", position);
         await again.UntilAsync(() => again.Events.Any(received => received.Data.Contains("lists", StringComparison.Ordinal)), "the list");
-        Assert.EndsWith("\"jobs\":[]}]}", again.Events[^1].Data, StringComparison.Ordinal);
+        Assert.Equal(Lists(), Assert.Single(again.Events, received => received.Data.Contains("lists", StringComparison.Ordinal)).ToString());
+        Assert.Equal(["ended"], States(again));
         Assert.Equal("""[]""", (await PollAsync(api, _ben)).GetProperty("shown")[0].GetProperty("jobs").GetRawText());
     }
 

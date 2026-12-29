@@ -34,7 +34,7 @@ public sealed class PortaqorBuilder
 
     internal List<CatchUpDraft> CatchUps { get; } = [];
 
-    internal List<(string Name, Type Type, string[] Scopes, bool IsBroadcast, LiveDelivery Delivery)> Messages { get; } = [];
+    internal List<(string Name, Type Type, string[] Scopes, bool IsBroadcast, LiveDelivery Delivery, TimeSpan? Lifetime)> Messages { get; } = [];
 
     internal List<(string Name, Type Type, string Scope, TimeSpan ExpiresAfter)> States { get; } = [];
 
@@ -242,13 +242,13 @@ public sealed class PortaqorBuilder
     public PortaqorBuilder Message<TMessage>(string name, LiveDelivery delivery, params string[] scopes) where TMessage : class
     {
         ArgumentNullException.ThrowIfNull(scopes);
-        Messages.Add((name, typeof(TMessage), scopes, false, delivery));
+        Messages.Add((name, typeof(TMessage), scopes, false, delivery, null));
         return this;
     }
 
     /// <summary>
     /// Registers a public message for every authorized stream on a site, including visitors following their own job.
-    /// Only a trusted handler should call <see cref="ILive.BroadcastAsync{TMessage}"/>.
+    /// Only a trusted handler should call <see cref="ILive.BroadcastAsync{TMessage}(TMessage, CancellationToken)"/>.
     /// </summary>
     public PortaqorBuilder Broadcast<TMessage>(string name) where TMessage : class =>
         Broadcast<TMessage>(name, LiveDelivery.AllTabs);
@@ -256,7 +256,18 @@ public sealed class PortaqorBuilder
     /// <summary>Registers a site-wide message. Only <see cref="LiveDelivery.AllTabs"/> includes visitor job streams.</summary>
     public PortaqorBuilder Broadcast<TMessage>(string name, LiveDelivery delivery) where TMessage : class
     {
-        Messages.Add((name, typeof(TMessage), [], true, delivery));
+        Messages.Add((name, typeof(TMessage), [], true, delivery, null));
+        return this;
+    }
+
+    /// <summary>
+    /// Shortens the lifetime of the last registered message or broadcast. Call directly after its registration.
+    /// The upper bound is Retention:StreamEvents, or Retention:Notifications for one active tab.
+    /// </summary>
+    public PortaqorBuilder KeptFor(TimeSpan lifetime)
+    {
+        if (Messages.Count == 0 || Messages[^1].Lifetime is not null) throw new InvalidOperationException("Use KeptFor once after Message or Broadcast.");
+        Messages[^1] = Messages[^1] with { Lifetime = lifetime };
         return this;
     }
 

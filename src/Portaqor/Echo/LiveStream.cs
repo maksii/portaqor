@@ -125,7 +125,21 @@ internal sealed class LiveStream
                 }
                 else
                 {
-                    Write((Frame)item);
+                    var frame = (Frame)item;
+                    if (frame.Check is { } check)
+                    {
+                        try
+                        {
+                            if (!await check.IsCurrentAsync().WaitAsync(cancellationToken)) continue;
+                        }
+                        catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
+                        {
+                            TryAbort();
+                            return;
+                        }
+                    }
+
+                    Write(frame);
                 }
 
                 if (_unflushed >= FlushAt && !await FlushAsync()) return;

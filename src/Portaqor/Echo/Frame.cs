@@ -55,6 +55,8 @@ internal sealed class Frame : StreamItem
 
     public string Name { get; }
 
+    public MessageCheck? Check { get; private init; }
+
     public AudienceRecipients? Recipients { get; private init; }
 
     /// <summary>Null for what has no place among the events.</summary>
@@ -140,7 +142,7 @@ internal sealed class Frame : StreamItem
             }
 
             var name = stored.Kind is EventKinds.Others or EventKinds.Self or EventKinds.Audience ? EventKinds.Message : stored.Kind;
-            return new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position) { Recipients = stored.Audience?.Recipients };
+            return new Frame(stored.Position.ToText(mark), name, data.WrittenSpan, stored.Position) { Recipients = stored.Audience?.Recipients, Check = stored.Check };
         }
         catch (Exception exception)
         {

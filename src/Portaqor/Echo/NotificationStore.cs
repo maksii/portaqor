@@ -12,8 +12,9 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
 
     private const string Insert = """
         INSERT INTO portaqor.notification
-            (id, environment, site, originator_kind, originator_name, contact_id, message_type, scope, scope_key, roles, contacts, exclude_contact_id, payload)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            (id, environment, site, originator_kind, originator_name, contact_id, message_type, scope, scope_key, roles, contacts, exclude_contact_id, payload,
+             message_id, sender_site, message_sender, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now() + $17::interval)
         """;
 
     // Search two index ranges per subscription: messages for this contact and shared audiences.
@@ -28,6 +29,7 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
             SELECT m.*, m.xmin AS observed FROM portaqor.notification m
              WHERE m.environment = $1 AND m.site = $2
                AND m.created_at > statement_timestamp() - $8::interval
+               AND (m.expires_at IS NULL OR m.expires_at > statement_timestamp())
                AND m.exclude_contact_id IS DISTINCT FROM $3::uuid
                AND ((cardinality(m.roles) = 0 AND cardinality(m.contacts) = 0) OR $3 = ANY(m.contacts) OR m.roles && $4::text[])
         ), fresh AS (
@@ -83,7 +85,8 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
                                   WHEN lease = ANY($6::uuid[]) THEN clock_timestamp() + interval '30 seconds' END
          WHERE environment = $1 AND site = $2 AND contact_id = $3 AND lease = ANY($4::uuid[] || $5::uuid[] || $6::uuid[])
            AND acknowledged_at IS NULL AND lease_until > clock_timestamp()
-           AND EXISTS (SELECT FROM portaqor.notification m WHERE m.id = r.notification_id AND m.created_at > statement_timestamp() - $7::interval)
+           AND EXISTS (SELECT FROM portaqor.notification m WHERE m.id = r.notification_id AND m.created_at > statement_timestamp() - $7::interval
+                       AND (m.expires_at IS NULL OR m.expires_at > statement_timestamp()))
         """;
 
     private const string Sweep = """
@@ -92,13 +95,18 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
              ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED))
         """;
 
+    private const string Expired = """
+        DELETE FROM portaqor.notification WHERE id = ANY (ARRAY(
+            SELECT id FROM portaqor.notification WHERE expires_at <= now() ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED))
+        """;
+
     public string Name => "notifications";
 
     public int Lock => 26;
 
     public TimeSpan Every => TimeSpan.FromMinutes(1);
 
-    public static void Add(UnitOfWork work, SiteRuntime site, Originator originator, Notification notification)
+    public static void Add(UnitOfWork work, SiteRuntime site, Originator originator, Notification notification, MessageStamp? stamp = null)
     {
         var named = originator.Kind is OriginatorKind.System or OriginatorKind.Schedule;
         if (named && !Names.IsRegistration(originator.Name)) throw new InvalidOperationException("A caller or schedule must have a registered name.");
@@ -109,6 +117,7 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
             Parameters.Text(notification.Type), Parameters.Text(notification.Scope), Parameters.Text(notification.Key),
             Parameters.Texts(notification.Roles ?? []), Ids(notification.Contacts ?? []), Parameters.Id(notification.Exclude),
             Parameters.Json(EventPublisher.Limited(notification.Payload, notification.Type)),
+            Parameters.Id(stamp?.Id), Parameters.Text(stamp?.Origin), Parameters.Text(stamp?.Sender), Parameters.Lifetime(stamp?.Lifetime),
         ]);
     }
 
@@ -150,11 +159,13 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
     public async Task<bool> RunBatchAsync(CancellationToken cancellationToken)
     {
         await using var connection = await database.OpenAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(Sweep, connection)
+        await using var batch = connection.CreateBatch();
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(Expired) { Parameters = { Parameters.Number(SweepSize) } });
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(Sweep)
         {
             Parameters = { Parameters.Time(settings.Retention.Notifications), Parameters.Number(SweepSize) },
-        };
-        return await command.ExecuteNonQueryAsync(cancellationToken) == SweepSize;
+        });
+        return await batch.ExecuteNonQueryAsync(cancellationToken) >= SweepSize;
     }
 
     private static NpgsqlParameter<Guid[]> Ids(Guid[] ids) => new() { TypedValue = ids };

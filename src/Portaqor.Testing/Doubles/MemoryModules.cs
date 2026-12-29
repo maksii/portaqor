@@ -22,7 +22,7 @@ internal sealed class MemoryModules(EngineDouble engine) : IJobsFactory, ILiveFa
 
     public IContacts CreateContacts(CallState call) => new MemoryContacts(engine, call);
 
-    public ILive CreateLive(CallState call) => new MemoryLive(engine, call);
+    public ILive CreateLive(CallState call) => new MemoryLive(engine, call) { Presence = new MemoryPresence(engine, call) };
 
     public ISharedState CreateState(CallState call) => new MemoryState(engine, call);
 
@@ -177,94 +177,65 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
     }
 }
 
-internal sealed class MemoryLive(EngineDouble engine, CallState call) : ILive
+internal sealed class MemoryLive(EngineDouble engine, CallState call) : MessageSender(call, engine.Registrations, engine.ScopesOf(call))
 {
-    public ILivePresence Presence => field ??= new MemoryPresence(engine, call);
-
-    public Task ChangedAsync(string scope, ScopeKey key, CancellationToken cancellationToken)
+    public override Task ChangedAsync(string scope, ScopeKey key, CancellationToken cancellationToken)
     {
-        CheckScope(scope, key);
-        return SendAsync(new SentMessage(SentTo.Scope, "changed", null) { Scope = scope, Key = key.Value }, cancellationToken);
-    }
-
-    public Task SendAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
-        SendScopedAsync(SentTo.Scope, scope, key, message, cancellationToken);
-
-    public Task SendToOthersAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
-        SendScopedAsync(SentTo.Others, scope, key, message, cancellationToken);
-
-    public Task SendToSelfAsync<TMessage>(string scope, ScopeKey key, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
-        SendScopedAsync(SentTo.Self, scope, key, message, cancellationToken);
-
-    public Task SendAsync<TMessage>(LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class =>
-        SendAudienceAsync(null, null, audience, message, cancellationToken);
-
-    public Task SendAsync<TMessage>(string scope, ScopeKey key, LiveAudience audience, TMessage message, CancellationToken cancellationToken) where TMessage : class
-    {
-        CheckScope(scope, key);
-        return SendAudienceAsync(scope, key.Value, audience, message, cancellationToken);
-    }
-
-    public Task BroadcastAsync<TMessage>(TMessage message, CancellationToken cancellationToken) where TMessage : class
-    {
-        if (call.IsPublic) throw new PortaqorException(ErrorCode.Denied, "Visitors cannot broadcast.");
-        var type = Check(message);
-        if (!type.IsBroadcast) throw new InvalidOperationException($"The message '{type.Name}' is not registered for broadcast.");
-        return SendAsync(new SentMessage(SentTo.Everybody, type.Name, message), cancellationToken);
-    }
-
-    public Task SendToContactAsync<TMessage>(Guid contactId, TMessage message, CancellationToken cancellationToken) where TMessage : class
-    {
-        ArgumentOutOfRangeException.ThrowIfEqual(contactId, Guid.Empty);
-        var type = Check(message);
-        if (type.IsBroadcast) throw new InvalidOperationException($"The message '{type.Name}' is a broadcast. Use {nameof(BroadcastAsync)}.");
-        if (type.Scopes.Count > 0) throw new InvalidOperationException($"The message '{type.Name}' is registered for scopes. Use {nameof(ILive.SendAsync)}.");
-        return SendAsync(new SentMessage(SentTo.Contact, type.Name, message) { ContactId = contactId }, cancellationToken);
-    }
-
-    private Task SendScopedAsync(SentTo to, string scope, ScopeKey key, object message, CancellationToken cancellationToken)
-    {
-        if (to is not SentTo.Scope && call.Originator is not { Kind: OriginatorKind.Contact, ContactId: not null })
-            throw new InvalidOperationException("Only a contact can restrict a scoped message by sender.");
-        CheckScope(scope, key);
-        var type = Check(message);
-        if (!type.Scopes.Contains(scope)) throw new InvalidOperationException($"The message '{type.Name}' is not registered for the scope '{scope}'.");
-        return SendAsync(new SentMessage(to, type.Name, message) { Scope = scope, Key = key.Value }, cancellationToken);
-    }
-
-    private Task SendAudienceAsync(string? scope, string? key, LiveAudience audience, object message, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(audience);
-        if (call.IsPublic) throw new PortaqorException(ErrorCode.Denied, "Visitors cannot target an audience.");
-        var type = Check(message);
-        if (type.IsBroadcast || (scope is null ? type.Scopes.Count > 0 : !type.Scopes.Contains(scope)))
-            throw new InvalidOperationException($"The registration of '{type.Name}' does not allow this audience.");
-        return SendAsync(new SentMessage(SentTo.Audience, type.Name, message) { Scope = scope, Key = key, Audience = audience }, cancellationToken);
-    }
-
-    private void CheckScope(string scope, ScopeKey key)
-    {
-        var scopes = engine.ScopesOf(call);
-        var definition = scopes.Find(scope);
+        var definition = Scopes.Find(scope);
         CallScopes.CheckKey(definition, key);
-        scopes.Sites(definition);
+        Scopes.Sites(definition);
+        return SaveAsync(new SentMessage(SentTo.Scope, "changed", null) { Scope = scope, Key = key.Value }, null, cancellationToken);
     }
 
-    /// <summary>Its registration, after it was written as JSON like the real one.</summary>
-    private MessageDefinition Check(object message)
+    protected override Task AllowAsync(ScopeDefinition scope, ScopeKey key, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(message);
-        var type = engine.Registrations.MessagesByType.GetValueOrDefault(message.GetType())
-            ?? throw new InvalidOperationException($"The message {message.GetType().Name} is not registered.");
-        EventPublisher.Limited(type.Content.Write(message), type.Name);
-        return type;
+        Scopes.Sites(scope);
+        return Task.CompletedTask;
     }
 
-    private async Task SendAsync(SentMessage message, CancellationToken cancellationToken)
+    protected override Task DeliverAsync(Outgoing message, CancellationToken cancellationToken)
     {
-        call.Effects.ThrowIfReadOnly("message");
-        await call.Gate.PassAsync(cancellationToken);
-        engine.Stage.Add(() => engine.Add(message));
+        var to = message.Route switch
+        {
+            MessageRoute.Scope => SentTo.Scope,
+            MessageRoute.Others => SentTo.Others,
+            MessageRoute.Self => SentTo.Self,
+            MessageRoute.Audience => SentTo.Audience,
+            MessageRoute.Contact => SentTo.Contact,
+            MessageRoute.Broadcast => SentTo.Everybody,
+            _ => throw new InvalidOperationException(),
+        };
+        return SaveAsync(new SentMessage(to, message.Type.Name, Snapshot(message))
+        {
+            Scope = message.Scope?.Name, Key = message.Scope is null ? null : message.Key.Value, ContactId = message.ContactId, Audience = message.Audience,
+        }, message.Stamp, cancellationToken);
+    }
+
+    // Expose the declared payload as it was sent, without later mutations or extra fields of a derived type.
+    private static object? Snapshot(Outgoing message)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(message.Payload, message.Type.Content.Type, PortaqorJson.Plain);
+        }
+        catch (Exception exception) when (exception is NotSupportedException or JsonException or InvalidOperationException)
+        {
+            // Output types need not have a constructor that can read the message back.
+            return JsonElement.Parse(message.Payload);
+        }
+    }
+
+    protected override async Task RemoveAsync(Guid messageId, CancellationToken cancellationToken)
+    {
+        await Call.Gate.PassAsync(cancellationToken);
+        engine.Stage.Add(() => engine.Withdraw(messageId, Call.Site.Name, OriginatorText.Of(Call)));
+    }
+
+    private async Task SaveAsync(SentMessage message, MessageStamp? stamp, CancellationToken cancellationToken)
+    {
+        Call.Effects.ThrowIfReadOnly("message");
+        await Call.Gate.PassAsync(cancellationToken);
+        engine.Stage.Add(() => engine.Add(message, stamp));
     }
 }
 

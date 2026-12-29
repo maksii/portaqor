@@ -1,0 +1,221 @@
+using System.Globalization;
+using System.Text;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Portaqor.Echo;
+using Portaqor.Scry;
+using Portaqor.Storage;
+using Portaqor.TestKit;
+
+namespace Portaqor.IntegrationTests.Echo;
+
+public sealed class MessageTests(PostgresFixture postgres)
+{
+    public sealed record Hint(string Text);
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private readonly Guid _sender = Guid.NewGuid();
+    private readonly Guid _other = Guid.NewGuid();
+    private readonly object[] _topics = [new { name = "topic", key = "a" }];
+
+    private static void Register(PortaqorBuilder p)
+    {
+        p.Message<Hint>("short", "topic").KeptFor(TimeSpan.FromMinutes(1));
+        p.Message<Hint>("long", "topic");
+        p.Message<Hint>("plain");
+        p.Broadcast<Hint>("everywhere");
+        p.Message<Hint>("inbox", LiveDelivery.OneActiveTab, "shared").KeptFor(TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
+    public async Task Names_select_the_contract_and_route_and_cannot_bypass_authorization()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        await using var stream = await world.OpenAsync(_other, _topics);
+        await stream.UntilAsync("ready");
+        var live = world.Call(_sender).Live;
+        var hint = new Hint("alert");
+        var audience = new LiveAudience(contacts: [_other]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendAsync("topic", "a", hint, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendAsync("unknown", "topic", "a", hint, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendAsync("short", "topic", "a", new Comment("alert"), Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.BroadcastAsync("long", hint, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendToContactAsync("long", _other, hint, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => live.SendAsync("everywhere", audience, hint, Token));
+        world.Rules.Refuse(_sender, "topic/b");
+        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => live.SendAsync("short", "topic", "b", hint, Token))).Code);
+        await live.SendAsync("long", "topic", "a", hint, Token);
+        await live.SendToOthersAsync("short", "topic", "a", hint, Token);
+        await live.SendToSelfAsync("short", "topic", "a", hint, Token);
+        await live.SendAsync("long", "topic", "a", audience, hint, Token);
+        await live.SendAsync("plain", audience, hint, Token);
+        await live.SendToContactAsync("plain", _other, hint, Token);
+        await live.BroadcastAsync("everywhere", hint, Token);
+        await world.ChangeAsync("a");
+        await stream.UntilAsync("changed");
+        Assert.Equal(["long", "short", "long", "plain", "plain", "everywhere"], stream.Events.Where(e => e.Event == "message").Select(e => e.Text("type")));
+    }
+
+    [Fact]
+    public async Task Only_the_sender_on_the_original_site_can_withdraw_and_every_instance_stops_replay()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        var second = await world.AddInstanceAsync();
+        await using var stream = await world.OpenAsync(_other, _topics, on: second);
+        await stream.UntilAsync("ready");
+        var before = stream.Position;
+        var live = world.Call(_sender).Live;
+        var id = await live.SendAsync("short", "topic", "a", new Hint("gone"), Token);
+        var direct = await live.SendToContactAsync("plain", _other, new Hint("gone"), Token);
+        await live.SendAsync("long", "topic", "a", new Hint("kept"), Token);
+        await world.ChangeAsync("a");
+        await stream.UntilAsync("changed");
+        Assert.Equal(3, stream.Events.Count(e => e.Event == "message"));
+        foreach (var stranger in new[] { world.Call(_other), world.Call(_sender, site: "partners"), world.Call(_sender, site: "shop"), world.System() })
+        {
+            await stranger.Live.WithdrawAsync(id, Token);
+            await stranger.Live.WithdrawAsync(direct, Token);
+        }
+
+        Assert.Equal(2L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE payload->>'text' = 'gone'"));
+        foreach (var message in new[] { id, id, direct })
+            await world.Call(_sender, second).Live.WithdrawAsync(message, Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE payload->>'text' = 'gone'"));
+        await VerifyReplayAsync(world, second, before);
+    }
+
+    [Fact]
+    public async Task Visitors_cannot_withdraw_each_others_direct_sends()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        var visitor = new Originator(OriginatorKind.Visitor);
+        var id = await EchoWorld.Call(world.First, visitor, "customers").Live.SendToContactAsync("plain", _other, new Hint("protected"), Token);
+        var live = EchoWorld.Call(world.First, visitor, "customers").Live;
+        Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => live.WithdrawAsync(id, Token))).Code);
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'plain' AND message_sender IS NULL"));
+    }
+
+    [Fact]
+    public async Task A_direct_message_is_erased_with_the_sender_without_exporting_its_recipient()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        await world.Call(_sender).Live.SendToContactAsync("plain", _other, new Hint("private-direct"), Token);
+        await world.Call(_sender, site: "shop").Live.SendToContactAsync("plain", _other, new Hint("other-environment"), Token);
+        var data = world.First.Services.GetRequiredService<ContactData>();
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        await data.ExportAsync("main", _sender, output, Token);
+        Assert.Contains("private-direct", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(_other.ToString(), output.ToString(), StringComparison.OrdinalIgnoreCase);
+        await data.EraseAsync(global::Portaqor.Vestige.AuditEntry.ForCommand("main", null, "contact.erase"), _sender, _ => { }, Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'plain' AND environment = 'main'"));
+        Assert.Equal(1L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'plain' AND environment = 'other'"));
+    }
+
+    [Fact]
+    public async Task A_live_message_withdrawn_after_it_was_queued_never_reaches_a_slow_page()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        var second = await world.AddInstanceAsync();
+        var store = second.Services.GetRequiredService<EventStore>();
+        var streams = second.Services.GetRequiredService<LiveStreams>();
+        var before = streams.State!;
+        var sender = world.Call(_sender);
+        var reader = world.Call(_other, second);
+        var id = await sender.Live.SendToContactAsync("plain", _other, new Hint("gone"), Token);
+        await sender.Live.SendToContactAsync("plain", _other, new Hint("kept"), Token);
+        await Eventually.TrueAsync(async () => (await store.ReadAsync(before.Position, Token)).Events.Count >= 2);
+
+        var http = new DefaultHttpContext();
+        await using var output = new MemoryStream();
+        http.Response.Body = output;
+        var stream = new LiveStream(streams, http, new Receiver(reader.Site, reader.Originator, null), [], null);
+        foreach (var stored in (await store.ReadAsync(before.Position, Token)).Events.Where(e => e.Subject == "plain"))
+        {
+            var frame = Frame.Of(stored, before.Mark, NullLogger.Instance, second.Services.GetRequiredService<IRedactor>());
+            Assert.NotNull(frame);
+            Assert.True(stream.TryAdd(frame));
+        }
+
+        Assert.True(stream.TryEnd(Frame.EndOfTime));
+        await sender.Live.WithdrawAsync(id, Token);
+        await stream.RunAsync([], (_, _) => Task.CompletedTask, Token);
+        var text = Encoding.UTF8.GetString(output.ToArray());
+        Assert.DoesNotContain("gone", text, StringComparison.Ordinal);
+        Assert.Contains("kept", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_withdrawal_participates_in_the_senders_unit_of_work()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        var sender = world.System("customers", "partners");
+        var id = await sender.Live.BroadcastAsync("everywhere", new Hint("all"), Token);
+        var work = world.First.Services.GetRequiredService<WorkUnits>().Begin();
+        await sender.InUnitOfWorkAsync(work, async () =>
+        {
+            await sender.Live.WithdrawAsync(id, Token);
+            var pending = await sender.Live.BroadcastAsync("everywhere", new Hint("never"), Token);
+            await sender.Live.WithdrawAsync(pending, Token);
+            return true;
+        });
+        Assert.Equal(2L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'everywhere'"));
+        await work.CommitAsync(Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'everywhere'"));
+    }
+
+    [Fact]
+    public async Task A_short_lifetime_stops_replay_even_before_sweep_and_does_not_move_the_floor()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        var second = await world.AddInstanceAsync();
+        await using var stream = await world.OpenAsync(_other, _topics, on: second);
+        await stream.UntilAsync("ready");
+        var before = stream.Position;
+        var live = world.Call(_sender).Live;
+        await live.SendAsync("long", "topic", "a", new Hint("kept"), Token);
+        await live.SendAsync("short", "topic", "a", new Hint("gone"), Token);
+        await world.ChangeAsync("a");
+        await stream.UntilAsync("changed");
+        Assert.Equal(60, await world.ScalarAsync("SELECT extract(epoch FROM expires_at - created_at)::int FROM portaqor.event WHERE subject = 'short'"));
+        await world.ExecuteAsync("UPDATE portaqor.event SET expires_at = now() WHERE subject = 'short'");
+        await VerifyReplayAsync(world, second, before);
+        await world.SweepAsync();
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE subject = 'short'"));
+        await VerifyReplayAsync(world, second, before);
+    }
+
+    [Fact]
+    public async Task A_shared_inbox_loses_its_payload_receipts_and_wakeups_on_all_destination_sites()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: Register);
+        var second = await world.AddInstanceAsync();
+        var store = second.Services.GetRequiredService<NotificationStore>();
+        var live = world.Call(_sender).Live;
+        var id = await live.SendAsync("inbox", "shared", "a", new Hint("gone"), Token);
+        var site = world.Call(_other, second, "partners").Site;
+        Assert.Single(await store.ClaimAsync(site, _other, [], [new NoticeFilter("inbox", "shared", "a")], Token));
+        await world.Call(_sender, second, "partners").Live.WithdrawAsync(id, Token);
+        Assert.Equal(2L, await world.ScalarAsync("SELECT count(*) FROM portaqor.notification"));
+        await live.WithdrawAsync(id, Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.notification_receipt"));
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.notification"));
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE kind = 'notice'"));
+
+        await live.SendAsync("inbox", "shared", "a", new Hint("expired"), Token);
+        await world.ExecuteAsync("UPDATE portaqor.notification SET expires_at = now()");
+        Assert.Empty(await store.ClaimAsync(site, _other, [], [new NoticeFilter("inbox", "shared", "a")], Token));
+        await store.RunBatchAsync(Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.notification"));
+    }
+
+    private async Task VerifyReplayAsync(EchoWorld world, Product second, string? before)
+    {
+        await using var replay = await world.OpenAsync(_other, _topics, after: before, on: second);
+        await replay.UntilAsync("changed");
+        Assert.Equal("long", Assert.Single(replay.Events, e => e.Event == "message").Text("type"));
+        var poll = (await world.AskAsync(_other, _topics, after: before, on: second)).Body;
+        Assert.Equal(["message", "changed"], poll.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("event").GetString()));
+        Assert.DoesNotContain("gone", poll.GetRawText(), StringComparison.Ordinal);
+    }
+}

@@ -17,6 +17,8 @@ The `presence` section lists that contact's stored [live subscriptions](presence
 and key with their arrival and latest expiry, and `presenceDetails` what their open pages [say about them](presence.md#show-who-does-what). For audience messages the sender can see the topic, subject and message
 body. Explicitly addressed contacts see only the site, event kind and time. An address alone does not mean
 the contact could follow the scope or received the message. Exports omit recipient lists and role names.
+When a sender can withdraw a direct message, their export includes the sent body and hides the other
+contact's address. Erasing the sender removes that event from replay too.
 
 For [notifications in one active tab](live-updates.md#notify-one-active-tab), `notifications` includes the
 sender's message type, scope, key, payload, site and time. A contact named in the audience, excluded
@@ -69,7 +71,12 @@ person's job or results, or covers Dataverse, backups or telemetry.
 | Temporary files | The file, at most 24 hours |
 | Staff sessions | Name and Entra object ID of staff, and the time of the last action |
 
-After `Retention:Notifications` elapses, claims and acknowledgements stop immediately.
+Keep personal text out of live messages. Send a hint and let the page request the current text with its own permissions.
+[Withdrawal and shorter retention](live-updates.md#send-and-withdraw-a-named-message) stop replay and new deliveries.
+They cannot erase previous deliveries, PostgreSQL write-ahead logs or backups. Cleanup checks for expired events
+every ten seconds.
+
+After `Retention:Notifications` or a shorter `KeptFor` elapses, claims and acknowledgements stop immediately.
 Cleanup runs in batches every minute and deletes expired notifications with their receipts.
 
 ### Results of operations

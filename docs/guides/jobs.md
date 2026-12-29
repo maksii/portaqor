@@ -207,7 +207,7 @@ Workers can run your handler more than once. After a restart, retry or wait, exe
   [finds the row](../contracts.md#choose-the-id-of-a-new-row) instead of creating a second one. Pass
   `step.IdempotencyKey` to other systems, or use a unique key on the row.
 - Pass the cancellation token to each call so a running job can stop when asked.
-- Report progress with `context.ReportAsync`. Keep its data below 1 KB of JSON, and pages get it with the live update.
+- Report progress with `context.ReportAsync`. Up to 1,024 bytes of compact UTF-8 JSON reach pages following the job with the live update.
   With more, `state.dataOmitted` is `true` and the page reads the data with `job.state()`.
 - Throw `PermanentJobException` when another attempt cannot help. The page sees its message. Set `Reason` and `Details` when the
   page must decide something, such as going on without two closed lines. Name failed items with `Key` of `ItemFailure`.
@@ -374,7 +374,9 @@ client.mount({ scopes: [{ name: 'order', key: orderId }] }, {
 });
 ```
 
-`onShownJobs` gets the complete list after each start, progress and end, and soon after the page opens if there are any jobs. You send nothing yourself.
+`onShownJobs` gets the updated list when jobs start, report progress or end. When the page opens, reconnects or polls,
+the server lists the most recent 50 unfinished jobs per type and record. A queued job is visible before a worker picks it up.
+If the stream repeats a start already present in the list, the browser client keeps a single entry.
 
 - Followers see the job's ID, type, percentage and state (`queued`, `running` or `waiting`), never its input, result, step text, messages or
   progress data. A job that has ended is gone from the list, and the list does not say how it ended.

@@ -566,8 +566,9 @@ public sealed class JobBuilder<TContext, TInput, TResult> : CallBuilder<JobBuild
     public JobBuilder<TContext, TInput, TResult> NotifyStarter(LiveDelivery delivery = LiveDelivery.OneActiveTab)
     {
         Draft.Once(nameof(NotifyStarter)).NotifiesStarter = true;
-        if (Draft.Owner.Messages.Find(message => message.Type == typeof(JobEnded)) is { Type: not null } known)
+        if (Draft.Owner.Messages.Find(message => message.Name == JobEnded.MessageName && message.Type == typeof(JobEnded)) is { Type: not null } known)
         {
+            if (known.IsBroadcast || known.Scopes.Length > 0) Draft.Problems.Add("NotifyStarter requires job.ended to be a direct message.");
             if (known.Delivery != delivery) Draft.Problems.Add("NotifyStarter must have the same delivery for all jobs.");
         }
         else

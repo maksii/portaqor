@@ -10,6 +10,12 @@ internal sealed class EventRetention(IDatabase database, PortaqorSettings settin
 {
     private const int Rows = 5000;
 
+    // A withdrawn or short-lived message is intentionally absent. Do not move the floor past unrelated events.
+    private const string Expired = """
+        DELETE FROM portaqor.event WHERE ctid = ANY (ARRAY(
+            SELECT ctid FROM portaqor.event WHERE expires_at <= now() ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED))
+        """;
+
     // It looks only at the first rows of the primary key, so it never scans the table. Events are never updated, so ctid is safe.
     private const string Statement = """
         WITH gone AS (
@@ -35,8 +41,11 @@ internal sealed class EventRetention(IDatabase database, PortaqorSettings settin
     public async Task<bool> RunBatchAsync(CancellationToken cancellationToken)
     {
         await using var connection = await database.OpenAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(Statement, connection) { Parameters = { Parameters.Time(settings.Retention.StreamEvents), Parameters.Number(Rows) } };
-        return await command.ExecuteScalarAsync(cancellationToken) is Rows + 0L;
+        await using var batch = connection.CreateBatch();
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(Expired) { Parameters = { Parameters.Number(Rows) } });
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(Statement) { Parameters = { Parameters.Time(settings.Retention.StreamEvents), Parameters.Number(Rows) } });
+        var removed = await batch.ExecuteScalarAsync(cancellationToken);
+        return removed is Rows + 0L || batch.BatchCommands[0].RecordsAffected == Rows;
     }
 }
 

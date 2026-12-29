@@ -12,7 +12,8 @@ internal sealed class EventPublisher : IEventPublisher
     public const int MostBytes = 65_536;
 
     private const string Insert = """
-        INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id, payload) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO portaqor.event (environment, site, topic, kind, subject, contact_id, payload, message_id, sender_site, message_sender, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + $11::interval)
         """;
 
     public void Add(UnitOfWork work, PageEvent pageEvent)
@@ -26,6 +27,8 @@ internal sealed class EventPublisher : IEventPublisher
             Parameters.Text(pageEvent.Subject),
             Parameters.Id(pageEvent.ContactId),
             Parameters.Json(pageEvent.Payload is null ? null : Limited(pageEvent.Payload, pageEvent.Subject)),
+            Parameters.Id(pageEvent.Stamp?.Id), Parameters.Text(pageEvent.Stamp?.Origin), Parameters.Text(pageEvent.Stamp?.Sender),
+            Parameters.Lifetime(pageEvent.Stamp?.Lifetime),
         ]);
         work.Ring(Hints.Event);
     }
