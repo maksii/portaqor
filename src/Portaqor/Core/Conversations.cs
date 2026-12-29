@@ -9,8 +9,18 @@ public enum ConversationHistory
     /// <summary>All retained entries.</summary>
     Retained,
 
-    /// <summary>Only entries sent from the first conversation read, open or send of this visit. A private invitation joins at selection.</summary>
+    /// <summary>Only entries sent from the first conversation read, open or send of this visit. The invitation rule applies to private groups.</summary>
     SinceJoin,
+}
+
+/// <summary>When a private invitation starts a visit with <see cref="ConversationHistory.SinceJoin"/>.</summary>
+public enum ConversationInvitation
+{
+    /// <summary>Join when the starter selects the viewer. The first message is visible.</summary>
+    AtSelection,
+
+    /// <summary>Join only on the first private read, open or send. Discovering the invitation leaves earlier entries hidden.</summary>
+    OnFirstAccess,
 }
 
 /// <summary>Who may talk together on this key.</summary>
@@ -45,6 +55,15 @@ public sealed record ConversationOptions
     /// <summary>What a new participant sees. Defaults to all retained entries.</summary>
     public ConversationHistory History { get; init; }
 
+    /// <summary>When a private invitation joins the conversation. Defaults to selection.</summary>
+    public ConversationInvitation Invitation { get; init; }
+
+    /// <summary>Override the registration's entry limit with a value between one and that limit.</summary>
+    public int? Keep { get; init; }
+
+    /// <summary>Override the registration's idle time with a duration between one second and that time.</summary>
+    public TimeSpan? Idle { get; init; }
+
     /// <summary>Allow everybody, chosen viewers or both. Defaults to both.</summary>
     public ConversationAudience Audience { get; init; }
 
@@ -68,7 +87,11 @@ public sealed record ConversationOptions
 
     internal static readonly ConversationOptions Default = new();
 
-    internal string? Problem() =>
+    internal string? Problem(int maxKeep, TimeSpan maxIdle) =>
+        Keep is { } keep && (keep < 1 || keep > maxKeep) ? "Keep must be between one and the registered limit." :
+        Idle is { } idle && (idle < TimeSpan.FromSeconds(1) || idle > maxIdle) ? "Idle must be between one second and the registered idle time." :
+        !Enum.IsDefined(Invitation) || (Invitation == ConversationInvitation.OnFirstAccess && History != ConversationHistory.SinceJoin)
+            ? "Choose AtSelection or combine OnFirstAccess with SinceJoin." :
         !Enum.IsDefined(History) || !Enum.IsDefined(Audience) || !Enum.IsDefined(End) ? "Choose a known history, audience and end policy." :
         MaxMessageBytes is < 1 or > 4096 ? "MaxMessageBytes must be 1 to 4096." :
         MaxViewers is < 1 or > 1000 ? "MaxViewers must be 1 to 1000." :

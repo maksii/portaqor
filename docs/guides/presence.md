@@ -258,6 +258,9 @@ var handover = new ConversationOptions();
 var review = new ConversationOptions
 {
     History = ConversationHistory.SinceJoin,
+    Invitation = ConversationInvitation.OnFirstAccess,
+    Keep = 10,
+    Idle = TimeSpan.FromMinutes(5),
     End = ConversationEnd.Starter,
     MaxPrivateParticipants = 4,
     MaxMessageBytes = 1024
@@ -280,7 +283,14 @@ For a whole scope with the review settings, use `Conversations<Note>(25, TimeSpa
 - With `SinceJoin`, reading, opening or sending in an existing public conversation joins it. Following
   the record alone does not. The server orders this join with sends. It omits earlier messages and
   their unread count, and numbers the first subsequent message 1 for that visit. The numbers can
-  therefore differ between viewers. A private group's members join when selected and can see its first message.
+  therefore differ between viewers.
+- By default a private invitation joins at selection and gives access to the first message.
+  With `ConversationInvitation.OnFirstAccess`, an invitee can discover the group without joining.
+  The first private read, open or send joins that visit. Earlier entries are hidden, and an unopened
+  invitation alone cannot keep the group alive. Reserve the group with `join()` and let the others
+  join before sending if everyone needs to see the first entry.
+- The example keeps at most ten messages for the review and ends it after five minutes without a send.
+  The handover uses the registration's 25 messages and 30 minutes. A selector may shorten either limit.
 - Tabs share the visit, including a reload within the leave delay. After all of a contact's leases
   expire, that contact starts a fresh visit. A new reference cannot open the old private group.
   Closing one conversation handle leaves the page's presence intact.
@@ -291,8 +301,8 @@ For a whole scope with the review settings, use `Conversations<Note>(25, TimeSpa
 See the [server options](../contracts.md#conversation-requests) for audience, read marks, end permissions
 and limits. Deploy the new server to every instance before enabling restrictions. Older hosts cannot
 address restricted histories, but they can still start separate conversations with their old rules.
-Changing history, tracking of read marks or switching between default and custom rules can select
-a different room. End old rooms or let them expire before switching back.
+Changing history, invitation timing, retention or tracking of read marks, or switching between
+default and custom rules, can select a different room. End old rooms or let them expire before switching back.
 
 ### Follow the conversation on a page
 

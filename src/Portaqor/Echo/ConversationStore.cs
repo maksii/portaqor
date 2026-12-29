@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text.Json;
 using Npgsql;
 using Portaqor.Configuration;
@@ -25,8 +26,22 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
 
     // Guid.Empty cannot be a viewer or arrive from the page. A different prefix separates
     // incompatible policies, so an older reader cannot address a restricted room, even by ID.
-    private readonly Guid[] _prefix = options == ConversationOptions.Default ? [] :
-        new Guid[(options.History == ConversationHistory.SinceJoin ? 1 : 2) + (options.TrackUnread ? 0 : 2)];
+    private readonly Guid[] _prefix = Prefix(definition, options);
+
+    private static Guid[] Prefix(ConversationDefinition definition, ConversationOptions options)
+    {
+        if (options == ConversationOptions.Default) return [];
+        // Encode the settings that affect retained data in one fixed-size part of the database key.
+        // Leave the UUID version zero so this can never equal a randomly generated viewer reference.
+        Span<byte> stamp = stackalloc byte[16];
+        stamp.Clear();
+        stamp[0] = (byte)options.History;
+        stamp[1] = (byte)options.Invitation;
+        stamp[2] = options.TrackUnread ? (byte)1 : (byte)0;
+        stamp[3] = (byte)(options.Keep ?? definition.Keep);
+        BinaryPrimitives.WriteInt64LittleEndian(stamp[8..], (options.Idle ?? definition.Idle).Ticks);
+        return [Guid.Empty, new Guid(stamp)];
+    }
 
     private int PrivateLimit => options.Audience == ConversationAudience.EveryoneOnly ? 0 : options.MaxPrivateParticipants;
 
@@ -63,9 +78,10 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
         SELECT me, viewers, cardinality(wanted), id, revision, me = ANY(participants),
                CASE WHEN NOT (me = ANY(participants)) OR (revision = $7 AND me = $8) THEN NULL ELSE content END,
                (SELECT json_agg(audience) FROM (
-                    SELECT participants AS audience FROM portaqor.conversation AS c
-                     WHERE {Here} AND me = ANY(audience) AND expires_at > statement_timestamp()
-                       AND cardinality(participants) <= $10 AND cardinality(audience) = cardinality(participants) + cardinality($9::uuid[])
+                    SELECT c.audience[cardinality($9::uuid[]) + 1:] AS audience FROM portaqor.conversation AS c
+                     WHERE {Here} AND me = ANY(c.audience) AND expires_at > statement_timestamp()
+                       AND c.audience[1:cardinality($9)] = $9 AND c.audience[cardinality($9) + 1] <> '00000000-0000-0000-0000-000000000000'::uuid
+                       AND cardinality(c.audience) <= cardinality($9) + $10 AND (me = ANY(c.participants) OR c.participants && viewers)
                      ORDER BY c.audience LIMIT 100) groups)
           FROM target LEFT JOIN portaqor.conversation
             ON me IS NOT NULL AND cardinality(viewers) <= 1000 AND {Here}
@@ -146,7 +162,8 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
             if (options.History == ConversationHistory.SinceJoin)
             {
                 var joined = new Dictionary<Guid, long> { [me] = 0 };
-                foreach (var invited in audience) joined[invited] = 0;
+                if (options.Invitation == ConversationInvitation.AtSelection)
+                    foreach (var invited in audience) joined[invited] = 0;
                 history = new History([], [], joined);
             }
         }
@@ -160,7 +177,8 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
         else if (request.Action == "send" && await RememberAsync(id!.Value, token))
         {
             history.Entries.Add(new Entry(history.Last + 1, me, JsonElement.Parse(data!)));
-            if (history.Entries.Count > definition.Keep) history.Entries.RemoveRange(0, history.Entries.Count - definition.Keep);
+            var keep = options.Keep ?? definition.Keep;
+            if (history.Entries.Count > keep) history.Entries.RemoveRange(0, history.Entries.Count - keep);
             sent = true;
         }
         else if (request.Through is { } through)
@@ -174,21 +192,23 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
             }
         }
 
-        // A later reader can join a conversation for everybody only while a previous participant still has a lease.
-        if (id is { } current && (opened || marked || sent || (audience.Length == 0 && !participants.Contains(me))))
+        // A first read is a join even in a private group when an invitation alone does not count.
+        if (id is { } current && (opened || marked || sent || !participants.Contains(me)))
         {
             if (history.Joined is { } joined)
                 foreach (var old in joined.Keys.Where(person => !viewers.ContainsKey(person))) joined.Remove(old);
-            Guid[] members = audience.Length == 0 ? [.. history.Joined?.Keys ?? viewers.Keys.AsEnumerable()] : audience;
-            Guid[] contacts = [.. members.Where(viewers.ContainsKey).Select(person => viewers[person])];
+            Guid[] members = history.Joined is { } visitsNow ? [.. visitsNow.Keys] : audience.Length == 0 ? [.. viewers.Keys] : audience;
+            // Keep invitations for erasure even if the invitee has not joined. Only members prolong the room.
+            var known = audience.Length == 0 ? members : audience;
+            Guid[] contacts = [.. known.Where(viewers.ContainsKey).Select(person => viewers[person])];
             foreach (var old in history.Marks.Keys.Where(person => !viewers.ContainsKey(person))) history.Marks.Remove(old);
             await using var save = AtKey(Save, Ids(address), Parameters.Id(current), Parameters.Id(contact), Ids(members), Ids(contacts),
                 new NpgsqlParameter<byte[]> { TypedValue = JsonSerializer.SerializeToUtf8Bytes(history, PortaqorJson.Plain) },
-                Parameters.Time(definition.Idle), new NpgsqlParameter<bool> { TypedValue = sent });
+                Parameters.Time(options.Idle ?? definition.Idle), new NpgsqlParameter<bool> { TypedValue = sent });
             revision = (Guid)(await save.ExecuteScalarAsync(token))!;
         }
 
-        return Snapshot(id, me, viewers.Keys.Order(), await PrivateAsync(me, token), revision, history);
+        return Snapshot(id, me, viewers.Keys.Order(), await PrivateAsync(me, viewers, token), revision, history);
     }
 
     private byte[] Snapshot(Guid? id, Guid me, IEnumerable<Guid> viewers, object rooms, Guid? revision, History history)
@@ -265,20 +285,23 @@ internal sealed class ConversationStore(NpgsqlConnection connection, SiteRuntime
     {
         await using var command = AtKey($"""
             SELECT count(*) FROM portaqor.conversation WHERE {Here} AND contact_id = $5
-               AND audience[cardinality(audience)] <> $6 AND expires_at > now()
+               AND cardinality(audience) > CASE WHEN audience[1] = $6 THEN 2 ELSE 0 END AND expires_at > now()
             """, Parameters.Id(contact), Parameters.Id(Guid.Empty));
         if ((long)(await command.ExecuteScalarAsync(token))! >= options.MaxPrivateConversations) throw new PortaqorException(ErrorCode.Limited, "End a conversation before starting another.");
     }
 
-    private async Task<List<Guid[]>> PrivateAsync(Guid me, CancellationToken token)
+    private async Task<List<Guid[]>> PrivateAsync(Guid me, Dictionary<Guid, Guid> viewers, CancellationToken token)
     {
         var rooms = new List<Guid[]>();
         if (PrivateLimit == 0) return rooms;
         await using var command = AtKey($"""
-            SELECT participants FROM portaqor.conversation WHERE {Here} AND $5 = ANY(audience) AND expires_at > clock_timestamp()
-               AND cardinality(participants) <= $6 AND cardinality(audience) = cardinality(participants) + $7
-             ORDER BY audience LIMIT 100
-            """, Parameters.Id(me), Parameters.Number(PrivateLimit), Parameters.Number(_prefix.Length));
+            SELECT c.audience[cardinality($7::uuid[]) + 1:] FROM portaqor.conversation AS c
+             WHERE {Here} AND $5 = ANY(c.audience) AND expires_at > clock_timestamp()
+               AND c.audience[1:cardinality($7)] = $7 AND c.audience[cardinality($7) + 1] <> '00000000-0000-0000-0000-000000000000'::uuid
+               AND cardinality(c.audience) <= cardinality($7) + $6 AND ($5 = ANY(c.participants) OR c.participants && $8::uuid[])
+             ORDER BY c.audience LIMIT 100
+            """, Parameters.Id(me), Parameters.Number(PrivateLimit), Ids(_prefix),
+            Ids(options.Invitation == ConversationInvitation.OnFirstAccess ? [.. viewers.Keys] : []));
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token)) rooms.Add(reader.GetFieldValue<Guid[]>(0));
         return rooms;

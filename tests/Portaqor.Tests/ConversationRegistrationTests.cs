@@ -19,6 +19,8 @@ public sealed class ConversationRegistrationTests
         Assert.Equal(ConversationHistory.Retained, scope.Conversation.Options.History);
         foreach (var options in new ConversationOptions[]
         {
+            new() { Keep = 3 }, new() { Keep = 0 }, new() { Idle = TimeSpan.Zero }, new() { Idle = TimeSpan.FromHours(2) },
+            new() { Invitation = ConversationInvitation.OnFirstAccess }, new() { Invitation = (ConversationInvitation)99 },
             new() { History = (ConversationHistory)44 }, new() { End = (ConversationEnd)44 }, new() { Audience = (ConversationAudience)44 },
             new() { MaxMessageBytes = 4097 }, new() { MaxViewers = 1001 }, new() { MaxPrivateParticipants = 1 }, new() { MaxPrivateConversations = 51 },
         })

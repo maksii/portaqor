@@ -2544,7 +2544,9 @@ deny the request. See [choosing by key](guides/presence.md#choose-who-sees-earli
 
 | Server option | Default and choices |
 | --- | --- |
-| `History` | `ConversationHistory.Retained` or `SinceJoin`. The latter hides earlier entries and counts on every reply. Sequences start at 1 for each visit. Private invitations join at selection |
+| `History` | `ConversationHistory.Retained` or `SinceJoin`. The latter hides earlier entries and counts on every reply. Sequences start at 1 for each visit |
+| `Invitation` | `ConversationInvitation.AtSelection` by default. With `SinceJoin`, use `OnFirstAccess` to omit messages sent before the invitee opens, reads or sends in that private conversation |
+| `Keep`, `Idle` | By default the registration's limits. Override either for this key, from one message or one second up to the registered limit |
 | `Audience` | `ConversationAudience.Both`, `EveryoneOnly` or `PrivateOnly`. With `PrivateOnly`, a read without `viewers` still discovers viewers and private groups but returns no public conversation |
 | `End` | `ConversationEnd.Participant`, `Starter` or `Automatic`. Automatic refuses manual ends. The idle time, last departure and erasure always apply |
 | `TrackUnread` | True. False disables marks and returns zero unread messages |

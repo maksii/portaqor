@@ -21,8 +21,9 @@ export interface ContractShape {
 }
 
 /**
- * Data of the message `job.ended`, which the server sends to the contact who started a job when its registration has `NotifyStarter`. It holds
- * neither the input nor the result of the job.
+ * Data of `job.ended`, the default message to the starter with `NotifyStarter`. The host can choose outcomes,
+ * omit the record, code or reason individually, or choose another registered direct message named in the contract.
+ * No input or job result is included.
  */
 export interface JobEnded {
   jobId: string;

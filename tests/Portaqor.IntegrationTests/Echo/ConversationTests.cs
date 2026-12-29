@@ -20,6 +20,83 @@ public sealed class ConversationTests(PostgresFixture postgres)
     });
 
     [Fact]
+    public async Task Private_history_can_start_at_first_access_without_a_leak_through_an_invitation_or_a_conditional_read()
+    {
+        var policy = new ConversationOptions
+        {
+            History = ConversationHistory.SinceJoin, Invitation = ConversationInvitation.OnFirstAccess,
+            Keep = 1, Idle = TimeSpan.FromSeconds(20),
+        };
+        var current = policy;
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+            p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
+                .Conversations<Comment>(3, TimeSpan.FromMinutes(1), address => address.Key == "a" ? current : new ConversationOptions()));
+        var second = await world.AddInstanceAsync();
+        var (ada, ben, cam) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        object[] keys = [.. Order, new { name = "order", key = "b" }];
+        await using var a = await world.OpenAsync(ada, keys);
+        await using var b = await world.OpenAsync(ben, keys, on: second);
+        await using var c = await world.OpenAsync(cam, keys);
+        await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"), c.UntilAsync("ready"));
+        using var first = world.Client(ada);
+        using var other = world.Client(ben, on: second);
+        using var third = world.Client(cam);
+        var left = (await RequestAsync(first)).GetProperty("me").GetGuid();
+        var right = (await RequestAsync(other)).GetProperty("me").GetGuid();
+        var last = (await RequestAsync(third)).GetProperty("me").GetGuid();
+        Guid[] selected = [left, right, last];
+        var room = (await RequestAsync(first, "open", selected)).GetProperty("id").GetGuid();
+        Task<JsonElement> SendAsync(string text) => RequestAsync(first, "send", selected, room, Guid.NewGuid(), new { text });
+        var before = await SendAsync("earlier");
+        var revision = before.GetProperty("revision").GetGuid();
+
+        // Discovering an invitation must not join it, even via the snapshot sent with a public write.
+        Assert.Equal(1, await world.ScalarAsync("SELECT cardinality(participants) FROM portaqor.conversation"));
+        Assert.Equal(3, await world.ScalarAsync("SELECT cardinality(contacts) FROM portaqor.conversation"));
+        Assert.True((bool)(await world.ScalarAsync("SELECT expires_at <= now() + interval '20 seconds' FROM portaqor.conversation"))!);
+        var invitation = Assert.Single((await RequestAsync(other)).GetProperty("private").EnumerateArray());
+        Assert.Equal(selected.Order(), invitation.EnumerateArray().Select(e => e.GetGuid()));
+        var opened = await RequestAsync(other, "open");
+        Assert.Equal(invitation.GetRawText(), opened.GetProperty("private")[0].GetRawText());
+
+        current = policy with { Invitation = ConversationInvitation.AtSelection };
+        Assert.Empty((await RequestAsync(other)).GetProperty("private").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, (await RequestAsync(other, viewers: selected)).GetProperty("id").ValueKind);
+        current = policy;
+        var joined = await RequestAsync(other, viewers: selected, revision: revision, seenAs: right);
+        Assert.Empty(joined.GetProperty("entries").EnumerateArray());
+        Assert.Equal(0, joined.GetProperty("unread").GetInt32());
+        Assert.False(joined.TryGetProperty("unchanged", out _));
+        var again = await RequestAsync(other, viewers: selected, revision: joined.GetProperty("revision").GetGuid(), seenAs: right);
+        Assert.True(again.GetProperty("unchanged").GetBoolean());
+        var note = await SendAsync("one");
+        Assert.Single(note.GetProperty("entries").EnumerateArray());
+        var visible = await RequestAsync(other, viewers: selected);
+        Assert.Equal(1, Assert.Single(visible.GetProperty("entries").EnumerateArray()).GetProperty("sequence").GetInt32());
+        Assert.Equal(1, visible.GetProperty("unread").GetInt32());
+        var late = await RequestAsync(third, "open", selected);
+        Assert.Empty(late.GetProperty("entries").EnumerateArray());
+        await SendAsync("two");
+        Assert.Equal(1, (await RequestAsync(third, viewers: selected)).GetProperty("entries")[0].GetProperty("sequence").GetInt32());
+
+        // The second key keeps the registration's limits.
+        var normal = (await RequestAsync(first, "open", key: "b")).GetProperty("id").GetGuid();
+        for (var i = 0; i < 2; i++)
+            await RequestAsync(first, "send", id: normal, request: Guid.NewGuid(), data: new { text = "normal" }, key: "b");
+        Assert.Equal(2, (await RequestAsync(other, key: "b")).GetProperty("entries").GetArrayLength());
+        current = policy with { Keep = 4 };
+        await RequestAsync(other, viewers: selected, expected: 403);
+        current = policy with { Idle = TimeSpan.FromMinutes(2) };
+        await RequestAsync(other, viewers: selected, expected: 403);
+        current = policy;
+        await RequestAsync(first, "open", [last]); // This invitation is never read.
+        var data = world.First.Services.GetRequiredService<ContactData>();
+        await data.EraseAsync(AuditEntry.ForCommand("main", null, "contact.erase"), cam, _ => { }, Token);
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.conversation WHERE cardinality(audience) > 2"));
+        Assert.Empty((await RequestAsync(first)).GetProperty("private").EnumerateArray());
+    }
+
+    [Fact]
     public async Task History_depends_on_the_key_and_continuous_visit_and_never_leaks_in_sequences_or_marks()
     {
         await using var world = await EchoWorld.StartAsync(postgres, register: p =>
@@ -121,12 +198,17 @@ public sealed class ConversationTests(PostgresFixture postgres)
         Assert.Empty((await RequestAsync(third)).GetProperty("private").EnumerateArray());
     }
 
-    [Fact]
-    public async Task An_unjoined_viewer_cannot_keep_a_since_join_conversation_alive()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_unjoined_viewer_cannot_keep_a_since_join_conversation_alive(bool invited)
     {
         await using var world = await EchoWorld.StartAsync(postgres, register: p =>
             p.Scope("order").WithoutRecord("An order in the test.").Allow(Rule.SignedIn())
-                .Conversations<Comment>(5, TimeSpan.FromMinutes(1), new ConversationOptions { History = ConversationHistory.SinceJoin })
+                .Conversations<Comment>(5, TimeSpan.FromMinutes(1), new ConversationOptions
+                {
+                    History = ConversationHistory.SinceJoin, Invitation = ConversationInvitation.OnFirstAccess,
+                })
                 .LeaveAfter(TimeSpan.FromSeconds(1)));
         var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
         var a = await world.OpenAsync(ada, Order);
@@ -134,9 +216,11 @@ public sealed class ConversationTests(PostgresFixture postgres)
         await Task.WhenAll(a.UntilAsync("ready"), b.UntilAsync("ready"));
         using var first = world.Client(ada);
         using var other = world.Client(ben);
-        var room = (await RequestAsync(first, "open")).GetProperty("id").GetGuid();
-        await RequestAsync(first, "send", id: room, request: Guid.NewGuid(), data: new { text = "one" });
-        await RequestAsync(other, "end", id: room, expected: 409);
+        Guid[]? audience = invited ? [(await RequestAsync(first)).GetProperty("me").GetGuid(), (await RequestAsync(other)).GetProperty("me").GetGuid()] : null;
+        var room = (await RequestAsync(first, "open", audience)).GetProperty("id").GetGuid();
+        await RequestAsync(first, "send", audience, room, Guid.NewGuid(), new { text = "one" });
+        if (invited) Assert.Single((await RequestAsync(other)).GetProperty("private").EnumerateArray());
+        await RequestAsync(other, "end", audience, room, expected: 409);
         await a.DisposeAsync();
         await Eventually.PassesAsync(async () => Assert.Equal(0L, await CountAsync(world)));
         Assert.Empty((await RequestAsync(other)).GetProperty("entries").EnumerateArray());
