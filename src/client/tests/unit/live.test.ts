@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PortaqorError } from '../../src/errors.ts';
 import type { Client, FollowHandlers, JobState, Topics } from '../../src/index.ts';
-import { pause } from '../../src/pace.ts';
+import { Pace, pause } from '../../src/pace.ts';
 import { times } from '../../src/time.ts';
 import { ada, bram, fakePortaqor, problem } from '../../testing/index.ts';
-import { connect, fake, input, page, reported, setup, show, until, wait } from './page.ts';
+import { connect, fake, input, page, reported, setup, show, signIn, until, wait } from './page.ts';
 
 setup();
 
@@ -725,19 +725,24 @@ test('a hidden tab that others count on keeps its stream, and one that the brows
   assert.equal(fake.streams.length, 3);
 });
 
-test('a hidden tab that polls asks less often and says that it is hidden', async () => {
+test('a hidden tab that polls asks less often and says that it is hidden', async t => {
   Object.assign(times, { ready: 20, poll: 10, hidden: 40 });
+  const timers = t.mock.method(globalThis, 'setTimeout');
   fake.onStream = () => undefined;
-  fake.onPoll = () => ({ json: { events: [], position: '1', reset: null, refused: [], present: true } });
+  const hidden: number[] = [];
+  fake.onPoll = call => {
+    if (call.headers['accept'] === 'application/json; presence=2') hidden.push(performance.now());
+    return { json: { events: [], position: '1', reset: null, refused: [], present: true } };
+  };
   const { log } = record(connect());
-  const marks = () => fake.callsTo('events').map(call => /presence=(\d)/.exec(String(call.headers['accept']))?.[1]).filter(Boolean);
   await until(() => log.includes('ready'));
   show('hidden');
-  await until(() => marks().at(-1) === '2');
-  const before = marks().length;
-  await wait(120);
-  const asked = marks().length - before;
-  assert.ok(asked >= 1 && asked <= 4, `${asked} questions in the background`);
+  // A slow response can fill the whole observation window. Check the time between actual polls.
+  await until(() => hidden.length >= 5);
+  assert.ok(hidden[4]! - hidden[0]! >= 120, 'at most four questions in 120 ms');
+  assert.ok(fake.callsTo('events').slice(-5).every(call => call.headers['accept'] === 'application/json; presence=2'));
+  // One timer when the tab hides and a full background interval after each of four replies.
+  assert.ok(timers.mock.calls.filter(({ arguments: [, ms] }) => ms === times.hidden).length >= 5);
   assert.equal(log.includes('paused'), false);
 
   // The page follows nothing any more that others can see.
@@ -945,7 +950,8 @@ test('visitor subscriptions never combine different jobs even when the wrong key
   assert.deepEqual(fake.streams.map(s => s.call.json.jobs).sort(), [[first.id], [second.id]].sort());
 });
 
-test('visitor unsubscribe releases a stream and preserves Retry-After on remount', async () => {
+test('visitor unsubscribe releases a stream and preserves Retry-After on remount', async t => {
+  const deferred = t.mock.method(Pace.prototype, 'defer');
   const client = connect({ clientId: undefined });
   const job = await client.startJob('case.report', {}, { remember: 'report' });
   const first = record(client, { jobs: [job] });
@@ -957,8 +963,9 @@ test('visitor unsubscribe releases a stream and preserves Retry-After on remount
     return problem(503, 'unavailable', {}, { 'Retry-After': '1' });
   };
   fake.lastStream.drop();
-  await until(() => attempts.length > 0);
-  await wait(50);
+  // The dropped stream already reported 'connecting'. Wait for the retry to receive the actual delay.
+  await until(() => deferred.mock.calls.some(({ arguments: [line, delay] }) => line === 'events ' + job.id && delay === 1));
+  assert.equal(attempts.length, 1);
   first.close();
   const resumed = await client.resumeJob('report');
   assert.ok(resumed);
@@ -1144,13 +1151,25 @@ test('input during a long outage does not repeat the signal', async () => {
 });
 
 test('after an outage in which requests hang, the page gets a stream again', async () => {
-  Object.assign(times, { ready: 30, tokenRequest: 60, poll: 10 });
-  let down = true;
-  fake.onOpen = () => (down ? { hang: true } : undefined) as never;
-  const { log } = record(connect());
-  await until(() => log.length > 0);
-  down = false;
+  const client = connect();
+  await signIn(client);
+  const { ready, tokenRequest } = times;
+  // Both attempts must reach the fake even when the runner pauses while opening a socket.
+  Object.assign(times, { ready: 250, tokenRequest: 500, poll: 10 });
+  fake.onOpen = () => ({ hang: true });
+  const { log } = record(client, { scopes }, {
+    onMode(mode) {
+      log.push(mode);
+      if (mode === 'connecting') {
+        // Only the simulated outage uses short timeouts. The healthy stream has the usual time to answer.
+        Object.assign(times, { ready, tokenRequest });
+        fake.onOpen = undefined;
+      }
+    },
+  });
   await until(() => log.includes('ready'));
+  assert.deepEqual(fake.callsTo('events').map(call => call.headers['accept']),
+    ['text/event-stream', 'application/json; presence=1', 'text/event-stream']);
   assert.deepEqual(log, ['connecting', 'live', 'ready']);
 });
 
@@ -1249,7 +1268,6 @@ test('closing a stream releases its reader even when fetch ignores abort, preser
   const { close, log } = record(connect({ tokenProvider: fake.tokenProvider }), { messages: true });
   await until(() => log.some(line => line.includes('🌊')));
   close();
-  await wait(10);
   assert.equal(cancelled, true);
 });
 
