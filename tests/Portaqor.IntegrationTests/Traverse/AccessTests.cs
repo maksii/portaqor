@@ -121,6 +121,49 @@ public sealed class AccessTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_watch_and_cancel_rules_read_each_input_once_but_get_their_own_copies()
+    {
+        const int count = 10;
+        const int size = 48 * 1024;
+        var owner = Rule.All(Rule.Owner(), Rule.Custom<Evaluator>());
+        await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("own").WithoutRecord("test").Allow(Rule.Custom<Evaluator>())
+            .Watch(owner).Cancel(owner).Handle((_, _, _) => Task.FromResult(new Answer(""))));
+        var starter = lab.Add();
+        var expected = new List<string>();
+        for (var i = 0; i < count; i++)
+        {
+            var text = new string((char)('a' + i), size);
+            await starter.StartJobAsync("own", new Note(text), Ada);
+            expected.Add(text);
+        }
+
+        var bytes = 0;
+        await using var counter = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer => Interlocked.Add(ref bytes, answer.Length),
+        };
+        var page = lab.Add(new JobInstanceOptions { Port = counter.Port });
+        var inputs = new ConcurrentQueue<Note>();
+        lab.Access.Custom = request =>
+        {
+            inputs.Enqueue(Assert.IsType<Note>(request.Input));
+            return true;
+        };
+        var access = Get<JobAccess>(page);
+        var views = await access.ListAsync(page.Call(Ada), default, TimeSpan.Zero, JobLab.Token);
+
+        Assert.Equal(count, views.Count);
+        Assert.All(views, view => Assert.True(view.CanCancel));
+        Assert.Equal(count * 4, inputs.Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.All(expected, text => Assert.Equal(4, inputs.Count(note => note.Text == text)));
+        TestContext.Current.TestOutputHelper!.WriteLine($"PostgreSQL sent {bytes} bytes for {count} jobs and {inputs.Count} evaluations.");
+        Assert.InRange(bytes, count * size, count * size * 3 / 2);
+
+        lab.Access.Custom = _ => false;
+        Assert.Empty(await access.ListAsync(page.Call(Ada), default, TimeSpan.Zero, JobLab.Token));
+    }
+
+    [Fact]
     public async Task A_job_belongs_to_its_site_and_is_shared_only_with_named_ones()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p =>

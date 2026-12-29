@@ -39,6 +39,45 @@ public sealed class SingleJobTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_sweep_checks_all_types_together_and_adopts_only_those_with_older_jobs()
+    {
+        await using var lab = await JobLab.CreateAsync(postgres, p =>
+        {
+            for (var i = 0; i < 64; i++)
+            {
+                p.Job<Note, Answer>(i == 0 ? "export" : $"export{i}").WithoutRecord("test").Allow(Rule.SignedIn())
+                    .OneAtATime(input => input.Text).Exclusive("order", input => input.Text)
+                    .Handle((_, _, _) => Task.FromResult(new Answer("")));
+            }
+        });
+        var bytes = 0;
+        var replies = 0;
+        await using var counter = new CutConnection(new NpgsqlConnectionStringBuilder(lab.ConnectionString).Port)
+        {
+            ChangeAnswers = answer =>
+            {
+                Interlocked.Add(ref bytes, answer.Length);
+                Interlocked.Increment(ref replies);
+            },
+        };
+        var worker = lab.Add(new JobInstanceOptions { Port = counter.Port }).Services.GetRequiredService<SingleJobs>();
+        // Warm the connection. Each sequential query needs at least one reply, sometimes split into several pieces.
+        Assert.Equal(0, await worker.AdoptAllAsync(JobLab.Token));
+        Interlocked.Exchange(ref bytes, 0);
+        Interlocked.Exchange(ref replies, 0);
+        Assert.Equal(0, await worker.AdoptAllAsync(JobLab.Token));
+        var idle = Interlocked.Exchange(ref bytes, 0);
+        var idleReplies = Interlocked.Exchange(ref replies, 0);
+
+        var id = await StoreAsOlderAsync(lab, "A100");
+        Assert.Equal(2, await worker.AdoptAllAsync(JobLab.Token));
+        Assert.True(await lab.ScalarAsync<bool>("SELECT single_key IS NOT NULL AND lock_hash IS NOT NULL FROM portaqor.job WHERE id = $1", id));
+        TestContext.Current.TestOutputHelper!.WriteLine($"PostgreSQL sent {idle} bytes in {idleReplies} replies for an idle sweep of 64 types, {bytes} in {replies} for one older job.");
+        Assert.InRange(idleReplies, 1, 16);
+        Assert.InRange(replies, 1, 32);
+    }
+
+    [Fact]
     public async Task Repeated_starts_need_only_the_watch_rule_and_access_columns()
     {
         await using var lab = await JobLab.CreateAsync(postgres, p => p.Job<Note, Answer>("export").WithoutRecord("test").Allow(Rule.SignedIn())

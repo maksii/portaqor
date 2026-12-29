@@ -73,6 +73,20 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
         RETURNING j.id
         """;
 
+    /// <summary>
+    /// $1 types with locks, $2 types with a single key. One round trip per sweep, with at most
+    /// one hit in each partial index per type. Leave input, versions and ordering to the adoption queries.
+    /// </summary>
+    private const string UncheckedTypes = """
+        SELECT t.name, true FROM unnest($1::text[]) t(name)
+         CROSS JOIN LATERAL (
+            SELECT 1 FROM portaqor.job WHERE job_type = t.name AND finished_at IS NULL AND NOT lock_checked LIMIT 1) j
+        UNION ALL
+        SELECT t.name, false FROM unnest($2::text[]) t(name)
+         CROSS JOIN LATERAL (
+            SELECT 1 FROM portaqor.job WHERE job_type = t.name AND finished_at IS NULL AND NOT single_checked LIMIT 1) j
+        """;
+
     /// <summary>$1 types, $2 environment.</summary>
     private const string HasUnlocked =
         "SELECT EXISTS (SELECT 1 FROM portaqor.job WHERE job_type = ANY ($1) AND environment = $2 AND finished_at IS NULL AND NOT lock_checked)";
@@ -115,9 +129,23 @@ internal sealed class SingleJobs(IDatabase database, IInstance instance, Registr
     public async Task<int> AdoptAllAsync(CancellationToken cancellationToken)
     {
         var adopted = await FreeDisabledAsync(_disabled, cancellationToken);
+        // With only one check, its own query is already one round trip.
+        var pending = _locked.Length + _jobs.Length <= 1 ? null : (await database.QueryAsync(
+            UncheckedTypes, [DbValue.Of(_locked.Select(job => job.Name)), DbValue.Of(_jobs.Select(job => job.Name))],
+            reader => (Type: reader.GetString(0), Lock: reader.GetBoolean(1)), cancellationToken)).ToHashSet();
+        if (pending is { Count: 0 }) return adopted;
+
         // The locks first: the other look moves the time of a job that has to wait.
-        foreach (var job in _locked) adopted += await AdoptLocksAsync(job, cancellationToken);
-        foreach (var job in _jobs) adopted += await AdoptAsync(job, null, cancellationToken);
+        foreach (var job in _locked)
+        {
+            if (pending is null || pending.Contains((job.Name, true))) adopted += await AdoptLocksAsync(job, cancellationToken);
+        }
+
+        foreach (var job in _jobs)
+        {
+            if (pending is null || pending.Contains((job.Name, false))) adopted += await AdoptAsync(job, null, cancellationToken);
+        }
+
         return adopted;
     }
 
