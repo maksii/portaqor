@@ -131,6 +131,30 @@ Prepare = (dataverse, site) =>
 
 A change of roles, permissions or people counts at once in the test host. In production it can take up to a minute.
 
+## Lose a worker
+
+A job goes on elsewhere when its process dies, and finished steps don't run again. To test that your handler can take it,
+start a second instance and take the job away right after a step. You don't wait for the lease to end.
+
+```csharp
+using Portaqor.Testing;
+
+public static class LostWorkerTests
+{
+    public static async Task FinishElsewhereAsync(PortaqorTestHost env, Guid contact, Guid order, CancellationToken cancel)
+    {
+        await using var other = await env.StartAnotherAsync(cancel);
+        env.LoseWorkerAfter("read");
+
+        var job = await env.PageClient(contact).StartJobAsync("order.copy", new CopyOrder(order), cancel);
+        await job.WaitAsync(JobState.Waiting, cancel);
+    }
+}
+```
+
+`env.LoseWorkerAsync(job.Id, cancel)` takes a job away in the middle of whatever it does. A lost worker counts as one failed
+attempt, as in production.
+
 ## Test failures
 
 - `env.Dataverse.Faults` makes Dataverse slow, throttled or silent for the next requests, or for those of one table.

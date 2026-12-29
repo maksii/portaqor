@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -80,6 +82,83 @@ public sealed class PortaqorTestHostTests
     }
 
     [Fact]
+    public async Task Another_instance_takes_a_job_at_once_when_its_worker_is_lost()
+    {
+        var runs = new ConcurrentQueue<string>();
+        await using var env = await PortaqorTestHost.StartAsync(p => p.Job<None, Copied>("copy").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages()
+            .Handle(async (context, _, cancel) =>
+            {
+                await context.StepAsync("copy-lines", (_, _) => { runs.Enqueue($"step {context.Attempt}"); return Task.FromResult(1); }, cancel);
+                runs.Enqueue($"after {context.Attempt}");
+                if (context.Attempt == 1) await Task.Delay(Timeout.Infinite, cancel);
+                return new Copied($"attempt {context.Attempt}");
+            }), null, Cancel);
+        await using var other = await env.StartAnotherAsync(Cancel);
+        Assert.NotEqual(env.Url, other.Url);
+        var job = await env.PageClient(env.Dataverse.Contact("Ada")).StartJobAsync("copy", cancellationToken: Cancel);
+        await Eventually.PassesAsync(() => Task.FromResult(runs.Contains("after 1") ? 0 : throw new InvalidOperationException("The job has not come to its long part.")));
+
+        var watch = Stopwatch.StartNew();
+        await env.LoseWorkerAsync(job.Id, Cancel);
+        Assert.Equal("attempt 2", (await job.ResultAsync<Copied>(Cancel)).Name);
+        // Without help it takes the minute of the lease.
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"It took {watch.Elapsed}.");
+        Assert.Equal(["step 1", "after 1", "after 2"], runs);
+        Assert.Equal(2, await WorkersOfAsync(env, job.Id));
+        await Assert.ThrowsAsync<PortaqorTestException>(() => env.LoseWorkerAsync(job.Id, Cancel));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_worker_is_lost_right_after_a_step(int instances)
+    {
+        var runs = new ConcurrentQueue<string>();
+        await using var env = await PortaqorTestHost.StartAsync(p => p.Job<None, Copied>("copy").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages()
+            .Handle(async (context, _, cancel) =>
+            {
+                foreach (var step in new[] { "copy-lines", "copy-totals" })
+                    await context.StepAsync(step, (_, _) => { runs.Enqueue($"{step} {context.Attempt}"); return Task.FromResult(1); }, cancel);
+                return new Copied($"attempt {context.Attempt}");
+            }), null, Cancel);
+        if (instances == 2) await env.StartAnotherAsync(Cancel);
+        env.LoseWorkerAfter("copy-lines");
+        var page = env.PageClient(env.Dataverse.Contact("Ada"));
+        var job = await page.StartJobAsync("copy", cancellationToken: Cancel);
+        Assert.Equal("attempt 2", (await job.ResultAsync<Copied>(Cancel)).Name);
+        Assert.Equal(["copy-lines 1", "copy-totals 2"], runs);
+        Assert.Equal(instances, await WorkersOfAsync(env, job.Id));
+
+        // Once, so the next job is left alone.
+        Assert.Equal("attempt 1", (await (await page.StartJobAsync("copy", cancellationToken: Cancel)).ResultAsync<Copied>(Cancel)).Name);
+    }
+
+    [Fact]
+    public async Task A_page_sends_and_gets_files()
+    {
+        await using var env = await PortaqorTestHost.StartAsync(p =>
+        {
+            p.Operation<None, Copied>("measure").WithoutRecord("test").Allow(Rule.SignedIn()).AcceptsFile(1, ".txt").Handle(async (context, _, cancel) => new Copied(await ReadAsync(context.File, cancel)));
+            p.Job<None, Copied>("import").WithoutRecord("test").Allow(Rule.SignedIn()).StartableByPages().AcceptsFile(1, ".txt")
+                .Handle(async (context, _, cancel) => new Copied(await ReadAsync(context.File, cancel)));
+            p.Operation<None, OutgoingFile>("export").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly()
+                .Handle((_, _, _) => Task.FromResult(new OutgoingFile("Größe 1.txt", "text/plain", new MemoryStream("content"u8.ToArray()))));
+        }, null, Cancel);
+        var page = env.PageClient(env.Dataverse.Contact("Ada"));
+        var file = new PageFile("lines.txt", "two lines"u8.ToArray());
+        Assert.Equal("lines.txt: two lines", (await page.CallAsync<Copied>("measure", null, file, Cancel)).Name);
+        Assert.Equal("lines.txt: two lines", (await (await page.StartJobAsync("import", null, file, Cancel)).ResultAsync<Copied>(Cancel)).Name);
+        var got = await page.DownloadAsync("export", cancellationToken: Cancel);
+        Assert.Equal(("Größe 1.txt", "content"), (got.Name, System.Text.Encoding.UTF8.GetString(got.Content)));
+
+        static async Task<string> ReadAsync(IncomingFile file, CancellationToken cancel)
+        {
+            using var reader = new StreamReader(await file.OpenReadAsync(cancel));
+            return $"{file.Name}: {await reader.ReadToEndAsync(cancel)}";
+        }
+    }
+
+    [Fact]
     public async Task Stored_text_is_found_in_every_kind_of_column()
     {
         await using var env = await PortaqorTestHost.StartAsync(p => p.Add<OrderModule>(), Orders, Cancel);
@@ -127,6 +206,14 @@ public sealed class PortaqorTestHostTests
             await using var command = database.CreateCommand("SELECT count(*) FROM pg_database WHERE datname LIKE 'portaqor_test_%'");
             return await command.ExecuteScalarAsync(Cancel);
         }
+    }
+
+    private static async Task<long> WorkersOfAsync(PortaqorTestHost env, Guid job)
+    {
+        await using var database = NpgsqlDataSource.Create(env.ConnectionString);
+        await using var command = database.CreateCommand("SELECT count(DISTINCT detail->>'worker') FROM portaqor.job_timeline WHERE job_id = $1 AND kind = 'started'");
+        command.Parameters.AddWithValue(job);
+        return (long)(await command.ExecuteScalarAsync(Cancel))!;
     }
 
     [Fact]

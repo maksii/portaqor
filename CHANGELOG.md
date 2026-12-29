@@ -80,6 +80,8 @@
   the remembered names with `rememberedJobs()`. An empty name no longer asks for a token.
 - Choose which events make a mounted view read with [`shouldRead`](src/client/README.md#mount-a-page-or-component), also for shared state.
 - Use the browser client [in Node 24](src/client/README.md#use-it-in-node) without stand-ins for a page.
+- Take a job away from its worker in a test with [`LoseWorkerAsync` and `LoseWorkerAfter`](docs/guides/testing.md#lose-a-worker) of the test
+  host. Another instance, from `StartAnotherAsync`, goes on at once. The page client also sends and gets files.
 
 ### Fixed
 

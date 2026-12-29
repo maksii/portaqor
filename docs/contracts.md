@@ -2267,6 +2267,9 @@ The package `Portaqor.Testing` runs your registrations in the real host, in the 
 | `PageClient(contactId)` | A page of a contact, or of a visitor without an ID |
 | `AssertNotStored(text)` | Fails when the text is in any table, whatever its case. Bytes are read as UTF-8. The message names tables and columns |
 | `Url`, `Services`, `Logs`, `ConnectionString` | The running host and its database, which goes with it |
+| `StartAnotherAsync()` | Another instance of the application on the same database. It ends with the first one, or when you dispose it |
+| `LoseWorkerAsync(jobId)` | The instance that runs the job loses it, as when its process dies. Another instance takes it at once, or the same one when there is no other |
+| `LoseWorkerAfter(step)` | The same for the next job that finishes a step with this name, right after its result is stored. It happens once |
 
 | Option | Meaning |
 | --- | --- |
@@ -2277,8 +2280,9 @@ The package `Portaqor.Testing` runs your registrations in the real host, in the 
 
 | Member of the page | Meaning |
 | --- | --- |
-| `CallAsync<T>(operation, input)` | The result of an operation |
-| `StartJobAsync(job, input)` | A job with `ReadAsync`, `WaitAsync(state)`, `ResultAsync<T>`, `SendAsync(input, value)`, `CancelAsync` and `FollowAsync` |
+| `CallAsync<T>(operation, input)` | The result of an operation. Add a `PageFile` when it accepts one |
+| `DownloadAsync(operation, input)` | The `PageFile` that an operation returns |
+| `StartJobAsync(job, input)` | Starts a job, also with a `PageFile`. The job has `ReadAsync`, `WaitAsync(state)`, `ResultAsync<T>`, `SendAsync(input, value)`, `CancelAsync` and `FollowAsync` |
 | `FollowAsync(scope, key)` | A stream. `IsRefused` tells whether the contact may follow, and `NextAsync(name)` returns the next [event](#live-updates) |
 
 Each request has a new token and counts against the [limits](#configuration), except `WaitAsync`, which reads the database. A refusal

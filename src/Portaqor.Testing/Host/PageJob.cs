@@ -31,7 +31,7 @@ public enum JobState
     Denied,
 }
 
-/// <summary>A job that a page started. Made by <see cref="PageClient.StartJobAsync"/>.</summary>
+/// <summary>A job that a page started. Made by <see cref="PageClient"/>.</summary>
 public sealed class PageJob
 {
     private readonly PageClient _page;

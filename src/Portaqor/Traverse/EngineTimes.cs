@@ -1,6 +1,8 @@
+using Portaqor.Storage;
+
 namespace Portaqor.Traverse;
 
-/// <summary>Times of the engine. Only tests use others.</summary>
+/// <summary>Times of the engine, and one moment at which a test can step in. Only tests use others.</summary>
 internal sealed record EngineTimes
 {
     /// <summary>How long a job belongs to an instance that says nothing. By the clock of the database.</summary>
@@ -59,4 +61,7 @@ internal sealed record EngineTimes
     public TimeSpan QueryLimit { get; init; } = TimeSpan.FromSeconds(10);
 
     public TimeSpan RegisterSchedulesEvery { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Runs after the result of a step is stored and before the handler goes on: when a test wants the worker to be lost.</summary>
+    public Func<JobLease, string, Task>? StepStored { get; init; }
 }

@@ -321,6 +321,12 @@ internal sealed partial class JobRun(EngineServices services, JobLease lease, Fu
         });
         await Call.CommitFinalAsync(work);
         if (Call.IsDetailed) LogStep(Call.Logger, name, "is finished", duration);
+        if (services.Times.StepStored is { } stored)
+        {
+            await stored(Lease, name);
+            Call.Gate.ThrowIfClosed();
+        }
+
         return value;
     }
 

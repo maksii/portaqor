@@ -6,12 +6,15 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Portaqor.Definitions;
 using Portaqor.Echo;
 using Portaqor.Hosting;
+using Portaqor.Storage;
 using Portaqor.Threshold;
+using Portaqor.Traverse;
 
 namespace Portaqor.Testing;
 
@@ -27,26 +30,26 @@ public sealed class PortaqorTestHost : IAsyncDisposable
     private const string SiteName = "customers";
 
     private readonly WebApplication _app;
-    private readonly string _folder;
-    private readonly TestDatabases _databases;
+    private readonly TestEnvironment _shared;
     private readonly TestLogs _logs;
+    private int _isStopped;
     private readonly HttpClient _http = new(new SocketsHttpHandler { UseProxy = false, UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan };
 
-    private PortaqorTestHost(WebApplication app, FakeDataverse dataverse, PowerPagesSite site, FakePortal portal, TestDatabases databases, string connection, string folder, TestLogs logs)
+    private PortaqorTestHost(WebApplication app, TestEnvironment shared, TestLogs logs)
     {
-        (_app, Dataverse, Site, Portal, _databases, ConnectionString, _folder, _logs) = (app, dataverse, site, portal, databases, connection, folder, logs);
-        Database = NpgsqlDataSource.Create(connection);
-        dataverse.Store.Changed += ForgetAccess;
+        (_app, _shared, _logs) = (app, shared, logs);
+        Database = NpgsqlDataSource.Create(shared.Connection);
+        Dataverse.Store.Changed += ForgetAccess;
     }
 
     /// <summary>The Dataverse organization that the host works with.</summary>
-    public FakeDataverse Dataverse { get; }
+    public FakeDataverse Dataverse => _shared.Dataverse;
 
     /// <summary>Web roles and table permissions of the site <c>customers</c>.</summary>
-    public PowerPagesSite Site { get; }
+    public PowerPagesSite Site => _shared.Site;
 
     /// <summary>The portal of the site. It signs the tokens, also hostile ones.</summary>
-    public FakePortal Portal { get; }
+    public FakePortal Portal => _shared.Portal;
 
     /// <summary>Address of the host.</summary>
     public Uri Url => new(_app.Urls.Single());
@@ -55,12 +58,14 @@ public sealed class PortaqorTestHost : IAsyncDisposable
     public IServiceProvider Services => _app.Services;
 
     /// <summary>The database of the host. It is removed with the host.</summary>
-    public string ConnectionString { get; }
+    public string ConnectionString => _shared.Connection;
 
     /// <summary>What the host has logged, from level Information.</summary>
     public IReadOnlyCollection<string> Logs => _logs.Lines;
 
     internal NpgsqlDataSource Database { get; }
+
+    internal JobEngine Engine => Services.GetServices<IHostedService>().OfType<JobEngine>().Single();
 
     /// <summary>Starts a host. A mistake in the registrations or settings throws what your application would report.</summary>
     /// <param name="register">What your application registers. Tokens for Dataverse are registered already.</param>
@@ -73,32 +78,81 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         options ??= new PortaqorTestOptions();
         var databases = TestDatabases.For(options.Postgres);
         var connection = await databases.CreateAsync(cancellationToken);
-        var folder = Directory.CreateTempSubdirectory("portaqor-testing-").FullName;
-        var (dataverse, portal) = (new FakeDataverse("main"), new FakePortal());
-        PortaqorTestHost? host = null;
+        var dataverse = new FakeDataverse("main");
+        var shared = new TestEnvironment(
+            register, options, dataverse, dataverse.Site(SiteName, options.DataModel), new FakePortal(), databases, connection, Directory.CreateTempSubdirectory("portaqor-testing-").FullName);
         try
         {
             await dataverse.StartAsync();
-            await portal.StartAsync();
-            var site = dataverse.Site(SiteName, options.DataModel);
-            options.Prepare(dataverse, site);
+            await shared.Portal.StartAsync();
+            options.Prepare(dataverse, shared.Site);
             foreach (var name in new[] { "pages", "jobs" })
                 dataverse.Application(name, dataverse.AddRole($"Portaqor {name}").Grant(Rights.All, [.. dataverse.Tables.Keys]).GrantServiceUser());
+        }
+        catch
+        {
+            await shared.RemoveAsync();
+            throw;
+        }
 
+        return await StartAsync(shared, cancellationToken);
+    }
+
+    /// <summary>
+    /// Starts another instance of the same application, as in production: same registrations, database, portal and Dataverse. It ends with this host,
+    /// or earlier when you dispose it.
+    /// </summary>
+    public Task<PortaqorTestHost> StartAnotherAsync(CancellationToken cancellationToken = default) => StartAsync(_shared, cancellationToken);
+
+    private static async Task<PortaqorTestHost> StartAsync(TestEnvironment shared, CancellationToken cancellationToken)
+    {
+        PortaqorTestHost? host = null;
+        try
+        {
             var logs = new TestLogs();
-            var app = Build(register, options, connection, folder, dataverse, site, portal, logs);
-            host = new PortaqorTestHost(app, dataverse, site, portal, databases, connection, folder, logs);
-            AddMissingRoles(app.Services, site);
-            await app.StartAsync(cancellationToken);
+            host = new PortaqorTestHost(Build(shared, logs), shared, logs);
+            shared.Owner ??= host;
+            AddMissingRoles(host.Services, shared.Site);
+            await host._app.StartAsync(cancellationToken);
             await host.WaitUntilReadyAsync(cancellationToken);
+            lock (shared.Instances) shared.Instances.Add(host);
             return host;
         }
         catch
         {
             if (host is not null) await host.DisposeAsync();
-            else await RemoveAsync(dataverse, portal, databases, connection, folder);
+            else if (shared.Owner is null) await shared.RemoveAsync();
             throw;
         }
+    }
+
+    /// <summary>
+    /// The instance that runs a job loses it, as when its process dies, but without the minute until the others notice. The job is queued again and has one
+    /// more attempt: at once on another instance when there is one, and on the same otherwise.
+    /// </summary>
+    /// <param name="jobId">ID of a job. When it does not run yet, this waits for it.</param>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    /// <exception cref="PortaqorTestException">The job has ended.</exception>
+    /// <seealso cref="LoseWorkerAfter"/>
+    public async Task LoseWorkerAsync(Guid jobId, CancellationToken cancellationToken = default)
+    {
+        while (!await _shared.LoseAsync(jobId, cancellationToken))
+        {
+            await using var command = Database.CreateCommand("SELECT state FROM portaqor.job WHERE id = $1");
+            command.Parameters.AddWithValue(jobId);
+            if (await command.ExecuteScalarAsync(cancellationToken) is not ("queued" or "running" or "waiting")) throw new PortaqorTestException($"The job {jobId} has ended, so no worker can lose it.");
+            await Task.Delay(TimeSpan.FromMilliseconds(5), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// As <see cref="LoseWorkerAsync"/>, for the next job that finishes a step with this name: its result is stored, and nothing after it runs.
+    /// Call it before the job starts. It happens once.
+    /// </summary>
+    public void LoseWorkerAfter(string step)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(step);
+        _shared.LostAfter[step] = true;
     }
 
     /// <summary>A page of the site.</summary>
@@ -134,14 +188,31 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         if (found.Count > 0) throw new PortaqorTestException($"'{text}' is stored in {string.Join(", ", found)}.");
     }
 
-    /// <summary>Stops the host and removes its database.</summary>
+    /// <summary>Stops the host. With the first host its other instances end too, and the database is removed.</summary>
     public async ValueTask DisposeAsync()
     {
+        if (_shared.Owner != this)
+        {
+            await StopAsync();
+            return;
+        }
+
+        PortaqorTestHost[] others;
+        lock (_shared.Instances) others = [.. _shared.Instances.Where(instance => instance != this)];
+        foreach (var other in others) await other.StopAsync();
+        if (await StopAsync()) await _shared.RemoveAsync();
+    }
+
+    /// <returns>False when it was stopped before.</returns>
+    private async Task<bool> StopAsync()
+    {
+        if (Interlocked.Exchange(ref _isStopped, 1) != 0) return false;
+        lock (_shared.Instances) _shared.Instances.Remove(this);
         Dataverse.Store.Changed -= ForgetAccess;
         await _app.DisposeAsync();
         _http.Dispose();
         await Database.DisposeAsync();
-        await RemoveAsync(Dataverse, Portal, _databases, ConnectionString, _folder);
+        return true;
     }
 
     /// <summary>
@@ -157,30 +228,25 @@ public sealed class PortaqorTestHost : IAsyncDisposable
             if (since.Elapsed > TimeSpan.FromSeconds(30)) throw new PortaqorTestException($"The host was not ready after 30 seconds. It logged:\n{string.Join('\n', Logs.TakeLast(20))}");
             await Task.Delay(TimeSpan.FromMilliseconds(5), cancellationToken);
         }
+
+        // Only now it takes jobs.
+        await Services.GetRequiredService<IInstance>().Announced.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
     }
 
-    private static async Task RemoveAsync(FakeDataverse dataverse, FakePortal portal, TestDatabases databases, string connection, string folder)
+    private static WebApplication Build(TestEnvironment shared, TestLogs logs)
     {
-        await dataverse.DisposeAsync();
-        await portal.DisposeAsync();
-        await databases.DropAsync(connection);
-        Directory.Delete(folder, recursive: true);
-    }
-
-    private static WebApplication Build(
-        Action<PortaqorBuilder> register, PortaqorTestOptions options, string connection, string folder, FakeDataverse dataverse, PowerPagesSite site, FakePortal portal, TestLogs logs)
-    {
-        var key = Path.Combine(folder, "portal.pem");
+        var (options, dataverse, portal) = (shared.Options, shared.Dataverse, shared.Portal);
+        var key = Path.Combine(shared.Folder, "portal.pem");
         File.WriteAllText(key, portal.Key.CertificatePem());
         const string Prefix = $"Portaqor:Sites:{SiteName}";
         var settings = new Dictionary<string, string?>
         {
-            ["ConnectionStrings:Portaqor"] = connection,
+            ["ConnectionStrings:Portaqor"] = shared.Connection,
             ["Portaqor:Proxy:None"] = "true",
             [$"Portaqor:Environments:{dataverse.Name}:Url"] = dataverse.Url.GetLeftPart(UriPartial.Authority),
             [$"Portaqor:Environments:{dataverse.Name}:Primary"] = "true",
             [$"{Prefix}:Environment"] = dataverse.Name,
-            [$"{Prefix}:WebsiteId"] = site.WebsiteId.ToString("D"),
+            [$"{Prefix}:WebsiteId"] = shared.Site.WebsiteId.ToString("D"),
             [$"{Prefix}:PermissionModel"] = options.DataModel.ToString(),
             [$"{Prefix}:Issuer"] = portal.Issuer,
             [$"{Prefix}:Origin"] = portal.Url.GetLeftPart(UriPartial.Authority),
@@ -190,16 +256,17 @@ public sealed class PortaqorTestHost : IAsyncDisposable
         foreach (var (name, value) in options.Settings) settings[name] = value;
 
         // Nothing of the machine that runs the tests: no environment variables and no files.
-        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { EnvironmentName = "Production", ContentRootPath = folder });
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { EnvironmentName = "Production", ContentRootPath = shared.Folder });
         builder.Configuration.AddInMemoryCollection(settings);
         builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
         builder.Services.AddRouting();
         builder.Logging.SetMinimumLevel(LogLevel.Information).AddProvider(logs);
+        builder.Services.AddSingleton(shared.Times());
         builder.AddPortaqor(p =>
         {
             p.DataverseToken((request, _) => Task.FromResult(
                 new DataverseToken(dataverse.Token(request.Purpose is DataversePurpose.Pages ? "pages" : "jobs"), DateTimeOffset.UtcNow.AddHours(1))));
-            register(p);
+            shared.Register(p);
         });
         options.Services(builder.Services);
         var app = builder.Build();
