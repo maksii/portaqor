@@ -215,7 +215,7 @@ test('the version is set in one place, and sync writes it into everything that c
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const project = projectOf(root);
   assert.match(source('Directory.Build.props'), new RegExp(`<Version>${project.version}</Version>`));
-  for (const file of ['src/Portaqor/Portaqor.csproj', 'src/Portaqor.Admin/Portaqor.Admin.csproj']) assert.doesNotMatch(source(file), /<Version>/);
+  for (const file of ['src/Portaqor/Portaqor.csproj', 'src/Portaqor.Admin/Portaqor.Admin.csproj', 'src/Portaqor.Testing/Portaqor.Testing.csproj']) assert.doesNotMatch(source(file), /<Version>/);
   const next = { ...project, version: '9.8.7-rc.6', released: true };
   const written = Object.fromEntries(copies.map(file => [file, apply(file, source(file), next)]));
   for (const file of copies) {

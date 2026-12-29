@@ -15,7 +15,7 @@ bash eng/check.sh                                          # every check, see en
 
 | Folder | Holds |
 | --- | --- |
-| `src` | The library, the staff page and the browser client |
+| `src` | The library, the staff page, the package for tests and the browser client |
 | `tests` | Unit, integration, browser and performance tests, and the test kit |
 | `samples` | A sample backend and the simulated environment |
 | `deploy` | Container image, Compose, Azure and Dataverse files |

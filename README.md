@@ -19,9 +19,10 @@ Each operation checks [portal permissions or your own access rules](docs/guides/
 | --- | --- | --- |
 | [Portaqor](https://www.nuget.org/packages/Portaqor) | .NET 11 web project | `dotnet add package Portaqor` |
 | [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) | Same project, for the optional staff dashboard | `dotnet add package Portaqor.Admin` |
+| [Portaqor.Testing](https://www.nuget.org/packages/Portaqor.Testing) | [Test project](docs/guides/testing.md) of your application | `dotnet add package Portaqor.Testing` |
 | [portaqor](https://www.npmjs.com/package/portaqor) | Browser app with a bundler | `npm install portaqor` |
 
-Keep both NuGet packages at the same version. See [installation](docs/guides/installation.md#6-your-host)
+Keep all NuGet packages at the same version. See [installation](docs/guides/installation.md#6-your-host)
 for pinned versions and signed downloads. For plain Power Pages forms, use [self-hosted scripts or the CDN](docs/guides/browser-integration.md#cdn-or-self-hosting).
 
 ## Try live updates locally

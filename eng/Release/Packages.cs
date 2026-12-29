@@ -98,6 +98,66 @@ public static partial class Packages
         Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], host).Success();
         Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], host).Success();
         report.Checked.Add($"A clean ASP.NET Core host installed Portaqor.Admin {version} and registered both packages.");
+        CheckTests(source, output, feed, work, version, report);
+    }
+
+    /// <summary>
+    /// The tests of an application that knows only the NuGet packages: an operation, a job and a live scope against the fakes. Docker is not in
+    /// their way: with the programs of PostgreSQL installed, they run on those.
+    /// </summary>
+    private static void CheckTests(string source, string output, string feed, string work, string version, Report report)
+    {
+        var tests = Directory.CreateDirectory(Path.Combine(work, "consumer-tests")).FullName;
+        File.Copy(Path.Combine(source, "global.json"), Path.Combine(tests, "global.json"));
+        File.WriteAllText(Path.Combine(tests, "ConsumerTests.csproj"), $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>net11.0</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <Nullable>enable</Nullable>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Portaqor.Testing" Version="[{version}]" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(tests, "Program.cs"), """
+            using Portaqor;
+            using Portaqor.Testing;
+
+            using var late = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var cancel = late.Token;
+            await using var env = await PortaqorTestHost.StartAsync(p =>
+            {
+                p.Operation<Order, None>("order.rename").OnRecord("smp_order", order => order.Id, Privilege.Write).Allow(Rule.Roles("Order Manager")).Writes("smp_name")
+                    .Handle(async (context, order, token) =>
+                    {
+                        await context.Record.UpdateAsync(new { smp_name = order.Name }, token);
+                        await context.Live.ChangedAsync("orders", "all", token);
+                        return None.Value;
+                    });
+                p.Job<Order, Order>("order.copy").WithoutRecord("It copies its input.").Allow(Rule.Roles("Order Manager")).StartableByPages()
+                    .Handle((context, order, token) => context.StepAsync("copy", (_, _) => Task.FromResult(order), token));
+                p.Scope("orders").WithoutRecord("One list for all.").Allow(Rule.Roles("Order Manager"));
+            }, new PortaqorTestOptions { Prepare = (dataverse, _) => dataverse.Table("smp_Order", table => { }, name: "smp_Name") }, cancel);
+
+            var page = env.PageClient(env.Dataverse.Contact("Ada Example", role: "Order Manager"));
+            var id = env.Dataverse.Add("smp_order", new { smp_name = "one" });
+            await using var live = await page.FollowAsync("orders", "all", cancel);
+            await page.CallAsync<None>("order.rename", new Order(id, "two"), cancel);
+            await live.NextAsync("changed", cancel);
+            var job = await page.StartJobAsync("order.copy", new Order(id, "three"), cancel);
+            var result = await job.ResultAsync<Order>(cancel);
+            env.AssertNotStored("Ada Example");
+            return result.Name == "three" && (string?)env.Dataverse.Find("smp_order", id)!["smp_name"] == "two" ? 0 : 1;
+
+            internal sealed record Order(Guid Id, string Name);
+            """);
+        Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], tests).Success();
+        Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], tests).Success();
+        report.Checked.Add($"A clean test project installed Portaqor.Testing {version} and ran an operation, a job and a live scope against the fakes.");
     }
 
     private static (string Source, string Out, string Commit) BuildOnce(string root, string folder, string repository, string? cleanCommit)
@@ -117,11 +177,12 @@ public static partial class Packages
         }
         var client = Path.Combine(source, "src", "client");
         var clientVersion = (string)JsonNode.Parse(File.ReadAllText(Path.Combine(client, "package.json")))!["version"]!;
-        // NuGet.org and npmjs.com show these two files, and have nothing that their relative links lead to.
+        // NuGet.org and npmjs.com show these files, and have nothing that their relative links lead to.
         foreach (var (folderOfReadme, version) in new[]
         {
             ("", Sbom.Identity(source, Sbom.PackableProjects(source)[0]).Version),
             ("src/Portaqor.Admin", Sbom.Identity(source, "src/Portaqor.Admin/Portaqor.Admin.csproj").Version),
+            ("src/Portaqor.Testing", Sbom.Identity(source, "src/Portaqor.Testing/Portaqor.Testing.csproj").Version),
             ("src/client", clientVersion),
         })
         {
@@ -241,7 +302,7 @@ public static partial class Packages
         using var nuspecStream = (archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal))
             ?? throw new InvalidOperationException($"{name} has no nuspec.")).Open();
         var metadata = XDocument.Load(nuspecStream).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
-        if (id == "Portaqor.Admin")
+        if (id is "Portaqor.Admin" or "Portaqor.Testing")
         {
             var required = $"[{expected["metadata"]!["component"]!["version"]}]";
             var core = metadata.Descendants(metadata.Name.Namespace + "dependency").Where(element => (string?)element.Attribute("id") == "Portaqor");

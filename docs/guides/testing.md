@@ -1,0 +1,143 @@
+# Test your application
+
+The package [Portaqor.Testing](https://www.nuget.org/packages/Portaqor.Testing) runs your registrations in the real host, in
+the process of your test. It brings a fake Dataverse, a fake portal that signs the tokens and a PostgreSQL database for
+each host. You need no portal, Microsoft account or simulator.
+
+To try your pages in a browser, use [Paqvilo](paqvilo.md) instead.
+
+## Install
+
+In your .NET 11 test project, add the package in the same version as `Portaqor`. It works with any test framework.
+
+```bash
+dotnet add package Portaqor.Testing
+```
+
+PostgreSQL 16 or later comes from the first of these that exists:
+
+1. `PortaqorTestOptions.Postgres`, or the environment variable `PORTAQOR_TESTING_POSTGRES`. Set a connection string of a
+   server where the user may create databases, a folder with the programs of PostgreSQL, or an image name for Docker.
+2. Installed programs, found in `PATH` and the usual folders. This works without Docker, but not as root.
+3. Docker, with `postgres:18-alpine`.
+
+A temporary server starts once per test process and ends with it, also when the process is killed. On your own server,
+the tests remove the databases that they created. A killed test process can leave some there, with names that start
+with `portaqor_test_`.
+
+If nothing is found, the exception lists what was tried.
+
+## Write a test
+
+Add your tables before the start, because the host checks that the tables and columns of the registrations exist. Web roles
+named in `Rule.Roles` are added to the site for you. Add rows, contacts and permissions at any time.
+
+```csharp
+using Portaqor;
+using Portaqor.Testing;
+
+public static class OrderTests
+{
+    public static async Task RenameAndCopyAsync(CancellationToken cancel)
+    {
+        await using var env = await PortaqorTestHost.StartAsync(p => p.Add<OrderModule>(), new PortaqorTestOptions
+        {
+            Prepare = (dataverse, site) => dataverse.Table("smp_Order", table => table.Text("smp_Note"), name: "smp_Name"),
+        }, cancel);
+        var ada = env.Dataverse.Contact("Ada Example", role: "Order Manager");
+        var order = env.Dataverse.Add("smp_order", new { smp_name = "Pump" });
+        var page = env.PageClient(ada);
+
+        // A live scope and an operation.
+        await using var live = await page.FollowAsync("orders", "all", cancel);
+        await page.CallAsync<None>("order.rename", new RenameOrder(order, "Valve"), cancel);
+        await live.NextAsync("changed", cancel);
+
+        // A job that waits for an answer.
+        var job = await page.StartJobAsync("order.copy", new CopyOrder(order), cancel);
+        await job.WaitAsync(JobState.Waiting, cancel);
+        await job.SendAsync("approval", new Approval(true), cancel);
+        var copy = await job.ResultAsync<OrderCopy>(cancel);
+        if (copy.Name != "Valve") throw new InvalidOperationException("The copy has another name.");
+
+        // Nothing about the person is in PostgreSQL.
+        env.AssertNotStored("Ada Example");
+    }
+
+    public static async Task RefuseOthersAsync(PortaqorTestHost env, Guid order, CancellationToken cancel)
+    {
+        var bob = env.Dataverse.Contact("Bob Sample");
+        try
+        {
+            await env.PageClient(bob).CallAsync<None>("order.rename", new RenameOrder(order, "Mine"), cancel);
+        }
+        catch (PageException refused) when (refused.Code == "denied")
+        {
+            return;
+        }
+
+        throw new InvalidOperationException("Bob has no role and renamed the order.");
+    }
+}
+
+public sealed class OrderModule : IPortaqorModule
+{
+    public void Register(PortaqorBuilder p)
+    {
+        p.Operation<RenameOrder, None>("order.rename")
+            .OnRecord("smp_order", input => input.OrderId, Privilege.Write).Allow(Rule.Roles("Order Manager")).Writes("smp_name")
+            .Handle(async (context, input, cancel) =>
+            {
+                await context.Record.UpdateAsync(new { smp_name = input.Name }, cancel);
+                await context.Live.ChangedAsync("orders", "all", cancel);
+                return None.Value;
+            });
+
+        p.Job<CopyOrder, OrderCopy>("order.copy")
+            .OnRecord("smp_order", input => input.OrderId, Privilege.Read).Allow(Rule.Roles("Order Manager")).Reads("smp_name")
+            .Input<Approval>("approval").StartableByPages()
+            .Handle(async (context, input, cancel) =>
+            {
+                var order = await context.StepAsync("read", (_, token) => context.Record.ReadAsync<OrderCopy>(token), cancel);
+                await context.WaitForAsync<Approval>("approval", TimeSpan.FromHours(1), cancel);
+                return order;
+            });
+
+        p.Scope("orders").WithoutRecord("One list for everybody.").Allow(Rule.Roles("Order Manager"));
+    }
+}
+
+public sealed record RenameOrder(Guid OrderId, string Name);
+
+public sealed record CopyOrder(Guid OrderId);
+
+public sealed record Approval(bool Granted);
+
+public sealed record OrderCopy([property: System.Text.Json.Serialization.JsonPropertyName("smp_name")] string Name);
+```
+
+## Test table permissions
+
+For `Rule.Baseline()`, give the site the table permissions that your portal has.
+
+<!-- example: none -->
+```csharp
+Prepare = (dataverse, site) =>
+{
+    dataverse.Table("smp_Order", table => table.Lookup("smp_ContactId", "contact", "smp_contact_smp_order"), name: "smp_Name");
+    site.Permission("Own orders", "smp_order", Scope.Contact, Rights.Read | Rights.Write, [site.Role("Customer")], "smp_contact_smp_order");
+}
+```
+
+A change of roles, permissions or people counts at once in the test host. In production it can take up to a minute.
+
+## Test failures
+
+- `env.Dataverse.Faults` makes Dataverse slow, throttled or silent for the next requests, or for those of one table.
+- `env.Dataverse.Requests` has the requests that your code sent.
+- `FakeService` stands in for another system. Put its `Url` into `PortaqorTestOptions.Settings` as the address of your named
+  service.
+- `env.Portal.HostileTokens(...)` gives tokens that the host must refuse.
+- `env.Logs` has what the host logged.
+
+The [reference](../contracts.md#test-host) lists all members.

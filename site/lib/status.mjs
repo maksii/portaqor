@@ -54,8 +54,9 @@ export function releaseNotes({ version, changes }, repository) {
 ### Downloads
 
 Download the signed assets below. For registry installs, see [Portaqor](https://www.nuget.org/packages/Portaqor),
-[Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin) and the [npm client](https://www.npmjs.com/package/portaqor).
-The [installation guide](${source}/docs/guides/installation.md#6-your-host) covers all three packages.
+[Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin),
+[Portaqor.Testing](https://www.nuget.org/packages/Portaqor.Testing) and the [npm client](https://www.npmjs.com/package/portaqor).
+The [installation guide](${source}/docs/guides/installation.md#6-your-host) covers the installation.
 
 [Verify the signatures and provenance](${source}/eng/README.md#verify-what-you-download) of the files and image.
 Verify \`SHA256SUMS\` with its Sigstore bundle before running \`sha256sum -c SHA256SUMS\` in the download folder.
