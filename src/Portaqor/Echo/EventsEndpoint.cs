@@ -233,7 +233,11 @@ internal sealed class EventsEndpoint(
         json.WriteStartArray("refused");
         foreach (var place in refused) json.WriteNumberValue(place);
         json.WriteEndArray();
-        if (call.Originator.ContactId is not null && answers.Any(answer => answer is { Key.Scope.Presence: not Definitions.PresenceMode.Off, Value.Answer: ScopeAnswer.Allowed })) json.WriteBoolean("present", true);
+        // The polling client stays awake while hidden only when it can renew a lease in that state.
+        if (call.Originator.ContactId is not null && answers.Any(answer => answer is
+            { Key.Scope: { Presence: not Definitions.PresenceMode.Off } scope, Value.Answer: ScopeAnswer.Allowed }
+            && scope.HiddenPollLifetime > TimeSpan.Zero))
+            json.WriteBoolean("present", true);
         if (mark == "2" && call.Originator.ContactId is not null &&
             (page is not null || answers.Any(answer => answer is { Key.Scope: { } scope, Value.Answer: ScopeAnswer.Allowed }
                 && scope.HiddenPollLifetime > TimeSpan.Zero && (scope.NeedsContinuity || scope.HiddenPollLifetime < TimeSpan.FromSeconds(90)))))

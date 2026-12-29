@@ -205,7 +205,9 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
             p.Scope("order").WithoutRecord("Quiet form").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true)
                 .Details<Typing>(announceChanges: false, maxBytes: 64).PollPresenceFor(TimeSpan.FromSeconds(8), TimeSpan.Zero).LeaveAfter(TimeSpan.Zero));
         var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
-        Assert.False((await world.AskAsync(ben, Order, isHidden: true)).Body.TryGetProperty("page", out _));
+        var hidden = (await world.AskAsync(ben, Order, isHidden: true)).Body;
+        Assert.False(hidden.TryGetProperty("page", out _));
+        Assert.False(hidden.TryGetProperty("present", out _));
         Assert.Equal(0, await world.System().Live.Presence.CountAsync("order", "a", Token));
         var stream = await world.OpenAsync(ada, Order);
         var page = await PageAsync(stream);
@@ -216,7 +218,10 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
         await Eventually.PassesAsync(async () => Assert.Empty(await ViewersAsync(world)), TimeSpan.FromSeconds(2));
         await world.SweepAsync();
         Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE kind = 'presence'"));
-        await world.AskAsync(ben, Order, polling: true);
+        // A foreground poll counts, but the client must pause when this tab becomes hidden.
+        var visible = (await world.AskAsync(ben, Order, polling: true)).Body;
+        Assert.False(visible.TryGetProperty("present", out _));
+        Assert.True(visible.TryGetProperty("page", out _));
         Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '8 seconds' FROM portaqor.live_presence WHERE scope = 'order'"));
     }
 

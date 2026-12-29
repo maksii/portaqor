@@ -2508,7 +2508,7 @@ If a proxy buffers the stream, send `Accept: application/json` for an immediate 
 }
 ```
 
-The answer also has `"present": true` when the contact can count in a followed scope. A page that keeps asking says so with
+The answer also has `"present": true` when the contact can count in a followed scope by polling while hidden. A page that keeps asking says so with
 [`presence=1` or `presence=2`](guides/presence.md#when-counts-change).
 
 ### Shown jobs
