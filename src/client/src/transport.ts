@@ -1,5 +1,5 @@
 import { asRecord, codeOf, invalid, isJson, PortaqorError, problemError, readError, report } from './errors.ts';
-import { now, orAborted, seconds, since, sleep, times, type Moment } from './time.ts';
+import { checkAbort, createController, now, orAborted, seconds, since, sleep, times, type Moment } from './time.ts';
 import { jitter } from './pace.ts';
 import type { CallOptions } from './types.ts';
 import type { TokenSource } from './token.ts';
@@ -42,13 +42,15 @@ interface Clock {
   started: Moment;
   limit: number;
   attempt: number | undefined;
+  retry: boolean;
   allowLongDownload: boolean;
   downloading: boolean;
 }
 
-function timing({ timeout, attemptTimeout, slowAfter, onSlow }: CallOptions) {
+function timing({ timeout, attemptTimeout, slowAfter, onSlow, retry }: CallOptions) {
+  if (retry !== undefined && typeof retry !== 'boolean') throw invalid('Invalid retry option.');
   if (onSlow !== undefined && onSlow !== false && typeof onSlow !== 'function') throw invalid('Invalid slow callback.');
-  return { total: seconds(timeout), attempt: seconds(attemptTimeout), slow: seconds(slowAfter), onSlow };
+  return { total: seconds(timeout), attempt: seconds(attemptTimeout), slow: seconds(slowAfter), onSlow, retry };
 }
 
 /** A call whose key is used again when the same content is sent once more before its end is known. */
@@ -64,17 +66,15 @@ interface OpenCall {
 /** Sends calls to Portaqor: headers, token, one key for each piece of work, and safe repeats. */
 export class Transport {
   readonly #base: string;
-  readonly #retry: boolean;
   readonly #timing;
   readonly #information: string | undefined;
   readonly #tokens: TokenSource | undefined;
-  #stop = new AbortController();
+  #stop = createController();
   readonly #open = new Set<OpenCall>();
   /** Calls with a file that have not ended. */
   uploads = 0;
 
   constructor(base: string, information: string | undefined, tokens: TokenSource | undefined, options: CallOptions = {}) {
-    this.#retry = options.retry ?? true;
     this.#timing = timing(options);
     this.#base = base;
     this.#information = information;
@@ -85,7 +85,7 @@ export class Transport {
   stop(error: PortaqorError): void {
     this.#open.clear();
     this.#stop.abort(error);
-    this.#stop = new AbortController();
+    this.#stop = createController();
   }
 
   /** Validate before Headers can trim or coerce a key and change which work the caller can recover. */
@@ -96,8 +96,8 @@ export class Transport {
 
   /** Runs a call to its end, with safe repeats. */
   async call<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
-    limits.signal?.throwIfAborted();
-    if (limits.retry !== undefined && typeof limits.retry !== 'boolean') throw invalid('Invalid retry option.');
+    checkAbort(limits.signal);
+    const options = timing(limits);
     this.validateKey(request.key, request.jobKey);
     const open = request.json !== undefined ? this.#takeKey(request) : undefined;
     if (request.file) {
@@ -107,7 +107,7 @@ export class Transport {
     let keep = false;
     try {
       request.key ??= open?.key;
-      return await this.#bounded(request, limits, read);
+      return await this.#bounded(request, limits, read, options);
     } catch (error) {
       const code = limits.signal?.aborted ? undefined : codeOf(error);
       const lost = isLost(request, error);
@@ -127,7 +127,7 @@ export class Transport {
   async send(request: Request, signal: AbortSignal, checkTime?: () => void): Promise<Response> {
     const tokens = request.jobKey === undefined ? this.#tokens : undefined;
     for (let repeated = false; ; repeated = true) {
-      signal.throwIfAborted();
+      checkAbort(signal);
       const token = tokens && (await orAborted(tokens.get(times.tokenForCall), signal));
       checkTime?.();
       request.checkExpiry?.();
@@ -135,7 +135,7 @@ export class Transport {
       try {
         response = await this.#dispatch(request, token, signal);
       } catch {
-        signal.throwIfAborted();
+        checkAbort(signal);
         throw unreachable();
       }
       if (signal.aborted) {
@@ -160,7 +160,7 @@ export class Transport {
     if (request.sending && request.key) {
       request.sending(request.key);
       delete request.sending;
-      signal.throwIfAborted();
+      checkAbort(signal);
     }
     request.pending = true;
     const url = this.#base + request.path;
@@ -178,15 +178,16 @@ export class Transport {
   }
 
   /** The deadline and the slow warning belong to the call, including token renewal and backoff. */
-  async #bounded<T>(request: Request, limits: CallLimits, read: Read<T>): Promise<T> {
-    const { total = this.#timing.total, attempt = this.#timing.attempt,
-      slow = this.#timing.slow ?? times.slow, onSlow = this.#timing.onSlow } = timing(limits);
-    const deadline = new AbortController();
+  async #bounded<T>(request: Request, limits: CallLimits, read: Read<T>, options: ReturnType<typeof timing>): Promise<T> {
+    const defaults = this.#timing;
+    const { total = defaults.total, attempt = defaults.attempt, retry = defaults.retry ?? true,
+      slow = defaults.slow ?? times.slow, onSlow = defaults.onSlow } = options;
+    const deadline = createController();
     const clock: Clock = {
       stop: AbortSignal.any([this.#until(limits.signal), deadline.signal]),
       started: now(),
       limit: total ?? (request.file ? Infinity : times.call),
-      attempt,
+      attempt, retry,
       allowLongDownload: total === undefined,
       downloading: false,
     };
@@ -195,14 +196,14 @@ export class Transport {
     }, clock.limit) : undefined;
     const warning = onSlow ? setTimeout(() => { void Promise.resolve().then(onSlow).catch(report); }, slow) : undefined;
     try {
-      return await this.#repeat(request, limits, read, clock);
+      return await this.#repeat(request, read, clock);
     } finally {
       clearTimeout(timer);
       clearTimeout(warning);
     }
   }
 
-  async #repeat<T>(request: Request, limits: CallLimits, read: Read<T>, clock: Clock): Promise<T> {
+  async #repeat<T>(request: Request, read: Read<T>, clock: Clock): Promise<T> {
     const { stop, started } = clock;
     let previous: PortaqorError | undefined;
     // Timers can pause for days, including while a token is being renewed. Never send
@@ -216,10 +217,10 @@ export class Transport {
     };
     for (let failures = 0; ; ) {
       try {
-        stop.throwIfAborted();
+        checkAbort(stop);
         return await this.#once(request, clock, read, checkTime);
       } catch (error) {
-        stop.throwIfAborted();
+        checkAbort(stop);
         if (!(error instanceof PortaqorError)) {
           throw error;
         }
@@ -227,21 +228,12 @@ export class Transport {
         if (error.retryAfter) request.defer?.(error.retryAfter);
         previous = error;
         checkTime();
-        const wait = this.#retryDelay(request, limits, error, failures, clock.limit - since(started));
+        const wait = retryDelay(request, clock, error, failures);
         if (error.code !== 'in_progress') failures++;
         await sleep(wait, stop);
         checkTime();
       }
     }
-  }
-
-  #retryDelay(request: Request, limits: CallLimits, error: PortaqorError, failures: number, remaining: number): number {
-    // The queue owns retries so that a server delay and the expiry also survive navigation.
-    if (request.checkExpiry || !(limits.retry ?? this.#retry)) throw error;
-    const wait = retryDelay(error, failures);
-    if (wait === undefined || (error.retryAfter && wait >= remaining)) throw error;
-    if (isLost(request, error)) request.uncertain = true;
-    return wait;
   }
 
   /** Waits between two calls. Ends at once, like a call, when the session does. */
@@ -254,15 +246,15 @@ export class Transport {
   }
 
   async #once<T>(request: Request, clock: Clock, read: Read<T>, checkTime: () => void): Promise<T> {
-    const silence = clock.attempt === undefined ? undefined : new AbortController();
+    const silence = clock.attempt === undefined ? undefined : createController();
     const signal = silence ? AbortSignal.any([clock.stop, silence.signal]) : clock.stop;
     const timer = silence ? setTimeout(() => silence.abort(), clock.attempt) : undefined;
     const exchange = async () => {
       const response = await this.send(request, signal, checkTime);
-      signal.throwIfAborted();
+      checkAbort(signal);
       clock.downloading = clock.allowLongDownload && isFile(response);
       const result = await read(response, request.key);
-      signal.throwIfAborted();
+      checkAbort(signal);
       if (!clock.downloading && since(clock.started) >= clock.limit) throw unreachable();
       return result;
     };
@@ -375,17 +367,22 @@ function unreachable(): PortaqorError {
   return new PortaqorError('network', 'Portaqor unavailable.');
 }
 
-/** Milliseconds until the same request may be sent again, or undefined when it must not be repeated. */
-function retryDelay(error: PortaqorError, failures: number): number | undefined {
+/** Determine the next delay or preserve the server's refusal when no retry fits. */
+function retryDelay(request: Request, clock: Clock, error: PortaqorError, failures: number): number {
+  // The queue owns retries so that a server delay and the expiry also survive navigation.
   const told = (error.retryAfter ?? 0) * 1000;
-  if (told > times.retryAfter) {
-    return undefined;
+  if (request.checkExpiry || !clock.retry || told > times.retryAfter) throw error;
+  let delay = times.retry;
+  if (error.code !== 'in_progress') {
+    const temporary = error.code === 'network' || (error.code === 'unavailable' && error.retryAfter !== undefined);
+    if (!temporary || failures >= 3) throw error;
+    delay *= 2 ** failures;
+    delay += jitter(delay);
   }
-  if (error.code === 'in_progress') {
-    return Math.max(told, times.retry);
-  }
-  const temporary = error.code === 'network' || (error.code === 'unavailable' && error.retryAfter !== undefined);
-  return temporary && failures < 3 ? Math.max(told, times.retry * 2 ** failures * (1 + jitter(1))) : undefined;
+  const wait = Math.max(told, delay);
+  if (told && wait >= clock.limit - since(clock.started)) throw error;
+  if (isLost(request, error)) request.uncertain = true;
+  return wait;
 }
 
 /** Reads a JSON result. Undefined means that the work was done by an earlier attempt whose result is not kept. */

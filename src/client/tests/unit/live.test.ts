@@ -1070,7 +1070,11 @@ test('each outage is told once, and the planned end of a stream is none', async 
   }
 });
 
-test('a page that follows again from its end is not told of a failure that is not its own', async () => {
+test('a page that follows again from its end is not told of a failure that is not its own', async t => {
+  // Even the shortest backoff must let the failed token turn unwind before the next request.
+  const random = crypto.getRandomValues.bind(crypto);
+  t.mock.method(crypto, 'getRandomValues', (words: ArrayBufferView<ArrayBuffer>) =>
+    words instanceof Uint32Array ? words.fill(0) : random(words));
   fake.user = null;
   const client = connect();
   let next: ReturnType<typeof record> | undefined;

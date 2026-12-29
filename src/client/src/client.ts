@@ -8,7 +8,7 @@ import { Queue, queueName } from './queue.ts';
 import { SavedJobs } from './saved.ts';
 import { TabData } from './store.ts';
 import { sessionKey } from './tabs.ts';
-import { orAborted, times } from './time.ts';
+import { checkAbort, orAborted, times } from './time.ts';
 import { encodeInput, newKey, readRecord, readResult, type Request } from './transport.ts';
 import type {
   ClientOptions,
@@ -83,9 +83,9 @@ export interface Client<TContract = {}> extends EventTarget {
   readonly startJob: StartJob<TContract>;
 
   /**
-   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated. By default sends nothing when the
-   * name has no job. Returns undefined then, and after `onPending` when the start is still unresolved. With `wait` it asks again
-   * until the start is confirmed.
+   * Reopen a named job in the same site and session. A pending start is only looked up, never repeated. A client with a client ID confirms
+   * the user even for empty slots unless `revealJobNamesBeforeSignIn` is true. Returns undefined for an empty slot and after
+   * `onPending` when the start is still unresolved. With `wait` it asks again until the start is confirmed.
    */
   readonly resumeJob: ResumeJob<TContract>;
 
@@ -157,7 +157,8 @@ export class PortaqorClient extends BaseClient {
     };
     extra.wake = () => this.#wakeQueue();
     extra.subscribe = (...args) => {
-      (this.#notifications ??= new Notifications(connection.transport, connection.pace)).subscribe(...args);
+      this.#notifications ??= new Notifications(connection.transport, connection.pace);
+      this.#notifications.subscribe(...args);
     };
     extra.pause = () => this.#notifications?.pause();
     extra.notify = () => this.#notifications?.notify();
@@ -167,23 +168,23 @@ export class PortaqorClient extends BaseClient {
       this.#notifications?.close();
       this.#notifications = undefined;
     };
-    extra.remember = (name, type, request, signal, send) => this.#remember(name, type, request, signal, send);
+    extra.remember = this.#remember.bind(this);
     this.#saved = new SavedJobs(base, options);
     this.#storage = options.jobStorage;
     if (clientId !== undefined) {
       this.#data = new TabData(sessionKey('portaqor.tab', base, options), async () => {
-        if (this.#connection.ended()) throw this.#connection.ended();
-        await this.#connection.tokens!.get(times.tokenForCall);
-        if (this.#connection.ended()) throw this.#connection.ended();
+        if (connection.ended()) throw connection.ended();
+        await connection.tokens!.get(times.tokenForCall);
+        if (connection.ended()) throw connection.ended();
         return this.#saved.owner!;
       }, this.#storage);
     }
     if (this.#data && this.#queueStorage) {
       this.#queue = new Queue({
-        send: ({ name, input }, key, checkExpiry) => this.#connection.call(
+        send: ({ name, input }, key, checkExpiry) => connection.call(
           { path: `/operations/${checkName(name)}`, json: encodeInput(input), key, checkExpiry }, {}, readResult),
-        rest: (milliseconds, signal) => this.#connection.transport.rest(milliseconds, signal),
-        hidden: () => this.#connection.page.hidden > 0,
+        rest: (milliseconds, signal) => connection.transport.rest(milliseconds, signal),
+        hidden: () => connection.page.hidden > 0,
       }, this.#data.store(queueName, this.#queueStorage), options.onQueueResult);
       // The page can still add its listeners before anything is sent.
       queueMicrotask(() => this.#wakeQueue());
@@ -249,7 +250,7 @@ export class PortaqorClient extends BaseClient {
   /** Distinguish an empty slot from a start the server has yet to confirm. */
   async #reopen<TResult>(name: string, signal?: AbortSignal): Promise<Job<TResult> | 'pending' | undefined> {
     if (this.#connection.ended()) throw this.#connection.ended();
-    signal?.throwIfAborted();
+    checkAbort(signal);
     if (!this.#privateNames() && !this.#saved.names().includes(name)) return undefined;
     const token = this.#connection.tokens?.get(times.tokenForCall);
     await (signal && token ? orAborted(token, signal) : token);

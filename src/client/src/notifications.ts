@@ -1,7 +1,7 @@
 import { PortaqorError, report } from './errors.ts';
 import { hasPage } from './page.ts';
 import type { Pace } from './pace.ts';
-import { now, onAbort, orAborted, since, times } from './time.ts';
+import { checkAbort, createController, now, onAbort, orAborted, since, times } from './time.ts';
 import { encodeInput, readRecord, type Transport } from './transport.ts';
 import type { FollowHandlers, Message, Scope } from './types.ts';
 
@@ -22,7 +22,7 @@ type View = { types: readonly string[]; scopes: () => readonly Scope[]; handlers
 export class Notifications {
   readonly #transport: Transport;
   readonly #pace: Pace;
-  readonly #closed = new AbortController();
+  readonly #closed = createController();
   readonly #views = new Set<View>();
   readonly #leases = new Map<string, Settlement>();
   readonly #running = new Map<string, { lease: string; tasks: Tasks }>();
@@ -112,12 +112,12 @@ export class Notifications {
   }
 
   async #run(): Promise<void> {
-    const { signal } = this.#request = new AbortController();
+    const { signal } = this.#request = createController();
     try {
       let filters: string[] = [];
       do {
         await this.#pace.turn('notifications', signal);
-        signal.throwIfAborted();
+        checkAbort(signal);
         const active = this.#eligible();
         const started = now();
         // A page or scope can disappear while another batch is in flight.
@@ -152,12 +152,12 @@ export class Notifications {
                   changes.renew?.some(lease => this.#leases.get(lease)?.action !== 'renew')) {
                 if (batch.length) this.#next = 0;
                 this.#request?.abort();
-                signal.throwIfAborted();
+                checkAbort(signal);
               }
             }
           });
         const answer = await readRecord(response);
-        signal.throwIfAborted();
+        checkAbort(signal);
         const items = answer['notifications'] as Delivery[];
         const duration = Number(answer['leaseSeconds']) * 1000;
         if (!Array.isArray(items) || !(duration >= 1000)) throw new PortaqorError('failed');

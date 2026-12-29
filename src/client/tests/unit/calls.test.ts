@@ -624,3 +624,17 @@ test('a successful download can finish beyond the default deadline', async t => 
   const file = await connect({ clientId: undefined }).download('x');
   assert.equal(file.name, 'a.txt');
 });
+
+test('a long interior run of slashes is preserved when trimming the API prefix', async t => {
+  const prefix = fake.apiUrl + '/'.repeat(40_000) + 'app';
+  let sent = '';
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    sent = url;
+    return Response.json(1);
+  });
+  const start = performance.now();
+  const client = connect({ url: prefix + '///?ignored=1#fragment', clientId: undefined });
+  assert.ok(performance.now() - start < 300);
+  assert.equal(await client.run('read'), 1);
+  assert.equal(sent, prefix + '/v1/customers/operations/read');
+});

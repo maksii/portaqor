@@ -71,6 +71,16 @@ export function touch(moment: Moment): number {
   return elapsed;
 }
 
+/** A fresh controller for each lifetime. Keeping cancellation helpers here also shrinks both browser scripts. */
+export function createController(): AbortController {
+  return new AbortController();
+}
+
+/** An absent signal never cancels the caller. Keep the original reason, including a session error. */
+export function checkAbort(signal?: AbortSignal): void {
+  signal?.throwIfAborted();
+}
+
 export function onAbort(signal: AbortSignal, abort: () => void): void {
   if (signal.aborted) abort();
   else signal.addEventListener('abort', abort, { once: true });

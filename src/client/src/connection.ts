@@ -5,7 +5,7 @@ import { Live, type LiveHost, type LivePolicy } from './live.ts';
 import { Pace } from './pace.ts';
 import { hasPage, PageWatch } from './page.ts';
 import { Tabs } from './tabs.ts';
-import { seconds, times } from './time.ts';
+import { checkAbort, seconds, times } from './time.ts';
 import { TokenSource } from './token.ts';
 import { encodeInput, readRecord, readResult, Transport, type Read, type Request } from './transport.ts';
 import type { CallOptions, ClientOptions, FollowHandlers, Following, JobOptions, JobsOptions, JobState, Scope, Topics, WorkOptions } from './types.ts';
@@ -72,9 +72,6 @@ export class BaseClient extends EventTarget {
       }, tokenProvider);
     }
     this.#transport = new Transport(base, information, this.#tokens, options);
-    if (clientId !== undefined && hasPage()) this.#tabs = new Tabs(base, options, user => {
-      if (this.#tokens?.compare(user)) this.#lives.get('')?.wake(true);
-    });
     this.#page = new PageWatch({
       active: () => {
         if (this.#idle) {
@@ -92,15 +89,17 @@ export class BaseClient extends EventTarget {
         this.#extra?.wake?.();
       },
     }, options);
+    if (clientId !== undefined && hasPage()) this.#tabs = new Tabs(base, options, user => {
+      if (this.#tokens?.compare(user)) this.#lives.get('')?.wake(true);
+    });
     this.#extra = extend?.({
       base, transport: this.#transport, tokens: this.#tokens, page: this.#page, pace: this.#pace,
-      ended: () => this.#ended, call: (request, limits, read) => this.#call(request, limits, read),
+      ended: () => this.#ended, call: this.#call.bind(this),
     });
   }
 
   async run<TResult = unknown>(name: string, input?: unknown, options: WorkOptions = {}): Promise<TResult | undefined> {
-    const result = await this.#work(`/operations/${checkName(name)}`, input, options, readResult);
-    return result as TResult | undefined;
+    return await this.#work(`/operations/${checkName(name)}`, input, options, readResult) as TResult | undefined;
   }
 
   get uploading(): boolean {
@@ -114,7 +113,7 @@ export class BaseClient extends EventTarget {
   async startJob<TResult = unknown>(type: string, input?: unknown, options: JobOptions = {}): Promise<Job<TResult>> {
     const { remember, key, file, ...limits } = options;
     if (this.#ended) throw this.#ended;
-    limits.signal?.throwIfAborted();
+    checkAbort(limits.signal);
     this.#transport.validateKey(key);
     const request: Request = { path: `/jobs/${checkName(type)}`, json: encodeInput(input ?? {}), key, file };
     const send = () => this.#call(request, limits, async (response, key) => {
@@ -296,11 +295,9 @@ export class BaseClient extends EventTarget {
 
 function livePolicy(options: ClientOptions): LivePolicy {
   const { tabSyncUserId, liveTransport } = options;
-  const flags = [options.frameInput, options.presenceDetails, options.keepPresenceWhenHidden, options.jobKeepsActive, options.retry, tabSyncUserId];
+  const flags = [options.frameInput, options.presenceDetails, options.keepPresenceWhenHidden, options.jobKeepsActive, tabSyncUserId];
   if (flags.some(value => value !== undefined && typeof value !== 'boolean') ||
       (liveTransport !== undefined && !['auto', 'poll', 'stream'].includes(liveTransport))) throw invalid('Invalid client options.');
-  seconds(options.idleAfter, 0.001);
-  seconds(options.hiddenAfter, 0);
   return {
     liveTransport, presenceDetails: options.presenceDetails,
     pollInterval: seconds(options.pollInterval, 3, 10),
@@ -309,11 +306,8 @@ function livePolicy(options: ClientOptions): LivePolicy {
 }
 
 function validateIdentity({ clientId, sessionScope, tokenProvider }: ClientOptions): void {
-  if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
-    throw invalid('Invalid client ID.');
-  }
-  if (sessionScope !== undefined && (typeof sessionScope !== 'string' || !sessionScope.trim())) {
-    throw invalid('Invalid session scope.');
+  for (const value of [clientId, sessionScope]) {
+    if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw invalid('Invalid client ID or session scope.');
   }
   if (tokenProvider !== undefined && (!clientId || typeof tokenProvider !== 'function')) {
     throw invalid('Token provider without client ID.');
@@ -322,7 +316,9 @@ function validateIdentity({ clientId, sessionScope, tokenProvider }: ClientOptio
 
 function baseAddress({ url, site }: ClientOptions): string {
   const { origin, pathname } = new URL(url);
-  return `${origin}${pathname.replace(/\/+$/, '')}/v1/${checkName(site)}`;
+  let end = pathname.length;
+  while (pathname[end - 1] === '/') end--;
+  return `${origin}${pathname.slice(0, end)}/v1/${checkName(site)}`;
 }
 
 /** @internal Names become part of the address, so nothing else than a registered form may get there. */
@@ -340,7 +336,7 @@ function informationHeader(information: ClientOptions['information']): string | 
   }
   const header = JSON.stringify(information).replace(
     /[^\x20-\x7e]/g,
-    char => String.raw`\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    char => String.raw`\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`,
   );
   if (header.length > 2048) {
     throw invalid('Information exceeds 2 KB.');

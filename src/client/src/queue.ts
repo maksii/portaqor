@@ -1,5 +1,6 @@
 import { codeOf, invalid, PortaqorError, report } from './errors.ts';
 import { pause } from './pace.ts';
+import { createController } from './time.ts';
 import { isJobKey, newKey } from './transport.ts';
 import type { ClientOptions, QueuedWrite, TabStore } from './types.ts';
 
@@ -49,7 +50,7 @@ export class Queue {
   #running = false;
   /** Something has changed since the running delivery has looked. */
   #again = false;
-  #wait = new AbortController();
+  #wait = createController();
   /** The last write that waits for the user to be known. */
   #adding: Promise<void> | undefined;
 
@@ -94,7 +95,7 @@ export class Queue {
 
   async #deliver(): Promise<void> {
     for (let failures = 0; ; ) {
-      this.#wait = new AbortController();
+      this.#wait = createController();
       this.#again = false;
       let entry: Entry | undefined;
       try {
