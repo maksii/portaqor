@@ -52,7 +52,7 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
         await world.WaitForJobsAsync("succeeded", 1);
         var run = Assert.Single(_runs);
         Assert.Equal(new Originator(OriginatorKind.System, Name: "erp"), run.Originator);
-        Assert.Equal(("e-1", 1, answer.Reference, "A-1"), (run.EventId, run.Attempt, run.Reference, run.Number));
+        Assert.Equal(("e-1", 1, answer.Reference, "A-1"), (run.EventId, run.Attempt, run.Reference, run.Order.Number));
         // Only the sites of the caller, so a handler cannot tell pages of another site.
         Assert.Equal(("partners", "partners"), (run.Site, run.Sites));
     }
@@ -150,6 +150,9 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
         await using var world = await StartAsync();
         await SendAsync(world, "e-1");
         await world.WaitForJobsAsync("succeeded", 1);
+        var order = Assert.Single(_runs).Order;
+        Assert.Equal(PrivateTotal, order.Total.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(PrivateNote, order.Note);
         Assert.DoesNotContain("starts with", world.Product.Logs.ToString(), StringComparison.Ordinal);
 
         var work = world.Product.Services.GetRequiredService<WorkUnits>().Begin();
@@ -235,7 +238,7 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
             if (sites is not null) erp.OnSites(sites);
             erp.Event<Delivery>("order.changed").EventId(order => order.EventId).Logs(order => new { order.Number }).Handle(async (context, order, _) =>
             {
-                _runs.Enqueue(new Run(context.Originator, context.EventId, context.Attempt, context.Reference, order.Number, context.Site.Name, string.Join(' ', context.Sites.Select(site => site.Name)), context.JobId));
+                _runs.Enqueue(new Run(context.Originator, context.EventId, context.Attempt, context.Reference, order, context.Site.Name, string.Join(' ', context.Sites.Select(site => site.Name)), context.JobId));
                 await _handler(context);
             });
             p.Webhook<CaseClosed>("case.closed");
@@ -243,5 +246,5 @@ public sealed class EventJobTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     private sealed record Delivery(string Number, string EventId, decimal Total, string Note);
-    private sealed record Run(Originator Originator, string EventId, int Attempt, string Reference, string Number, string Site, string Sites, Guid JobId);
+    private sealed record Run(Originator Originator, string EventId, int Attempt, string Reference, Delivery Order, string Site, string Sites, Guid JobId);
 }

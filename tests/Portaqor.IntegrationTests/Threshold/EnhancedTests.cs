@@ -1011,6 +1011,7 @@ public class EnhancedTests : IAsyncLifetime
         var row = Assert.Single((await connection.QueryAsync(call, decision.Access!, rules, all, new PageRequest(), AccessWorld.Token)).Items);
         Assert.Equal(vault, row.Id);
         Assert.Null(row.Get<string>("smp_code"));
+        Assert.DoesNotContain(Code, row.ToString()!, StringComparison.Ordinal);
         Assert.DoesNotContain(Code, System.Text.Json.JsonSerializer.Serialize(row), StringComparison.Ordinal);
         var asked = all.Where("smp_code", Comparison.Equal, Code);
         Assert.Empty((await connection.QueryAsync(call, decision.Access!, rules, asked, new PageRequest(), AccessWorld.Token)).Items);
