@@ -1303,6 +1303,34 @@ public sealed class EngineDoubleTests
         Assert.Empty(engine.State<Note>("phone", "a"));
     }
 
+    [Fact]
+    public async Task Updates_in_the_double_need_and_keep_each_writers_visit()
+    {
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        var author = new CallDouble { Originator = new Originator(OriginatorKind.Contact, ada) };
+        var editor = new CallDouble { Originator = new Originator(OriginatorKind.Contact, ben) };
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).TrackPresence();
+            p.State<Note>("phone", "order", durable: false).EndsWithPresence();
+            p.Operation<Note, None>("update").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
+            {
+                await context.State.UpdateAsync<Note>("phone", "a", "one", _ => input, cancel);
+                return None.Value;
+            });
+        });
+        engine.SetViewers("order", "a", ada);
+        await engine.CallAsync<None>("update", new Note("first"), author, Cancel);
+        var absent = await Assert.ThrowsAsync<PortaqorException>(() => engine.CallAsync<None>("update", new Note("absent"), editor, Cancel));
+        Assert.Equal(ErrorCode.Conflict, absent.Code);
+        engine.SetViewers("order", "a", ada, ben);
+        await engine.CallAsync<None>("update", new Note("second"), editor, Cancel);
+        await engine.CallAsync<None>("update", new Note("third"), author, Cancel);
+        Assert.Single(engine.State<Note>("phone", "a"));
+        engine.SetViewers("order", "a", ada);
+        Assert.Empty(engine.State<Note>("phone", "a"));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

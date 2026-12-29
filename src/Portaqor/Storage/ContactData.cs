@@ -38,6 +38,7 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
 
     private const string StateMatch = $"""
         contact_id = $2 OR owner = 'contact:' || $2::uuid::text OR (audience->'contacts') ? $2::uuid::text OR {ContactKey}
+        OR viewers && ARRAY(SELECT viewer_id FROM portaqor.live_presence WHERE environment = $1 AND contact_id = $2)
         OR strpos(lower(entry_key), $2::uuid::text) > 0 OR strpos(lower(entry_key), replace($2::uuid::text, '-', '')) > 0
         """;
 
