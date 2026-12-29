@@ -26,6 +26,10 @@ public sealed record StateOptions
     /// <summary>Send change and expiry hints. A server-only registration never sends them.</summary>
     public bool AnnounceChanges { get; init; } = true;
 
+    /// <summary>Include the value type of this announced state in the generated TypeScript contract. Defaults to false.
+    /// This describes a type only. Changes still carry just the name, scope and key. Server-only states are never exported.</summary>
+    public bool ExportValueType { get; init; }
+
     /// <summary>Maximum UTF-8 bytes of one JSON value, from 1 to 65,536.</summary>
     public int MaxValueBytes { get; init; } = 65_536;
 

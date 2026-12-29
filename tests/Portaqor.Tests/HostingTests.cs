@@ -429,6 +429,70 @@ public sealed class HostingTests
     }
 
     [Fact]
+    public async Task The_contract_needs_only_browser_registrations_even_when_runtime_services_are_missing()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Portaqor:Disabled:0"] = "unused" });
+        builder.AddPortaqor(p =>
+        {
+            p.Service("erp", ServiceSignIn.FromSettings());
+            p.Caller("importer", CallerSignIn.ApiKey("X-Key")).Event<None>("changed").EventIdHeader("X-Id").Handle((_, _, _) => Task.CompletedTask);
+            p.Operation<None, None>("list").WithoutRecord("test").OnSites("orders").Allow(Rule.SignedIn()).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Operation<None, None>("unused").WithoutRecord("test").Allow(Rule.SignedIn()).Handle((_, _, _) => Task.FromResult(None.Value));
+            p.Files("notes", "account").Can(FileActions.List).Allow(Rule.Baseline()).Notes(Rule.Baseline());
+        });
+        await using var app = builder.Build();
+        app.MapPortaqor();
+        var model = app.Services.GetRequiredService<PortaqorModel>();
+        Assert.Throws<PortaqorStartupException>(model.Require);
+        var file = Path.GetTempFileName();
+        try
+        {
+            Assert.Equal(0, await app.RunPortaqorAsync(["contract", "--site", "orders", "--out", file]));
+            var text = await File.ReadAllTextAsync(file, Token);
+            Assert.Contains("'list':", text, StringComparison.Ordinal);
+            Assert.Contains("'notes.list':", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("'unused'", text, StringComparison.Ordinal);
+            Assert.Throws<PortaqorStartupException>(model.Require);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public async Task The_offline_contract_does_not_ignore_a_bad_switch_or_browser_registration()
+    {
+        foreach (var badSwitch in new[] { true, false })
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.Configuration.Sources.Clear();
+            if (badSwitch) builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Portaqor:Disabled:0"] = "lisst" });
+            builder.AddPortaqor(p =>
+            {
+                var operation = p.Operation<None, None>("list").WithoutRecord("test");
+                if (badSwitch) operation.Allow(Rule.SignedIn());
+                operation.Handle((_, _, _) => Task.FromResult(None.Value));
+            });
+            await using var app = builder.Build();
+            app.MapPortaqor();
+            var file = Path.GetTempFileName();
+            try
+            {
+                await File.WriteAllTextAsync(file, "previous contract", Token);
+                Assert.Equal(1, await app.RunPortaqorAsync(["contract", "--out", file]));
+                Assert.Equal("previous contract", await File.ReadAllTextAsync(file, Token));
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_host_can_set_the_timeout_of_its_own_check()
     {
         await using var app = Create([], _ => { }, register: p => p.StartCheck<SlowCheck>(TimeSpan.FromSeconds(1)));

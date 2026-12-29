@@ -16,7 +16,7 @@ export interface ContractShape {
   conversations?: object;
   /** Data of each message type. */
   messages?: object;
-  /** Content of each shared state. */
+  /** Announced state names. Generated entries have type `never` unless the host publishes a value type. */
   states?: object;
 }
 

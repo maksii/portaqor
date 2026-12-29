@@ -34,8 +34,12 @@ public sealed class ContractTests(PostgresFixture postgres)
             if (message.type === 'order.changed') document.title = message.data.at;
             if (message.type === 'job.ended') document.title = message.data.jobId;
           },
+          onState(change) {
+            const name: 'editing' = change.name;
+            document.title = name;
+          },
         });
-        export type Name = Contract['states']['editing']['name'];
+        export type StateName = keyof Contract['states'];
         const chat = client.mount({ scopes: [{ name: 'order', key: orderId }] }, {}).conversation('all');
         await chat.send({ text: 'ready' });
         export const pinned: boolean | undefined = chat.entries[0]?.data.pinned;
@@ -100,6 +104,8 @@ public sealed class ContractTests(PostgresFixture postgres)
     }
 
     [Theory]
+    [InlineData("export const wrong: StateName = 'hidden';", "is not assignable to type '\"editing\"'")]
+    [InlineData("export const leaked: Contract['states']['editing'] = { name: 'private' };", "is not assignable to type 'never'")]
     [InlineData("await chat.send({ message: 'ready' });", "'message' does not exist")]
     [InlineData("await client.run('order.raed', { orderId });", "'\"order.raed\"' is not assignable")]
     [InlineData("await client.run('order.read', {});", "Property 'orderId' is missing")]
@@ -150,6 +156,41 @@ public sealed class ContractTests(PostgresFixture postgres)
         var contract = await File.ReadAllTextAsync(folder.PathOf("contract.d.ts"), Token);
         await folder.WriteAsync("contract.d.ts", contract.Replace("dryRun: boolean;", "check: boolean;", StringComparison.Ordinal));
         Assert.Contains("'dryRun' does not exist", (await CompileAsync(folder)).Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_host_can_generate_a_browser_contract_without_settings_files()
+    {
+        using var folder = new Folder();
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var file = folder.PathOf("contract.d.ts");
+        await using var host = await ProductProcess.StartAsync(
+            Repository.PathOf("samples", "Sample.Host", "bin", output.Parent!.Name, output.Name, "Sample.Host.dll"),
+            new Dictionary<string, string?> { ["ASPNETCORE_ENVIRONMENT"] = "Production", ["ASPNETCORE_CONTENTROOT"] = Path.GetDirectoryName(file) },
+            ["contract", "--out", file], ready: null, name: "offline contract");
+        Assert.True(await host.WaitForExitAsync(TimeSpan.FromSeconds(60)) == 0, string.Join('\n', host.Output));
+        Assert.Contains("export interface Contract", await File.ReadAllTextAsync(file, Token), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Only_a_state_that_allows_the_value_type_can_describe_it_to_a_page()
+    {
+        using var folder = new Folder();
+        await folder.WriteAsync("page.ts", """
+            import type { Contract } from './contract';
+            export type Name = Contract['states']['editing']['name'];
+            export const name: Name = "Ada";
+            """);
+        var result = await CheckAsync(folder, p =>
+        {
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn());
+            p.State<Editing>("editing", "order", new StateOptions { ExportValueType = true });
+            p.ServerState<Progress>("secret", new StateOptions { ExportValueType = true });
+        });
+        Assert.Equal((0, ""), result);
+        var text = await File.ReadAllTextAsync(folder.PathOf("contract.d.ts"), Token);
+        Assert.DoesNotContain("secret", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Progress", text, StringComparison.Ordinal);
     }
 
     [Fact]

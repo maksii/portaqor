@@ -238,6 +238,41 @@ public sealed class DeliveryTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Preparing_a_large_delivery_avoids_a_second_copy_of_the_envelope()
+    {
+        await using var world = await StartAsync(runsJobs: false);
+        var call = Call(world);
+        var units = world.Product.Services.GetRequiredService<WorkUnits>();
+        var payload = new CaseClosed(Guid.NewGuid(), new string('x', 768 * 1024));
+        var oversized = new CaseClosed(Guid.NewGuid(), new string('x', 1024 * 1024));
+        // The serializer rents buffers. Use the smallest warmed measurement in case another test took one.
+        await MeasureAsync();
+        var (written, refused) = await MeasureAsync();
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var next = await MeasureAsync();
+            written = Math.Min(written, next.Item1);
+            refused = Math.Min(refused, next.Item2);
+        }
+        Assert.True(written < 3500 * 1024, $"{written} bytes to prepare a delivery");
+        Assert.True(refused < 1600 * 1024, $"{refused} bytes to reject an oversized delivery");
+        Assert.Equal(0, await world.ScalarAsync<long>("SELECT count(*) FROM portaqor.webhook_delivery"));
+
+        Task<(long, long)> MeasureAsync() => call.InUnitOfWorkAsync(units.Begin(), async () =>
+        {
+            // Measure only synchronous preparation, excluding the database and any work after an await.
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var prepared = call.Webhooks.SendAsync(payload, RiftWorld.Token);
+            var written = GC.GetAllocatedBytesForCurrentThread() - before;
+            await prepared;
+            before = GC.GetAllocatedBytesForCurrentThread();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => call.Webhooks.SendAsync(oversized, RiftWorld.Token));
+            var refused = GC.GetAllocatedBytesForCurrentThread() - before;
+            return (written, refused);
+        });
+    }
+
+    [Fact]
     public async Task Nothing_is_sent_when_the_work_around_it_is_not_stored()
     {
         await using var world = await StartAsync();

@@ -29,12 +29,7 @@ internal static partial class SettingsLoader
         var secrets = findings.Secrets;
         var reader = new SettingsReader(configuration, "Portaqor", findings);
         var environments = Environments(reader);
-        foreach (var entry in reader.Items("Disabled"))
-        {
-            if (entry.Value is null) problems.Add($"{entry.Path} must be a nonempty registration name.");
-            else entry.Finish();
-        }
-
+        var disabled = Disabled(reader, problems);
         var decisions = reader.Section("Decisions");
         var settings = new PortaqorSettings
         {
@@ -57,13 +52,24 @@ internal static partial class SettingsLoader
             MaxDecisionAge = decisions.Duration("MaxAge", TimeSpan.FromSeconds(60), TimeSpan.Zero, TimeSpan.FromHours(1)),
             MaxRecordAge = decisions.Duration("MaxRecordAge", TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.FromHours(1)),
             Paused = reader.Flag("Paused"),
-            Disabled = reader.Texts("Disabled"),
+            Disabled = disabled,
             HideDevelopmentHints = reader.Flag("HideDevelopmentHints"),
             Secrets = secrets,
         };
         decisions.Finish();
         reader.Finish();
         return settings with { Warnings = [.. findings.Warnings.Order(StringComparer.Ordinal)] };
+    }
+
+    internal static IReadOnlyList<string> Disabled(SettingsReader reader, List<string> problems)
+    {
+        foreach (var entry in reader.Items("Disabled"))
+        {
+            if (entry.Value is null) problems.Add($"{entry.Path} must be a nonempty registration name.");
+            else entry.Finish();
+        }
+
+        return reader.Texts("Disabled");
     }
 
     private static List<EnvironmentSettings> Environments(SettingsReader reader)

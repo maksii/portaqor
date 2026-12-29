@@ -290,7 +290,7 @@ interface Contract {
   scopes: 'order' | 'region';
   conversations: { order: { input: { text: string; pinned?: boolean }; data: { text: string; pinned: boolean } } };
   messages: { 'order.changed': { orderId: string } };
-  states: { editing: { name: string } };
+  states: { editing: never };
 }
 
 const client = createClient<Contract>({ url: 'https://api.example.com', site: 'customers', clientId: 'portaqor' });
@@ -301,6 +301,7 @@ await job.sendInput('approval', { approved: true });
 const same = await client.resumeJob<'order.export'>('export');
 ```
 
+- `onState` checks the name against `keyof Contract['states']`. The host emits `never` by default because changes carry no stored value.
 - `run`, `queue`, `download`, `startJob`, `sendInput`, `follow` and `mount` check their names and data. `download` accepts only operations whose result is
   a `Blob`.
 - For [conversations](../../docs/guides/presence.md#talk-on-a-record), mount a single named scope.

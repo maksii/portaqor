@@ -27,6 +27,31 @@ public sealed class DataverseMessageTests
     }
 
     [Fact]
+    public void A_large_change_keeps_just_the_column_names_in_order()
+    {
+        var body = Body(root =>
+        {
+            var attributes = Attributes(root);
+            attributes.Clear();
+            for (var index = 0; index < 2048; index++)
+                attributes.Add(new JsonObject { ["key"] = $"smp_column{index}", ["value"] = 1 });
+        });
+        Read(body);
+        var least = long.MaxValue;
+        for (var pass = 0; pass < 3; pass++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var columns = Read(body).Change!.Columns;
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+            Assert.Equal(2048, columns.Count);
+            Assert.Equal("smp_column0", columns[0]);
+            Assert.Equal("smp_column2047", columns[^1]);
+        }
+
+        Assert.True(least < 170 * 1024, $"{least} bytes for the column names");
+    }
+
+    [Fact]
     public void Each_part_of_the_key_makes_another_event()
     {
         var ids = new[]

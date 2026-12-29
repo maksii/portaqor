@@ -14,9 +14,11 @@ namespace Portaqor.Definitions;
 /// </summary>
 internal sealed partial class RegistrationsBuilder
 {
+    private const string NoteError = "LimitAuditNotes expects 0 to 20 notes and 8 to 500 characters per note.";
     private static readonly TimeSpan OneHour = TimeSpan.FromHours(1);
 
     private readonly PortaqorBuilder _registered;
+    private readonly bool _contractOnly;
     private readonly PortaqorSettings _settings;
     private readonly SiteRegistry _sites;
     private readonly List<string> _problems;
@@ -28,8 +30,9 @@ internal sealed partial class RegistrationsBuilder
     private readonly List<string> _disabledLabels = [];
 
     private RegistrationsBuilder(
-        PortaqorBuilder registered, PortaqorSettings settings, SiteRegistry sites, IServiceProvider services, List<string> problems)
+        PortaqorBuilder registered, PortaqorSettings settings, SiteRegistry sites, IServiceProvider services, List<string> problems, bool contractOnly = false)
     {
+        _contractOnly = contractOnly;
         _registered = registered;
         _settings = settings;
         _sites = sites;
@@ -46,8 +49,7 @@ internal sealed partial class RegistrationsBuilder
 
     private Registrations Build()
     {
-        const string noteError = "LimitAuditNotes expects 0 to 20 notes and 8 to 500 characters per note.";
-        if (_registered.Notes is { Valid: false }) _problems.Add(noteError);
+        if (_registered.Notes is { Valid: false }) _problems.Add(NoteError);
         if (_registered.ResultLifetime is { } maximum && (maximum < TimeSpan.FromSeconds(1) || maximum > _settings.Retention.RequestKeys))
             _problems.Add("LimitResultRetention expects at least one second and no more than Retention:RequestKeys.");
 
@@ -63,46 +65,7 @@ internal sealed partial class RegistrationsBuilder
                 _problems.Add($"{label}: use an interval from 100 milliseconds to 3,650 days.");
         }
 
-        var scopes = Collect(_registered.Scopes, Scope, scope => scope.Name, "scope");
-        var operations = new Dictionary<string, OperationDefinition>(StringComparer.Ordinal);
-        var jobs = new Dictionary<string, JobDefinition>(StringComparer.Ordinal);
-        var files = new Dictionary<string, FilesDefinition>(StringComparer.Ordinal);
-        foreach (var draft in _registered.Calls)
-        {
-            var before = _problems.Count;
-            Name(draft.Label, draft.Name);
-            Report(draft.Label, draft.Problems);
-            if (draft.NoteLimits is { Valid: false }) _problems.Add($"{draft.Label}: {noteError}");
-            if (draft.ResultLifetime is { } lifetime && (lifetime < TimeSpan.FromSeconds(1) || lifetime > _settings.Retention.RequestKeys))
-                _problems.Add($"{draft.Label}: KeepResultFor expects at least one second and no more than Retention:RequestKeys.");
-
-            switch (draft.Kind)
-            {
-                case DraftKind.Operation when Operation(draft) is { } operation && _problems.Count == before:
-                    Add(operations, operation.Name, operation, operation.Label);
-                    break;
-                case DraftKind.Job when Job(draft, scopes) is { } job && _problems.Count == before:
-                    Add(jobs, job.Name, job, job.Label);
-                    break;
-                case DraftKind.Files when Files(draft, operations, scopes) is { } notes && _problems.Count == before:
-                    Add(files, notes.Name, notes, draft.Label);
-                    break;
-            }
-        }
-
-        foreach (var shown in jobs.Values.Where(job => !JobDisabled(job.Name)).SelectMany(job => job.ShownOn).GroupBy(shown => shown.Shown!.Scope)) shown.Key.ShownJobs = [.. shown];
-
-        // Repeated names are also found among registrations that have other problems.
-        foreach (var twice in _registered.Calls.GroupBy(draft => (draft.Kind, draft.Name)).Where(group => group.Count() > 1))
-            _problems.Add($"{twice.First().Label} is registered {twice.Count()} times.");
-        Disabled(operations, files);
-        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null && !JobDisabled(job.Name)))
-        {
-            if (!_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
-        }
-
-        var messages = Collect(_registered.Messages, message => Message(message, scopes), message => message.Name, "message");
-        var states = Collect(_registered.States, state => State(state, scopes), state => state.Name, "state");
+        var (operations, jobs, files, scopes, messages, states) = Browser();
         var services = Collect(_registered.OutsideServices, service => Service(service.Name, service.SignIn, service.Limits), service => service.Name, "service");
         Unregistered("Services", _settings.Services.Keys, _registered.OutsideServices.Select(service => service.Name));
         foreach (var name in _registered.Questions.Select(question => question.Service).Except(_registered.OutsideServices.Select(service => service.Name)))
@@ -144,6 +107,52 @@ internal sealed partial class RegistrationsBuilder
             HandlerNotes = _registered.Notes ?? AuditLimits.Default,
             GetDataverseToken = _registered.TokenSources.FirstOrDefault() ?? ((_, _) => throw new InvalidOperationException("DataverseToken was not called.")),
         };
+    }
+
+    private (Dictionary<string, OperationDefinition> Operations, Dictionary<string, JobDefinition> Jobs, Dictionary<string, FilesDefinition> Files,
+        Dictionary<string, ScopeDefinition> Scopes, Dictionary<string, MessageDefinition> Messages, Dictionary<string, StateDefinition> States) Browser()
+    {
+        var scopes = Collect(_registered.Scopes, Scope, scope => scope.Name, "scope");
+        var operations = new Dictionary<string, OperationDefinition>(StringComparer.Ordinal);
+        var jobs = new Dictionary<string, JobDefinition>(StringComparer.Ordinal);
+        var files = new Dictionary<string, FilesDefinition>(StringComparer.Ordinal);
+        foreach (var draft in _registered.Calls)
+        {
+            var before = _problems.Count;
+            Name(draft.Label, draft.Name);
+            Report(draft.Label, draft.Problems);
+            if (draft.NoteLimits is { Valid: false }) _problems.Add($"{draft.Label}: {NoteError}");
+            if (draft.ResultLifetime is { } lifetime && (lifetime < TimeSpan.FromSeconds(1) || (!_contractOnly && lifetime > _settings.Retention.RequestKeys)))
+                _problems.Add($"{draft.Label}: KeepResultFor expects at least one second and no more than Retention:RequestKeys.");
+
+            switch (draft.Kind)
+            {
+                case DraftKind.Operation when Operation(draft) is { } operation && _problems.Count == before:
+                    Add(operations, operation.Name, operation, operation.Label);
+                    break;
+                case DraftKind.Job when Job(draft, scopes) is { } job && _problems.Count == before:
+                    Add(jobs, job.Name, job, job.Label);
+                    break;
+                case DraftKind.Files when Files(draft, operations, scopes) is { } notes && _problems.Count == before:
+                    Add(files, notes.Name, notes, draft.Label);
+                    break;
+            }
+        }
+
+        foreach (var shown in jobs.Values.Where(job => !JobDisabled(job.Name)).SelectMany(job => job.ShownOn).GroupBy(shown => shown.Shown!.Scope)) shown.Key.ShownJobs = [.. shown];
+
+        // Repeated names are also found among registrations that have other problems.
+        foreach (var twice in _registered.Calls.GroupBy(draft => (draft.Kind, draft.Name)).Where(group => group.Count() > 1))
+            _problems.Add($"{twice.First().Label} is registered {twice.Count()} times.");
+        Disabled(operations, files);
+        if (operations.Values.Any(operation => operation.Public is not null) || jobs.Values.Any(job => job.Public is not null && !JobDisabled(job.Name)))
+        {
+            if (!_contractOnly && !_settings.Proxy.IsStated) _problems.Add("Portaqor:Proxy is required, because there are public operations or jobs: name the proxies in KnownNetworks or KnownProxies, or set None to true.");
+        }
+
+        var messages = Collect(_registered.Messages, message => Message(message, scopes), message => message.Name, "message");
+        var states = Collect(_registered.States, state => State(state, scopes), state => state.Name, "state");
+        return (operations, jobs, files, scopes, messages, states);
     }
 
     private bool JobDisabled(string name) => _disabled.Count > 0 && (_disabled.Contains(name) || _disabled.Contains($"job {name}"));
@@ -227,7 +236,7 @@ internal sealed partial class RegistrationsBuilder
         if (draft.ResultType == typeof(OutgoingFile)) _problems.Add($"{label}: a job cannot return a file. Write it to a note, or offer an operation that returns it.");
         if (draft.ExpectsVersion is not null) _problems.Add($"{label}: ExpectsVersion is only for operations, because a job runs later.");
         if (draft.PublicLimits is not null && !draft.StartableByPages) _problems.Add($"{label}: Public needs StartableByPages.");
-        if (parts.File is { } file && file.MaxBytes > _settings.Files.MaxMb * 1024L * 1024L) _problems.Add($"{label}: AcceptsFile allows more than Portaqor:Files:MaxMb ({_settings.Files.MaxMb} MB).");
+        if (!_contractOnly && parts.File is { } file && file.MaxBytes > _settings.Files.MaxMb * 1024L * 1024L) _problems.Add($"{label}: AcceptsFile allows more than Portaqor:Files:MaxMb ({_settings.Files.MaxMb} MB).");
         if (draft.Resubmittable && (parts.File is not null || draft.PublicLimits is not null))
             _problems.Add($"{label}: Resubmittable cannot be used with AcceptsFile or Public.");
         if (draft.Version < 1) _problems.Add($"{label}: the version must be 1 or more.");
@@ -699,10 +708,13 @@ internal sealed partial class RegistrationsBuilder
         }
 
         if (!ownerAllowed && rule.Contains<OwnerRule>()) _problems.Add($"{label}: Owner is only for watching, cancelling and answering a job.");
-        foreach (var path in rule.SelfAndParts().OfType<PathRule>())
+        if (!_contractOnly)
         {
-            if (!_settings.AccessPaths.TryGetValue(path.Name, out var settings)) _problems.Add($"{label}: the access path '{path.Name}' is not in Portaqor:AccessPaths.");
-            else if (target is not TargetKind.None && settings.Target != table) _problems.Add($"{label}: the access path '{path.Name}' leads to '{settings.Target}', not to '{table}'.");
+            foreach (var path in rule.SelfAndParts().OfType<PathRule>())
+            {
+                if (!_settings.AccessPaths.TryGetValue(path.Name, out var settings)) _problems.Add($"{label}: the access path '{path.Name}' is not in Portaqor:AccessPaths.");
+                else if (target is not TargetKind.None && settings.Target != table) _problems.Add($"{label}: the access path '{path.Name}' leads to '{settings.Target}', not to '{table}'.");
+            }
         }
 
         if (target is TargetKind.None && (rule.Contains<BaselineRule>() || rule.Contains<PathRule>()))
@@ -802,7 +814,7 @@ internal sealed partial class RegistrationsBuilder
         if (!draft.Replay && delivery == LiveDelivery.OneActiveTab) _problems.Add($"{label}: WithoutReplay cannot be combined with a queued notification.");
         if (!Enum.IsDefined(delivery)) _problems.Add($"{label}: delivery must be AllTabs or OneActiveTab.");
         var maximum = delivery == LiveDelivery.OneActiveTab ? _settings.Retention.Notifications : _settings.Retention.StreamEvents;
-        if (lifetime < TimeSpan.FromSeconds(1) || lifetime > maximum) _problems.Add($"{label}: KeptFor must be between one second and {maximum}.");
+        if (lifetime < TimeSpan.FromSeconds(1) || (!_contractOnly && lifetime > maximum)) _problems.Add($"{label}: KeptFor must be between one second and {maximum}.");
         foreach (var scope in scopes.Where(scope => !known.ContainsKey(scope))) _problems.Add($"{label}: the scope '{scope}' is not registered, or has a problem of its own.");
         return Output(label, type) is { } content ? new MessageDefinition(name, content, Set(scopes), isBroadcast, delivery, lifetime, draft.Replay, draft.IncludeVisitors, draft.NamedRecipientsOnly) : null;
     }

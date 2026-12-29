@@ -2301,9 +2301,17 @@ before starting a new version. An incompatible database prevents startup.
 ### Types for TypeScript
 
 `contract --out contract.d.ts` writes one exported interface `Contract` with the operations, jobs, scopes, conversations, messages and shared states
-of the host, and the types that they use. It needs the settings of the host, but asks neither PostgreSQL nor Dataverse. The same registrations
-always give the same file, so keep it with the page and let a build [compare it](guides/browser-integration.md#check-a-page-against-its-host).
+of the host, and the types that pages use. It runs offline without a database connection string, Dataverse address,
+portal keys, service addresses or sign-in credentials. It validates browser registrations and `Disabled`. Run `check`
+separately before deployment for runtime settings and dependencies. Your own startup code still runs, so supply settings
+that your modules use to decide what to register. The same registrations always give the same file. Keep it with the
+page and let a build [compare it](guides/browser-integration.md#check-a-page-against-its-host).
 
+- `states` lists announced state names with value type `never` by default, for example `{ 'editing': never }`.
+  Use `keyof Contract['states']` for the names. The client checks `onState` against them. A change contains only a scope, key and name.
+  To describe a value type that you intend to publish, set `ExportValueType = true` in the `StateOptions` of that registration.
+  This includes the types of its fields in the file. It leaves the event unchanged. A type used in an operation result or message
+  still appears there. The file omits `ServerState` registrations and states with `AnnounceChanges = false` entirely.
 - The types are those of the JSON. An input has `?` where a page may leave a field out, and `null` where the type allows it. Enums are their
   names, and IDs, dates and times are `string`. A type that pages send and receive in different forms has two names, such as `Line` and `LineInput`.
 - `conversations` lists each scope that offers [temporary conversations](guides/presence.md#talk-on-a-record).
@@ -2316,7 +2324,9 @@ always give the same file, so keep it with the page and let a build [compare it]
 - What [`Disabled`](guides/operations.md#switch-an-operation-or-job-off) switches off is left out. By default registrations of all sites are in one file.
   With `contract --out contract.d.ts --site customers`, the file contains only operations, jobs and scopes available on that site,
   their types and related messages, conversations and shared states. A shared job that this site can only watch has input `never`.
-  Messages without a scope remain available. This choice controls generation only. Every call still needs authorization.
+  Messages without a scope remain available. If there are no configured sites, the command knows the site names from
+  `OnSites` and `SharedWith`. Set `Portaqor:Site:Name` to select a site in a host with no such declarations.
+  This choice controls generation only. Every call still needs authorization.
 
 ### Health endpoints
 
