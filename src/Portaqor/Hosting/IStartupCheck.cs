@@ -15,6 +15,9 @@ internal interface IStartupCheck
     /// </summary>
     int Order { get; }
 
+    /// <summary>For messages and notices.</summary>
+    string Name => GetType().Name;
+
     /// <summary>
     /// Reports what it finds. After <see cref="StartupReport.Waiting"/> it is called again every few seconds until it no longer reports it.
     /// <see cref="ErrorCode.Unavailable"/> and no answer within 30 seconds count as waiting, every other exception as an error.

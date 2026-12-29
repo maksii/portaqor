@@ -416,6 +416,22 @@ public sealed class ServiceSignIn
 
     /// <summary>The service needs no sign-in.</summary>
     public static ServiceSignIn None() => new(ServiceSignInKind.None);
+
+    /// <summary>
+    /// The setting <c>Portaqor:Services:{name}:SignIn</c> says how: <c>ManagedIdentity</c>, <c>ClientCredentials</c>, <c>ApiKey</c> or <c>None</c>. So one
+    /// build can use a managed identity in the cloud and a secret or a key elsewhere. The start checks the other settings of the chosen type.
+    /// </summary>
+    /// <param name="keyHeader">The header for <c>ApiKey</c>. The setting <c>KeyHeader</c> wins over it.</param>
+    public static ServiceSignIn FromSettings(string? keyHeader = null) => new(ServiceSignInKind.Settings, keyHeader);
+
+    /// <summary>What the settings chose, in place of <see cref="FromSettings"/>.</summary>
+    internal ServiceSignIn Choose(ConfiguredSignIn chosen, string? header) => chosen switch
+    {
+        ConfiguredSignIn.ApiKey => new(ServiceSignInKind.ApiKey, header ?? Header),
+        ConfiguredSignIn.ClientCredentials => ClientCredentials(),
+        ConfiguredSignIn.ManagedIdentity => ManagedIdentity(),
+        _ => None(),
+    };
 }
 
 internal enum CallerSignInKind
@@ -433,4 +449,29 @@ internal enum ServiceSignInKind
     ManagedIdentity,
     Handler,
     None,
+
+    /// <summary>Only in a registration. The definition has the one that the settings chose.</summary>
+    Settings,
+}
+
+/// <summary>The values of the setting <c>SignIn</c>.</summary>
+internal enum ConfiguredSignIn
+{
+    ManagedIdentity,
+    ClientCredentials,
+    ApiKey,
+    None,
+}
+
+/// <summary>Limits of one outside service. What is null has the usual default. A setting of the same name wins over the value here.</summary>
+public sealed record ServiceLimits
+{
+    /// <summary>For each attempt, from one second to ten minutes. Default 30 seconds.</summary>
+    public TimeSpan? Timeout { get; init; }
+
+    /// <summary>Simultaneous calls of one instance, from 1 to 1000. Default 16.</summary>
+    public int? MaxParallel { get; init; }
+
+    /// <summary>Largest answer, from 1 to 1024 MB. Default 10.</summary>
+    public int? MaxResponseMb { get; init; }
 }

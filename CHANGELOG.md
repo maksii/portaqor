@@ -62,6 +62,13 @@
   unreachable Dataverse no longer makes the container unhealthy.
 - Keep `OneAtATime`, `TryWaitForAsync` and presence changes correct [during a rolling upgrade](docs/guides/upgrade.md#check-compatibility),
   while older hosts still store jobs and hold pages.
+- Handle the refusal of an outside service with one call, [`answer.EnsureAccepted("Ship order")`](docs/contracts.md#refusals-of-a-service).
+  A refusal ends a job at once, an outage lets it wait, and nothing of the answer or the address is stored.
+- Choose the sign-in of a service [by setting](docs/contracts.md#services) with `ServiceSignIn.FromSettings()`, and give its limits in code
+  with `ServiceLimits`. Settings still win.
+- Check your own settings and dependencies at the start and in `check` with [`p.StartCheck<T>()`](docs/contracts.md#check-your-own-settings).
+- See each outgoing call in the log with its service, method, status and time, without its address.
+- Read when a job was started with `context.CreatedAt`, and get the scope for a `TokenCredential` from `request.Scope`.
 
 ### Fixed
 

@@ -121,6 +121,7 @@ sealed class Portaqor.DataverseToken : IEquatable<DataverseToken>
 sealed class Portaqor.DataverseTokenRequest : IEquatable<DataverseTokenRequest>
     DataversePurpose Purpose { get; init; }
     String Environment { get; init; }
+    String Scope { get; }
     Uri Url { get; init; }
     new(String Environment, Uri Url, DataversePurpose Purpose)
 class Portaqor.EndedJobContext : WorkContext
@@ -267,6 +268,8 @@ interface Portaqor.ISharedState
     abstract Task<Boolean> TrySetAsync<TValue>(String name, ScopeKey key, String entry, TValue value, CancellationToken cancellationToken)
     abstract Task<IReadOnlyDictionary<String, TValue>> GetAsync<TValue>(String name, ScopeKey key, CancellationToken cancellationToken)
     virtual Task ClearAsync(String name, ScopeKey key, CancellationToken cancellationToken)
+interface Portaqor.IStartCheck
+    abstract Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken)
 interface Portaqor.ITemporaryFileStore
     abstract Task DeleteAsync(Guid id, CancellationToken cancellationToken)
     abstract Task SaveAsync(Guid id, Stream content, CancellationToken cancellationToken)
@@ -431,7 +434,9 @@ sealed class Portaqor.PortaqorBuilder
     PortaqorBuilder Message<TMessage>(String name, LiveDelivery delivery, String[] scopes)
     PortaqorBuilder Message<TMessage>(String name, String[] scopes)
     PortaqorBuilder Service(String name, ServiceSignIn signIn)
+    PortaqorBuilder Service(String name, ServiceSignIn signIn, ServiceLimits limits)
     PortaqorBuilder StampOriginator(String table, String? onCreate = null, String? onUpdate = null)
+    PortaqorBuilder StartCheck<TCheck>()
     PortaqorBuilder State<TValue>(String name, String scope, TimeSpan expiresAfter)
     PortaqorBuilder Webhook<TPayload>(String type)
     ScheduleBuilder Schedule(String name, String cron, String timeZone)
@@ -552,14 +557,22 @@ sealed class Portaqor.ScopeBuilder
 struct Portaqor.ScopeKey : IEquatable<ScopeKey>
     String Value { get; }
     new(String value)
+static class Portaqor.ServiceAnswer
+    static HttpResponseMessage EnsureAccepted(HttpResponseMessage response, String action)
 sealed class Portaqor.ServiceBuilder
     ServiceBuilder Asks(String[] paths)
     ServiceBuilder Changes(String[] paths)
+sealed class Portaqor.ServiceLimits : IEquatable<ServiceLimits>
+    Int32? MaxParallel { get; init; }
+    Int32? MaxResponseMb { get; init; }
+    TimeSpan? Timeout { get; init; }
+    new()
 static class Portaqor.ServiceRequests
     static HttpRequestMessage HasEffect(HttpRequestMessage request)
 sealed class Portaqor.ServiceSignIn
     static ServiceSignIn ApiKey(String header)
     static ServiceSignIn ClientCredentials()
+    static ServiceSignIn FromSettings(String? keyHeader = null)
     static ServiceSignIn Handler<THandler>()
     static ServiceSignIn ManagedIdentity()
     static ServiceSignIn None()
@@ -573,11 +586,20 @@ sealed class Portaqor.SiteInfo : IEquatable<SiteInfo>
     String Environment { get; init; }
     String Name { get; init; }
     new(String Name, String Environment, Guid WebsiteId)
+sealed class Portaqor.StartCheckReport
+    IReadOnlyList<String> Errors { get; }
+    IReadOnlyList<String> WaitingFor { get; }
+    IReadOnlyList<String> Warnings { get; }
+    Void Error(String message)
+    Void Waiting(String message)
+    Void Warning(String message)
+    new()
 sealed class Portaqor.StepContext : IEquatable<StepContext>
     String IdempotencyKey { get; init; }
     new(String IdempotencyKey)
 class Portaqor.WorkContext : PortaqorContext
     new()
+    virtual DateTimeOffset CreatedAt { get; }
     virtual Guid JobId { get; }
     virtual Guid StepId(String name)
     virtual Int32 Attempt { get; }

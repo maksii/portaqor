@@ -592,6 +592,61 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Limits_of_a_service_in_code_replace_the_defaults_and_settings_replace_both()
+    {
+        const string Path = "Portaqor:Services:erp:";
+        static void Register(PortaqorBuilder p) => p.Service("erp", ServiceSignIn.None(), new ServiceLimits { Timeout = TimeSpan.FromMinutes(2), MaxResponseMb = 50 });
+
+        var code = TestModel.Valid(Register, null, (Path + "Url", "https://erp.example.com")).Services["erp"].Settings;
+        Assert.Equal((TimeSpan.FromMinutes(2), 16, 50), (code.Timeout, code.MaxParallel, code.MaxResponseMb));
+        // Also a setting that says the default.
+        var settings = TestModel.Valid(Register, null, (Path + "Url", "https://erp.example.com"), (Path + "MaxResponseMb", "10"), (Path + "MaxParallel", "3")).Services["erp"].Settings;
+        Assert.Equal((TimeSpan.FromMinutes(2), 3, 10), (settings.Timeout, settings.MaxParallel, settings.MaxResponseMb));
+
+        Assert.Equal(
+            ["service erp: the limit MaxParallel must be from 1 to 1000.", "service erp: the limit MaxResponseMb must be from 1 to 1024.", "service erp: the limit Timeout must be from 00:00:01 to 00:10:00."],
+            TestModel.Create(p => p.Service("erp", ServiceSignIn.None(), new ServiceLimits { Timeout = TimeSpan.FromHours(1), MaxParallel = 0, MaxResponseMb = 2000 }), null, (Path + "Url", "https://erp.example.com"), (Path + "MaxResponseMb", "10"))
+                .Problems.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(null, "Portaqor:Services:erp:SignIn is required for the sign-in of the service erp.")]
+    [InlineData("", "Portaqor:Services:erp:SignIn is required for the sign-in of the service erp.")]
+    [InlineData("Kerberos", "Portaqor:Services:erp:SignIn must be one of: ManagedIdentity, ClientCredentials, ApiKey, None.")]
+    [InlineData("0", "Portaqor:Services:erp:SignIn must be one of: ManagedIdentity, ClientCredentials, ApiKey, None.")]
+    [InlineData("ApiKey", "Portaqor:Services:erp:KeyHeader is required for the sign-in of the service erp.")]
+    [InlineData("ApiKey+", "Portaqor:Services:erp:Key is required for the sign-in of the service erp.")]
+    [InlineData("ManagedIdentity", "Portaqor:Services:erp:Scope is required for the sign-in of the service erp.")]
+    [InlineData("None+", "Portaqor:Services:erp:KeyHeader is only for SignIn ApiKey.")]
+    public void A_sign_in_by_setting_needs_what_its_type_needs(string? signIn, string problem)
+    {
+        // With "+": the settings name the header.
+        var problems = TestModel.Create(p => p.Service("erp", ServiceSignIn.FromSettings()), null,
+            ("Portaqor:Services:erp:Url", "https://erp.example.com"), ("Portaqor:Services:erp:SignIn", signIn?.TrimEnd('+')), ("Portaqor:Services:erp:KeyHeader", signIn?.EndsWith('+') is true ? "X-Key" : null)).Problems;
+
+        Assert.Equal(problem, Assert.Single(problems));
+    }
+
+    [Fact]
+    public void Client_credentials_by_setting_name_everything_that_is_missing()
+    {
+        var problems = TestModel.Create(p => p.Service("erp", ServiceSignIn.FromSettings()), null, ("Portaqor:Services:erp:Url", "https://erp.example.com"), ("Portaqor:Services:erp:SignIn", "clientcredentials")).Problems;
+
+        Assert.Equal(3, problems.Count);
+        foreach (var part in (string[])["TokenUrl is required", "ClientId is required", "exactly one of ClientSecret and Certificate"]) Assert.Contains(problems, text => text.Contains(part, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_sign_in_that_code_fixes_cannot_be_changed_by_a_setting() =>
+        Assert.StartsWith("Portaqor:Services:erp:SignIn has no effect, because the code of the host fixes the sign-in", TestModel.OneProblem(
+            p => p.Service("erp", ServiceSignIn.ApiKey("X-Key")), null,
+            ("Portaqor:Services:erp:Url", "https://erp.example.com"), ("Portaqor:Services:erp:Key", "key-1"), ("Portaqor:Services:erp:SignIn", "None")), StringComparison.Ordinal);
+
+    [Fact]
+    public void The_scope_of_a_token_belongs_to_its_environment() =>
+        Assert.Equal("https://main.crm.example.com/.default", new DataverseTokenRequest("main", new Uri("https://main.crm.example.com"), DataversePurpose.Jobs).Scope);
+
+    [Fact]
     public void The_questions_of_a_service_are_kept_from_the_root_of_its_server()
     {
         var registrations = TestModel.Valid(p =>

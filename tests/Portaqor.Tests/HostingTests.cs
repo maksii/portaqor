@@ -381,14 +381,69 @@ public sealed class HostingTests
         Assert.Contains("error: Dataverse does not answer.", output.ToString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_check_of_the_host_stops_the_start_and_shows_in_the_command()
+    {
+        await using var app = CreateWithOwnCheck(report =>
+        {
+            report.Error("Orders:Folder is required.");
+            report.Warning("Orders:Copies is 0.");
+        });
+        using var output = new StringWriter();
+
+        Assert.Equal(1, await CommandLine.RunAsync(app.Services.GetServices<IPortaqorCommand>(), "check", [], output, output, Token));
+        Assert.Contains("error: OwnCheck: Orders:Folder is required.", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("warning: OwnCheck: Orders:Copies is 0.", output.ToString(), StringComparison.Ordinal);
+        var error = await Assert.ThrowsAsync<PortaqorStartupException>(() => app.StartAsync(Token));
+        // Registered twice, it still runs once.
+        Assert.Equal("OwnCheck: Orders:Folder is required.", Assert.Single(error.Problems));
+    }
+
+    [Fact]
+    public async Task While_a_check_of_the_host_waits_the_service_is_not_ready()
+    {
+        var works = false;
+        await using var app = CreateWithOwnCheck(report =>
+        {
+            if (!Volatile.Read(ref works)) report.Waiting("The archive does not answer.");
+        });
+        await app.StartAsync(Token);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await GetAsync(app, "/health/ready"));
+        Assert.Equal(("startup/OwnCheck", "OwnCheck: The archive does not answer."), Assert.Single(app.Services.GetRequiredService<Notices>().Current));
+        Volatile.Write(ref works, true);
+        await WaitAsync(() => app.Services.GetRequiredService<StartupState>().IsReady);
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(app, "/health/ready"));
+    }
+
+    private static WebApplication CreateWithOwnCheck(Action<StartCheckReport> run) => Create([], services =>
+    {
+        services.AddScoped<ScopedPart>();
+        services.AddSingleton(run);
+    }, register: p => p.StartCheck<OwnCheck>().StartCheck<OwnCheck>());
+
+    /// <summary>Only a scope can make it.</summary>
+    private sealed class ScopedPart;
+
+    private sealed class OwnCheck(Action<StartCheckReport> run, ScopedPart part) : IStartCheck
+    {
+        public Task CheckAsync(StartCheckReport report, CancellationToken cancellationToken)
+        {
+            Assert.NotNull(part);
+            run(report);
+            return Task.CompletedTask;
+        }
+    }
+
     private static WebApplication Create(params IStartupCheck[] checks) => Create(checks, _ => { });
 
-    private static WebApplication Create(IStartupCheck[] checks, Action<IServiceCollection> add, Dictionary<string, string?>? settings = null)
+    private static WebApplication Create(IStartupCheck[] checks, Action<IServiceCollection> add, Dictionary<string, string?>? settings = null, Action<PortaqorBuilder>? register = null)
     {
         var builder = Builder(settings);
         builder.AddPortaqor(p => p.DataverseToken((_, _) => throw new InvalidOperationException()));
         foreach (var service in builder.Services.Where(service => IsOfModule(service)).ToList()) builder.Services.Remove(service);
         foreach (var check in checks) builder.Services.AddSingleton(check);
+        register?.Invoke(new PortaqorBuilder(builder.Services));
         add(builder.Services);
         var app = builder.Build();
         HealthEndpoints.Map(app);

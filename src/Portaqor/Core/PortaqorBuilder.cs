@@ -1,6 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Portaqor.Definitions;
+using Portaqor.Hosting;
 
 namespace Portaqor;
 
@@ -35,7 +37,7 @@ public sealed class PortaqorBuilder
 
     internal List<(string Name, Type Type, string Scope, TimeSpan ExpiresAfter)> States { get; } = [];
 
-    internal List<(string Name, ServiceSignIn SignIn)> OutsideServices { get; } = [];
+    internal List<(string Name, ServiceSignIn SignIn, ServiceLimits? Limits)> OutsideServices { get; } = [];
 
     internal List<(string Service, string?[] Paths)> Questions { get; } = [];
 
@@ -68,6 +70,16 @@ public sealed class PortaqorBuilder
     /// Required, once. Supplies tokens for Dataverse, for example from a managed identity or a certificate. Portaqor caches
     /// each token until shortly before it expires.
     /// </summary>
+    /// <example>
+    /// With any <c>TokenCredential</c> of Azure:
+    /// <code>
+    /// p.DataverseToken(async (request, cancel) =>
+    /// {
+    ///     var token = await credential.GetTokenAsync(new TokenRequestContext([request.Scope]), cancel);
+    ///     return new(token.Token, token.ExpiresOn);
+    /// });
+    /// </code>
+    /// </example>
     public PortaqorBuilder DataverseToken(
         Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>> getToken)
     {
@@ -245,16 +257,43 @@ public sealed class PortaqorBuilder
     /// Registers an outside service for <see cref="PortaqorContext.Service"/>. Address, secrets, limits and permission to use
     /// private network addresses are read from <c>Portaqor:Services:{name}</c>.
     /// </summary>
-    public PortaqorBuilder Service(string name, ServiceSignIn signIn)
+    public PortaqorBuilder Service(string name, ServiceSignIn signIn) => AddService(name, signIn, null);
+
+    /// <inheritdoc cref="Service(string,ServiceSignIn)"/>
+    /// <param name="name">Its name in the settings and in <see cref="PortaqorContext.Service"/>.</param>
+    /// <param name="signIn">How Portaqor signs in.</param>
+    /// <param name="limits">What fits this service better than the usual limits. A setting still wins over it.</param>
+    public PortaqorBuilder Service(string name, ServiceSignIn signIn, ServiceLimits limits)
     {
-        ArgumentNullException.ThrowIfNull(signIn);
-        signIn.Register?.Invoke(Services);
-        OutsideServices.Add((name, signIn));
-        return this;
+        ArgumentNullException.ThrowIfNull(limits);
+        return AddService(name, signIn, limits);
     }
 
     /// <summary>Says more about a service that this host registers with <see cref="Service(string,ServiceSignIn)"/>, before or after.</summary>
     public ServiceBuilder Service(string name) => new(this, name);
+
+    private PortaqorBuilder AddService(string name, ServiceSignIn signIn, ServiceLimits? limits)
+    {
+        ArgumentNullException.ThrowIfNull(signIn);
+        signIn.Register?.Invoke(Services);
+        OutsideServices.Add((name, signIn, limits));
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a check of the host to the start, for example of its own options. It runs with the checks of Portaqor, also in the command <c>check</c>. An
+    /// error stops the start, and while the check waits for something, <c>/health/ready</c> answers 503.
+    /// </summary>
+    /// <typeparam name="TCheck">Created by dependency injection for each run, in a scope of its own.</typeparam>
+    public PortaqorBuilder StartCheck<TCheck>() where TCheck : class, IStartCheck
+    {
+        // Two modules may need the same check.
+        if (Services.Any(service => service.ServiceType == typeof(HostCheck<TCheck>))) return this;
+        Services.TryAddTransient<TCheck>();
+        Services.AddSingleton<HostCheck<TCheck>>();
+        Services.AddSingleton<IStartupCheck>(static services => services.GetRequiredService<HostCheck<TCheck>>());
+        return this;
+    }
 
     /// <summary>
     /// Registers an outgoing webhook type. Receivers are read from <c>Portaqor:WebhookEndpoints</c>. Each type
@@ -288,9 +327,13 @@ public sealed class PortaqorBuilder
 
 /// <summary>What a Dataverse token is needed for.</summary>
 /// <param name="Environment">Name of the Dataverse environment.</param>
-/// <param name="Url">Address of the environment. The scope is <c>{Url}/.default</c>.</param>
+/// <param name="Url">Address of the environment.</param>
 /// <param name="Purpose">Which of the two application users is needed.</param>
-public sealed record DataverseTokenRequest(string Environment, Uri Url, DataversePurpose Purpose);
+public sealed record DataverseTokenRequest(string Environment, Uri Url, DataversePurpose Purpose)
+{
+    /// <summary>What to ask the sign-in service for: <c>{Url}/.default</c>.</summary>
+    public string Scope => new Uri(Url, ".default").AbsoluteUri;
+}
 
 /// <summary>The two application users of an environment.</summary>
 public enum DataversePurpose
