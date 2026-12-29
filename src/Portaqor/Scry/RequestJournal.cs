@@ -133,13 +133,18 @@ internal sealed partial class RequestJournal(
         return $"{new IPAddress(bytes)}/{length}";
     }
 
-    private void Log(CallState call, CallParts parts, int? status, string outcome, Exception? error)
+    private static LogLevel Level(CallState call, int? status, string outcome)
     {
         // A body that the sender did not deliver is no fault of the service, and anybody can cause it.
-        var level = call.IsBodyUnsent ? (call.IsPublic ? LogLevel.Information : LogLevel.Warning)
+        return call.IsBodyUnsent ? (call.IsPublic ? LogLevel.Information : LogLevel.Warning)
             : status is >= 500 || outcome is AuditOutcome.Failed ? LogLevel.Error
             : (status is >= 400 and not ClientClosed) || outcome is AuditOutcome.AttemptFailed or AuditOutcome.Denied ? LogLevel.Warning
             : LogLevel.Information;
+    }
+
+    private void Log(CallState call, CallParts parts, int? status, string outcome, Exception? error)
+    {
+        var level = Level(call, status, outcome);
         if (!logger.IsEnabled(level)) return;
         var (environment, site, originator, work, job, rule) = (call.Site.Environment.Name, call.Site.Name, OriginatorText.Of(call), Line(call.Name), call.Lease?.JobId, call.Authorization.Rule);
         var (kind, reason) = (error?.GetType().Name, settings.Diagnostics.OmitReasons ? null : Reason(call, error));

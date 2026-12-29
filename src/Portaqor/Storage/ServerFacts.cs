@@ -24,6 +24,13 @@ internal sealed record ServerFacts(bool IsStandby, bool LogsValues, string Synch
     // Also require zero when statement logging is off, so turning it on does not start recording values.
     private const string PrivateLogs = $"SELECT current_setting('log_parameter_max_length') = '0' AND NOT ({LogsValuesSql})";
 
+    private const string ReadFacts = $"""
+        SELECT pg_is_in_recovery() AS read_only,
+               ({LogsValuesSql}) AS logs_values,
+               current_setting('synchronous_commit') AS synchronous_commit,
+               current_user::text
+        """;
+
     public static void CheckLogs(NpgsqlConnection connection)
     {
         using var command = new NpgsqlCommand(PrivateLogs, connection) { CommandTimeout = 5 };
@@ -48,12 +55,7 @@ internal sealed record ServerFacts(bool IsStandby, bool LogsValues, string Synch
 
     public static async Task<ServerFacts> ReadAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand($"""
-            SELECT pg_is_in_recovery() AS read_only,
-                   ({LogsValuesSql}) AS logs_values,
-                   current_setting('synchronous_commit') AS synchronous_commit,
-                   current_user::text
-            """, connection);
+        await using var command = new NpgsqlCommand(ReadFacts, connection);
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleRow, cancellationToken);
         await reader.ReadAsync(cancellationToken);
         return new ServerFacts(reader.GetBoolean(0), reader.GetBoolean(1), reader.GetString(2), reader.GetString(3));

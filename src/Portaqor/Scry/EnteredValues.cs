@@ -29,6 +29,9 @@ internal static partial class EnteredValues
     /// <summary>A message can round a number, or add zeros to it.</summary>
     private const int MostDecimals = 6;
 
+    // A long or ambiguous message must not hold up the journal. Keep only the field names on timeout.
+    private const int MatchMilliseconds = 250;
+
     /// <returns>
     /// <c>Refused fields: amount (Too high.).</c> with the messages, without the values in <paramref name="entered"/>. Only the names when nobody can say
     /// which values there are.
@@ -39,46 +42,45 @@ internal static partial class EnteredValues
     {
         if (error.Fields is not { Count: > 0 } fields) return error.Message;
         if (entered.Length == 0) return Text(static message => message);
-        var values = new Values(string.Join('\n', fields.SelectMany(field => field.Value)));
         try
         {
+            var values = new Values(string.Join('\n', fields.SelectMany(field => field.Value)));
             foreach (var input in entered)
             {
                 if (!values.Add(JsonSerializer.SerializeToElement(input, input.GetType(), PortaqorJson.Plain))) return error.Message;
             }
+            return Text(values.Remove);
         }
-        catch (Exception exception) when (exception is JsonException or NotSupportedException or InvalidOperationException)
+        catch (Exception exception) when (exception is JsonException or NotSupportedException or InvalidOperationException or RegexMatchTimeoutException)
         {
             return error.Message;
         }
-
-        return Text(values.Remove);
 
         string Text(Func<string, string> change) =>
             $"Refused fields: {string.Join(", ", fields.Select(field => $"{field.Key} ({change(string.Join(' ', field.Value))})"))}.";
     }
 
     /// <summary>Digits with what groups them or stands before the decimals: <c>1250.5</c>, <c>1,250.50</c>, <c>1.250,50</c>, <c>1 250,5</c> or <c>1'250.5</c>.</summary>
-    [GeneratedRegex(@"(?<![\p{L}\p{Nd}])\p{Nd}+(?:[.,'’\u00A0\u202F ]\p{Nd}+)*(?![\p{L}\p{Nd}])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<![\p{L}\p{Nd}])\p{Nd}+(?:[.,'’\u00A0\u202F ]\p{Nd}+)*(?![\p{L}\p{Nd}])", RegexOptions.CultureInvariant, MatchMilliseconds)]
     private static partial Regex Numbers();
 
     /// <summary>A date in digits in any order, or with the name of the month in any language. A time can follow.</summary>
     [GeneratedRegex(
         @"(?<!\p{Nd})(?:\p{Nd}{1,4}(?<s>[-./]\s?|\s)\p{Nd}{1,2}\k<s>\p{Nd}{1,4}|(?<name>\p{Nd}{1,2}(?:\.|st|nd|rd|th|º)?(?:\s\p{L}+\.?){1,3},?\s\p{Nd}{4}|\p{L}+\.?\s\p{Nd}{1,2}(?:st|nd|rd|th)?,?\s\p{Nd}{4}))(?!\p{Nd})"
         + @"(?:[T,]?\s?\p{Nd}{1,2}:\p{Nd}{2}(?::\p{Nd}{2}(?:[.,]\p{Nd}+)?)?(?:\s?[AaPp]\.?[Mm]\b\.?)?Z?)?",
-        RegexOptions.CultureInvariant)]
+        RegexOptions.CultureInvariant, MatchMilliseconds)]
     private static partial Regex Dates();
 
-    [GeneratedRegex(@"\p{Nd}+", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\p{Nd}+", RegexOptions.CultureInvariant, MatchMilliseconds)]
     private static partial Regex Digits();
 
     /// <summary>The values that a text contains.</summary>
     private sealed class Values(string said)
     {
-        private readonly HashSet<string> _texts = new(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _short = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _numbers = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _grouped = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _texts = [with(StringComparer.OrdinalIgnoreCase)];
+        private readonly HashSet<string> _short = [];
+        private readonly HashSet<string> _numbers = [];
+        private readonly HashSet<string> _grouped = [with(StringComparer.OrdinalIgnoreCase)];
         private readonly Lazy<string> _saidTogether = new(() => Together(said));
         private readonly HashSet<DateOnly> _dates = [];
         private readonly HashSet<string> _numbersSaid = [.. Numbers().Matches(said).SelectMany(match => match.Value.Split(' ').Append(match.Value)).Select(Plain)];
@@ -123,7 +125,7 @@ internal static partial class EnteredValues
                 message,
                 string.Join('|', texts.OrderByDescending(text => text.Length).Select(text => $"{Edge(text[0], "(?<!")}{pattern(text)}{Edge(text[^1], "(?!")}")),
                 Sign,
-                options | RegexOptions.CultureInvariant);
+                options | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(MatchMilliseconds));
         }
 
         private void AddText(string text)
@@ -138,6 +140,15 @@ internal static partial class EnteredValues
                 _short.Add(text);
             }
 
+            AddDateOrNumber(text);
+
+            // Such as an account or telephone number, which a message easily writes in other groups.
+            if (text.Any(char.IsDigit) && Together(text) is { Length: >= ShortestGrouped } together && _saidTogether.Value.Contains(together, StringComparison.OrdinalIgnoreCase))
+                _grouped.Add(together);
+        }
+
+        private void AddDateOrNumber(string text)
+        {
             if (_saysDates && text.Length >= 10 && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
             {
                 // The day can be another one where the application is.
@@ -150,10 +161,6 @@ internal static partial class EnteredValues
             {
                 AddNumber(text);
             }
-
-            // Such as an account or telephone number, which a message easily writes in other groups.
-            if (text.Any(char.IsDigit) && Together(text) is { Length: >= ShortestGrouped } together && _saidTogether.Value.Contains(together, StringComparison.OrdinalIgnoreCase))
-                _grouped.Add(together);
         }
 
         private static bool InRange(DateTimeOffset date, int days) => days < 0 ? date.Year > 1 : days == 0 || date.Year < 9999;
