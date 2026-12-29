@@ -31,7 +31,7 @@ services:
       start_period: 60s
 
   dashboard:
-    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.0
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.6
     environment:
       DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
       ASPIRE_DASHBOARD_TELEMETRY_OPTOUT: "true"

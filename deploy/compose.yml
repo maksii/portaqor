@@ -180,7 +180,7 @@ services:
 
   # In front of both instances. It takes each request to the next one, so nothing depends on which instance answers.
   proxy:
-    image: nginx:1.29
+    image: nginx:1.31
     network_mode: "service:net"
     environment:
       PROXY_PORT: ${SAMPLE_PORTS:-81}00
@@ -230,7 +230,7 @@ services:
 
   # Receives the traces, metrics and logs that the sample sends with OpenTelemetry, and keeps them in memory.
   dashboard:
-    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.0
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.6
     environment:
       DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
       ASPIRE_DASHBOARD_TELEMETRY_OPTOUT: "true"
