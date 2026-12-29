@@ -136,7 +136,7 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
             if (code != 0 || !int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var version)) continue;
             if (version < OldestVersion) tooOld.Add($"version {version} in {folder}");
             // The first one of a version wins, and PATH is first.
-            else if (newest is null || version > newest.Value.Version) newest = (folder, version);
+            else if (newest is null || version > newest.Value.Version) newest = (Path.GetFullPath(folder), version);
         }
 
         if (newest is null)
@@ -163,14 +163,22 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
 
     private static Task<TemporaryPostgres> StartClusterAsync(string programs, int version, CancellationToken cancellationToken) => StartAsync(async (port, password) =>
     {
-        RemoveLeftovers();
+        RemoveLeftovers(programs);
         // Only this user can read it. The number tells RemoveLeftovers whether its owner still runs.
         var folder = Directory.CreateTempSubdirectory($"portaqor-postgres-{Environment.ProcessId}-").FullName;
-        await File.WriteAllTextAsync(Path.Combine(folder, "password"), password, cancellationToken);
-        string[] settings = [.. Settings, $"port={port}", "listen_addresses=127.0.0.1", "unix_socket_directories="];
-        return OperatingSystem.IsWindows()
-            ? await RunOnWindowsAsync(programs, folder, settings, cancellationToken)
-            : Run("sh", ["-c", RunCluster, "sh", programs, folder, .. settings.SelectMany(setting => new[] { "-c", setting })], []);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(folder, "password"), password, cancellationToken);
+            string[] settings = [.. Settings, $"port={port}", "listen_addresses=127.0.0.1", "unix_socket_directories="];
+            return OperatingSystem.IsWindows()
+                ? await RunOnWindowsAsync(programs, folder, settings, cancellationToken)
+                : Run("sh", ["-c", RunCluster, "sh", programs, folder, .. settings.SelectMany(setting => new[] { "-c", setting })], []);
+        }
+        catch
+        {
+            Delete(folder);
+            throw;
+        }
     }, $"PostgreSQL {version} of {programs}", cancellationToken);
 
     /// <summary>
@@ -186,15 +194,13 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
             Program(programs, "initdb"), ["-D", data, "-U", "postgres", $"--pwfile={Path.Combine(folder, "password")}", "-A", "scram-sha-256", "-E", "UTF8", "--locale=C", "--no-sync"], cancellationToken);
         if (code == 0)
         {
+            File.Delete(Path.Combine(folder, "password"));
             await File.AppendAllLinesAsync(Path.Combine(data, "postgresql.conf"), settings.Select(setting => setting.Split('=', 2)).Select(pair => $"{pair[0]} = '{pair[1]}'"), cancellationToken);
-            (code, output) = await RunAsync(Program(programs, "pg_ctl"), ["start", "-D", data, "-l", log, "-W"], cancellationToken);
+            // The log can exist before postmaster.pid. Wait for pg_ctl to confirm startup before checking for an early exit.
+            (code, output) = await RunAsync(Program(programs, "pg_ctl"), ["start", "-D", data, "-l", log, "-w"], CancellationToken.None);
         }
 
-        if (code != 0)
-        {
-            Delete(folder);
-            throw new InvalidOperationException($"PostgreSQL did not start: {output}");
-        }
+        if (code != 0) throw new InvalidOperationException($"PostgreSQL did not start: {output}");
 
         return new Running(() => !File.Exists(Path.Combine(data, "postmaster.pid")) && File.Exists(log), () => File.Exists(log) ? File.ReadAllText(log) : "", () => StopOnWindowsAsync(programs, folder));
     }
@@ -208,17 +214,19 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
     /// <summary>
     /// Clusters of processes that were killed together with everything that they had started. On Windows also those of a process that was killed alone.
     /// </summary>
-    private static void RemoveLeftovers()
+    private static void RemoveLeftovers(string programs)
     {
         foreach (var folder in Directory.EnumerateDirectories(Path.GetTempPath(), "portaqor-postgres-*"))
         {
             if (!int.TryParse(Path.GetFileName(folder).Split('-')[2], NumberStyles.None, CultureInfo.InvariantCulture, out var owner) || IsRunning(owner)) continue;
             try
             {
-                var programs = Path.Combine(folder, "programs");
+                var marker = Path.Combine(folder, "programs");
                 var server = Path.Combine(folder, "data", "postmaster.pid");
-                if (File.Exists(programs)) StopOnWindowsAsync(File.ReadAllText(programs), folder).Wait(TimeSpan.FromSeconds(20));
-                else if (!File.Exists(server) || !int.TryParse(File.ReadLines(server).FirstOrDefault(), out var id) || !IsRunning(id)) Delete(folder);
+                if (!File.Exists(server) || !int.TryParse(File.ReadLines(server).FirstOrDefault(), out var id) || !IsRunning(id)) Delete(folder);
+                // Only run the selected installation. A temporary file must never name a program to execute.
+                else if (OperatingSystem.IsWindows() && File.Exists(marker) && File.ReadAllText(marker).Equals(programs, StringComparison.OrdinalIgnoreCase))
+                    StopOnWindowsAsync(programs, folder).Wait(TimeSpan.FromSeconds(20));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -398,9 +406,11 @@ internal sealed class TemporaryPostgres : IAsyncDisposable
             // Not until the output ends: pg_ctl leaves a server behind that holds it.
             while (!process.HasExited) await Task.Delay(5, limit.Token);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            process.Kill(entireProcessTree: true);
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync(CancellationToken.None);
+            cancellationToken.ThrowIfCancellationRequested();
             return (-1, "No answer within a minute.");
         }
 

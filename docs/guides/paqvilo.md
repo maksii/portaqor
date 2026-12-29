@@ -103,9 +103,13 @@ dotnet portaqor dev --project src/ServiceDesk \
   -- node simulator/start.mjs
 ```
 
-It waits for the public key of the portal, starts a temporary PostgreSQL, builds your project, runs its command `upgrade` and
-starts it. `Ready: http://127.0.0.1:8100` means that `/health/ready` answers. The application, the database and the simulator
-end together: when you press Ctrl+C, or when one of the application and the simulator ends. The data of the database is deleted.
+It builds your project, fetches the portal's public key, starts a temporary PostgreSQL server, runs your application's
+`upgrade` command and starts the application. It prints `Ready: http://127.0.0.1:8100` only after a successful response
+from `/health/ready`. Stopping the simulator shuts down the application and removes the database, even if the application
+has yet to become ready. Ctrl+C also stops a simulator launched by the tool.
+
+Use loopback origins such as `http://127.0.0.1:8101` for the portal and Dataverse. Omit credentials, paths, query strings
+and fragments. The tool does not follow redirects when fetching the key or checking readiness.
 
 | Option | What it does |
 | --- | --- |
@@ -113,7 +117,7 @@ end together: when you press Ctrl+C, or when one of the application and the simu
 | `--portal`, `--dataverse` | Address in the simulator, on this computer. Default: `MIRAGE_PORTAL_ORIGIN` and `MIRAGE_DATAVERSE_ORIGIN` |
 | `--set` | A setting of your application, as `<key>=<value>`. Repeat it |
 | `--port` | Port of your application. Default: `PORT`, or 8100 |
-| `--postgres` | A folder with the programs of PostgreSQL, or a Docker image |
+| `--postgres` | A PostgreSQL program folder, relative to the current directory or absolute, or a Docker image such as `postgres:18-alpine` |
 | `--configuration` | Build configuration. Default: `Debug` |
 | `--` | The command that starts the simulator. Without it, the simulator runs already |
 

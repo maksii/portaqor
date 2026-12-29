@@ -1,3 +1,10 @@
+// The simulator command used by the local development tool tests, on Windows as well as Unix.
+if (args is ["wait-for", var marker])
+{
+    while (!File.Exists(marker)) await Task.Delay(100);
+    return 0;
+}
+
 // A tiny host for the tests of ProductProcess. It counts while it runs, so a test sees whether it is frozen.
 var builder = WebApplication.CreateBuilder(args);
 var app = builder.Build();

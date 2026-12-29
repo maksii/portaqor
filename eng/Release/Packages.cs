@@ -152,7 +152,8 @@ public static partial class Packages
 
             using var late = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             var cancel = late.Token;
-            await using var env = await PortaqorTestHost.StartAsync(p =>
+            var copies = 0;
+            void Register(PortaqorBuilder p)
             {
                 p.Operation<Order, None>("order.rename").OnRecord("smp_order", order => order.Id, Privilege.Write).Allow(Rule.Roles("Order Manager")).Writes("smp_name")
                     .Handle(async (context, order, token) =>
@@ -162,25 +163,43 @@ public static partial class Packages
                         return None.Value;
                     });
                 p.Job<Order, Order>("order.copy").WithoutRecord("It copies its input.").Allow(Rule.Roles("Order Manager")).StartableByPages()
-                    .Handle((context, order, token) => context.StepAsync("copy", (_, _) => Task.FromResult(order), token));
+                    .Handle((context, order, token) => context.StepAsync("copy", (_, _) =>
+                    {
+                        Interlocked.Increment(ref copies);
+                        return Task.FromResult(order);
+                    }, token));
                 p.Scope("orders").WithoutRecord("One list for all.").Allow(Rule.Roles("Order Manager"));
-            }, new PortaqorTestOptions { Prepare = (dataverse, _) => dataverse.Table("smp_Order", table => { }, name: "smp_Name") }, cancel);
+            }
+
+            await using var env = await PortaqorTestHost.StartAsync(Register,
+                new PortaqorTestOptions { Prepare = (dataverse, _) => dataverse.Table("smp_Order", table => { }, name: "smp_Name") }, cancel);
 
             var page = env.PageClient(env.Dataverse.Contact("Ada Example", role: "Order Manager"));
             var id = env.Dataverse.Add("smp_order", new { smp_name = "one" });
             await using var live = await page.FollowAsync("orders", "all", cancel);
             await page.CallAsync<None>("order.rename", new Order(id, "two"), cancel);
             await live.NextAsync("changed", cancel);
+            await using var other = await env.StartAnotherAsync(cancel);
+            env.LoseWorkerAfter("copy");
             var job = await page.StartJobAsync("order.copy", new Order(id, "three"), cancel);
             var result = await job.ResultAsync<Order>(cancel);
             env.AssertNotStored("Ada Example");
-            return result.Name == "three" && (string?)env.Dataverse.Find("smp_order", id)!["smp_name"] == "two" ? 0 : 1;
+            if (copies != 1 || result.Name != "three" || (string?)env.Dataverse.Find("smp_order", id)!["smp_name"] != "two") return 1;
+
+            var answer = AccessAnswer.AllowOnly(id);
+            if (answer.Kind != AccessAnswerKind.AllowOnly || answer.RecordIds.Single() != id || AccessAnswer.Deny("closed").Reason != "closed") return 2;
+            var row = Row.Create("smp_order", id, new Dictionary<string, object?> { ["smp_name"] = "four" });
+            await using var engine = new EngineDouble(Register);
+            var copy = engine.StartJob("order.copy", new Order(row.Id, row.Get<string>("smp_name")!));
+            copy.LoseWorkerAfter("copy");
+            if (await copy.RunAsync(cancel) != JobState.Queued || await copy.RunAsync(cancel) != JobState.Succeeded) return 3;
+            return copies == 2 && copy.Result<Order>()?.Name == "four" ? 0 : 4;
 
             internal sealed record Order(Guid Id, string Name);
             """);
         Repo.Run("dotnet", ["restore", "--source", output, "--source", feed, "--packages", Path.Combine(work, "cache")], tests).Success();
         Repo.Run("dotnet", ["run", "--no-restore", "-c", "Release"], tests).Success();
-        report.Checked.Add($"A clean test project installed Portaqor.Testing {version} and ran an operation, a job and a live scope against the fakes.");
+        report.Checked.Add($"A clean test project installed Portaqor.Testing {version} and tested an operation, live updates and worker loss in both the host and the double.");
     }
 
     private static (string Source, string Out, string Commit) BuildOnce(string root, string folder, string repository, string? cleanCommit)

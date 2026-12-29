@@ -86,7 +86,8 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
         await call.Gate.PassAsync(cancellationToken);
         var job = Find(jobId);
         var json = job.Check(input, value);
-        engine.Stage.Add(() => job.Add(input, json, call.Originator));
+        if (engine.Stage.Current is { } work) work.AddJobChange(job, () => job.Add(input, json, call.Originator), input: true);
+        else job.Add(input, json, call.Originator);
     }
 
     public async Task CancelAsync(Guid jobId, CancellationToken cancellationToken)
@@ -96,7 +97,8 @@ internal sealed class MemoryJobs(EngineDouble engine, CallState call) : IJobs
         var job = Find(jobId);
         // Now, and not at the end of the handler, when everything else would fail with it.
         job.ThrowIfTooLateToCancel();
-        engine.Stage.Add(job.Cancel, job.ThrowIfTooLateToCancel);
+        if (engine.Stage.Current is { } work) work.AddJobChange(job, job.Cancel, input: false);
+        else job.Cancel();
     }
 
     private JobDouble Find(Guid id) => engine.Jobs.FirstOrDefault(job => job.Id == id) ?? throw new PortaqorException(ErrorCode.Denied, $"Job {id}: it does not exist.");

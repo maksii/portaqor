@@ -79,7 +79,7 @@ internal static class DevRun
         // Ended in the opposite order: the application before its database.
         await using var simulator = options.Simulator is [var program, ..] ? Child.Start(program, options.Simulator.Skip(1), Environment.CurrentDirectory) : null;
         var ended = simulator is null ? new TaskCompletionSource<int>().Task : simulator.Ended;
-        var target = await BuildAsync(options, cancellationToken).WaitAsync(cancellationToken);
+        var target = await BuildAsync(options, cancellationToken);
         var keys = await ReadKeysAsync(options, folder, ended, cancellationToken);
         await using var postgres = await TemporaryPostgres.StartAsync(options.Postgres, "Or name it with --postgres.", cancellationToken);
         Say($"The database is {postgres.Description}. It is deleted at the end.");
@@ -92,17 +92,23 @@ internal static class DevRun
         var gone = SimulatorGoneAsync(options, watching.Token);
         try
         {
-            await WaitUntilReadyAsync(options, host.Ended, cancellationToken);
-            Say($"Ready: {variables["ASPNETCORE_URLS"]}. End it with Ctrl+C.");
-            var first = await Task.WhenAny(host.Ended, ended, gone).WaitAsync(cancellationToken);
+            var ready = WaitUntilReadyAsync(options, watching.Token);
+            var first = await Task.WhenAny(host.Ended, ended, gone, ready).WaitAsync(cancellationToken);
+            if (first == ready)
+            {
+                await ready;
+                Say($"Ready: {variables["ASPNETCORE_URLS"]}. End it with Ctrl+C.");
+                first = await Task.WhenAny(host.Ended, ended, gone).WaitAsync(cancellationToken);
+            }
             if (first == host.Ended)
             {
                 Say($"The application has ended with {await host.Ended}.");
                 return await host.Ended;
             }
 
+            await first;
             Say("The simulator has ended.");
-            return 0;
+            return first == ended ? await ended : 0;
         }
         finally
         {
@@ -121,8 +127,18 @@ internal static class DevRun
         // An answer for programs has no messages, so a failed build is repeated for the developer.
         using var process = Process.Start(start)!;
         process.StandardInput.Close();
-        var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
+        string output;
+        try
+        {
+            output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync(CancellationToken.None);
+            throw;
+        }
         if (process.ExitCode != 0)
         {
             await Child.RunAsync("The build", "dotnet", ["build", options.Project, "-c", options.Configuration, "--nologo", "-v", "q"], start.WorkingDirectory, NoBuildServers, cancellationToken);
@@ -139,7 +155,7 @@ internal static class DevRun
     private static async Task<IReadOnlyList<string>> ReadKeysAsync(DevOptions options, string folder, Task<int> simulatorEnded, CancellationToken cancellationToken)
     {
         // A certificate of the simulator is made on this computer, and Portals are only on this computer.
-        using var handler = new HttpClientHandler { ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator, UseProxy = false };
+        using var handler = new HttpClientHandler { ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator, UseProxy = false, AllowAutoRedirect = false };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
         var files = new List<string>();
         foreach (var portal in options.Portals)
@@ -163,13 +179,12 @@ internal static class DevRun
         return files;
     }
 
-    private static async Task WaitUntilReadyAsync(DevOptions options, Task<int> hostEnded, CancellationToken cancellationToken)
+    private static async Task WaitUntilReadyAsync(DevOptions options, CancellationToken cancellationToken)
     {
-        using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
         var address = new Uri($"http://127.0.0.1:{options.Port}/health/ready");
         for (var watch = Stopwatch.StartNew(); await AskAsync(http, address, cancellationToken) is null; await Task.Delay(200, cancellationToken))
         {
-            if (hostEnded.IsCompleted) return;
             if (watch.Elapsed > Patience) throw new DevException($"The application is not ready after {Patience.TotalMinutes:0} minutes. Look at {address}.");
         }
     }

@@ -191,17 +191,19 @@ public sealed partial class EngineDouble : IAsyncDisposable
             throw new PortaqorException(ErrorCode.Conflict, "The row has another version than the page has seen.");
 
         var work = new MemoryWork();
-        var result = await Stage.CollectAsync(work, () => definition.Handler(ContextFactory.Create(state), state.Input!, cancellationToken));
-        if (definition.ReturnsFile) return Finish((TOutput?)result);
-        var json = definition.Result.Write(result);
-        return Finish(JsonSerializer.Deserialize<TOutput>(json, PortaqorJson.Plain));
-
-        TOutput? Finish(TOutput? output)
+        TOutput? output;
+        try
+        {
+            var result = await Stage.CollectAsync(work, () => definition.Handler(ContextFactory.Create(state), state.Input!, cancellationToken));
+            output = definition.ReturnsFile ? (TOutput?)result : JsonSerializer.Deserialize<TOutput>(definition.Result.Write(result), PortaqorJson.Plain);
+        }
+        finally
         {
             state.Gate.Close(new InvalidOperationException($"{definition.Label} has ended."));
-            work.Apply();
-            return output;
         }
+
+        work.Apply();
+        return output;
     }
 
     /// <summary>Stores a job as a page starts it. It does not run yet.</summary>

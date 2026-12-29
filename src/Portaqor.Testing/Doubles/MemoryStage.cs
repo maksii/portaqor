@@ -32,6 +32,7 @@ internal sealed class MemoryWork
 {
     private readonly Lock _lock = new();
     private readonly List<Action> _changes = [];
+    private readonly Dictionary<JobDouble, (int Inputs, bool Cancelled)> _jobs = [];
     private readonly List<(Action Take, Action? GiveBack)> _conditions = [];
 
     public void Add(Action change, Action? take, Action? giveBack)
@@ -43,22 +44,59 @@ internal sealed class MemoryWork
         }
     }
 
+    /// <summary>Check all inputs and cancellations together before publishing any changes.</summary>
+    public void AddJobChange(JobDouble job, Action change, bool input)
+    {
+        lock (_lock)
+        {
+            var pending = _jobs.GetValueOrDefault(job);
+            if (input && pending.Cancelled)
+                _conditions.Add((() => throw new PortaqorException(ErrorCode.Conflict, $"Job {job.Id} has ended."), null));
+            _jobs[job] = input ? (pending.Inputs + 1, pending.Cancelled) : (pending.Inputs, true);
+            _changes.Add(change);
+        }
+    }
+
     public void Apply()
     {
         lock (_lock)
         {
-            var taken = 0;
-            try
-            {
-                for (; taken < _conditions.Count; taken++) _conditions[taken].Take();
-            }
-            catch
-            {
-                while (taken-- > 0) _conditions[taken].GiveBack?.Invoke();
-                throw;
-            }
-
-            foreach (var change in _changes) change();
+            if (_jobs.Count == 0) ApplyChanges();
+            else WithLocks([.. _jobs.Keys.OrderBy(job => job.Id)]);
         }
+    }
+
+    private void WithLocks(ReadOnlySpan<JobDouble> jobs)
+    {
+        if (jobs.IsEmpty)
+        {
+            ApplyChanges();
+            return;
+        }
+
+        var job = jobs[0];
+        lock (job.RowLock)
+        {
+            var (inputs, cancelled) = _jobs[job];
+            if (inputs > 0) job.CheckRoom(inputs);
+            if (cancelled) job.ThrowIfTooLateToCancel();
+            WithLocks(jobs[1..]);
+        }
+    }
+
+    private void ApplyChanges()
+    {
+        var taken = 0;
+        try
+        {
+            for (; taken < _conditions.Count; taken++) _conditions[taken].Take();
+        }
+        catch
+        {
+            while (taken-- > 0) _conditions[taken].GiveBack?.Invoke();
+            throw;
+        }
+
+        foreach (var change in _changes) change();
     }
 }

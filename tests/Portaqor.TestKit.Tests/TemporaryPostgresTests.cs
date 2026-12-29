@@ -32,6 +32,25 @@ public sealed class TemporaryPostgresTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task A_relative_folder_works_even_when_the_server_runs_in_a_temporary_folder()
+    {
+        if (OperatingSystem.IsWindows()) return; // A symbolic link can require administrator rights.
+        var link = Path.Combine(AppContext.BaseDirectory, $"programs {Guid.NewGuid():N}");
+        await using var installed = await StartWithProgramsAsync();
+        Directory.CreateSymbolicLink(link, installed.Description.Split(" of ", 2)[1]);
+        try
+        {
+            var relative = Path.GetRelativePath(Environment.CurrentDirectory, link);
+            await using var server = await TemporaryPostgres.StartAsync(relative, Hint, Cancel);
+            Assert.Equal("UTF8", await ReadAsync(server.ConnectionString, "show server_encoding"));
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+    }
+
+    [Fact]
     public async Task A_container_runs_and_is_removed()
     {
         if (!await PostgresServer.IsDockerAvailableAsync()) Requirement.Missing("Docker does not run.");

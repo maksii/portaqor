@@ -5,6 +5,7 @@ using Portaqor;
 
 var builder = WebApplication.CreateBuilder(args);
 var settings = builder.Configuration;
+if (args.Length == 0 && settings["Dev:Start"] == "exit") return 7;
 var http = new HttpClient();
 builder.AddPortaqor(p =>
 {

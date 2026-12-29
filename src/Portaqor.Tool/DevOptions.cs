@@ -109,7 +109,9 @@ internal sealed record DevOptions
             var (name, address) = end > 0 && !value.AsSpan(0, end).Contains(':') ? (value[..end], value[(end + 1)..])
                 : value.Contains("://", StringComparison.Ordinal) ? (null, value)
                 : (value, known ?? throw new DevException($"{option} {value} has no address. Write {option} {value}=http://127.0.0.1:8101, for example."));
-            if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https")) throw new DevException($"{option}: '{address}' is no address.");
+            if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") || url.AbsolutePath != "/" ||
+                url.UserInfo.Length != 0 || url.Query.Length != 0 || url.Fragment.Length != 0)
+                throw new DevException($"{option}: Use only an origin, for example http://127.0.0.1:8101.");
             // The key of the portal and the token of the application go there. This program is for the computer of a developer.
             return url.IsLoopback ? new Simulated(name, url) : throw new DevException($"{option}: {url.Host} is another computer. Use the simulator of this one.");
         });
