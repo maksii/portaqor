@@ -10,6 +10,7 @@ The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optio
 ## Add it to a portal
 
 For a bundled app, run `npm install portaqor` and import `createClient` from `portaqor`.
+Only load `portaqor/browser` on pages or workers that use its notification helpers.
 For a plain page, choose [self-hosted files or jsDelivr](../../docs/guides/browser-integration.md#cdn-or-self-hosting).
 The following steps use self-hosted files.
 
@@ -1001,6 +1002,11 @@ npm run build           # type check, modules, classic scripts, declarations. Pr
 npm test                # Node, against the fake of testing/index.ts
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript
+node scripts/measure-live.mjs  # in-memory live updates
 ```
+
+The live benchmark replays UTF-8 chunks through the client in Node. It measures the median of five runs after a warm-up,
+including dispatch to the views. Compare runs with the same Node version and similar machine load. Network time and
+browser rendering are outside this measurement.
 
 `test:browser` and `pack:check` need a build first. The client is under the MIT licence.

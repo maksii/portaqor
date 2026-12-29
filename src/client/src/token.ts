@@ -96,17 +96,18 @@ export class TokenSource {
 
   /** Everyone waiting shares the replacement if the page wakes or another tab changes accounts. */
   async #load(): Promise<string> {
+    const closed = this.#closed.signal;
     for (;;) {
       if (!this.#hooks.mayRenew()) throw new PortaqorError('idle', 'Session idle.');
-      await this.#hooks.turn(this.#closed.signal);
-      this.#closed.signal.throwIfAborted();
+      await this.#hooks.turn(closed);
+      closed.throwIfAborted();
       const attempt = this.#attempt = new AbortController();
-      const signal = AbortSignal.any([this.#closed.signal, attempt.signal, AbortSignal.timeout(times.tokenRequest)]);
+      const signal = AbortSignal.any([closed, attempt.signal, AbortSignal.timeout(times.tokenRequest)]);
       const started = now();
       try {
         const token = await (this.#provider ? this.#provided(this.#provider, signal) : this.#fetch(signal, started));
         if (attempt.signal.aborted) continue;
-        this.#closed.signal.throwIfAborted();
+        closed.throwIfAborted();
         // A sleeping browser can suspend the abort timer for longer than the token's entire lifetime.
         if (since(started) >= times.tokenRequest || since(token.requested) >= token.lifetime) {
           this.#forceRefresh = true;
@@ -119,10 +120,10 @@ export class TokenSource {
         }
         await this.#accept(token);
         if (attempt.signal.aborted) continue;
-        this.#closed.signal.throwIfAborted();
+        closed.throwIfAborted();
         return token.value;
       } catch (error) {
-        this.#closed.signal.throwIfAborted();
+        closed.throwIfAborted();
         if (!attempt.signal.aborted) throw error;
       } finally {
         this.#attempt = undefined;

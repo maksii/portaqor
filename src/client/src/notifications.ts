@@ -1,7 +1,7 @@
 import { PortaqorError, report } from './errors.ts';
 import { hasPage } from './page.ts';
 import type { Pace } from './pace.ts';
-import { now, orAborted, since, times } from './time.ts';
+import { now, onAbort, orAborted, since, times } from './time.ts';
 import { encodeInput, readRecord, type Transport } from './transport.ts';
 import type { FollowHandlers, Message, Scope } from './types.ts';
 
@@ -53,11 +53,11 @@ export class Notifications {
   subscribe(types: readonly string[], scopes: View['scopes'], handlers: FollowHandlers, signal: AbortSignal): void {
     const view = { types, scopes, handlers, signal };
     this.#views.add(view);
-    signal.addEventListener('abort', () => {
+    onAbort(signal, () => {
       this.#views.delete(view);
       if (!this.#views.size) this.#remaining = [];
       this.#schedule();
-    }, { once: true });
+    });
     this.notify();
   }
 

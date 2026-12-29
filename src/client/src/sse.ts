@@ -11,7 +11,7 @@ export class EventParser {
   #endedWithCR = false;
   #id: string | undefined;
   #event = '';
-  #data: string[] = [];
+  #data: string | undefined;
 
   /** Takes the next piece, cut anywhere, and returns the events it completes. */
   push(text: string): StreamEvent[] {
@@ -28,12 +28,12 @@ export class EventParser {
       if (line !== '') {
         this.#field(line);
       } else {
-        if (this.#data.length > 0) {
-          events.push({ id: this.#id, event: this.#event, data: this.#data.join('\n') });
+        if (this.#data !== undefined) {
+          events.push({ id: this.#id, event: this.#event, data: this.#data });
         }
         this.#id = undefined;
         this.#event = '';
-        this.#data.length = 0;
+        this.#data = undefined;
       }
     }
     return events;
@@ -42,13 +42,13 @@ export class EventParser {
   #field(line: string): void {
     const colon = line.indexOf(':');
     const name = colon < 0 ? line : line.slice(0, colon);
-    const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
+    const value = colon < 0 ? '' : line.slice(colon + (line[colon + 1] === ' ' ? 2 : 1));
     if (name === 'id') {
       this.#id = value;
     } else if (name === 'event') {
       this.#event = value;
     } else if (name === 'data') {
-      this.#data.push(value);
+      this.#data = this.#data === undefined ? value : this.#data + '\n' + value;
     }
   }
 }

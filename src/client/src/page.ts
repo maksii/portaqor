@@ -39,11 +39,16 @@ export class PageWatch {
     const watch = (view: Window) => {
       try {
         for (const name of inputs) view.addEventListener(name, active, options);
-        view.document.addEventListener('load', watchAll, options);
+        view.document.addEventListener('load', loaded, options);
         for (let i = 0; i < view.length; i++) watch(view[i]!);
       } catch {
         // A frame of another origin.
       }
+    };
+    // A picture, stylesheet or script should not revisit every frame. This works across same-origin realms.
+    const loaded = ({ target }: Event) => {
+      const child = (target as HTMLIFrameElement | null)?.contentWindow;
+      if (child) watch(child);
     };
     const watchAll = () => watch(globalThis as unknown as Window);
     watchAll();

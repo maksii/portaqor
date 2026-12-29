@@ -54,7 +54,7 @@ export class Transport {
   readonly #information: string | undefined;
   readonly #tokens: TokenSource | undefined;
   #stop = new AbortController();
-  #open: OpenCall[] = [];
+  readonly #open = new Set<OpenCall>();
   /** Calls with a file that have not ended. */
   uploads = 0;
 
@@ -66,7 +66,7 @@ export class Transport {
 
   /** Ends every running call with this error and forgets all keys. Later calls work again. */
   stop(error: PortaqorError): void {
-    this.#open = [];
+    this.#open.clear();
     this.#stop.abort(error);
     this.#stop = new AbortController();
   }
@@ -112,7 +112,7 @@ export class Transport {
       if (open) {
         open.running--;
         if (keep) open.touched = now();
-        else this.#open = this.#open.filter(other => other !== open);
+        else this.#open.delete(open);
       }
     }
   }
@@ -277,11 +277,14 @@ export class Transport {
     // Explicit keys identify work themselves, including after a file is selected again.
     const id = `${request.path}\n${request.jobKey ?? ''}\n${request.key === undefined ? request.json : '#' + request.key}`;
     const file = request.key === undefined ? request.file : undefined;
-    this.#open = this.#open.filter(call => call.running > 0 || since(call.touched) < times.keepKey);
-    let call = this.#open.find(other => other.id === id && other.file === file);
+    let call: OpenCall | undefined;
+    for (const other of this.#open) {
+      if (!other.running && since(other.touched) >= times.keepKey) this.#open.delete(other);
+      else if (other.id === id && other.file === file) call = other;
+    }
     if (!call) {
       call = { id, file, key: request.key ?? newKey(), running: 0, uncertain: false, touched: now() };
-      this.#open.push(call);
+      this.#open.add(call);
     }
     call.running++;
     return call;
@@ -289,7 +292,9 @@ export class Transport {
 
   /** A job lookup can confirm an earlier call whose answer never reached the page. */
   recovered(type: string, key: string): void {
-    this.#open = this.#open.filter(other => other.key !== key || !other.id.startsWith(`/jobs/${type}\n`));
+    for (const call of this.#open) {
+      if (call.key === key && call.id.startsWith(`/jobs/${type}\n`)) this.#open.delete(call);
+    }
   }
 }
 
@@ -345,7 +350,7 @@ export async function readResult(response: Response): Promise<unknown> {
     throw new PortaqorError('failed', 'Expected JSON.', { status: response.status });
   }
   // A body that breaks off throws here and counts as a lost connection.
-  const result: unknown = JSON.parse(await response.text());
+  const result: unknown = await response.json();
   return isAlreadyDone(result) ? undefined : result;
 }
 

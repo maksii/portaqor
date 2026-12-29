@@ -150,3 +150,20 @@ test('late progress cannot revive a finished job but a newer retry can', async (
   await until(() => told.at(-1)?.[0]?.state === 'queued');
   assert.deepEqual(told.map(jobs => jobs[0]?.state), ['running', undefined, 'queued']);
 });
+
+test('views without a job handler keep the newest state for a later view without preparing each list', async t => {
+  const client = connect();
+  const stringify = t.mock.method(JSON, 'stringify');
+  let ready = false;
+  client.follow(topics, { onChanged: () => { ready = true; } });
+  await until(() => fake.streams.length);
+  const stream = fake.lastStream;
+  for (let version = 1; version <= 20; version++) event(stream, 'running', version, { percent: version });
+  stream.send('changed', { scope: 'order', key: ada });
+  await until(() => ready);
+  assert.equal(stringify.mock.calls.filter(({ arguments: [value] }) => Array.isArray(value) && value[0]?.id === job).length, 0);
+  const later = follow(client);
+  await until(() => later.told.length === 1);
+  assert.equal(later.told[0]?.[0]?.percent, 20);
+  assert.equal(fake.streams.length, 1);
+});

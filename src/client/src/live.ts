@@ -2,7 +2,7 @@ import { asRecord, asText, codeOf, isPassing, parseRecord, PortaqorError, report
 import { isFinal, isJobState } from './job.ts';
 import { pause } from './pace.ts';
 import { EventParser } from './sse.ts';
-import { now, orAborted, since, sleep, sleepUntil, times, touch, type Moment } from './time.ts';
+import { now, onAbort, orAborted, since, sleep, sleepUntil, times, touch, type Moment } from './time.ts';
 import { encodeInput } from './transport.ts';
 import type { FollowHandlers, Following, JobState, LiveMode, RefusedTopic, Scope, ShownJob } from './types.ts';
 
@@ -77,7 +77,6 @@ interface Said {
   scope: Scope;
   json: string;
   age: number;
-  order: number;
 }
 
 /** Shown jobs with the version that the server gave last. */
@@ -216,29 +215,22 @@ export class Live {
     }
   }
 
-  #untold(): Said[] {
-    return this.#presence().filter(({ id, json }) => json !== (this.#told.get(id) ?? 'null'));
-  }
-
   /** Of several views on one scope the one that has set its details last speaks for the page. */
-  #presence(): Said[] {
-    const all = new Map<string, Said>();
-    for (const { scopes, details } of this.#followers) {
-      if (!details) continue;
-      const age = Math.max(0, Math.round(since(details.set)));
-      for (const [id, scope] of scopes) {
-        const other = all.get(id);
-        if (this.#reached?.has(id) && (!other || other.json === 'null' || (details.json !== 'null' && details.order > other.order))) {
-          all.set(id, { id, scope, json: details.json, age, order: details.order });
-        }
+  #untold(): Said[] {
+    const changes: Said[] = [];
+    for (const [id, group] of this.#byTopic) {
+      if (!this.#reached?.has(id)) continue;
+      let newest: Follower['details'];
+      for (const { details } of group) {
+        if (details && details.json !== 'null' && (!newest || details.order > newest.order)) newest = details;
       }
+      // When the last editor closes, clear its details for the remaining readers.
+      const json = newest?.json ?? 'null';
+      if (json === (this.#told.get(id) ?? 'null')) continue;
+      const scope = group.values().next().value!.scopes.get(id);
+      if (scope) changes.push({ id, scope, json, age: newest ? Math.max(0, Math.round(since(newest.set))) : 0 });
     }
-    // Set by a view that is closed, while another one still follows the scope.
-    for (const id of this.#told.keys()) {
-      const [name, key] = id.split('\n') as [string, string];
-      if (!all.has(id) && this.#byTopic.has(id) && this.#reached?.has(id)) all.set(id, { id, scope: { name, key }, json: 'null', age: 0, order: 0 });
-    }
-    return [...all.values()];
+    return changes;
   }
 
   /** Reopen after a long absence, even if a frozen connection still appears live. */
@@ -438,7 +430,7 @@ export class Live {
     this.#resting = true;
     try {
       this.#pause();
-      return await orAborted(new Promise<never>(() => undefined), signal);
+      return await new Promise<never>((_, reject) => onAbort(signal, reject));
     } finally {
       this.#resting = false;
     }
@@ -475,17 +467,20 @@ export class Live {
       if (!response.body) {
         throw new Lost('closed');
       }
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      // One listener for the stream. Cancelling its reader also settles a pending read when fetch ignores abort.
+      onAbort(both, () => { void reader.cancel().catch(() => undefined); });
       const parser = new EventParser();
       for (;;) {
-        // The signal of the request alone does not end a read in every browser.
-        const { done, value } = await orAborted(reader.read(), both);
+        const { done, value } = await reader.read();
+        both.throwIfAborted();
         if (done) {
           // WebKit reports a broken connection like a normal end. Only the `end` event is a normal end.
           throw new Lost('closed');
         }
         this.#received(this.#open ? this.#heard : started);
-        for (const event of parser.push(value)) {
+        for (const event of parser.push(decoder.decode(value, { stream: true }))) {
           signal.throwIfAborted();
           const data = parseRecord(event.data);
           if (event.event === 'end') {
@@ -583,16 +578,17 @@ export class Live {
   }
 
   #ask(): Asked {
-    const jobs = new Set<string>();
-    const scopes = new Map<string, Scope>();
-    this.#notices = false;
-    for (const follower of this.#followers) {
-      if (follower.notifications.length) this.#notices = true;
-      follower.jobs.forEach((_, id) => jobs.add(id));
-      follower.scopes.forEach((scope, id) => scopes.set(id, scope));
+    const jobs: string[] = [];
+    const scopes: Scope[] = [];
+    this.#notices = [...this.#followers].some(f => f.notifications.length);
+    // Each group has one or more views of the same job or scope.
+    for (const [id, group] of this.#byTopic) {
+      const scope = group.values().next().value!.scopes.get(id);
+      if (scope) scopes.push(scope);
+      else jobs.push(id);
     }
-    this.#carried = new Set([...jobs, ...scopes.keys()]);
-    return { jobs: [...jobs], scopes: [...scopes.values()] };
+    this.#carried = new Set(this.#byTopic.keys());
+    return { jobs, scopes };
   }
 
   #body(asked: Asked): string {
@@ -608,9 +604,9 @@ export class Live {
       this.#present = present === true;
       this.#page = asText(page);
     }
-    const topics: RefusedTopic[] = [...jobs.map(job => ({ job })), ...scopes];
     for (const index of Array.isArray(refused) ? refused : []) {
-      const topic: RefusedTopic | undefined = topics[index];
+      const job = jobs[index];
+      const topic = job ? { job } : scopes[index - jobs.length];
       if (topic) {
         this.#carried?.delete('job' in topic ? topic.job : scopeId(topic));
         this.#refuse(topic);
@@ -620,7 +616,7 @@ export class Live {
     }
     this.#open = true;
     this.#host.accepted();
-    this.#reached = new Set(this.#carried);
+    this.#reached = this.#carried;
     void this.#tellPresence();
     this.#setMode(mode);
     this.#round.signal.throwIfAborted();
@@ -669,7 +665,7 @@ export class Live {
     follower.ready = true;
     tell(follower, 'onReady');
     if (first) this.#subscribe(follower);
-    for (const id of follower.scopes.keys()) this.#tellShown(id);
+    if ('onShownJobs' in follower.handlers) for (const id of follower.scopes.keys()) this.#tellShown(id, [follower]);
     this.#readJobs(follower, true);
   }
 
@@ -716,8 +712,8 @@ export class Live {
     } else if (scoped && event === 'shown') {
       const id = scopeId({ name: scope, key });
       const job = asRecord(data['job']);
-      this.#keepShown(this.#shownOf(id, String(data['type'])), String(data['type']), job);
-      this.#tellShown(id);
+      const type = String(data['type']);
+      if (this.#keepShown(this.#shownOf(id, type), type, job)) this.#tellShown(id);
     } else if (scoped) {
       for (const follower of [...group]) {
         if (event === 'changed') tell(follower, 'onChanged', { scope, key });
@@ -756,8 +752,8 @@ export class Live {
   }
 
   /** Events that were on their way when the server read the list arrive after it, so an older version changes nothing. */
-  #keepShown(list: ShownList, type: string, { id, state, version, percent, startedBy }: Record<string, unknown>): void {
-    if (typeof id !== 'string' || typeof version !== 'number' || version < (list.get(id)?.version ?? 0)) return;
+  #keepShown(list: ShownList, type: string, { id, state, version, percent, startedBy }: Record<string, unknown>): boolean {
+    if (typeof id !== 'string' || typeof version !== 'number' || version < (list.get(id)?.version ?? 0)) return false;
     if (state === 'queued' || state === 'running' || state === 'waiting') {
       const job = {
         id, type, state,
@@ -769,18 +765,24 @@ export class Live {
       // Until the next snapshot, an older event must not bring a finished job back.
       list.set(id, { version });
     }
+    return true;
   }
 
   /** Tells each page of a scope its list when it differs from what the page knows. */
-  #tellShown(id: string): void {
-    const jobs = [...(this.#shown.get(id)?.values() ?? [])].flatMap(list => [...list.values()])
-      .flatMap(({ job }) => job ?? []).sort((one, other) => (one.id < other.id ? -1 : 1));
-    const json = JSON.stringify(jobs);
+  #tellShown(id: string, followers = [...(this.#byTopic.get(id) ?? [])]): void {
+    followers = followers.filter(f => f.ready && 'onShownJobs' in f.handlers);
+    if (!followers.length) return;
+    const jobs: ShownJob[] = [];
+    for (const list of this.#shown.get(id)?.values() ?? []) {
+      for (const { job } of list.values()) if (job) jobs.push(job);
+    }
+    const json = JSON.stringify(jobs.sort((a, b) => a.id < b.id ? -1 : 1));
     const [scope, key] = id.split('\n') as [string, string];
-    for (const follower of [...(this.#byTopic.get(id) ?? [])]) {
-      if (!follower.ready || (follower.shown.get(id) ?? '[]') === json) continue;
+    for (const follower of followers) {
+      if ((follower.shown.get(id) ?? '[]') === json) continue;
       follower.shown.set(id, json);
-      tell(follower, 'onShownJobs', { scope, key, jobs: structuredClone(jobs) });
+      // The list contains only scalar fields. Give each callback its own entries.
+      tell(follower, 'onShownJobs', { scope, key, jobs: jobs.map(job => ({ ...job })) });
     }
   }
 

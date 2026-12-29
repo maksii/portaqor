@@ -6,7 +6,7 @@ import { original, type Callbacks } from './notifications.ts';
 import { pause } from './pace.ts';
 import { hasPage } from './page.ts';
 import { orAborted, sleepUntil } from './time.ts';
-import type { Change, Following, MountOptions, StateChange, Topics, View } from './types.ts';
+import type { Change, Following, MountOptions, Topics, View } from './types.ts';
 
 interface Turn {
   value: unknown;
@@ -140,11 +140,15 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     return result;
   }
 
-  function changed(change: Change | StateChange, event: 'changed' | 'presence' | 'state'): void {
-    if (read && (shouldRead?.(change, event) ?? true)) {
-      changes++;
-      schedule();
-    }
+  function changeHandler<C extends Change>(event: 'changed' | 'presence' | 'state', handler?: (change: C) => void) {
+    return (change: C) => {
+      if (!ready || suspended) return;
+      if (read && (shouldRead?.(change, event) ?? true)) {
+        changes++;
+        schedule();
+      }
+      if (!signal.aborted) return handler?.call(handlers, change);
+    };
   }
 
   parent?.throwIfAborted();
@@ -168,22 +172,10 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
       schedule();
       if (!signal.aborted) return handlers.onReady?.();
     },
-    onChanged(change) {
-      if (!ready || suspended) return;
-      changed(change, 'changed');
-      if (!signal.aborted) return handlers.onChanged?.(change);
-    },
-    onState(change: StateChange) {
-      if (!ready || suspended) return;
-      changed(change, 'state');
-      if (!signal.aborted) return handlers.onState?.(change);
-    },
+    onChanged: changeHandler('changed', handlers.onChanged),
+    onState: changeHandler('state', handlers.onState),
     // Following with this handler makes the page come back sooner after a lost connection.
-    ...((handlers.onPresence || read) && { onPresence(change: Change) {
-      if (!ready || suspended) return;
-      changed(change, 'presence');
-      if (!signal.aborted) return handlers.onPresence?.(change);
-    } }),
+    ...((handlers.onPresence || read) && { onPresence: changeHandler('presence', handlers.onPresence) }),
     onReset() {
       suspended = false;
       schedule();
