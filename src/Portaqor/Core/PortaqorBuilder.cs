@@ -51,7 +51,7 @@ public sealed class PortaqorBuilder
 
     internal List<StampDefinition> Stamps { get; } = [];
 
-    internal List<(string[] Columns, TimeSpan MaxAge)> ContactColumns { get; } = [];
+    internal List<(string[] Columns, ContactCardOptions Options)> ContactColumns { get; } = [];
 
     internal List<Func<DataverseTokenRequest, CancellationToken, Task<DataverseToken>>> TokenSources { get; } = [];
 
@@ -170,10 +170,15 @@ public sealed class PortaqorBuilder
     /// Dataverse webhook, applies at once.
     /// </param>
     /// <param name="columns">Columns of the table <c>contact</c>, such as <c>fullname</c>. Name only what people see.</param>
-    public PortaqorBuilder ContactCards(TimeSpan maxAge, params string[] columns)
+    public PortaqorBuilder ContactCards(TimeSpan maxAge, params string[] columns) =>
+        ContactCards(new ContactCardOptions { MaxAge = maxAge }, columns);
+
+    /// <summary>Choose cache and request limits for the registered columns. Reads as the application without a permission check.</summary>
+    public PortaqorBuilder ContactCards(ContactCardOptions options, params string[] columns)
     {
+        ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(columns);
-        ContactColumns.Add((columns, maxAge));
+        ContactColumns.Add((columns, options));
         return this;
     }
 
@@ -297,18 +302,28 @@ public sealed class PortaqorBuilder
         State<TValue>(name, scope, TimeSpan.FromDays(1), durable);
 
     /// <summary>Registers shared state. With durable false the values live in an unlogged table and are lost after database failure.</summary>
-    public StateBuilder State<TValue>(string name, string scope, TimeSpan expiresAfter, bool durable) where TValue : class
+    public StateBuilder State<TValue>(string name, string scope, TimeSpan expiresAfter, bool durable) where TValue : class =>
+        State<TValue>(name, scope, new StateOptions { ExpiresAfter = expiresAfter, Durable = durable });
+
+    /// <summary>Choose the audience policy, lifetime, storage and limits for this state.</summary>
+    public StateBuilder State<TValue>(string name, string scope, StateOptions options) where TValue : class
     {
         ArgumentNullException.ThrowIfNull(scope);
-        var draft = new StateDraft(name, typeof(TValue), scope, expiresAfter, durable);
+        ArgumentNullException.ThrowIfNull(options);
+        var draft = new StateDraft(name, typeof(TValue), scope) { Options = options };
         States.Add(draft);
         return new StateBuilder(draft);
     }
 
     /// <summary>Site-local state for trusted handlers. No scope or stream events. The handler decides which keys and values a caller may use.</summary>
-    public PortaqorBuilder ServerState<TValue>(string name, TimeSpan expiresAfter, bool durable = true) where TValue : class
+    public PortaqorBuilder ServerState<TValue>(string name, TimeSpan expiresAfter, bool durable = true) where TValue : class =>
+        ServerState<TValue>(name, new StateOptions { ExpiresAfter = expiresAfter, Durable = durable });
+
+    /// <summary>Choose limits for handler-only state. It has no scope or events and cannot be tied to presence.</summary>
+    public PortaqorBuilder ServerState<TValue>(string name, StateOptions options) where TValue : class
     {
-        States.Add(new StateDraft(name, typeof(TValue), null, expiresAfter, durable));
+        ArgumentNullException.ThrowIfNull(options);
+        States.Add(new StateDraft(name, typeof(TValue), null) { Options = options });
         return this;
     }
 

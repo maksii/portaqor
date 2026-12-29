@@ -236,7 +236,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
         var definition = StateOf(name, typeof(TValue));
         lock (_lock)
         {
-            return _state.Where(entry => entry.Key.Name == definition.Name && entry.Key.Key == key.Value && entry.Value.ExpiresAt > Now && entry.Value.Includes(call))
+            return _state.Where(entry => entry.Key.Name == definition.Name && entry.Key.Key == key.Value && entry.Value.ExpiresAt > Now && entry.Value.Includes(call, definition.Options))
                 .ToDictionary(entry => entry.Key.Entry, entry => JsonSerializer.Deserialize<TValue>(entry.Value.Json, PortaqorJson.Plain)!, StringComparer.Ordinal);
         }
     }
@@ -274,7 +274,9 @@ public sealed partial class EngineDouble : IAsyncDisposable
         {
             if (details is null) return null;
             contract.Validate(details, services.ServiceProvider);
-            return contract.Write(details);
+            var bytes = contract.Write(details);
+            if (bytes.Length > definition.MaxDetailBytes) throw PortaqorException.InvalidField("details", $"Details have at most {definition.MaxDetailBytes} bytes.");
+            return bytes;
         }
     }
 
@@ -344,14 +346,14 @@ public sealed partial class EngineDouble : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(value);
         CheckEntry(entry);
-        return EventPublisher.Limited(StateOf(name, typeof(TValue)).Content.Write(value), name);
+        return SharedState.Limited(StateOf(name, typeof(TValue)), value);
     }
 
     /// <summary>Validate all visits before applying any changes of this operation or step.</summary>
-    internal void StageStore(string name, ScopeKey key, string entry, byte[] json, string owner, LiveAudience? audience = null, int keep = 0)
+    internal void StageStore(string name, ScopeKey key, string entry, byte[] json, string owner, LiveAudience? audience = null, int keep = 0, TimeSpan? lifetime = null)
     {
         MemoryEntry? prepared = null;
-        Stage.Add(Apply, take: () => prepared = Prepare(name, key, json, owner, audience, keep > 0));
+        Stage.Add(Apply, take: () => prepared = Prepare(name, key, json, owner, audience, keep > 0, lifetime));
 
         void Apply()
         {
@@ -366,9 +368,10 @@ public sealed partial class EngineDouble : IAsyncDisposable
         }
     }
 
-    private MemoryEntry Prepare(string name, ScopeKey key, byte[] json, string owner, LiveAudience? audience, bool appended)
+    private MemoryEntry Prepare(string name, ScopeKey key, byte[] json, string owner, LiveAudience? audience, bool appended, TimeSpan? lifetime = null)
     {
         var state = StateOf(name);
+        if (audience is null) SharedState.CheckUnaddressed(state);
         HashSet<Guid>? visits = null;
         if (state.EndsWithPresence)
         {
@@ -378,7 +381,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
             if (visits.Count == 0 || visits.Count != contacts.Count) throw new PortaqorException(ErrorCode.Conflict, "A viewer is missing.");
         }
 
-        return new MemoryEntry(json, owner, Now + state.ExpiresAfter, audience, visits, appended);
+        return new MemoryEntry(json, owner, Now + (lifetime ?? state.ExpiresAfter), audience, visits, appended);
     }
 
     /// <returns>False when somebody else holds the entry and only a free one was wanted.</returns>
@@ -387,6 +390,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
         var place = (name, key.Value, entry);
         lock (_lock)
         {
+            SharedState.CheckUnaddressed(StateOf(name));
             if (onlyWhenFree && _state.TryGetValue(place, out var held) && (held.Owner != owner || held.Audience is not null) && held.ExpiresAt > Now) return false;
             try
             {
@@ -414,7 +418,7 @@ public sealed partial class EngineDouble : IAsyncDisposable
         lock (_lock)
         {
             if (!_state.TryGetValue((name, key.Value, entry), out var held) || held.ExpiresAt <= Now) return null;
-            return held.Includes(call) ? held : throw new PortaqorException(ErrorCode.Denied, "This contact cannot update the entry.");
+            return held.Includes(call, StateOf(name).Options) ? held : throw new PortaqorException(ErrorCode.Denied, "This contact cannot update the entry.");
         }
     }
 
@@ -536,6 +540,7 @@ internal sealed record MemoryViewer(Guid Contact, DateTimeOffset Since, byte[]? 
 
 internal sealed record MemoryEntry(byte[] Json, string Owner, DateTimeOffset ExpiresAt, LiveAudience? Audience, HashSet<Guid>? Visits, bool Appended)
 {
-    public bool Includes(CallState? call) => call is null || Audience is null || call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule
-        || call.Originator.ContactId is { } id && (Audience.Contacts.Contains(id) || Audience.Roles.Intersect(call.Authorization.Roles, StringComparer.Ordinal).Any());
+    public bool Includes(CallState? call, StateOptions options) => call is null || call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule
+        || (Audience is null ? !options.RequireAudience : call.Originator.ContactId is { } id && (Audience.Contacts.Contains(id)
+            || options.AllowRoleAudience && Audience.Roles.Intersect(call.Authorization.Roles, StringComparer.Ordinal).Any()));
 }

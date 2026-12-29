@@ -199,6 +199,28 @@ public sealed class PresenceDetailTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Details_can_be_small_and_silent_and_ignore_hidden_polls()
+    {
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+            p.Scope("order").WithoutRecord("Quiet form").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true)
+                .Details<Typing>(announceChanges: false, maxBytes: 64).PollPresenceFor(TimeSpan.FromSeconds(8), TimeSpan.Zero).LeaveAfter(TimeSpan.Zero));
+        var (ada, ben) = (Guid.NewGuid(), Guid.NewGuid());
+        Assert.False((await world.AskAsync(ben, Order, isHidden: true)).Body.TryGetProperty("page", out _));
+        Assert.Equal(0, await world.System().Live.Presence.CountAsync("order", "a", Token));
+        var stream = await world.OpenAsync(ada, Order);
+        var page = await PageAsync(stream);
+        Assert.Equal(400, (await SetAsync(world, ada, page, new { part = new string('a', 65) })).Status);
+        Assert.Equal(204, (await SetAsync(world, ada, page, new { part = "address" })).Status);
+        Assert.Equal("address", (await DetailsAsync(world, ada))?.Part);
+        await stream.DisposeAsync();
+        await Eventually.PassesAsync(async () => Assert.Empty(await ViewersAsync(world)), TimeSpan.FromSeconds(2));
+        await world.SweepAsync();
+        Assert.Equal(0L, await world.ScalarAsync("SELECT count(*) FROM portaqor.event WHERE kind = 'presence'"));
+        await world.AskAsync(ben, Order, polling: true);
+        Assert.Equal(true, await world.ScalarAsync("SELECT expires_at <= now() + interval '8 seconds' FROM portaqor.live_presence WHERE scope = 'order'"));
+    }
+
+    [Fact]
     public async Task Hidden_polling_cannot_extend_details_beyond_thirty_seconds()
     {
         await using var world = await StartAsync();

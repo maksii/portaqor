@@ -908,6 +908,37 @@ public sealed class EngineDoubleTests
         Assert.Empty(engine.State<Note>("saved", "a"));
     }
 
+    [Fact]
+    public async Task Private_registration_lifetime_and_details_limits_apply_in_the_double()
+    {
+        var receiver = Guid.NewGuid();
+        var caller = new CallDouble { Originator = new Originator(OriginatorKind.Contact, Guid.NewGuid()) };
+        await using var engine = new EngineDouble(p =>
+        {
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true).Details<Note>(false, 32);
+            p.State<Note>("phone", "order", new StateOptions { RequireAudience = true, IncludeAuthor = true, MaxValueBytes = 32 });
+            p.Operation<None, None>("unaddressed").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, _, cancel) =>
+            {
+                await context.State.SetAsync("phone", "a", "one", new Note("here"), cancel);
+                return None.Value;
+            });
+            p.Operation<None, None>("write").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, _, cancel) =>
+            {
+                var policy = new StateWriteOptions(TimeSpan.FromSeconds(2), new LiveAudience(contacts: [receiver]));
+                await context.State.SetAsync("phone", "a", "one", new Note("here"), policy, cancel);
+                return None.Value;
+            });
+            p.Operation<None, Copied>("read").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle(async (context, _, cancel) =>
+                new Copied((await context.State.GetAsync<Note>("phone", "a", cancel)).Values.SingleOrDefault()?.Text ?? "none"));
+        });
+        Assert.Throws<PortaqorException>(() => engine.SetViewers("order", "a", new PresentContact<Note>(receiver, engine.Now, new Note(new string('x', 32)))));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => engine.CallAsync<None>("unaddressed", null, caller, Cancel));
+        await engine.CallAsync<None>("write", null, caller, Cancel);
+        Assert.Equal("here", (await engine.CallAsync<Copied>("read", null, caller, Cancel))!.Name);
+        engine.Advance(TimeSpan.FromSeconds(2));
+        Assert.Empty(engine.State<Note>("phone", "a"));
+    }
+
     private sealed class Circle
     {
         public Circle Self => this;

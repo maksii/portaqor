@@ -16,9 +16,6 @@ internal sealed class ContactCards : IDisposable
     /// <summary>Contacts of one call.</summary>
     public const int Most = 5_000;
 
-    /// <summary>For each environment. A card with long texts counts as several.</summary>
-    private const int Capacity = 10_000;
-
     private readonly IApplicationConnection _dataverse;
     private readonly IChangeSignal _signal;
     private readonly SiteRegistry _sites;
@@ -34,19 +31,26 @@ internal sealed class ContactCards : IDisposable
         _subscriptions = _definition is null ? [] : [signal.Subscribe(Hints.Access, AccessCleared, ForgetAll), signal.Subscribe(Hints.Card, Forget)];
     }
 
-    public async Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(CallState call, IEnumerable<Guid> ids, CancellationToken cancellationToken)
+    public async Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(CallState call, IEnumerable<Guid> ids, TimeSpan? maxAge, CancellationToken cancellationToken)
     {
         var asked = Check(_definition, ids);
+        var age = Age(_definition!, maxAge);
         await call.Gate.PassAsync(cancellationToken);
         if (asked.Count == 0) return new Dictionary<Guid, Row>();
         using (call.Timings.Measure(CallPart.Dataverse))
         {
-            var cards = await Of(call.Site.Environment).GetManyAsync(asked, ContactReader.Most, _definition!.MaxAge, DataverseSender.PurposeOf(call.Kind), cancellationToken);
+            var cards = await Of(call.Site.Environment).GetManyAsync(asked, _definition!.Options.BatchSize, age, DataverseSender.PurposeOf(call.Kind), cancellationToken);
             // This batch belongs to us. Negative results stay in the cache but need no second copy of all the hits.
             foreach (var (id, row) in cards)
                 if (row is null) cards.Remove(id);
             return cards!;
         }
+    }
+
+    internal static TimeSpan Age(ContactCardDefinition definition, TimeSpan? maxAge)
+    {
+        if (maxAge is { } limit) ArgumentOutOfRangeException.ThrowIfLessThan(limit, TimeSpan.Zero, nameof(maxAge));
+        return maxAge is { } age && age < definition.MaxAge ? age : definition.MaxAge;
     }
 
     /// <returns>Each contact once.</returns>
@@ -56,7 +60,7 @@ internal sealed class ContactCards : IDisposable
         if (definition is null) throw new InvalidOperationException("Register the columns that contacts are described with, with ContactCards.");
         var asked = ids.ToHashSet();
         if (asked.Contains(Guid.Empty)) throw new ArgumentException("An empty ID is no contact.", nameof(ids));
-        if (asked.Count > Most) throw new ArgumentException($"One call describes at most {Most} contacts.", nameof(ids));
+        if (asked.Count > definition.Options.MaxContacts) throw new ArgumentException($"One call describes at most {definition.Options.MaxContacts} contacts.", nameof(ids));
         return asked;
     }
 
@@ -85,12 +89,12 @@ internal sealed class ContactCards : IDisposable
     }
 
     private FactCache<Guid, Row?> Of(EnvironmentRuntime environment) => _cards.GetOrAdd(environment, _ => new(
-        _time, Capacity, row => 1 + ((row?.Values.Values.Sum(value => value is string text ? text.Length : 0) ?? 0) / 500), async (ids, purpose, cancellationToken) =>
+        _time, _definition!.Options.Capacity, row => 1 + ((row?.Values.Values.Sum(value => value is string text ? text.Length : 0) ?? 0) / 500), async (ids, purpose, cancellationToken) =>
         {
             var query = FetchQuery.From("contact").Select([.. _definition!.Columns]).Where("contactid", Comparison.In, [.. ids.Select(id => (object)id)]);
             var found = (await _dataverse.QueryAsync(environment, query, purpose, cancellationToken)).ToDictionary(row => row.Id);
             // A contact that does not exist is remembered as well, or everybody would ask for it again.
-            return ids.ToDictionary(id => id, id => new Fact<Row?>(found.GetValueOrDefault(id)));
+            return ids.ToDictionary(id => id, id => new Fact<Row?>(found.GetValueOrDefault(id), Keep: _definition.Options.Cache));
         }));
 
     /// <summary>See <see cref="Hints.Access"/>. A path is no reason, because it is about rows.</summary>

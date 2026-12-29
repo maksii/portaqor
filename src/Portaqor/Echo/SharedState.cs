@@ -13,9 +13,6 @@ namespace Portaqor.Echo;
 /// </remarks>
 internal sealed class SharedState(CallState call, Registrations registrations, CallScopes scopes, IDatabase database, WorkUnits units) : ISharedState
 {
-    /// <summary>A page reads the whole list at once.</summary>
-    private const int MostKept = 100;
-
     // Inline the visit check for list reads and maintenance. These can touch thousands of rows together.
     internal const string MissingVisit = """
         EXISTS (SELECT 1 FROM unnest(s.viewers) AS v(id)
@@ -27,7 +24,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         """;
 
     private const string Read = $"""
-        SELECT site, entry_key, CASE WHEN audience IS NULL OR $5 OR ($6::uuid IS NOT NULL AND
+        SELECT site, entry_key, CASE WHEN (audience IS NULL AND NOT $8) OR $5 OR ($6::uuid IS NOT NULL AND
                 ((audience->'contacts') ? $6::uuid::text OR (audience->'roles') ?| $7)) THEN value END, xmin::text
           FROM portaqor.shared_state s
          WHERE environment = $1 AND site = ANY ($2) AND name = $3 AND ltrim(scope_key, '!') = $4 AND expires_at > now()
@@ -176,7 +173,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     {
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
         var found = new List<(string Site, string Entry, TValue Value)>();
-        var audience = await ReadAccessAsync(cancellationToken);
+        var audience = await ReadAccessAsync(state.Definition, cancellationToken);
         try
         {
             using var measurement = call.Timings.Measure(CallPart.Database);
@@ -205,11 +202,16 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         return entries;
     }
 
-    private async Task<NpgsqlParameter[]> ReadAccessAsync(CancellationToken cancellationToken) =>
-    [
-        new NpgsqlParameter<bool> { TypedValue = call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule },
-        Parameters.Id(call.Originator.ContactId), Parameters.Texts([.. await scopes.RolesAsync(cancellationToken)]),
-    ];
+    private async Task<NpgsqlParameter[]> ReadAccessAsync(StateDefinition definition, CancellationToken cancellationToken)
+    {
+        var roles = await scopes.RolesAsync(cancellationToken);
+        return
+        [
+            new NpgsqlParameter<bool> { TypedValue = call.Originator.Kind is OriginatorKind.System or OriginatorKind.Schedule },
+            Parameters.Id(call.Originator.ContactId), Parameters.Texts(definition.Options.AllowRoleAudience ? [.. roles] : []),
+            new NpgsqlParameter<bool> { TypedValue = definition.Options.RequireAudience },
+        ];
+    }
 
     public Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, CancellationToken cancellationToken) where TValue : class =>
         StoreAsync(name, key, entry, value, null, cancellationToken);
@@ -217,18 +219,23 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
     public Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience audience, CancellationToken cancellationToken) where TValue : class =>
         StoreAsync(name, key, entry, value, audience ?? throw new ArgumentNullException(nameof(audience)), cancellationToken);
 
-    private async Task StoreAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience? audience, CancellationToken cancellationToken) where TValue : class
+    public Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, StateWriteOptions options, CancellationToken cancellationToken) where TValue : class =>
+        StoreAsync(name, key, entry, value, options.Audience, cancellationToken, options.ExpiresAfter);
+
+    private async Task StoreAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience? audience, CancellationToken cancellationToken, TimeSpan? expiresAfter = null) where TValue : class
     {
         call.Effects.ThrowIfReadOnly("change of shared state");
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
         var content = Content(state, entry, value);
-        var recipients = Recipients(call, state.Definition, audience);
+        if (expiresAfter is { } lifetime)
+            state = state with { Definition = WithLifetime(state.Definition, lifetime) };
+        var recipients = Recipients(call, state.Definition, audience).Json;
         await call.SaveAsync("change of shared state", work =>
         {
             LockEntry(work, state, entry);
             foreach (var site in state.InLockOrder) work.Add(WorkPhase.Write, state.Sql(Set), Values(state, site, entry, content, recipients));
             FinishWrite(work, state, entry, recipients);
-            work.Ring(Hints.Event);
+            if (state.Announces) work.Ring(Hints.Event);
         }, cancellationToken);
     }
 
@@ -237,6 +244,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         call.Effects.ThrowIfReadOnly("change of shared state");
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
         var content = Content(state, entry, value);
+        CheckUnaddressed(state.Definition);
         var isHeld = false;
         // Not in the unit of work of the handler: the answer is needed now, and it must not hold the row until the handler has ended.
         var work = units.Begin(call.Lease);
@@ -255,7 +263,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         }
 
         FinishWrite(work, state, entry);
-        work.Ring(Hints.Event);
+        if (state.Announces) work.Ring(Hints.Event);
         try
         {
             await call.CommitAsync(work, cancellationToken);
@@ -294,7 +302,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
                 ]);
             }
 
-            work.Ring(Hints.Event);
+            if (state.Announces) work.Ring(Hints.Event);
         }, cancellationToken);
     }
 
@@ -312,16 +320,16 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
                 ]);
             }
 
-            work.Ring(Hints.Event);
+            if (state.Announces) work.Ring(Hints.Event);
         }, cancellationToken);
     }
 
     public async Task AppendAsync<TValue>(string name, ScopeKey key, TValue value, int keep, CancellationToken cancellationToken) where TValue : class
     {
         call.Effects.ThrowIfReadOnly("change of shared state");
-        CheckKept(keep);
         ArgumentNullException.ThrowIfNull(value);
         var state = await OpenAsync(name, key, typeof(TValue), cancellationToken);
+        CheckKept(state.Definition, keep);
         var content = Limited(state, value);
         var id = Guid.NewGuid().ToString("N");
         SiteRuntime[] sites = [.. state.InLockOrder];
@@ -334,7 +342,7 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
                 Parameters.Id(call.Originator.ContactId), Parameters.Text(OriginatorText.Of(call)), Parameters.Json(content), Parameters.Time(state.Definition.ExpiresAfter),
                 Parameters.Texts([.. sites.Select(site => state.TopicOf(site) ?? "")]), Parameters.Number((long)keep), new NpgsqlParameter<bool> { TypedValue = state.Definition.EndsWithPresence },
             ]);
-            work.Ring(Hints.Event);
+            if (state.Announces) work.Ring(Hints.Event);
         }, cancellationToken);
     }
 
@@ -368,12 +376,12 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
 
     private async Task<Previous?> FindAsync(OpenState state, SiteRuntime site, string entry, CancellationToken cancellationToken)
     {
-        var audience = await ReadAccessAsync(cancellationToken);
+        var audience = await ReadAccessAsync(state.Definition, cancellationToken);
         try
         {
             using var measurement = call.Timings.Measure(CallPart.Database);
             await using var connection = await database.OpenAsync(cancellationToken);
-            await using var command = new NpgsqlCommand(state.Sql(Read + " AND entry_key = $8"), connection)
+            await using var command = new NpgsqlCommand(state.Sql(Read + " AND entry_key = $9"), connection)
             {
                 Parameters =
                 {
@@ -409,13 +417,14 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         }
         else if (old is null)
         {
+            CheckUnaddressed(state.Definition);
             LockEntry(work, state, entry);
             work.Add(WorkPhase.Write, state.Sql(AddOnly), Values(state, site, entry, next), read);
             FinishWrite(work, state, entry);
         }
         else work.Add(WorkPhase.Write, state.Sql(Replace), [.. BasicValues(state, site, entry, next), Parameters.Text(old.Version)], read);
 
-        work.Ring(Hints.Event);
+        if (state.Announces) work.Ring(Hints.Event);
         await call.CommitAsync(work, cancellationToken);
         return isStored;
     }
@@ -438,13 +447,33 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         return new OpenState(definition, key, definition.Scope.SharedWith.Count > 0 ? [HomeOf(definition.Scope, sites[0].Environment)] : sites);
     }
 
-    internal static byte[]? Recipients(CallState call, StateDefinition definition, LiveAudience? audience)
+    internal static StateDefinition WithLifetime(StateDefinition definition, TimeSpan lifetime)
     {
-        if (audience is null) return null;
+        ArgumentOutOfRangeException.ThrowIfLessThan(lifetime, TimeSpan.FromSeconds(1));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(lifetime, definition.ExpiresAfter);
+        return definition with { Options = definition.Options with { ExpiresAfter = lifetime } };
+    }
+
+    internal static void CheckUnaddressed(StateDefinition definition)
+    {
+        if (definition.Options.RequireAudience) throw new InvalidOperationException($"State '{definition.Name}' requires an explicit audience.");
+    }
+
+    internal static (LiveAudience? Audience, byte[]? Json) Recipients(CallState call, StateDefinition definition, LiveAudience? audience)
+    {
+        if (audience is null)
+        {
+            CheckUnaddressed(definition);
+            return default;
+        }
+
         if (call.IsPublic) throw new PortaqorException(ErrorCode.Denied, "Visitors cannot target an audience.");
         if (definition.Scope is { SharedWith.Count: > 0 }) throw new InvalidOperationException("A state audience needs a site-local scope.");
         if (definition.EndsWithPresence && audience.Roles.Count != 0) throw new InvalidOperationException("EndsWithPresence needs individually named contacts.");
-        return EventPublisher.Limited(AudienceMessage.Write(audience, "{}"u8.ToArray()), definition.Name);
+        if (!definition.Options.AllowRoleAudience && audience.Roles.Count != 0) throw new InvalidOperationException($"State '{definition.Name}' does not allow web roles.");
+        if (definition.Options.IncludeAuthor && call.Originator.ContactId is { } author && !audience.Contacts.Contains(author))
+            audience = new LiveAudience(audience.Roles, [.. audience.Contacts, author]);
+        return (audience, EventPublisher.Limited(AudienceMessage.Write(audience, "{}"u8.ToArray()), definition.Name));
     }
 
     private List<NpgsqlParameter> Values(OpenState state, SiteRuntime site, string entry, byte[] content, byte[]? audience = null) =>
@@ -466,13 +495,21 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         return Limited(state, value);
     }
 
-    public static void CheckKept(int keep)
+    public static void CheckKept(StateDefinition definition, int keep)
     {
+        CheckUnaddressed(definition);
         ArgumentOutOfRangeException.ThrowIfLessThan(keep, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(keep, MostKept);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(keep, definition.Options.MaxKept);
     }
 
-    private static byte[] Limited(OpenState state, object value) => EventPublisher.Limited(state.Definition.Content.Write(value), state.Definition.Name);
+    private static byte[] Limited(OpenState state, object value) => Limited(state.Definition, value);
+
+    internal static byte[] Limited(StateDefinition definition, object value)
+    {
+        var content = EventPublisher.Limited(definition.Content.Write(value), definition.Name);
+        return content.Length <= definition.Options.MaxValueBytes ? content
+            : throw new InvalidOperationException($"State '{definition.Name}' allows at most {definition.Options.MaxValueBytes} bytes.");
+    }
 
     private static void CheckEntry(string entry)
     {
@@ -495,7 +532,9 @@ internal sealed class SharedState(CallState call, Registrations registrations, C
         /// <summary>The scope and its key as they are stored.</summary>
         public string Scope => $"{Definition.Scope?.Name}/{Key.Value}";
 
-        public string? TopicOf(SiteRuntime site) => Definition.Scope is { } scope ? Topics.Scope(site, scope.SharedWith.Count > 0, scope.Name, Key) : null;
+        public bool Announces => Definition.Options.AnnounceChanges && Definition.Scope is not null;
+
+        public string? TopicOf(SiteRuntime site) => Announces && Definition.Scope is { } scope ? Topics.Scope(site, scope.SharedWith.Count > 0, scope.Name, Key) : null;
 
         public string Sql(string statement) => Definition.Durable ? statement : statement.Replace("portaqor.shared_state", "portaqor.ephemeral_state", StringComparison.Ordinal);
     }

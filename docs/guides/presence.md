@@ -78,7 +78,7 @@ Without the option, you can still show a fresh count after an edit. Read the cou
 ## Show who does what
 
 To show who has an order open, since when and on which part of the form, declare details for the scope. They
-need `includeContactIds: true`, and always announce changes. The browser client needs version 1.1.2.
+need `includeContactIds: true`. Changes are announced by default. The browser client needs version 1.1.2.
 
 ```csharp
 p.Scope("order-form").OnRecord("smp_order").Allow(Rule.Baseline())
@@ -123,9 +123,14 @@ form.addEventListener('focusin', event => visitors.setPresence({ part: event.tar
 - With several tabs, the tab that has set its details last counts. When it closes, the details of the other tab show again.
 - `setPresence(null)` takes them back. Quick changes are combined: after the first ten, a page sends the newest value every three seconds.
 - `Since` stays the same over a reload, another tab and a move to another host. It begins again after the contact has left.
-- Pages hear `onPresence` when the visible details of a contact change. The event holds only the scope and key.
+- By default pages hear `onPresence` when visible details change. The event holds only the scope and key.
+  Use `.Details<FormActivity>(announceChanges: false, maxBytes: 256)` to silence these hints and limit the JSON to 256 UTF-8 bytes.
+  With silent details, `TrackPresence(announceChanges: true)` still notifies pages of arrivals and departures.
+  Details remain available to authorized handlers. Omit `Details` to collect none.
 - A contact counts for 5 seconds after the last page was closed, so that a change of page is no departure and arrival. Set another time from 1 to 30
-  seconds with `.LeaveAfter(TimeSpan.FromSeconds(10))`. It works for every scope that announces changes, whose default is 1.2 seconds.
+  seconds with `.LeaveAfter(TimeSpan.FromSeconds(10))`. Set `.LeaveAfter(TimeSpan.Zero)` for immediate departure on a normal close.
+  A reload can then end shared data and start a new visit. Planned stream renewals and host restarts keep their reconnect windows.
+  The setting also applies to announcing scopes (default 1.2 seconds), conversations and state tied to presence (both default 5 seconds).
 - Details are for people. Never decide access or a save by them, and leave out what the readers of the scope must not know.
 
 ## Find active pages and viewers
@@ -171,7 +176,31 @@ public sealed record DeskViewers(string[] Names);
 
 `DescribeAsync` checks no permission. Here the web role decides who sees names, so visitors and other contacts get none.
 
+For a directory whose names must be read afresh, register only the fields you need and disable the cache.
+Use this registration in place of the earlier `ContactCards` call.
+
+```csharp
+p.ContactCards(new ContactCardOptions { Cache = false, MaxContacts = 50, BatchSize = 25 }, "fullname");
+```
+
+- `Cache` defaults to true. False asks Dataverse on every call and retains no positive or negative answer between calls.
+  `MaxAge` defaults to five minutes, configurable from one second to one hour.
+- `Capacity` limits cache weight per environment to 1–10,000, default 10,000. A card costs one plus one per
+  500 characters of text. `MaxContacts` limits distinct IDs per call to 1–5,000. `BatchSize` limits contacts
+  per Dataverse query to 1–400. Both default to their maximum. Smaller batches increase request count.
+- For one sensitive read on a cached host, call `await context.Contacts.DescribeAsync(ids, TimeSpan.Zero, cancel)`.
+  This refreshes the cache. A positive age can tighten the host limit for this call.
+
 ## When counts change
+
+Set the lifetime of a polling grant on one scope with
+`.PollPresenceFor(TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(25))`. Foreground polls allow
+1–15 seconds, hidden polls 1–90 seconds. The defaults are 15 and 90. Other limits below still apply.
+Zero disables renewals from that kind of poll. An existing grant lasts until its own expiry.
+Keep the client interval plus network delay below the chosen lifetime to avoid false departures.
+For example, poll every 5 seconds while visible and every 15 seconds while hidden for the lifetimes above.
+Disabling hidden polling presence does not disconnect a stream or prevent a client claiming to be visible.
+Use the client's hidden-tab settings to stop following while hidden. Never authorize work from visibility alone.
 
 - A stream counts after the contact and the scope pass their checks. Portaqor normally publishes
   presence before `onReady`, waiting at most one second. A slow check or database can delay visibility.

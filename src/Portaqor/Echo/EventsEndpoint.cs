@@ -175,7 +175,8 @@ internal sealed class EventsEndpoint(
         var type = http.Request.GetTypedHeaders().Accept is [var only] ? only : null;
         var mark = Parameter("presence");
         // The first answer names the page, and its next questions repeat the name.
-        Guid? page = mark is "1" or "2" && answers.Any(answer => answer is { Key.Scope.Details: not null, Value.Answer: ScopeAnswer.Allowed })
+        Guid? page = mark is "1" or "2" && answers.Any(answer => answer is { Key.Scope: { Details: not null } scope, Value.Answer: ScopeAnswer.Allowed }
+            && (mark == "2" ? scope.HiddenPollLifetime : scope.PollLifetime) > TimeSpan.Zero)
             ? Guid.TryParseExact(Parameter("page"), "D", out var known) && known != Guid.Empty ? known : Guid.NewGuid() : null;
         if (mark is "1" or "2")
             await LiveStreams.WaitForPublicationAsync(streams.PollPresence(call, answers, askedAt, caller.ExpiresAt, isHidden: mark is "2", page), cancellationToken);
@@ -234,7 +235,8 @@ internal sealed class EventsEndpoint(
         json.WriteEndArray();
         if (call.Originator.ContactId is not null && answers.Any(answer => answer is { Key.Scope.Presence: not Definitions.PresenceMode.Off, Value.Answer: ScopeAnswer.Allowed })) json.WriteBoolean("present", true);
         if (mark == "2" && call.Originator.ContactId is not null &&
-            (page is not null || answers.Any(answer => answer is { Key.Scope.NeedsContinuity: true, Value.Answer: ScopeAnswer.Allowed })))
+            (page is not null || answers.Any(answer => answer is { Key.Scope: { } scope, Value.Answer: ScopeAnswer.Allowed }
+                && scope.HiddenPollLifetime > TimeSpan.Zero && (scope.NeedsContinuity || scope.HiddenPollLifetime < TimeSpan.FromSeconds(90)))))
             json.WriteBoolean("shortLease", true);
         if (page is not null && call.Originator.ContactId is not null) json.WriteString("page", page.Value);
         if (lists is not null)

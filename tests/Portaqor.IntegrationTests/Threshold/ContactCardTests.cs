@@ -44,6 +44,29 @@ public sealed class ContactCardTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_host_can_disable_retention_limit_lists_and_force_a_refresh_for_one_call()
+    {
+        await using var product = await StartAsync(register: p => p.ContactCards(new ContactCardOptions
+        {
+            Cache = false, MaxContacts = 2, BatchSize = 1,
+        }, "fullname", "emailaddress1"));
+        await NamesAsync(product, Ada);
+        product.Dataverse.Requests.Clear();
+        await NamesAsync(product, Ada, Ben);
+        Assert.Equal(2, Reads(product).Count);
+        product.Dataverse.Update("contact", Ada, new { fullname = "Changed" });
+        Assert.Equal("Changed", (await NamesAsync(product, Ada))[Ada]);
+        Assert.Equal(3, Reads(product).Count);
+        Assert.Equal(500, (await SendAsync(product, "names", new { ids = new[] { Ada, Ben, Caller } })).Status);
+
+        await using var cached = await StartAsync();
+        await NamesAsync(cached, Ada);
+        cached.Dataverse.Update("contact", Ada, new { fullname = "Byron" });
+        var answer = await PostAsync(cached, "names.fresh", new { ids = new[] { Ada } });
+        Assert.Equal("Byron", answer.Json.GetString());
+    }
+
+    [Fact]
     public async Task More_contacts_than_one_request_takes_are_read_with_as_few_as_possible()
     {
         var many = Enumerable.Range(0, 900).Select(_ => Guid.NewGuid()).ToArray();
@@ -154,6 +177,8 @@ public sealed class ContactCardTests(PostgresFixture postgres)
         p.Operation<People, Dictionary<Guid, string>>("names").WithoutRecord("The test asks for contacts.").Allow(Rule.SignedIn()).DiscardResult().Handle(async (context, input, cancel) =>
             (await context.Contacts.DescribeAsync(input.Ids, cancel)).ToDictionary(
                 person => person.Key, person => $"{person.Value.Get<string>("fullname")} {person.Value.Get<string>("emailaddress1")}".Trim()));
+        p.Operation<People, string>("names.fresh").WithoutRecord("A current contact card.").Allow(Rule.SignedIn()).DiscardResult()
+            .Handle(async (context, input, cancel) => (await context.Contacts.DescribeAsync(input.Ids, TimeSpan.Zero, cancel))[input.Ids[0]].Get<string>("fullname")!);
         p.Operation<Amount, None>("names.wrong").WithoutRecord("The test asks for contacts.").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
         {
             await context.Contacts.DescribeAsync(input.Count == 0 ? [Guid.Empty] : Enumerable.Range(0, input.Count).Select(_ => Guid.NewGuid()), cancel);

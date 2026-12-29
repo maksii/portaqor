@@ -26,7 +26,15 @@ internal sealed class ScopeDefinition
     /// <summary>Keep the same viewer on reload, also when the scope does not announce changes.</summary>
     public bool NeedsContinuity { get; init; }
 
-    /// <summary>What a page may say about its contact. Never without <see cref="AnnouncesPresence"/> and <see cref="PresenceMode.Viewers"/>.</summary>
+    public bool AnnouncesDetails { get; init; }
+
+    public int MaxDetailBytes { get; init; } = 1024;
+
+    public TimeSpan PollLifetime { get; init; } = TimeSpan.FromSeconds(15);
+
+    public TimeSpan HiddenPollLifetime { get; init; } = TimeSpan.FromSeconds(90);
+
+    /// <summary>What a page may say about its contact. Requires <see cref="PresenceMode.Viewers"/>.</summary>
     public InputContract? Details { get; init; }
 
     /// <summary>
@@ -79,7 +87,14 @@ internal sealed record JobShown(string Job, ScopeDefinition Scope)
 internal sealed record MessageDefinition(string Name, OutputContract Content, FrozenSet<string> Scopes, bool IsBroadcast, LiveDelivery Delivery, TimeSpan? Lifetime);
 
 /// <summary>Temporary shared state.</summary>
-internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition? Scope, TimeSpan ExpiresAfter, bool Durable, bool EndsWithPresence);
+internal sealed record StateDefinition(string Name, OutputContract Content, ScopeDefinition? Scope, StateOptions Options)
+{
+    public bool EndsWithPresence => Options.EndsWithPresence;
+
+    public TimeSpan ExpiresAfter => Options.ExpiresAfter;
+
+    public bool Durable => Options.Durable;
+}
 
 /// <summary>A calling system.</summary>
 /// <remarks><c>Sites</c>: In the order of the registration, all of one environment. Its jobs belong to the first.</remarks>

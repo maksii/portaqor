@@ -56,6 +56,8 @@ internal sealed class PresenceEndpoint(
 
     private static readonly InputContract Input = new(typeof(PresenceRequest));
 
+    private readonly string[] _announcing = [.. registrations.Scopes.Values.Where(scope => scope.AnnouncesDetails).Select(scope => scope.Name)];
+
     private static readonly TimeSpan AskLimit = TimeSpan.FromSeconds(10);
 
     /// <summary>A slow database can store the lease after the page has heard that its stream is open.</summary>
@@ -100,7 +102,7 @@ internal sealed class PresenceEndpoint(
                     UNION ALL
                     SELECT a.details, a.set_at, $4 WHERE a.details IS NOT NULL) n
                  ORDER BY n.set_at DESC, n.page_id DESC LIMIT 1) after ON true
-             WHERE before.details IS DISTINCT FROM after.details
+             WHERE a.scope = ANY ($10::text[]) AND before.details IS DISTINCT FROM after.details
         )
         SELECT scope, scope_key FROM asked
         """;
@@ -149,7 +151,7 @@ internal sealed class PresenceEndpoint(
                 throw new PortaqorException(ErrorCode.Denied, "One of the scopes does not exist here.");
             if (scope.Details is not { } contract) continue;
             var field = $"scopes[{place}].details";
-            if (!asked.TryAdd(Question.AboutScope(scope, new ScopeKey(value)), (Check(call, contract, details, field), TimeSpan.FromMilliseconds(Math.Clamp(age, 0, 86_400_000)))))
+            if (!asked.TryAdd(Question.AboutScope(scope, new ScopeKey(value)), (Check(call, contract, details, field, scope.MaxDetailBytes), TimeSpan.FromMilliseconds(Math.Clamp(age, 0, 86_400_000)))))
                 throw PortaqorException.InvalidField($"scopes[{place}]", "Name each scope and key once.");
         }
 
@@ -157,7 +159,7 @@ internal sealed class PresenceEndpoint(
     }
 
     /// <summary>The declared fields only, in the form in which they are stored.</summary>
-    private static string? Check(CallState call, InputContract contract, UncheckedJson? details, string field)
+    private static string? Check(CallState call, InputContract contract, UncheckedJson? details, string field, int maxBytes)
     {
         if (details is null) return null;
         byte[] json;
@@ -170,7 +172,7 @@ internal sealed class PresenceEndpoint(
             throw PortaqorException.Refuse(fields.ToDictionary(entry => entry.Key == "$" ? field : InputContract.Join(field, entry.Key), entry => entry.Value));
         }
 
-        if (json.Length > MostBytes) throw PortaqorException.InvalidField(field, $"Details have at most {MostBytes} bytes.");
+        if (json.Length > maxBytes) throw PortaqorException.InvalidField(field, $"Details have at most {maxBytes} bytes.");
         return System.Text.Encoding.UTF8.GetString(json);
     }
 
@@ -189,7 +191,7 @@ internal sealed class PresenceEndpoint(
                     Parameters.Text(site.Environment.Name), Parameters.Text(site.Name), Parameters.Id(contact), Parameters.Id(page),
                     Parameters.Texts([.. asked.Keys.Select(question => question.Scope!.Name)]), Parameters.Texts([.. asked.Keys.Select(question => question.Key.Value)]),
                     new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb, Value = asked.Values.Select(value => value.Json).ToArray() },
-                    new NpgsqlParameter<TimeSpan[]> { TypedValue = [.. asked.Values.Select(value => value.Age)] }, Parameters.Number(settings.Live.StreamsPerContact),
+                    new NpgsqlParameter<TimeSpan[]> { TypedValue = [.. asked.Values.Select(value => value.Age)] }, Parameters.Number(settings.Live.StreamsPerContact), Parameters.Texts(_announcing),
                 },
             };
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);

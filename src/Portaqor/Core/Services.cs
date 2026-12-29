@@ -137,6 +137,10 @@ public interface ISharedState
     /// <summary>Entries that have not expired, by entry name.</summary>
     Task<IReadOnlyDictionary<string, TValue>> GetAsync<TValue>(string name, ScopeKey key, CancellationToken cancellationToken) where TValue : class;
 
+    /// <summary>Sets an entry with its own lifetime and optional audience, within the registration's limits.</summary>
+    Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, StateWriteOptions options, CancellationToken cancellationToken) where TValue : class =>
+        throw new NotSupportedException("This implementation cannot set a lifetime per entry.");
+
     /// <summary>Sets or renews an entry and restricts its reads and change hints to the selected audience on this site.</summary>
     Task SetAsync<TValue>(string name, ScopeKey key, string entry, TValue value, LiveAudience audience, CancellationToken cancellationToken) where TValue : class =>
         throw new NotSupportedException("This implementation cannot target a state audience.");
@@ -222,6 +226,29 @@ public interface IContacts
     /// <param name="cancellationToken">Ends with the call.</param>
     /// <returns>A row for each contact. One that does not exist is missing here. An inactive one is included.</returns>
     Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken);
+
+    /// <summary>Ask for cards no older than the shorter of the registered age and this age. Zero forces a refresh.</summary>
+    Task<IReadOnlyDictionary<Guid, Row>> DescribeAsync(IEnumerable<Guid> ids, TimeSpan maxAge, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This implementation cannot override the age of a card.");
+}
+
+/// <summary>Limits of contact reads as the application, per host.</summary>
+public sealed record ContactCardOptions
+{
+    /// <summary>Keep cards in memory between requests. False always asks Dataverse and retains no answer in the cache.</summary>
+    public bool Cache { get; init; } = true;
+
+    /// <summary>Maximum age of a cached card, from one second to one hour.</summary>
+    public TimeSpan MaxAge { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Cache weight per environment, 1 to 10,000. Each card costs one plus one per 500 characters.</summary>
+    public int Capacity { get; init; } = 10_000;
+
+    /// <summary>Maximum number of distinct contacts per call, 1 to 5,000.</summary>
+    public int MaxContacts { get; init; } = 5_000;
+
+    /// <summary>Maximum contacts per Dataverse query, 1 to 400.</summary>
+    public int BatchSize { get; init; } = 400;
 }
 
 /// <summary>Outgoing webhooks.</summary>
