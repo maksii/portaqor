@@ -30,6 +30,9 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     /// </summary>
     private static readonly TimeSpan CheckAnnouncedEvery = TimeSpan.FromSeconds(25);
 
+    /// <summary>The same where they have details, whose leases have no time beyond <see cref="MostAge"/>: they must be gone 30 seconds after a crash.</summary>
+    private static readonly TimeSpan CheckDetailedEvery = TimeSpan.FromSeconds(22.5);
+
     /// <summary>
     /// A permission counts this long after the question about it. Facts were at most as old then, so access ends within 60 seconds. After it
     /// events wait for the next answer.
@@ -179,7 +182,7 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
             // or ask again at once if an opening rule could not answer.
             var next = IsOpen(answers) ? time.GetTimestamp() : stream.CheckedAt + Ticks(EveryOf(stream.Receiver));
             stream.Receiver.CheckAt = Math.Min(stream.Receiver.CheckAt, next);
-            var ready = Frame.Ready(mark, from, refused, stream.PresenceReady is not null && stream.Receiver.Originator.ContactId is not null);
+            var ready = Frame.Ready(mark, from, refused, stream.PresenceReady is not null && stream.Receiver.Originator.ContactId is not null, stream.PageId);
             return isLost ? [ready, Frame.Lost(mark, from)] : [ready];
         }
     }
@@ -392,7 +395,8 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
     // Under the lock
     // ---------------------------------------------------------------------------------------------------------------------
 
-    private static TimeSpan EveryOf(Receiver receiver) => receiver.Streams.Any(stream => stream.AnnouncesPresence) ? CheckAnnouncedEvery : CheckEvery;
+    private static TimeSpan EveryOf(Receiver receiver) => receiver.Streams.Any(stream => stream.PageId is not null) ? CheckDetailedEvery
+        : receiver.Streams.Any(stream => stream.AnnouncesPresence) ? CheckAnnouncedEvery : CheckEvery;
 
     private void ThrowIfFull(SiteRuntime site, IPAddress? visitor)
     {
@@ -452,6 +456,8 @@ internal sealed partial class LiveStreams(PortaqorSettings settings, SiteRegistr
         // A fresh page has no history to fetch. The queue still needs the safe position.
         string[] addresses = isFirst && from == _state!.Position ? [] : [.. allowed.SelectMany(topic => topic.Addresses)];
         Send(stream, CatchUpOf(stream, addresses, from, isFirst, starts));
+        // The details of the page went with its lease. It sends them again after each ready.
+        if (!isFirst && allowed.Any(HasDetails)) Send(stream, Frame.Ready(_state!.Mark, _state.Position, []));
     }
 
     private void Hold(LiveStream stream)

@@ -48,6 +48,42 @@ internal sealed class LivePresence(CallState call, CallScopes scopes, IAccessCon
         return new Page<Guid>(viewers, next);
     }
 
+    public async Task<Page<PresentContact<TDetails>>> ViewersAsync<TDetails>(string scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken) where TDetails : class
+    {
+        var definition = Find(scope);
+        if (definition.Details is not { } contract) throw new InvalidOperationException($"The scope '{scope}' has no Details.");
+        if (contract.Type != typeof(TDetails)) throw new InvalidOperationException($"The details of the scope '{scope}' are registered with {contract.Type.Name}, not {typeof(TDetails).Name}.");
+        CallScopes.CheckKey(definition, key);
+        await scopes.AllowAsync(definition, key, cancellationToken);
+        var cursor = Cursor(scope, key.Value, page);
+        var after = Position(cursor, page) is { } position ? Guid.Parse(position) : (Guid?)null;
+        // The oldest lease has the time of the arrival. An instance of an older version gives its own leases a new one.
+        var viewers = await ReadAsync(scope, $"""
+            SELECT v.contact_id, v.since, (
+                SELECT d.details FROM portaqor.live_presence_detail d
+                 WHERE (d.environment, d.site, d.scope, d.scope_key, d.contact_id) = ($1, $2, $3, $4, v.contact_id) AND d.expires_at > now()
+                 ORDER BY d.set_at DESC, d.page_id DESC LIMIT 1)
+              FROM (SELECT contact_id, min(since) AS since {Filter} AND scope_key = $4 AND (contact_id > $5 OR $5 IS NULL) GROUP BY contact_id ORDER BY contact_id LIMIT $6) v
+             ORDER BY v.contact_id
+            """, reader => new PresentContact<TDetails>(reader.GetGuid(0), reader.GetFieldValue<DateTimeOffset>(1), reader.IsDBNull(2) ? null : Read(reader.GetFieldValue<byte[]>(2))),
+            cancellationToken, Parameters.Text(key.Value), Parameters.Id(after), Parameters.Number(page.Size + 1));
+        string? next = null;
+        if (viewers.Count > page.Size)
+        {
+            viewers.RemoveAt(page.Size);
+            next = cursor.Protect(viewers[^1].ContactId.ToString("D"));
+        }
+
+        return new Page<PresentContact<TDetails>>(viewers, next);
+
+        // While an update of the host is rolled out, a page can have set what the other version declares.
+        TDetails? Read(byte[] json)
+        {
+            try { return (TDetails)contract.ReadLenient(json, call.Services); }
+            catch (PortaqorException) { return null; }
+        }
+    }
+
     public async Task<Page<ActiveScope>> ActiveAsync(string scope, PageRequest page, CancellationToken cancellationToken)
     {
         var definition = Find(scope);

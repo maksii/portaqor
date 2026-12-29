@@ -78,7 +78,7 @@ internal sealed class StateSweep(IDatabase database, IChangeSignal signal, Regis
 
 /// <summary>
 /// Removes the leases that ran out in scopes that announce changes, and tells their pages: a closed tab after its short wait, and everybody whom an
-/// instance that no longer exists has left behind. Leases of the other scopes go with <see cref="TableRetention"/>, a minute later and in silence.
+/// instance that no longer exists has left behind. The same for the details of a page that is gone. Leases of the other scopes go with <see cref="TableRetention"/>, a minute later and in silence.
 /// </summary>
 internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Registrations registrations, IInstance instance) : IRetentionTask
 {
@@ -89,16 +89,33 @@ internal sealed class PresenceSweep(IDatabase database, IChangeSignal signal, Re
             DELETE FROM portaqor.live_presence WHERE ctid = ANY (ARRAY(
                 SELECT ctid FROM portaqor.live_presence WHERE expires_at <= now() AND scope = ANY ($1) ORDER BY expires_at LIMIT $2 FOR UPDATE))
          RETURNING environment, site, scope, scope_key, contact_id
-        ), told AS (
-            INSERT INTO portaqor.event (environment, site, topic, kind, subject)
-            SELECT DISTINCT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope FROM gone g
+        ), silent AS (
+            DELETE FROM portaqor.live_presence_detail WHERE ctid = ANY (ARRAY(
+                SELECT ctid FROM portaqor.live_presence_detail WHERE expires_at <= now() AND scope = ANY ($1) ORDER BY expires_at LIMIT $2 FOR UPDATE))
+         RETURNING environment, site, scope, scope_key, contact_id, page_id, details, set_at
+        ), changed AS (
+            SELECT environment, site, scope, scope_key FROM gone g
              WHERE NOT EXISTS (
                 SELECT 1 FROM portaqor.live_presence p
                  WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (g.environment, g.site, g.scope, g.scope_key, g.contact_id)
                    AND p.expires_at > now())
+            UNION
+            -- The contact is still there and shows something else now. The arrival or departure of a contact says enough by itself.
+            SELECT environment, site, scope, scope_key FROM silent s
+             WHERE EXISTS (
+                SELECT 1 FROM portaqor.live_presence p
+                 WHERE (p.environment, p.site, p.scope, p.scope_key, p.contact_id) = (s.environment, s.site, s.scope, s.scope_key, s.contact_id)
+                   AND p.expires_at > now())
+               AND NOT EXISTS (
+                SELECT 1 FROM portaqor.live_presence_detail d
+                 WHERE (d.environment, d.site, d.scope, d.scope_key, d.contact_id) = (s.environment, s.site, s.scope, s.scope_key, s.contact_id)
+                   AND d.expires_at > now() AND ((d.set_at, d.page_id) > (s.set_at, s.page_id) OR d.details = s.details))
+        ), told AS (
+            INSERT INTO portaqor.event (environment, site, topic, kind, subject)
+            SELECT environment, site, environment || '/' || site || '/scope/' || scope || '/' || scope_key, 'presence', scope FROM changed
          RETURNING 1
         )
-        SELECT (SELECT count(*) FROM gone), (SELECT count(*) FROM told)
+        SELECT greatest((SELECT count(*) FROM gone), (SELECT count(*) FROM silent)), (SELECT count(*) FROM told)
         """;
 
     /// <summary>

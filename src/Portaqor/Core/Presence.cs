@@ -3,6 +3,14 @@ namespace Portaqor;
 /// <summary>One key with active, authorized subscriptions on this site. Multiple tabs of a contact count once.</summary>
 public sealed record ActiveScope(string Key, int ContactCount);
 
+/// <summary>One contact with a key open, and what its page says about it.</summary>
+/// <param name="ContactId">The contact. Names, roles and what the reader may see of them are yours to add.</param>
+/// <param name="Since">When the contact came. It stays the same over a reload and over several tabs, and begins again after the contact had left.</param>
+/// <param name="Details">
+/// What the page has set, checked like an input. Of several tabs the one that has set its details last counts, and after it the one before. Null without any.
+/// </param>
+public sealed record PresentContact<TDetails>(Guid ContactId, DateTimeOffset Since, TDetails? Details) where TDetails : class;
+
 /// <summary>
 /// Approximate live presence on the call's site. Only scopes registered with <see cref="ScopeBuilder.TrackPresence(bool, bool)"/> participate.
 /// A subscription signals interest. Never use these observations to decide access.
@@ -20,4 +28,11 @@ public interface ILivePresence
 
     /// <summary>Distinct contacts following this key, up to 100 per page. Requires explicit opt-in to contact IDs.</summary>
     Task<Page<Guid>> ViewersAsync(string scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The same with the time since when each contact is there and what its page has set, for a scope with <see cref="ScopeBuilder.Details{TDetails}"/>.
+    /// The type is the one of the registration.
+    /// </summary>
+    Task<Page<PresentContact<TDetails>>> ViewersAsync<TDetails>(string scope, ScopeKey key, PageRequest page, CancellationToken cancellationToken) where TDetails : class =>
+        throw new NotSupportedException("A test must override this member.");
 }

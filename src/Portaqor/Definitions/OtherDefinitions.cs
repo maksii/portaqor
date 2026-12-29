@@ -15,6 +15,20 @@ internal sealed class ScopeDefinition
     /// <summary>Followers are told when a contact joins or leaves a key. Never without <see cref="Presence"/>.</summary>
     public bool AnnouncesPresence { get; init; }
 
+    /// <summary>What a page may say about its contact. Never without <see cref="AnnouncesPresence"/> and <see cref="PresenceMode.Viewers"/>.</summary>
+    public InputContract? Details { get; init; }
+
+    /// <summary>
+    /// How long a closed page still counts in a scope that announces changes. A page that follows something else opens its stream again at once, one that
+    /// handles these announcements within a second after its connection broke, and a reload can be as quick. The end of a closed tab is told within 2 seconds.
+    /// </summary>
+    public TimeSpan LeaveAfter { get; init; } = DefaultLeave;
+
+    public static readonly TimeSpan DefaultLeave = TimeSpan.FromMilliseconds(1200);
+
+    /// <summary>With details, readers also see since when somebody is there. That must survive the way to another page of the portal, which loads for some seconds.</summary>
+    public static readonly TimeSpan DefaultLeaveWithDetails = TimeSpan.FromSeconds(5);
+
     public required string Name { get; init; }
 
     /// <summary>With a table the key is the ID of a row, checked with Read.</summary>

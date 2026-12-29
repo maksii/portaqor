@@ -201,8 +201,8 @@ export interface FollowHandlers {
   /** Temporary shared state has changed. */
   onState?: (change: StateChange) => void;
   /**
-   * Somebody has joined or left a scope that announces presence. Read who is there with an operation. Several changes
-   * within about a second can arrive as one.
+   * Somebody has joined or left a scope that announces presence, or shows other details. Read who is there with an
+   * operation. Several changes within about a second can arrive as one.
    */
   onPresence?: (change: Change) => void;
   /** Return a promise for asynchronous handling. Only successful OneActiveTab deliveries are acknowledged. */
@@ -219,14 +219,25 @@ export interface FollowHandlers {
   onEnd?: (error: PortaqorError) => void;
 }
 
-/** A running {@link Client.follow}. */
+/** Something that runs until it is closed. */
 export interface Subscription {
   /** Stops it. No handler is called afterwards. */
   close(): void;
 }
 
+/** A running {@link Client.follow}. */
+export interface Following extends Subscription {
+  /**
+   * Tells the others in the followed scopes more about the signed-in user, such as the part of the form or that
+   * somebody is typing. Only scopes that the server registers with `Details` take it, and the server checks the value
+   * like an input; a refused one is reported in the console. Call it when the value changes and not again and again: it
+   * lasts until the page closes or the next call. `null` takes it back.
+   */
+  setPresence(value: unknown): void;
+}
+
 /** One screen's work. Each view shares the client but has its own lifecycle. */
-export interface View extends Subscription {
+export interface View extends Following {
   /** Aborted on close, refusal, session loss or cancellation by the parent. */
   readonly signal: AbortSignal;
   /** Request a fresh read. Repeated requests during a read share a single follow-up read. */

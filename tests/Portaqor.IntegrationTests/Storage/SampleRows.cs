@@ -28,6 +28,8 @@ internal static class SampleRows
                ($2, 'site', 'draft', 'contact/' || $3::uuid, $1::uuid::text, 'system:s', to_jsonb($4::text), now() + interval '1 hour');
         INSERT INTO portaqor.live_presence (environment, site, scope, scope_key, contact_id, instance_id, expires_at)
         VALUES ($2, 'site', 'form', $1::uuid::text, $3, $1, now() + interval '30 seconds');
+        INSERT INTO portaqor.live_presence_detail (environment, site, scope, scope_key, contact_id, page_id, details, set_at, expires_at)
+        VALUES ($2, 'site', 'form', $1::uuid::text, $3, $1, to_jsonb($4::text), now(), now() + interval '30 seconds');
         INSERT INTO portaqor.notification (id, environment, site, originator_kind, contact_id, message_type, scope, scope_key, contacts, payload)
         VALUES ($1, $2, 'site', 'contact', $3, 'notice', 'form', $1::uuid::text, ARRAY[$3::uuid], to_jsonb($4::text));
         INSERT INTO portaqor.notification_receipt (notification_id, environment, site, contact_id, lease, lease_until)

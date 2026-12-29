@@ -150,11 +150,14 @@ internal sealed class EventsEndpoint(
         var (http, call, after) = (caller.Http, caller.Call, request.After);
         var askedAt = time.GetTimestamp();
         var answers = await questions.AskAsync(call, [.. QuestionsOf(call, asked)], AskLimit, cancellationToken);
-        // An ordinary one-off read is never a heartbeat. Older hosts ignore this optional media type parameter.
-        var mark = http.Request.GetTypedHeaders().Accept is [var type]
-            ? type.Parameters.FirstOrDefault(parameter => parameter.Name.Equals("presence", StringComparison.OrdinalIgnoreCase))?.Value.Value : null;
+        // An ordinary one-off read is never a heartbeat. Older hosts ignore these optional media type parameters.
+        var type = http.Request.GetTypedHeaders().Accept is [var only] ? only : null;
+        var mark = Parameter("presence");
+        // The first answer names the page, and its next questions repeat the name.
+        Guid? page = mark is "1" or "2" && answers.Any(answer => answer is { Key.Scope.Details: not null, Value.Answer: ScopeAnswer.Allowed })
+            ? Guid.TryParseExact(Parameter("page"), "D", out var known) && known != Guid.Empty ? known : Guid.NewGuid() : null;
         if (mark is "1" or "2")
-            await LiveStreams.WaitForPublicationAsync(streams.PollPresence(call, answers, askedAt, caller.ExpiresAt, isHidden: mark is "2"), cancellationToken);
+            await LiveStreams.WaitForPublicationAsync(streams.PollPresence(call, answers, askedAt, caller.ExpiresAt, isHidden: mark is "2", page), cancellationToken);
         var refused = Refused(asked, answers);
         ReportRefused(call, request, refused);
         // Taken before the events are read, so that nothing falls between this answer and the next one.
@@ -205,7 +208,10 @@ internal sealed class EventsEndpoint(
         foreach (var place in refused) json.WriteNumberValue(place);
         json.WriteEndArray();
         if (call.Originator.ContactId is not null && answers.Any(answer => answer is { Key.Scope.Presence: not Definitions.PresenceMode.Off, Value.Answer: ScopeAnswer.Allowed })) json.WriteBoolean("present", true);
+        if (page is not null && call.Originator.ContactId is not null) json.WriteString("page", page.Value);
         json.WriteEndObject();
+
+        string? Parameter(string name) => type?.Parameters.FirstOrDefault(parameter => parameter.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Value;
     }
 
     /// <summary>About what the events hold in memory: their content and the few other fields of each.</summary>

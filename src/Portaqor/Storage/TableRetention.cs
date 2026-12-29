@@ -31,6 +31,7 @@ internal sealed class TableRetention(IDatabase database, RetentionSettings setti
         new(22, "instance", "seen_at", TimeSpan.FromHours(1), _ => TimeSpan.FromDays(1)),
         // Scopes that announce changes have their own task, which must see a lease that ran out before this one takes it.
         new(25, "live_presence", "expires_at", TimeSpan.FromSeconds(10), _ => TimeSpan.FromMinutes(1)),
+        new(29, "live_presence_detail", "expires_at", TimeSpan.FromSeconds(10), _ => TimeSpan.FromMinutes(1)),
     ];
 
     // A Dataverse contact change also names the contact in the job input. If its event key expires first,

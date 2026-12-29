@@ -4,7 +4,7 @@ import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
 import { hasPage } from './page.ts';
 import { orAborted } from './time.ts';
-import type { Change, MountOptions, StateChange, Subscription, Topics, View } from './types.ts';
+import type { Change, Following, MountOptions, StateChange, Topics, View } from './types.ts';
 
 /** A page, dialog or component owns its reads and actions, but shares the client's connections and token. */
 export function mount<T>(client: Client, topics: Topics, options: MountOptions<T>): View {
@@ -13,7 +13,7 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
   const { signal } = controller;
   const actions = new Map<string, Promise<unknown>>();
   const seen = new Set<string>();
-  let subscription: Subscription;
+  let subscription: Following;
   let ready = false, reading = false, dirty = false;
   let suspended = false;
   let snapshot: AbortController | undefined;
@@ -142,5 +142,5 @@ export function mount<T>(client: Client, topics: Topics, options: MountOptions<T
   const close = () => stop();
   parent?.addEventListener('abort', () => stop(parent.reason), { signal, once: true });
   if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted) close(); }, { signal });
-  return { signal, refresh, once, close };
+  return { signal, refresh, once, close, setPresence: value => subscription.setPresence(value) };
 }

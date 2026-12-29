@@ -533,13 +533,24 @@ internal sealed partial class RegistrationsBuilder
         var target = draft.Table is null ? TargetKind.None : TargetKind.Record;
         if (draft.Also is not null && draft.Table is null) _problems.Add($"{label}: RequiresAlso needs OnRecord, because it asks about a row.");
         else Also(label, draft.Also, target, draft.Rule);
+        var details = draft.Details is null ? null : Input($"{label}, Details", draft.Details);
+        if (draft.Details is not null && draft.Presence is not PresenceMode.Viewers) _problems.Add($"{label}: Details needs TrackPresence(includeContactIds: true), because it says something about each contact.");
+        var announces = draft.AnnouncesPresence || draft.Details is not null;
+        if (draft.LeaveAfter is { } leave)
+        {
+            if (!announces) _problems.Add($"{label}: LeaveAfter needs TrackPresence(announceChanges: true) or Details. Without them a closed page is gone at once.");
+            if (leave < TimeSpan.FromSeconds(1) || leave > TimeSpan.FromSeconds(30)) _problems.Add($"{label}: LeaveAfter takes 1 to 30 seconds.");
+        }
+
         if (draft.Rule is null) return null;
         RuleFits(label, draft.Rule, target, draft.Table);
         return new ScopeDefinition
         {
             Name = draft.Name,
             Presence = draft.Presence,
-            AnnouncesPresence = draft.AnnouncesPresence,
+            AnnouncesPresence = announces,
+            Details = details,
+            LeaveAfter = draft.LeaveAfter ?? (draft.Details is null ? ScopeDefinition.DefaultLeave : ScopeDefinition.DefaultLeaveWithDetails),
             Data = new DataRules { Label = label, Rule = draft.Rule, Target = target, Table = draft.Table, Named = draft.Table is null ? Privilege.None : Privilege.Read, Also = draft.Also ?? Privilege.None },
             Sites = sites,
             SharedWith = OtherSites(label, draft.SharedWith, sites),

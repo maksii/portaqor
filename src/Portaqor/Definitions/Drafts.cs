@@ -165,6 +165,10 @@ internal sealed class ScopeDraft(string name) : Draft<ScopeDraft>
 
     public bool AnnouncesPresence { get; set; }
 
+    public Type? Details { get; set; }
+
+    public TimeSpan? LeaveAfter { get; set; }
+
     /// <summary>What <c>RequiresAlso</c> names.</summary>
     public Privilege? Also { get; set; }
 

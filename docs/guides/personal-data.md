@@ -14,7 +14,7 @@ Protect the exported JSON. It can contain job inputs, results, messages and log 
 temporary file metadata only. Remove the export when you no longer need it.
 
 The `presence` section lists that contact's stored [live subscriptions](presence.md), grouped by site, scope
-and key with their latest expiry. For audience messages the sender can see the topic, subject and message
+and key with their arrival and latest expiry, and `presenceDetails` what their open pages [say about them](presence.md#show-who-does-what). For audience messages the sender can see the topic, subject and message
 body. Explicitly addressed contacts see only the site, event kind and time. An address alone does not mean
 the contact could follow the scope or received the message. Exports omit recipient lists and role names.
 
@@ -41,7 +41,7 @@ command does not undo job cancellations.
 Disable access before erasure. An open, authorized stream can renew its presence until the next access
 check. Erasure deletes that contact's presence in the selected environment, which
 [tells open pages](presence.md#keep-the-count-current) if the scope announces changes, and removes queued live events
-addressed to the contact by ID. Removing one such event also removes it from replay for its other recipients.
+addressed to the contact by ID. The details that a page has set are deleted too, and return only if the page is still open and sets or sends them again. Removing one such event also removes it from replay for its other recipients.
 
 For retained notifications, erasure deletes the contact's receipts and removes the contact from
 recipient lists. When other contacts or roles remain, they can still claim the notification even if
@@ -62,7 +62,7 @@ person's job or results, or covers Dataverse, backups or telemetry.
 | Incoming events | The declared fields of the body |
 | Webhooks, shared state, page events | Your messages and values, contact IDs, targeted web roles. The event of a job holds its step text and up to 1.5 KB of progress data for `Retention:StreamEvents`, 10 minutes by default |
 | Notifications and receipts | Message, sender, site, scope and key, selected roles and contacts, exclusions and claim or acknowledgement details. Kept for 24 hours by default, including after acknowledgement |
-| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID and expiry. A grant lasts at most 30 seconds, 32.5 if the scope announces changes, or 90 for a hidden tab that polls. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
+| [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID, arrival and expiry, and the [details](presence.md#show-who-does-what) that you declare. A grant lasts at most 30 seconds, 32.5 if the scope announces changes without details, or 90 for a hidden tab that polls. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
 | Temporary files | The file, at most 24 hours |
 | Staff sessions | Name and Entra object ID of staff, and the time of the last action |
 

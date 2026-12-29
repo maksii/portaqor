@@ -3,7 +3,8 @@ import { isFinal, isJobState } from './job.ts';
 import { pause } from './pace.ts';
 import { EventParser } from './sse.ts';
 import { now, orAborted, since, sleep, sleepUntil, times, touch, type Moment } from './time.ts';
-import type { FollowHandlers, JobState, LiveMode, RefusedTopic, Scope, Subscription } from './types.ts';
+import { encodeInput } from './transport.ts';
+import type { FollowHandlers, Following, JobState, LiveMode, RefusedTopic, Scope } from './types.ts';
 
 /** What the live connection needs from the client. */
 export interface LiveHost {
@@ -30,6 +31,10 @@ export interface LiveHost {
   subscribe?(types: readonly string[], scopes: () => readonly Scope[], handlers: FollowHandlers, signal: AbortSignal): void;
   notify?(): void;
   pause?(): void;
+  /** Waits for the turn of the next `sendPresence`. */
+  turnPresence?(signal: AbortSignal): Promise<void>;
+  /** Tells the server what this page says about its user, with safe repeats. */
+  sendPresence?(json: string, signal: AbortSignal): Promise<unknown>;
 }
 
 /** Why a stream ended without an answer of the server. */
@@ -54,12 +59,22 @@ interface Follower {
   /** What the page was told last. Undefined until the first answer or the first failure. */
   mode: LiveMode | undefined;
   closed: AbortController;
+  /** From `setPresence`, as JSON. */
+  details?: { json: string; set: Moment };
 }
 
 /** The topics of one request, in the order in which the server counts them. */
 interface Asked {
   jobs: string[];
   scopes: Scope[];
+}
+
+/** What the page says about its user in one scope. */
+interface Said {
+  id: string;
+  scope: Scope;
+  json: string;
+  age: number;
 }
 
 const topicsOf = ({ jobs, scopes }: Pick<Follower, 'jobs' | 'scopes'>) => [...jobs.keys(), ...scopes.keys()];
@@ -91,6 +106,13 @@ export class Live {
   #resting = false;
   /** Others see who follows one of these scopes, so the connection stays while the tab is only hidden. */
   #present = false;
+  /** Name of this page for its presence details. The server gives one only when a followed scope takes them. */
+  #page: string | undefined;
+  /** Topics for which the server knows that name. Between two questions of a page that polls it knows it as well. */
+  #reached: Set<string> | undefined;
+  /** Details that the server has for that name, by scope. */
+  #told = new Map<string, string>();
+  #telling = false;
 
   constructor(host: LiveHost) {
     this.#host = host;
@@ -104,7 +126,7 @@ export class Live {
     return false;
   }
 
-  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean, notifications: readonly string[] = []): Subscription {
+  follow(jobs: string[], scopes: Scope[], handlers: FollowHandlers, messages: boolean, notifications: readonly string[] = []): Following {
     const follower: Follower = {
       handlers,
       messages,
@@ -126,7 +148,84 @@ export class Live {
     } else {
       this.#gathering ??= setTimeout(() => this.#join(), times.gather);
     }
-    return { close: () => this.#remove(follower) };
+    return {
+      close: () => this.#remove(follower),
+      setPresence: value => {
+        const json = encodeInput(value ?? null);
+        if (follower.closed.signal.aborted || json === follower.details?.json) return;
+        follower.details = { json, set: now() };
+        void this.#tellPresence();
+      },
+    };
+  }
+
+  /**
+   * Sends what has changed. The server keeps it for as long as the connection is there, so nothing is repeated before
+   * the next connection. In between only the newest value counts.
+   */
+  async #tellPresence(): Promise<void> {
+    if (this.#telling) return;
+    this.#telling = true;
+    // Several calls of `setPresence` in one piece of page code are one request.
+    await Promise.resolve();
+    try {
+      while (this.#page && this.#host.sendPresence && this.#untold().length) {
+        const { signal } = this.#round;
+        let told = this.#told;
+        let changes: Said[] = [];
+        try {
+          await this.#host.turnPresence?.(signal);
+          // The value can change during the wait for the turn. Only the newest one is sent.
+          told = this.#told;
+          changes = this.#untold();
+          if (!changes.length) return;
+          const scopes = changes.map(({ scope, json, age }) => ({ ...scope, details: JSON.parse(json) as unknown, age }));
+          await this.#host.sendPresence(JSON.stringify({ page: this.#page, scopes }), signal);
+        } catch (error) {
+          if (signal.aborted) {
+            // Lets the round end. The next connection sends it.
+            await new Promise(resolve => setTimeout(resolve));
+            continue;
+          }
+          const code = codeOf(error);
+          if (code !== 'invalid' && code !== 'denied') {
+            // Only a gap in the connection explains it, or a server that is behind.
+            await sleep(times.poll, signal).catch(() => undefined);
+            continue;
+          }
+          // The same value would be refused again.
+          report(error);
+        }
+        for (const { id, json } of changes) told.set(id, json);
+      }
+    } finally {
+      this.#telling = false;
+    }
+  }
+
+  #untold(): Said[] {
+    return this.#presence().filter(({ id, json }) => json !== (this.#told.get(id) ?? 'null'));
+  }
+
+  /** Of several views on one scope the one that has set its details last speaks for the page. */
+  #presence(): Said[] {
+    const all = new Map<string, Said>();
+    for (const { scopes, details } of this.#followers) {
+      if (!details) continue;
+      const age = Math.max(0, Math.round(since(details.set)));
+      for (const [id, scope] of scopes) {
+        const other = all.get(id);
+        if (this.#reached?.has(id) && (!other || other.json === 'null' || (details.json !== 'null' && age <= other.age))) {
+          all.set(id, { id, scope, json: details.json, age });
+        }
+      }
+    }
+    // Set by a view that is closed, while another one still follows the scope.
+    for (const id of this.#told.keys()) {
+      const [name, key] = id.split('\n') as [string, string];
+      if (!all.has(id) && this.#byTopic.has(id) && this.#reached?.has(id)) all.set(id, { id, scope: { name, key }, json: 'null', age: 0 });
+    }
+    return [...all.values()];
   }
 
   /** Reopen after a long absence, even if a frozen connection still appears live. */
@@ -193,6 +292,7 @@ export class Live {
     } else if (follower.scopes.size || follower.jobs.size || follower.notifications.length) {
       // Stop following jobs and reporting presence for topics no view needs any more.
       this.#gathering ??= setTimeout(() => this.#join(), times.gather);
+      if (follower.details) void this.#tellPresence();
     }
   }
 
@@ -307,6 +407,7 @@ export class Live {
       } finally {
         this.#carried = undefined;
         this.#open = false;
+        if (!pollingSince) this.#reached = undefined;
       }
       if (broken) {
         this.#setMode('connecting', cause, switching);
@@ -389,11 +490,14 @@ export class Live {
             if (data['reason'] === 'position') {
               this.#position = null;
             }
+            // The server may have lost what it knew.
+            this.#told = new Map();
             if (!this.#open) {
               // Changes between this event and `ready` would be missed if the page read its state now.
               resetEarly = true;
             } else {
               this.#announce(true, false);
+              void this.#tellPresence();
               if (data['reason'] === 'delayed') {
                 clearInterval(behind);
                 behind = setInterval(() => this.#announce(true, false), times.poll);
@@ -438,7 +542,7 @@ export class Live {
     try {
       // Unlike a one-off JSON read, an active poll renews presence on registered scopes. 2 asks for longer, because
       // browsers slow the timers of a hidden tab.
-      const response = await this.#host.open(this.#body(asked), `application/json; presence=${this.#host.hidden() + 1}`, limit);
+      const response = await this.#host.open(this.#body(asked), `application/json; presence=${this.#host.hidden() + 1}${this.#page ? `; page=${this.#page}` : ''}`, limit);
       answer = asRecord(await response.json());
     } catch (error) {
       signal.throwIfAborted();
@@ -475,9 +579,14 @@ export class Live {
   }
 
   /** The server has accepted the request. */
-  #opened({ jobs, scopes }: Asked, { refused, present }: Record<string, unknown>, mode: LiveMode, opening: boolean): void {
+  #opened({ jobs, scopes }: Asked, { refused, present, page }: Record<string, unknown>, mode: LiveMode, opening: boolean): void {
+    // Details end with their connection. Repeated questions keep them, unless too much time was between two.
+    if (mode === 'live' || page !== this.#page || this.#outage) this.#told = new Map();
     // A later ready of the same stream says nothing about it.
-    if (opening) this.#present = present === true;
+    if (opening) {
+      this.#present = present === true;
+      this.#page = asText(page);
+    }
     const topics: RefusedTopic[] = [...jobs.map(job => ({ job })), ...scopes];
     for (const index of Array.isArray(refused) ? refused : []) {
       const topic: RefusedTopic | undefined = topics[index];
@@ -490,6 +599,8 @@ export class Live {
     }
     this.#open = true;
     this.#host.accepted();
+    this.#reached = new Set(this.#carried);
+    void this.#tellPresence();
     this.#setMode(mode);
     this.#round.signal.throwIfAborted();
   }

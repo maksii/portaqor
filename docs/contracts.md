@@ -1227,6 +1227,8 @@ public sealed record Editing(Guid? Contact);
 | `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
 | `RequiresAlso(privileges)` | A follower also needs these rights on the row, for example Write in a scope for editors |
 | `TrackPresence(includeContactIds: false, announceChanges: false)` | Opt a scope into distinct contact counts and discovery. Set the first flag only if handlers need to list identities. Set the second to [tell pages](guides/presence.md#keep-the-count-current) when a contact comes or leaves |
+| `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Always announces changes |
+| `LeaveAfter(time)` | How long a contact still counts after the last page was closed, 1 to 30 seconds, in a scope that announces changes. Default 1.2 seconds, or 5 with `Details` |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
 | `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |
 | `State<T>(name, scope, expiresAfter)` | Shared values that end by themselves after 1 second to 1 day |
@@ -1244,6 +1246,7 @@ public sealed record Editing(Guid? Contact);
 | `Live.Presence.CountAsync(scope, key)` | Counts distinct contacts following this key on the current site |
 | `Live.Presence.ActiveAsync(scope, page)` | Lists active keys visible to the caller with a contact count for each |
 | `Live.Presence.ViewersAsync(scope, key, page)` | Lists contact IDs for an authorized key when identity tracking is explicitly enabled |
+| `Live.Presence.ViewersAsync<T>(scope, key, page)` | The same as `PresentContact<T>` with `ContactId`, `Since` and the `Details` of its page, in a scope with `Details<T>()` |
 | `State.GetAsync`, `SetAsync`, `RemoveAsync` | Reads, sets or removes an entry. Pages get `state` and read it with an operation |
 | `State.ClearAsync` | Removes every entry of a key at once and sends one `state` event. An empty state sends none |
 | `State.TrySetAsync` | Sets an entry unless somebody else holds it. It informs people and does not protect data |
@@ -2010,6 +2013,7 @@ use the configured site name in the path. See [idempotency keys](#repeated-reque
 | `POST /v1/{site}/jobs/{id}/input` | Sends `{ "name": "approval", "value": { … } }` to a job. Answers 202, or `conflict` when it has ended |
 | `POST /v1/{site}/events` | Opens the [live stream](#live-stream) |
 | `POST /v1/{site}/notifications` | [Claims notifications or settles leases](#claim-and-acknowledge-notifications) for the signed-in contact |
+| `POST /v1/{site}/presence` | Sets the [details](#details-of-presence) of the signed-in contact in scopes that the page follows. Answers 204 |
 | `POST /v1/hooks/{caller}/{event}` | [Incoming call](#incoming-calls) of a system |
 
 ### Request headers and body
@@ -2158,12 +2162,12 @@ events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 
 | Event | Data | Meaning |
 | --- | --- | --- |
-| `ready` | `refused`, `present` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes. `present: true` says that the contact [counts](guides/presence.md) in a followed scope, so keep the stream open while the tab is hidden |
+| `ready` | `refused`, `present`, `page` | Read current state on opening. `refused` contains zero-based indexes of denied topics, jobs first, then scopes. `present: true` says that the contact [counts](guides/presence.md) in a followed scope, so keep the stream open while the tab is hidden. `page` names this page for its [details](#details-of-presence), if a followed scope takes them |
 | `reset` | `reason`: `position` or `delayed` | Events may be missing. Read the current state |
 | `job` | `id`, `state`, `version`, `percent`, `step`, `data`, `dataOmitted` | A job has changed. Ignore an older `version`. `data` is the last progress data. If its JSON is larger than 1 KB, the event has `dataOmitted: true` instead, and the [state of the job](#job-states) has the data. Without either there is no data |
 | `changed` | `scope`, `key` | The row has changed. Read it |
 | `state` | `name`, `scope`, `key` | Shared state has changed. Read it |
-| `presence` | `scope`, `key` | A contact came to the key or left it, in a scope that [announces this](guides/presence.md#keep-the-count-current). Read the count |
+| `presence` | `scope`, `key` | A contact came to the key, left it or shows other details, in a scope that [announces this](guides/presence.md#keep-the-count-current). Read the count |
 | `message` | `type`, `scope`, `key`, `data` | A registered message. Contact messages and site broadcasts omit `scope` and `key` |
 | `notice` | `{}` | Check for [pending notifications](#claim-and-acknowledge-notifications). The hint contains no message or audience data |
 | `end` | `reason`: `time`, `permission` or `restart` | The stream ends. Open the next one with the last position |
@@ -2192,6 +2196,26 @@ If a proxy buffers the stream, send `Accept: application/json` for an immediate 
 
 The answer also has `"present": true` when the contact can count in a followed scope. A page that keeps asking says so with
 [`presence=1` or `presence=2`](guides/presence.md#when-counts-change).
+
+### Details of presence
+
+In a scope with [`Details`](guides/presence.md#show-who-does-what), a page says more about its contact with `POST /v1/{site}/presence`. It needs the
+contact's portal token and the [usual JSON headers](#request-headers-and-body).
+
+```json
+{
+  "page": "0197a3c2-5b1e-7c44-9d3a-2f6b8e0c1a57",
+  "scopes": [
+    { "name": "order-form", "key": "0197a3c2-77d0-7e02-b1c4-90e5d2a8f613", "details": { "part": "address" }, "age": 0 }
+  ]
+}
+```
+
+- `page` comes from `ready`, or from the JSON answer to `presence=1` or `presence=2`. A page that keeps asking repeats it as
+  `Accept: application/json; presence=1; page=…`. Each new stream has another one, and the page sends its details again after every `ready`.
+- `details` of `null` takes them back. `age` says how many milliseconds ago the user did it, so an older tab that reconnects does not win.
+- Scopes without `Details` are ignored. If none has them, the answer is `invalid`.
+- `denied` means that the rule of a scope refused the contact, `conflict` that the contact does not follow one of the scopes at the moment.
 
 ### Claim and acknowledge notifications
 

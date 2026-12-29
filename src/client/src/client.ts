@@ -16,12 +16,12 @@ import type {
   CallOptions,
   ClientOptions,
   FollowHandlers,
+  Following,
   JobOptions,
   JobState,
   MountOptions,
   ResumeOptions,
   Scope,
-  Subscription,
   TabStorage,
   TabStore,
   Topics,
@@ -267,7 +267,7 @@ export class Client extends EventTarget {
   }
 
   /** Calls the handlers whenever something that is followed changes. All calls of one page share one connection. */
-  follow(topics: Topics, handlers: FollowHandlers): Subscription {
+  follow(topics: Topics, handlers: FollowHandlers): Following {
     if (this.#ended) {
       throw this.#ended;
     }
@@ -342,6 +342,8 @@ export class Client extends EventTarget {
         notify: () => { if (!visitor) this.#notifications?.notify(); },
         pause: () => { if (!visitor) this.#notifications?.pause(); },
         hidden: () => this.#page.hidden,
+        turnPresence: signal => this.#pace.turn('presence', signal),
+        sendPresence: (json, signal) => this.#transport.call({ path: '/presence', json }, { signal }, readResult),
       });
       this.#lives.set(name, live);
     }

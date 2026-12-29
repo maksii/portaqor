@@ -2,7 +2,7 @@
 // one JSON array in each line. Settings: { api, site, portal, clientId, cookie, information, scopes, jobs, shows, times }.
 // The test can call the client: it writes [number, method, ...arguments] in a line and gets ["done", number, result] or ["failed", number, code].
 import { createInterface } from 'node:readline';
-import { createClient, PortaqorError, type Topics } from '../../../src/client/src/index.ts';
+import { createClient, PortaqorError, type Following, type Topics } from '../../../src/client/src/index.ts';
 import { times } from '../../../src/client/src/time.ts';
 
 const settings = JSON.parse(process.argv[2]!);
@@ -36,8 +36,9 @@ const show = () => {
     reading = reading.then(async () => print('shows', await client.run(settings.shows.name, settings.shows.input).catch(String)));
   }
 };
+const followed: Following[] = [];
 const follow = (topics: Topics) =>
-  void client.follow(topics, {
+  void followed.push(client.follow(topics, {
     onJob: job => print('job', job.state, job.percent ?? null, job.result ?? null),
     onMode: mode => print('mode', mode),
     onReady: () => (print('ready'), show()),
@@ -47,7 +48,7 @@ const follow = (topics: Topics) =>
     onState: ({ name }) => print('state', name),
     onRefused: topics => print('refused', topics),
     onEnd: error => print('end', error.code),
-  });
+  }));
 if (settings.scopes.length + settings.jobs.length > 0) {
   follow({ scopes: settings.scopes, jobs: settings.jobs });
 }
@@ -67,6 +68,7 @@ const methods = {
   },
   state: (id: string) => client.job(id).state(),
   sendInput: (id: string, name: string, value: unknown) => client.job(id).sendInput(name, value),
+  setPresence: async (value: unknown) => followed.forEach(one => one.setPresence(value)),
   cancel: (id: string) => client.job(id).cancel(),
 };
 

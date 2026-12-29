@@ -17,6 +17,7 @@ internal static class EchoSetup
         services.AddSingleton<TopicQuestions>();
         services.AddSingleton<IEndpointModule, EventsEndpoint>();
         services.AddSingleton<IEndpointModule, NotificationsEndpoint>();
+        services.AddSingleton<IEndpointModule, PresenceEndpoint>();
         services.AddSingleton<NotificationStore>();
         services.AddSingleton<IRetentionTask>(services => services.GetRequiredService<NotificationStore>());
         services.AddSingleton<IRetentionTask, EventRetention>();

@@ -151,7 +151,7 @@ public sealed class ContactDataTests(PostgresFixture postgres)
             new Dictionary<string, int>
             {
                 ["jobs"] = 4, ["jobSteps"] = 1, ["jobInputs"] = 1, ["jobTimeline"] = 1, ["createdRows"] = 2, ["requests"] = 1, ["events"] = 2, ["sharedState"] = 3, ["incomingEvents"] = 1,
-                ["webhookDeliveries"] = 1, ["temporaryFiles"] = 1, ["audit"] = 2, ["requestProblems"] = 2, ["logEntries"] = 2, ["logSwitches"] = 1, ["presence"] = 1,
+                ["webhookDeliveries"] = 1, ["temporaryFiles"] = 1, ["audit"] = 2, ["requestProblems"] = 2, ["logEntries"] = 2, ["logSwitches"] = 1, ["presence"] = 1, ["presenceDetails"] = 1,
                 ["notifications"] = 1, ["notificationReceipts"] = 1,
             },
             counts);

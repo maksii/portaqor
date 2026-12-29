@@ -735,6 +735,25 @@ public sealed class RegistrationTests
     }
 
     [Fact]
+    public void Details_of_contacts_need_their_ids_and_a_short_leave()
+    {
+        var scope = TestModel.Valid(p => p.Scope("a").WithoutRecord("r").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true).Details<Approval>()).Scopes["a"];
+        Assert.Equal((typeof(Approval), true, TimeSpan.FromSeconds(5)), (scope.Details!.Type, scope.AnnouncesPresence, scope.LeaveAfter));
+        Assert.Equal(TimeSpan.FromSeconds(1.2), Valid(scope => scope.TrackPresence(announceChanges: true)).LeaveAfter);
+        Assert.Equal(TimeSpan.FromSeconds(30), Valid(scope => scope.TrackPresence(announceChanges: true).LeaveAfter(TimeSpan.FromSeconds(30))).LeaveAfter);
+
+        Assert.Contains("includeContactIds: true", Problem(scope => scope.Details<Approval>()), StringComparison.Ordinal);
+        Assert.Contains("includeContactIds: true", Problem(scope => scope.TrackPresence(announceChanges: true).Details<Approval>()), StringComparison.Ordinal);
+        Assert.Contains("LeaveAfter needs", Problem(scope => scope.TrackPresence().LeaveAfter(TimeSpan.FromSeconds(3))), StringComparison.Ordinal);
+        Assert.Contains("1 to 30 seconds", Problem(scope => scope.TrackPresence(announceChanges: true).LeaveAfter(TimeSpan.FromSeconds(31))), StringComparison.Ordinal);
+        Assert.Contains("Details is called twice", Problem(scope => scope.TrackPresence(includeContactIds: true).Details<Approval>().Details<CaseInput>()), StringComparison.Ordinal);
+
+        static ScopeDefinition Valid(Action<ScopeBuilder> more) => TestModel.Valid(p => Scope(p, more)).Scopes["a"];
+        static string Problem(Action<ScopeBuilder> more) => TestModel.OneProblem(p => Scope(p, more));
+        static void Scope(PortaqorBuilder p, Action<ScopeBuilder> more) => more(p.Scope("a").WithoutRecord("r").Allow(Rule.SignedIn()));
+    }
+
+    [Fact]
     public void Messages_and_broadcasts_keep_their_delivery_mode_and_original_registration_constraints()
     {
         var defaults = TestModel.Valid(p => p.Message<Approval>("old", []).Broadcast<CaseResult>("public")).Messages;

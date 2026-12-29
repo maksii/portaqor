@@ -61,6 +61,8 @@ public sealed partial class MigrationTests
             ("0031_job_discard_index.sql", "952C4555B5ACE87EC4DB8F5917B3DB56945579500E125F70B855D5F253FA3F88"),
             ("0032_job_end.sql", "BD1BE0F1B73FDD5DDD3893949E9CC42756AE877356F31CEF593806B884A463D1"),
             ("0033_job_ends_index.sql", "2C971CDF71CD74F17EBB8C4281024343526C092D097E317F93A70B7DE7ACC41D"),
+            ("0050_live_presence_detail.sql", "FC04B6AC9B0BFF19F21706F5EB512EE2CC1E328F62E4A8AE08D613F82D487433"),
+            ("0051_live_presence_detail_index.sql", "E8DAED285B88D723ECE431BA7805478B483450C5A92224762F761F954659A321"),
         ];
 
         Assert.Equal(released, Migration.All.Take(released.Length).Select(migration => (migration.Name, Convert.ToHexString(migration.Checksum))));

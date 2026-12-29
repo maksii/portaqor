@@ -107,6 +107,8 @@ export class Fake {
   onNotifications: Handler | undefined;
   /** Replaces the answer to a read of a job when it returns something. */
   onRead: Handler | undefined;
+  /** Replaces the acceptance of details of presence. */
+  onPresence: Handler | undefined;
   onStart: Handler | undefined;
   onLookup: Handler | undefined;
   streams: FakeStream[] = [];
@@ -255,6 +257,7 @@ export class Fake {
       if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
       return this.onNotifications?.(call) ?? { json: { notifications: [], leaseSeconds: 30 } };
     }
+    if (kind === 'presence') return this.onPresence?.(call) ?? { status: 204 };
     if (kind === 'events') {
       const special = await this.onOpen?.(call);
       if (special) {

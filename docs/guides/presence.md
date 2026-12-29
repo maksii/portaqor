@@ -76,6 +76,58 @@ Without the option, you can still show a fresh count after an edit. Read the cou
 [send a message](live-updates.md) to that scope and key, as the
 [sample case module](../../samples/Sample.Host/Cases/CaseModule.cs) does.
 
+## Show who does what
+
+To show who has an order open, since when and on which part of the form, declare details for the scope. They
+need `includeContactIds: true`, and always announce changes. The browser client needs version 1.1.2.
+
+```csharp
+p.Scope("order-form").OnRecord("smp_order").Allow(Rule.Baseline())
+    .TrackPresence(includeContactIds: true).Details<FormActivity>();
+
+p.Operation<OrderKey, OrderVisitors>("order.visitors")
+    .OnRecord("smp_order", input => input.OrderId, Privilege.Read)
+    .Allow(Rule.Baseline()).ReadOnly()
+    .Handle(async (context, input, cancel) =>
+    {
+        var there = await context.Live.Presence.ViewersAsync<FormActivity>("order-form", input.OrderId, new(), cancel);
+        return new OrderVisitors([.. there.Items.Select(viewer => new OrderVisitor(viewer.Since, viewer.Details?.Part, viewer.Details?.IsTyping ?? false))]);
+    });
+
+public sealed record FormActivity([property: RegularExpression("[a-z]{1,30}")] string Part, bool IsTyping = false);
+public sealed record OrderKey(Guid OrderId);
+public sealed record OrderVisitor(DateTimeOffset Since, string? Part, bool IsTyping);
+public sealed record OrderVisitors(IReadOnlyList<OrderVisitor> Items);
+```
+
+Each `PresentContact` has a `ContactId`, `Since` and `Details`. Portaqor knows no names. If your page shows them, read them in
+the operation and decide there what this caller may see of the others.
+
+In the page, call `setPresence` when something changes. No timer is needed.
+
+```js
+const visitors = client.mount({ scopes: [{ name: 'order-form', key: orderId }] }, {
+  read: signal => client.run('order.visitors', { orderId }, { signal }),
+  onData: ({ items }) => showVisitors(items),
+  onPresence: () => visitors.refresh()
+});
+
+form.addEventListener('focusin', event => visitors.setPresence({ part: event.target.name }));
+```
+
+- The server checks details like [an input](../contracts.md#input-and-result): unknown and missing fields and broken validation attributes are refused.
+  They have at most 1 KB. A refused value is reported in the browser console, and the previous one stays.
+- Only a contact who follows the scope, and whom its rule still allows, can set them, and only for themselves. Portaqor asks the rule each time.
+- They belong to the open page. They end when it closes or loses access, and within 30 seconds after its host has crashed. A page that
+  reconnects sends them again by itself.
+- With several tabs, the tab that has set its details last counts. When it closes, the details of the other tab show again.
+- `setPresence(null)` takes them back. Quick changes are combined: after the first ten, a page sends the newest value every three seconds.
+- `Since` stays the same over a reload, another tab and a move to another host. It begins again after the contact has left.
+- Pages hear `onPresence` when the visible details of a contact change. The event holds only the scope and key.
+- A contact counts for 5 seconds after the last page was closed, so that a change of page is no departure and arrival. Set another time from 1 to 30
+  seconds with `.LeaveAfter(TimeSpan.FromSeconds(10))`. It works for every scope that announces changes, whose default is 1.2 seconds.
+- Details are for people. Never decide access or a save by them, and leave out what the readers of the scope must not know.
+
 ## Find active pages and viewers
 
 Use `context.Live.Presence.ActiveAsync("case-form", new PageRequest(Size: 25), cancel)`
@@ -99,7 +151,7 @@ protected and bound to the caller, operation, site and query. People can enter a
 - A stream counts after the contact and the scope pass their checks. Portaqor normally publishes
   presence before `onReady`, waiting at most one second. A slow check or database can delay visibility.
   Closing the last stream removes its lease, after a short wait if the scope [announces changes](#keep-the-count-current).
-  Checks renew it about every 28 seconds, or every 25 seconds if the scope announces changes. A held or
+  Checks renew it about every 28 seconds, or every 25 seconds if the scope announces changes and 23 seconds if it has details. A held or
   revoked grant stops contributing when the change reaches the database.
 - Behind a buffering proxy, the current browser client signals an ongoing follow on each poll with
   `Accept: application/json; presence=1` on `POST /v1/{site}/events`. An ordinary JSON request
@@ -110,7 +162,7 @@ protected and bound to the caller, operation, site and query. People can enter a
   Each instance tracks polling for up to `Live.StreamsPerInstance` site and contact pairs, with
   up to `Live.TopicsPerContact` keys each. Extra keys can still receive events while absent from counts.
 - A lease ends no later than token expiry or 30 seconds from its authorization check. If the scope announces changes,
-  it lasts up to 2.5 seconds longer, so a slow check is not taken for a departure. If a host
+  it lasts up to 2.5 seconds longer, so a slow check is not taken for a departure. With details it does not. If a host
   crashes, reads ignore expired rows immediately. Database failover can temporarily clear presence.
   [Personal data](personal-data.md) describes retention, export and erasure.
 

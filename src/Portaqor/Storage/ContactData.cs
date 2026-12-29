@@ -89,8 +89,12 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
              WHERE environment = $1 AND contact_id = $2 ORDER BY site, notification_id
             """),
         ("presence", """
-            SELECT site, scope, scope_key, max(expires_at) AS expires_at FROM portaqor.live_presence
+            SELECT site, scope, scope_key, min(since) AS since, max(expires_at) AS expires_at FROM portaqor.live_presence
              WHERE environment = $1 AND contact_id = $2 GROUP BY site, scope, scope_key ORDER BY 1, 2, 3
+            """),
+        ("presenceDetails", """
+            SELECT site, scope, scope_key, details, set_at, expires_at FROM portaqor.live_presence_detail
+             WHERE environment = $1 AND contact_id = $2 ORDER BY 1, 2, 3, 5
             """),
         ("sharedState", """
             SELECT site, name, scope_key, entry_key, value, changed_at, expires_at FROM portaqor.shared_state
@@ -187,6 +191,9 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
          WHERE $1::text IS NOT NULL AND record_id = $2 AND operation IN ('staff audit.export', 'staff problem.export')
         """,
     ];
+
+    // An open page only extends the row that it has, so it does not come back before the page sets something again.
+    private const string EraseDetails = "DELETE FROM portaqor.live_presence_detail WHERE environment = $1 AND (contact_id = $2 OR strpos(scope_key, $2::uuid::text) > 0)";
 
     /// <summary>Under the lock of <see cref="PresenceWriter"/>. $3 has the scopes that tell who comes and goes. A key that names the contact gets no event.</summary>
     private const string ErasePresence = """
@@ -301,6 +308,7 @@ internal sealed class ContactData(IDatabase database, WorkUnits units, IJobContr
         var work = units.Begin();
         foreach (var sql in Erasure) work.Add(WorkPhase.Write, sql, Key(entry.Environment, contactId));
         work.Add(WorkPhase.Write, PresenceWriter.LockStatement, []);
+        work.Add(WorkPhase.Write, EraseDetails, Key(entry.Environment, contactId));
         work.Add(WorkPhase.Write, ErasePresence, [.. Key(entry.Environment, contactId), Parameters.Texts(PresenceSweep.Announcing(registrations))]);
         work.Ring(Hints.Event);
         audit.AddComplete(work, entry, AuditOutcome.Succeeded, []);

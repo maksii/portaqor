@@ -2,7 +2,7 @@
 
 Use the [Portaqor browser client](https://www.npmjs.com/package/portaqor) on Microsoft Power Pages
 to call backend operations, follow jobs, transfer files and receive live updates. The client keeps the
-portal token in memory and renews it when needed. The core has no runtime dependencies and is under 15 KiB gzipped.
+portal token in memory and renews it when needed. The core has no runtime dependencies and has about 16 KiB gzipped.
 
 The .NET host uses [Portaqor](https://www.nuget.org/packages/Portaqor) and optionally
 [Portaqor.Admin](https://www.nuget.org/packages/Portaqor.Admin). See the [setup guide](../../docs/guides/installation.md#6-your-host).
@@ -107,6 +107,9 @@ function save({ title, description }, version) {
   To skip the event of the page's own call, return `false` only while that call runs, and call `view.refresh()` after it.
 - The server authorizes each scope. Following a dedicated form scope with `TrackPresence()` records a visit
   automatically. List subscriptions should use a separate scope. No browser heartbeat or sign-out request is needed.
+- `view.setPresence(value)` tells the others in the view's scopes [what the user does](../../docs/guides/presence.md#show-who-does-what), such as
+  `{ part: 'address' }`. Call it when the value changes, not on a timer. It is kept while the page is open and sent again after a reconnect.
+  `null` takes it back. Only scopes that the server registers with `Details` take it. A subscription of `client.follow` has it as well.
 - `view.once(name, work)` shares one promise until it settles. Use a distinct name per action and result type.
   Keep the action's side effects inside `work` and handle its rejection in the caller.
 - For notices alone, use `client.mount({ messages: true }, { onMessage })`. Supply `messageKey` when events have
@@ -417,7 +420,7 @@ For the [sample host](../../samples/Sample.Host/Cases/CaseModule.cs), use
 </script>
 ```
 
-`follow` takes up to 50 jobs and scopes per page and returns a subscription with `close()`.
+`follow` takes up to 50 jobs and scopes per page and returns a subscription with `close()` and `setPresence(value)`.
 A signed-in page with no jobs or scopes can use `portaqor.follow({ messages: true }, { onMessage })` for contact
 messages and public notices. With `messages: true` the subscription continues even if all requested topics are refused.
 By default, each subscription receives ordinary site broadcasts, including a visitor following a job
@@ -430,7 +433,7 @@ Handle each notice in one place on the page. On reconnect a notice can arrive ag
 | `onReset()` | Changes may have been missed. Read again |
 | `onChanged({ scope, key })` | The record has changed. Read it |
 | `onState({ name, scope, key })` | Shared state has changed, for example who is typing. Read it |
-| `onPresence({ scope, key })` | A contact came or left, in a scope that [announces this](../../docs/guides/presence.md#keep-the-count-current). Read the count |
+| `onPresence({ scope, key })` | A contact came, left or [does something else](../../docs/guides/presence.md#show-who-does-what), in a scope that [announces this](../../docs/guides/presence.md#keep-the-count-current). Read who is there |
 | `onMessage({ type, scope, key, data })` | The server has sent a message. Contact messages and site broadcasts omit `scope` and `key` |
 | `onJob(state)` | At the start and after every change of a job |
 | `onMode(mode, error)` | `live`, `polling` (every 5 seconds), `connecting` or `paused`. `connecting` means that updates are interrupted, and comes once per outage with its `error`, also if the first connection fails. When updates work again, `live` or `polling` follows |
@@ -773,7 +776,7 @@ Call `client.close()` at the end, so that the program can stop.
 
 ```bash
 npm ci
-npm run build           # type check, modules, classic scripts, declarations, gzip limits of 15 KiB (core) and 3 KiB (helper)
+npm run build           # type check, modules, classic scripts, declarations, gzip limits of 16 KiB (core) and 3 KiB (helper)
 npm test                # Node, with a small fake server
 npm run test:browser    # Chromium, Firefox and WebKit in Docker, runs the examples of this file
 npm run pack:check      # content of the package, and use from TypeScript

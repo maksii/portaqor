@@ -71,8 +71,10 @@ internal sealed class Frame : StreamItem
     /// <param name="position">Every later change will arrive.</param>
     /// <param name="refused">Places in the request of the page.</param>
     /// <param name="isPresent">Others see that this page follows a scope, so it should stay connected while its tab is hidden.</param>
-    public static Frame Ready(string mark, EventPosition position, IReadOnlyList<int> refused, bool isPresent = false) =>
-        new(position.ToText(mark), "ready", Encoding.UTF8.GetBytes($$"""{"refused":[{{string.Join(',', refused)}}]{{(isPresent ? ",\"present\":true" : "")}}}"""), position);
+    /// <param name="page">The name of the page when it sets details of its contact.</param>
+    public static Frame Ready(string mark, EventPosition position, IReadOnlyList<int> refused, bool isPresent = false, Guid? page = null) =>
+        new(position.ToText(mark), "ready",
+            Encoding.UTF8.GetBytes($$"""{"refused":[{{string.Join(',', refused)}}]{{(isPresent ? ",\"present\":true" : "")}}{{(page is { } id ? $",\"page\":\"{id:D}\"" : "")}}}"""), position);
 
     /// <summary>The page missed something that it cannot get any more. It reads its state again and goes on from here.</summary>
     public static Frame Lost(string mark, EventPosition position) => new(position.ToText(mark), "reset", """{"reason":"position"}"""u8, position);

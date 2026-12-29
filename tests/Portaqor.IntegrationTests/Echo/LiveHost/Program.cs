@@ -7,6 +7,7 @@ builder.AddPortaqor(p =>
 {
     p.DataverseToken((request, _) => Task.FromResult(new DataverseToken(settings[request.Purpose is DataversePurpose.Pages ? "PagesToken" : "JobsToken"]!, DateTimeOffset.UtcNow.AddHours(1))));
     p.Scope("room").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn());
+    p.Scope("form").WithoutRecord("Invented for tests.").Allow(Rule.SignedIn()).TrackPresence(includeContactIds: true).Details<Typing>();
     p.Message<Numbered>("numbered", "room");
     p.State<Note>("presence", "room", TimeSpan.FromMinutes(5));
     p.State<Note>("brief", "room", TimeSpan.FromSeconds(3));
@@ -24,6 +25,8 @@ builder.AddPortaqor(p =>
     });
     p.Operation<StateName, Entries>("state.get").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle(async (context, input, cancel) =>
         new Entries([.. (await context.State.GetAsync<Note>(input.Name, input.Room, cancel)).Select(entry => new Entry(entry.Key, entry.Value.Status)).OrderBy(entry => entry.Name)]));
+    p.Operation<StateName, Visitors>("who").WithoutRecord("test").Allow(Rule.SignedIn()).ReadOnly().Handle(async (context, input, cancel) =>
+        new Visitors([.. (await context.Live.Presence.ViewersAsync<Typing>("form", input.Room, new(), cancel)).Items.Select(viewer => new Visitor(viewer.ContactId, viewer.Details?.Part))]));
     p.Operation<Claim, Held>("claim").WithoutRecord("test").Allow(Rule.SignedIn()).Handle(async (context, input, cancel) =>
         new Held(await context.State.TrySetAsync(input.Name, input.Room, "owner", new Note(input.By), cancel)));
 
@@ -54,6 +57,12 @@ internal sealed record StateName(string Room, string Name);
 internal sealed record Entries(IReadOnlyList<Entry> Items);
 
 internal sealed record Entry(string Name, string Status);
+
+internal sealed record Typing(string Part);
+
+internal sealed record Visitors(IReadOnlyList<Visitor> Items);
+
+internal sealed record Visitor(Guid ContactId, string? Part);
 
 internal sealed record Claim(string Room, string Name, string By);
 

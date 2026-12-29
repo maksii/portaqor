@@ -761,6 +761,31 @@ public sealed class ScopeBuilder
         return this;
     }
 
+    /// <summary>
+    /// Pages may say more about their contact, such as the part of the form or that somebody is typing: <c>view.setPresence(value)</c> in the browser.
+    /// Handlers read it with <see cref="ILivePresence.ViewersAsync{TDetails}"/>. Needs <see cref="TrackPresence(bool, bool)"/> with contact IDs, and always
+    /// announces changes, also those of the details. They belong to the open page and end with it.
+    /// </summary>
+    /// <typeparam name="TDetails">
+    /// Checked like the input of an operation: unknown, missing and repeated fields and values that break a validation attribute are refused. At most 1 KB.
+    /// </typeparam>
+    public ScopeBuilder Details<TDetails>() where TDetails : class
+    {
+        _draft.Once(nameof(Details)).Details = typeof(TDetails);
+        return this;
+    }
+
+    /// <summary>
+    /// How long a contact still counts after the last page was closed, so that a change of page is no leave and join. Only for a scope that announces changes.
+    /// Default: 1.2 seconds, and 5 seconds with <see cref="Details{TDetails}"/>.
+    /// </summary>
+    /// <param name="time">1 to 30 seconds. Pages hear of a leave up to a second later.</param>
+    public ScopeBuilder LeaveAfter(TimeSpan time)
+    {
+        _draft.Once(nameof(LeaveAfter)).LeaveAfter = time;
+        return this;
+    }
+
     /// <summary>For hosts that were compiled against an older version.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public ScopeBuilder TrackPresence(bool includeContactIds) => TrackPresence(includeContactIds, announceChanges: false);

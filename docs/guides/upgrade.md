@@ -111,6 +111,8 @@ use the browser filename from that checkout's `src/client/dist`.
   host ends.
 - A scope with [`announceChanges`](presence.md#keep-the-count-current) works during the rollout as well: updated hosts tell their pages who
   comes and goes on the older ones. A page that is still connected to an older host hears it after it has moved.
+- Migration 0050 adds the arrival to the presence table and a transient table for its [details](presence.md#show-who-does-what), and 0051 builds an index concurrently.
+  Older hosts do not take details, so a page that is connected to one shows none until it has moved, and `Since` can begin again with that move.
 - Migrations 0026 and 0027 add the table `created_row` with an index. It holds the
   [IDs that jobs chose for new rows](../contracts.md#choose-the-id-of-a-new-row). Older hosts do not use it.
 - If you copied the health check of the [container image](../../deploy/README.md), let it ask `/health/started`. With `/health/ready` the

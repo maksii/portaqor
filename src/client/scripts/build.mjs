@@ -35,7 +35,7 @@ const internal = [
   'jobKey', 'sending', 'uncertain', 'defer', 'validateKey', 'recovered', 'mayRenew', 'known', 'compare', 'check', 'discard',
   'prepare', 'accepted', 'unused', 'readJob', 'interrupt', 'wake', 'busy', 'steady', 'wall', 'requested', 'lifetime', 'touched',
   'retryAt', 'belongsTo', 'rememberedAs', 'announce', 'subscribe', 'tasks', 'resolved', 'starting', 'explicit', 'pending',
-  'handlers', 'ended', 'returned', 'expired', 'lost', 'rest', 'names', 'full', 'ends', 'again', 'due', 'forget',
+  'handlers', 'ended', 'returned', 'expired', 'lost', 'rest', 'names', 'full', 'ends', 'again', 'due', 'forget', 'sendPresence', 'turnPresence',
 ];
 
 // Tests shorten the delays. In both bundles they are private constants, so let esbuild
@@ -96,7 +96,7 @@ check(dependencies === undefined, 'The client must not have dependencies.');
 let api = {};
 for (const format of ['esm', 'iife']) {
   const suffix = format === 'esm' ? '.js' : '.classic.js';
-  const core = await bundle('index', 'Portaqor', format, base + suffix, 15 * 1024, api.core);
+  const core = await bundle('index', 'Portaqor', format, base + suffix, 16 * 1024, api.core);
   const helpers = await bundle('browser', 'PortaqorBrowser', format, base + '.browser' + suffix, 3 * 1024, api.helpers);
   api = { core: core.names, helpers: helpers.names };
   // The helpers receive the page's client. They must never ship another copy, even in a worker.

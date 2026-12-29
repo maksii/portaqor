@@ -105,7 +105,7 @@ handle each notification for that contact on that site. If the tab disappears be
 another tab can claim it after the lease expires.
 
 [Presence](guides/presence.md) counts distinct signed-in contacts following an opted-in scope across
-instances. Give the editor its own scope so that seeing a case in a list does not count as opening it.
+instances, and can show since when each is there and what they do. Give the editor its own scope so that seeing a case in a list does not count as opening it.
 Presence is an estimate based on authorized subscriptions. It never grants access or locks a record.
 
 The stream carries a position for reconnecting. If the client cannot recover missed events, it receives
