@@ -52,7 +52,8 @@ public sealed class StaffExportTests
         var json = File(rows);
         var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         var elapsed = Stopwatch.GetElapsedTime(at);
-        Assert.StartsWith(one[..^2], json, StringComparison.Ordinal);
+        Assert.StartsWith(one[..(one.LastIndexOf('}') + 1)], json, StringComparison.Ordinal);
+        Assert.Equal(rows.Length, JsonElement.Parse(json).GetArrayLength());
         var result = $"{bytes:N0} bytes allocated for {json.Length:N0} characters in {elapsed.TotalMilliseconds:N1} ms";
         TestContext.Current.TestOutputHelper?.WriteLine(result);
         Assert.True(bytes < 48L * 1024 * 1024, result);
