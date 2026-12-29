@@ -87,7 +87,7 @@ internal sealed class CallerReader(AccessFacts facts, TimeProvider time)
                 continue;
             }
 
-            var roles = site.RolesOf(contact.AssignedRoles);
+            var roles = site.Resolve(contact).Ids;
             result[i] = [.. names.Where(name => site.HasRole(roles, name))];
         }
 
@@ -97,11 +97,11 @@ internal sealed class CallerReader(AccessFacts facts, TimeProvider time)
     public async ValueTask<Caller> ReadAsync(CallState call, TimeSpan maxAge, CancellationToken cancellationToken)
     {
         var purpose = PurposeOf(call);
-        var caller = new Caller { Call = call, Purpose = purpose, MaxAge = maxAge };
-        if (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: var id }) return caller;
+        Caller WithoutFacts(Guid? id = null) => new() { Call = call, Purpose = purpose, MaxAge = maxAge, ContactId = id };
+
+        if (call.Originator is not { Kind: OriginatorKind.Contact, ContactId: var id }) return WithoutFacts();
         // An empty ID is a mistake of Portaqor and nobody's contact.
-        if (id is not { } contactId || contactId == Guid.Empty) return caller with { Refusal = "The contact has no ID." };
-        caller = caller with { ContactId = contactId };
+        if (id is not { } contactId || contactId == Guid.Empty) return WithoutFacts() with { Refusal = "The contact has no ID." };
 
         SiteModel model;
         TimeSpan siteAge;
@@ -113,27 +113,31 @@ internal sealed class CallerReader(AccessFacts facts, TimeProvider time)
         catch (Exception exception) when (IsRefusal(exception))
         {
             // Without the site nobody knows how it stores its contacts' roles, so nothing about the contact can be read either.
-            return caller with { SiteFault = exception.Message, Refusal = $"The site cannot be read: {exception.Message}" };
+            return WithoutFacts(contactId) with { SiteFault = exception.Message, Refusal = $"The site cannot be read: {exception.Message}" };
         }
 
         try
         {
             var contact = await facts.ContactAsync(new ContactKey(call.Site, contactId), maxAge, purpose, cancellationToken);
-            var roles = contact.Value.IsActive ? model.RolesOf(contact.Value.AssignedRoles) : [];
+            var roles = model.Resolve(contact.Value);
             var age = time.GetElapsedTime(contact.AsOf);
-            return caller with
+            return new Caller
             {
+                Call = call,
+                Purpose = purpose,
+                MaxAge = maxAge,
+                ContactId = contactId,
                 Model = model,
                 Contact = contact.Value,
-                Roles = roles,
-                RoleNames = model.NamesOf(roles),
+                Roles = roles.Ids,
+                RoleNames = roles.Names,
                 Refusal = contact.Value.IsActive ? null : "The contact is not active or does not exist.",
                 Age = age > siteAge ? age : siteAge,
             };
         }
         catch (Exception exception) when (IsRefusal(exception))
         {
-            return caller with { Model = model, Refusal = $"The contact cannot be read: {exception.Message}" };
+            return WithoutFacts(contactId) with { Model = model, Refusal = $"The contact cannot be read: {exception.Message}" };
         }
     }
 

@@ -40,6 +40,23 @@ public sealed class RuleDecisionTests
     }
 
     [Fact]
+    public void Shared_roles_belong_to_one_contact_snapshot_and_one_site_model()
+    {
+        var site = Assert.Single(TestModel.Create().Require().Sites.Sites);
+        var role = new WebRole(Guid.NewGuid(), "Agent", true, false, false);
+        var original = new SiteModel(site, SiteStorage.Standard, null, [role], [], false);
+        var disabled = new SiteModel(site, SiteStorage.Standard, null, [role with { IsActive = false }], [], false);
+        var contact = new ContactFacts { IsActive = true, AssignedRoles = [role.Id] };
+
+        var resolved = original.Resolve(contact);
+        Assert.Equal(["Agent"], resolved.Names);
+        Assert.Same(resolved, original.Resolve(contact));
+        Assert.Empty(disabled.Resolve(contact).Ids);
+        Assert.Empty(original.Resolve(contact with { IsActive = false }).Ids);
+        Assert.Empty(original.Resolve(contact with { AssignedRoles = [] }).Ids);
+    }
+
+    [Fact]
     public void An_unreadable_role_cannot_grant_access_to_every_signed_in_contact()
     {
         var site = Assert.Single(TestModel.Create().Require().Sites.Sites);

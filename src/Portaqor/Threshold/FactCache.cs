@@ -237,10 +237,31 @@ internal sealed class FactCache<TKey, T>(
     {
         lock (_lock)
         {
-            if (!groups.TryGetValue(group, out var keys)) return;
-            // Removing an entry updates this index and the other indexes for the same key.
-            foreach (var key in keys.ToArray()) ForgetEntry(key, _entries[key]);
+            if (groups.TryGetValue(group, out var keys)) ForgetKeys(keys);
         }
+    }
+
+    /// <summary>Check one group per contact or dependency. A burst of changes must not scan every grant each time.</summary>
+    public void ForgetGroups<TGroup>(Dictionary<TGroup, HashSet<TKey>> groups, Func<TGroup, bool> matches) where TGroup : notnull
+    {
+        lock (_lock)
+        {
+            // The enumerator can still walk slots left behind by a large removal.
+            if (groups.Count == 0) return;
+            List<HashSet<TKey>>? affected = null;
+            foreach (var (group, keys) in groups)
+            {
+                if (matches(group)) (affected ??= []).Add(keys);
+            }
+            if (affected is null) return;
+            foreach (var keys in affected) ForgetKeys(keys);
+        }
+    }
+
+    private void ForgetKeys(HashSet<TKey> keys)
+    {
+        // Removing an entry updates this index and the other indexes for the same key.
+        foreach (var key in keys.ToArray()) ForgetEntry(key, _entries[key]);
     }
 
     public void ClearWhere(Func<TKey, bool> isMeant)

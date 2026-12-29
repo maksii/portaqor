@@ -104,8 +104,12 @@ public sealed class GrantCostTests(ITestOutputHelper output)
         Assert.Equal(3, world.Dataverse.Requests.For("smp_case").Count);
     }
 
-    [Fact]
-    public async Task Repeated_changes_in_one_joined_table_do_not_keep_revisiting_invalid_grants()
+    [Theory]
+    [InlineData("joined table")]
+    [InlineData("site")]
+    [InlineData("environment")]
+    [InlineData("table")]
+    public async Task Repeated_bulk_changes_discard_the_affected_grants_once(string change)
     {
         await using var world = await AccessWorld.StartAsync(time: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var token = AccessWorld.Token;
@@ -115,23 +119,73 @@ public sealed class GrantCostTests(ITestOutputHelper output)
         var table = (await world.Get<ITableCatalog>().FindAsync(env, "smp_case", token))!;
         var account = world.Dataverse.Add("account", new { name = "North" });
         var ids = Enumerable.Range(0, 200).Select(_ => world.Dataverse.Add("smp_case", new { smp_accountid = account })).ToArray();
-        var joined = RowPredicate.Related("account", "accountid", "smp_accountid", RowPredicate.Equal("name", "North"));
+        var where = RowPredicate.Related("account", "accountid", "smp_accountid", RowPredicate.Equal("name", "North"));
         var people = new List<Caller>();
         for (var i = 0; i < 32; i++)
         {
             var call = world.Call(null, world.Contact()).ForCheck();
             var caller = await world.Get<CallerReader>().ReadAsync(call, TimeSpan.FromMinutes(1), token);
             people.Add(caller);
-            Assert.Equal(200, (await grants.VisibleAsync(caller, data, table, joined, null, ids, token)).Count());
+            Assert.Equal(200, (await grants.VisibleAsync(caller, data, table, where, null, ids, token)).Count());
         }
+
         Assert.Equal(32, world.Dataverse.Requests.For("smp_case").Count);
         world.Dataverse.Update("account", account, new { name = "West" });
         var started = Stopwatch.GetTimestamp();
         var bytes = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++) grants.Clear(env, "account", account);
-        Report("1,000 joined table changes after 6,400 grants", started, bytes);
-        foreach (var caller in people) Assert.Empty(await grants.VisibleAsync(caller, data, table, joined, null, ids, token));
+        for (var i = 0; i < 1000; i++)
+        {
+            switch (change)
+            {
+                case "joined table": grants.Clear(env, "account", account); break;
+                case "site": grants.Clear(people[0].Site); break;
+                case "environment": grants.Clear(env); break;
+                default: grants.Clear(env, table.Name, null); break;
+            }
+        }
+        Report($"1,000 {change} changes after 6,400 grants", started, bytes);
+        foreach (var caller in people) Assert.Empty(await grants.VisibleAsync(caller, data, table, where, null, ids, token));
         Assert.Equal(64, world.Dataverse.Requests.For("smp_case").Count);
+    }
+
+    [Fact]
+    public async Task Warm_caller_roles_are_resolved_once_per_contact_and_permission_model()
+    {
+        await using var world = await AccessWorld.StartAsync(p =>
+            p.Operation<CaseInput, None>("typing").OnRecord("smp_case", input => input.CaseId, Privilege.Read | Privilege.Write)
+                .SharesRecordCheck().Allow(Rule.Baseline()).Handle((_, _, _) => Task.FromResult(None.Value)),
+            time: new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var roles = Enumerable.Range(0, 12).Select(i => world.Site.Role($"role{i}")).ToArray();
+        world.Site.Permission("cases", "smp_case", Scope.Global, Rights.Read | Rights.Write, [roles[0]]);
+        var contacts = Enumerable.Range(0, 32).Select(_ => world.Contact(null, null, roles)).ToArray();
+        var input = new CaseInput(world.Dataverse.Add("smp_case", new { smp_title = "old" }));
+        foreach (var person in contacts) Assert.True(await world.IsAllowedAsync("typing", person, input));
+        var reader = world.Get<CallerReader>();
+        var calls = contacts.Select(id => world.Call("typing", id, input).ForCheck()).ToArray();
+        var started = Stopwatch.GetTimestamp();
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++) Assert.True(await world.IsAllowedAsync("typing", contacts[i % contacts.Length], input));
+        Report("1,000 warm typing calls with 12 assigned roles", started, bytes);
+        Assert.Equal(32, world.Dataverse.Requests.For("smp_case").Count);
+        started = Stopwatch.GetTimestamp();
+        bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 10000; i++)
+        {
+            var caller = await reader.ReadAsync(calls[i % calls.Length], TimeSpan.FromMinutes(1), AccessWorld.Token);
+            Assert.Equal(13, caller.RoleNames.Count);
+        }
+        Report("10,000 warm callers with 12 assigned roles", started, bytes);
+        var known = await reader.ReadAsync(calls[0], TimeSpan.FromMinutes(1), AccessWorld.Token);
+        var next = await reader.ReadAsync(calls[0], TimeSpan.FromMinutes(1), AccessWorld.Token);
+        Assert.Same(known.Roles, next.Roles);
+        Assert.Same(known.RoleNames, next.RoleNames);
+        if (next.RoleNames is IList<string> names)
+            Assert.Throws<NotSupportedException>(() => names[0] = "forged");
+
+        world.Site.Unassign(contacts[0], roles[0]);
+        await world.Get<IAccessCacheFactory>().Create(calls[0]).ClearContactAsync(contacts[0], AccessWorld.Token);
+        Assert.False(await world.IsAllowedAsync("typing", contacts[0], input));
+        Assert.True(await world.IsAllowedAsync("typing", contacts[1], input));
     }
 
     private void Report(string workload, long started, long bytes) =>

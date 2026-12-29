@@ -32,9 +32,10 @@ public sealed class FactCacheTests
         (await cache.GetAsync(key, maxAge ?? Minute, DataversePurpose.Pages, token ?? Token)).Value;
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Secondary_keys_cover_pending_loads_and_leave_with_evictions_failures_and_refusals(bool forget)
+    [InlineData("clear")]
+    [InlineData("forget")]
+    [InlineData("bulk")]
+    public async Task Secondary_keys_cover_pending_loads_and_leave_with_evictions_failures_and_refusals(string change)
     {
         var index = new Dictionary<int, HashSet<string>> { [0] = [] };
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -57,7 +58,8 @@ public sealed class FactCacheTests
         });
         var request = GetAsync(cache);
         await started.Task;
-        if (forget) cache.ForgetIndexed(index, 0);
+        if (change == "bulk") cache.ForgetGroups(index, group => group == 0);
+        else if (change == "forget") cache.ForgetIndexed(index, 0);
         else cache.ClearIndexed(index, 0);
         resume.SetResult();
         Assert.Equal(2, await request);
@@ -92,6 +94,29 @@ public sealed class FactCacheTests
         Assert.Equal(1, (await cache.GetAsync(6400, Minute, DataversePurpose.Pages, Token)).Value);
         Assert.Equal(2, (await cache.GetAsync(0, Minute, DataversePurpose.Pages, Token)).Value);
         Assert.Equal(0, Assert.Single(index[0]));
+    }
+
+    [Fact]
+    public async Task Whole_group_invalidations_release_the_cache_space_before_the_next_fill()
+    {
+        var index = new Dictionary<char, HashSet<string>>();
+        var cache = new FactCache<string, int>(_time, 2, _ => 1,
+            (keys, _, _) => Task.FromResult<IReadOnlyDictionary<string, Fact<int>>>(Truth(keys)),
+            (key, add) =>
+            {
+                if (!index.TryGetValue(key[0], out var group)) index[key[0]] = group = [];
+                if (add) group.Add(key);
+                else if (group.Remove(key) && group.Count == 0) index.Remove(key[0]);
+            });
+        Assert.Equal(1, await GetAsync(cache, key: "ada"));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(1, await GetAsync(cache, key: "bob"));
+        _truth = 2;
+        cache.ForgetGroups(index, group => group == 'b');
+        Assert.Equal('a', Assert.Single(index.Keys));
+        Assert.Equal(2, await GetAsync(cache, key: "ben"));
+        Assert.Equal(1, await GetAsync(cache, key: "ada"));
+        Assert.Equal(2, await GetAsync(cache, key: "bob"));
     }
 
     [Fact]
