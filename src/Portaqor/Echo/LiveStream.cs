@@ -113,6 +113,7 @@ internal sealed class LiveStream
         if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
         foreach (var frame in opening) Write(frame);
         if (!await FlushAsync()) return;
+        List<Frame>? batch = null;
         while (await _items.Reader.WaitToReadAsync(CancellationToken.None))
         {
             while (_items.Reader.TryRead(out var item))
@@ -126,24 +127,37 @@ internal sealed class LiveStream
                     _safe = missed.Safe;
                     await catchUp(this, missed);
                 }
-                else
+                else if (item is Frame { Check: { } check } first)
                 {
-                    var frame = (Frame)item;
-                    if (frame.Check is { } check)
+                    // Never carry an approval across a flush, a replay or another wait. Each write still checks its own audience.
+                    batch ??= [];
+                    batch.Add(first);
+                    var bytes = _unflushed + first.Bytes.Length;
+                    while (bytes < FlushAt && batch.Count < MostWaiting && _items.Reader.TryPeek(out var next)
+                        && next is Frame { Check: not null } frame && _items.Reader.TryRead(out _))
                     {
-                        try
-                        {
-                            if (!await check.IsCurrentAsync().WaitAsync(cancellationToken)) continue;
-                        }
-                        catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
-                        {
-                            TryAbort();
-                            return;
-                        }
+                        batch.Add(frame);
+                        bytes += frame.Bytes.Length;
                     }
 
-                    Write(frame);
+                    try
+                    {
+                        var missing = await check.Store.CheckLiveAsync(batch).WaitAsync(cancellationToken);
+                        foreach (var ready in batch)
+                        {
+                            if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _isAborted) != 0) return;
+                            if (missing?.Contains(ready.Check!) != true) Write(ready);
+                        }
+                    }
+                    catch (Exception exception) when (exception is OperationCanceledException or PortaqorException { Code: ErrorCode.Unavailable })
+                    {
+                        TryAbort();
+                        return;
+                    }
+
+                    batch.Clear();
                 }
+                else Write((Frame)item);
 
                 if (_unflushed >= FlushAt && !await FlushAsync()) return;
             }

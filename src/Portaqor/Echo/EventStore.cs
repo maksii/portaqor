@@ -30,22 +30,14 @@ internal sealed record StoredEvent(EventPosition Position, string Topic, string 
     public MessageCheck? Check { get; init; }
 }
 
-/// <summary>Share a pending check across simultaneous writes of a frame. A later write asks again.</summary>
-internal sealed class MessageCheck(EventStore store, EventPosition position, Guid messageId)
+/// <summary>All recipients of one live frame share this key. A position alone can repeat after a restore.</summary>
+internal sealed class MessageCheck(EventStore store, EventPosition position, Guid id)
 {
-    private readonly Lock _lock = new();
-    private Task<bool>? _pending;
+    public EventStore Store => store;
 
-    public Guid Id => messageId;
+    public EventPosition Position => position;
 
-    public Task<bool> IsCurrentAsync()
-    {
-        lock (_lock)
-        {
-            if (_pending is not { IsCompleted: false }) _pending = store.IsCurrentAsync(position, messageId, CancellationToken.None);
-            return _pending;
-        }
-    }
+    public Guid Id => id;
 }
 
 /// <summary>Where an instance starts to read.</summary>
@@ -140,6 +132,11 @@ internal sealed class EventStore(IDatabase database) : IDisposable
 
     // After a restart every page comes back within seconds. Their questions must not take all connections away from operations and jobs.
     private readonly SemaphoreSlim _places = new(8);
+
+    // One query at a time for live checks. While it runs, other tabs join the next query, up to a page of distinct messages.
+    private readonly SemaphoreSlim _writer = new(1);
+    private readonly Lock _messages = new();
+    private LiveBatch? _next;
 
     public async Task<EventStart> FindStartAsync(CancellationToken cancellationToken)
     {
@@ -240,34 +237,94 @@ internal sealed class EventStore(IDatabase database) : IDisposable
     /// </summary>
     public async Task<IReadOnlyList<StoredEvent>?> ForDeliveryAsync(IReadOnlyList<StoredEvent>? events, CancellationToken cancellationToken)
     {
-        if (events is null || !events.Any(item => item.Check is not null)) return events;
-        var tracked = events.Where(item => item.Check is not null).ToArray();
-        var current = await database.QueryAsync("""
-            SELECT e.tx, e.seq
-              FROM unnest($1::xid8[], $2::bigint[], $3::uuid[]) AS pending(tx, seq, id)
-              JOIN portaqor.event e ON (e.tx, e.seq, e.message_id) = (pending.tx, pending.seq, pending.id)
-             WHERE e.expires_at IS NULL OR e.expires_at > statement_timestamp()
-            """,
-            [
-                Parameters.Transactions(Array.ConvertAll(tracked, item => item.Position.Transaction)),
-                Parameters.Numbers(Array.ConvertAll(tracked, item => item.Position.Number)),
-                new NpgsqlParameter<Guid[]> { TypedValue = Array.ConvertAll(tracked, item => item.Check!.Id) },
-            ], reader => new EventPosition(reader.GetFieldValue<ulong>(0), reader.GetInt64(1)), cancellationToken);
-        var visible = current.ToHashSet();
-        return [.. events.Where(item => item.Check is null || visible.Contains(item.Position))];
+        if (events is null) return null;
+        List<MessageCheck>? tracked = null;
+        foreach (var item in events)
+            if (item.Check is { } check) (tracked ??= []).Add(check);
+        if (tracked is null) return events;
+        await _places.WaitAsync(cancellationToken);
+        try
+        {
+            var missing = await MissingAsync(tracked, cancellationToken);
+            if (missing is null) return events;
+            return [.. events.Where(item => item.Check is null || !missing.Contains(item.Check))];
+        }
+        finally
+        {
+            _places.Release();
+        }
     }
 
-    /// <summary>A slow stream may still hold a live frame that was withdrawn on another instance.</summary>
-    public async Task<bool> IsCurrentAsync(EventPosition position, Guid messageId, CancellationToken cancellationToken)
+    /// <summary>Queue exactly what a stream can write without waiting again. No caller joins a check once its query has started.</summary>
+    public Task<HashSet<MessageCheck>?> CheckLiveAsync(List<Frame> frames)
     {
-        var found = await database.QueryAsync("""
-            SELECT 1 FROM portaqor.event
-             WHERE tx = $1 AND seq = $2 AND message_id = $3 AND (expires_at IS NULL OR expires_at > statement_timestamp())
-            """, [Parameters.Transaction(position.Transaction), Parameters.Number(position.Number), Parameters.Id(messageId)], _ => true, cancellationToken);
-        return found.Count != 0;
+        lock (_messages)
+        {
+            if (_next is null || _next.Checks.Count + frames.Count > Most) _next = new LiveBatch();
+            foreach (var frame in frames) _next.Checks.Add(frame.Check!);
+            return _next.Result ??= CheckAsync(_next);
+        }
     }
 
-    public void Dispose() => _places.Dispose();
+    public void Dispose()
+    {
+        _places.Dispose();
+        _writer.Dispose();
+    }
+
+    private async Task<HashSet<MessageCheck>?> CheckAsync(LiveBatch batch)
+    {
+        // Leave the lock before opening a connection. A disconnected page stops waiting without cancelling the other pages' query.
+        await Task.Yield();
+        await _writer.WaitAsync(CancellationToken.None);
+        try
+        {
+            lock (_messages)
+            {
+                if (_next == batch) _next = null;
+            }
+
+            return await MissingAsync([.. batch.Checks], CancellationToken.None);
+        }
+        finally
+        {
+            _writer.Release();
+        }
+    }
+
+    private async Task<HashSet<MessageCheck>?> MissingAsync(List<MessageCheck> checks, CancellationToken cancellationToken)
+    {
+        var transactions = new ulong[checks.Count];
+        var numbers = new long[checks.Count];
+        var ids = new Guid[checks.Count];
+        for (var i = 0; i < checks.Count; i++)
+        {
+            var check = checks[i];
+            transactions[i] = check.Position.Transaction;
+            numbers[i] = check.Position.Number;
+            ids[i] = check.Id;
+        }
+
+        // Ordinals identify the input, including a stale key at the same position. Usually nothing comes back.
+        var missing = await database.QueryAsync("""
+            SELECT pending.n::int - 1
+              FROM unnest($1::xid8[], $2::bigint[], $3::uuid[]) WITH ORDINALITY AS pending(tx, seq, id, n)
+             WHERE NOT EXISTS (
+                 SELECT FROM portaqor.event e
+                  WHERE (e.tx, e.seq, e.message_id) = (pending.tx, pending.seq, pending.id)
+                    AND (e.expires_at IS NULL OR e.expires_at > statement_timestamp()))
+            """,
+            [Parameters.Transactions(transactions), Parameters.Numbers(numbers), new NpgsqlParameter<Guid[]> { TypedValue = ids }],
+            reader => reader.GetInt32(0), cancellationToken);
+        return missing.Count == 0 ? null : [.. missing.Select(index => checks[index])];
+    }
+
+    private sealed class LiveBatch
+    {
+        public HashSet<MessageCheck> Checks { get; } = [];
+
+        public Task<HashSet<MessageCheck>?>? Result { get; set; }
+    }
 
     private async Task<List<StoredEvent>> ReadAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
     {

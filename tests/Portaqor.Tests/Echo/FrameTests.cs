@@ -45,6 +45,14 @@ public sealed class FrameTests
     }
 
     [Fact]
+    public void An_escape_at_the_progress_limit_omits_the_data_and_keeps_the_job_event()
+    {
+        var data = new string('a', 1022) + "\\\"";
+        var payload = $$"""{"data": "{{data}}", "state": "running"}""";
+        Assert.Equal("""{"id":"j1","state":"running","version":3,"dataOmitted":true}""", Written(payload));
+    }
+
+    [Fact]
     public void Data_as_deep_as_an_application_can_write_it_does_not_lose_the_event()
     {
         var depth = PortaqorJson.Plain.MaxDepth;

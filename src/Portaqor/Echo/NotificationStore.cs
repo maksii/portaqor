@@ -125,12 +125,22 @@ internal sealed class NotificationStore(IDatabase database, PortaqorSettings set
         SiteRuntime site, Guid contact, string[] roles, IReadOnlyList<NoticeFilter> filters, CancellationToken cancellationToken)
     {
         if (filters.Count == 0) return [];
-        var wanted = filters.Distinct().ToArray();
+        var wanted = filters.Count == 1 ? filters : filters.Distinct().ToArray();
+        var types = new string[wanted.Count];
+        var scopes = new string[wanted.Count];
+        var keys = new string[wanted.Count];
+        for (var i = 0; i < wanted.Count; i++)
+        {
+            var filter = wanted[i];
+            types[i] = filter.Type;
+            scopes[i] = filter.Scope ?? "";
+            keys[i] = filter.Key ?? "";
+        }
+
         return await database.QueryAsync(Claim,
         [
             Parameters.Text(site.Environment.Name), Parameters.Text(site.Name), Parameters.Id(contact), Parameters.Texts(roles),
-            Parameters.Texts([.. wanted.Select(filter => filter.Type)]), Parameters.Texts([.. wanted.Select(filter => filter.Scope ?? "")]),
-            Parameters.Texts([.. wanted.Select(filter => filter.Key ?? "")]), Parameters.Time(settings.Retention.Notifications),
+            Parameters.Texts(types), Parameters.Texts(scopes), Parameters.Texts(keys), Parameters.Time(settings.Retention.Notifications),
         ], reader => new ClaimedNotice(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.Get<string>(3), reader.Get<string>(4),
             reader.GetFieldValue<byte[]>(5)), cancellationToken);
     }
