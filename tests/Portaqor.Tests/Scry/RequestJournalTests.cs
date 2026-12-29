@@ -35,8 +35,8 @@ public sealed class RequestJournalTests : IDisposable
         (_site, _operation) = (model.Sites.Sites[0], model.Registrations.Operations["case.close"]);
         var redactor = new Redactor(model.Settings);
         _loggers = LoggerFactory.Create(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(_logs).AddProvider(new LogCapture(_queue, _time)));
-        _journal = new RequestJournal(_queue, redactor, _time, _loggers.CreateLogger<RequestJournal>());
-        _factory = new CallFactory(null!, null!, null!, null!, null!, new LogSwitches(_time), null!, _time, _loggers, redactor);
+        _journal = new RequestJournal(_queue, redactor, _time, _loggers.CreateLogger<RequestJournal>(), model.Settings);
+        _factory = new CallFactory(null!, null!, null!, null!, null!, new LogSwitches(_time, model.Settings), null!, _time, _loggers, redactor);
     }
 
     public void Dispose() => _loggers.Dispose();
@@ -288,6 +288,27 @@ public sealed class RequestJournalTests : IDisposable
 
         var end = Assert.Single(_logs.Entries);
         Assert.Equal((LogLevel.Warning, false), (end.Level, end.Exception is not null));
+    }
+
+    [Fact]
+    public void Privacy_controls_keep_counts_and_codes_without_details_or_networks()
+    {
+        var settings = TestModel.Create(changes: [("Portaqor:Diagnostics:OmitNetwork", "true"), ("Portaqor:Diagnostics:OmitReasons", "true")]).Require().Settings;
+        var journal = new RequestJournal(_queue, new Redactor(settings), _time, _loggers.CreateLogger<RequestJournal>(), settings);
+        journal.Completed(Create(), 500, "failed", new PortaqorException(ErrorCode.Failed, "private"));
+        var failure = Problem();
+        Assert.Equal("failed", failure.Code);
+        Assert.Null(failure.Reason);
+        journal.StreamLost(Create(), ErrorCode.Denied, null, "private");
+        Assert.Null(Problem().Reason);
+        journal.Refused(_site, "ABCD-EFGH", RefusalReason.Token, "private", IPAddress.Parse("192.0.2.77"));
+        Assert.Equal("Token", Assert.Single(_queue.TakeRefusals()).Key.Reason);
+        Assert.Equal("-", _logs.Entries[^1].State["Network"]);
+        Assert.All(_logs.Entries, entry =>
+        {
+            Assert.Null(entry.Exception);
+            Assert.DoesNotContain("private", entry.Message, StringComparison.Ordinal);
+        });
     }
 
     [Fact]

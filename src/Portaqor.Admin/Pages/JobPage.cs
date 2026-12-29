@@ -33,16 +33,16 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
             <div class="lead">{JobsPage.Progress(job)}{Parts.Site(job, sites)} {Parts.Reference(job.Text("reference"))}</div>
             {Html.If(failedJob, () => Failure(job, timeline, sending))}
             <div class="buttons job-actions">
-            {Html.If(request.CanStop, () => Actions(job, id, isFinished, request.CanChange && canRetry, request.CanChange && canResubmit, request.CanChange, settings.Paused))}
+            {Actions(job, id, isFinished, canRetry, canResubmit, request, settings.Paused)}
             <a class="button" href="/admin/audit?job={id}">Job audit</a>
             <a class="button" href="/admin/jobs/{id}">Refresh</a>
             </div>
-            {Html.If(request.CanChange && canResubmit, () => Html.Of($"""<p class="hint">Resubmitting repeats every step, including completed ones. Check for duplicate changes first.</p>"""))}
+            {Html.If(request.CanChange("job.resubmit") && canResubmit, () => Html.Of($"""<p class="hint">Resubmitting repeats every step, including completed ones. Check for duplicate changes first.</p>"""))}
             {Html.If(failedJob && job.Id("file_id") is not null, () => Html.Of($"""<p class="note warn">The temporary file expired when the job ended. Ask the user to upload the file again to start a new job.</p>"""))}
             {Html.If(failedJob && expiredVisitor, () => Html.Of($"""<p class="note warn">The visitor key expired. Ask the visitor to start a new job.</p>"""))}
             {Html.If(job.Time("discarded_at") is not null, () => Html.Of($"""<p class="hint">This job does not keep what people entered and what it answered, so it cannot be started again.</p>"""))}
             {Html.If(failedJob && webhook, () => sending.Count > 0
-                ? Html.Of($"""<p class="note warn"><a href="#sending">Review this delivery</a>. {(request.CanChange ? "Before using Send again, check whether the receiver already processed the message." : "Check with the receiver before asking an administrator to resend the message.")}</p>""")
+                ? Html.Of($"""<p class="note warn"><a href="#sending">Review this delivery</a>. {(request.CanChange("webhook.send_again") ? "Before using Send again, check whether the receiver already processed the message." : "Check with the receiver before asking an administrator to resend the message.")}</p>""")
                 : Html.Of($"""<p class="note warn">This job no longer has a linked delivery. Check <a href="/admin/webhooks">Webhooks</a> for a later attempt.</p>"""))}
             {Html.If(running && job.Time("lease_until") < observed, () => Html.Of($"""<p class="note warn">The worker lease has expired. Check <a href="/admin#instances">Instances</a> and refresh this job to see whether another worker took over.</p>"""))}
             {(Parts.IsHeld(job, settings.Paused) ? Parts.Paused : default)}
@@ -172,17 +172,17 @@ internal sealed class JobPage(AdminQueries queries, SiteRegistry sites, Portaqor
         ? Parts.Job(id, Html.Of($"""<span class="code id">{id}</span>"""))
         : Html.Of($"""<span class="code id">{id}</span> (no longer stored)""");
 
-    private static Html Actions(AdminRow job, Guid id, bool isFinished, bool canRetry, bool canResubmit, bool canChange, bool paused) => Html.Of(
+    private Html Actions(AdminRow job, Guid id, bool isFinished, bool canRetry, bool canResubmit, PageRequest request, bool paused) => Html.Of(
         $"""
-        {Html.If(canChange && Parts.IsHeld(job, paused) && job.Time("cancel_requested_at") is null, () => Parts.Button(
+        {Html.If(request.CanChange("job.release") && Parts.IsHeld(job, paused) && job.Time("cancel_requested_at") is null, () => Parts.Button(
             "Release job", $"/admin/api/jobs/{id:D}/release", $"Let {job.Text("job_type")} ({job.Text("reference")}) run although the service is paused? After a restore, check first that its work was not done before.", "Confirm release", "primary", job: job))}
-        {Html.If(!isFinished && job.Time("cancel_requested_at") is null && job.Time("cancel_closed_at") is null, () => Parts.Button(
+        {Html.If(request.CanStop("job.cancel") && !isFinished && job.Time("cancel_requested_at") is null && job.Time("cancel_closed_at") is null, () => Parts.Button(
             "Cancel job", $"/admin/api/jobs/{id:D}/cancel", $"Cancel this job? Changes made by {job.Text("job_type")} ({job.Text("reference")}) will remain. A running job may still finish.", "Confirm cancellation", "danger", job: job))}
-        {Html.If(canRetry, () => Parts.Button(
+        {Html.If(request.CanChange("job.retry") && canRetry, () => Parts.Button(
             "Retry failed job", $"/admin/api/jobs/{id:D}/retry", $"Retry {job.Text("job_type")} ({job.Text("reference")}) with its original input? The job keeps its ID and skips finished steps. Check for changes outside those steps before retrying.{(paused && !job.Is("released") ? " " + Parts.HeldText : "")}", "Confirm retry", "primary", job: job))}
-        {Html.If(canResubmit, () => Parts.Button(
+        {Html.If(request.CanChange("job.resubmit") && canResubmit, () => Parts.Button(
             "Resubmit as new job", $"/admin/api/jobs/{id:D}/resubmit",
             $"Start a new {job.Text("job_type")} job from {job.Text("reference")} for the original contact? Every step runs again with the original input. This can duplicate changes. Previous responses are not carried over.{(paused ? " " + Parts.HeldText : "")}", "Confirm resubmission", "danger", job: job))}
-        {Html.If(canChange && (!isFinished || canRetry), () => Html.Of($"""<a class="button" href="{Parts.Link("/admin/logging", ("kind", "job"), ("value", id.ToString("D")))}">Detailed logging</a>"""))}
+        {Html.If(settings.Diagnostics.MaxDetailHours > 0 && request.CanChange("log.detail") && (!isFinished || canRetry), () => Html.Of($"""<a class="button" href="{Parts.Link("/admin/logging", ("kind", "job"), ("value", id.ToString("D")))}">Detailed logging</a>"""))}
         """);
 }

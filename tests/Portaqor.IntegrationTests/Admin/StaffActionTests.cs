@@ -8,6 +8,48 @@ namespace Portaqor.IntegrationTests.Admin;
 
 public sealed class StaffActionTests(PostgresFixture postgres)
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Disabled_actions_have_no_buttons_and_direct_POSTs_are_denied_and_audited(bool all)
+    {
+        var settings = all ? new Dictionary<string, string?> { ["Portaqor:Admin:DisabledActions"] = "*" }
+            : StaffChanges.All.Index().ToDictionary(item => $"Portaqor:Admin:DisabledActions:{item.Index}", item => (string?)item.Item.Name);
+        await using var site = await StaffSite.StartAsync(postgres, settings);
+        await StoredWorld.AddAsync(site.Source, site.Product.Services);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        foreach (var address in new[] { $"jobs/{StoredWorld.Failed}", $"jobs/{StoredWorld.Queued}", $"jobs/{StoredWorld.Succeeded}", "audit", "problems", "logging", "schedules", "sessions", "webhooks" })
+        {
+            var text = (await browser.OpenAsync("/admin/" + address)).Text;
+            foreach (var change in StaffChanges.All)
+                Assert.DoesNotContain(change.Address.Split('?')[0], text, StringComparison.Ordinal);
+        }
+        foreach (var (address, body, name) in StaffChanges.All)
+        {
+            var (status, _) = await browser.PostAsync(address, body);
+            Assert.Equal(HttpStatusCode.Forbidden, status);
+            Assert.Equal("denied", (await site.Source.AuditAsync(name)).Outcome);
+        }
+        Assert.Equal("queued", await site.Source.ScalarAsync<string>("SELECT state FROM portaqor.job WHERE id = $1", StoredWorld.Queued));
+    }
+
+    [Theory]
+    [InlineData("0", HttpStatusCode.Forbidden)]
+    [InlineData("2", HttpStatusCode.BadRequest)]
+    public async Task The_detail_limit_applies_to_staff_buttons_and_direct_POSTs(string hours, HttpStatusCode expected)
+    {
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?> { ["Portaqor:Diagnostics:MaxDetailHours"] = hours });
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        var page = (await browser.OpenAsync("/admin/logging")).Text;
+        Assert.DoesNotContain("24 hours", page, StringComparison.Ordinal);
+        if (hours == "0") Assert.DoesNotContain("/admin/api/logging", page, StringComparison.Ordinal);
+        else Assert.Contains("2 hours", page, StringComparison.Ordinal);
+
+        var change = StaffChanges.All.Single(change => change.Name == "log.detail");
+        Assert.Equal(expected, (await browser.PostAsync(change.Address, change.Body)).Status);
+        Assert.Equal(0L, await site.Source.ScalarAsync<long>("SELECT count(*) FROM portaqor.log_switch"));
+    }
+
     [Fact]
     public async Task Every_change_works_once_and_every_attempt_is_audited()
     {

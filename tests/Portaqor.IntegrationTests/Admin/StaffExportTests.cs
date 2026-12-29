@@ -18,6 +18,79 @@ public sealed class StaffExportTests(PostgresFixture postgres)
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task The_export_limit_and_the_lists_an_API_may_read_are_independent()
+    {
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?>
+        {
+            ["Portaqor:Admin:DataAudience"] = Audience,
+            ["Portaqor:Admin:DataLists"] = "jobs",
+            ["Portaqor:Admin:DataPageSize"] = "2",
+            ["Portaqor:Admin:DisabledActions:0"] = "problem.export",
+            ["Portaqor:Admin:ExportRows"] = "1",
+        });
+        await StoredWorld.AddAsync(site.Source);
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        Assert.DoesNotContain("/api/problems/export", (await browser.OpenAsync("/admin/problems")).Text, StringComparison.Ordinal);
+        Assert.Contains("at most the newest 1?", (await browser.OpenAsync("/admin/audit")).Text, StringComparison.Ordinal);
+        var (status, answer) = await ExportAsync(browser, "/admin/api/audit/export?format=json");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(1, JsonElement.Parse(answer.GetProperty("file").GetProperty("content").GetString()!).GetArrayLength());
+        Assert.Contains("Older rows match", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+        foreach (var format in new[] { "csv", "json" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await ExportAsync(browser, "/admin/api/problems/export?format=" + format)).Status);
+
+        var token = site.Provider.AccessToken(StaffSite.Vik, Audience);
+        var (_, jobs) = await GetAsync(site, "/admin/data/jobs", token);
+        Assert.Equal(2, jobs.GetProperty("items").GetArrayLength());
+        Assert.Equal(HttpStatusCode.BadRequest, (await GetAsync(site, "/admin/data/jobs?limit=3", token)).Status);
+        foreach (var path in new[] { $"jobs/{StoredWorld.Failed}", "audit", "problems", "webhooks", "incoming", "overview" })
+            Assert.Equal(HttpStatusCode.NotFound, (await GetAsync(site, "/admin/data/" + path, token)).Status);
+    }
+
+    [Fact]
+    public async Task Restricted_viewers_cannot_open_another_page_or_use_a_cached_role_for_its_data()
+    {
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?>
+        {
+            ["Portaqor:Admin:DataAudience"] = Audience,
+            ["Portaqor:Admin:ViewerPages:0"] = "overview",
+            ["Portaqor:Admin:ViewerPages:1"] = "jobs",
+        });
+        await StoredWorld.AddAsync(site.Source);
+        var viewer = await site.SignInAsync(StaffSite.Vik);
+        var token = site.Provider.AccessToken(StaffSite.Vik, Audience);
+        var page = await viewer.OpenAsync("/admin/jobs");
+        Assert.Equal(HttpStatusCode.OK, page.Status);
+        Assert.DoesNotContain("href=\"/admin/audit\"", page.Text, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, (await GetAsync(site, "/admin/data/jobs", token)).Status);
+        foreach (var path in new[] { "audit", "problems", "webhooks", "incoming", $"jobs/{StoredWorld.Failed}" })
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.OpenAsync("/admin/" + path)).Status);
+            Assert.Equal(HttpStatusCode.Forbidden, (await GetAsync(site, "/admin/data/" + path, token)).Status);
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.OpenAsync("/admin/reference")).Status);
+        var admin = await site.SignInAsync(StaffSite.Ana);
+        Assert.Equal(HttpStatusCode.OK, (await admin.OpenAsync("/admin/audit")).Status);
+        Assert.Equal(HttpStatusCode.OK, (await GetAsync(site, "/admin/data/audit", site.Provider.AccessToken(StaffSite.Ana, Audience))).Status);
+    }
+
+    [Fact]
+    public async Task Only_administrators_can_read_data_when_required_and_roles_can_be_checked_on_every_read()
+    {
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?>
+        {
+            ["Portaqor:Admin:DataAudience"] = Audience, ["Portaqor:Admin:DataAdminsOnly"] = "true", ["Portaqor:Admin:RoleCache"] = "00:00:00",
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, (await GetAsync(site, "/admin/data/jobs", site.Provider.AccessToken(StaffSite.Vik, Audience))).Status);
+        var token = site.Provider.AccessToken(StaffSite.Ana, Audience);
+        Assert.Equal(HttpStatusCode.OK, (await GetAsync(site, "/admin/data/jobs", token)).Status);
+        var user = site.Dataverse.Rows("systemuser").Single(row => row["azureactivedirectoryobjectid"] is Guid id && id == StaffSite.Ana.ObjectId).Id;
+        site.Dataverse.Unlink("systemuserroles_association", user, site.Dataverse.Role("Portaqor Admin").Id);
+        Assert.Equal(HttpStatusCode.Forbidden, (await GetAsync(site, "/admin/data/jobs", token)).Status);
+    }
+
+    [Fact]
     public async Task An_export_holds_the_rows_of_the_filter_and_is_audited_itself()
     {
         await using var site = await StaffSite.StartAsync(postgres);

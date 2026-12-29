@@ -11,7 +11,7 @@ namespace Portaqor.Scry;
 
 /// <summary><c>log detail</c>: detailed logging for one contact, operation or job, on every running instance, without a restart.</summary>
 internal sealed class LogCommand(
-    ILogSwitches switches, IAuditTrail audit, IDatabase database, WorkUnits units, SiteRegistry sites, Registrations registrations, IEnumerable<IWorkSource> work) : IPortaqorCommand
+    ILogSwitches switches, IAuditTrail audit, IDatabase database, WorkUnits units, SiteRegistry sites, PortaqorSettings settings, Registrations registrations, IEnumerable<IWorkSource> work) : IPortaqorCommand
 {
     private const string Hours = "--hours";
 
@@ -45,9 +45,11 @@ internal sealed class LogCommand(
             _ => throw new CommandUsageException("Choose contact, operation or job."),
         };
         if (!known) throw new CommandUsageException(kind is LogSwitchKind.Contact ? "The ID of the contact is not a GUID." : $"There is no {what} with the name '{value}'.");
+        var maximum = settings.Diagnostics.MaxDetailHours;
+        if (maximum == 0) throw new CommandUsageException("Detailed logging is disabled.");
         var hours = 1;
-        if (read[Hours] is { } text && (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out hours) || hours is < 1 or > 24))
-            throw new CommandUsageException($"{Hours} is a number from 1 to 24.");
+        if (read[Hours] is { } text && (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out hours) || hours < 1 || hours > maximum))
+            throw new CommandUsageException($"{Hours} is a number from 1 to {maximum}.");
         var environment = read[CommandArguments.Environment] is null ? null : sites.FindEnvironment(read.RequireEnvironment(sites));
         var entry = new LogSwitch(Guid.CreateVersion7(), kind, kind is LogSwitchKind.Contact ? guid.ToString("D") : value, environment, "command", TimeSpan.FromHours(hours));
         // The ID of a contact stands only in its own column, where an erasure finds it.

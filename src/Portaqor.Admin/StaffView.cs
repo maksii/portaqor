@@ -80,7 +80,7 @@ internal sealed class StaffView(PortaqorSettings settings)
         </header>
         <main id="main" tabindex="-1">
         <p id="result" class="result" role="status"></p>
-        {Html.If(staff is { IsConfirmed: false }, () => Html.Of($"""<p class="note warn">Dataverse is unavailable. Portaqor cannot confirm your role, so {(staff!.Role is StaffRole.Admin ? "you can only cancel jobs, pause receivers, and end sessions or detailed logging right now" : "nothing can be changed right now")}.</p>"""))}
+        {Html.If(staff is { IsConfirmed: false }, () => Html.Of($"""<p class="note warn">Dataverse is unavailable. Portaqor cannot confirm your role, so {WhileOffline(staff!)}.</p>"""))}
         {Html.If(staff is not null, () => Html.Of($"""<noscript><p class="note warn">Times are in UTC. You can view and filter records. {(staff is { Role: StaffRole.Admin, IsConfirmed: true } ? "Enable JavaScript to make changes or sign out." : "Enable JavaScript to sign out.")}</p></noscript>"""))}
         <div class="heading">
         <h1>{content.Title}</h1>
@@ -101,13 +101,21 @@ internal sealed class StaffView(PortaqorSettings settings)
         </html>
         """);
 
-    private static Html Navigation(StaffSession staff, string path) => Html.Of(
+    private string WhileOffline(StaffSession staff)
+    {
+        if (staff.Role is not StaffRole.Admin || settings.Admin!.DisabledActions.Contains("*")) return "nothing can be changed right now";
+        return settings.Admin.DisabledActions.Count == 0
+            ? "you can only cancel jobs, pause receivers, and end sessions or detailed logging right now"
+            : "some or all actions are unavailable";
+    }
+
+    private Html Navigation(StaffSession staff, string path) => Html.Of(
         $"""
         <button type="button" id="menu" hidden aria-expanded="false" aria-controls="menu-panel">{Icon("M3 6h18M3 12h18M3 18h18")} Menu</button>
         <div id="menu-panel">
         <nav aria-label="Main">
-        <div class="group">Operations</div><ul>{Links(Operations, path)}</ul>
-        <div class="group">Diagnostics</div><ul>{Links(Diagnostics, path)}</ul>
+        <div class="group">Operations</div><ul>{Links(Operations, path, staff)}</ul>
+        <div class="group">Diagnostics</div><ul>{Links(Diagnostics, path, staff)}</ul>
         </nav>
         <div class="account">
         <div class="who"><bdi>{staff.Name}</bdi> <span class="role">{(staff.Role is StaffRole.Admin ? "Administrator" : "Viewer")}</span></div>
@@ -116,7 +124,9 @@ internal sealed class StaffView(PortaqorSettings settings)
         </div>
         """);
 
-    private static Html Links((string Path, string Name, string Icon)[] items, string path) => Html.Join(items, item => Html.Of(
+    private Html Links((string Path, string Name, string Icon)[] items, string path, StaffSession staff) => Html.Join(
+        items.Where(item => staff.Role is StaffRole.Admin || settings.Admin!.ViewerPages.Contains(StaffPage.NameOf(item.Path["/admin".Length..]))),
+        item => Html.Of(
         $"""<li><a href="{item.Path}"{Current(item.Path, path)}>{Icon(item.Icon)}{item.Name}</a></li>"""));
 
     /// <summary>Goes with every change into the audit.</summary>
@@ -174,6 +184,11 @@ internal static class StaffMessages
         <button type="button" disabled data-post="/admin/api/sign-out">Sign out</button>
         <noscript>Enable JavaScript to sign out.</noscript>
         """));
+
+    public static PageContent Restricted { get; } = new(
+        "Page unavailable",
+        Html.Of($"""<p>Your role does not have access to this page.</p>"""),
+        StatusCodes.Status403Forbidden);
 
     public static PageContent NotFound { get; } = new(
         "Not found",

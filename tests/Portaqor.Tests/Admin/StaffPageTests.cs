@@ -92,12 +92,29 @@ public sealed class StaffPageTests
     [InlineData("Portaqor:Admin:ViewerRoleId", "118ea55b-5771-454f-9682-987143a58de5", "Portaqor:Admin:AdminRoleId")]
     [InlineData("Portaqor:Admin:TelemetryUrl", "javascript:alert(1)", "Portaqor:Admin:TelemetryUrl")]
     [InlineData("Portaqor:Admin:TelemetryUrl", "https://staff:secret@logs.example.com/{trace}", "Portaqor:Admin:TelemetryUrl")]
+    [InlineData("Portaqor:Admin:DisabledActions:0", "job.secret", "Portaqor:Admin:DisabledActions")]
+    [InlineData("Portaqor:Admin:ViewerPages", "wrong", "Portaqor:Admin:ViewerPages")]
+    [InlineData("Portaqor:Diagnostics:MaxDetailHours", "25", "Portaqor:Diagnostics:MaxDetailHours")]
+    [InlineData("Portaqor:Admin:DataLists", "wrong", "Portaqor:Admin:DataLists")]
+    [InlineData("Portaqor:Admin:ExportRows", "10001", "Portaqor:Admin:ExportRows")]
+    [InlineData("Portaqor:Admin:DataPageSize", "501", "Portaqor:Admin:DataPageSize")]
+    [InlineData("Portaqor:Admin:SessionLifetime", "09:00:00", "Portaqor:Admin:SessionLifetime")]
+    [InlineData("Portaqor:Admin:RoleCache", "00:05:01", "Portaqor:Admin:RoleCache")]
+    [InlineData("Portaqor:Admin:OfflineRoleAge", "01:00:01", "Portaqor:Admin:OfflineRoleAge")]
+    [InlineData("Portaqor:Startup:GracePeriod", "00:01:31", "Portaqor:Startup:GracePeriod")]
+    [InlineData("Portaqor:Diagnostics:OmitNetwork", "wrong", "Portaqor:Diagnostics:OmitNetwork")]
     [InlineData("Portaqor:Admin:Typo", "x", "Portaqor:Admin:Typo")]
     public void A_sign_in_that_is_not_complete_stops_the_start(string key, string? value, string named)
     {
         var problem = TestModel.OneProblem(portaqor => portaqor.AddAdmin(), changes: [.. Settings, (key, value)]);
         Assert.Contains(named, problem, StringComparison.Ordinal);
         Assert.DoesNotContain("secret", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_explicit_empty_data_allowlist_exposes_nothing()
+    {
+        Assert.Empty(Create(("Portaqor:Admin:DataLists", "")).Admin!.DataLists);
     }
 
     [Fact]

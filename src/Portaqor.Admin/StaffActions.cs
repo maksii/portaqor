@@ -67,7 +67,6 @@ internal sealed partial class StaffActions(
     Registrations registrations, PortaqorSettings settings, IEnumerable<IWorkSource> work, TimeProvider time, ILogger<StaffActions> logger)
 {
     private const int LargestBody = 4096;
-    private const int MostExported = 10_000;
     private static readonly TimeSpan BodyTime = TimeSpan.FromSeconds(10);
 
     public IReadOnlyList<StaffAction> All =>
@@ -114,10 +113,13 @@ internal sealed partial class StaffActions(
             return await RefuseAsync(StatusCodes.Status403Forbidden, "Your Portaqor role was removed. Nothing was changed.", AuditOutcome.Denied);
         if (staff.Role is not StaffRole.Admin)
             return await RefuseAsync(StatusCodes.Status403Forbidden, "Only a Portaqor administrator can make changes.", AuditOutcome.Denied);
+        if (!settings.Admin!.IsEnabled(action.Name) || (action.Name == "log.detail" && settings.Diagnostics.MaxDetailHours == 0))
+            return await RefuseAsync(StatusCodes.Status403Forbidden, "This action is disabled. Nothing was changed.", AuditOutcome.Denied);
         if (!staff.IsConfirmed && !action.IsStop)
             return await RefuseAsync(
                 StatusCodes.Status503ServiceUnavailable,
-                "Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed. You can still cancel jobs, pause receivers, and end sessions or detailed logging.",
+                "Dataverse is unavailable. Portaqor could not confirm your role. Nothing was changed."
+                + (settings.Admin.DisabledActions.Count == 0 ? " You can still cancel jobs, pause receivers, and end sessions or detailed logging." : ""),
                 AuditOutcome.Denied);
         if (wrong is not null) return await RefuseAsync(StatusCodes.Status400BadRequest, wrong, AuditOutcome.Failed, field);
         if (change is null) return await RefuseAsync(StatusCodes.Status404NotFound, "Nothing was changed. This item no longer exists.", AuditOutcome.Failed);
@@ -198,7 +200,7 @@ internal sealed partial class StaffActions(
     {
         // The pages ask this class for the names of all actions, so it cannot have them from the beginning.
         var list = choose(http.RequestServices.GetRequiredService<StaffData>());
-        var filters = list.Filters(new PageRequest(http, null!));
+        var filters = list.Filters(new PageRequest(http, null!, settings.Admin!));
         if (filters.IsWrong) throw Wrong("filter", "A filter has a value that cannot be used. Correct it and show the results first.");
         var isCsv = http.Request.Query["format"] == "csv";
         if (!isCsv && http.Request.Query["format"] != "json") throw Wrong("format", "Choose CSV or JSON.");
@@ -210,7 +212,7 @@ internal sealed partial class StaffActions(
             Note = $"{list.Name} as {(isCsv ? "CSV" : "JSON")}, filters: {filters.Describe()}",
             RunAsync = async (_, _, token) =>
             {
-                var page = await list.ReadAsync(filters.Filter with { Before = null }, MostExported, token);
+                var page = await list.ReadAsync(filters.Filter with { Before = null }, settings.Admin!.ExportRows, token);
                 var count = FormattableString.Invariant($"{page.Rows.Count:N0} {(page.Rows.Count == 1 ? "row" : "rows")}");
                 var file = new StaffFile(
                     $"portaqor-{list.Name}-{time.GetUtcNow():yyyyMMdd-HHmmss}.{(isCsv ? "csv" : "json")}", isCsv ? "text/csv;charset=utf-8" : "application/json",
@@ -374,7 +376,8 @@ internal sealed partial class StaffActions(
 
         EnvironmentRuntime? environment = null;
         if (Field(body, "environment") is { } name && (environment = sites.FindEnvironment(name)) is null) throw Wrong("environment", "There is no environment with this name.");
-        if (!int.TryParse(Field(body, "hours"), out var hours) || hours is < 1 or > 24) throw Wrong("hours", "Choose 1 to 24 hours.");
+        var maximum = settings.Diagnostics.MaxDetailHours;
+        if (!int.TryParse(Field(body, "hours"), out var hours) || hours < 1 || hours > maximum) throw Wrong("hours", $"Choose 1 to {maximum} hours.");
         return new StaffChange
         {
             Environment = environment ?? sites.Primary,

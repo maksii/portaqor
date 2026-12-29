@@ -22,7 +22,7 @@ internal sealed class SchedulesPage(AdminQueries queries, SiteRegistry sites, Re
                 new("Last due time", LastDue),
                 new("Last job", row => row.Id("last_job_id") is null ? Parts.None : row.Text("last_state") is { } state ? Parts.Job(row.Id("last_job_id"), Parts.State(state)) : Html.Of($"Job expired")),
                 new("Site", row => Parts.Site(row, sites)),
-                .. request.CanChange ? [new Column("Action", Run)] : Array.Empty<Column>()])}
+                .. request.CanChange("schedule.run") ? [new Column("Action", Run)] : Array.Empty<Column>()])}
             """));
     }
 

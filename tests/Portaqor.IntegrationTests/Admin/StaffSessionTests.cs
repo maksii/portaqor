@@ -11,6 +11,21 @@ public sealed class StaffSessionTests(PostgresFixture postgres)
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task A_shorter_lifetime_applies_to_existing_sessions_and_offline_access_can_be_refused()
+    {
+        await using var site = await StaffSite.StartAsync(postgres, new Dictionary<string, string?>
+        {
+            ["Portaqor:Admin:SessionLifetime"] = "00:30:00", ["Portaqor:Admin:RoleCache"] = "00:00:00", ["Portaqor:Admin:OfflineRoleAge"] = "00:00:00",
+        });
+        var browser = await site.SignInAsync(StaffSite.Ana);
+        Assert.True(await site.Source.ScalarAsync<bool>("SELECT expires_at <= now() + interval '30 minutes' FROM portaqor.staff_session"));
+        site.Dataverse.Available = false;
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await browser.OpenAsync("/admin/jobs")).Status);
+        await site.Source.ExecuteAsync("UPDATE portaqor.staff_session SET created_at = now() - interval '31 minutes', expires_at = now() + interval '4 hours'");
+        Assert.Equal(HttpStatusCode.Redirect, (await browser.GetAsync("/admin")).StatusCode);
+    }
+
+    [Fact]
     public async Task A_removed_administrator_is_refused_and_audited_at_the_next_change()
     {
         await using var site = await StaffSite.StartAsync(postgres);

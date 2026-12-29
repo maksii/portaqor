@@ -41,6 +41,8 @@ internal static partial class SettingsLoader
             Sites = Sites(reader, environments),
             Database = Database(configuration, reader.Section("Database"), problems, secrets),
             Limits = Limits(reader.Section("Limits")),
+            Startup = Startup(reader.Section("Startup")),
+            Diagnostics = Diagnostics(reader.Section("Diagnostics")),
             Retention = Retention(reader.Section("Retention")),
             Proxy = Proxy(reader.Section("Proxy")),
             Workers = Workers(reader.Section("Workers")),
@@ -190,13 +192,33 @@ internal static partial class SettingsLoader
         return settings;
     }
 
+    private static StartupSettings Startup(SettingsReader section)
+    {
+        var longest = TimeSpan.FromSeconds(90);
+        var settings = new StartupSettings(section.Flag("RequireAllEnvironments"), section.Duration("GracePeriod", longest, Second, longest));
+        section.Finish();
+        return settings;
+    }
+
+    private static DiagnosticSettings Diagnostics(SettingsReader section)
+    {
+        var settings = new DiagnosticSettings(section.Flag("OmitNetwork"), section.Flag("OmitReasons"), section.Number("MaxDetailHours", 24, 0, 24));
+        section.Finish();
+        return settings;
+    }
+
     private static RetentionSettings Retention(SettingsReader section)
     {
+        var jobs = Age("Jobs", TimeSpan.FromDays(30));
+        var problems = Age("Problems", TimeSpan.FromDays(30));
         var settings = new RetentionSettings
         {
             Audit = Age("Audit", TimeSpan.FromDays(180)),
-            Jobs = Age("Jobs", TimeSpan.FromDays(30)),
-            Problems = Age("Problems", TimeSpan.FromDays(30)),
+            Jobs = jobs,
+            Problems = problems,
+            Logs = Age("Logs", problems),
+            RefusalCounts = Age("RefusalCounts", problems),
+            ScheduleRuns = Age("ScheduleRuns", jobs),
             Deliveries = Age("Deliveries", TimeSpan.FromDays(30)),
             EventKeys = Age("EventKeys", TimeSpan.FromDays(30)),
             RequestKeys = Age("RequestKeys", Day),
@@ -470,6 +492,20 @@ internal static partial class SettingsLoader
             AdminRoleId = section.Id("AdminRoleId", AdminSettings.AdminRole),
             ViewerRoleId = section.Id("ViewerRoleId", AdminSettings.ViewerRole),
             IdleTimeout = section.Duration("IdleTimeout", TimeSpan.FromHours(8), TimeSpan.FromMinutes(5), TimeSpan.FromHours(8)),
+            SessionLifetime = section.Duration("SessionLifetime", TimeSpan.FromHours(8), TimeSpan.FromMinutes(5), TimeSpan.FromHours(8)),
+            RoleCache = section.Duration("RoleCache", TimeSpan.FromMinutes(5), TimeSpan.Zero, TimeSpan.FromMinutes(5)),
+            OfflineRoleAge = section.Duration("OfflineRoleAge", TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.FromHours(1)),
+            ExportRows = section.Number("ExportRows", 10_000, 1, 10_000),
+            DataPageSize = section.Number("DataPageSize", 500, 1, 500),
+            DataAdminsOnly = section.Flag("DataAdminsOnly"),
+            ViewerPages = section.Choices("ViewerPages", [
+                "overview", "jobs", "job", "schedules", "incoming", "webhooks", "reference", "problems", "audit", "logging", "temporary", "sessions",
+            ], defaultAll: true),
+            DataLists = section.Choices("DataLists", ["jobs", "job", "audit", "problems", "overview", "incoming", "webhooks"], defaultAll: true),
+            DisabledActions = section.Choices("DisabledActions", [
+                "*", "job.cancel", "job.retry", "job.resubmit", "job.release", "schedule.run", "webhook.send_again",
+                "webhook.resume", "webhook.pause", "log.detail", "session.end", "audit.export", "problem.export", "log.end",
+            ]),
             RequireReason = section.Flag("RequireReason"),
             RecordLinks = RecordLinks(section),
             DataAudience = section.Text("DataAudience"),
