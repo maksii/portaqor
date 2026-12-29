@@ -427,7 +427,8 @@ public sealed class UnitOfWorkTests(PostgresFixture postgres) : IAsyncLifetime
             {
                 return await Source.OpenConnectionAsync(cancellationToken);
             }
-            catch (NpgsqlException exception)
+            // As the product does it. On macOS a connection that breaks while it opens ends with a SocketException.
+            catch (Exception exception) when (exception is NpgsqlException || DatabaseErrors.IsLostConnection(exception))
             {
                 throw new PortaqorException(ErrorCode.Unavailable, "PostgreSQL cannot be reached.", exception);
             }
