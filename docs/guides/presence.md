@@ -376,6 +376,9 @@ contact ID. The page never receives those server decisions.
 
 - With `CanOpen`, the server remembers ends for the room's idle interval by default. Choose zero to
   forget immediately or a duration of at most one day. Erasure removes the associated end history.
+- With a per-key selector the worker checks the current options again before every delivery. Returning
+  null, invalid options or no `OnChange` handler discards that change without a callback. Keep the
+  selector and handler available for as long as your application needs pending changes.
 - A callback runs in a new service scope after commit. Changes for one conversation are delivered in
   order. Allow for retries after a failure or a lost worker. Return within 15 seconds and honor the
   cancellation token. Pending changes expire after one day by default. Shorten this with `ChangeRetention` down to one second.

@@ -32,7 +32,7 @@ public enum ConversationAudience
     /// <summary>Allow only the conversation for everybody.</summary>
     EveryoneOnly,
 
-    /// <summary>Allow only chosen viewers. Reading the key still discovers viewers and invitations.</summary>
+    /// <summary>Allow only chosen viewers. Needs room for the starter and another viewer. A read of the key still discovers viewers and invitations.</summary>
     PrivateOnly,
 }
 
@@ -55,7 +55,7 @@ public sealed record ConversationOptions
     /// <summary>What a new participant sees. Defaults to entries sent since joining.</summary>
     public ConversationHistory History { get; init; } = ConversationHistory.SinceJoin;
 
-    /// <summary>When a private invitation joins the conversation. Defaults to selection.</summary>
+    /// <summary>Defaults to selection. JoinOnFirstUse needs SinceJoin and a policy that allows opening private groups.</summary>
     public ConversationInvitation Invitation { get; init; }
 
     /// <summary>Optional lower limit for this key, from one message to the registered maximum.</summary>
@@ -76,7 +76,7 @@ public sealed record ConversationOptions
     /// <summary>End a conversation after the number of participants present falls below this value. Defaults to one.</summary>
     public int MinParticipants { get; init; } = 1;
 
-    /// <summary>Require every private recipient to be present for a send. By default one other recipient suffices.</summary>
+    /// <summary>Require every private recipient for a send. Defaults to one other viewer. Enable only when private groups can open.</summary>
     public bool RequireAllRecipients { get; init; }
 
     /// <summary>Show the database time of each retained entry. Defaults to true.</summary>
@@ -100,7 +100,7 @@ public sealed record ConversationOptions
     /// <summary>How long CanOpen sees the last end for the same key and group. Defaults to the idle interval. Zero forgets immediately.</summary>
     public TimeSpan? RememberEndFor { get; init; }
 
-    /// <summary>Receive committed lifecycle changes in a service scope. Use the event number to tolerate retries.</summary>
+    /// <summary>Receive committed lifecycle changes in a service scope. Delivery requires a valid policy with a handler. Use the event number to tolerate retries.</summary>
     public Func<IServiceProvider, ConversationChange, CancellationToken, Task>? OnChange { get; init; }
 
     /// <summary>How long to retry an undelivered lifecycle change, from one second to a day.</summary>
@@ -118,7 +118,7 @@ public sealed record ConversationOptions
     internal static readonly ConversationOptions Default = new();
 
     internal string? Problem(int maxKeep, TimeSpan maxIdle) =>
-        RetentionProblem(maxKeep, maxIdle) ?? ParticipationProblem() ?? LimitProblem();
+        RetentionProblem(maxKeep, maxIdle) ?? LimitProblem() ?? ParticipationProblem() ?? PrivateProblem();
 
     private string? RetentionProblem(int maxKeep, TimeSpan maxIdle)
     {
@@ -138,8 +138,21 @@ public sealed record ConversationOptions
             return "Choose JoinWhenInvited or combine JoinOnFirstUse with SinceJoin.";
         if (!Enum.IsDefined(History) || !Enum.IsDefined(Audience) || !Enum.IsDefined(End))
             return "Choose a known history, audience and end policy.";
-        if (MinParticipants < 1 || MinParticipants > MaxViewers || (Audience == ConversationAudience.PrivateOnly && MinParticipants > MaxPrivateParticipants))
-            return "Choose MinParticipants between one and the number of possible viewers.";
+        if (MinParticipants < 1 || MinParticipants > MaxViewers)
+            return "Choose MinParticipants between one and MaxViewers.";
+        return null;
+    }
+
+    private string? PrivateProblem()
+    {
+        if (Audience != ConversationAudience.EveryoneOnly && MaxViewers >= 2 && MinParticipants <= MaxPrivateParticipants)
+            return null;
+        if (Audience == ConversationAudience.PrivateOnly)
+            return "PrivateOnly requires MaxViewers of at least two and MinParticipants no greater than MaxPrivateParticipants.";
+        // Both still allows public rooms. Hosts can reuse private size limits, but an explicit
+        // invitation or recipient rule must apply to a group that can actually be opened.
+        if (RequireAllRecipients) return "Enable RequireAllRecipients only when the audience and limits allow a private conversation.";
+        if (Invitation == ConversationInvitation.JoinOnFirstUse) return "Choose JoinOnFirstUse only when the audience and limits allow a private conversation.";
         return null;
     }
 

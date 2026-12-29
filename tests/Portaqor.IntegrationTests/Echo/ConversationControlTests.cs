@@ -54,6 +54,67 @@ public sealed class ConversationControlTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Delivery_rechecks_the_policy_for_each_key_before_invoking_its_handler()
+    {
+        var seen = new List<string>();
+        var valid = new ConversationOptions { OnChange = (_, change, _) => { seen.Add(change.Address.Key); return Task.CompletedTask; } };
+        await using var world = await EchoWorld.StartAsync(postgres, oneSite: true, without: [typeof(RetentionRunner)], register: p =>
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Comment>(1, TimeSpan.FromMinutes(1),
+                address => address.Key switch
+                {
+                    "disabled" => null,
+                    "oversize" => valid with { KeepAtMost = 2 },
+                    "impossible" => valid with { Audience = ConversationAudience.PrivateOnly, MaxViewers = 1 },
+                    _ => valid,
+                }));
+        await world.ExecuteAsync("""
+            INSERT INTO portaqor.conversation_change (environment, site, scope, scope_key, id, kind, expires_at)
+            SELECT 'main', site, 'order', room, gen_random_uuid(), 'Ended', now() + interval '1 hour'
+              FROM (VALUES ('customers','disabled'), ('customers','oversize'), ('customers','impossible'),
+                           ('customers','enabled'), ('partners','elsewhere')) AS targets(site, room)
+            """);
+        await world.First.Services.GetServices<IRetentionTask>().OfType<ConversationChanges>().Single().RunBatchAsync(Token);
+        Assert.Equal("enabled", Assert.Single(seen));
+        Assert.Equal("elsewhere", await world.ScalarAsync("SELECT string_agg(scope_key, ',') FROM portaqor.conversation_change"));
+    }
+
+    [Fact]
+    public async Task A_contradictory_selector_denies_page_and_server_actions_even_with_an_open_room()
+    {
+        var valid = new ConversationOptions { ResolveAuthors = true, ResolveParticipants = true, AllowServerEnd = true };
+        var policy = valid;
+        await using var world = await EchoWorld.StartAsync(postgres, register: p =>
+            p.Scope("order").WithoutRecord("test").Allow(Rule.SignedIn()).Conversations<Comment>(1, TimeSpan.FromMinutes(1), _ => policy));
+        var ada = Guid.NewGuid();
+        await using var page = await world.OpenAsync(ada, Order);
+        await page.UntilAsync("ready");
+        using var client = world.Client(ada);
+        var id = (await RequestAsync(client, "open")).GetProperty("id").GetGuid();
+        await RequestAsync(client, "send", id: id);
+        var control = world.System().Live.Conversations;
+        var everyone = valid with { Audience = ConversationAudience.EveryoneOnly };
+        foreach (var invalid in new[]
+        {
+            valid with { Audience = ConversationAudience.PrivateOnly, MaxViewers = 1 },
+            everyone with { RequireAllRecipients = true },
+            everyone with { Invitation = ConversationInvitation.JoinOnFirstUse },
+            valid with { MaxViewers = 1, RequireAllRecipients = true },
+            valid with { MinParticipants = 3, MaxPrivateParticipants = 2, Invitation = ConversationInvitation.JoinOnFirstUse },
+        })
+        {
+            policy = invalid;
+            await RequestAsync(client, expected: 403);
+            await RequestAsync(client, "send", id: id, expected: 403);
+            Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => control.AuthorsAsync("order", "a", id, Token))).Code);
+            Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => control.ParticipantsAsync("order", "a", id, Token))).Code);
+            Assert.Equal(ErrorCode.Denied, (await Assert.ThrowsAsync<PortaqorException>(() => control.EndAsync("order", "a", id, Token))).Code);
+        }
+        policy = valid;
+        Assert.Equal(id, (await RequestAsync(client)).GetProperty("id").GetGuid());
+        Assert.Single(await control.AuthorsAsync("order", "a", id, Token));
+    }
+
+    [Fact]
     public async Task Only_the_ender_can_reopen_a_private_group_even_on_another_host()
     {
         var changes = new ConcurrentQueue<ConversationChange>();
