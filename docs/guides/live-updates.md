@@ -262,7 +262,9 @@ public sealed record ReviewNote(string Text);
 - Without `EndsWithPresence`, an audience can include both contacts and web roles. Both options require
   a scope without `SharedWith`. `GetAsync` returns unaddressed entries and those matching the caller.
   System and schedule calls can read all. Only matching subscribers receive change hints, including on replay.
-  The author needs to be in the audience to see their own addressed entry.
+  The author needs to be in the audience to see their own addressed entry. For a state read or update,
+  the audience check uses the shorter of the handler's and the scope's decision ages. For server-only
+  state the handler's age applies.
 - `UpdateAsync` preserves the audience and checks it before calling your function. `SetAsync` replaces
   the value and audience. Omitting the audience makes the replacement visible to everyone allowed on the key.
   Choose entry names in the handler and authorize every replacement, removal and clear.
