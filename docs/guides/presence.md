@@ -194,3 +194,53 @@ public sealed record DeskViewers(string[] Names);
 A subscription shows interest in a page. It cannot prove that a person is looking at it.
 Use the normal permission and concurrency checks for every edit. Keep secrets and personal details
 out of keys, and restrict free-form page keys to the set your application allows.
+
+## Talk on a record
+
+A scope can let signed-in viewers talk on a record while they work on it. Use a scope whose viewers may
+see that others are there. Each viewer gets an opaque reference for this key, site and visit. A reload
+within the leave delay keeps that reference. A later visit gets a fresh one.
+
+```csharp
+p.Scope("order-chat").OnRecord("smp_order").Allow(Rule.Baseline())
+    .Conversations<Note>(keep: 50, idle: TimeSpan.FromHours(1));
+
+public sealed record Note([property: System.ComponentModel.DataAnnotations.MaxLength(500)] string Text);
+```
+
+This enables presence counts. It lets anyone following this key on this site see the conversation for
+everybody, including the last 50 messages when joining. It also lets two or more viewers talk privately.
+Portaqor checks the scope and the contact on every call. It checks each message like operation input.
+
+```js
+const view = client.mount({ scopes: [{ name: 'order-chat', key: orderId }] }, { onError: showError });
+const chat = view.conversation('all', current => {
+  transcript.textContent = current.entries.map(entry => entry.data.text).join('\n');
+  badge.textContent = String(current.unread);
+});
+await chat.send({ text: 'Can we review the delivery date?' });
+```
+
+- With a callback the client reads on opening and about every five seconds while the page is active.
+  Each open callback uses about 12 requests per minute when active. Close handles you no longer display.
+  Without a callback, use `await chat.read()` when you need an update. A read leaves the unread count alone.
+  Once the person has seen the entries, call `await chat.markRead()`. Their other tabs see that mark on
+  their next read. `unread` counts only retained messages from others.
+- Offer the references from `chat.viewers` except `chat.me`. Give the selected references to
+  `view.conversation(selected, showPrivate)`. The sender joins automatically. Each participant can
+  open the same conversation with the corresponding list from `chat.private`. Nobody else receives
+  an event, a list entry or a change to their unread count.
+- A send gets its own request UUID. For a manual retry pass the same UUID as the second argument of
+  `send` within the same conversation. A retry can never restore an entry that fell off the list.
+- `chat.close()` stops this handle and clears its copy. `view.close()` also releases the subscription.
+  Any participant can use `await chat.end()` to delete the current conversation for everybody. Clear
+  your display too. Other pages can still have copies until they read again.
+- Conversations end after the last participant leaves or the chosen time passes without a send.
+  Neither reads nor read marks extend the idle time. Even with the stream open, a hidden or idle page
+  skips automatic conversation reads. The default leave delay is five seconds. A crashed instance
+  leaves leases for at most 30 seconds.
+  A database crash or failover loses the conversations. Exclude unlogged tables from
+  [dumps](backup-and-restore.md).
+
+The [wire format](../contracts.md#conversation-requests) gives the limits and the fields for each action.
+Always display message text with `textContent`.

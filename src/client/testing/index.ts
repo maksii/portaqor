@@ -182,6 +182,8 @@ export class FakePortaqor {
   onLookup: Handler | undefined;
   /** Replaces the acceptance of `setPresence`. */
   onPresence: Handler | undefined;
+  /** Snapshot of one conversation. The default refuses every request. */
+  onConversation: Handler | undefined;
   streams: FakeStream[] = [];
   /** Permission checks of the browser (CORS). */
   preflights = 0;
@@ -434,6 +436,7 @@ export class FakePortaqor {
       if (call.method !== 'POST' || token === undefined) return problem(403, 'denied');
       return this.onNotifications?.(call) ?? { json: { notifications: [], leaseSeconds: 30 } };
     }
+    if (kind === 'conversation') return this.onConversation?.(call) ?? problem(403, 'denied');
     if (kind === 'presence') return this.onPresence?.(call) ?? { status: 204 };
     if (kind === 'events') {
       const special = await this.onOpen?.(call);

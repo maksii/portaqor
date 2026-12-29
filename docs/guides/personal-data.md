@@ -66,6 +66,7 @@ person's job or results, or covers Dataverse, backups or telemetry.
 | Webhooks, shared state, page events | Your messages and values, contact IDs, targeted web roles. The event of a job holds its step text and up to 1.5 KB of progress data for `Retention:StreamEvents`, 10 minutes by default |
 | Notifications and receipts | Message, sender, site, scope and key, selected roles and contacts, exclusions and claim or acknowledgement details. Kept for 24 hours by default, including after acknowledgement |
 | [Live presence](presence.md) (opt-in) | Site, scope, key, contact ID, instance ID, arrival and expiry, and the [details](presence.md#show-who-does-what) that you declare. A grant lasts at most 30 seconds, 32.5 if the scope announces changes without details, or 90 for a hidden tab that polls. Expired records no longer count and are deleted in batches after about a minute, or within seconds if the scope announces changes |
+| [Conversations](presence.md#talk-on-a-record) | Unlogged messages, site, key, viewer references, contact IDs, read marks and send receipts. Excluded from contact exports. Erasing a participant ends the conversation for everyone. A sweep removes expired conversations about every two seconds |
 | Temporary files | The file, at most 24 hours |
 | Staff sessions | Name and Entra object ID of staff, and the time of the last action |
 

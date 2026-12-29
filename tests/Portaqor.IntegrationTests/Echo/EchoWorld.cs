@@ -82,6 +82,9 @@ internal sealed class EchoWorld : IAsyncDisposable
             sites.AddRange([await world.SiteAsync("partners", main), await world.SiteAsync("shop", other)]);
         }
 
+        // Some tests open the streams of one contact again and again. The product itself allows 60 in a minute.
+        var options = new Dictionary<string, string?>(settings ?? []);
+        options.TryAdd("Portaqor:Limits:PerMinute", "10000");
         world._instances.Add(await Product.StartAsync(postgres, p =>
         {
             Register(p, oneSite);
@@ -91,8 +94,7 @@ internal sealed class EchoWorld : IAsyncDisposable
             Sites = sites,
             Database = database,
             Without = without ?? [],
-            // Some tests open the streams of one contact again and again. The product itself allows 60 in a minute.
-            Settings = new Dictionary<string, string?>(settings ?? []) { ["Portaqor:Limits:PerMinute"] = "10000" },
+            Settings = options,
             Services = all =>
             {
                 all.AddSingleton<IAccessControl>(world.Rules);

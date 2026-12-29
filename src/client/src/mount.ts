@@ -1,4 +1,5 @@
 import type { PortaqorClient } from './client.ts';
+import { conversation } from './conversation.ts';
 import { isPassing, PortaqorError, report } from './errors.ts';
 import { observe } from './live.ts';
 import { original, type Callbacks } from './notifications.ts';
@@ -23,6 +24,9 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
   const running = new Map<string, Promise<unknown>>();
   const turns = new Map<string, Turn>();
   const seen = new Set<string>();
+  const scope = topics.scopes?.length === 1 ? { ...topics.scopes[0]! } : undefined;
+  let start!: () => void;
+  const opened = new Promise<void>(resolve => { start = resolve; });
   let subscription: Following;
   let ready = false, reading = false, dirty = false;
   let suspended = false;
@@ -150,6 +154,7 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
     },
     onReady() {
       ready = true;
+      start();
       suspended = false;
       if (failures) refresh();
       else schedule();
@@ -202,5 +207,8 @@ export function mount<T>(client: PortaqorClient, topics: Topics, options: MountO
   const close = () => stop();
   parent?.addEventListener('abort', () => stop(parent.reason), { signal, once: true });
   if (hasPage()) addEventListener('pagehide', event => { if (!event.persisted) close(); }, { signal });
-  return { signal, refresh, once, latest, close, setPresence: value => subscription.setPresence(value) };
+  return {
+    signal, refresh, once, latest, close, setPresence: value => subscription.setPresence(value),
+    conversation: (audience, changed) => conversation(client, scope, audience, changed, onError, signal, opened, () => suspended),
+  };
 }

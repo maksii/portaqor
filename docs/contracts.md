@@ -1393,8 +1393,9 @@ public sealed record Editing(Guid? Contact);
 | `Message<T>(name, LiveDelivery.OneActiveTab, scopes)` | A retained notification for one active tab per contact on each site. Omit scopes for a site-wide audience or a direct recipient |
 | `RequiresAlso(privileges)` | A follower also needs these rights on the row, for example Write in a scope for editors |
 | `TrackPresence(includeContactIds: false, announceChanges: false)` | Opt a scope into distinct contact counts and discovery. Set the first flag only if handlers need to list identities. Set the second to [tell pages](guides/presence.md#keep-the-count-current) when a contact comes or leaves |
+| `Conversations<T>(keep, idle)` | [Temporary conversations](guides/presence.md#talk-on-a-record) among signed-in viewers. Enables presence with a five-second leave delay by default. Keeps 1 to 100 messages of at most 4 KiB each, for one second to 24 hours after the last send |
 | `Details<T>()` | With `TrackPresence(includeContactIds: true)`: pages may [say more about their contact](guides/presence.md#show-who-does-what), at most 1 KB, checked like an input. Always announces changes |
-| `LeaveAfter(time)` | How long a contact still counts after the last page was closed, 1 to 30 seconds, in a scope that announces changes. Default 1.2 seconds, or 5 with `Details` |
+| `LeaveAfter(time)` | How long a contact still counts after the last page was closed, 1 to 30 seconds, in a scope that announces changes or has conversations. Default 1.2 seconds, or 5 with `Details` or `Conversations` |
 | `Broadcast<T>(name)` | A separate public message type for all authorized streams of a site, including visitor job streams |
 | `Broadcast<T>(name, LiveDelivery.OneActiveTab)` | A retained notification available to each signed-in contact on a site |
 | `State<T>(name, scope, expiresAfter)` | Shared values that end by themselves after 1 second to 1 day |
@@ -2198,6 +2199,7 @@ use the configured site name in the path. See [idempotency keys](#repeated-reque
 | `POST /v1/{site}/jobs/{id}/input` | Sends `{ "name": "approval", "value": { … } }` to a job. Answers 202, or `conflict` when it has ended |
 | `POST /v1/{site}/events` | Opens the [live stream](#live-stream) |
 | `POST /v1/{site}/notifications` | [Claims notifications or settles leases](#claim-and-acknowledge-notifications) for the signed-in contact |
+| `POST /v1/{site}/conversation` | [Read, send, mark or end a conversation](#conversation-requests) on a followed key |
 | `POST /v1/{site}/presence` | Sets the [details](#details-of-presence) of the signed-in contact in scopes that the page follows. Answers 204 |
 | `POST /v1/hooks/{caller}/{event}` | [Incoming call](#incoming-calls) of a system |
 
@@ -2417,6 +2419,28 @@ replace only the topics and types that they name, and each change of a job is an
 - A list has at most the 50 oldest jobs of its type.
 - A JSON answer has the same complete lists in `shown`, and no `shown` events.
 - A follower without the right to the jobs gets none and is not told so. When the right ends, the stream ends with `permission`, and the page opens the next one without them.
+
+### Conversation requests
+
+Send `scope`, `key` and `action` to `POST /v1/{site}/conversation`. Omit `viewers` for everybody.
+For a private conversation give the same set of viewer references on each call, including 1 to 19
+others. Portaqor adds your own reference if missing. The key must have at most 1,000 current viewers.
+Conversations stay on one site even for a scope shared with other sites. All actions share the
+`Limits:PerMinute` allowance for conversations per contact, site and instance (60 by default). This
+includes automatic reads. The server answers `429 limited` with `Retry-After` when you reach it.
+
+| Action | Other fields and effect |
+| --- | --- |
+| `read` | Read without creating a conversation |
+| `open` | Get or reserve a conversation ID before sending. At creation every selected viewer must be present. Each viewer can start up to 50 simultaneous private conversations on this key |
+| `send` | `id`, a new UUID in `request` and the registered value in `data`. Reusing a request UUID for the same sender and conversation adds nothing |
+| `mark` | `id` and the last sequence seen in `through`. An earlier mark cannot undo a later one |
+| `end` | `id`. Delete messages, marks and request IDs for all participants |
+
+Every success returns the current `id` or null, your reference in `me`, the current `viewers`, up to
+100 private groups that include you in `private`, `unread` and `entries`. Each entry has `sequence`,
+`from` (the sender's viewer reference) and `data`. A stale conversation ID or missing presence lease
+gives `conflict`. A refused contact or scope gives `denied`. See [the browser example](guides/presence.md#talk-on-a-record).
 
 ### Details of presence
 
