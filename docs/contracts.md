@@ -1462,7 +1462,7 @@ public sealed record Editing(Guid? Contact);
 | `State<T>(name, scope, expiresAfter, durable)` | Shared values that end after 1 second to 1 day. Omit both options for one day. Defaults to durable [storage](guides/personal-data.md#shared-state-and-backups) |
 | `State<T>(name, scope, options)` | [StateOptions](guides/live-updates.md#choose-state-defaults) selects storage, lifetime, audience rules, hints and limits for one registration |
 | `State<T>(name, scope).EndsWithPresence()` | Also ends when the author or an addressed contact leaves the key. Requires site-local presence |
-| `ServerState<T>(name, expiresAfter, durable)` | Site-local state without a scope or events. Also accepts `StateOptions` without `EndsWithPresence`. Your handler must authorize access |
+| `ServerState<T>(name, expiresAfter, durable)` | Site-local state without a scope or events. Also accepts `StateOptions`. Leave `EndsWithPresence`, `AnnounceChanges` and `ExportValueType` off or unset. Your handler must authorize access |
 
 | In a handler | Effect with the default `LiveDelivery.AllTabs` |
 | --- | --- |
@@ -2312,6 +2312,7 @@ page and let a build [compare it](guides/browser-integration.md#check-a-page-aga
   To describe a value type that you intend to publish, set `ExportValueType = true` in the `StateOptions` of that registration.
   This includes the types of its fields in the file. It leaves the event unchanged. A type used in an operation result or message
   still appears there. The file omits `ServerState` registrations and states with `AnnounceChanges = false` entirely.
+  Requesting `ExportValueType = true` on either fails validation before Portaqor writes a file.
 - The types are those of the JSON. An input has `?` where a page may leave a field out, and `null` where the type allows it. Enums are their
   names, and IDs, dates and times are `string`. A type that pages send and receive in different forms has two names, such as `Line` and `LineInput`.
 - `conversations` lists each scope that offers [temporary conversations](guides/presence.md#talk-on-a-record).
