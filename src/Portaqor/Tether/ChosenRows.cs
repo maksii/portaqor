@@ -46,15 +46,16 @@ internal sealed class ChosenRows(DataverseWriter writer)
         CallState call, string table, IReadOnlyList<Guid> ids, Func<IReadOnlyList<int>, Task<IReadOnlyList<PortaqorException?>>> create, CancellationToken cancellationToken)
     {
         if (ids.Contains(Guid.Empty)) throw new ArgumentException("The ID of a new row cannot be empty.", nameof(ids));
-        if (ids.Distinct().Count() != ids.Count) throw new ArgumentException("Every new row needs an ID of its own.", nameof(ids));
+        if (ids.Count > 1 && ids.Distinct().Count() != ids.Count) throw new ArgumentException("Every new row needs an ID of its own.", nameof(ids));
         call.Effects.ThrowIfReadOnly("creation of rows");
         await call.Gate.PassAsync(cancellationToken);
         var errors = new PortaqorException?[ids.Count];
         if (ids.Count == 0) return errors;
 
         var sender = DataverseSender.For(call);
-        table = (await writer.FindTableAsync(sender.Environment, table, cancellationToken)).Name;
-        var existing = await writer.ExistingAsync(sender, table, ids, cancellationToken);
+        var info = await writer.FindTableAsync(sender.Environment, table, cancellationToken);
+        table = info.Name;
+        var existing = await writer.ExistingAsync(sender, info, ids, cancellationToken);
         var (held, own) = await ClaimAsync(call, table, ids, existing, cancellationToken);
         var send = new List<int>();
         for (var i = 0; i < errors.Length; i++)
@@ -71,7 +72,7 @@ internal sealed class ChosenRows(DataverseWriter writer)
         var late = send.Where(i => held.Contains(ids[i]) && errors[i]?.InnerException is DataverseException cause && DataverseProblem.IsDuplicate(cause.Code)).ToList();
         if (late.Count > 0)
         {
-            var arrived = await writer.ExistingAsync(sender, table, [.. late.Select(i => ids[i])], cancellationToken);
+            var arrived = await writer.ExistingAsync(sender, info, [.. late.Select(i => ids[i])], cancellationToken);
             foreach (var i in late.Where(i => arrived.Contains(ids[i]))) errors[i] = null;
         }
 

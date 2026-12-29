@@ -80,15 +80,19 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
         (await FindAsync(sender, await FindTableAsync(sender.Environment, table, cancellationToken), [id], cancellationToken))?.Contains(id);
 
     /// <summary>Which of these rows exist, asked as in <see cref="ExistsAsync"/>. Throws when nobody can say.</summary>
-    public async Task<HashSet<Guid>> ExistingAsync(DataverseSender sender, string table, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
+    public async Task<HashSet<Guid>> ExistingAsync(DataverseSender sender, TableInfo table, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
     {
-        var info = await FindTableAsync(sender.Environment, table, cancellationToken);
-        var found = new ConcurrentBag<Guid>();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (ids.Count == 0) return [];
+        if (ids.Count <= RowsInMessage) return await ReadExistingAsync(sender, table, ids, cancellationToken);
+
+        var found = new HashSet<Guid>();
         await Parallel.ForEachAsync(ids.Chunk(RowsInMessage), new ParallelOptions { MaxDegreeOfParallelism = ParallelMessages, CancellationToken = cancellationToken }, async (some, token) =>
         {
-            foreach (var id in await ReadExistingAsync(sender, info, some, token)) found.Add(id);
+            var existing = await ReadExistingAsync(sender, table, some, token);
+            lock (found) found.UnionWith(existing);
         });
-        return [.. found];
+        return found;
     }
 
     public async Task DeleteAsync(DataverseSender sender, string table, Guid id, string version, CancellationToken cancellationToken)
@@ -148,12 +152,11 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
     /// <returns>As for <see cref="CreateManyAsync"/>.</returns>
     public async Task<PortaqorException?[]> UpdateManyAsync(DataverseSender sender, string table, IReadOnlyList<RowToWrite> rows, CancellationToken cancellationToken)
     {
+        if (rows.Count < 2 || Rounds(rows) is not { } rounds) return await WriteManyAsync(sender, table, rows, Bulk.Update, cancellationToken);
+
         var results = new PortaqorException?[rows.Count];
-        // One message uses only the first values of a row and forgets the others without an error.
-        var rounds = Enumerable.Range(0, rows.Count).GroupBy(i => rows[i].Id).SelectMany(same => same.Select((i, round) => (Index: i, Round: round))).GroupBy(item => item.Round, item => item.Index);
-        foreach (var round in rounds.OrderBy(round => round.Key))
+        foreach (var indexes in rounds)
         {
-            var indexes = round.ToList();
             var some = await WriteManyAsync(sender, table, [.. indexes.Select(i => rows[i])], Bulk.Update, cancellationToken);
             for (var i = 0; i < indexes.Count; i++) results[indexes[i]] = some[i];
         }
@@ -161,22 +164,56 @@ internal sealed class DataverseWriter(DataverseClient client, DataverseReader re
         return results;
     }
 
+    /// <summary>A message silently ignores later updates to the same ID. Allocate separate rounds only on the first repetition.</summary>
+    private static List<List<int>>? Rounds(IReadOnlyList<RowToWrite> rows)
+    {
+        var counts = new Dictionary<Guid, int>(rows.Count);
+        List<List<int>>? rounds = null;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var id = rows[i].Id;
+            var round = 0;
+            if (!counts.TryAdd(id, 1))
+            {
+                rounds ??= [[.. Enumerable.Range(0, i)]];
+                round = counts[id]++;
+                if (round == rounds.Count) rounds.Add([]);
+            }
+
+            rounds?[round].Add(i);
+        }
+
+        return rounds;
+    }
+
     private async Task<PortaqorException?[]> WriteManyAsync(
         DataverseSender sender, string table, IReadOnlyList<RowToWrite> rows, Bulk bulk, CancellationToken cancellationToken)
     {
-        var results = new PortaqorException?[rows.Count];
-        if (rows.Count == 0) return results;
+        if (rows.Count == 0) return [];
         var info = await FindTableAsync(sender.Environment, table, cancellationToken);
-        if (rows.Count == 1) return await WriteBatchAsync(sender, info, [rows[0]], bulk, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (rows.Count <= RowsInMessage) return await WriteSomeAsync(sender, info, rows as RowToWrite[] ?? [.. rows], bulk, cancellationToken);
+
+        var results = new PortaqorException?[rows.Count];
         PortaqorException? outage = null;
         await Parallel.ForEachAsync(
-            Enumerable.Range(0, rows.Count).Chunk(RowsInMessage),
+            Enumerable.Range(0, 1 + (rows.Count - 1) / RowsInMessage),
             new ParallelOptions { MaxDegreeOfParallelism = ParallelMessages, CancellationToken = cancellationToken },
-            async (indexes, token) =>
+            async (batch, token) =>
             {
+                var start = batch * RowsInMessage;
+                var count = Math.Min(RowsInMessage, rows.Count - start);
                 // After an outage every further message would only wait for the same outage.
-                var errors = Volatile.Read(ref outage) is { } known ? [.. indexes.Select(_ => known)] : await WriteSomeAsync(sender, info, [.. indexes.Select(i => rows[i])], bulk, token);
-                for (var i = 0; i < indexes.Length; i++) results[indexes[i]] = errors[i];
+                if (Volatile.Read(ref outage) is { } known)
+                {
+                    Array.Fill(results, known, start, count);
+                    return;
+                }
+
+                var chunk = new RowToWrite[count];
+                for (var i = 0; i < count; i++) chunk[i] = rows[start + i];
+                var errors = await WriteSomeAsync(sender, info, chunk, bulk, token);
+                errors.CopyTo(results, start);
                 if (errors.FirstOrDefault(error => error?.Code is ErrorCode.Unavailable) is { } unavailable) Volatile.Write(ref outage, unavailable);
             });
         return results;

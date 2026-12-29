@@ -604,6 +604,38 @@ public sealed class WriteTests : IAsyncLifetime
         Assert.Equal(("Last", "Row 149"), (Dataverse.Find("smp_case", result.Ids[3]!.Value)!["smp_title"], Dataverse.Find("smp_case", result.Ids[149]!.Value)!["smp_title"]));
     }
 
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(100, 1)]
+    [InlineData(101, 2)]
+    [InlineData(201, 3)]
+    public async Task Distinct_updates_send_one_message_per_hundred_and_never_batch_a_single_row(int count, int requests)
+    {
+        var dataverse = _world.Call().AsApplication("test");
+        var rows = Enumerable.Range(0, count).Select(i =>
+            new RowUpdate(Dataverse.Add("smp_case", new { smp_number = $"U-{i}" }), new { smp_title = $"New {i}" })).ToArray();
+
+        var result = await dataverse.UpdateManyAsync("smp_case", rows, Token);
+
+        Assert.Empty(result.Failures);
+        Assert.Equal(requests, Dataverse.Requests.All.Count);
+        Assert.DoesNotContain(Dataverse.Requests.All, request => request.Table == "$batch");
+        for (var i = 0; i < count; i++) Assert.Equal($"New {i}", Dataverse.Find("smp_case", rows[i].Id)!["smp_title"]);
+    }
+
+    [Fact]
+    public async Task Repeated_updates_keep_the_order_of_each_row_even_when_new_rows_follow_repetitions()
+    {
+        var dataverse = _world.Call().AsApplication("test");
+        var ids = Enumerable.Range(0, 3).Select(i => Dataverse.Add("smp_case", new { smp_number = $"U-{i}" })).ToArray();
+        int[] order = [0, 0, 1, 2, 1, 0, 1];
+        var rows = order.Select((index, i) => new RowUpdate(ids[index], new { smp_title = $"New {i}" })).ToArray();
+
+        Assert.Empty((await dataverse.UpdateManyAsync("smp_case", rows, Token)).Failures);
+        Assert.Equal(3, Dataverse.Requests.All.Count);
+        for (var i = 0; i < ids.Length; i++) Assert.Equal($"New {Array.LastIndexOf(order, i)}", Dataverse.Find("smp_case", ids[i])!["smp_title"]);
+    }
+
     [Fact]
     public async Task Many_updates_name_each_failed_row_and_keep_their_order()
     {
